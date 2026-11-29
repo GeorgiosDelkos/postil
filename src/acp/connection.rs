@@ -7,9 +7,9 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -377,10 +377,37 @@ impl Agent {
         &self.offered
     }
 
-    /// The slash commands and skills advertised by the agent via `available_commands_update`.
-    /// Empty if the agent has not sent a command list for this session.
-    pub(crate) fn available_commands(&self) -> Vec<AvailableCommand> {
-        self.process.state().available_commands.clone()
+    /// Waits up to `timeout` for the agent's initial `available_commands_update` notification,
+    /// returning immediately once a snapshot has arrived or the agent has exited. Returns `None`
+    /// when the agent never advertised a command list within `timeout`.
+    pub(crate) fn wait_available_commands(
+        &self,
+        timeout: Duration,
+    ) -> Option<Vec<AvailableCommand>> {
+        let deadline = Instant::now() + timeout;
+        let mut state = self.process.state();
+        loop {
+            if let Some(commands) = &state.available_commands {
+                return Some(commands.clone());
+            }
+            if state.gone || state.closed {
+                return None;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            let (guard, result) = self
+                .process
+                .shared
+                .commands_ready
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
+            state = guard;
+            if result.timed_out() {
+                return state.available_commands.clone();
+            }
+        }
     }
 
     /// Whether the agent is still there: false once the reader has seen its output end, or
@@ -557,6 +584,8 @@ struct Process {
 #[derive(Default)]
 struct Shared {
     state: Mutex<State>,
+    /// Signalled when `available_commands` is populated or the agent exits (`gone = true`).
+    commands_ready: Condvar,
     /// The end of standard error, written by the stderr thread.
     stderr: Mutex<Vec<u8>>,
 }
@@ -598,7 +627,8 @@ struct State {
     /// write.
     gone: bool,
     /// Latest snapshot of slash commands / skills advertised via `available_commands_update`.
-    available_commands: Vec<AvailableCommand>,
+    /// `None` until the agent sends a command list for this session.
+    available_commands: Option<Vec<AvailableCommand>>,
 }
 
 /// Where a blocked caller receives its reply.
@@ -841,6 +871,7 @@ impl<F: FnMut(Event)> Reader<F> {
         // Gone at once, so a caller that asks during the wait below starts a fresh agent
         // instead of sending to this one.
         lock(&self.shared.state).gone = true;
+        self.shared.commands_ready.notify_all();
         // A timeout or a gone sender both mean: stop waiting for the agent's last words.
         stderr_closed.recv_timeout(STDERR_GRACE).ok();
         let closed = {
@@ -1071,7 +1102,8 @@ impl<F: FnMut(Event)> Reader<F> {
             Ok(UpdateParams {
                 update: SessionUpdate::AvailableCommandsUpdate { available_commands },
             }) => {
-                lock(&self.shared.state).available_commands = available_commands;
+                lock(&self.shared.state).available_commands = Some(available_commands);
+                self.shared.commands_ready.notify_all();
             }
             Ok(params) => self.emit(Event::Update(params.update)),
             Err(error) => self.emit(Event::Unreadable(format!(
@@ -1151,6 +1183,7 @@ impl Writer {
     /// ends, milliseconds later.
     fn give_up(&self) {
         lock(&self.shared.state).gone = true;
+        self.shared.commands_ready.notify_all();
         self.stopper.stop();
     }
 }

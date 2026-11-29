@@ -362,7 +362,9 @@ export function notesTray({
       previewEl.replaceChildren(el("div", "empty", "Tick the notes to send."));
       return;
     }
-    const response = await fetch(`api/run/preview?notes=${ids.join(",")}`);
+    const agent = chosenAgent();
+    const agentParam = agent ? `&agent=${encodeURIComponent(agent)}` : "";
+    const response = await fetch(`api/run/preview?notes=${ids.join(",")}${agentParam}`);
     const reply = response.ok ? await response.json() : await response.text();
     // A later tick, or the step closed, while this was in flight.
     if (request !== promptRequest || !state.send) return;
@@ -492,6 +494,7 @@ export function notesTray({
         if (!state.send) return;
         state.send.agent = name;
         renderSendBar();
+        showPrompt();
       },
     }));
     actions.push({

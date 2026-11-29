@@ -2174,7 +2174,10 @@ impl Site {
             },
             "/api/run/preview" => match *method {
                 Method::GET => match query_value(query, "notes") {
-                    Some(ids) => json_or_error(self.preview_run(&ids)),
+                    Some(ids) => {
+                        let agent = query_value(query, "agent");
+                        json_or_error(self.preview_run(&ids, agent.as_deref()))
+                    }
                     None => bad_request("expected ?notes=N1,N2"),
                 },
                 _ => not_allowed("GET ?notes=N1,N2"),
@@ -2332,12 +2335,16 @@ impl Site {
         Ok(to_json(&self.uncommitted_among(&files)?))
     }
 
-    /// The reply to `GET /api/run/preview?notes=N1,N2`.
-    fn preview_run(&self, ids: &str) -> Result<Vec<u8>> {
+    /// The reply to `GET /api/run/preview?notes=N1,N2[&agent=Claude]`.
+    fn preview_run(&self, ids: &str, requested_agent: Option<&str>) -> Result<Vec<u8>> {
         let ids: Vec<String> = ids.split(',').map(str::to_owned).collect();
         let settings = self.current_settings();
         let memory = settings.team_memory();
-        let agent = settings.default_agent().ok().map(|choice| choice.name);
+        let agent = requested_agent
+            .filter(|name| !name.trim().is_empty())
+            .and_then(|name| settings.chosen_agent(name).ok())
+            .or_else(|| settings.default_agent().ok())
+            .map(|choice| choice.name);
         let prompt = self.runner()?.preview(&ids, memory, agent.as_deref())?;
         let uncommitted = self.uncommitted_among(&prompt.files)?;
         Ok(to_json(&PreviewView {

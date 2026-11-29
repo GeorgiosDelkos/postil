@@ -1227,7 +1227,7 @@ impl Runner {
         };
         let (skill_task, access) =
             skills::for_pipeline_stage(pipeline.kind, stage.kind, stage.read_only);
-        skills::apply_to_prompt(&base, &stage.agent, skill_task, access, &[])
+        skills::apply_to_prompt(&base, &stage.agent, skill_task, access, None)
     }
 
     fn work_for_issue_review(&self, pipeline: &PipelineRun, memories: MemoryBlock) -> Work {

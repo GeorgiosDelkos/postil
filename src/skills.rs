@@ -125,19 +125,24 @@ fn command_matches(command_name: &str, candidate: &str) -> bool {
 /// Resolves the ordered list of slash-command skill names (without leading `/`) to instruct
 /// `agent` to load for `(task, access)`.
 ///
-/// When `available` is non-empty (from ACP `available_commands_update`), only commands actually
-/// advertised by the session are returned: first any matching preferred built-in skills, and if
-/// none of those are present, the first matching workspace/custom discovery candidate.
-/// When `available` is empty, returns the static built-in profile for `agent`.
+/// - When `available` is `Some(commands)` (from ACP `available_commands_update`), only commands
+///   actually advertised by the session are returned: first any matching preferred built-in
+///   skills, and if none of those are present, the first matching workspace/custom discovery
+///   candidate. An explicit `Some(&[])` returns an empty list.
+/// - When `available` is `None` (no `available_commands_update` received yet, e.g. send preview),
+///   returns the static built-in profile for `agent`.
 pub(crate) fn resolve_skills(
     agent: &str,
     task: SkillTask,
     access: SkillAccess,
-    available: &[AvailableCommand],
+    available: Option<&[AvailableCommand]>,
 ) -> Vec<String> {
     let preferred = preferred_skills(agent, task, access);
-    if available.is_empty() {
+    let Some(available) = available else {
         return preferred.iter().map(|&name| name.to_owned()).collect();
+    };
+    if available.is_empty() {
+        return Vec::new();
     }
 
     let mut matched = Vec::new();
@@ -191,7 +196,7 @@ pub(crate) fn directive(
     agent: &str,
     task: SkillTask,
     access: SkillAccess,
-    available: &[AvailableCommand],
+    available: Option<&[AvailableCommand]>,
 ) -> Option<String> {
     let skills = resolve_skills(agent, task, access, available);
     if skills.is_empty() {
@@ -241,38 +246,40 @@ pub(crate) fn directive(
     Some(format!("{DIRECTIVE_PREFIX}{body}"))
 }
 
+/// The byte offset in `prompt` where a skill directive belongs:
+/// - for notes prompts (`notes::INTRO` + optional `notes::TEAM_MEMORY` + optional `report::ASK`),
+///   right after that fixed header so `Prompt::for_memory` and `notes_asked` keep matching;
+/// - for pipeline and review prompts, right after the opening role paragraph (`\n\n`);
+/// - otherwise at `0`.
+fn insertion_offset(prompt: &str) -> usize {
+    if let Some(after_intro) = prompt.strip_prefix(notes::INTRO) {
+        let mut offset = notes::INTRO.len();
+        let rest = if let Some(after_mem) = after_intro.strip_prefix(notes::TEAM_MEMORY) {
+            offset += notes::TEAM_MEMORY.len();
+            after_mem
+        } else {
+            after_intro
+        };
+        if rest.starts_with(report::ASK) {
+            offset += report::ASK.len();
+        }
+        return offset;
+    }
+    if let Some(pos) = prompt.find("\n\n") {
+        return pos + 2;
+    }
+    0
+}
+
 /// Inserts `directive` into `prompt` without disturbing prefixes relied on by `Prompt::for_memory`
 /// (`notes::INTRO`, `notes::TEAM_MEMORY`), `notes_asked` (`report::ASK`), or the opening role line.
 pub(crate) fn attach_to_prompt(prompt: &str, directive: &str) -> String {
     if directive.is_empty() {
         return prompt.to_owned();
     }
-    // Notes prompts begin with `notes::INTRO`, optionally `notes::TEAM_MEMORY`, and `report::ASK`.
-    // Place the directive right after `report::ASK` so `Prompt::for_memory` and `notes_asked`
-    // keep matching the prefix cleanly.
-    if let Some(after_intro) = prompt.strip_prefix(notes::INTRO) {
-        let mut prefix_len = notes::INTRO.len();
-        let rest = if let Some(after_mem) = after_intro.strip_prefix(notes::TEAM_MEMORY) {
-            prefix_len += notes::TEAM_MEMORY.len();
-            after_mem
-        } else {
-            after_intro
-        };
-        if rest.starts_with(report::ASK) {
-            prefix_len += report::ASK.len();
-        }
-        let (head, tail) = prompt.split_at(prefix_len);
-        return format!("{head}{directive}\n\n{tail}");
-    }
-
-    // Pipeline and review prompts open with a role paragraph separated by `\n\n`.
-    if let Some(pos) = prompt.find("\n\n") {
-        let split = pos + 2;
-        let (head, tail) = prompt.split_at(split);
-        return format!("{head}{directive}\n\n{tail}");
-    }
-
-    format!("{directive}\n\n{prompt}")
+    let offset = insertion_offset(prompt);
+    let (head, tail) = prompt.split_at(offset);
+    format!("{head}{directive}\n\n{tail}")
 }
 
 /// Convenience helper: computes the directive for `(agent, task, access, available)` and attaches
@@ -282,7 +289,7 @@ pub(crate) fn apply_to_prompt(
     agent: &str,
     task: SkillTask,
     access: SkillAccess,
-    available: &[AvailableCommand],
+    available: Option<&[AvailableCommand]>,
 ) -> String {
     match directive(agent, task, access, available) {
         Some(dir) => attach_to_prompt(prompt, &dir),
@@ -311,19 +318,15 @@ pub(crate) fn replace_directive(prompt: &str, new_directive: Option<&str>) -> St
     }
 }
 
-fn remove_directive(prompt: &str) -> String {
-    // Match at the start of the prompt or at the start of any line (`\nAgent skills: `).
-    let start = if prompt.starts_with(DIRECTIVE_PREFIX) {
-        Some(0)
-    } else {
-        prompt
-            .find(&format!("\n{DIRECTIVE_PREFIX}"))
-            .map(|idx| idx + 1)
-    };
-    let Some(start) = start else {
-        return prompt.to_owned();
-    };
+/// Removes an `Agent skills: ...\n\n` paragraph ONLY if it sits at the exact [`insertion_offset`]
+/// slot where Postil places it, so user notes, issue bodies, or PR diffs mentioning
+/// `Agent skills: ` are never altered.
+pub(crate) fn remove_directive(prompt: &str) -> String {
+    let start = insertion_offset(prompt);
     let rest = &prompt[start..];
+    if !rest.starts_with(DIRECTIVE_PREFIX) {
+        return prompt.to_owned();
+    }
     let Some(end_rel) = rest.find("\n\n") else {
         return prompt.to_owned();
     };
@@ -337,12 +340,12 @@ fn remove_directive(prompt: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::notes::Prompt;
+    use crate::settings::TeamMemory;
 
     fn cmd(name: &str) -> AvailableCommand {
         AvailableCommand {
             name: name.to_owned(),
-            description: String::new(),
-            input: None,
         }
     }
 
@@ -353,16 +356,16 @@ mod tests {
                 "Claude",
                 SkillTask::IssueImplement,
                 SkillAccess::ReadWrite,
-                &[]
+                None
             ),
             vec!["simplify", "verify"]
         );
         assert_eq!(
-            resolve_skills("Claude", SkillTask::PrReview, SkillAccess::ReadOnly, &[]),
+            resolve_skills("Claude", SkillTask::PrReview, SkillAccess::ReadOnly, None),
             vec!["code-review", "security-review"]
         );
         assert_eq!(
-            resolve_skills("Claude", SkillTask::Review, SkillAccess::ReadOnly, &[]),
+            resolve_skills("Claude", SkillTask::Review, SkillAccess::ReadOnly, None),
             vec!["code-review"]
         );
 
@@ -371,7 +374,7 @@ mod tests {
                 "Antigravity",
                 SkillTask::IssuePlan,
                 SkillAccess::ReadOnly,
-                &[]
+                None
             ),
             vec!["plan"]
         );
@@ -380,7 +383,7 @@ mod tests {
                 "Antigravity",
                 SkillTask::IssueImplement,
                 SkillAccess::ReadWrite,
-                &[]
+                None
             ),
             vec!["plan"]
         );
@@ -389,13 +392,13 @@ mod tests {
                 "Antigravity",
                 SkillTask::PrReview,
                 SkillAccess::ReadOnly,
-                &[]
+                None
             ),
             Vec::<String>::new()
         );
 
         assert_eq!(
-            resolve_skills("Grok", SkillTask::IssuePlan, SkillAccess::ReadOnly, &[]),
+            resolve_skills("Grok", SkillTask::IssuePlan, SkillAccess::ReadOnly, None),
             vec!["design"]
         );
         assert_eq!(
@@ -403,16 +406,16 @@ mod tests {
                 "Grok",
                 SkillTask::IssueImplement,
                 SkillAccess::ReadWrite,
-                &[]
+                None
             ),
             vec!["implement"]
         );
         assert_eq!(
-            resolve_skills("Grok", SkillTask::PrReview, SkillAccess::ReadOnly, &[]),
+            resolve_skills("Grok", SkillTask::PrReview, SkillAccess::ReadOnly, None),
             vec!["review", "code-review"]
         );
         assert_eq!(
-            resolve_skills("Grok", SkillTask::Review, SkillAccess::ReadWrite, &[]),
+            resolve_skills("Grok", SkillTask::Review, SkillAccess::ReadWrite, None),
             vec!["code-review"]
         );
 
@@ -422,14 +425,25 @@ mod tests {
                 "Fake",
                 SkillTask::IssueImplement,
                 SkillAccess::ReadWrite,
-                &[]
+                None
             ),
             Vec::<String>::new()
         );
     }
 
     #[test]
-    fn live_available_commands_filter_and_discover_custom_skills() {
+    fn live_available_commands_filter_discover_and_respect_explicit_empty_list() {
+        // Explicit empty command snapshot means the agent advertised zero commands.
+        assert_eq!(
+            resolve_skills(
+                "Grok",
+                SkillTask::IssueImplement,
+                SkillAccess::ReadWrite,
+                Some(&[])
+            ),
+            Vec::<String>::new()
+        );
+
         // Claude session that only advertises `verify` (not `simplify`):
         let claude_partial = vec![cmd("verify"), cmd("compact")];
         assert_eq!(
@@ -437,7 +451,7 @@ mod tests {
                 "Claude",
                 SkillTask::IssueImplement,
                 SkillAccess::ReadWrite,
-                &claude_partial
+                Some(&claude_partial)
             ),
             vec!["verify"]
         );
@@ -449,7 +463,7 @@ mod tests {
                 "Antigravity",
                 SkillTask::PrReview,
                 SkillAccess::ReadOnly,
-                &agy_custom
+                Some(&agy_custom)
             ),
             vec!["pr-review"]
         );
@@ -461,7 +475,7 @@ mod tests {
                 "Custom",
                 SkillTask::Review,
                 SkillAccess::ReadOnly,
-                &namespaced
+                Some(&namespaced)
             ),
             vec!["my-plugin:code-review"]
         );
@@ -469,7 +483,7 @@ mod tests {
 
     #[test]
     fn pr_review_and_read_only_directives_forbid_edits_and_direct_github_writes() {
-        let grok_pr = directive("Grok", SkillTask::PrReview, SkillAccess::ReadOnly, &[]).unwrap();
+        let grok_pr = directive("Grok", SkillTask::PrReview, SkillAccess::ReadOnly, None).unwrap();
         assert!(
             grok_pr.contains("`/review` and `/code-review`"),
             "{grok_pr}"
@@ -478,7 +492,7 @@ mod tests {
         assert!(grok_pr.contains("GitHub"), "{grok_pr}");
 
         let claude_review =
-            directive("Claude", SkillTask::Review, SkillAccess::ReadOnly, &[]).unwrap();
+            directive("Claude", SkillTask::Review, SkillAccess::ReadOnly, None).unwrap();
         assert!(claude_review.contains("`/code-review`"), "{claude_review}");
         assert!(
             claude_review.contains("Do NOT edit any files"),
@@ -488,11 +502,24 @@ mod tests {
 
     #[test]
     fn attach_strip_and_replace_preserve_notes_intro_and_memory() {
-        let base = format!("{}{}[N1] src/a.rs:1\nfix it\n", notes::INTRO, report::ASK);
-        let dir = directive("Grok", SkillTask::Implement, SkillAccess::ReadWrite, &[]).unwrap();
+        let base = format!("{}{}\n[N1] src/a.rs:1\nfix it\n", notes::INTRO, report::ASK);
+        let dir = directive("Grok", SkillTask::Implement, SkillAccess::ReadWrite, None).unwrap();
         let with_skill = attach_to_prompt(&base, &dir);
         assert!(with_skill.starts_with(notes::INTRO));
         assert!(with_skill.contains("Agent skills: Load and follow your `/implement` skill"));
+
+        // `Prompt::for_memory(TeamMemory::On)` still inserts `TEAM_MEMORY` right after `INTRO`
+        // and `remove_directive` still strips the directive cleanly afterward.
+        let with_mem = Prompt {
+            text: with_skill.clone(),
+            files: Vec::new(),
+        }
+        .for_memory(TeamMemory::On);
+        assert!(with_mem.text.starts_with(notes::INTRO));
+        assert!(with_mem.text.contains(notes::TEAM_MEMORY));
+        let stripped_after_mem = remove_directive(&with_mem.text);
+        assert!(!stripped_after_mem.contains(DIRECTIVE_PREFIX));
+        assert!(stripped_after_mem.contains(notes::TEAM_MEMORY));
 
         // `notes_asked`-style stripping recovers the note text cleanly.
         let rest = with_skill
@@ -500,14 +527,14 @@ mod tests {
             .and_then(|s| s.strip_prefix(report::ASK))
             .map(strip_directive)
             .unwrap();
-        assert_eq!(rest, "[N1] src/a.rs:1\nfix it\n");
+        assert_eq!(rest, "\n[N1] src/a.rs:1\nfix it\n");
 
         // Replacing with `None` restores the exact base prompt.
         assert_eq!(replace_directive(&with_skill, None), base);
 
         // Replacing with another directive swaps it cleanly without duplication.
         let claude_dir =
-            directive("Claude", SkillTask::Implement, SkillAccess::ReadWrite, &[]).unwrap();
+            directive("Claude", SkillTask::Implement, SkillAccess::ReadWrite, None).unwrap();
         let swapped = replace_directive(&with_skill, Some(&claude_dir));
         assert!(!swapped.contains("`/implement`"));
         assert!(swapped.contains("`/simplify` and `/verify`"));
@@ -515,9 +542,26 @@ mod tests {
     }
 
     #[test]
+    fn remove_directive_never_deletes_user_content_mentioning_agent_skills() {
+        let note_prompt = format!(
+            "{}{}\n[N1] docs/readme.md:1\nAgent skills: document how they work\n\nMore details.\n",
+            notes::INTRO,
+            report::ASK
+        );
+        assert_eq!(remove_directive(&note_prompt), note_prompt);
+
+        let pr_prompt = "You are reviewing a GitHub Pull Request.\n\nGitHub Pull Request #100\n\nAgent skills: user text inside PR body\n\nDiff follows.\n";
+        assert_eq!(remove_directive(pr_prompt), pr_prompt);
+        let dir = directive("Claude", SkillTask::PrReview, SkillAccess::ReadOnly, None).unwrap();
+        let with_dir = replace_directive(pr_prompt, Some(&dir));
+        assert!(with_dir.contains("Agent skills: user text inside PR body"));
+        assert_eq!(replace_directive(&with_dir, None), pr_prompt);
+    }
+
+    #[test]
     fn attach_and_replace_work_on_pipeline_and_review_prompts() {
         let base = "You are the last reviewer of work another coding agent did in this repository.\n\nThe findings:\nF1: bug\n";
-        let dir = directive("Claude", SkillTask::Review, SkillAccess::ReadWrite, &[]).unwrap();
+        let dir = directive("Claude", SkillTask::Review, SkillAccess::ReadWrite, None).unwrap();
         let attached = attach_to_prompt(base, &dir);
         assert!(attached.starts_with("You are the last reviewer"));
         assert!(attached.contains(
@@ -525,5 +569,41 @@ mod tests {
         ));
         assert!(attached.ends_with("The findings:\nF1: bug\n"));
         assert_eq!(replace_directive(&attached, None), base);
+    }
+
+    #[test]
+    fn pipeline_stage_mapping_covers_issue_and_pr_workflows() {
+        assert_eq!(
+            for_pipeline_stage(WorkKind::Issue, StageKind::Plan, true),
+            (SkillTask::IssuePlan, SkillAccess::ReadOnly)
+        );
+        assert_eq!(
+            for_pipeline_stage(WorkKind::Issue, StageKind::PlanJudge, true),
+            (SkillTask::IssuePlan, SkillAccess::ReadOnly)
+        );
+        assert_eq!(
+            for_pipeline_stage(WorkKind::Issue, StageKind::Implement, false),
+            (SkillTask::IssueImplement, SkillAccess::ReadWrite)
+        );
+        assert_eq!(
+            for_pipeline_stage(WorkKind::Issue, StageKind::ReviewPropose, true),
+            (SkillTask::Review, SkillAccess::ReadOnly)
+        );
+        assert_eq!(
+            for_pipeline_stage(WorkKind::Issue, StageKind::ReviewJudge, false),
+            (SkillTask::Review, SkillAccess::ReadWrite)
+        );
+        assert_eq!(
+            for_pipeline_stage(WorkKind::PullRequest, StageKind::Plan, true),
+            (SkillTask::PrReview, SkillAccess::ReadOnly)
+        );
+        assert_eq!(
+            for_pipeline_stage(WorkKind::PullRequest, StageKind::ReviewPropose, true),
+            (SkillTask::PrReview, SkillAccess::ReadOnly)
+        );
+        assert_eq!(
+            for_pipeline_stage(WorkKind::PullRequest, StageKind::ReviewJudge, true),
+            (SkillTask::PrReview, SkillAccess::ReadOnly)
+        );
     }
 }

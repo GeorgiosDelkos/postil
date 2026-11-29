@@ -84,8 +84,8 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::acp::{
-    Agent, ContentBlock, ElicitationReply, Event, Launch, McpServer, Opened, PermissionKind,
-    PermissionOption, StopReason, Stopper, ToolKind, TurnEnd,
+    Agent, AvailableCommand, ContentBlock, ElicitationReply, Event, Launch, McpServer, Opened,
+    PermissionKind, PermissionOption, StopReason, Stopper, ToolKind, TurnEnd,
 };
 use crate::agents::{self, AgentChoice, Scanner};
 use crate::analysis::{self, AnalysisJob, CommitId, Plan, Planned};
@@ -116,6 +116,12 @@ const START_TIMEOUT: Duration = Duration::from_secs(120);
 /// click or a second Escape, short enough that a hung agent is not waited on. The page learns
 /// when from [`RunView`]'s `force_in`.
 const FORCE_AFTER: Duration = Duration::from_secs(3);
+
+/// Bounded wait after `session/new` (outside `slots`) for the agent's initial
+/// `available_commands_update` notification before reconciling skill directives. Agents like
+/// Grok send it before `session/new` returns (0 ms wait); Claude and Antigravity send it
+/// immediately after (~10-30 ms).
+const AVAILABLE_COMMANDS_GRACE: Duration = Duration::from_millis(150);
 
 /// Tells the page that a run changed. In the app it wakes the event loop, which calls the
 /// page; tests count the calls.
@@ -652,7 +658,7 @@ impl Runner {
                 agent_name,
                 SkillTask::Implement,
                 SkillAccess::ReadWrite,
-                &[],
+                None,
             );
         }
         Ok(prompt)
@@ -704,7 +710,7 @@ impl Runner {
             &agent.name,
             SkillTask::Implement,
             SkillAccess::ReadWrite,
-            &[],
+            None,
         );
         let fork = self.repo.head()?.ok_or(Error::NoCommit)?;
         let title = notes::body(&self.repo, &ids[0])?;
@@ -1526,7 +1532,7 @@ impl Runner {
             (review::propose_prompt(&chain.work), SkillAccess::ReadOnly)
         };
         let text =
-            skills::apply_to_prompt(&base_text, &reviewer.name, SkillTask::Review, access, &[]);
+            skills::apply_to_prompt(&base_text, &reviewer.name, SkillTask::Review, access, None);
         let content = Content {
             notes: chain.notes.clone(),
             prompt: Prompt {
@@ -2739,6 +2745,12 @@ impl Runner {
                 slot.agent = Held::Starting(starting.stopper());
             }
             let opened = starting.open_session(pending.agent.model.as_deref());
+            let available_commands = match (&opened, pending.skill_task) {
+                (Ok(opened), Some(_)) => opened
+                    .agent
+                    .wait_available_commands(AVAILABLE_COMMANDS_GRACE),
+                _ => None,
+            };
 
             let mut slots = runner.slots();
             if slots.let_go(&id, generation) {
@@ -2755,7 +2767,13 @@ impl Runner {
                     failed(&error);
                 }
                 Ok(opened) => {
-                    Self::finish_opened_session(slot, pending, opened, !servers.is_empty());
+                    Self::finish_opened_session(
+                        slot,
+                        pending,
+                        opened,
+                        !servers.is_empty(),
+                        available_commands.as_deref(),
+                    );
                 }
             }
             drop(slots);
@@ -2776,7 +2794,13 @@ impl Runner {
     }
 
     /// Starts a newly opened ACP session on `slot`, recording any team-memory refusal notice.
-    fn finish_opened_session(slot: &mut Slot, pending: Pending, opened: Opened, had_servers: bool) {
+    fn finish_opened_session(
+        slot: &mut Slot,
+        pending: Pending,
+        opened: Opened,
+        had_servers: bool,
+        available_commands: Option<&[AvailableCommand]>,
+    ) {
         let Opened {
             agent,
             servers_refused,
@@ -2793,12 +2817,9 @@ impl Runner {
             );
         }
         let mut prompt = pending.prompt.for_memory(given);
-        if let Some((task, access)) = pending.skill_task {
-            let available = agent.available_commands();
-            if !available.is_empty() {
-                let updated = skills::directive(&pending.agent.name, task, access, &available);
-                prompt.text = skills::replace_directive(&prompt.text, updated.as_deref());
-            }
+        if let (Some((task, access)), Some(available)) = (pending.skill_task, available_commands) {
+            let updated = skills::directive(&pending.agent.name, task, access, Some(available));
+            prompt.text = skills::replace_directive(&prompt.text, updated.as_deref());
         }
         begin(
             &agent,
@@ -2948,7 +2969,7 @@ impl Runner {
             &pending.agent.name,
             SkillTask::Review,
             SkillAccess::ReadOnly,
-            &[],
+            None,
         );
     }
 
@@ -3724,10 +3745,13 @@ fn thread_so_far(thread: &[Arc<Run>], mode: Mode) -> String {
     });
     for run in thread {
         let state = run.state();
-        // Without the line about team memory, an instruction to that agent, which this one
-        // may not have.
+        // Without the line about team memory or the previous agent's skill directive, which are
+        // instructions to that agent and may not apply to this one.
         let asked = state.header.follow_up.as_ref().map_or_else(
-            || notes::without_team_memory(&state.header.prompt),
+            || {
+                let without_skills = skills::remove_directive(&state.header.prompt);
+                notes::without_team_memory(&without_skills)
+            },
             |follow_up| follow_up.text.clone(),
         );
         write!(

@@ -27,6 +27,7 @@ use serde_json::Value;
 
 use crate::notes;
 use crate::report::{self, Report, Risk, Step};
+use crate::skills;
 
 /// Where a review run stands: it reviews run `of` as reviewer `reviewer` (from 1) of `reviewers`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -353,7 +354,8 @@ fn rated_low(text: &mut String, work: &Work) {
 /// memory ([`notes::without_team_memory`]): an instruction to the author, which a reviewer may
 /// read as its own whether or not it has team memory.
 fn context(text: &mut String, work: &Work) {
-    let notes = notes::without_team_memory(&work.prompt)
+    let stripped = skills::remove_directive(&work.prompt);
+    let notes = notes::without_team_memory(&stripped)
         .replace(report::ASK, "")
         .replace(report::ASK_AGAIN, "");
     write!(
@@ -827,6 +829,23 @@ mod tests {
             assert!(!quoted.contains("end your reply with"), "{quoted}");
         }
         assert!(propose_prompt(&work()).contains("Address every note.\n\n[N1]"));
+        let authored_with_skill = Work {
+            prompt: skills::apply_to_prompt(
+                &format!(
+                    "{}{}\n[N1] src/a.rs:2\n> one();\nrename one\n",
+                    notes::INTRO,
+                    report::ASK,
+                ),
+                "Grok",
+                skills::SkillTask::Implement,
+                skills::SkillAccess::ReadWrite,
+                None,
+            ),
+            ..work()
+        };
+        let reviewed = propose_prompt(&authored_with_skill);
+        assert!(!reviewed.contains("Agent skills:"), "{reviewed}");
+        assert!(reviewed.contains("[N1] src/a.rs:2"), "{reviewed}");
 
         let no_report = Work {
             report: None,
