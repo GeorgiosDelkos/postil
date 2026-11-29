@@ -36,6 +36,11 @@ export function planGateView({
   let lastGateKey = null;
   let lastRenderedGateSig = null;
   let syncSeq = 0;
+  const changeListeners = new Set();
+
+  function notifyChange() {
+    for (const listener of changeListeners) listener(pipelines);
+  }
 
   async function fetchJson(route, init) {
     const response = await fetch(route, init);
@@ -170,6 +175,7 @@ export function planGateView({
   }
 
   function render() {
+    notifyChange();
     const pipeline = current();
     if (!pipeline) {
       stripEl.hidden = true;
@@ -464,6 +470,11 @@ export function planGateView({
   return {
     sync,
     current,
+    pipelines: () => pipelines,
+    onChange(listener) {
+      changeListeners.add(listener);
+      return () => changeListeners.delete(listener);
+    },
     select(id) {
       dismissedIds.delete(id);
       activeId = id;

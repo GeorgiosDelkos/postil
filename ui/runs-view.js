@@ -1,0 +1,1453 @@
+// The dedicated Runs main view: a full-canvas 2-pane session overview and handling surface
+// for active & historical runs, lane pipelines, permissions, questions, plan gates, worktree
+// threads, and follow-ups.
+//
+// Builds its 2-pane shell, search input, and follow-up box once so streaming updates never
+// drop focus, caret position, draft text, or scroll offsets.
+
+import { fillMarkdown, reviewSection } from "./dialog-parts.js";
+import { actOnSecondClick, agentLogoIcon, el, postilCheckbox, statusIcon, uiIcon } from "./dom.js";
+import { laneLabel } from "./hub.js";
+import { shortPlace } from "./note-place.js";
+import { BIG_STEP, STEP } from "./panes.js";
+import { keptQuestion } from "./question-form.js";
+import {
+  RUNS_PANE_DEFAULTS,
+  collectAttentionItems,
+  collectRunThreads,
+  collectSessionSummary,
+  dragRunsPane,
+  filterRunsAndPipelines,
+  fitRunsPanes,
+  isPipelineActive,
+  resetRunsPane,
+  stepRunsPane,
+} from "./runs-overview.js";
+import {
+  elapsed,
+  evidence,
+  foldRun,
+  iconKind,
+  isLive,
+  keyFor,
+  openPermission,
+  openQuestion,
+  permissionKeys,
+  statusLine,
+  statusWord,
+  toolRow,
+  worstEvidence,
+} from "./run.js";
+import {
+  noteStatus,
+  planProgress,
+  replyShown,
+  reportOf,
+  reviewKey,
+  reviewOf,
+  threadKey,
+  threadOf,
+} from "./status.js";
+
+const RUNS_LAYOUT_KEY = "postil.runs.layout";
+
+const CHECK_MARKS = { failed: "×", "not-seen": "?", stale: "~", unfinished: "…", passed: "✓" };
+const CHECK_TITLES = {
+  failed: "A check the agent claims failed in the log",
+  "not-seen": "A check the agent claims is not in the log",
+  stale: "A check passed, then a file was edited after it",
+  unfinished: "A check the agent claims had not ended",
+  passed: "Every check the agent claims passed in the log",
+};
+const CHECK_WORDS = {
+  passed: "passed",
+  failed: "failed",
+  stale: "passed, an edit after it",
+  unfinished: "unfinished",
+  "not-seen": "not seen in the log",
+};
+const STAGE_TO_STATUS_ICON = {
+  completed: "resolved",
+  running: "working",
+  failed: "failed",
+  skipped: "silent",
+  pending: "pending",
+};
+
+const FILTERS = [
+  { id: "all", label: "All" },
+  { id: "live", label: "Live" },
+  { id: "attention", label: "Needs you" },
+  { id: "pipelines", label: "Pipelines" },
+  { id: "completed", label: "Completed" },
+];
+
+function loadRunsLayout() {
+  try {
+    const raw = localStorage.getItem(RUNS_LAYOUT_KEY);
+    if (!raw) return { ...RUNS_PANE_DEFAULTS };
+    const parsed = JSON.parse(raw);
+    const list = Number(parsed?.list);
+    return { list: Number.isFinite(list) ? list : RUNS_PANE_DEFAULTS.list };
+  } catch {
+    return { ...RUNS_PANE_DEFAULTS };
+  }
+}
+
+function saveRunsLayout(layout) {
+  try {
+    localStorage.setItem(RUNS_LAYOUT_KEY, JSON.stringify(layout));
+  } catch {
+    // Ignore storage quota / privacy mode errors.
+  }
+}
+
+const checksCache = new WeakMap();
+function checksOf(turn) {
+  if (!turn?.entries) return null;
+  if (checksCache.has(turn.entries)) return checksCache.get(turn.entries);
+  const report = reportOf(turn)?.report;
+  const result = report ? worstEvidence(evidence(report, foldRun(turn.entries).items)) : null;
+  checksCache.set(turn.entries, result);
+  return result;
+}
+
+function pipelineStatusLabel(status) {
+  if (status === "awaitingGate") return "Plan Gate";
+  if (status === "running") return "Working";
+  if (status === "completed") return "Completed";
+  if (status === "failed") return "Failed";
+  return "Stopped";
+}
+
+function hasBeforeSnapshot(run) {
+  return Boolean(
+    run?.entries?.some((entry) => entry.kind === "snapshot" && entry.point === "before"),
+  );
+}
+
+export function runsView({
+  viewEl,
+  runs,
+  pipelineGate,
+  noteOf,
+  openNote,
+  openFile,
+  reviewers,
+  showChanges,
+  changeMapState,
+  showChangeMap,
+  openPrReview,
+  openHub,
+  openWorkspace,
+  repoRoot,
+  onError,
+}) {
+  const ui = {
+    shown: false,
+    filter: "all",
+    query: "",
+    // `{ kind: "pipeline" | "run", id: string } | null`
+    selected: null,
+    layout: loadRunsLayout(),
+    dom: null,
+    listDigest: null,
+    detailDigest: null,
+    clock: null,
+    // Kept question form and follow-up box so streaming never drops user input.
+    asking: null,
+    followDrafts: new Map(),
+    followSending: new Set(),
+    // Plan Gate inline state keyed by pipeline id.
+    gateState: new Map(),
+    gateBusy: false,
+  };
+
+  function ensureShell() {
+    if (ui.dom) return;
+
+    const shell = el("div", "runs-shell");
+
+    // Left pane: session overview, filters, attention items, pipelines & threads list
+    const listPane = el("section", "pane runs-list-pane");
+    const listHeader = el("header", "pane-header");
+    listHeader.setAttribute("data-drag", "");
+    const listTitle = el("span", "hub-pane-title", "Runs");
+    const listMeta = el("span", "meta");
+    const refreshBtn = el("button", "icon-button");
+    refreshBtn.type = "button";
+    refreshBtn.title = "Refresh runs and pipelines";
+    refreshBtn.setAttribute("aria-label", "Refresh runs and pipelines");
+    refreshBtn.append(uiIcon("refresh"));
+    refreshBtn.addEventListener("click", () => {
+      void Promise.all([runs.sync(), pipelineGate.sync()]);
+    });
+    const listHeaderRight = el("div", "runs-header-right");
+    listHeaderRight.append(listMeta, refreshBtn);
+    listHeader.append(listTitle, listHeaderRight);
+
+    const summaryBar = el("div", "runs-summary-strip");
+    const filterBar = el("div", "runs-filter-bar");
+    const filterTabs = el("div", "runs-filter-tabs");
+    const filterButtons = new Map();
+    for (const item of FILTERS) {
+      const btn = el("button", "runs-filter-btn", item.label);
+      btn.type = "button";
+      btn.dataset.filter = item.id;
+      btn.addEventListener("click", () => {
+        ui.filter = item.id;
+        syncFilterButtons();
+        ui.listDigest = null;
+        render();
+      });
+      filterButtons.set(item.id, btn);
+      filterTabs.append(btn);
+    }
+
+    const searchInput = el("input", "field runs-search");
+    searchInput.type = "search";
+    searchInput.placeholder = "Filter runs, agents, notes, pipelines…";
+    searchInput.setAttribute("aria-label", "Filter runs and pipelines");
+    searchInput.addEventListener("input", () => {
+      ui.query = searchInput.value;
+      ui.listDigest = null;
+      render();
+    });
+    filterBar.append(filterTabs, searchInput);
+
+    const listBody = el("div", "runs-list-body");
+    listPane.append(listHeader, summaryBar, filterBar, listBody);
+
+    // Resizable divider
+    const divider = el("div", "hub-divider");
+    divider.setAttribute("role", "separator");
+    divider.setAttribute("aria-orientation", "vertical");
+    divider.setAttribute("aria-label", "Runs list width");
+    divider.tabIndex = 0;
+    divider.title = "Drag to resize · double-click to reset";
+    divider.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      divider.classList.add("active");
+      document.body.classList.add("resizing");
+      const onMove = (moveEvent) => {
+        const rect = shell.getBoundingClientRect();
+        ui.layout = dragRunsPane(ui.layout, moveEvent.clientX - rect.left, rect.width);
+        applyLayout();
+      };
+      const onUp = () => {
+        divider.classList.remove("active");
+        document.body.classList.remove("resizing");
+        saveRunsLayout(ui.layout);
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
+    divider.addEventListener("dblclick", () => {
+      ui.layout = resetRunsPane();
+      applyLayout();
+      saveRunsLayout(ui.layout);
+    });
+    divider.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      const step = event.shiftKey ? BIG_STEP : STEP;
+      const delta = event.key === "ArrowRight" ? step : -step;
+      const rect = shell.getBoundingClientRect();
+      ui.layout = stepRunsPane(ui.layout, delta, rect.width);
+      applyLayout();
+      saveRunsLayout(ui.layout);
+    });
+
+    // Right pane: full session / run / pipeline detail
+    const detailPane = el("section", "pane runs-detail-pane");
+    const detailHeader = el("header", "pane-header runs-detail-header");
+    detailHeader.setAttribute("data-drag", "");
+    const detailBody = el("div", "runs-detail-body");
+    const detailFooter = el("footer", "runs-detail-footer");
+    detailFooter.hidden = true;
+    detailPane.append(detailHeader, detailBody, detailFooter);
+
+    shell.append(listPane, divider, detailPane);
+    viewEl.replaceChildren(shell);
+
+    ui.dom = {
+      shell,
+      listMeta,
+      summaryBar,
+      filterButtons,
+      searchInput,
+      listBody,
+      detailHeader,
+      detailBody,
+      detailFooter,
+    };
+    syncFilterButtons();
+    applyLayout();
+  }
+
+  function syncFilterButtons() {
+    if (!ui.dom) return;
+    for (const [id, btn] of ui.dom.filterButtons) {
+      btn.classList.toggle("active", ui.filter === id);
+      btn.setAttribute("aria-pressed", String(ui.filter === id));
+    }
+  }
+
+  function applyLayout() {
+    if (!ui.dom) return;
+    const width = ui.dom.shell.getBoundingClientRect().width || window.innerWidth - 48;
+    const fitted = fitRunsPanes(ui.layout, width);
+    ui.dom.shell.style.setProperty("--runs-list-width", `${fitted.list}px`);
+  }
+
+  window.addEventListener("resize", () => {
+    if (ui.shown) applyLayout();
+  });
+
+  function gatherData() {
+    const pipelines = pipelineGate.pipelines();
+    const liveRuns = runs.liveRuns();
+    const knownViews = runs.knownViews();
+    const threads = collectRunThreads({
+      ids: runs.ids(),
+      run: runs.run(),
+      byId: runs.byId,
+      knownViews,
+      liveRuns,
+      liveThread: runs.liveThread,
+      failure: runs.failure,
+    });
+    const attention = collectAttentionItems({ liveRuns, pipelines });
+    const summary = collectSessionSummary({ liveRuns, pipelines, threads });
+    return { pipelines, liveRuns, knownViews, threads, attention, summary };
+  }
+
+  function resolveSelection(filteredPipelines, filteredThreads, allPipelines, allThreads) {
+    if (ui.selected?.kind === "pipeline") {
+      if (allPipelines.some((p) => p.id === ui.selected.id)) return ui.selected;
+    } else if (ui.selected?.kind === "run") {
+      if (allThreads.some((t) => t.id === ui.selected.id) || runs.byId(ui.selected.id)) {
+        return ui.selected;
+      }
+    }
+    const activePipe = filteredPipelines.find(isPipelineActive);
+    if (activePipe) return { kind: "pipeline", id: activePipe.id };
+    const liveThread = filteredThreads.find((t) => t.live);
+    if (liveThread) return { kind: "run", id: liveThread.id };
+    if (filteredPipelines.length > 0) return { kind: "pipeline", id: filteredPipelines[0].id };
+    if (filteredThreads.length > 0) return { kind: "run", id: filteredThreads[0].id };
+    return null;
+  }
+
+  function render() {
+    if (!ui.shown) return;
+    ensureShell();
+    const { pipelines, liveRuns, knownViews, threads, attention, summary } = gatherData();
+    const filtered = filterRunsAndPipelines({
+      pipelines,
+      threads,
+      filter: ui.filter,
+      query: ui.query,
+    });
+    ui.selected = resolveSelection(filtered.pipelines, filtered.threads, pipelines, threads);
+
+    renderListPane(summary, attention, filtered);
+    renderDetailPane(pipelines, threads, liveRuns, knownViews);
+    syncClock(liveRuns.length > 0);
+  }
+
+  function syncClock(hasLive) {
+    if (!hasLive || !ui.shown) {
+      clearInterval(ui.clock);
+      ui.clock = null;
+      return;
+    }
+    if (!ui.clock) {
+      ui.clock = setInterval(() => {
+        if (!ui.shown || document.hidden) return;
+        const timeEl = ui.dom?.detailHeader?.querySelector(".runs-live-elapsed");
+        if (!timeEl) return;
+        const startedAt = Number(timeEl.dataset.startedAt);
+        if (Number.isFinite(startedAt)) {
+          timeEl.textContent = elapsed(Date.now() / 1000 - startedAt);
+        }
+      }, 1000);
+    }
+  }
+
+  function renderListPane(summary, attention, filtered) {
+    const { listMeta, summaryBar, listBody } = ui.dom;
+    listMeta.textContent =
+      summary.liveCount > 0
+        ? `${summary.liveCount} live · ${summary.threadCount + summary.pipelineCount} total`
+        : `${summary.threadCount + summary.pipelineCount} total`;
+
+    const listDigest = JSON.stringify([
+      ui.filter,
+      ui.query,
+      ui.selected,
+      summary,
+      attention.map((a) => [a.key, a.kind, a.title ?? a.permission?.title ?? a.question?.message]),
+      filtered.pipelines.map((p) => [
+        p.id,
+        p.status,
+        p.lane,
+        p.number,
+        p.title,
+        (p.stages ?? []).map((s) => `${s.index}:${s.status}`),
+      ]),
+      filtered.threads.map((t) => [
+        t.id,
+        t.latest?.id,
+        t.latest?.status,
+        t.latest ? statusWord(t.latest) : t.problem,
+        t.live,
+        t.needsAttention,
+        t.followUpCount,
+        checksOf(t.latest),
+      ]),
+    ]);
+    if (listDigest === ui.listDigest) return;
+    ui.listDigest = listDigest;
+
+    // Session overview stat strip
+    const stats = [
+      {
+        id: "live",
+        label: "Live",
+        value: `${summary.liveCount}/${summary.maxLive}`,
+        tone: summary.liveCount > 0 ? "busy" : "idle",
+      },
+      {
+        id: "attention",
+        label: "Needs you",
+        value: String(summary.attentionCount),
+        tone: summary.attentionCount > 0 ? "attention" : "idle",
+      },
+      {
+        id: "pipelines",
+        label: "Pipelines",
+        value: String(summary.pipelineCount),
+        tone: summary.activePipelineCount > 0 ? "accent" : "idle",
+      },
+      {
+        id: "all",
+        label: "Threads",
+        value: String(summary.threadCount),
+        tone: "idle",
+      },
+    ];
+    summaryBar.replaceChildren(
+      ...stats.map((stat) => {
+        const btn = el("button", `runs-stat tone-${stat.tone}`);
+        btn.type = "button";
+        btn.classList.toggle("active", ui.filter === stat.id);
+        btn.append(
+          el("span", "runs-stat-value", stat.value),
+          el("span", "runs-stat-label", stat.label),
+        );
+        btn.addEventListener("click", () => {
+          ui.filter = stat.id;
+          syncFilterButtons();
+          ui.listDigest = null;
+          render();
+        });
+        return btn;
+      }),
+    );
+
+    const children = [];
+
+    // Pinned Needs Attention items
+    if (attention.length > 0 && ui.filter !== "completed") {
+      children.push(
+        el("div", "runs-section-head tone-attention", `Needs you · ${attention.length}`),
+      );
+      for (const item of attention) {
+        children.push(renderAttentionCard(item));
+      }
+    }
+
+    // Pipelines section
+    if (filtered.pipelines.length > 0) {
+      children.push(el("div", "runs-section-head", `Pipelines · ${filtered.pipelines.length}`));
+      for (const pipeline of filtered.pipelines) {
+        children.push(renderPipelineCard(pipeline));
+      }
+    }
+
+    // Run threads section
+    if (filtered.threads.length > 0) {
+      children.push(el("div", "runs-section-head", `Run Threads · ${filtered.threads.length}`));
+      for (const thread of filtered.threads) {
+        children.push(renderThreadCard(thread));
+      }
+    }
+
+    if (children.length === 0) {
+      const empty = el("div", "runs-empty-list");
+      const msg =
+        ui.query.trim() || ui.filter !== "all"
+          ? "No runs or pipelines match this filter."
+          : "No runs in this repository yet. Send margin notes from Code or launch a lane from Hub.";
+      empty.append(el("p", "empty", msg));
+      if (!ui.query.trim() && ui.filter === "all") {
+        const actions = el("div", "runs-empty-actions");
+        const toCode = el("button", "button", "Go to Files");
+        toCode.type = "button";
+        toCode.addEventListener("click", openWorkspace);
+        const toHub = el("button", "button primary", "Open Hub");
+        toHub.type = "button";
+        toHub.addEventListener("click", openHub);
+        actions.append(toCode, toHub);
+        empty.append(actions);
+      }
+      children.push(empty);
+    }
+
+    listBody.replaceChildren(...children);
+  }
+
+  function renderAttentionCard(item) {
+    if (item.kind === "permission") {
+      const card = el("div", "permission open runs-attention-card");
+      card.append(
+        el("div", "permission-label", `Permission · ${item.run.id} · ${item.run.agent}`),
+        el("div", "permission-title", item.permission.title),
+      );
+      const keys = permissionKeys(item.permission.options);
+      const buttons = el("div", "permission-actions");
+      for (const option of item.permission.options) {
+        const primary = option.kind === "allow_once";
+        const btn = el("button", primary ? "button primary" : "button");
+        btn.type = "button";
+        btn.append(option.name);
+        const key = keyFor(keys, option.id);
+        if (key) btn.append(el("kbd", "", key));
+        btn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          void runs.answer(item.run.id, item.permission.request, option.id);
+        });
+        buttons.append(btn);
+      }
+      card.append(buttons);
+      card.addEventListener("click", () =>
+        selectItem("run", runs.liveThread(item.run.id) ?? item.run.id),
+      );
+      return card;
+    }
+
+    if (item.kind === "gate") {
+      const btn = el("button", "run-card needs runs-attention-btn");
+      btn.type = "button";
+      btn.append(
+        statusIcon("needs"),
+        el("span", "hub-lane-chip lane-hard", "Plan Gate"),
+        el("span", "run-card-text", item.title),
+        el("span", "run-chevron", "›"),
+      );
+      btn.addEventListener("click", () => selectItem("pipeline", item.pipelineId));
+      return btn;
+    }
+
+    const btn = el("button", "run-card needs runs-attention-btn");
+    btn.type = "button";
+    btn.append(statusIcon("needs"));
+    const logo = agentLogoIcon(item.run.agent);
+    if (logo) btn.append(logo);
+    btn.append(
+      el("span", "run-card-text", `${item.run.agent} asks: ${item.question.message}`),
+      el("span", "run-id", item.run.id),
+      el("span", "run-chevron", "›"),
+    );
+    btn.addEventListener("click", () =>
+      selectItem("run", runs.liveThread(item.run.id) ?? item.run.id),
+    );
+    return btn;
+  }
+
+  function renderPipelineCard(pipeline) {
+    const selected = ui.selected?.kind === "pipeline" && ui.selected.id === pipeline.id;
+    const card = el("button", `runs-card runs-pipeline-card${selected ? " selected" : ""}`);
+    card.type = "button";
+    if (pipeline.status === "running") card.classList.add("is-live");
+    if (pipeline.status === "awaitingGate") card.classList.add("is-gate");
+
+    const top = el("div", "runs-card-top");
+    const kindWord =
+      pipeline.kind === "pullRequest" ? `PR #${pipeline.number}` : `Issue #${pipeline.number}`;
+    top.append(
+      el("span", `hub-lane-chip lane-${pipeline.lane}`, `${laneLabel(pipeline.lane)}`),
+      el("span", "runs-card-kind", kindWord),
+      el("span", `pipeline-status status-${pipeline.status}`, pipelineStatusLabel(pipeline.status)),
+    );
+
+    const title = el("div", "runs-card-title", pipeline.title);
+
+    const stages = el("div", "runs-mini-stages");
+    for (const stage of pipeline.stages ?? []) {
+      const dot = el("span", `runs-mini-stage stage-${stage.status}`);
+      dot.title = `${stage.index + 1}. ${stage.label} (${stage.agent}${stage.model ? ` · ${stage.model}` : ""})`;
+      dot.append(
+        statusIcon(STAGE_TO_STATUS_ICON[stage.status] ?? "pending"),
+        el("span", "", stage.label),
+      );
+      stages.append(dot);
+    }
+
+    card.append(top, title, stages);
+    card.addEventListener("click", () => selectItem("pipeline", pipeline.id));
+    return card;
+  }
+
+  function renderThreadCard(entry) {
+    const selected = ui.selected?.kind === "run" && ui.selected.id === entry.id;
+    const card = el("button", `runs-card runs-thread-card${selected ? " selected" : ""}`);
+    card.type = "button";
+    if (entry.live) card.classList.add("is-live");
+    if (entry.needsAttention) card.classList.add("is-gate");
+
+    if (!entry.root) {
+      card.disabled = true;
+      card.append(
+        el("div", "runs-card-top", ""),
+        el("div", "runs-card-title", `${entry.id} — ${entry.problem ?? "Loading…"}`),
+      );
+      return card;
+    }
+
+    const { root, latest } = entry;
+    const top = el("div", "runs-card-top");
+    const idWrap = el("span", "runs-card-id-group");
+    idWrap.append(statusIcon(iconKind(latest)), el("span", "run-id", root.id));
+    if (entry.followUpCount > 0) {
+      idWrap.append(el("span", "runs-followup-badge", `+${entry.followUpCount}`));
+    }
+    const logo = agentLogoIcon(root.agent);
+    if (logo) idWrap.append(logo);
+    idWrap.append(el("span", "runs-card-agent", root.agent));
+
+    const right = el("span", "runs-card-right");
+    const checks = checksOf(latest);
+    if (checks) {
+      const mark = el("span", `run-evidence tool-state ${checks}`, CHECK_MARKS[checks]);
+      mark.title = CHECK_TITLES[checks];
+      right.append(mark);
+    }
+    right.append(
+      el("span", `run-entry-status tone-${statusLine(latest).tone}`, statusWord(latest)),
+    );
+    top.append(idWrap, right);
+
+    const noteSummary = root.notes?.length
+      ? root.notes
+          .map((id) => {
+            const note = noteOf(id);
+            return note ? `${id} (${shortPlace(note)})` : id;
+          })
+          .join(" · ")
+      : "Standalone session";
+    const sub = el("div", "runs-card-sub", noteSummary);
+
+    card.append(top, sub);
+    card.addEventListener("click", () => selectItem("run", entry.id));
+    return card;
+  }
+
+  function selectItem(kind, id) {
+    ui.selected = { kind, id };
+    ui.listDigest = null;
+    ui.detailDigest = null;
+    render();
+  }
+
+  // ---- Right Pane: Detail & Handling ---------------------------------------------------------
+
+  function renderDetailPane(pipelines, threads, liveRuns, knownViews) {
+    const { detailHeader, detailBody, detailFooter } = ui.dom;
+
+    if (!ui.selected) {
+      const emptySig = "empty";
+      if (ui.detailDigest === emptySig) return;
+      ui.detailDigest = emptySig;
+      detailHeader.replaceChildren(el("span", "hub-pane-title", "Session Overview"));
+      detailFooter.hidden = true;
+      detailFooter.replaceChildren();
+      detailBody.replaceChildren(
+        el(
+          "div",
+          "runs-detail-empty",
+          "Select a pipeline or run thread on the left to inspect its progress, diffs, and actions.",
+        ),
+      );
+      return;
+    }
+
+    if (ui.selected.kind === "pipeline") {
+      const pipeline = pipelines.find((p) => p.id === ui.selected.id);
+      if (!pipeline) return;
+      renderPipelineDetail(pipeline);
+      return;
+    }
+
+    const view = runs.byId(ui.selected.id);
+    if (!view) {
+      const loadSig = `loading:${ui.selected.id}`;
+      if (ui.detailDigest === loadSig) return;
+      ui.detailDigest = loadSig;
+      detailHeader.replaceChildren(el("span", "hub-pane-title", ui.selected.id));
+      detailFooter.hidden = true;
+      detailBody.replaceChildren(el("div", "empty", "Loading run…"));
+      return;
+    }
+    renderRunDetail(view, liveRuns, knownViews);
+  }
+
+  function gateStateFor(pipeline) {
+    const key = `${pipeline.id}:${pipeline.status}:${pipeline.stages?.find((s) => s.kind === "planJudge")?.runId ?? ""}`;
+    let st = ui.gateState.get(pipeline.id);
+    if (!st || st.key !== key) {
+      st = {
+        key,
+        checked: new Set(pipeline.acceptedProposals ?? []),
+        extra: pipeline.extraInstructions ?? "",
+        feedback: "",
+      };
+      ui.gateState.set(pipeline.id, st);
+    }
+    return st;
+  }
+
+  async function postGate(route, body) {
+    if (ui.gateBusy) return;
+    ui.gateBusy = true;
+    ui.detailDigest = null;
+    render();
+    try {
+      const response = await fetch(route, { method: "POST", body: JSON.stringify(body) });
+      if (!response.ok) throw new Error(await response.text());
+      await Promise.all([runs.sync(), pipelineGate.sync()]);
+    } catch (error) {
+      onError(String(error?.message ?? error));
+    } finally {
+      ui.gateBusy = false;
+      ui.detailDigest = null;
+      render();
+    }
+  }
+
+  function renderPipelineDetail(pipeline) {
+    const { detailHeader, detailBody, detailFooter } = ui.dom;
+    const sig = JSON.stringify([
+      "pipeline",
+      pipeline.id,
+      pipeline.status,
+      pipeline.stages,
+      pipeline.plan,
+      pipeline.planJudge,
+      pipeline.findings,
+      pipeline.prReviewSubmitted,
+      ui.gateBusy,
+    ]);
+    if (sig === ui.detailDigest) return;
+    ui.detailDigest = sig;
+
+    const kindWord =
+      pipeline.kind === "pullRequest" ? `PR #${pipeline.number}` : `Issue #${pipeline.number}`;
+    const titleGroup = el("div", "runs-detail-title-group");
+    titleGroup.append(
+      el("span", `hub-lane-chip lane-${pipeline.lane}`, `${laneLabel(pipeline.lane)} Lane`),
+      uiIcon(pipeline.kind === "pullRequest" ? "pr" : "issue", "hub-meta-icon"),
+      el("span", "hub-pane-title", `${kindWord}: ${pipeline.title}`),
+      el("span", `pipeline-status status-${pipeline.status}`, pipelineStatusLabel(pipeline.status)),
+    );
+
+    const actions = el("div", "runs-detail-actions");
+    if (pipeline.kind === "issue" && pipeline.implementRunId) {
+      const lastStageWithRun = [...(pipeline.stages ?? [])]
+        .reverse()
+        .find((s) => s.runId && !s.readOnly);
+      const toId = lastStageWithRun?.runId ?? pipeline.implementRunId;
+      const diffBtn = el("button", "button", "Walkthrough");
+      diffBtn.type = "button";
+      diffBtn.addEventListener("click", () => showChanges(pipeline.implementRunId, toId));
+      actions.append(diffBtn);
+    }
+    if (pipeline.kind === "pullRequest") {
+      const prBtn = el("button", "button primary", "PR Review & Submit");
+      prBtn.type = "button";
+      prBtn.addEventListener("click", () => openPrReview(pipeline));
+      actions.append(prBtn);
+    }
+    detailHeader.replaceChildren(titleGroup, actions);
+    detailFooter.hidden = true;
+    detailFooter.replaceChildren();
+
+    const sections = [];
+
+    // Stages breakdown
+    const stagesSec = el("section", "runs-detail-section");
+    stagesSec.append(el("div", "hub-subhead", `Pipeline Stages (${pipeline.stages?.length ?? 0})`));
+    const stageGrid = el("div", "runs-stage-grid");
+    for (const stage of pipeline.stages ?? []) {
+      const row = el("button", `runs-stage-card stage-${stage.status}`);
+      row.type = "button";
+      row.disabled = !stage.runId;
+      const top = el("div", "runs-stage-card-top");
+      top.append(
+        statusIcon(STAGE_TO_STATUS_ICON[stage.status] ?? "pending"),
+        el("span", "runs-stage-label", `${stage.index + 1}. ${stage.label}`),
+        el("span", "runs-stage-state", stage.status),
+      );
+      const who = el("div", "runs-stage-who");
+      const logo = agentLogoIcon(stage.agent);
+      if (logo) who.append(logo);
+      who.append(el("span", "", `${stage.agent}${stage.model ? ` · ${stage.model}` : ""}`));
+      if (stage.runId) who.append(el("span", "run-id", stage.runId));
+      row.append(top, who);
+      if (stage.error) row.append(el("div", "hub-roster-error", stage.error));
+      if (stage.runId) {
+        row.addEventListener("click", () => runs.openRun(stage.runId));
+      }
+      stageGrid.append(row);
+    }
+    stagesSec.append(stageGrid);
+    sections.push(stagesSec);
+
+    // Inline Plan Gate when awaiting approval
+    if (pipeline.status === "awaitingGate") {
+      sections.push(renderInlinePlanGate(pipeline));
+    }
+
+    // Findings summary when present
+    if (pipeline.findings?.length) {
+      const findSec = el("section", "runs-detail-section");
+      findSec.append(el("div", "hub-subhead", `Findings (${pipeline.findings.length})`));
+      const list = el("div", "runs-findings-list");
+      for (const f of pipeline.findings) {
+        const card = el("div", "runs-finding-card");
+        const head = el("div", "runs-finding-head");
+        const where = f.path ? `${f.path}${f.line ? `:${f.line}` : ""}` : "General";
+        head.append(el("span", "run-id", f.id), el("span", "runs-finding-where", where));
+        if (f.path) {
+          const openBtn = el("button", "button", "Open file");
+          openBtn.type = "button";
+          openBtn.addEventListener("click", () => openFile(f.path));
+          head.append(openBtn);
+        }
+        card.append(head, el("div", "runs-finding-text", f.text));
+        if (f.fix) card.append(el("div", "hub-insp-hint", `Suggested fix: ${f.fix}`));
+        list.append(card);
+      }
+      findSec.append(list);
+      sections.push(findSec);
+    }
+
+    detailBody.replaceChildren(...sections);
+  }
+
+  function renderInlinePlanGate(pipeline) {
+    const st = gateStateFor(pipeline);
+    const wrap = el("section", "runs-detail-section plan-gate-card");
+    const header = el("div", "plan-gate-header");
+    header.append(
+      el("h2", "plan-gate-title", `Plan Approval Gate · Issue #${pipeline.number}`),
+      el("span", "hub-lane-chip lane-hard", "Awaiting Approval"),
+    );
+
+    const grid = el("div", "plan-gate-grid");
+    const planBox = el("section", "plan-box");
+    planBox.append(el("div", "hub-subhead", "Architect Plan"));
+    if (pipeline.plan) {
+      planBox.append(el("p", "plan-summary", pipeline.plan.summary));
+      if (pipeline.plan.approach) planBox.append(el("p", "hub-insp-text", pipeline.plan.approach));
+      if (pipeline.plan.steps?.length) {
+        const ol = el("ol", "plan-steps");
+        for (const step of pipeline.plan.steps) {
+          const li = el("li");
+          if (step.path) li.append(el("code", "plan-path", step.path), " — ");
+          li.append(step.change);
+          ol.append(li);
+        }
+        planBox.append(ol);
+      }
+    } else {
+      planBox.append(
+        el("pre", "hub-insp-desc", pipeline.planReply || "No structured plan captured."),
+      );
+    }
+
+    const judgeBox = el("section", "plan-box");
+    judgeBox.append(el("div", "hub-subhead", "Plan Judge & Proposals"));
+    if (pipeline.planJudge) {
+      judgeBox.append(
+        el("div", "plan-verdict", `Verdict: ${pipeline.planJudge.verdict.toUpperCase()}`),
+      );
+      if (pipeline.planJudge.critique) {
+        judgeBox.append(el("p", "hub-insp-text", pipeline.planJudge.critique));
+      }
+      if (pipeline.planJudge.proposals?.length) {
+        const list = el("div", "proposal-list");
+        for (const prop of pipeline.planJudge.proposals) {
+          const row = el("label", "proposal-item");
+          const cb = postilCheckbox({
+            checked: st.checked.has(prop.id),
+            disabled: ui.gateBusy,
+            ariaLabel: `Include proposal ${prop.id}: ${prop.title}`,
+            onChange: (checked) => {
+              if (checked) st.checked.add(prop.id);
+              else st.checked.delete(prop.id);
+            },
+          });
+          const text = el("div", "proposal-text");
+          text.append(
+            el("div", "proposal-title", `${prop.id} · ${prop.title} (${prop.priority})`),
+            el("div", "hub-insp-hint", prop.detail),
+          );
+          row.append(cb, text);
+          list.append(row);
+        }
+        judgeBox.append(list);
+      }
+    } else {
+      judgeBox.append(el("p", "hub-insp-hint", "Judge produced no structured proposals."));
+    }
+    grid.append(planBox, judgeBox);
+
+    const inputs = el("div", "plan-gate-inputs");
+    const extraLabel = el("label", "plan-gate-field");
+    extraLabel.append(el("span", "hub-subhead", "Extra instructions for Implementer (optional)"));
+    const extraBox = el("textarea", "field");
+    extraBox.rows = 2;
+    extraBox.value = st.extra;
+    extraBox.disabled = ui.gateBusy;
+    extraBox.placeholder = "Any constraints, naming preferences, or scope limits…";
+    extraBox.addEventListener("input", () => {
+      st.extra = extraBox.value;
+    });
+    extraLabel.append(extraBox);
+
+    const revLabel = el("label", "plan-gate-field");
+    revLabel.append(el("span", "hub-subhead", "Or ask Planner to revise (optional)"));
+    const revBox = el("input", "field");
+    revBox.type = "text";
+    revBox.value = st.feedback;
+    revBox.disabled = ui.gateBusy;
+    revBox.placeholder = "Describe what the Planner should rethink…";
+    revBox.addEventListener("input", () => {
+      st.feedback = revBox.value;
+    });
+    revLabel.append(revBox);
+    inputs.append(extraLabel, revLabel);
+
+    const actions = el("div", "plan-gate-actions");
+    const discardBtn = el("button", "button", "Discard Gate");
+    discardBtn.type = "button";
+    discardBtn.disabled = ui.gateBusy;
+    actOnSecondClick(discardBtn, {
+      arm: () => {
+        discardBtn.textContent = "Confirm Discard";
+      },
+      disarm: () => {
+        discardBtn.textContent = "Discard Gate";
+      },
+      act: () => {
+        const root = repoRoot?.();
+        if (!root) return;
+        void postGate("api/lane/gate/discard", { repo: root, pipeline: pipeline.id });
+      },
+    });
+
+    const reviseBtn = el("button", "button", ui.gateBusy ? "Working…" : "Ask Planner to Revise");
+    reviseBtn.type = "button";
+    reviseBtn.disabled = ui.gateBusy;
+    reviseBtn.addEventListener("click", () => {
+      if (!st.feedback.trim()) {
+        onError("Enter feedback for the Planner before requesting a revision.");
+        return;
+      }
+      const feedback = st.feedback.trim();
+      st.feedback = "";
+      void postGate("api/lane/gate/revise", { pipeline: pipeline.id, feedback });
+    });
+
+    const approveBtn = el("button", "button primary hub-icon-btn");
+    approveBtn.type = "button";
+    approveBtn.disabled = ui.gateBusy;
+    approveBtn.append(
+      el("span", "", ui.gateBusy ? "Starting Implementer…" : "Approve Plan & Start Implementation"),
+      uiIcon("arrowRight"),
+    );
+    approveBtn.addEventListener("click", () => {
+      void postGate("api/lane/gate/approve", {
+        pipeline: pipeline.id,
+        acceptedProposals: [...st.checked],
+        extraInstructions: st.extra.trim() || null,
+      });
+    });
+
+    actions.append(discardBtn, reviseBtn, approveBtn);
+    wrap.append(header, grid, inputs, actions);
+    return wrap;
+  }
+
+  function renderRunDetail(view, liveRuns, knownViews) {
+    const { detailHeader, detailBody, detailFooter } = ui.dom;
+    const thread = view.review ? [view] : threadOf(view.id, knownViews);
+    const root = thread[0] ?? view;
+    const latest = thread.at(-1) ?? root;
+    const live = root.review
+      ? isLive(root)
+        ? root
+        : undefined
+      : liveRuns.find((r) => runs.liveThread(r.id) === root.id);
+    const activeRun = live ?? latest;
+    const review = root.review ? null : reviewOf(root.id, knownViews);
+    const record = root.review ? null : runs.thread(root.id);
+    const busy = runs.busyThread(root.id);
+
+    const sig = JSON.stringify([
+      "run",
+      root.id,
+      threadKey(thread),
+      live?.id ?? null,
+      live?.status ?? null,
+      reviewKey(review),
+      record ?? null,
+      busy,
+      changeMapState(),
+      ui.followSending.has(root.id),
+    ]);
+    if (sig === ui.detailDigest) return;
+    ui.detailDigest = sig;
+
+    // Header
+    const titleGroup = el("div", "runs-detail-title-group");
+    titleGroup.append(statusIcon(iconKind(activeRun)), el("span", "run-id", root.id));
+    const logo = agentLogoIcon(root.agent);
+    if (logo) titleGroup.append(logo);
+    titleGroup.append(
+      el("span", "hub-pane-title", root.agent),
+      el("span", `run-entry-status tone-${statusLine(activeRun).tone}`, statusWord(activeRun)),
+    );
+    if (isLive(activeRun) && activeRun.startedAt) {
+      const timeEl = el(
+        "span",
+        "meta runs-live-elapsed",
+        elapsed(Date.now() / 1000 - activeRun.startedAt),
+      );
+      timeEl.dataset.startedAt = String(activeRun.startedAt);
+      titleGroup.append(timeEl);
+    }
+
+    const actions = el("div", "runs-detail-actions");
+    if (isLive(activeRun)) {
+      const stopBtn = el("button", "button stop", "Stop");
+      stopBtn.type = "button";
+      stopBtn.addEventListener("click", () => void runs.stopRun(activeRun.id));
+      actions.append(stopBtn);
+    }
+    if (hasBeforeSnapshot(root)) {
+      const diffBtn = el("button", "button", "Walkthrough");
+      diffBtn.type = "button";
+      diffBtn.addEventListener("click", () => showChanges(root.id, latest.id));
+      actions.append(diffBtn);
+    }
+    if (hasBeforeSnapshot(root) && changeMapState() === "ready") {
+      const mapBtn = el("button", "button", "Change map");
+      mapBtn.type = "button";
+      mapBtn.addEventListener("click", () => showChangeMap(root.id, latest.id));
+      actions.append(mapBtn);
+    }
+    const dialogBtn = el("button", "button", "Full dialog");
+    dialogBtn.type = "button";
+    dialogBtn.addEventListener("click", () => runs.openRun(root.id));
+    actions.append(dialogBtn);
+
+    detailHeader.replaceChildren(titleGroup, actions);
+
+    // Body sections
+    const sections = [];
+
+    // Open permission or question on the live run
+    if (live) {
+      const items = foldRun(live.entries).items;
+      const perm = openPermission(items);
+      if (perm) {
+        sections.push(renderAttentionCard({ kind: "permission", run: live, permission: perm }));
+      }
+      const q = openQuestion(items);
+      if (q) {
+        const key = `${live.id}:${q.request}`;
+        if (ui.asking?.key !== key) {
+          ui.asking = {
+            key,
+            node: keptQuestion(q, {
+              onSubmit: (content) => runs.answerQuestion(live.id, q.request, content),
+              onSkip: () => runs.answerQuestion(live.id, q.request, null),
+            }),
+          };
+        }
+        sections.push(ui.asking.node);
+      } else {
+        ui.asking = null;
+      }
+    } else {
+      ui.asking = null;
+    }
+
+    // Thread worktree / branch bar
+    if (record) {
+      sections.push(renderThreadBar(root, record, Boolean(busy)));
+    }
+
+    // Notes sent in this run
+    if (root.notes?.length) {
+      const notesSec = el("section", "runs-detail-section");
+      notesSec.append(el("div", "hub-subhead", `Notes (${root.notes.length})`));
+      const row = el("div", "runs-notes-row");
+      for (const id of root.notes) {
+        const note = noteOf(id);
+        const btn = el("button", "runs-note-chip");
+        btn.type = "button";
+        if (note) {
+          const st = noteStatus(note, latest);
+          btn.append(
+            statusIcon(st.kind),
+            el("span", "run-id", id),
+            el("span", "runs-note-place", shortPlace(note)),
+          );
+          btn.title = note.body;
+          btn.addEventListener("click", () => openNote(id));
+        } else {
+          btn.disabled = true;
+          btn.append(el("span", "run-id", id), el("span", "runs-note-place", "Deleted"));
+        }
+        row.append(btn);
+      }
+      notesSec.append(row);
+      sections.push(notesSec);
+    }
+
+    // Plan progress on latest turn
+    const latestFolded = foldRun(activeRun.entries);
+    if (latestFolded.plan?.length) {
+      const progress = planProgress(activeRun);
+      const planSec = el("section", "runs-detail-section");
+      planSec.append(
+        el("div", "hub-subhead", progress ? `Plan (${progress.done}/${progress.total})` : "Plan"),
+      );
+      const list = el("div", "runs-plan-list");
+      for (const step of latestFolded.plan) {
+        const item = el("div", `runs-plan-step status-${step.status}`);
+        const icon =
+          step.status === "completed"
+            ? "resolved"
+            : step.status === "in_progress"
+              ? "working"
+              : "pending";
+        item.append(statusIcon(icon), el("span", "", step.content));
+        list.append(item);
+      }
+      planSec.append(list);
+      sections.push(planSec);
+    }
+
+    // Verified Checks / Evidence
+    const latestReport = reportOf(latest)?.report;
+    if (latestReport?.checks?.length) {
+      const checks = evidence(latestReport, foldRun(latest.entries).items);
+      const checksSec = el("section", "runs-detail-section");
+      checksSec.append(el("div", "hub-subhead", `Checks (${checks.length})`));
+      const list = el("div", "runs-checks-list");
+      for (const check of checks) {
+        const row = el("div", "runs-check-row");
+        row.append(
+          el("span", `tool-state ${check.state}`, CHECK_MARKS[check.state] ?? "·"),
+          el("code", "runs-check-cmd", check.command),
+          el("span", "meta", CHECK_WORDS[check.state] ?? check.state),
+        );
+        list.append(row);
+      }
+      checksSec.append(list);
+      sections.push(checksSec);
+    }
+
+    // Turns (root + follow-ups)
+    for (let i = 0; i < thread.length; i += 1) {
+      sections.push(renderTurnSection(thread[i], i));
+    }
+
+    // Peer Review section
+    if (!root.review) {
+      const revWrap = reviewSection("Review", {
+        reviewed: Boolean(review),
+        names: reviewers(),
+        busy: Boolean(busy),
+        start: () => void runs.startReview(latest.id),
+        hintClass: "hub-insp-hint",
+      });
+      if (review) {
+        const meta = el("div", "runs-review-summary");
+        meta.append(
+          el(
+            "span",
+            "meta",
+            `Stages: ${review.stages?.length ?? 0} · Findings: ${review.findings?.length ?? 0}`,
+          ),
+        );
+        revWrap.append(meta);
+        if (review.findings?.length) {
+          const list = el("div", "runs-findings-list");
+          for (const f of review.findings) {
+            const btn = el("button", "runs-finding-btn");
+            btn.type = "button";
+            const where = f.path ? `${f.path}${f.line ? `:${f.line}` : ""}` : "General";
+            btn.append(
+              el("span", "run-id", f.id),
+              el("span", "runs-finding-where", where),
+              el("span", "runs-finding-preview", f.text),
+              el("span", "run-chevron", "›"),
+            );
+            btn.addEventListener("click", () => runs.openFinding(root.id, f.id));
+            list.append(btn);
+          }
+          revWrap.append(list);
+        }
+      }
+      sections.push(revWrap);
+    }
+
+    detailBody.replaceChildren(...sections);
+
+    // Follow-up composer in footer (for non-review threads)
+    if (!root.review && !root.analysis && !root.remember) {
+      detailFooter.hidden = false;
+      renderFollowUpFooter(root, latest, busy);
+    } else {
+      detailFooter.hidden = true;
+      detailFooter.replaceChildren();
+    }
+  }
+
+  function renderThreadBar(root, record, busy) {
+    const bar = el("section", "runs-detail-section runs-thread-bar");
+    const info = el("div", "runs-thread-info");
+    info.append(uiIcon("branch", "hub-meta-icon"));
+    const branchText = record.branch || "Thread worktree";
+    info.append(el("code", "runs-branch-name", branchText));
+    if (record.state) {
+      info.append(el("span", "meta", record.state));
+    }
+    if (record.pullRequest?.url) {
+      const link = el(
+        "a",
+        "md-link",
+        `PR #${record.pullRequest.number} (${record.pullRequest.state})`,
+      );
+      link.href = record.pullRequest.url;
+      link.rel = "noopener noreferrer";
+      info.append(link);
+    }
+
+    const btns = el("div", "runs-thread-actions");
+    if (record.state === "open") {
+      const applyBtn = el("button", "button primary", "Apply");
+      applyBtn.type = "button";
+      applyBtn.disabled = busy;
+      applyBtn.addEventListener("click", () => void runs.endThread(root.id, "apply"));
+      btns.append(applyBtn);
+
+      if (!record.pullRequest) {
+        const prBtn = el("button", "button", "Open PR");
+        prBtn.type = "button";
+        prBtn.disabled = busy || Boolean(record.pullRequestWork);
+        prBtn.addEventListener("click", () => void runs.openPullRequest(root.id));
+        btns.append(prBtn);
+      }
+
+      const discardBtn = el("button", "button", "Discard");
+      discardBtn.type = "button";
+      discardBtn.disabled = busy;
+      actOnSecondClick(discardBtn, {
+        arm: () => {
+          discardBtn.textContent = "Confirm Discard";
+        },
+        disarm: () => {
+          discardBtn.textContent = "Discard";
+        },
+        act: () => void runs.endThread(root.id, "discard"),
+      });
+      btns.append(discardBtn);
+    }
+
+    bar.append(info, btns);
+    return bar;
+  }
+
+  function renderTurnSection(turn, index) {
+    const sec = el("section", "runs-detail-section runs-turn-section");
+    const head = el("div", "runs-turn-head");
+    head.append(
+      statusIcon(iconKind(turn)),
+      el(
+        "span",
+        "hub-subhead",
+        index === 0 ? `Turn 1 · ${turn.id}` : `Follow-up ${index} · ${turn.id}`,
+      ),
+      el("span", `run-entry-status tone-${statusLine(turn).tone}`, statusWord(turn)),
+    );
+    sec.append(head);
+
+    if (turn.followUp?.body) {
+      sec.append(el("div", "runs-followup-prompt", turn.followUp.body));
+    }
+
+    const folded = foldRun(turn.entries);
+    const live = isLive(turn);
+    const tools = folded.items
+      .map((item, idx) => ({ item, idx }))
+      .filter(({ item }) => item.type === "tool");
+
+    if (tools.length > 0) {
+      const toolList = el("div", "runs-tool-list");
+      const maxShown = 12;
+      const visibleTools = tools.length > maxShown ? tools.slice(-maxShown) : tools;
+      if (tools.length > maxShown) {
+        const more = el(
+          "button",
+          "runs-more-tools",
+          `Show all ${tools.length} steps in full dialog…`,
+        );
+        more.type = "button";
+        more.addEventListener("click", () => runs.openRun(turn.id));
+        toolList.append(more);
+      }
+      for (const { item } of visibleTools) {
+        const rowData = toolRow(item, live);
+        const btn = el("button", "runs-tool-row");
+        btn.type = "button";
+        btn.append(
+          el(
+            "span",
+            `tool-state ${rowData.state}`,
+            rowData.running ? "…" : rowData.state === "failed" ? "×" : "✓",
+          ),
+          el("span", "runs-tool-verb", rowData.verb),
+          el("span", "runs-tool-target", rowData.target),
+        );
+        if (item.id) {
+          btn.addEventListener("click", () => runs.openStep(turn.id, `tool:${item.id}`));
+        } else {
+          btn.addEventListener("click", () => runs.openRun(turn.id));
+        }
+        toolList.append(btn);
+      }
+      sec.append(toolList);
+    }
+
+    const reply = replyShown(turn);
+    if (reply?.trim()) {
+      const prose = el("div", "run-message runs-turn-reply");
+      fillMarkdown(prose, reply);
+      sec.append(prose);
+    } else if (turn.problem) {
+      sec.append(el("div", "hub-roster-error", turn.problem));
+    }
+    return sec;
+  }
+
+  function renderFollowUpFooter(root, latest, busy) {
+    const { detailFooter } = ui.dom;
+    const sending = ui.followSending.has(root.id);
+    const form = el("form", "runs-followup-form");
+    const textarea = el("textarea", "field runs-followup-input");
+    textarea.rows = 2;
+    textarea.placeholder = busy || `Send a follow-up to ${root.agent} (${root.id})…`;
+    textarea.value = ui.followDrafts.get(root.id) ?? "";
+    textarea.disabled = Boolean(busy) || sending;
+    textarea.addEventListener("input", () => {
+      ui.followDrafts.set(root.id, textarea.value);
+      submitBtn.disabled = Boolean(busy) || sending || !textarea.value.trim();
+    });
+    textarea.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && event.metaKey) {
+        event.preventDefault();
+        form.requestSubmit();
+      }
+    });
+
+    const submitBtn = el("button", "button primary", sending ? "Sending…" : "Send follow-up");
+    submitBtn.type = "submit";
+    submitBtn.disabled = Boolean(busy) || sending || !textarea.value.trim();
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const body = (ui.followDrafts.get(root.id) ?? "").trim();
+      if (!body || busy || ui.followSending.has(root.id)) return;
+      ui.followSending.add(root.id);
+      ui.detailDigest = null;
+      render();
+      try {
+        await runs.post("api/run/follow", { of: latest.id, body });
+        ui.followDrafts.delete(root.id);
+      } catch (error) {
+        onError(String(error?.message ?? error));
+      } finally {
+        ui.followSending.delete(root.id);
+        ui.detailDigest = null;
+        render();
+      }
+    });
+
+    form.append(textarea, submitBtn);
+    detailFooter.replaceChildren(form);
+  }
+
+  function badgeState() {
+    const liveRuns = runs.liveRuns();
+    const pipelines = pipelineGate.pipelines();
+    const attention = collectAttentionItems({ liveRuns, pipelines });
+    return {
+      liveCount: liveRuns.length + pipelines.filter((p) => p.status === "running").length,
+      attentionCount: attention.length,
+    };
+  }
+
+  return {
+    show() {
+      ui.shown = true;
+      viewEl.hidden = false;
+      document.body.classList.add("runs-mode");
+      ui.listDigest = null;
+      ui.detailDigest = null;
+      ensureShell();
+      applyLayout();
+      render();
+    },
+    hide() {
+      ui.shown = false;
+      viewEl.hidden = true;
+      document.body.classList.remove("runs-mode");
+      syncClock(false);
+    },
+    isShown: () => ui.shown,
+    render,
+    badgeState,
+    selectPipeline(id) {
+      ui.selected = { kind: "pipeline", id };
+      ui.listDigest = null;
+      ui.detailDigest = null;
+      if (ui.shown) render();
+    },
+    selectRun(id) {
+      ui.selected = { kind: "run", id };
+      ui.listDigest = null;
+      ui.detailDigest = null;
+      if (ui.shown) render();
+    },
+  };
+}

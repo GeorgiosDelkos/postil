@@ -264,6 +264,16 @@ const PAGE: &[(&str, &str, &[u8])] = &[
         include_bytes!("../ui/pr-review.js"),
     ),
     (
+        "/runs-overview.js",
+        "text/javascript",
+        include_bytes!("../ui/runs-overview.js"),
+    ),
+    (
+        "/runs-view.js",
+        "text/javascript",
+        include_bytes!("../ui/runs-view.js"),
+    ),
+    (
         "/diagram.js",
         "text/javascript",
         include_bytes!("../ui/diagram.js"),
