@@ -162,17 +162,17 @@ test("fitHubPanes shrinks inspector then repos to preserve queue minimum", () =>
 
 test("dragHubPane, stepHubPane, and resetHubPane match main pane divider semantics", () => {
   const start = { ...HUB_PANE_DEFAULTS };
-  assert.deepEqual(dragHubPane(start, "repos", 324.4, 1400), { repos: 320, inspector: 360 });
-  assert.deepEqual(dragHubPane(start, "inspector", 996, 1400), { repos: 250, inspector: 400 });
+  assert.deepEqual(dragHubPane(start, "repos", 324.4, 1400), { repos: 320, inspector: 320 });
+  assert.deepEqual(dragHubPane(start, "inspector", 996, 1400), { repos: 248, inspector: 400 });
 
   // Respects room left for queue minimum in a narrow shell.
   const narrow = dragHubPane(start, "repos", 600, 900);
   assert.equal(narrow.repos, 900 - HUB_QUEUE_MIN - HUB_DIVIDER_GAPS - HUB_PANE_LIMITS.inspector[0]);
 
   // Arrow keys: right widens repos and narrows inspector.
-  assert.equal(stepHubPane(start, "repos", 16, 1400).repos, 266);
-  assert.equal(stepHubPane(start, "inspector", 16, 1400).inspector, 344);
-  assert.equal(stepHubPane(start, "inspector", -64, 1400).inspector, 424);
+  assert.equal(stepHubPane(start, "repos", 16, 1400).repos, 264);
+  assert.equal(stepHubPane(start, "inspector", 16, 1400).inspector, 304);
+  assert.equal(stepHubPane(start, "inspector", -64, 1400).inspector, 384);
 
   // Double-click resets only the chosen pane.
   assert.deepEqual(resetHubPane({ repos: 400, inspector: 500 }, "repos"), {

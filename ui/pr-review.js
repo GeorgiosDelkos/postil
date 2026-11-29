@@ -2,7 +2,7 @@
 // Collects agent findings from Easy/Middle/Hard PR review lanes alongside open, anchored margin
 // notes, lets the user pick which comments to include, and posts the review via `gh`.
 
-import { el, postilCheckbox, uiIcon } from "./dom.js";
+import { asCloseButton, el, postilCheckbox, uiIcon } from "./dom.js";
 import { laneLabel } from "./hub.js";
 
 export function prReviewDialog(dialogEl, { notes, onSubmitted }) {
@@ -105,10 +105,9 @@ export function prReviewDialog(dialogEl, { notes, onSubmitted }) {
       `PR #${pipeline.number} Review · ${laneLabel(pipeline.lane)} Lane`,
     );
     title.id = "pr-review-title";
-    const close = el("button", "icon-button");
+    const close = el("button");
     close.type = "button";
-    close.append(uiIcon("close"));
-    close.setAttribute("aria-label", "Close");
+    asCloseButton(close);
     close.disabled = submitting;
     close.addEventListener("click", () => {
       if (!submitting) dialogEl.close();

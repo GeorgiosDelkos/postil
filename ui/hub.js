@@ -156,7 +156,7 @@ export function itemKey(item) {
 
 // Resizable pane widths for the 3-pane Hub shell (Monitored Repos, Priority Queue, Inspector).
 // Kept pure here so `node --test` tests them alongside `ui/panes.js`.
-export const HUB_PANE_DEFAULTS = { repos: 250, inspector: 360 };
+export const HUB_PANE_DEFAULTS = { repos: 248, inspector: 320 };
 export const HUB_PANE_LIMITS = { repos: [180, 480], inspector: [280, 720] };
 export const HUB_QUEUE_MIN = 260;
 export const HUB_DIVIDER_GAPS = 16;

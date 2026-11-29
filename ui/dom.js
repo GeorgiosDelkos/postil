@@ -94,6 +94,36 @@ export function postilCheckbox({
   return input;
 }
 
+// Every dialog's close button: one square with an × (drawn by CSS, `.dialog-close`) at the
+// right end of the header, the same in every dialog. `button` keeps its handler and any
+// `data-key`; its words go, so a dialog closed by `esc` no longer says it in its header.
+export function asCloseButton(button, label = "Close") {
+  button.className = "icon-button dialog-close";
+  button.textContent = "";
+  button.setAttribute("aria-label", label);
+  button.title = `${label} (esc)`;
+  return button;
+}
+
+export function closeButton(onClick, label) {
+  const button = el("button");
+  button.type = "button";
+  button.addEventListener("click", onClick);
+  return asCloseButton(button, label);
+}
+
+// The way back out of a view drawn over a pane (the changes view, a change map): a square
+// with a left chevron (`.back-button`) before the pane's title. `className` keeps the
+// caller's own class for its rules and tests.
+export function backButton(onClick, label, className = "") {
+  const button = el("button", `icon-button back-button ${className}`.trim());
+  button.type = "button";
+  button.setAttribute("aria-label", label);
+  button.title = `${label} (esc)`;
+  button.addEventListener("click", onClick);
+  return button;
+}
+
 // An icon from the sprite that `loadIcons` put in the page, by symbol id.
 export function icon(id) {
   const svg = document.createElementNS(SVG, "svg");

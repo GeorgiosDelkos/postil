@@ -182,7 +182,7 @@ export function modelSelectOptions(report, saved) {
 // `select` drawn as text with a chevron after it, as a row of a slot card shows its agent and
 // model. The select is laid, transparent, over the text: it keeps the keyboard, the native
 // menu, its label and its `data-key`. A value of "" (none, or the agent's default) is muted.
-function picker(select) {
+export function picker(select) {
   select.className = "picker-select";
   const text = el("span", "picker-text");
   const node = el("span", "picker");

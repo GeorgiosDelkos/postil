@@ -27,7 +27,14 @@ import {
   stepHubPane,
 } from "./hub.js";
 import { BIG_STEP, STEP } from "./panes.js";
-import { modelReports, modelSelect, stateMark, toggleSwitch } from "./settings-controls.js";
+import {
+  modelReports,
+  modelSelect,
+  picker,
+  selectBox,
+  stateMark,
+  toggleSwitch,
+} from "./settings-controls.js";
 
 const POLL_SYNC_MS = 1000;
 const HUB_LAYOUT_KEY = "postil.hub.layout";
@@ -290,7 +297,7 @@ export function hubView({
     reposPane.id = "hub-repos";
     const reposHeader = el("header", "pane-header");
     reposHeader.dataset.drag = "";
-    const addBtn = el("button", "button hub-mini-btn hub-icon-btn");
+    const addBtn = el("button", "button hub-icon-btn");
     addBtn.type = "button";
     addBtn.title = "Add repository to monitoring";
     addBtn.append(uiIcon("plus"), el("span", "", "Add"));
@@ -346,7 +353,7 @@ export function hubView({
       render();
     });
 
-    const syncBtn = el("button", "button hub-mini-btn hub-icon-btn");
+    const syncBtn = el("button", "button hub-icon-btn");
     syncBtn.type = "button";
     const syncIcon = uiIcon("refresh");
     const syncLabel = el("span", "", "Sync");
@@ -764,7 +771,7 @@ export function hubView({
       el("p", "hub-insp-text", item.priorityReason),
       el("p", "hub-insp-hint", item.laneReason),
     );
-    const evalBtn = el("button", "button hub-mini-btn hub-icon-btn");
+    const evalBtn = el("button", "button hub-icon-btn");
     evalBtn.type = "button";
     evalBtn.disabled = ui.evaluating;
     evalBtn.append(
@@ -806,7 +813,7 @@ export function hubView({
       const desc = el("div", "hub-insp-section");
       desc.append(
         el("div", "hub-subhead", "Description"),
-        el("pre", "hub-insp-desc", item.body.trim().slice(0, 4000)),
+        el("pre", "hub-insp-desc", item.body.trim().slice(0, 8000)),
       );
       frag.append(desc);
     }
@@ -850,17 +857,19 @@ export function hubView({
       laneGroup.append(opt);
     }
     laneSec.append(laneGroup);
+    frag.append(laneSec);
 
-    // Stage Roster preview with inline Agent & Model selectors (editing auto-switches to Custom Lane)
-    const roster = el("div", `hub-stage-roster lane-${lane}`);
+    // Stage Roster section designed like Execution Lane (flat stack of left-accented cards)
+    const rosterSec = el("div", "hub-insp-section hub-roster-section");
     const stages = activeStages();
     const enabledAgents = settingsView?.settings?.enabledAgents ?? [];
     if (ui.stagePreviewError && !ui.customStages) {
+      rosterSec.append(el("div", "hub-subhead", "Stage Roster"));
       const err = el("div", "hub-roster-error", ui.stagePreviewError);
-      const cfg = el("button", "button hub-mini-btn", "Configure Tiers in Settings");
+      const cfg = el("button", "button", "Configure Tiers in Settings");
       cfg.type = "button";
       cfg.addEventListener("click", () => openSettings());
-      roster.append(err, cfg);
+      rosterSec.append(err, cfg);
     } else if (stages) {
       const rosterHead = el("div", "hub-roster-head");
       rosterHead.append(
@@ -871,7 +880,7 @@ export function hubView({
         ),
       );
       if (lane === "custom") {
-        const resetBtn = el("button", "button hub-mini-btn hub-roster-reset", "Reset");
+        const resetBtn = el("button", "button hub-roster-reset", "Reset");
         resetBtn.type = "button";
         resetBtn.title = `Reset to ${laneLabel(ui.baseLane ?? item.recommendedLane)} Lane defaults`;
         resetBtn.addEventListener("click", () => {
@@ -881,62 +890,50 @@ export function hubView({
         });
         rosterHead.append(resetBtn);
       }
-      roster.append(rosterHead);
+      rosterSec.append(rosterHead);
 
+      const stageList = el("div", "hub-stage-list");
       for (const [idx, st] of stages.entries()) {
-        const row = el("div", "hub-stage-row");
+        const tierClass = st.tier ? ` tier-${st.tier}` : "";
+        const row = el("div", `hub-stage-row lane-${lane}${tierClass}`);
         const topLine = el("div", "hub-stage-top");
-        const tags = el("span", "hub-stage-tags");
-        if (st.tier) {
-          tags.append(el("span", `hub-tier-pill tier-${st.tier}`, st.tier));
-        }
-        tags.append(
-          el("span", `hub-mode-pill mode-${st.readOnly ? "ro" : "rw"}`, st.readOnly ? "RO" : "RW"),
-        );
-        if (st.diverse) {
-          const divIcon = uiIcon("sparkles", "hub-diverse-icon");
-          divIcon.setAttribute("title", "Cross-model diverse pairing");
-          tags.append(divIcon);
-        }
-        topLine.append(el("span", "hub-stage-name", st.label), tags);
+        topLine.append(el("span", "hub-stage-name", st.label));
 
         const controlsRow = el("div", "hub-stage-controls");
-        const logo = agentLogoIcon(st.agent);
-        if (logo) controlsRow.append(logo);
-
         const agentChoices = enabledAgents.includes(st.agent)
           ? enabledAgents
           : [st.agent, ...enabledAgents];
-        const agentSel = el("select", "select hub-stage-select hub-stage-agent");
-        agentSel.setAttribute("aria-label", `Agent for ${st.label}`);
-        for (const name of agentChoices) {
-          const opt = el("option", "", name);
-          opt.value = name;
-          opt.selected = name === st.agent;
-          agentSel.append(opt);
-        }
-        agentSel.addEventListener("change", () => {
-          editStage(idx, { agent: agentSel.value, model: null });
-        });
+        const agentSelect = selectBox(
+          `hub-stage-${idx}-agent`,
+          `Agent for ${st.label}`,
+          agentChoices.map((name) => [name, name]),
+          st.agent,
+          (chosen) => editStage(idx, { agent: chosen, model: null }),
+        );
+        const agentCell = el("span", "slot-agent hub-stage-agent");
+        const logo = agentLogoIcon(st.agent);
+        if (logo) agentCell.append(logo);
+        agentCell.append(picker(agentSelect));
 
-        const modelSel = modelSelect(
+        const modelCell = modelSelect(
           `hub-stage-${idx}-model`,
           { name: st.agent, model: st.model ?? null },
           models.models[st.agent],
           (chosen) => editStage(idx, { model: chosen }),
         );
-        modelSel.classList.add("hub-stage-select", "hub-stage-model-select");
-        modelSel.setAttribute("aria-label", `Model for ${st.label}`);
 
-        controlsRow.append(agentSel, modelSel);
+        controlsRow.append(agentCell, modelCell);
 
         row.append(el("span", `hub-stage-num lane-${lane}`, `${idx + 1}`), topLine, controlsRow);
-        roster.append(row);
+        stageList.append(row);
       }
+      rosterSec.append(stageList);
     } else {
-      roster.append(el("div", "hub-insp-hint", "Resolving capability tiers…"));
+      rosterSec.append(
+        el("div", "hub-subhead", "Stage Roster"),
+        el("div", "hub-insp-hint", "Resolving capability tiers…"),
+      );
     }
-    laneSec.append(roster);
 
     const hasPlanJudge =
       lane === "hard" ||
@@ -956,9 +953,9 @@ export function hubView({
         el("span", "hub-gate-label", "Pause after Stage 2 (Plan Judge) for approval"),
         gateSwitch,
       );
-      laneSec.append(gateRow);
+      rosterSec.append(gateRow);
     }
-    frag.append(laneSec);
+    frag.append(rosterSec);
     dom.inspBody.replaceChildren(frag);
 
     // Footer launch bar
@@ -999,6 +996,18 @@ export function hubView({
       hubEl.hidden = true;
     },
     isShown: () => ui.shown,
+    preferredRepoPath() {
+      const items = visibleItems();
+      const selected = activeItem(items);
+      const repos = ui.data?.repos ?? [];
+      if (selected?.repoPath) {
+        const match = repos.find((r) => r.path === selected.repoPath && r.exists);
+        if (match) return match.path;
+      }
+      const firstSelected = repos.find((r) => r.selected && r.exists);
+      if (firstSelected) return firstSelected.path;
+      return repos.find((r) => r.exists)?.path ?? null;
+    },
     refresh: () => {
       if (ui.shown) void load();
     },

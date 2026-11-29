@@ -5,7 +5,7 @@
 
 import { diffView, fillMarkdown, reviewSection } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
-import { actOnSecondClick, agentLogoIcon, el, statusIcon } from "./dom.js";
+import { actOnSecondClick, agentLogoIcon, closeButton, el, statusIcon } from "./dom.js";
 import { shortPlace } from "./note-place.js";
 import { findingMemories, findingMemoryLink, runMemory } from "./memory-tab.js";
 import { keptQuestion } from "./question-form.js";
@@ -235,10 +235,7 @@ export function runDialog({
     const head = el("header", "note-dialog-header");
     const heading = el("h2", "note-dialog-title", title);
     heading.id = "run-detail-title";
-    const close = el("button", "button", "esc");
-    close.type = "button";
-    close.setAttribute("aria-label", "Close");
-    close.addEventListener("click", () => detailEl.close());
+    const close = closeButton(() => detailEl.close());
     const right = el("span", "note-dialog-actions");
     right.append(...actions, close);
     head.append(...(icon ? [icon] : []), heading, el("span", "note-dialog-where", extra), right);

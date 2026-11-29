@@ -20,7 +20,7 @@ import {
   stopActiveDictation,
 } from "./dictation.js";
 import { dividers } from "./dividers.js";
-import { $, el, loadIcons, showToast } from "./dom.js";
+import { $, backButton, el, loadIcons, showToast } from "./dom.js";
 import { fileList } from "./file-list.js";
 import { rank as rankFiles } from "./fuzzy.js";
 import { hubView } from "./hub-view.js";
@@ -246,12 +246,9 @@ const remember = rememberDialog($("remember-dialog"), {
 const changes = changesView({
   viewEl: $("changes-view"),
   setHeader: (title, meta, controls) => {
-    const close = el("button", "button changes-close", "esc");
-    close.type = "button";
-    close.title = "Back to the file";
-    close.addEventListener("click", () => changes.close());
-    $("crumbs").replaceChildren(el("b", "", title), close);
-    $("file-meta").replaceChildren(...controls, meta);
+    const close = backButton(() => changes.close(), "Back to the file", "changes-close");
+    $("crumbs").replaceChildren(close, el("b", "", title));
+    $("file-meta").replaceChildren(...controls, el("span", "meta-counts", meta));
   },
   notes: () => state.notes,
   noteCard: (note) => tray.noteCard(tray.cardOf(note), () => noteDetail.open(note.id)),
@@ -459,9 +456,33 @@ function hideHub() {
   }
 }
 
+const PENDING_VIEW_KEY = "postil.hub.pendingView";
+
+async function openWorkspaceFromHub({ openMap = false } = {}) {
+  if (state.projectOpen) {
+    hideHub();
+    if (openMap) setMapOpen(true);
+    else setFilesOpen(true);
+    return;
+  }
+  const repoPath = hub.preferredRepoPath();
+  if (repoPath) {
+    if (openMap) sessionStorage.setItem(PENDING_VIEW_KEY, "map");
+    else sessionStorage.removeItem(PENDING_VIEW_KEY);
+    hideHub();
+    const outcome = await welcome.requestProject("api/open", repoPath);
+    if (outcome !== true && outcome !== "conflict") {
+      sessionStorage.removeItem(PENDING_VIEW_KEY);
+    }
+  } else {
+    hideHub();
+    welcome.show();
+  }
+}
+
 $("toggle-hub").addEventListener("click", () => {
   if (hub.isShown()) {
-    if (state.projectOpen) hideHub();
+    void openWorkspaceFromHub({ openMap: false });
   } else {
     showHub();
   }
@@ -1367,10 +1388,13 @@ function showFiles() {
 }
 
 function toggleFiles() {
-  if (welcome.isShown() || !state.projectOpen) return;
+  if (welcome.isShown()) return;
   if (hub.isShown()) {
-    hideHub();
-    setFilesOpen(true);
+    void openWorkspaceFromHub({ openMap: false });
+    return;
+  }
+  if (!state.projectOpen) {
+    welcome.show();
     return;
   }
   const hidden = inFocus();
@@ -1387,10 +1411,13 @@ $("toggle-files").addEventListener("click", toggleFiles);
 // switches between the two, and the sidebar's Map button closes it. Focus mode hides the map,
 // so it gives way, and an open map shows again rather than closing unseen.
 function toggleMap() {
-  if (welcome.isShown() || !state.projectOpen) return;
+  if (welcome.isShown()) return;
   if (hub.isShown()) {
-    hideHub();
-    setMapOpen(true);
+    void openWorkspaceFromHub({ openMap: true });
+    return;
+  }
+  if (!state.projectOpen) {
+    welcome.show();
     return;
   }
   const hidden = inFocus();
@@ -1416,10 +1443,13 @@ function setMapOpen(open) {
 }
 
 $("toggle-map").addEventListener("click", () => {
-  if (welcome.isShown() || !state.projectOpen) return;
+  if (welcome.isShown()) return;
   if (hub.isShown()) {
-    hideHub();
-    setMapOpen(true);
+    void openWorkspaceFromHub({ openMap: true });
+    return;
+  }
+  if (!state.projectOpen) {
+    welcome.show();
     return;
   }
   leaveFocus();
@@ -1612,6 +1642,12 @@ async function start() {
   }
   // The latest run, this session's or one from before a restart.
   await Promise.all([runs.sync(), pipelineGate.sync()]);
+
+  const pendingView = sessionStorage.getItem(PENDING_VIEW_KEY);
+  if (pendingView) {
+    sessionStorage.removeItem(PENDING_VIEW_KEY);
+    if (pendingView === "map") setMapOpen(true);
+  }
 
   const pendingRaw = sessionStorage.getItem(PENDING_LANE_KEY);
   if (pendingRaw) {

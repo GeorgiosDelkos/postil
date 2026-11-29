@@ -31,7 +31,7 @@ import {
   touched,
   zoomAt,
 } from "./diagram.js";
-import { actOnSecondClick, el } from "./dom.js";
+import { actOnSecondClick, backButton, closeButton, el } from "./dom.js";
 import { parsePatch } from "./patch.js";
 import { isLive } from "./run.js";
 import { formatSlot } from "./settings.js";
@@ -445,10 +445,7 @@ export function diagramView({
     if (view.change) {
       const { from, to } = view.change;
       const run = from === to ? from : `${from} to ${to}`;
-      const back = el("button", "button map-change-exit", "esc");
-      back.type = "button";
-      back.title = "Back to the repository's map";
-      back.addEventListener("click", leaveChangeMap);
+      const back = backButton(leaveChangeMap, "Back to the repository's map", "map-change-exit");
       first.push(back);
       crumbs.append(el("b", "map-change-label", `Change map · ${run}`));
       if (diagram) crumbs.append(el("span", "map-crumb-sep", "›"));
@@ -545,7 +542,7 @@ export function diagramView({
 
   // A choice among the diagrams `tops` at the top of the shown kind, `top` selected.
   function topPicker(tops, top) {
-    const picker = el("select", "field map-top");
+    const picker = el("select", "select map-top");
     picker.setAttribute("aria-label", "Diagram at the top");
     for (const each of tops) {
       const option = el("option", "", each.title);
@@ -1680,10 +1677,7 @@ export function diagramView({
     const head = el("header", "note-dialog-header");
     const title = el("h2", "note-dialog-title", node.label);
     title.id = "node-dialog-title";
-    const close = el("button", "button note-dialog-close", "esc");
-    close.type = "button";
-    close.setAttribute("aria-label", "Close");
-    close.addEventListener("click", () => dialogEl.close());
+    const close = closeButton(() => dialogEl.close());
     const actions = el("span", "note-dialog-actions");
     actions.append(close);
     const state = nodeState(node);

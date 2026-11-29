@@ -4,7 +4,7 @@
 
 import { diffView, fillMarkdown, reviewSection } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
-import { actOnSecondClick, el, statusIcon } from "./dom.js";
+import { actOnSecondClick, closeButton, el, statusIcon } from "./dom.js";
 import { isMemoryId } from "./memory.js";
 import { findingMemoryLink } from "./memory-tab.js";
 import { fullPlace, onLines } from "./note-place.js";
@@ -160,10 +160,7 @@ export function noteDialog(
     const head = el("header", "note-dialog-header");
     const title = el("h2", `note-dialog-title ${status.tone}`, status.label);
     title.id = "note-dialog-title";
-    const close = el("button", "button note-dialog-close", "esc");
-    close.type = "button";
-    close.setAttribute("aria-label", "Close");
-    close.addEventListener("click", () => dialogEl.close());
+    const close = closeButton(() => dialogEl.close());
     const shows = note.target === "folder" ? "Show in files" : "Show in code";
     const show = el("button", "button note-dialog-show", shows);
     show.type = "button";
