@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::acp::wire::{
-    self, CancelParams, CancelRequestParams, ClientCapabilities, ContentBlock,
+    self, AvailableCommand, CancelParams, CancelRequestParams, ClientCapabilities, ContentBlock,
     ElicitationCapabilities, ElicitationParams, ElicitationReply, Empty, FsCapabilities, Incoming,
     InitializeParams, InitializeResult, McpServer, ModelConfig, ModelOption, NewSessionParams,
     NewSessionResult, Notification, Outcome, PermissionOption, PermissionOutcome, PermissionParams,
@@ -377,6 +377,12 @@ impl Agent {
         &self.offered
     }
 
+    /// The slash commands and skills advertised by the agent via `available_commands_update`.
+    /// Empty if the agent has not sent a command list for this session.
+    pub(crate) fn available_commands(&self) -> Vec<AvailableCommand> {
+        self.process.state().available_commands.clone()
+    }
+
     /// Whether the agent is still there: false once the reader has seen its output end, or
     /// the writer could not write to it. A kept agent that is not alive is started again.
     pub(crate) fn is_alive(&self) -> bool {
@@ -591,6 +597,8 @@ struct State {
     /// on. Checked here, not left to the writer, which notices a closed pipe only on its next
     /// write.
     gone: bool,
+    /// Latest snapshot of slash commands / skills advertised via `available_commands_update`.
+    available_commands: Vec<AvailableCommand>,
 }
 
 /// Where a blocked caller receives its reply.
@@ -1060,6 +1068,11 @@ impl<F: FnMut(Event)> Reader<F> {
             Ok(UpdateParams {
                 update: SessionUpdate::Other,
             }) => {}
+            Ok(UpdateParams {
+                update: SessionUpdate::AvailableCommandsUpdate { available_commands },
+            }) => {
+                lock(&self.shared.state).available_commands = available_commands;
+            }
             Ok(params) => self.emit(Event::Update(params.update)),
             Err(error) => self.emit(Event::Unreadable(format!(
                 "an unreadable session update: {error}"

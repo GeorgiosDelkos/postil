@@ -520,10 +520,35 @@ pub(crate) enum SessionUpdate {
         #[serde(default)]
         cost: Option<UsageCost>,
     },
-    /// The echo of the prompt, the command list, mode changes, and kinds added
-    /// after the pinned schema: none of them changes what the run panel shows.
+    /// The slash commands and skills available in this session (full snapshot replacement).
+    #[serde(rename_all = "camelCase")]
+    AvailableCommandsUpdate {
+        #[serde(default, deserialize_with = "null_as_default")]
+        available_commands: Vec<AvailableCommand>,
+    },
+    /// The echo of the prompt, mode changes, and kinds added after the pinned schema:
+    /// none of them changes what the run panel shows.
     #[serde(other)]
     Other,
+}
+
+/// One slash command or skill advertised by an agent in `available_commands_update`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AvailableCommand {
+    pub(crate) name: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub(crate) description: String,
+    #[serde(default)]
+    pub(crate) input: Option<AvailableCommandInput>,
+}
+
+/// Optional argument hint for an [`AvailableCommand`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AvailableCommandInput {
+    #[serde(default)]
+    pub(crate) hint: Option<String>,
 }
 
 /// A tool call the agent started.
@@ -828,5 +853,47 @@ mod tests {
         );
         let fallback_cost = fallback.turn_cost().unwrap();
         assert!((fallback_cost.amount - 0.025).abs() < 1e-12);
+    }
+
+    #[test]
+    fn available_commands_update_parses_commands_and_hints() {
+        let params: UpdateParams = serde_json::from_value(serde_json::json!({
+            "sessionId": "s1",
+            "update": {
+                "sessionUpdate": "available_commands_update",
+                "availableCommands": [
+                    {
+                        "name": "code-review",
+                        "description": "Review code for bugs",
+                        "input": { "hint": "[--fix] [<pr#>]" }
+                    },
+                    {
+                        "name": "plan",
+                        "description": "Plan carefully before executing",
+                        "input": null
+                    }
+                ]
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            params.update,
+            SessionUpdate::AvailableCommandsUpdate {
+                available_commands: vec![
+                    AvailableCommand {
+                        name: "code-review".to_owned(),
+                        description: "Review code for bugs".to_owned(),
+                        input: Some(AvailableCommandInput {
+                            hint: Some("[--fix] [<pr#>]".to_owned()),
+                        }),
+                    },
+                    AvailableCommand {
+                        name: "plan".to_owned(),
+                        description: "Plan carefully before executing".to_owned(),
+                        input: None,
+                    },
+                ],
+            }
+        );
     }
 }

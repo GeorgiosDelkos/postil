@@ -101,6 +101,7 @@ use crate::run::log::{
     run_numbers,
 };
 use crate::settings::TeamMemory;
+use crate::skills::{self, SkillAccess, SkillTask};
 use crate::thread::{self, Mode, State, Thread};
 use crate::usage::ledger::LedgerSink;
 
@@ -457,6 +458,8 @@ struct Pending {
     /// For a review's first stage, the reviewed run's snapshots: its start recalls the team
     /// memories for the review ([`Runner::recall_for_review`]).
     review_recall: Option<ReviewSnapshots>,
+    /// Workflow task and access mode for reconciling skill directives against live ACP commands.
+    skill_task: Option<(SkillTask, SkillAccess)>,
 }
 
 /// The snapshots taken before and after a reviewed run, when it has them: the paths that
@@ -501,6 +504,8 @@ struct NewRun {
     /// Forces this individual stage to run read-only even inside a `Mode::Work` thread (e.g.,
     /// Hard Lane Planner / Plan Judge / Reviewers).
     stage_read_only: bool,
+    /// Workflow task and access mode for reconciling skill directives against live ACP commands.
+    skill_task: Option<(SkillTask, SkillAccess)>,
     place: Place,
 }
 
@@ -628,13 +633,29 @@ impl Runner {
     }
 
     /// The prompt the notes `ids` make, as the agent will receive it: its text and the files
-    /// linked after it, with the line about team memory when `memory` is on and Ready.
+    /// linked after it, with the line about team memory when `memory` is on and Ready, and the
+    /// agent's implementation skill directive when `agent` has one.
     ///
     /// # Errors
     ///
     /// As [`notes::prompt`].
-    pub(crate) fn preview(&self, ids: &[String], memory: TeamMemory) -> Result<Prompt> {
-        notes::prompt(&self.repo, ids, self.prompt_memory(memory))
+    pub(crate) fn preview(
+        &self,
+        ids: &[String],
+        memory: TeamMemory,
+        agent: Option<&str>,
+    ) -> Result<Prompt> {
+        let mut prompt = notes::prompt(&self.repo, ids, self.prompt_memory(memory))?;
+        if let Some(agent_name) = agent {
+            prompt.text = skills::apply_to_prompt(
+                &prompt.text,
+                agent_name,
+                SkillTask::Implement,
+                SkillAccess::ReadWrite,
+                &[],
+            );
+        }
+        Ok(prompt)
     }
 
     /// Whether a prompt of notes has the line about team memory: when `memory` is on and
@@ -677,7 +698,14 @@ impl Runner {
                 )));
             }
         }
-        let prompt = notes::prompt(&self.repo, ids, self.prompt_memory(memory))?;
+        let mut prompt = notes::prompt(&self.repo, ids, self.prompt_memory(memory))?;
+        prompt.text = skills::apply_to_prompt(
+            &prompt.text,
+            &agent.name,
+            SkillTask::Implement,
+            SkillAccess::ReadWrite,
+            &[],
+        );
         let fork = self.repo.head()?.ok_or(Error::NoCommit)?;
         let title = notes::body(&self.repo, &ids[0])?;
         let slots = self.slots();
@@ -697,6 +725,7 @@ impl Runner {
             review: None,
             review_recall: None,
             stage_read_only: false,
+            skill_task: Some((SkillTask::Implement, SkillAccess::ReadWrite)),
             place: Place::New {
                 fork,
                 title,
@@ -746,6 +775,7 @@ impl Runner {
             review: None,
             review_recall: None,
             stage_read_only: false,
+            skill_task: None,
             place: Place::New {
                 fork,
                 title,
@@ -950,6 +980,7 @@ impl Runner {
             review: None,
             review_recall: None,
             stage_read_only: false,
+            skill_task: None,
             place: Place::New {
                 fork: fork.as_str().to_owned(),
                 title,
@@ -1122,6 +1153,7 @@ impl Runner {
             review: None,
             review_recall: None,
             stage_read_only: false,
+            skill_task: None,
             place: Place::Open(record),
         };
         self.launch(slots, new, |_| Ok(Content { notes, prompt }))
@@ -1252,6 +1284,7 @@ impl Runner {
             review: None,
             review_recall: None,
             stage_read_only: false,
+            skill_task: None,
             place: Place::Open(record),
         };
         let mut id = None;
@@ -1483,11 +1516,17 @@ impl Runner {
         // Refused here, before a run log is made; `launch` reads it again under the thread's
         // lock.
         let record = self.open_thread(&chain.stage.of)?;
-        let text = if chain.stage.judges() {
-            review::judge_prompt(&chain.work, &chain.findings)
+        let reviewer = chain.reviewers[chain.stage.reviewer - 1].clone();
+        let (base_text, access) = if chain.stage.judges() {
+            (
+                review::judge_prompt(&chain.work, &chain.findings),
+                SkillAccess::ReadWrite,
+            )
         } else {
-            review::propose_prompt(&chain.work)
+            (review::propose_prompt(&chain.work), SkillAccess::ReadOnly)
         };
+        let text =
+            skills::apply_to_prompt(&base_text, &reviewer.name, SkillTask::Review, access, &[]);
         let content = Content {
             notes: chain.notes.clone(),
             prompt: Prompt {
@@ -1496,7 +1535,7 @@ impl Runner {
             },
         };
         let new = NewRun {
-            agent: chain.reviewers[chain.stage.reviewer - 1].clone(),
+            agent: reviewer,
             memory: chain.memory,
             origin: Origin::Review(chain.stage.clone()),
             conversation: Conversation::Fresh,
@@ -1504,6 +1543,7 @@ impl Runner {
             review: Some(chain),
             review_recall: snapshots,
             stage_read_only: false,
+            skill_task: Some((SkillTask::Review, access)),
         };
         self.launch(slots, new, |_| Ok(content))
     }
@@ -1582,6 +1622,7 @@ impl Runner {
             review,
             review_recall,
             stage_read_only,
+            skill_task,
             place,
         } = new;
         let snapshot = place.mode() == Mode::Work
@@ -1650,6 +1691,7 @@ impl Runner {
                 thread,
                 worktree,
                 review_recall,
+                skill_task,
             };
             if let Err(error) = self.start(pending) {
                 // No thread will make the worktree: the thread goes, as one whose worktree
@@ -2750,7 +2792,14 @@ impl Runner {
                 format!("team memory was not given: {refused}"),
             );
         }
-        let prompt = pending.prompt.for_memory(given);
+        let mut prompt = pending.prompt.for_memory(given);
+        if let Some((task, access)) = pending.skill_task {
+            let available = agent.available_commands();
+            if !available.is_empty() {
+                let updated = skills::directive(&pending.agent.name, task, access, &available);
+                prompt.text = skills::replace_directive(&prompt.text, updated.as_deref());
+            }
+        }
         begin(
             &agent,
             &pending.run,
@@ -2893,7 +2942,14 @@ impl Runner {
             "a review's memories are recalled for its first stage, which proposes"
         );
         chain.work.memories = block;
-        pending.prompt.text = review::propose_prompt(&chain.work);
+        let base = review::propose_prompt(&chain.work);
+        pending.prompt.text = skills::apply_to_prompt(
+            &base,
+            &pending.agent.name,
+            SkillTask::Review,
+            SkillAccess::ReadOnly,
+            &[],
+        );
     }
 
     /// What a review recalls for: the reviewed run's notes as asked (`asked`, left out when
@@ -3798,7 +3854,7 @@ fn notes_asked(prompt: &str) -> &str {
         .strip_prefix(notes::INTRO)
         .map(|rest| rest.strip_prefix(notes::TEAM_MEMORY).unwrap_or(rest))
         .and_then(|rest| rest.strip_prefix(report::ASK))
-        .unwrap_or(prompt)
+        .map_or(prompt, skills::strip_directive)
 }
 
 /// The files `diffs` edit, each once, in the order first edited.

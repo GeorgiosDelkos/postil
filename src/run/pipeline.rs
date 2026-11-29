@@ -26,6 +26,7 @@ use crate::review::{self, Finding, MemoryBlock, MemoryNote, Work};
 use crate::run::log::{Origin, Run};
 use crate::run::{Content, Conversation, NewRun, Place, Runner, lock};
 use crate::settings::{CapabilityTier, Settings, TeamMemory};
+use crate::skills;
 use crate::thread::Mode;
 
 const PIPELINES_VERSION: u32 = 1;
@@ -782,6 +783,11 @@ impl Runner {
             WorkKind::PullRequest => format!("pr-{} {}", draft.number, draft.title),
         };
         let stage_read_only = first_stage.read_only;
+        let skill_task = Some(skills::for_pipeline_stage(
+            draft.kind,
+            first_stage.kind,
+            stage_read_only,
+        ));
 
         let new = NewRun {
             agent: first_agent,
@@ -791,6 +797,7 @@ impl Runner {
             review: None,
             review_recall: None,
             stage_read_only,
+            skill_task,
             place: Place::New {
                 fork,
                 title: thread_title,
@@ -1108,6 +1115,11 @@ impl Runner {
             TeamMemory::Off
         };
         let stage_read_only = stage.read_only;
+        let skill_task = Some(skills::for_pipeline_stage(
+            pipeline.kind,
+            stage.kind,
+            stage_read_only,
+        ));
 
         let new = NewRun {
             agent: choice,
@@ -1117,6 +1129,7 @@ impl Runner {
             review: None,
             review_recall: None,
             stage_read_only,
+            skill_task,
             place: Place::Open(record),
         };
 
@@ -1171,8 +1184,8 @@ impl Runner {
     ) -> String {
         let task = pipeline.task_context();
         let mem_block = pipeline.memory_block();
-        let kind = pipeline.stages[stage_index].kind;
-        match (pipeline.kind, kind) {
+        let stage = &pipeline.stages[stage_index];
+        let base = match (pipeline.kind, stage.kind) {
             (WorkKind::Issue, StageKind::Plan) => {
                 lane::plan_prompt(&task, &mem_block, revision_feedback)
             }
@@ -1211,7 +1224,10 @@ impl Runner {
                 WorkKind::PullRequest,
                 StageKind::ReviewJudge | StageKind::Implement | StageKind::PlanJudge,
             ) => lane::pr_synthesis_prompt(&task, &mem_block, &pipeline.findings),
-        }
+        };
+        let (skill_task, access) =
+            skills::for_pipeline_stage(pipeline.kind, stage.kind, stage.read_only);
+        skills::apply_to_prompt(&base, &stage.agent, skill_task, access, &[])
     }
 
     fn work_for_issue_review(&self, pipeline: &PipelineRun, memories: MemoryBlock) -> Work {

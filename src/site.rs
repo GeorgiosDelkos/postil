@@ -2335,8 +2335,10 @@ impl Site {
     /// The reply to `GET /api/run/preview?notes=N1,N2`.
     fn preview_run(&self, ids: &str) -> Result<Vec<u8>> {
         let ids: Vec<String> = ids.split(',').map(str::to_owned).collect();
-        let memory = self.current_settings().team_memory();
-        let prompt = self.runner()?.preview(&ids, memory)?;
+        let settings = self.current_settings();
+        let memory = settings.team_memory();
+        let agent = settings.default_agent().ok().map(|choice| choice.name);
+        let prompt = self.runner()?.preview(&ids, memory, agent.as_deref())?;
         let uncommitted = self.uncommitted_among(&prompt.files)?;
         Ok(to_json(&PreviewView {
             prompt: prompt.text,

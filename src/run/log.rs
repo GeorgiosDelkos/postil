@@ -1742,6 +1742,7 @@ fn entry_of(
         SessionUpdate::AgentMessageChunk { .. }
         | SessionUpdate::AgentThoughtChunk { .. }
         | SessionUpdate::UsageUpdate { .. }
+        | SessionUpdate::AvailableCommandsUpdate { .. }
         | SessionUpdate::Other => return None,
     };
     Some(entry)

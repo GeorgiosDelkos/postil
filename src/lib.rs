@@ -35,6 +35,7 @@ mod run;
 mod settings;
 mod shell;
 mod site;
+mod skills;
 #[cfg(test)]
 mod testing;
 mod thread;
