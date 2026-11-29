@@ -422,10 +422,7 @@ const hub = hubView({
       await focusPipelineInCurrentRepo(pipelineId, runId);
       return;
     }
-    sessionStorage.setItem(
-      PENDING_PIPELINE_KEY,
-      JSON.stringify({ repoPath, pipelineId, runId }),
-    );
+    sessionStorage.setItem(PENDING_PIPELINE_KEY, JSON.stringify({ repoPath, pipelineId, runId }));
     hideHub();
     const outcome = await welcome.requestProject("api/open", repoPath);
     if (outcome !== true && outcome !== "conflict") {

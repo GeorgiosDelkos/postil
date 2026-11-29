@@ -997,10 +997,7 @@ export function hubView({
     scoreFill.style.width = `${Math.max(0, Math.min(100, item.priorityScore ?? 0))}%`;
     scoreTrack.append(scoreFill);
     scoreWrap.append(scoreTrack, el("span", "", `${item.priorityScore}/100`));
-    evalTop.append(
-      el("span", "hub-insp-text", sentenceCase(item.priorityReason)),
-      scoreWrap,
-    );
+    evalTop.append(el("span", "hub-insp-text", sentenceCase(item.priorityReason)), scoreWrap);
     evalCard.append(evalTop, el("p", "hub-insp-hint", item.laneReason));
     signals.append(evalHead, evalCard);
 
@@ -1038,9 +1035,7 @@ export function hubView({
       const descMetaParts = [];
       if (item.author) descMetaParts.push(`@${item.author}`);
       if (item.commentsCount > 0) {
-        descMetaParts.push(
-          `${item.commentsCount} comment${item.commentsCount === 1 ? "" : "s"}`,
-        );
+        descMetaParts.push(`${item.commentsCount} comment${item.commentsCount === 1 ? "" : "s"}`);
       }
       if (descMetaParts.length) {
         descHead.append(el("span", "hub-desc-meta", descMetaParts.join(" · ")));
@@ -1219,7 +1214,9 @@ export function hubView({
           el(
             "div",
             "hub-subhead",
-            lane === "custom" ? "Stage Roster (Customized)" : "Stage Roster (from Capability Tiers)",
+            lane === "custom"
+              ? "Stage Roster (Customized)"
+              : "Stage Roster (from Capability Tiers)",
           ),
         );
         if (lane === "custom") {

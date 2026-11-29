@@ -501,7 +501,9 @@ test("inline marks: code first, and unclosed or in-word marks stay text", () => 
 });
 
 test("markdown blocks: heading levels, code lang, blockquotes, and rules", () => {
-  const blocks = markdownBlocks("## Why it matters\n\n> quoted note\n> line two\n\n---\n\n```sh\necho hi\n```");
+  const blocks = markdownBlocks(
+    "## Why it matters\n\n> quoted note\n> line two\n\n---\n\n```sh\necho hi\n```",
+  );
   assert.deepEqual(
     blocks.map((b) => b.type),
     ["heading", "quote", "hr", "code"],
