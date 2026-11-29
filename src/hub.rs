@@ -931,14 +931,50 @@ fn contains_word(haystack: &str, needle: &str) -> bool {
     false
 }
 
+/// Returns true when `prefix` appears in `haystack` starting at a word boundary (non-alphanumeric
+/// character or start of string), allowing inflected suffixes such as `crashes`/`crashed`,
+/// `panicked`, `deadlocks`, `regressions`, `migrations`, or `bugs`, while still blocking false
+/// substring hits like `"debug"` matching `"bug"` or `"trace"` matching `"race"`.
+fn contains_word_prefix(haystack: &str, prefix: &str) -> bool {
+    if prefix.is_empty() || prefix.len() > haystack.len() {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    let step = prefix.chars().next().map_or(1, char::len_utf8);
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(prefix) {
+        let pos = start + rel;
+        let left_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
+        if left_ok {
+            return true;
+        }
+        start = pos + step;
+    }
+    false
+}
+
 fn has_any(labels_lower: &[String], needles: &[&str]) -> bool {
     labels_lower
         .iter()
         .any(|label| needles.iter().any(|needle| contains_word(label, needle)))
 }
 
+fn has_any_prefix(labels_lower: &[String], prefixes: &[&str]) -> bool {
+    labels_lower.iter().any(|label| {
+        prefixes
+            .iter()
+            .any(|prefix| contains_word_prefix(label, prefix))
+    })
+}
+
 fn has_any_word(text: &str, needles: &[&str]) -> bool {
     needles.iter().any(|needle| contains_word(text, needle))
+}
+
+fn has_any_word_prefix(text: &str, prefixes: &[&str]) -> bool {
+    prefixes
+        .iter()
+        .any(|prefix| contains_word_prefix(text, prefix))
 }
 
 fn has_architectural_signal(labels_lower: &[String], title_lower: &str, haystack: &str) -> bool {
@@ -952,30 +988,29 @@ fn has_architectural_signal(labels_lower: &[String], title_lower: &str, haystack
             "rfc",
             "hard",
         ],
-    ) || has_any_word(
+    ) || has_any_word_prefix(
         haystack,
         &[
-            "architecture",
-            "concurrency",
+            "architectur",
+            "concurren",
             "deadlock",
             "race condition",
             "data race",
             "lock order",
-            "encryption",
+            "encrypt",
             "distributed",
             "breaking change",
         ],
-    ) || has_any_word(
+    ) || has_any_word_prefix(
         title_lower,
         &[
             "refactor",
             "migration",
             "protocol",
-            "auth",
-            "authentication",
-            "authorization",
+            "authenticat",
+            "authoriz",
         ],
-    )
+    ) || has_any_word(title_lower, &["auth"])
 }
 
 fn score_severity_signals(
@@ -986,11 +1021,11 @@ fn score_severity_signals(
     if has_any(
         labels_lower,
         &["p0", "critical", "urgent", "security", "sev0", "sev1"],
-    ) || has_any_word(
+    ) || has_any_word_prefix(
         haystack,
         &[
             "security",
-            "vulnerability",
+            "vulnerabilit",
             "deadlock",
             "data loss",
             "crash",
@@ -999,19 +1034,19 @@ fn score_severity_signals(
     ) {
         reasons.push("critical/security or stability signal".to_owned());
         32
-    } else if has_any(
-        labels_lower,
-        &["p1", "high", "bug", "regression", "blocker"],
-    ) || has_any_word(
-        haystack,
-        &[
-            "regression",
-            "race condition",
-            "data race",
-            "broken",
-            "memory leak",
-        ],
-    ) {
+    } else if has_any(labels_lower, &["p1", "high", "blocker"])
+        || has_any_prefix(labels_lower, &["bug", "regression"])
+        || has_any_word_prefix(
+            haystack,
+            &[
+                "regression",
+                "race condition",
+                "data race",
+                "broken",
+                "memory leak",
+            ],
+        )
+    {
         reasons.push("high-priority bug or regression".to_owned());
         18
     } else {
@@ -1055,8 +1090,9 @@ fn recommend_lane(
     let churn = item.additions.saturating_add(item.deletions);
     let large_pr = item.kind == WorkKind::PullRequest && (churn > 400 || item.changed_files > 10);
     let multi_component = affected_components.len() >= 3;
-    let hard_signal = priority != Priority::P3
-        && (arch_signal || large_pr || multi_component || priority == Priority::P0);
+    let hard_signal = large_pr
+        || multi_component
+        || (priority != Priority::P3 && (arch_signal || priority == Priority::P0));
 
     let easy_signal = !hard_signal
         && !matches!(priority, Priority::P0 | Priority::P1)
@@ -1447,6 +1483,7 @@ mod tests {
                 implement_run_id: None,
                 history_run_ids: Vec::new(),
                 pr_review_submitted: None,
+                owner_pid: Some(std::process::id()),
                 created_at,
             };
 
@@ -1476,5 +1513,41 @@ mod tests {
         assert!(!contains_word("aλb", "λ"));
         assert!(contains_word("aλb λ", "λ"));
         assert!(contains_word("café-bar", "café"));
+    }
+
+    #[test]
+    fn inflected_severity_and_large_docs_pr_score_accurately() {
+        let crashes = sample_issue(92, "App crashes when the workspace is empty", &[]);
+        let eval_crashes = evaluate_issue("/tmp/r", "postil", crashes, Vec::new(), &[]);
+        assert_eq!(eval_crashes.priority, Priority::P0);
+        assert_eq!(eval_crashes.recommended_lane, Lane::Hard);
+
+        let migrations = sample_issue(93, "Database migrations overhaul", &[]);
+        let eval_migrations = evaluate_issue("/tmp/r", "postil", migrations, Vec::new(), &[]);
+        assert_eq!(eval_migrations.recommended_lane, Lane::Hard);
+
+        let large_docs_pr = GhPr {
+            number: 94,
+            title: "Massive docs reorganization".to_owned(),
+            body: String::new(),
+            url: "https://github.com/org/repo/pull/94".to_owned(),
+            labels: vec!["docs".to_owned()],
+            assignees: Vec::new(),
+            author: "alice".to_owned(),
+            head_ref: "docs/reorg".to_owned(),
+            head_oid: "abc".to_owned(),
+            base_ref: "main".to_owned(),
+            is_draft: true,
+            mergeable: "MERGEABLE".to_owned(),
+            review_decision: String::new(),
+            checks_state: "passing".to_owned(),
+            additions: 1500,
+            deletions: 800,
+            changed_files: 40,
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        let eval_pr = evaluate_pr("/tmp/r", "postil", large_docs_pr, Vec::new(), &[]);
+        assert_eq!(eval_pr.recommended_lane, Lane::Hard);
     }
 }

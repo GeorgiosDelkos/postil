@@ -486,11 +486,18 @@ test("inline marks: code first, and unclosed or in-word marks stay text", () => 
     "a mark that starts inside a word is text",
   );
   assert.deepEqual(inline("<b>not html</b>"), [{ type: "text", text: "<b>not html</b>" }]);
-  assert.deepEqual(inline("See [docs](https://example.com/a) and [bad](javascript:alert(1))"), [
-    { type: "text", text: "See " },
-    { type: "link", text: "docs", href: "https://example.com/a" },
-    { type: "text", text: " and [bad](javascript:alert(1))" },
-  ]);
+  assert.deepEqual(
+    inline(
+      "See [wiki](https://en.wikipedia.org/wiki/Rust_(lang)), ![shot](https://example.com/a.png), [http](http://example.com) and [bad](javascript:alert(1))",
+    ),
+    [
+      { type: "text", text: "See " },
+      { type: "link", text: "wiki", href: "https://en.wikipedia.org/wiki/Rust_(lang)" },
+      { type: "text", text: ", " },
+      { type: "link", text: "shot", href: "https://example.com/a.png" },
+      { type: "text", text: ", [http](http://example.com) and [bad](javascript:alert(1))" },
+    ],
+  );
 });
 
 test("markdown blocks: heading levels, code lang, blockquotes, and rules", () => {

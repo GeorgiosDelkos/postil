@@ -711,20 +711,24 @@ export function markdownBlocks(text) {
   return blocks;
 }
 
-// Inline Markdown: `code`, [links](https://...), **bold** and *italic* (or _italic_). Code is
-// taken first, so stars inside it stay text; an unclosed mark stays text too.
+// Inline Markdown: `code`, [links](https://...), ![alt](https://...), **bold** and *italic*
+// (or _italic_). Code is taken first, so stars inside it stay text; an unclosed mark stays text
+// too. Only `https://` links are matched (matching Postil's macOS WKWebView navigation handler),
+// with support for balanced parentheses in URLs (e.g. Wikipedia links).
 export function inline(text) {
   const parts = [];
   const pattern =
-    /(`+)([\s\S]+?)\1|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|\*\*([\s\S]+?)\*\*|(?<![\w*])[*_]([^*_\s][^*_]*?)[*_](?![\w*])/g;
+    /(`+)([\s\S]+?)\1|(!)?\[([^\]\n]*)\]\((https:\/\/(?:[^\s()]+|\([^\s()]*\))+)\)|\*\*([\s\S]+?)\*\*|(?<![\w*])[*_]([^*_\s][^*_]*?)[*_](?![\w*])/g;
   let at = 0;
   for (const match of text.matchAll(pattern)) {
     if (match.index > at) parts.push({ type: "text", text: text.slice(at, match.index) });
     if (match[2] !== undefined) parts.push({ type: "code", text: match[2] });
-    else if (match[3] !== undefined && match[4] !== undefined)
-      parts.push({ type: "link", text: match[3], href: match[4] });
-    else if (match[5] !== undefined) parts.push({ type: "strong", text: match[5] });
-    else parts.push({ type: "em", text: match[6] });
+    else if (match[5] !== undefined) {
+      const isImage = match[3] === "!";
+      const label = match[4] || (isImage ? "image" : match[5]);
+      parts.push({ type: "link", text: label, href: match[5] });
+    } else if (match[6] !== undefined) parts.push({ type: "strong", text: match[6] });
+    else parts.push({ type: "em", text: match[7] });
     at = match.index + match[0].length;
   }
   if (at < text.length) parts.push({ type: "text", text: text.slice(at) });

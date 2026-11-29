@@ -1999,6 +1999,10 @@ impl Site {
                 Method::POST => json_or_error(self.revise_lane_gate(body)),
                 _ => not_allowed("POST {\"pipeline\": \"R1\", \"feedback\": ...}"),
             },
+            "/api/lane/gate/discard" => match *method {
+                Method::POST => json_or_error(self.discard_lane_gate(body)),
+                _ => not_allowed("POST {\"pipeline\": \"R1\", \"repo\": \"...\"}"),
+            },
             "/api/pr/submit-review" => match *method {
                 Method::POST => json_or_error(self.submit_pr_review(body)),
                 _ => not_allowed("POST {\"number\": ..., \"verdict\": ..., ...}"),
@@ -2082,6 +2086,38 @@ impl Site {
         let request: ReviseGateRequest = parse_body(body, Error::BadRequest)?;
         let pipeline = self.runner()?.revise_pipeline_gate(&request)?;
         Ok(to_json(&pipeline))
+    }
+
+    fn discard_lane_gate(&self, body: &[u8]) -> Result<Vec<u8>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct DiscardGateRequest {
+            pipeline: String,
+            #[serde(default)]
+            repo: Option<String>,
+        }
+        let request: DiscardGateRequest = parse_body(body, Error::BadRequest)?;
+        let open_root = self
+            .repo()
+            .ok()
+            .map(|r| r.root().to_string_lossy().into_owned());
+        let target_is_open = match (&request.repo, &open_root) {
+            (None, Some(_)) => true,
+            (Some(req_repo), Some(open)) => {
+                std::fs::canonicalize(req_repo).ok() == std::fs::canonicalize(open).ok()
+            }
+            _ => false,
+        };
+        if target_is_open {
+            self.runner()?.stop_pipeline(&request.pipeline);
+            return Ok(to_json(&self.hub_view()));
+        }
+        let Some(repo_path) = request.repo.as_deref() else {
+            return Err(Error::NoProject);
+        };
+        let repo = Repo::open(Path::new(repo_path))?;
+        crate::run::pipeline::discard_persisted_gate(&repo.pipelines_file(), &request.pipeline)?;
+        Ok(to_json(&self.hub_view()))
     }
 
     fn submit_pr_review(&self, body: &[u8]) -> Result<Vec<u8>> {

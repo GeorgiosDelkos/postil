@@ -1695,6 +1695,8 @@ async function start() {
       const pending = JSON.parse(pendingPipelineRaw);
       if (pending?.repoPath === repo.root && pending.pipelineId) {
         await focusPipelineInCurrentRepo(pending.pipelineId, pending.runId ?? null);
+      } else if (pending?.pipelineId) {
+        showToast("Opened a different repository than the pending Hub run.");
       }
     } catch (error) {
       showToast(String(error.message ?? error));

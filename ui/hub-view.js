@@ -170,14 +170,28 @@ export function hubView({
 
   function syncPoll() {
     clearTimeout(ui.pollTimer);
-    const hasActiveRun = Boolean(ui.data?.items?.some((item) => isPipelineActive(item.pipeline)));
-    if (ui.shown && (ui.data?.syncing || hasActiveRun)) {
+    const hasRunning = Boolean(ui.data?.items?.some((item) => item.pipeline?.status === "running"));
+    if (ui.shown && (ui.data?.syncing || hasRunning)) {
       ui.pollTimer = setTimeout(
         () => {
           void load({ background: true });
         },
         ui.data?.syncing ? POLL_SYNC_MS : 1500,
       );
+    }
+  }
+
+  async function discardGate(item, pipe) {
+    try {
+      const updatedHub = await fetchJson("api/lane/gate/discard", {
+        method: "POST",
+        body: JSON.stringify({ repo: item.repoPath, pipeline: pipe.id }),
+      });
+      ui.data = updatedHub;
+      syncPoll();
+      render();
+    } catch (error) {
+      onError(String(error?.message ?? error));
     }
   }
 
@@ -577,12 +591,14 @@ export function hubView({
       }
     }
 
+    const minuteBucket = Math.floor(Date.now() / 60_000);
     const reposDigest = JSON.stringify([
       ui.data?.repos ?? [],
       ui.recent,
       settingsView?.memory ?? null,
     ]);
     const queueDigest = JSON.stringify([
+      minuteBucket,
       ui.kind,
       ui.priority,
       Boolean(ui.data?.syncing),
@@ -592,6 +608,7 @@ export function hubView({
       items,
     ]);
     const inspDigest = JSON.stringify([
+      minuteBucket,
       selected,
       ui.chosenLane,
       ui.baseLane,
@@ -1038,10 +1055,19 @@ export function hubView({
       // Active run section: live stage progress + locked launch controls until finished
       const activeSec = el("div", "hub-insp-section hub-active-run-section");
       const activeHead = el("div", "hub-roster-head");
-      activeHead.append(
-        el("div", "hub-subhead", `Active Run · ${pipe.id}`),
+      activeHead.append(el("div", "hub-subhead", `Active Run · ${pipe.id}`));
+      const activeHeadRight = el("span", "hub-card-badges");
+      activeHeadRight.append(
         el("span", `hub-lane-chip lane-${pipe.lane}`, `${laneLabel(pipe.lane)} Lane`),
       );
+      if (pipe.status === "awaitingGate") {
+        const discardBtn = el("button", "button hub-roster-reset", "Discard Gate");
+        discardBtn.type = "button";
+        discardBtn.title = `Stop ${pipe.id} and unlock launching a new run`;
+        discardBtn.addEventListener("click", () => void discardGate(item, pipe));
+        activeHeadRight.append(discardBtn);
+      }
+      activeHead.append(activeHeadRight);
 
       const banner = el(
         "div",

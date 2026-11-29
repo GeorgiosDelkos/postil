@@ -150,6 +150,10 @@ pub(crate) struct PipelineRun {
     pub(crate) history_run_ids: Vec<String>,
     #[serde(default)]
     pub(crate) pr_review_submitted: Option<PrSubmitted>,
+    /// PID of the Postil process that launched/owns this pipeline, used by `read_pipelines` to
+    /// distinguish a pipeline still running in another window from one stranded by a crash.
+    #[serde(default)]
+    pub(crate) owner_pid: Option<u32>,
     #[serde(default)]
     pub(crate) created_at: u64,
 }
@@ -283,17 +287,40 @@ struct PipelinesFile {
     pipelines: Vec<PipelineRun>,
 }
 
+/// Returns true when `pid` belongs to another live process on this machine.
+fn other_process_alive(pid: u32) -> bool {
+    if pid == 0 || pid == std::process::id() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        std::process::Command::new("/bin/kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
 /// Reads persisted pipelines from `<git dir>/postil/pipelines.json` without mutating the file.
 /// Used by the Hub to display pipeline status for monitored repos that are not currently open.
-/// Any persisted `Running` entry belongs to a previous/crashed process (since no `Runner` is live
-/// for a non-open repo) and is normalized to `Stopped` in memory so it never locks the Hub.
+/// Any persisted `Running` entry whose owning Postil process is no longer alive is normalized to
+/// `Stopped` in memory so a crashed session never locks the Hub, while a pipeline actively running
+/// in another Postil window stays `Running`.
 pub(crate) fn read_pipelines(file: &Path) -> Vec<PipelineRun> {
     match load_versioned::<PipelinesFile>(file, PIPELINES_VERSION) {
         Stored::Current(stored) => stored
             .pipelines
             .into_iter()
             .map(|mut p| {
-                if p.status == PipelineStatus::Running {
+                if p.status == PipelineStatus::Running
+                    && !p.owner_pid.is_some_and(other_process_alive)
+                {
                     p.status = PipelineStatus::Stopped;
                     for stage in &mut p.stages {
                         if stage.status == StageStatus::Running {
@@ -307,6 +334,31 @@ pub(crate) fn read_pipelines(file: &Path) -> Vec<PipelineRun> {
             .collect(),
         Stored::Newer | Stored::Nothing => Vec::new(),
     }
+}
+
+/// Marks a persisted `AwaitingGate` pipeline as `Stopped` on disk for a non-open monitored repo.
+pub(crate) fn discard_persisted_gate(file: &Path, pipeline_id: &str) -> Result<()> {
+    let mut map = match load_versioned::<PipelinesFile>(file, PIPELINES_VERSION) {
+        Stored::Current(stored) => stored
+            .pipelines
+            .into_iter()
+            .map(|p| (p.id.clone(), p))
+            .collect::<HashMap<_, _>>(),
+        Stored::Newer | Stored::Nothing => HashMap::new(),
+    };
+    let Some(pipeline) = map.get_mut(pipeline_id) else {
+        return Err(Error::BadRequest(format!(
+            "pipeline {pipeline_id} not found"
+        )));
+    };
+    if pipeline.status != PipelineStatus::AwaitingGate {
+        return Err(Error::BadRequest(format!(
+            "pipeline {pipeline_id} is not awaiting plan approval"
+        )));
+    }
+    pipeline.status = PipelineStatus::Stopped;
+    save_pipelines(file, &map);
+    Ok(())
 }
 
 /// Loads persisted pipelines from `<git dir>/postil/pipelines.json`.
@@ -712,6 +764,7 @@ impl Runner {
             implement_run_id: None,
             history_run_ids: Vec::new(),
             pr_review_submitted: None,
+            owner_pid: Some(std::process::id()),
             created_at: now_secs(),
         };
 
@@ -926,11 +979,11 @@ impl Runner {
         Ok(())
     }
 
-    /// Marks any active pipeline in thread `thread_id` as Stopped when a run is cancelled.
-    pub(super) fn stop_pipeline(&self, thread_id: &str) {
+    /// Marks any active (`Running` or `AwaitingGate`) pipeline in thread `thread_id` as Stopped.
+    pub(crate) fn stop_pipeline(&self, thread_id: &str) {
         let mut map = lock(&self.pipelines);
         if let Some(pipeline) = map.get_mut(thread_id)
-            && pipeline.status == PipelineStatus::Running
+            && pipeline.status.is_active()
         {
             pipeline.status = PipelineStatus::Stopped;
             if let Some(stage) = pipeline.stages.get_mut(pipeline.current_stage)
@@ -940,6 +993,8 @@ impl Runner {
                 stage.error = Some("stopped by engineer".to_owned());
             }
             save_pipelines(&self.repo.pipelines_file(), &map);
+            drop(map);
+            (self.notify)();
         }
     }
 
