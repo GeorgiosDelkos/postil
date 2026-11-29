@@ -250,7 +250,7 @@ export function planGateView({
 
     const actions = el("div", "pipeline-actions");
     if (pipeline.status === "awaitingGate") {
-      const btn = el("button", "button primary hub-mini-btn hub-icon-btn");
+      const btn = el("button", "button primary hub-icon-btn");
       btn.type = "button";
       btn.append(
         uiIcon(gateCollapsed ? "chevronRight" : "chevronDown"),
@@ -266,13 +266,13 @@ export function planGateView({
     if (pipeline.kind === "issue" && pipeline.implementRunId) {
       const lastStageWithRun = [...pipeline.stages].reverse().find((s) => s.runId && !s.readOnly);
       const toId = lastStageWithRun?.runId ?? pipeline.implementRunId;
-      const diffBtn = el("button", "button hub-mini-btn", "Walkthrough");
+      const diffBtn = el("button", "button", "Walkthrough");
       diffBtn.type = "button";
       diffBtn.addEventListener("click", () => showChanges(pipeline.implementRunId, toId));
       actions.append(diffBtn);
     }
     if (pipeline.kind === "pullRequest") {
-      const prBtn = el("button", "button primary hub-mini-btn", "PR Review & Submit");
+      const prBtn = el("button", "button primary", "PR Review & Submit");
       prBtn.type = "button";
       prBtn.addEventListener("click", () => openPrReview(pipeline));
       actions.append(prBtn);

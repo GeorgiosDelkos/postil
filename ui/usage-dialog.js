@@ -174,7 +174,6 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     const right = el("div", "usage-header-actions");
     const busy = ui.refreshing || Boolean(ui.view?.scanning || ui.view?.polling);
     const refresh = button(busy ? "Refreshing…" : "Refresh", "usage-refresh", triggerRefresh);
-    refresh.classList.add("usage-refresh-btn");
     refresh.disabled = busy;
     const close = asCloseButton(button("", "usage-close", () => dialogEl.close(), "icon-button"));
     right.append(refresh, close);

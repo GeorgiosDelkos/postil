@@ -297,7 +297,7 @@ export function hubView({
     reposPane.id = "hub-repos";
     const reposHeader = el("header", "pane-header");
     reposHeader.dataset.drag = "";
-    const addBtn = el("button", "button hub-mini-btn hub-icon-btn");
+    const addBtn = el("button", "button hub-icon-btn");
     addBtn.type = "button";
     addBtn.title = "Add repository to monitoring";
     addBtn.append(uiIcon("plus"), el("span", "", "Add"));
@@ -353,7 +353,7 @@ export function hubView({
       render();
     });
 
-    const syncBtn = el("button", "button hub-mini-btn hub-icon-btn");
+    const syncBtn = el("button", "button hub-icon-btn");
     syncBtn.type = "button";
     const syncIcon = uiIcon("refresh");
     const syncLabel = el("span", "", "Sync");
@@ -771,7 +771,7 @@ export function hubView({
       el("p", "hub-insp-text", item.priorityReason),
       el("p", "hub-insp-hint", item.laneReason),
     );
-    const evalBtn = el("button", "button hub-mini-btn hub-icon-btn");
+    const evalBtn = el("button", "button hub-icon-btn");
     evalBtn.type = "button";
     evalBtn.disabled = ui.evaluating;
     evalBtn.append(
@@ -866,7 +866,7 @@ export function hubView({
     if (ui.stagePreviewError && !ui.customStages) {
       rosterSec.append(el("div", "hub-subhead", "Stage Roster"));
       const err = el("div", "hub-roster-error", ui.stagePreviewError);
-      const cfg = el("button", "button hub-mini-btn", "Configure Tiers in Settings");
+      const cfg = el("button", "button", "Configure Tiers in Settings");
       cfg.type = "button";
       cfg.addEventListener("click", () => openSettings());
       rosterSec.append(err, cfg);
@@ -880,7 +880,7 @@ export function hubView({
         ),
       );
       if (lane === "custom") {
-        const resetBtn = el("button", "button hub-mini-btn hub-roster-reset", "Reset");
+        const resetBtn = el("button", "button hub-roster-reset", "Reset");
         resetBtn.type = "button";
         resetBtn.title = `Reset to ${laneLabel(ui.baseLane ?? item.recommendedLane)} Lane defaults`;
         resetBtn.addEventListener("click", () => {

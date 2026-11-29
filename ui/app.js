@@ -458,7 +458,7 @@ function hideHub() {
 
 const PENDING_VIEW_KEY = "postil.hub.pendingView";
 
-function openWorkspaceFromHub({ openMap = false } = {}) {
+async function openWorkspaceFromHub({ openMap = false } = {}) {
   if (state.projectOpen) {
     hideHub();
     if (openMap) setMapOpen(true);
@@ -470,7 +470,10 @@ function openWorkspaceFromHub({ openMap = false } = {}) {
     if (openMap) sessionStorage.setItem(PENDING_VIEW_KEY, "map");
     else sessionStorage.removeItem(PENDING_VIEW_KEY);
     hideHub();
-    void welcome.requestProject("api/open", repoPath);
+    const outcome = await welcome.requestProject("api/open", repoPath);
+    if (outcome !== true && outcome !== "conflict") {
+      sessionStorage.removeItem(PENDING_VIEW_KEY);
+    }
   } else {
     hideHub();
     welcome.show();
@@ -479,7 +482,7 @@ function openWorkspaceFromHub({ openMap = false } = {}) {
 
 $("toggle-hub").addEventListener("click", () => {
   if (hub.isShown()) {
-    openWorkspaceFromHub({ openMap: false });
+    void openWorkspaceFromHub({ openMap: false });
   } else {
     showHub();
   }
@@ -1387,7 +1390,7 @@ function showFiles() {
 function toggleFiles() {
   if (welcome.isShown()) return;
   if (hub.isShown()) {
-    openWorkspaceFromHub({ openMap: false });
+    void openWorkspaceFromHub({ openMap: false });
     return;
   }
   if (!state.projectOpen) {
@@ -1410,7 +1413,7 @@ $("toggle-files").addEventListener("click", toggleFiles);
 function toggleMap() {
   if (welcome.isShown()) return;
   if (hub.isShown()) {
-    openWorkspaceFromHub({ openMap: true });
+    void openWorkspaceFromHub({ openMap: true });
     return;
   }
   if (!state.projectOpen) {
@@ -1442,7 +1445,7 @@ function setMapOpen(open) {
 $("toggle-map").addEventListener("click", () => {
   if (welcome.isShown()) return;
   if (hub.isShown()) {
-    openWorkspaceFromHub({ openMap: true });
+    void openWorkspaceFromHub({ openMap: true });
     return;
   }
   if (!state.projectOpen) {

@@ -446,10 +446,8 @@ body.files-collapsed .sidebar {
   flex: none;
   min-height: var(--header-height);
   display: flex;
-  flex-wrap: wrap;
-  align-content: center;
-  align-items: baseline;
-  column-gap: 8px;
+  flex-direction: column;
+  justify-content: center;
   padding: 0 16px;
 }
 
@@ -994,6 +992,8 @@ body.files-collapsed .sidebar {
   font: inherit;
   font-size: var(--fs-sm);
   font-weight: 500;
+  letter-spacing: normal;
+  text-transform: none;
   transition:
     background-color 80ms linear,
     color 80ms linear;
@@ -1035,11 +1035,11 @@ body.files-collapsed .sidebar {
 
 /* A focus ring only after a key (ui/app.js sets `keyboard-input`): WebKit draws its own thick
    ring on a button a dialog focused when it opened, which read as a pressed button. */
-:is(.button, .icon-button, .tray-tab, .segment, .menu-item, .file, .dir):focus {
+:is(.button, .icon-button, .tray-tab, .segment, .menu-item, .switch, .select):focus {
   outline: none;
 }
 
-body.keyboard-input :is(.button, .icon-button, .tray-tab, .segment):focus-visible {
+body.keyboard-input :is(.button, .icon-button, .tray-tab, .segment, .switch, .select):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
@@ -1882,14 +1882,6 @@ button.repo-name:hover {
   opacity: var(--disabled-opacity);
 }
 
-.segment:focus-visible,
-.switch:focus-visible,
-.icon-button:focus-visible,
-.select:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .switch,
   .switch::after {
@@ -2099,8 +2091,8 @@ button.repo-name:hover {
    pickers drawn as their value and a chevron (`.picker`). Both cards share the columns (a lead
    glyph or the reviewer's number, the agent, its model, the reviewer's buttons), so agents and
    models start at one x in every row. The cards sit under their labels
-   (`.settings-row.stacked`) and fill the row, so model names as long as real ones (145 to 225
-   px at the 12 px UI font) show whole at the dialogs' normal width. */
+   (`.settings-row.stacked`) and fill the row, so model names as long as real ones (about 160
+   to 245 px in the rows' 13 px text) show whole at the dialogs' standard width. */
 .slot-card {
   margin-top: 0;
 }
@@ -2109,9 +2101,10 @@ button.repo-name:hover {
   display: grid;
   /* Lead: "→", "+" or "9." in tabular digits. Agent: a logo and about eighteen characters of
      name; 148 px holds "Turn on an agent first" whole with the picker's chevron, which 140 px
-     cut by 4 px (WebKit, 2026-11-26). Model: the rest, 248 px in the wizard at its full
-     560 px, of which 236 px are left for text beside the chevron: enough for the 229 px model
-     name of the page's end-to-end test.
+     cut by 4 px (WebKit, 2026-11-26). Model: the rest, 314 px in a dialog at its standard
+     640 px (its 20 px inset, the card's border and the row's 12 px inset taken off), of which
+     about 300 px are left for text beside the chevron: enough for the 229 px model name of the
+     page's end-to-end test.
      Actions: three 24 px buttons. The send-to row has no buttons, so its model runs to the
      card's edge. */
   grid-template-columns: 16px 148px minmax(0, 1fr) 72px;
@@ -2624,8 +2617,6 @@ body.keyboard-input .slot-add:focus-visible {
   overflow-wrap: anywhere;
 }
 
-/* The controls the wizard and the settings dialog share, at the main window's size: 26 px,
-   12 px text, a card fill and a hairline border. Only the primary button takes the accent. */
 /* The tray's tabs: the notes, and the run once there is one. */
 
 .tray-tabs {
@@ -3583,6 +3574,8 @@ body.resizing * {
 
 .note-dialog-stats {
   font-family: var(--font-mono);
+  letter-spacing: normal;
+  text-transform: none;
   color: var(--added);
 }
 
@@ -4822,9 +4815,6 @@ body.focus-mode .code {
   border-top: 1px solid var(--border);
 }
 
-.usage-sub-heading {
-}
-
 .usage-note {
   margin: 0;
   font-size: var(--fs-sm);
@@ -5058,6 +5048,8 @@ body.focus-mode .code {
 
 .remember-count {
   font-family: var(--font-mono);
+  letter-spacing: normal;
+  text-transform: none;
 }
 
 .remember-count.failed {
@@ -5081,12 +5073,14 @@ body.focus-mode .code {
 
 .repo-row {
   display: flex;
-  align-items: center;
+  flex-wrap: nowrap;
+  align-items: baseline;
   gap: 8px;
+  min-width: 0;
 }
 
 .repo-row .repo-name {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
 }
 
@@ -5115,7 +5109,7 @@ body.focus-mode .code {
   gap: 8px;
 }
 
-/* The room between the change map's esc and the counts, cut with an ellipsis when short. */
+/* The room between the change map's way back and the counts, cut with an ellipsis when short. */
 .map-crumbs {
   flex: 1;
   min-width: 0;
@@ -5812,7 +5806,6 @@ body.focus-mode .code {
   stroke-width: 1.5;
 }
 
-/* The change map's way back: never shrunk, so the crumbs beside it take the ellipsis. */
 /* A search match, or the node of the code pane's line. */
 .map-node.ringed .map-node-box {
   fill: color-mix(in srgb, var(--accent) 8%, var(--raised));
@@ -6114,11 +6107,11 @@ body.hub-mode .sidebar {
 .hub-shell {
   display: grid;
   grid-template-columns:
-    var(--hub-repos-width, 250px)
+    var(--hub-repos-width, 248px)
     8px
     minmax(0, 1fr)
     8px
-    var(--hub-inspector-width, 360px);
+    var(--hub-inspector-width, 320px);
   height: 100%;
   min-height: 0;
 }
