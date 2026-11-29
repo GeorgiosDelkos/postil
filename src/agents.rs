@@ -256,7 +256,10 @@ pub(crate) fn search_path() -> OsString {
         .map(PathBuf::from);
     let login = shell.and_then(|shell| login_shell_path(&shell, LOGIN_SHELL_TIMEOUT));
     let own = std::env::var_os("PATH");
-    let parts = [login, own];
+    // Standard Homebrew/user directories as a lowest-priority fallback when launched from
+    // Finder/Dock if the login shell timed out or failed to print PATH.
+    let fallback = Some(OsString::from("/opt/homebrew/bin:/usr/local/bin"));
+    let parts = [login, own, fallback];
     let mut seen = HashSet::new();
     std::env::join_paths(
         parts

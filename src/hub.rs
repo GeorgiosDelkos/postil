@@ -175,6 +175,8 @@ pub(crate) struct HubView {
     pub(crate) items: Vec<HubItem>,
     pub(crate) syncing: bool,
     pub(crate) gh_available: bool,
+    /// True while the background login-shell PATH scan is still in flight.
+    pub(crate) gh_scanning: bool,
 }
 
 #[derive(Debug, Default)]
@@ -472,10 +474,11 @@ impl HubManager {
             error: Option<String>,
             items: Vec<HubItem>,
         }
-        let gh_available = matches!(
-            self.agents.find_program("gh"),
-            agents::ProgramLookup::Found(_)
-        );
+        let (gh_available, gh_scanning) = match self.agents.find_program("gh") {
+            agents::ProgramLookup::Found(_) => (true, false),
+            agents::ProgramLookup::Scanning => (false, true),
+            agents::ProgramLookup::Missing => (false, false),
+        };
         // Snapshot in-memory state under the lock, then perform git/fs checks unlocked.
         let snapshot: Vec<RepoSnapshot> = {
             let inner = lock(&self.inner);
@@ -563,6 +566,7 @@ impl HubManager {
             items,
             syncing: any_syncing,
             gh_available,
+            gh_scanning,
         }
     }
 

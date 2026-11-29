@@ -171,13 +171,12 @@ export function hubView({
   function syncPoll() {
     clearTimeout(ui.pollTimer);
     const hasRunning = Boolean(ui.data?.items?.some((item) => item.pipeline?.status === "running"));
-    if (ui.shown && (ui.data?.syncing || hasRunning)) {
-      ui.pollTimer = setTimeout(
-        () => {
-          void load({ background: true });
-        },
-        ui.data?.syncing ? POLL_SYNC_MS : 1500,
-      );
+    const scanning = Boolean(ui.data?.ghScanning);
+    if (ui.shown && (ui.data?.syncing || hasRunning || scanning)) {
+      const delay = scanning ? 400 : ui.data?.syncing ? POLL_SYNC_MS : 1500;
+      ui.pollTimer = setTimeout(() => {
+        void load({ background: true });
+      }, delay);
     }
   }
 
@@ -603,6 +602,7 @@ export function hubView({
       ui.priority,
       Boolean(ui.data?.syncing),
       Boolean(ui.data?.ghAvailable),
+      Boolean(ui.data?.ghScanning),
       (ui.data?.repos ?? []).length,
       selected ? itemKey(selected) : null,
       items,
@@ -760,7 +760,7 @@ export function hubView({
     dom.syncLabel.textContent = syncing ? "Syncing…" : "Sync";
 
     const frag = document.createDocumentFragment();
-    if (ui.data && !ui.data.ghAvailable) {
+    if (ui.data && !ui.data.ghAvailable && !ui.data.ghScanning) {
       frag.append(
         el(
           "div",
