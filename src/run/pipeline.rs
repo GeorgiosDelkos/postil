@@ -285,9 +285,26 @@ struct PipelinesFile {
 
 /// Reads persisted pipelines from `<git dir>/postil/pipelines.json` without mutating the file.
 /// Used by the Hub to display pipeline status for monitored repos that are not currently open.
+/// Any persisted `Running` entry belongs to a previous/crashed process (since no `Runner` is live
+/// for a non-open repo) and is normalized to `Stopped` in memory so it never locks the Hub.
 pub(crate) fn read_pipelines(file: &Path) -> Vec<PipelineRun> {
     match load_versioned::<PipelinesFile>(file, PIPELINES_VERSION) {
-        Stored::Current(stored) => stored.pipelines,
+        Stored::Current(stored) => stored
+            .pipelines
+            .into_iter()
+            .map(|mut p| {
+                if p.status == PipelineStatus::Running {
+                    p.status = PipelineStatus::Stopped;
+                    for stage in &mut p.stages {
+                        if stage.status == StageStatus::Running {
+                            stage.status = StageStatus::Failed;
+                            stage.error = Some("interrupted when Postil closed".to_owned());
+                        }
+                    }
+                }
+                p
+            })
+            .collect(),
         Stored::Newer | Stored::Nothing => Vec::new(),
     }
 }
@@ -404,6 +421,18 @@ fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+/// RAII guard removing an in-flight `(WorkKind, u64)` key from `Runner::starting_pipelines`.
+struct StartReservation<'a> {
+    runner: &'a Runner,
+    key: (WorkKind, u64),
+}
+
+impl Drop for StartReservation<'_> {
+    fn drop(&mut self) {
+        lock(&self.runner.starting_pipelines).remove(&self.key);
+    }
 }
 
 impl Runner {
@@ -530,17 +559,30 @@ impl Runner {
                 "pipeline task title cannot be blank".to_owned(),
             ));
         }
-        if let Some(existing) = lock(&self.pipelines)
-            .values()
-            .find(|p| p.kind == request.kind && p.number == request.number && p.status.is_active())
+        // Reserve `(kind, number)` before slow I/O (`gh pr diff`, memory recall, worktree setup)
+        // so concurrent launches for the same issue/PR cannot race past this guard.
+        let key = (request.kind, request.number);
         {
-            return Err(Error::BadRequest(format!(
-                "Pipeline {} is already {} for #{}",
-                existing.id,
-                existing.status.label(),
-                request.number,
-            )));
+            let mut starting = lock(&self.starting_pipelines);
+            if starting.contains(&key) {
+                return Err(Error::BadRequest(format!(
+                    "A pipeline is already starting for #{}",
+                    request.number,
+                )));
+            }
+            if let Some(existing) = lock(&self.pipelines).values().find(|p| {
+                p.kind == request.kind && p.number == request.number && p.status.is_active()
+            }) {
+                return Err(Error::BadRequest(format!(
+                    "Pipeline {} is already {} for #{}",
+                    existing.id,
+                    existing.status.label(),
+                    request.number,
+                )));
+            }
+            starting.insert(key);
         }
+        let _reservation = StartReservation { runner: self, key };
         let template_lane = match request.lane {
             Lane::Custom => match request.base_lane {
                 Some(Lane::Custom) | None => Lane::Middle,

@@ -154,6 +154,9 @@ pub(crate) struct Runner {
     pull_work: Mutex<HashMap<String, pull::PullWork>>,
     /// Persisted Lane pipelines (`Easy`, `Middle`, `Hard`), keyed by root thread id.
     pipelines: Mutex<HashMap<String, pipeline::PipelineRun>>,
+    /// `(kind, number)` keys currently in-flight inside `start_pipeline` so concurrent launches
+    /// for the same issue/PR cannot race past the duplicate-active check.
+    starting_pipelines: Mutex<HashSet<(crate::lane::WorkKind, u64)>>,
     /// Holds a review's next stage, once, until a test lets it start
     /// ([`Runner::hold_next_stage`]): between a stage's end and the next stage's start is a
     /// window no request can otherwise be timed into.
@@ -612,6 +615,7 @@ impl Runner {
             disk_runs: Mutex::new(Vec::new()),
             pull_work: Mutex::default(),
             pipelines: Mutex::new(pipelines),
+            starting_pipelines: Mutex::new(HashSet::new()),
             #[cfg(test)]
             next_stage_gate: Mutex::new(None),
             #[cfg(test)]

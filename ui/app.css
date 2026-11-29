@@ -3212,11 +3212,17 @@ body.keyboard-input .slot-add:focus-visible {
   padding-left: 18px;
 }
 
+.run-message h2,
+.run-message h3,
 .run-message h4 {
   margin: 10px 0 4px;
   font-size: var(--fs-md);
   font-weight: 600;
   color: var(--text-strong);
+}
+
+.run-message h2 {
+  font-size: var(--fs-lg);
 }
 
 .run-message strong {
@@ -6495,6 +6501,14 @@ body.resizing .hub-divider.active::after {
   border-left-color: var(--accent);
 }
 
+.hub-card.is-working {
+  border-color: var(--accent);
+}
+
+.hub-card.is-gate {
+  border-color: var(--note);
+}
+
 .hub-card.selected {
   border-color: var(--accent);
   background: var(--selection);
@@ -6886,7 +6900,8 @@ body.resizing .hub-divider.active::after {
   white-space: pre-wrap;
 }
 
-.hub-prose li.md-task {
+.hub-prose li.md-task,
+.run-message li.md-task {
   list-style: none;
   margin-left: -20px;
   display: flex;
@@ -6894,7 +6909,8 @@ body.resizing .hub-divider.active::after {
   gap: 7px;
 }
 
-.hub-prose .md-task-box {
+.hub-prose .md-task-box,
+.run-message .md-task-box {
   flex: none;
   width: 14px;
   height: 14px;
@@ -6909,7 +6925,8 @@ body.resizing .hub-divider.active::after {
   color: var(--added);
 }
 
-.hub-prose li.md-task.checked .md-task-box {
+.hub-prose li.md-task.checked .md-task-box,
+.run-message li.md-task.checked .md-task-box {
   border-color: var(--added);
   background: var(--added-wash);
 }
@@ -6929,12 +6946,14 @@ body.resizing .hub-divider.active::after {
   color: var(--text-strong);
 }
 
-.hub-prose .md-code-wrap {
+.hub-prose .md-code-wrap,
+.run-message .md-code-wrap {
   position: relative;
   margin: 0 0 10px;
 }
 
-.hub-prose .md-code-lang {
+.hub-prose .md-code-lang,
+.run-message .md-code-lang {
   position: absolute;
   top: 6px;
   right: 8px;
@@ -6956,33 +6975,39 @@ body.resizing .hub-divider.active::after {
   overflow-x: auto;
 }
 
-.hub-prose .md-code-wrap .run-code {
+.hub-prose .md-code-wrap .run-code,
+.run-message .md-code-wrap .run-code {
   margin: 0;
 }
 
-.hub-prose .md-quote {
+.hub-prose .md-quote,
+.run-message .md-quote {
   margin: 0 0 10px;
   padding: 2px 0 2px 12px;
   border-left: 3px solid var(--border-strong);
   color: var(--text-muted);
 }
 
-.hub-prose .md-quote p {
+.hub-prose .md-quote p,
+.run-message .md-quote p {
   margin: 0;
 }
 
-.hub-prose .md-hr {
+.hub-prose .md-hr,
+.run-message .md-hr {
   border: none;
   border-top: 1px solid var(--border);
   margin: 12px 0;
 }
 
-.hub-prose .md-link {
+.hub-prose .md-link,
+.run-message .md-link {
   color: var(--accent);
   text-decoration: none;
 }
 
-.hub-prose .md-link:hover {
+.hub-prose .md-link:hover,
+.run-message .md-link:hover {
   text-decoration: underline;
 }
 

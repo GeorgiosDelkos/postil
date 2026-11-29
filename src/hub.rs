@@ -916,6 +916,7 @@ fn contains_word(haystack: &str, needle: &str) -> bool {
         return false;
     }
     let bytes = haystack.as_bytes();
+    let step = needle.chars().next().map_or(1, char::len_utf8);
     let mut start = 0;
     while let Some(rel) = haystack[start..].find(needle) {
         let pos = start + rel;
@@ -925,7 +926,7 @@ fn contains_word(haystack: &str, needle: &str) -> bool {
         if left_ok && right_ok {
             return true;
         }
-        start = pos + 1;
+        start = pos + step;
     }
     false
 }
@@ -1126,22 +1127,28 @@ pub(crate) fn attach_pipelines(
     open_repo_root: Option<&str>,
     open_pipelines: &[PipelineRun],
 ) {
+    let open_canonical = open_repo_root.map(canonical_or_raw);
+    let mut canonical_cache: HashMap<String, String> = HashMap::new();
     let mut disk_cache: HashMap<String, Vec<PipelineRun>> = HashMap::new();
     for item in items.iter_mut() {
-        let pipelines: &[PipelineRun] = if open_repo_root == Some(item.repo_path.as_str()) {
-            open_pipelines
-        } else {
-            disk_cache
-                .entry(item.repo_path.clone())
-                .or_insert_with(|| {
-                    Repo::open(Path::new(&item.repo_path))
-                        .ok()
-                        .map_or_else(Vec::new, |repo| {
-                            pipeline::read_pipelines(&repo.postil_dir().join("pipelines.json"))
-                        })
-                })
-                .as_slice()
-        };
+        let item_canonical = canonical_cache
+            .entry(item.repo_path.clone())
+            .or_insert_with(|| canonical_or_raw(&item.repo_path));
+        let pipelines: &[PipelineRun] =
+            if open_canonical.as_deref() == Some(item_canonical.as_str()) {
+                open_pipelines
+            } else {
+                disk_cache
+                    .entry(item_canonical.clone())
+                    .or_insert_with(|| {
+                        Repo::open(Path::new(&item.repo_path))
+                            .ok()
+                            .map_or_else(Vec::new, |repo| {
+                                pipeline::read_pipelines(&repo.postil_dir().join("pipelines.json"))
+                            })
+                    })
+                    .as_slice()
+            };
         item.pipeline = pick_pipeline_for_item(pipelines, item.kind, item.number);
     }
 }
@@ -1373,7 +1380,11 @@ mod tests {
         assert_eq!(evaluated_crash.priority, Priority::P0);
         assert_eq!(evaluated_crash.recommended_lane, Lane::Hard);
 
-        let mut bug = sample_issue(80, "kill_group(0) kills Postil's own process group", &["bug"]);
+        let mut bug = sample_issue(
+            80,
+            "kill_group(0) kills Postil's own process group",
+            &["bug"],
+        );
         bug.body = "Note in README: do not rename this helper; assert leader != 0.".to_owned();
         let evaluated_bug = evaluate_issue("/tmp/r", "postil", bug, Vec::new(), &[]);
         assert_eq!(evaluated_bug.priority, Priority::P1);
@@ -1395,48 +1406,49 @@ mod tests {
         use crate::run::pipeline::PipelineStageRecord;
         use crate::settings::CapabilityTier;
 
-        let make_pipe = |id: &str, status: PipelineStatus, created_at: u64, run_id: &str| PipelineRun {
-            id: id.to_owned(),
-            lane: Lane::Custom,
-            kind: WorkKind::Issue,
-            number: 80,
-            title: "kill_group(0)".to_owned(),
-            body: String::new(),
-            url: String::new(),
-            labels: Vec::new(),
-            base_branch: None,
-            head_branch: None,
-            pr_diff: None,
-            human_gate: false,
-            use_memory: false,
-            status,
-            current_stage: 0,
-            stages: vec![PipelineStageRecord {
-                index: 0,
-                kind: StageKind::Implement,
-                label: "Implementer".to_owned(),
-                tier: CapabilityTier::Standard,
-                agent: "Antigravity".to_owned(),
-                model: Some("Gemini 4 Neon".to_owned()),
-                command: String::new(),
-                read_only: false,
-                diverse: false,
-                run_id: Some(run_id.to_owned()),
-                status: StageStatus::Running,
-                error: None,
-            }],
-            plan: None,
-            plan_reply: None,
-            plan_judge: None,
-            accepted_proposals: Vec::new(),
-            extra_instructions: None,
-            findings: Vec::new(),
-            memories: Vec::new(),
-            implement_run_id: None,
-            history_run_ids: Vec::new(),
-            pr_review_submitted: None,
-            created_at,
-        };
+        let make_pipe =
+            |id: &str, status: PipelineStatus, created_at: u64, run_id: &str| PipelineRun {
+                id: id.to_owned(),
+                lane: Lane::Custom,
+                kind: WorkKind::Issue,
+                number: 80,
+                title: "kill_group(0)".to_owned(),
+                body: String::new(),
+                url: String::new(),
+                labels: Vec::new(),
+                base_branch: None,
+                head_branch: None,
+                pr_diff: None,
+                human_gate: false,
+                use_memory: false,
+                status,
+                current_stage: 0,
+                stages: vec![PipelineStageRecord {
+                    index: 0,
+                    kind: StageKind::Implement,
+                    label: "Implementer".to_owned(),
+                    tier: CapabilityTier::Standard,
+                    agent: "Antigravity".to_owned(),
+                    model: Some("Gemini 4 Neon".to_owned()),
+                    command: String::new(),
+                    read_only: false,
+                    diverse: false,
+                    run_id: Some(run_id.to_owned()),
+                    status: StageStatus::Running,
+                    error: None,
+                }],
+                plan: None,
+                plan_reply: None,
+                plan_judge: None,
+                accepted_proposals: Vec::new(),
+                extra_instructions: None,
+                findings: Vec::new(),
+                memories: Vec::new(),
+                implement_run_id: None,
+                history_run_ids: Vec::new(),
+                pr_review_submitted: None,
+                created_at,
+            };
 
         let mut items = vec![evaluate_issue(
             "/tmp/r",
@@ -1450,9 +1462,19 @@ mod tests {
             make_pipe("R6", PipelineStatus::Running, 100, "R6"),
         ];
         attach_pipelines(&mut items, Some("/tmp/r"), &pipelines);
-        let attached = items[0].pipeline.as_ref().expect("active pipeline attached");
+        let attached = items[0]
+            .pipeline
+            .as_ref()
+            .expect("active pipeline attached");
         assert_eq!(attached.id, "R6");
         assert_eq!(attached.status, PipelineStatus::Running);
         assert_eq!(attached.active_run_id.as_deref(), Some("R6"));
+    }
+
+    #[test]
+    fn contains_word_handles_multibyte_utf8_without_panicking() {
+        assert!(!contains_word("aλb", "λ"));
+        assert!(contains_word("aλb λ", "λ"));
+        assert!(contains_word("café-bar", "café"));
     }
 }

@@ -127,7 +127,6 @@ function inlineView(tag, parts) {
     if (part.type === "link") {
       const a = el("a", "md-link", part.text);
       a.href = part.href;
-      a.target = "_blank";
       a.rel = "noopener noreferrer";
       node.append(a);
     } else {

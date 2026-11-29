@@ -117,14 +117,26 @@ export function hubView({
     layout: loadHubLayout(),
     dragging: null,
     dom: null,
+    modelsSeq: 0,
+    reposDigest: null,
+    queueDigest: null,
+    inspDigest: null,
   };
 
   const models = modelReports({
     onChange: () => {
+      ui.modelsSeq += 1;
       if (ui.shown) render();
     },
     onError: () => {},
   });
+
+  function goToPipeline(repoPath, pipelineId, runId) {
+    if (!openPipeline) return;
+    void Promise.resolve(openPipeline({ repoPath, pipelineId, runId })).catch((error) =>
+      onError(String(error?.message ?? error)),
+    );
+  }
 
   async function fetchJson(route, init) {
     const response = await fetch(route, init);
@@ -133,13 +145,18 @@ export function hubView({
     return JSON.parse(text);
   }
 
-  async function load({ sync = false } = {}) {
+  async function load({ sync = false, background = false } = {}) {
     const seq = ++ui.loadSeq;
     try {
-      const [hub, recent] = await Promise.all([
-        fetchJson(sync ? "api/hub/sync" : "api/hub", sync ? { method: "POST" } : undefined),
-        fetchJson("api/recent").catch(() => []),
-      ]);
+      const hubPromise = fetchJson(
+        sync ? "api/hub/sync" : "api/hub",
+        sync ? { method: "POST" } : undefined,
+      );
+      const recentPromise =
+        background && ui.recent.length > 0
+          ? Promise.resolve(ui.recent)
+          : fetchJson("api/recent").catch(() => []);
+      const [hub, recent] = await Promise.all([hubPromise, recentPromise]);
       if (seq !== ui.loadSeq) return;
       ui.data = hub;
       ui.recent = recent;
@@ -157,7 +174,7 @@ export function hubView({
     if (ui.shown && (ui.data?.syncing || hasActiveRun)) {
       ui.pollTimer = setTimeout(
         () => {
-          void load();
+          void load({ background: true });
         },
         ui.data?.syncing ? POLL_SYNC_MS : 1500,
       );
@@ -555,21 +572,59 @@ export function hubView({
         ui.humanGate = settingsView?.settings?.lanes?.hardHumanGate ?? true;
       }
       const lane = ui.chosenLane ?? selected.recommendedLane;
-      void fetchStagePreview(lane, selected.kind);
+      if (!isPipelineActive(selected.pipeline)) {
+        void fetchStagePreview(lane, selected.kind);
+      }
     }
 
-    // Preserve scroll positions across redraws.
-    const repoScroll = dom.repoList.scrollTop;
-    const queueScroll = dom.queueList.scrollTop;
-    const inspScroll = dom.inspBody.scrollTop;
+    const reposDigest = JSON.stringify([
+      ui.data?.repos ?? [],
+      ui.recent,
+      settingsView?.memory ?? null,
+    ]);
+    const queueDigest = JSON.stringify([
+      ui.kind,
+      ui.priority,
+      Boolean(ui.data?.syncing),
+      Boolean(ui.data?.ghAvailable),
+      (ui.data?.repos ?? []).length,
+      selected ? itemKey(selected) : null,
+      items,
+    ]);
+    const inspDigest = JSON.stringify([
+      selected,
+      ui.chosenLane,
+      ui.baseLane,
+      ui.customStages,
+      ui.humanGate,
+      ui.stagePreview,
+      ui.stagePreviewError,
+      ui.evaluating,
+      ui.launching,
+      ui.modelsSeq,
+      settingsView?.settings?.enabledAgents ?? [],
+    ]);
 
-    renderReposContent(dom, settingsView);
-    renderQueueContent(dom, items, selected);
-    renderInspectorContent(dom, selected, settingsView);
-
-    dom.repoList.scrollTop = repoScroll;
-    dom.queueList.scrollTop = queueScroll;
-    dom.inspBody.scrollTop = inspScroll;
+    // Preserve scroll positions and skip unchanged panes so background polls never tear down
+    // open pickers, focus, text selection, or description scroll/resize state.
+    if (reposDigest !== ui.reposDigest) {
+      ui.reposDigest = reposDigest;
+      const repoScroll = dom.repoList.scrollTop;
+      renderReposContent(dom, settingsView);
+      dom.repoList.scrollTop = repoScroll;
+    }
+    if (queueDigest !== ui.queueDigest) {
+      ui.queueDigest = queueDigest;
+      const queueScroll = dom.queueList.scrollTop;
+      renderQueueContent(dom, items, selected);
+      dom.queueList.scrollTop = queueScroll;
+    }
+    if (inspDigest !== ui.inspDigest) {
+      ui.inspDigest = inspDigest;
+      const inspScroll = dom.inspBody.scrollTop;
+      renderInspectorContent(dom, selected, settingsView);
+      dom.inspBody.scrollTop = inspScroll;
+    }
   }
 
   function renderReposContent(dom, settingsView) {
@@ -732,6 +787,7 @@ export function hubView({
           card.tabIndex = 0;
           card.addEventListener("click", () => selectItem(item));
           card.addEventListener("keydown", (event) => {
+            if (event.target !== card) return;
             if (event.key === "Enter" || event.key === " ") {
               event.preventDefault();
               selectItem(item);
@@ -764,11 +820,11 @@ export function hubView({
             runPill.append(el("span", "", stageText), uiIcon("arrowRight", "hub-run-arrow"));
             runPill.addEventListener("click", (event) => {
               event.stopPropagation();
-              void openPipeline?.({
-                repoPath: item.repoPath,
-                pipelineId: pipe.id,
-                runId: pipe.activeRunId ?? pipe.id,
-              });
+              goToPipeline(
+                item.repoPath,
+                pipe.id,
+                pipe.status === "awaitingGate" ? null : (pipe.activeRunId ?? pipe.id),
+              );
             });
             badges.append(runPill);
           } else {
@@ -782,11 +838,7 @@ export function hubView({
               histPill.title = `View ${pipe.id} (${pipelineStatusLabel(pipe.status)})`;
               histPill.addEventListener("click", (event) => {
                 event.stopPropagation();
-                void openPipeline?.({
-                  repoPath: item.repoPath,
-                  pipelineId: pipe.id,
-                  runId: pipe.activeRunId ?? pipe.id,
-                });
+                goToPipeline(item.repoPath, pipe.id, pipe.activeRunId ?? pipe.id);
               });
               badges.append(histPill);
             }
@@ -1032,11 +1084,7 @@ export function hubView({
           row.type = "button";
           row.title = `Open ${st.runId} (${st.label})`;
           row.addEventListener("click", () => {
-            void openPipeline?.({
-              repoPath: item.repoPath,
-              pipelineId: pipe.id,
-              runId: st.runId,
-            });
+            goToPipeline(item.repoPath, pipe.id, st.runId);
           });
         }
         const indicator = el("span", `hub-stage-num stage-${st.status}`);
@@ -1080,11 +1128,7 @@ export function hubView({
         viewBtn.type = "button";
         viewBtn.append(el("span", "", "View Run"), uiIcon("arrowRight"));
         viewBtn.addEventListener("click", () => {
-          void openPipeline?.({
-            repoPath: item.repoPath,
-            pipelineId: pipe.id,
-            runId: pipe.activeRunId ?? pipe.id,
-          });
+          goToPipeline(item.repoPath, pipe.id, pipe.activeRunId ?? pipe.id);
         });
         lastCard.append(lastText, viewBtn);
         lastSec.append(lastCard);
@@ -1253,11 +1297,11 @@ export function hubView({
         uiIcon("arrowRight"),
       );
       goBtn.addEventListener("click", () => {
-        void openPipeline?.({
-          repoPath: item.repoPath,
-          pipelineId: pipe.id,
-          runId: pipe.activeRunId ?? pipe.id,
-        });
+        goToPipeline(
+          item.repoPath,
+          pipe.id,
+          pipe.status === "awaitingGate" ? null : (pipe.activeRunId ?? pipe.id),
+        );
       });
       dom.inspFoot.replaceChildren(openBtn, goBtn);
     } else {
@@ -1291,6 +1335,9 @@ export function hubView({
         document.body.classList.remove("resizing");
       }
       models.reset();
+      ui.reposDigest = null;
+      ui.queueDigest = null;
+      ui.inspDigest = null;
       document.body.classList.remove("hub-mode");
       hubEl.hidden = true;
     },

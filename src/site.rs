@@ -1863,8 +1863,7 @@ impl Site {
         }
     }
 
-    fn hub_view(&self) -> crate::hub::HubView {
-        let mut view = self.hub.view();
+    fn attach_hub_pipelines(&self, items: &mut [crate::hub::HubItem]) {
         let (open_root, live_pipelines) = match (self.repo(), self.runner()) {
             (Ok(repo), Ok(runner)) => (
                 Some(repo.root().to_string_lossy().into_owned()),
@@ -1872,7 +1871,12 @@ impl Site {
             ),
             _ => (None, Vec::new()),
         };
-        crate::hub::attach_pipelines(&mut view.items, open_root.as_deref(), &live_pipelines);
+        crate::hub::attach_pipelines(items, open_root.as_deref(), &live_pipelines);
+    }
+
+    fn hub_view(&self) -> crate::hub::HubView {
+        let mut view = self.hub.view();
+        self.attach_hub_pipelines(&mut view.items);
         view
     }
 
@@ -1961,9 +1965,10 @@ impl Site {
         let request: HubEvaluateRequest = parse_body(body, Error::BadRequest)?;
         let settings = self.current_settings();
         let use_memory = settings.team_memory() == TeamMemory::On;
-        let item =
+        let mut item =
             self.hub
                 .evaluate_item(&request.repo, request.kind, request.number, use_memory)?;
+        self.attach_hub_pipelines(std::slice::from_mut(&mut item));
         Ok(to_json(&item))
     }
 
