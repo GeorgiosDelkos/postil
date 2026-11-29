@@ -4,7 +4,7 @@
 // Polls while the agent scan or any live provider quota probe is in flight, and redraws only
 // when the reply changes so focus and scroll position stay put.
 
-import { agentLogoIcon, el } from "./dom.js";
+import { agentLogoIcon, asCloseButton, el } from "./dom.js";
 import {
   formatCost,
   formatCredits,
@@ -176,8 +176,7 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     const refresh = button(busy ? "Refreshing…" : "Refresh", "usage-refresh", triggerRefresh);
     refresh.classList.add("usage-refresh-btn");
     refresh.disabled = busy;
-    const close = button("×", "usage-close", () => dialogEl.close(), "icon-button");
-    close.setAttribute("aria-label", "Close");
+    const close = asCloseButton(button("", "usage-close", () => dialogEl.close(), "icon-button"));
     right.append(refresh, close);
     node.append(title, right);
     return node;

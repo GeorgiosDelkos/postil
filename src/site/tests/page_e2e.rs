@@ -88,6 +88,20 @@ fn page_end_to_end() {
     );
 }
 
+/// The bridge alone, without the tests: prints its address and serves until `POST /done`, for
+/// looking at the page by hand or taking screenshots of it in Playwright's WebKit.
+/// `cargo test page_bridge -- --ignored --nocapture`.
+#[test]
+#[ignore = "serves until POST /done: for looking at the page by hand"]
+fn page_bridge() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (requests, received) = mpsc::channel();
+    thread::spawn(move || accept(&listener, &requests));
+    println!("POSTIL_E2E_URL=http://{address}/");
+    serve(received);
+}
+
 /// A request read whole, with the connection to answer it on.
 type Asked = (Request<Vec<u8>>, TcpStream);
 

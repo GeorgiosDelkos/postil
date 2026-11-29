@@ -2,7 +2,7 @@
 // `GET api/definitions` ranks them), each its kind and `path:line`. Up and Down move between
 // them, Enter or a click picks one, Escape closes the list.
 
-import { el } from "./dom.js";
+import { closeButton, el } from "./dom.js";
 import { countLine } from "./definitions.js";
 
 // `dialogEl` is the `<dialog>`.
@@ -32,10 +32,7 @@ export function definitionsDialog(dialogEl) {
     const head = el("header", "note-dialog-header");
     const title = el("h2", "note-dialog-title", `Definitions of ${name}`);
     title.id = "definitions-title";
-    const close = el("button", "button note-dialog-close", "esc");
-    close.type = "button";
-    close.setAttribute("aria-label", "Close");
-    close.addEventListener("click", () => dialogEl.close());
+    const close = closeButton(() => dialogEl.close());
     const actions = el("span", "note-dialog-actions");
     actions.append(close);
     head.append(

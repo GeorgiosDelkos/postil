@@ -86,6 +86,16 @@ Rules for this app:
   (`docs/review-assist.md`, "The link shown in the code").
 - **Cards on a canvas.** Three rounded panes with hairline borders and 8 px gaps. No toolbars, no
   icon rows, no status bar full of counters.
+- **One scale, one size per kind of thing** (asked for by the owner on 2026-11-28). The top of
+  `ui/app.css` declares the scale every rule draws from: text at 11, 12, 13 and 14 px; radii of
+  4 (badges), 6 (controls), 8 (cards) and 10 px (panes, dialogs, menus); every button, field,
+  select and segmented control 28 px tall (24 px inside a card's row, 36 px for the send bar's
+  main action); every pane header 40 px with a 12 px inset that the lists and cards below it
+  share; every dialog one of three widths (520, 640, 760 px) with a 48 px header, a 20 px inset,
+  a 52 px footer and the same close button. Section labels are one style of small capitals and
+  badges one shape. The left column is always the sidebar, flat on the chrome: the file list in
+  Files and the monitored repositories in the Hub, at the same width, so switching views moves no
+  edge; the Hub's inspector opens at the tray's width and its launch bar is drawn as the send bar.
 - **Resizable panes.** The file list (200 to 480 px) and the tray (280 to 720 px) are sized by
   dragging the divider in the gap beside them, or with the arrow keys on a focused divider;
   a double-click resets one. The file list does not fold: at 200 px its foot still shows the

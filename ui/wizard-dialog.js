@@ -3,7 +3,7 @@
 // readiness summary. All edits live in an in-memory draft and commit in one `PUT /api/settings`
 // on Finish (or Skip on first run); cancelling restores the prior appearance cleanly.
 
-import { el } from "./dom.js";
+import { asCloseButton, el } from "./dom.js";
 import {
   SCAN_POLL_MS,
   THEMES,
@@ -260,8 +260,9 @@ export function wizardDialog(
     const header = el("header", "wizard-header");
     const title = el("h2", "wizard-title", ui.firstRun ? "Welcome to Postil" : "Setup Wizard");
     title.id = "wizard-title";
-    const close = controlButton("×", "wizard-close", () => dialogEl.close(), "icon-button");
-    close.setAttribute("aria-label", "Close");
+    const close = asCloseButton(
+      controlButton("", "wizard-close", () => dialogEl.close(), "icon-button"),
+    );
     close.disabled = ui.saving;
     header.append(title, stepBar(), close);
 

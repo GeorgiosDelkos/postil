@@ -6,7 +6,7 @@
 // costs nothing noticeable, and one drawing function is easier to keep right than updates by
 // hand. The control that had the focus gets it back by its `data-key`.
 
-import { agentLogoIcon, el, uiIcon } from "./dom.js";
+import { agentLogoIcon, asCloseButton, el, uiIcon } from "./dom.js";
 import { memoryBackendSummary } from "./hub.js";
 import {
   SCAN_POLL_MS,
@@ -208,8 +208,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     const header = el("header", "settings-header");
     const title = el("h2", "settings-title", "Settings");
     title.id = "settings-title";
-    const close = controlButton("×", "close", () => dialogEl.close(), "icon-button");
-    close.setAttribute("aria-label", "Close");
+    const close = asCloseButton(controlButton("", "close", () => dialogEl.close(), "icon-button"));
     header.append(title, close);
 
     const body = el("div", "settings-body");

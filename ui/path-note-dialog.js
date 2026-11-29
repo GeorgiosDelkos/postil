@@ -7,7 +7,7 @@
 
 import { askWarning } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
-import { el, icon } from "./dom.js";
+import { closeButton, el, icon } from "./dom.js";
 import { fileIcon, folderIcon } from "./icons.js";
 
 // `dialogEl` is the `<dialog>`. The callbacks:
@@ -72,10 +72,7 @@ export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend }) {
     const words = asks ? `Ask about a ${target}` : `Note on a ${target}`;
     const title = el("h2", "note-dialog-title", words);
     title.id = "path-note-title";
-    const close = el("button", "button note-dialog-close", "esc");
-    close.type = "button";
-    close.setAttribute("aria-label", "Close");
-    close.addEventListener("click", () => dialogEl.close());
+    const close = closeButton(() => dialogEl.close());
     const actions = el("span", "note-dialog-actions");
     actions.append(close);
     const where = el("span", "note-dialog-where", target === "folder" ? `${path}/` : path);

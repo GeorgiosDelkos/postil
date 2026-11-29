@@ -9,7 +9,7 @@
 
 import { fillMarkdown } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
-import { el } from "./dom.js";
+import { closeButton, el } from "./dom.js";
 import {
   MEMORY_BODY_LIMIT,
   MEMORY_POLL_MS,
@@ -75,10 +75,7 @@ export function memoryDialog(dialogEl) {
     const head = el("header", "note-dialog-header");
     const heading = el("h2", "note-dialog-title", title);
     heading.id = "memory-dialog-title";
-    const close = el("button", "button", "esc");
-    close.type = "button";
-    close.setAttribute("aria-label", "Close");
-    close.addEventListener("click", () => dialogEl.close());
+    const close = closeButton(() => dialogEl.close());
     const actions = el("span", "note-dialog-actions");
     actions.append(close);
     head.append(heading, el("span", "note-dialog-where", where), actions);
@@ -378,10 +375,7 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
     const head = el("header", "note-dialog-header");
     const heading = el("h2", "note-dialog-title", "Remember");
     heading.id = "remember-dialog-title";
-    const close = el("button", "button", "esc");
-    close.type = "button";
-    close.setAttribute("aria-label", "Close");
-    close.addEventListener("click", () => dialogEl.close());
+    const close = closeButton(() => dialogEl.close());
     const actions = el("span", "note-dialog-actions");
     actions.append(close);
     head.append(heading, el("span", "note-dialog-where", where), actions);
