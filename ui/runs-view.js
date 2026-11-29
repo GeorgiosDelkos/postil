@@ -156,8 +156,11 @@ export function runsView({
     clock: null,
     // Kept question form and follow-up box so streaming never drops user input.
     asking: null,
+    followBox: null,
     followDrafts: new Map(),
     followSending: new Set(),
+    // When Stop starts to force-kill a cancelling run, keyed by run id.
+    forceAtByRun: new Map(),
     // Plan Gate inline state keyed by pipeline id.
     gateState: new Map(),
     gateBusy: false,
@@ -369,10 +372,22 @@ export function runsView({
       ui.clock = setInterval(() => {
         if (!ui.shown || document.hidden) return;
         const timeEl = ui.dom?.detailHeader?.querySelector(".runs-live-elapsed");
-        if (!timeEl) return;
-        const startedAt = Number(timeEl.dataset.startedAt);
-        if (Number.isFinite(startedAt)) {
-          timeEl.textContent = elapsed(Date.now() / 1000 - startedAt);
+        if (timeEl) {
+          const startedAt = Number(timeEl.dataset.startedAt);
+          if (Number.isFinite(startedAt)) {
+            timeEl.textContent = elapsed(Date.now() / 1000 - startedAt);
+          }
+        }
+        const stopBtn = ui.dom?.detailHeader?.querySelector("button.stop[data-run-id]");
+        if (stopBtn) {
+          const id = stopBtn.dataset.runId;
+          const view = runs.byId(id);
+          if (view?.status === "cancelling") {
+            const forceAt = ui.forceAtByRun.get(id) ?? 0;
+            const canForce = Date.now() >= forceAt;
+            stopBtn.disabled = !canForce;
+            stopBtn.textContent = canForce ? "Force stop" : "Stopping…";
+          }
         }
       }, 1000);
     }
@@ -408,6 +423,10 @@ export function runsView({
         t.needsAttention,
         t.followUpCount,
         checksOf(t.latest),
+        (t.root?.notes ?? []).map((id) => {
+          const n = noteOf(id);
+          return n ? `${id}:${n.state}:${n.path}` : `${id}:deleted`;
+        }),
       ]),
     ]);
     if (listDigest === ui.listDigest) return;
@@ -675,6 +694,7 @@ export function runsView({
       ui.detailDigest = emptySig;
       detailHeader.replaceChildren(el("span", "hub-pane-title", "Session Overview"));
       detailFooter.hidden = true;
+      ui.followBox = null;
       detailFooter.replaceChildren();
       detailBody.replaceChildren(
         el(
@@ -784,6 +804,7 @@ export function runsView({
     }
     detailHeader.replaceChildren(titleGroup, actions);
     detailFooter.hidden = true;
+    ui.followBox = null;
     detailFooter.replaceChildren();
 
     const sections = [];
@@ -1009,12 +1030,17 @@ export function runsView({
     const record = root.review ? null : runs.thread(root.id);
     const busy = runs.busyThread(root.id);
 
+    const noteSig = (root.notes ?? []).map((id) => {
+      const note = noteOf(id);
+      return note ? [id, note.state, note.anchor, note.body] : [id, null];
+    });
     const sig = JSON.stringify([
       "run",
       root.id,
       threadKey(thread),
       live?.id ?? null,
       live?.status ?? null,
+      noteSig,
       reviewKey(review),
       record ?? null,
       busy,
@@ -1045,10 +1071,25 @@ export function runsView({
 
     const actions = el("div", "runs-detail-actions");
     if (isLive(activeRun)) {
-      const stopBtn = el("button", "button stop", "Stop");
+      const stopping = activeRun.status === "cancelling";
+      if (!stopping) {
+        ui.forceAtByRun.delete(activeRun.id);
+      } else if (!ui.forceAtByRun.has(activeRun.id)) {
+        ui.forceAtByRun.set(activeRun.id, Date.now() + (activeRun.forceIn ?? 0));
+      }
+      const canForce = stopping && Date.now() >= (ui.forceAtByRun.get(activeRun.id) ?? 0);
+      const stopBtn = el(
+        "button",
+        "button stop",
+        stopping ? (canForce ? "Force stop" : "Stopping…") : "Stop",
+      );
       stopBtn.type = "button";
+      stopBtn.dataset.runId = activeRun.id;
+      stopBtn.disabled = stopping && !canForce;
       stopBtn.addEventListener("click", () => void runs.stopRun(activeRun.id));
       actions.append(stopBtn);
+    } else {
+      ui.forceAtByRun.delete(activeRun.id);
     }
     if (hasBeforeSnapshot(root)) {
       const diffBtn = el("button", "button", "Walkthrough");
@@ -1229,6 +1270,7 @@ export function runsView({
       renderFollowUpFooter(root, latest, busy);
     } else {
       detailFooter.hidden = true;
+      ui.followBox = null;
       detailFooter.replaceChildren();
     }
   }
@@ -1363,48 +1405,64 @@ export function runsView({
   function renderFollowUpFooter(root, latest, busy) {
     const { detailFooter } = ui.dom;
     const sending = ui.followSending.has(root.id);
-    const form = el("form", "runs-followup-form");
-    const textarea = el("textarea", "field runs-followup-input");
-    textarea.rows = 2;
-    textarea.placeholder = busy || `Send a follow-up to ${root.agent} (${root.id})…`;
-    textarea.value = ui.followDrafts.get(root.id) ?? "";
-    textarea.disabled = Boolean(busy) || sending;
-    textarea.addEventListener("input", () => {
-      ui.followDrafts.set(root.id, textarea.value);
-      submitBtn.disabled = Boolean(busy) || sending || !textarea.value.trim();
-    });
-    textarea.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && event.metaKey) {
+    if (!ui.followBox || ui.followBox.rootId !== root.id) {
+      const form = el("form", "runs-followup-form");
+      const textarea = el("textarea", "field runs-followup-input");
+      textarea.rows = 2;
+      textarea.value = ui.followDrafts.get(root.id) ?? "";
+      const submitBtn = el("button", "button primary", "Send follow-up");
+      submitBtn.type = "submit";
+      const box = {
+        rootId: root.id,
+        latestId: latest.id,
+        busy: Boolean(busy),
+        form,
+        textarea,
+        submitBtn,
+      };
+
+      textarea.addEventListener("input", () => {
+        ui.followDrafts.set(root.id, textarea.value);
+        submitBtn.disabled = box.busy || ui.followSending.has(root.id) || !textarea.value.trim();
+      });
+      textarea.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && event.metaKey) {
+          event.preventDefault();
+          form.requestSubmit();
+        }
+      });
+      form.addEventListener("submit", async (event) => {
         event.preventDefault();
-        form.requestSubmit();
-      }
-    });
-
-    const submitBtn = el("button", "button primary", sending ? "Sending…" : "Send follow-up");
-    submitBtn.type = "submit";
-    submitBtn.disabled = Boolean(busy) || sending || !textarea.value.trim();
-
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const body = (ui.followDrafts.get(root.id) ?? "").trim();
-      if (!body || busy || ui.followSending.has(root.id)) return;
-      ui.followSending.add(root.id);
-      ui.detailDigest = null;
-      render();
-      try {
-        await runs.post("api/run/follow", { of: latest.id, body });
-        ui.followDrafts.delete(root.id);
-      } catch (error) {
-        onError(String(error?.message ?? error));
-      } finally {
-        ui.followSending.delete(root.id);
+        const body = (ui.followDrafts.get(root.id) ?? "").trim();
+        if (!body || box.busy || ui.followSending.has(root.id)) return;
+        ui.followSending.add(root.id);
         ui.detailDigest = null;
         render();
-      }
-    });
+        try {
+          await runs.post("api/run/follow", { of: box.latestId, body });
+          ui.followDrafts.delete(root.id);
+          textarea.value = "";
+        } catch (error) {
+          onError(String(error?.message ?? error));
+        } finally {
+          ui.followSending.delete(root.id);
+          ui.detailDigest = null;
+          render();
+        }
+      });
 
-    form.append(textarea, submitBtn);
-    detailFooter.replaceChildren(form);
+      form.append(textarea, submitBtn);
+      ui.followBox = box;
+      detailFooter.replaceChildren(form);
+    }
+
+    const box = ui.followBox;
+    box.latestId = latest.id;
+    box.busy = Boolean(busy);
+    box.textarea.placeholder = busy || `Send a follow-up to ${root.agent} (${root.id})…`;
+    box.textarea.disabled = Boolean(busy) || sending;
+    box.submitBtn.textContent = sending ? "Sending…" : "Send follow-up";
+    box.submitBtn.disabled = Boolean(busy) || sending || !box.textarea.value.trim();
   }
 
   function badgeState() {

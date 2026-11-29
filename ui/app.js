@@ -396,6 +396,7 @@ async function startLaneInCurrentRepo(payload) {
   if (!response.ok) throw new Error(await response.text());
   const started = await response.json();
   hideHub();
+  hideRuns();
   tray.showTab("run");
   await Promise.all([runs.sync(), pipelineGate.sync()]);
   pipelineGate.select(started.id);
@@ -404,6 +405,7 @@ async function startLaneInCurrentRepo(payload) {
 
 async function focusPipelineInCurrentRepo(pipelineId, runId) {
   hideHub();
+  hideRuns();
   tray.showTab("run");
   await Promise.all([runs.sync(), pipelineGate.sync()]);
   pipelineGate.select(pipelineId);
