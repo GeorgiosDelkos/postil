@@ -1863,6 +1863,19 @@ impl Site {
         }
     }
 
+    fn hub_view(&self) -> crate::hub::HubView {
+        let mut view = self.hub.view();
+        let (open_root, live_pipelines) = match (self.repo(), self.runner()) {
+            (Ok(repo), Ok(runner)) => (
+                Some(repo.root().to_string_lossy().into_owned()),
+                runner.pipelines(),
+            ),
+            _ => (None, Vec::new()),
+        };
+        crate::hub::attach_pipelines(&mut view.items, open_root.as_deref(), &live_pipelines);
+        view
+    }
+
     /// Replies to `/api/hub` and `/api/hub/*`.
     fn respond_hub(&self, path: &str, method: &Method, body: &[u8]) -> Reply {
         match path {
@@ -1870,7 +1883,7 @@ impl Site {
                 Method::GET => reply(
                     StatusCode::OK,
                     "application/json",
-                    to_json(&self.hub.view()),
+                    to_json(&self.hub_view()),
                 ),
                 _ => not_allowed("GET"),
             },
@@ -1889,7 +1902,7 @@ impl Site {
                     reply(
                         StatusCode::OK,
                         "application/json",
-                        to_json(&self.hub.view()),
+                        to_json(&self.hub_view()),
                     )
                 }
                 _ => not_allowed("POST with no body"),
@@ -1941,7 +1954,7 @@ impl Site {
                 )));
             }
         }
-        Ok(to_json(&self.hub.view()))
+        Ok(to_json(&self.hub_view()))
     }
 
     fn hub_evaluate(&self, body: &[u8]) -> Result<Vec<u8>> {

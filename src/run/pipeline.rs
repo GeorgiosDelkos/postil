@@ -41,6 +41,23 @@ pub(crate) enum PipelineStatus {
     Stopped,
 }
 
+impl PipelineStatus {
+    /// True while the pipeline owns work on the issue/PR and blocks launching another run.
+    pub(crate) const fn is_active(self) -> bool {
+        matches!(self, Self::Running | Self::AwaitingGate)
+    }
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::AwaitingGate => "awaiting plan approval",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Stopped => "stopped",
+        }
+    }
+}
+
 /// Execution status of an individual stage inside a pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -264,6 +281,15 @@ pub(crate) struct SubmitPrReviewRequest {
 struct PipelinesFile {
     version: u32,
     pipelines: Vec<PipelineRun>,
+}
+
+/// Reads persisted pipelines from `<git dir>/postil/pipelines.json` without mutating the file.
+/// Used by the Hub to display pipeline status for monitored repos that are not currently open.
+pub(crate) fn read_pipelines(file: &Path) -> Vec<PipelineRun> {
+    match load_versioned::<PipelinesFile>(file, PIPELINES_VERSION) {
+        Stored::Current(stored) => stored.pipelines,
+        Stored::Newer | Stored::Nothing => Vec::new(),
+    }
 }
 
 /// Loads persisted pipelines from `<git dir>/postil/pipelines.json`.
@@ -503,6 +529,17 @@ impl Runner {
             return Err(Error::BadRequest(
                 "pipeline task title cannot be blank".to_owned(),
             ));
+        }
+        if let Some(existing) = lock(&self.pipelines)
+            .values()
+            .find(|p| p.kind == request.kind && p.number == request.number && p.status.is_active())
+        {
+            return Err(Error::BadRequest(format!(
+                "Pipeline {} is already {} for #{}",
+                existing.id,
+                existing.status.label(),
+                request.number,
+            )));
         }
         let template_lane = match request.lane {
             Lane::Custom => match request.base_lane {

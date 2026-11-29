@@ -668,14 +668,32 @@ export function markdownBlocks(text) {
       for (index += 1; index < lines.length && !/^\s*```/.test(lines[index]); index += 1) {
         code.push(lines[index]);
       }
-      blocks.push({ type: "code", text: code.join("\n") });
+      blocks.push({ type: "code", lang: fence[1] || "", text: code.join("\n") });
+      continue;
+    }
+    if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(line)) {
+      flush();
+      blocks.push({ type: "hr" });
+      continue;
+    }
+    const quote = line.match(/^\s*>\s?(.*)$/);
+    if (quote) {
+      flush();
+      const quoted = [quote[1]];
+      while (index + 1 < lines.length) {
+        const next = lines[index + 1].match(/^\s*>\s?(.*)$/);
+        if (!next) break;
+        quoted.push(next[1]);
+        index += 1;
+      }
+      blocks.push({ type: "quote", inline: inline(quoted.join("\n")) });
       continue;
     }
     const heading = line.match(/^(#{1,6})\s+(.*)$/);
     const item = line.match(/^\s*(?:[-*+]|(\d+)[.)])\s+(.*)$/);
     if (heading) {
       flush();
-      blocks.push({ type: "heading", inline: inline(heading[2]) });
+      blocks.push({ type: "heading", level: heading[1].length, inline: inline(heading[2]) });
     } else if (item) {
       flush();
       const ordered = item[1] !== undefined;
@@ -693,18 +711,20 @@ export function markdownBlocks(text) {
   return blocks;
 }
 
-// Inline Markdown: `code`, **bold** and *italic* (or _italic_). Code is taken first, so
-// stars inside it stay text; an unclosed mark stays text too.
+// Inline Markdown: `code`, [links](https://...), **bold** and *italic* (or _italic_). Code is
+// taken first, so stars inside it stay text; an unclosed mark stays text too.
 export function inline(text) {
   const parts = [];
   const pattern =
-    /(`+)([\s\S]+?)\1|\*\*([\s\S]+?)\*\*|(?<![\w*])[*_]([^*_\s][^*_]*?)[*_](?![\w*])/g;
+    /(`+)([\s\S]+?)\1|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|\*\*([\s\S]+?)\*\*|(?<![\w*])[*_]([^*_\s][^*_]*?)[*_](?![\w*])/g;
   let at = 0;
   for (const match of text.matchAll(pattern)) {
     if (match.index > at) parts.push({ type: "text", text: text.slice(at, match.index) });
     if (match[2] !== undefined) parts.push({ type: "code", text: match[2] });
-    else if (match[3] !== undefined) parts.push({ type: "strong", text: match[3] });
-    else parts.push({ type: "em", text: match[4] });
+    else if (match[3] !== undefined && match[4] !== undefined)
+      parts.push({ type: "link", text: match[3], href: match[4] });
+    else if (match[5] !== undefined) parts.push({ type: "strong", text: match[5] });
+    else parts.push({ type: "em", text: match[6] });
     at = match.index + match[0].length;
   }
   if (at < text.length) parts.push({ type: "text", text: text.slice(at) });

@@ -17,6 +17,7 @@ use crate::lane::{Lane, WorkKind};
 use crate::memory::{HubMemoryHit, HubRecallRequest, Memory};
 use crate::repo::Repo;
 use crate::run::Notify;
+use crate::run::pipeline::{self, PipelineRun, PipelineStatus, StageStatus};
 
 const HUB_VERSION: u32 = 1;
 const CACHE_VERSION: u32 = 1;
@@ -117,6 +118,36 @@ pub(crate) struct HubItem {
     /// True once `hippius-mem` recall ran for this revision (even when 0 memories matched).
     #[serde(default)]
     pub(crate) memories_checked: bool,
+    /// Active or most recent lane pipeline working on this item (populated dynamically on view).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pipeline: Option<HubPipelineSummary>,
+}
+
+/// Compact per-stage snapshot surfaced in the Hub for an active or recent pipeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HubPipelineStageSummary {
+    pub(crate) label: String,
+    pub(crate) agent: String,
+    #[serde(default)]
+    pub(crate) model: Option<String>,
+    pub(crate) status: StageStatus,
+    #[serde(default)]
+    pub(crate) run_id: Option<String>,
+}
+
+/// Compact summary of the active or latest lane pipeline for a Hub issue/PR.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HubPipelineSummary {
+    pub(crate) id: String,
+    pub(crate) lane: Lane,
+    pub(crate) status: PipelineStatus,
+    pub(crate) current_stage: usize,
+    pub(crate) stages: Vec<HubPipelineStageSummary>,
+    #[serde(default)]
+    pub(crate) active_run_id: Option<String>,
+    pub(crate) created_at: u64,
 }
 
 /// Summary of one monitored repository returned by `GET /api/hub`.
@@ -718,6 +749,7 @@ pub(crate) fn evaluate_issue(
         affected_components: Vec::new(),
         revision: rev,
         memories_checked: false,
+        pipeline: None,
     };
     re_score_item(base, memories, components)
 }
@@ -764,6 +796,7 @@ pub(crate) fn evaluate_pr(
         affected_components: Vec::new(),
         revision: rev,
         memories_checked: false,
+        pipeline: None,
     };
     re_score_item(base, memories, components)
 }
@@ -771,6 +804,7 @@ pub(crate) fn evaluate_pr(
 /// Computes priority score (`0..=100`), tier (`P0..P3`), rationale, affected architecture map
 /// components, and recommended execution lane (`Easy` / `Middle` / `Hard`).
 fn re_score_item(mut item: HubItem, memories: Vec<HubMemoryHit>, components: &[String]) -> HubItem {
+    let title_lower = item.title.to_ascii_lowercase();
     let haystack = format!(
         "{} {} {}",
         item.title,
@@ -787,6 +821,12 @@ fn re_score_item(mut item: HubItem, memories: Vec<HubMemoryHit>, components: &[S
     };
     let mut reasons: Vec<String> = Vec::new();
     score += score_severity_signals(&labels_lower, &haystack, &mut reasons);
+
+    let arch_signal = has_architectural_signal(&labels_lower, &title_lower, &haystack);
+    if arch_signal {
+        score += 8;
+        reasons.push("architectural/high-risk scope".to_owned());
+    }
 
     if item.kind == WorkKind::PullRequest {
         score += score_pr_signals(&item, &mut reasons);
@@ -809,7 +849,7 @@ fn re_score_item(mut item: HubItem, memories: Vec<HubMemoryHit>, components: &[S
 
     let affected_components: Vec<String> = components
         .iter()
-        .filter(|comp| comp.len() >= 3 && haystack.contains(&comp.to_ascii_lowercase()))
+        .filter(|comp| comp.len() >= 3 && contains_word(&haystack, &comp.to_ascii_lowercase()))
         .take(5)
         .cloned()
         .collect();
@@ -832,9 +872,10 @@ fn re_score_item(mut item: HubItem, memories: Vec<HubMemoryHit>, components: &[S
     let (recommended_lane, lane_reason) = recommend_lane(
         &item,
         priority,
+        arch_signal,
         &memories,
         &affected_components,
-        &haystack,
+        &title_lower,
         &labels_lower,
     );
 
@@ -867,10 +908,73 @@ const LOW_URGENCY_LABELS: &[&str] = &[
     "typo",
 ];
 
+/// Returns true when `needle` appears in `haystack` bounded by non-alphanumeric characters,
+/// preventing substring false positives such as `"race"` matching `"trace"` or `"auth"` matching
+/// `"author"`. Both inputs must already be ASCII-lowercased.
+fn contains_word(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let pos = start + rel;
+        let end = pos + needle.len();
+        let left_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
+        let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        start = pos + 1;
+    }
+    false
+}
+
 fn has_any(labels_lower: &[String], needles: &[&str]) -> bool {
     labels_lower
         .iter()
-        .any(|l| needles.iter().any(|n| l.contains(n)))
+        .any(|label| needles.iter().any(|needle| contains_word(label, needle)))
+}
+
+fn has_any_word(text: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|needle| contains_word(text, needle))
+}
+
+fn has_architectural_signal(labels_lower: &[String], title_lower: &str, haystack: &str) -> bool {
+    has_any(
+        labels_lower,
+        &[
+            "architecture",
+            "security",
+            "concurrency",
+            "breaking",
+            "rfc",
+            "hard",
+        ],
+    ) || has_any_word(
+        haystack,
+        &[
+            "architecture",
+            "concurrency",
+            "deadlock",
+            "race condition",
+            "data race",
+            "lock order",
+            "encryption",
+            "distributed",
+            "breaking change",
+        ],
+    ) || has_any_word(
+        title_lower,
+        &[
+            "refactor",
+            "migration",
+            "protocol",
+            "auth",
+            "authentication",
+            "authorization",
+        ],
+    )
 }
 
 fn score_severity_signals(
@@ -881,26 +985,32 @@ fn score_severity_signals(
     if has_any(
         labels_lower,
         &["p0", "critical", "urgent", "security", "sev0", "sev1"],
-    ) || [
-        "security",
-        "vulnerability",
-        "deadlock",
-        "data loss",
-        "crash",
-        "panic",
-    ]
-    .iter()
-    .any(|n| haystack.contains(n))
-    {
+    ) || has_any_word(
+        haystack,
+        &[
+            "security",
+            "vulnerability",
+            "deadlock",
+            "data loss",
+            "crash",
+            "panic",
+        ],
+    ) {
         reasons.push("critical/security or stability signal".to_owned());
         32
     } else if has_any(
         labels_lower,
         &["p1", "high", "bug", "regression", "blocker"],
-    ) || ["regression", "race condition", "broken", "memory leak"]
-        .iter()
-        .any(|n| haystack.contains(n))
-    {
+    ) || has_any_word(
+        haystack,
+        &[
+            "regression",
+            "race condition",
+            "data race",
+            "broken",
+            "memory leak",
+        ],
+    ) {
         reasons.push("high-priority bug or regression".to_owned());
         18
     } else {
@@ -935,71 +1045,60 @@ fn score_pr_signals(item: &HubItem, reasons: &mut Vec<String>) -> i32 {
 fn recommend_lane(
     item: &HubItem,
     priority: Priority,
+    arch_signal: bool,
     memories: &[HubMemoryHit],
     affected_components: &[String],
-    haystack: &str,
+    title_lower: &str,
     labels_lower: &[String],
 ) -> (Lane, String) {
-    let has_label = |needles: &[&str]| {
-        labels_lower
-            .iter()
-            .any(|l| needles.iter().any(|n| l.contains(n)))
-    };
-    let has_word = |needles: &[&str]| needles.iter().any(|n| haystack.contains(n));
     let churn = item.additions.saturating_add(item.deletions);
-    let hard_signal = has_label(&[
-        "architecture",
-        "security",
-        "concurrency",
-        "breaking",
-        "rfc",
-        "hard",
-    ]) || has_word(&[
-        "architecture",
-        "refactor",
-        "concurrency",
-        "deadlock",
-        "race",
-        "lock order",
-        "migration",
-        "protocol",
-        "encryption",
-        "auth",
-        "distributed",
-    ]) || (item.kind == WorkKind::PullRequest
-        && (churn > 400 || item.changed_files > 10))
-        || affected_components.len() >= 3
-        || (priority == Priority::P0 && memories.len() >= 2);
+    let large_pr = item.kind == WorkKind::PullRequest && (churn > 400 || item.changed_files > 10);
+    let multi_component = affected_components.len() >= 3;
+    let hard_signal = priority != Priority::P3
+        && (arch_signal || large_pr || multi_component || priority == Priority::P0);
 
     let easy_signal = !hard_signal
-        && (has_label(&[
-            "typo",
-            "docs",
-            "documentation",
-            "trivial",
-            "good first issue",
-            "chore",
-        ]) || has_word(&[
-            "typo",
-            "rename",
-            "tooltip",
-            "readme",
-            "comment only",
-            "wording",
-        ]) || (item.kind == WorkKind::PullRequest
+        && !matches!(priority, Priority::P0 | Priority::P1)
+        && (has_any(
+            labels_lower,
+            &[
+                "typo",
+                "docs",
+                "documentation",
+                "trivial",
+                "good first issue",
+                "chore",
+            ],
+        ) || has_any_word(
+            title_lower,
+            &[
+                "typo",
+                "rename",
+                "tooltip",
+                "readme",
+                "comment only",
+                "wording",
+            ],
+        ) || (item.kind == WorkKind::PullRequest
             && churn > 0
             && churn <= 35
             && item.changed_files <= 2
             && memories.is_empty()));
 
     if hard_signal {
-        let reason = if item.kind == WorkKind::PullRequest
-            && (churn > 400 || item.changed_files > 10)
-        {
+        let reason = if large_pr {
             format!(
                 "Large PR (+{} -{} across {} files) — 2 Frontier audits + synthesis judge recommended",
                 item.additions, item.deletions, item.changed_files
             )
+        } else if multi_component {
+            format!(
+                "Spans {} architecture components — 2 Frontier models for planning & judging + dual review recommended",
+                affected_components.len()
+            )
+        } else if priority == Priority::P0 && !arch_signal {
+            "Critical (P0) issue — 2 Frontier models for planning & judging + dual review recommended"
+                .to_owned()
         } else {
             "High-risk/architectural scope — 2 Frontier models for planning & judging + dual review recommended".to_owned()
         };
@@ -1017,6 +1116,76 @@ fn recommend_lane(
                 .to_owned(),
         )
     }
+}
+
+/// Attaches the active (or most recent finished) lane pipeline summary to each Hub item.
+/// Uses live in-memory `open_pipelines` for `open_repo_root`, and reads persisted `pipelines.json`
+/// for any other monitored repositories.
+pub(crate) fn attach_pipelines(
+    items: &mut [HubItem],
+    open_repo_root: Option<&str>,
+    open_pipelines: &[PipelineRun],
+) {
+    let mut disk_cache: HashMap<String, Vec<PipelineRun>> = HashMap::new();
+    for item in items.iter_mut() {
+        let pipelines: &[PipelineRun] = if open_repo_root == Some(item.repo_path.as_str()) {
+            open_pipelines
+        } else {
+            disk_cache
+                .entry(item.repo_path.clone())
+                .or_insert_with(|| {
+                    Repo::open(Path::new(&item.repo_path))
+                        .ok()
+                        .map_or_else(Vec::new, |repo| {
+                            pipeline::read_pipelines(&repo.postil_dir().join("pipelines.json"))
+                        })
+                })
+                .as_slice()
+        };
+        item.pipeline = pick_pipeline_for_item(pipelines, item.kind, item.number);
+    }
+}
+
+fn pick_pipeline_for_item(
+    pipelines: &[PipelineRun],
+    kind: WorkKind,
+    number: u64,
+) -> Option<HubPipelineSummary> {
+    let best = pipelines
+        .iter()
+        .filter(|p| p.kind == kind && p.number == number)
+        .max_by(|a, b| {
+            a.status
+                .is_active()
+                .cmp(&b.status.is_active())
+                .then_with(|| a.created_at.cmp(&b.created_at))
+                .then_with(|| a.id.cmp(&b.id))
+        })?;
+    let active_run_id = best
+        .stages
+        .get(best.current_stage)
+        .and_then(|s| s.run_id.clone())
+        .or_else(|| best.stages.iter().rev().find_map(|s| s.run_id.clone()))
+        .or_else(|| Some(best.id.clone()));
+    Some(HubPipelineSummary {
+        id: best.id.clone(),
+        lane: best.lane,
+        status: best.status,
+        current_stage: best.current_stage,
+        stages: best
+            .stages
+            .iter()
+            .map(|s| HubPipelineStageSummary {
+                label: s.label.clone(),
+                agent: s.agent.clone(),
+                model: s.model.clone(),
+                status: s.status,
+                run_id: s.run_id.clone(),
+            })
+            .collect(),
+        active_run_id,
+        created_at: best.created_at,
+    })
 }
 
 fn canonical_or_raw(path: &str) -> String {
@@ -1044,7 +1213,18 @@ fn cache_path(repo: &Repo) -> PathBuf {
 
 fn load_repo_cache(repo: &Repo) -> Option<RepoCacheFile> {
     match load_versioned::<RepoCacheFile>(&cache_path(repo), CACHE_VERSION) {
-        Stored::Current(cache) => Some(cache),
+        Stored::Current(mut cache) => {
+            let components = repo_components(repo);
+            cache.items = cache
+                .items
+                .into_iter()
+                .map(|mut item| {
+                    let memories = std::mem::take(&mut item.memories);
+                    re_score_item(item, memories, &components)
+                })
+                .collect();
+            Some(cache)
+        }
         Stored::Newer | Stored::Nothing => None,
     }
 }
@@ -1170,5 +1350,109 @@ mod tests {
         };
         let evaluated_small = evaluate_pr("/tmp/r", "postil", small, Vec::new(), &[]);
         assert_eq!(evaluated_small.recommended_lane, Lane::Easy);
+    }
+
+    #[test]
+    fn substring_words_do_not_falsely_trigger_hard_lane_or_components() {
+        let mut issue = sample_issue(82, "Page e2e tests fail intermittently on CI", &[]);
+        issue.body = "Stack trace from the test runner authored by CI. \
+                      The dialog bitmap timed out before graceful shutdown."
+            .to_owned();
+        let components = vec!["run".to_owned(), "log".to_owned(), "map".to_owned()];
+        let item = evaluate_issue("/tmp/r", "postil", issue, Vec::new(), &components);
+        assert_eq!(item.priority, Priority::P2);
+        assert_eq!(item.recommended_lane, Lane::Middle);
+        assert_eq!(item.affected_components, Vec::<String>::new());
+    }
+
+    #[test]
+    fn p0_crash_recommends_hard_lane_and_p1_bug_is_not_downgraded_to_easy() {
+        let mut crash = sample_issue(90, "App crash on empty workspace", &["bug"]);
+        crash.body = "Crashes immediately on startup.".to_owned();
+        let evaluated_crash = evaluate_issue("/tmp/r", "postil", crash, Vec::new(), &[]);
+        assert_eq!(evaluated_crash.priority, Priority::P0);
+        assert_eq!(evaluated_crash.recommended_lane, Lane::Hard);
+
+        let mut bug = sample_issue(80, "kill_group(0) kills Postil's own process group", &["bug"]);
+        bug.body = "Note in README: do not rename this helper; assert leader != 0.".to_owned();
+        let evaluated_bug = evaluate_issue("/tmp/r", "postil", bug, Vec::new(), &[]);
+        assert_eq!(evaluated_bug.priority, Priority::P1);
+        assert_eq!(evaluated_bug.recommended_lane, Lane::Middle);
+    }
+
+    #[test]
+    fn architectural_title_aligns_priority_reason_with_hard_lane() {
+        let issue = sample_issue(91, "Refactor auth protocol handshake", &[]);
+        let item = evaluate_issue("/tmp/r", "postil", issue, Vec::new(), &[]);
+        assert_eq!(item.recommended_lane, Lane::Hard);
+        assert!(item.priority_reason.contains("architectural/high-risk"));
+        assert!(item.priority_score > 50);
+    }
+
+    #[test]
+    fn attach_pipelines_prefers_active_pipeline_and_resolves_current_stage_run_id() {
+        use crate::lane::StageKind;
+        use crate::run::pipeline::PipelineStageRecord;
+        use crate::settings::CapabilityTier;
+
+        let make_pipe = |id: &str, status: PipelineStatus, created_at: u64, run_id: &str| PipelineRun {
+            id: id.to_owned(),
+            lane: Lane::Custom,
+            kind: WorkKind::Issue,
+            number: 80,
+            title: "kill_group(0)".to_owned(),
+            body: String::new(),
+            url: String::new(),
+            labels: Vec::new(),
+            base_branch: None,
+            head_branch: None,
+            pr_diff: None,
+            human_gate: false,
+            use_memory: false,
+            status,
+            current_stage: 0,
+            stages: vec![PipelineStageRecord {
+                index: 0,
+                kind: StageKind::Implement,
+                label: "Implementer".to_owned(),
+                tier: CapabilityTier::Standard,
+                agent: "Antigravity".to_owned(),
+                model: Some("Gemini 4 Neon".to_owned()),
+                command: String::new(),
+                read_only: false,
+                diverse: false,
+                run_id: Some(run_id.to_owned()),
+                status: StageStatus::Running,
+                error: None,
+            }],
+            plan: None,
+            plan_reply: None,
+            plan_judge: None,
+            accepted_proposals: Vec::new(),
+            extra_instructions: None,
+            findings: Vec::new(),
+            memories: Vec::new(),
+            implement_run_id: None,
+            history_run_ids: Vec::new(),
+            pr_review_submitted: None,
+            created_at,
+        };
+
+        let mut items = vec![evaluate_issue(
+            "/tmp/r",
+            "postil",
+            sample_issue(80, "kill_group(0)", &["bug"]),
+            Vec::new(),
+            &[],
+        )];
+        let pipelines = vec![
+            make_pipe("R5", PipelineStatus::Completed, 200, "R5"),
+            make_pipe("R6", PipelineStatus::Running, 100, "R6"),
+        ];
+        attach_pipelines(&mut items, Some("/tmp/r"), &pipelines);
+        let attached = items[0].pipeline.as_ref().expect("active pipeline attached");
+        assert_eq!(attached.id, "R6");
+        assert_eq!(attached.status, PipelineStatus::Running);
+        assert_eq!(attached.active_run_id.as_deref(), Some("R6"));
     }
 }

@@ -363,6 +363,7 @@ const welcome = welcomeScreen({
 });
 
 const PENDING_LANE_KEY = "postil:pendingLane";
+const PENDING_PIPELINE_KEY = "postil:pendingPipeline";
 let hubPickPending = false;
 
 const prReview = prReviewDialog($("pr-review-dialog"), {
@@ -400,6 +401,14 @@ async function startLaneInCurrentRepo(payload) {
   showToast(`Started ${started.lane} lane for #${started.number}`);
 }
 
+async function focusPipelineInCurrentRepo(pipelineId, runId) {
+  hideHub();
+  tray.showTab("run");
+  await Promise.all([runs.sync(), pipelineGate.sync()]);
+  pipelineGate.select(pipelineId);
+  if (runId) runs.openRun(runId);
+}
+
 const hub = hubView({
   hubEl: $("hub"),
   getSettingsView: () => settings.view(),
@@ -407,6 +416,21 @@ const hub = hubView({
   openRepo: (path) => {
     hideHub();
     void welcome.requestProject("api/open", path);
+  },
+  openPipeline: async ({ repoPath, pipelineId, runId }) => {
+    if (state.projectOpen && state.repo?.root === repoPath) {
+      await focusPipelineInCurrentRepo(pipelineId, runId);
+      return;
+    }
+    sessionStorage.setItem(
+      PENDING_PIPELINE_KEY,
+      JSON.stringify({ repoPath, pipelineId, runId }),
+    );
+    hideHub();
+    const outcome = await welcome.requestProject("api/open", repoPath);
+    if (outcome !== true && outcome !== "conflict") {
+      sessionStorage.removeItem(PENDING_PIPELINE_KEY);
+    }
   },
   chooseFolderForHub: () => {
     hubPickPending = true;
@@ -1658,6 +1682,19 @@ async function start() {
         await startLaneInCurrentRepo(pending.lanePayload);
       } else if (pending?.lanePayload) {
         showToast("Opened a different repository than the pending Hub task; launch cancelled.");
+      }
+    } catch (error) {
+      showToast(String(error.message ?? error));
+    }
+  }
+
+  const pendingPipelineRaw = sessionStorage.getItem(PENDING_PIPELINE_KEY);
+  if (pendingPipelineRaw) {
+    sessionStorage.removeItem(PENDING_PIPELINE_KEY);
+    try {
+      const pending = JSON.parse(pendingPipelineRaw);
+      if (pending?.repoPath === repo.root && pending.pipelineId) {
+        await focusPipelineInCurrentRepo(pending.pipelineId, pending.runId ?? null);
       }
     } catch (error) {
       showToast(String(error.message ?? error));
