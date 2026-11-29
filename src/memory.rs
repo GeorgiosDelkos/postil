@@ -133,18 +133,18 @@ use crate::settings::TeamMemory;
 /// The program's name on the search path.
 pub(crate) const PROGRAM: &str = "hippius-mem";
 
-/// How long `doctor` may take. Arbitrary: it answered in under 30 ms against a trial vault on
-/// 2026-11-26 (hippius-mem 0.7.1); one that takes 10 s is waiting for something that will not come.
-const DOCTOR_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long `doctor` may take. A large production vault (~10k ops) with live S3 encryption and
+/// key-check probes was measured at ~18.6 s on 2026-11-29; 60 s gives headroom without hanging.
+const DOCTOR_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How long `quickstart` may take. Arbitrary: its first run downloads a 129 MB embedding model
 /// (bge-small-en-v1.5, spike S3), which takes a minute on a slow link; `doctor`'s limit would
 /// kill every first set up.
 const SETUP_TIMEOUT: Duration = Duration::from_secs(180);
 
-/// How long a call to a memory server that answered before may take. Arbitrary: a recall in a
-/// trial vault answered in under 100 ms on 2026-11-26 (hippius-mem 0.7.1).
-const CALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a call to a memory server (or a one-shot CLI `hippius-mem recall`) may take.
+/// One-shot recalls against a production vault were measured at ~5.5 s warm on 2026-11-29.
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long the first call on a server that just started may take, the start included.
 /// Arbitrary, chosen to cover the warmup as [`SETUP_TIMEOUT`] covers the model's download:
