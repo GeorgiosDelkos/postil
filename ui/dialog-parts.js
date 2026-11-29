@@ -72,26 +72,67 @@ export function askWarning(reply) {
   return warning;
 }
 
-// Fills `view` with the agent's Markdown as elements, built node by node: its text is never
-// parsed as HTML. The elements are styled by `.run-message` (app.css), so `view` carries that
-// class.
+// Fills `view` with Markdown as elements, built node by node: its text is never parsed as HTML.
+// Styled by `.run-message` or `.hub-prose` in app.css.
 export function fillMarkdown(view, text) {
   view.replaceChildren();
   for (const block of markdownBlocks(text.trim())) {
-    if (block.type === "code") view.append(el("pre", "run-code", block.text));
-    else if (block.type === "list") {
+    if (block.type === "code") {
+      if (block.lang) {
+        const wrap = el("div", "md-code-wrap");
+        wrap.append(el("span", "md-code-lang", block.lang), el("pre", "run-code", block.text));
+        view.append(wrap);
+      } else {
+        view.append(el("pre", "run-code", block.text));
+      }
+    } else if (block.type === "hr") {
+      view.append(el("hr", "md-hr"));
+    } else if (block.type === "quote") {
+      const bq = el("blockquote", "md-quote");
+      bq.append(inlineView("p", block.inline));
+      view.append(bq);
+    } else if (block.type === "list") {
       const list = el(block.ordered ? "ol" : "ul");
-      for (const item of block.items) list.append(inlineView("li", item));
+      for (const item of block.items) {
+        const first = item[0];
+        const task =
+          !block.ordered && first?.type === "text"
+            ? first.text.match(/^\[([ xX])\]\s+(.*)$/s)
+            : null;
+        if (task) {
+          const checked = task[1].toLowerCase() === "x";
+          const li = el("li", `md-task${checked ? " checked" : ""}`);
+          const box = el("span", "md-task-box", checked ? "✓" : "");
+          box.setAttribute("aria-hidden", "true");
+          const rest = [{ type: "text", text: task[2] }, ...item.slice(1)];
+          li.append(box, inlineView("span", rest));
+          list.append(li);
+        } else {
+          list.append(inlineView("li", item));
+        }
+      }
       view.append(list);
-    } else view.append(inlineView(block.type === "heading" ? "h4" : "p", block.inline));
+    } else if (block.type === "heading") {
+      const tag = block.level <= 1 ? "h2" : block.level === 2 ? "h3" : "h4";
+      view.append(inlineView(tag, block.inline));
+    } else {
+      view.append(inlineView("p", block.inline));
+    }
   }
 }
 
 function inlineView(tag, parts) {
   const node = el(tag);
   for (const part of parts) {
-    const wrap = { code: "code", strong: "strong", em: "em" }[part.type];
-    node.append(wrap ? el(wrap, "", part.text) : part.text);
+    if (part.type === "link") {
+      const a = el("a", "md-link", part.text);
+      a.href = part.href;
+      a.rel = "noopener noreferrer";
+      node.append(a);
+    } else {
+      const wrap = { code: "code", strong: "strong", em: "em" }[part.type];
+      node.append(wrap ? el(wrap, "", part.text) : part.text);
+    }
   }
   return node;
 }

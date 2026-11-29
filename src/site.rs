@@ -1863,6 +1863,23 @@ impl Site {
         }
     }
 
+    fn attach_hub_pipelines(&self, items: &mut [crate::hub::HubItem]) {
+        let (open_root, live_pipelines) = match (self.repo(), self.runner()) {
+            (Ok(repo), Ok(runner)) => (
+                Some(repo.root().to_string_lossy().into_owned()),
+                runner.pipelines(),
+            ),
+            _ => (None, Vec::new()),
+        };
+        crate::hub::attach_pipelines(items, open_root.as_deref(), &live_pipelines);
+    }
+
+    fn hub_view(&self) -> crate::hub::HubView {
+        let mut view = self.hub.view();
+        self.attach_hub_pipelines(&mut view.items);
+        view
+    }
+
     /// Replies to `/api/hub` and `/api/hub/*`.
     fn respond_hub(&self, path: &str, method: &Method, body: &[u8]) -> Reply {
         match path {
@@ -1870,7 +1887,7 @@ impl Site {
                 Method::GET => reply(
                     StatusCode::OK,
                     "application/json",
-                    to_json(&self.hub.view()),
+                    to_json(&self.hub_view()),
                 ),
                 _ => not_allowed("GET"),
             },
@@ -1889,7 +1906,7 @@ impl Site {
                     reply(
                         StatusCode::OK,
                         "application/json",
-                        to_json(&self.hub.view()),
+                        to_json(&self.hub_view()),
                     )
                 }
                 _ => not_allowed("POST with no body"),
@@ -1941,16 +1958,17 @@ impl Site {
                 )));
             }
         }
-        Ok(to_json(&self.hub.view()))
+        Ok(to_json(&self.hub_view()))
     }
 
     fn hub_evaluate(&self, body: &[u8]) -> Result<Vec<u8>> {
         let request: HubEvaluateRequest = parse_body(body, Error::BadRequest)?;
         let settings = self.current_settings();
         let use_memory = settings.team_memory() == TeamMemory::On;
-        let item =
+        let mut item =
             self.hub
                 .evaluate_item(&request.repo, request.kind, request.number, use_memory)?;
+        self.attach_hub_pipelines(std::slice::from_mut(&mut item));
         Ok(to_json(&item))
     }
 
@@ -1980,6 +1998,10 @@ impl Site {
             "/api/lane/gate/revise" => match *method {
                 Method::POST => json_or_error(self.revise_lane_gate(body)),
                 _ => not_allowed("POST {\"pipeline\": \"R1\", \"feedback\": ...}"),
+            },
+            "/api/lane/gate/discard" => match *method {
+                Method::POST => json_or_error(self.discard_lane_gate(body)),
+                _ => not_allowed("POST {\"pipeline\": \"R1\", \"repo\": \"...\"}"),
             },
             "/api/pr/submit-review" => match *method {
                 Method::POST => json_or_error(self.submit_pr_review(body)),
@@ -2064,6 +2086,38 @@ impl Site {
         let request: ReviseGateRequest = parse_body(body, Error::BadRequest)?;
         let pipeline = self.runner()?.revise_pipeline_gate(&request)?;
         Ok(to_json(&pipeline))
+    }
+
+    fn discard_lane_gate(&self, body: &[u8]) -> Result<Vec<u8>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct DiscardGateRequest {
+            pipeline: String,
+            #[serde(default)]
+            repo: Option<String>,
+        }
+        let request: DiscardGateRequest = parse_body(body, Error::BadRequest)?;
+        let open_root = self
+            .repo()
+            .ok()
+            .map(|r| r.root().to_string_lossy().into_owned());
+        let target_is_open = match (&request.repo, &open_root) {
+            (None, Some(_)) => true,
+            (Some(req_repo), Some(open)) => {
+                std::fs::canonicalize(req_repo).ok() == std::fs::canonicalize(open).ok()
+            }
+            _ => false,
+        };
+        if target_is_open {
+            self.runner()?.stop_pipeline(&request.pipeline);
+            return Ok(to_json(&self.hub_view()));
+        }
+        let Some(repo_path) = request.repo.as_deref() else {
+            return Err(Error::NoProject);
+        };
+        let repo = Repo::open(Path::new(repo_path))?;
+        crate::run::pipeline::discard_persisted_gate(&repo.pipelines_file(), &request.pipeline)?;
+        Ok(to_json(&self.hub_view()))
     }
 
     fn submit_pr_review(&self, body: &[u8]) -> Result<Vec<u8>> {

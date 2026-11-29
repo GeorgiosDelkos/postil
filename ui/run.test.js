@@ -486,6 +486,31 @@ test("inline marks: code first, and unclosed or in-word marks stay text", () => 
     "a mark that starts inside a word is text",
   );
   assert.deepEqual(inline("<b>not html</b>"), [{ type: "text", text: "<b>not html</b>" }]);
+  assert.deepEqual(
+    inline(
+      "See [wiki](https://en.wikipedia.org/wiki/Rust_(lang)), ![shot](https://example.com/a.png), [http](http://example.com) and [bad](javascript:alert(1))",
+    ),
+    [
+      { type: "text", text: "See " },
+      { type: "link", text: "wiki", href: "https://en.wikipedia.org/wiki/Rust_(lang)" },
+      { type: "text", text: ", " },
+      { type: "link", text: "shot", href: "https://example.com/a.png" },
+      { type: "text", text: ", [http](http://example.com) and [bad](javascript:alert(1))" },
+    ],
+  );
+});
+
+test("markdown blocks: heading levels, code lang, blockquotes, and rules", () => {
+  const blocks = markdownBlocks(
+    "## Why it matters\n\n> quoted note\n> line two\n\n---\n\n```sh\necho hi\n```",
+  );
+  assert.deepEqual(
+    blocks.map((b) => b.type),
+    ["heading", "quote", "hr", "code"],
+  );
+  assert.equal(blocks[0].level, 2);
+  assert.deepEqual(blocks[1].inline, [{ type: "text", text: "quoted note\nline two" }]);
+  assert.equal(blocks[3].lang, "sh");
 });
 
 test("a line diff keeps unchanged lines as context and puts removals before additions", () => {

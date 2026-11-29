@@ -7,6 +7,7 @@
 // Builds the 3-pane shell and search input once so typing, scrolling, and background sync polls
 // never drop focus, caret position, or scroll offsets.
 
+import { fillMarkdown } from "./dialog-parts.js";
 import { agentLogoIcon, el, postilCheckbox, uiIcon } from "./dom.js";
 import {
   HUB_PANE_DEFAULTS,
@@ -39,6 +40,27 @@ import {
 const POLL_SYNC_MS = 1000;
 const HUB_LAYOUT_KEY = "postil.hub.layout";
 
+function sentenceCase(text) {
+  if (!text) return "";
+  return text[0].toUpperCase() + text.slice(1);
+}
+
+function isPipelineActive(pipeline) {
+  return pipeline?.status === "running" || pipeline?.status === "awaitingGate";
+}
+
+function pipelineStatusLabel(status) {
+  return (
+    {
+      running: "Working",
+      awaitingGate: "Plan Gate",
+      completed: "Completed",
+      failed: "Failed",
+      stopped: "Stopped",
+    }[status] ?? status
+  );
+}
+
 function loadHubLayout() {
   try {
     const raw = localStorage.getItem(HUB_LAYOUT_KEY);
@@ -68,6 +90,7 @@ export function hubView({
   getSettingsView,
   openSettings,
   openRepo,
+  openPipeline,
   chooseFolderForHub,
   launchLane,
   onError,
@@ -94,14 +117,26 @@ export function hubView({
     layout: loadHubLayout(),
     dragging: null,
     dom: null,
+    modelsSeq: 0,
+    reposDigest: null,
+    queueDigest: null,
+    inspDigest: null,
   };
 
   const models = modelReports({
     onChange: () => {
+      ui.modelsSeq += 1;
       if (ui.shown) render();
     },
     onError: () => {},
   });
+
+  function goToPipeline(repoPath, pipelineId, runId) {
+    if (!openPipeline) return;
+    void Promise.resolve(openPipeline({ repoPath, pipelineId, runId })).catch((error) =>
+      onError(String(error?.message ?? error)),
+    );
+  }
 
   async function fetchJson(route, init) {
     const response = await fetch(route, init);
@@ -110,13 +145,18 @@ export function hubView({
     return JSON.parse(text);
   }
 
-  async function load({ sync = false } = {}) {
+  async function load({ sync = false, background = false } = {}) {
     const seq = ++ui.loadSeq;
     try {
-      const [hub, recent] = await Promise.all([
-        fetchJson(sync ? "api/hub/sync" : "api/hub", sync ? { method: "POST" } : undefined),
-        fetchJson("api/recent").catch(() => []),
-      ]);
+      const hubPromise = fetchJson(
+        sync ? "api/hub/sync" : "api/hub",
+        sync ? { method: "POST" } : undefined,
+      );
+      const recentPromise =
+        background && ui.recent.length > 0
+          ? Promise.resolve(ui.recent)
+          : fetchJson("api/recent").catch(() => []);
+      const [hub, recent] = await Promise.all([hubPromise, recentPromise]);
       if (seq !== ui.loadSeq) return;
       ui.data = hub;
       ui.recent = recent;
@@ -130,10 +170,28 @@ export function hubView({
 
   function syncPoll() {
     clearTimeout(ui.pollTimer);
-    if (ui.shown && ui.data?.syncing) {
-      ui.pollTimer = setTimeout(() => {
-        void load();
-      }, POLL_SYNC_MS);
+    const hasRunning = Boolean(ui.data?.items?.some((item) => item.pipeline?.status === "running"));
+    if (ui.shown && (ui.data?.syncing || hasRunning)) {
+      ui.pollTimer = setTimeout(
+        () => {
+          void load({ background: true });
+        },
+        ui.data?.syncing ? POLL_SYNC_MS : 1500,
+      );
+    }
+  }
+
+  async function discardGate(item, pipe) {
+    try {
+      const updatedHub = await fetchJson("api/lane/gate/discard", {
+        method: "POST",
+        body: JSON.stringify({ repo: item.repoPath, pipeline: pipe.id }),
+      });
+      ui.data = updatedHub;
+      syncPoll();
+      render();
+    } catch (error) {
+      onError(String(error?.message ?? error));
     }
   }
 
@@ -528,21 +586,62 @@ export function hubView({
         ui.humanGate = settingsView?.settings?.lanes?.hardHumanGate ?? true;
       }
       const lane = ui.chosenLane ?? selected.recommendedLane;
-      void fetchStagePreview(lane, selected.kind);
+      if (!isPipelineActive(selected.pipeline)) {
+        void fetchStagePreview(lane, selected.kind);
+      }
     }
 
-    // Preserve scroll positions across redraws.
-    const repoScroll = dom.repoList.scrollTop;
-    const queueScroll = dom.queueList.scrollTop;
-    const inspScroll = dom.inspBody.scrollTop;
+    const minuteBucket = Math.floor(Date.now() / 60_000);
+    const reposDigest = JSON.stringify([
+      ui.data?.repos ?? [],
+      ui.recent,
+      settingsView?.memory ?? null,
+    ]);
+    const queueDigest = JSON.stringify([
+      minuteBucket,
+      ui.kind,
+      ui.priority,
+      Boolean(ui.data?.syncing),
+      Boolean(ui.data?.ghAvailable),
+      (ui.data?.repos ?? []).length,
+      selected ? itemKey(selected) : null,
+      items,
+    ]);
+    const inspDigest = JSON.stringify([
+      minuteBucket,
+      selected,
+      ui.chosenLane,
+      ui.baseLane,
+      ui.customStages,
+      ui.humanGate,
+      ui.stagePreview,
+      ui.stagePreviewError,
+      ui.evaluating,
+      ui.launching,
+      ui.modelsSeq,
+      settingsView?.settings?.enabledAgents ?? [],
+    ]);
 
-    renderReposContent(dom, settingsView);
-    renderQueueContent(dom, items, selected);
-    renderInspectorContent(dom, selected, settingsView);
-
-    dom.repoList.scrollTop = repoScroll;
-    dom.queueList.scrollTop = queueScroll;
-    dom.inspBody.scrollTop = inspScroll;
+    // Preserve scroll positions and skip unchanged panes so background polls never tear down
+    // open pickers, focus, text selection, or description scroll/resize state.
+    if (reposDigest !== ui.reposDigest) {
+      ui.reposDigest = reposDigest;
+      const repoScroll = dom.repoList.scrollTop;
+      renderReposContent(dom, settingsView);
+      dom.repoList.scrollTop = repoScroll;
+    }
+    if (queueDigest !== ui.queueDigest) {
+      ui.queueDigest = queueDigest;
+      const queueScroll = dom.queueList.scrollTop;
+      renderQueueContent(dom, items, selected);
+      dom.queueList.scrollTop = queueScroll;
+    }
+    if (inspDigest !== ui.inspDigest) {
+      ui.inspDigest = inspDigest;
+      const inspScroll = dom.inspBody.scrollTop;
+      renderInspectorContent(dom, selected, settingsView);
+      dom.inspBody.scrollTop = inspScroll;
+    }
   }
 
   function renderReposContent(dom, settingsView) {
@@ -682,48 +781,150 @@ export function hubView({
       frag.append(el("div", "empty", msg));
     } else {
       for (const group of groups) {
-        frag.append(el("div", `hub-group-head tone-${group.tone}`, group.label));
+        const groupHead = el("div", `hub-group-head tone-${group.tone}`);
+        groupHead.append(
+          el("span", "hub-group-label", group.label),
+          el("span", "hub-group-count", String(group.items.length)),
+        );
+        frag.append(groupHead);
         for (const item of group.items) {
           const isSelected = selected && itemKey(item) === itemKey(selected);
-          const card = el("button", `hub-card${isSelected ? " selected" : ""}`);
-          card.type = "button";
+          const pipe = item.pipeline ?? null;
+          const activePipe = isPipelineActive(pipe);
+          const statusClass = activePipe
+            ? pipe.status === "awaitingGate"
+              ? " is-gate"
+              : " is-working"
+            : "";
+          const card = el(
+            "div",
+            `hub-card tone-${group.tone}${statusClass}${isSelected ? " selected" : ""}`,
+          );
+          card.setAttribute("role", "button");
+          card.tabIndex = 0;
           card.addEventListener("click", () => selectItem(item));
+          card.addEventListener("keydown", (event) => {
+            if (event.target !== card) return;
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              selectItem(item);
+            }
+          });
 
           const row1 = el("div", "hub-card-top");
           const badge = el("span", `hub-prio-badge tone-${group.tone}`, item.priority);
+          const titleEl = el("span", "hub-card-title", item.title);
+          const badges = el("span", "hub-card-badges");
+          if (activePipe) {
+            const stage = pipe.stages?.[pipe.currentStage];
+            const stageText =
+              pipe.status === "awaitingGate"
+                ? `${pipe.id} · Plan Gate`
+                : stage
+                  ? `${pipe.id} · ${stage.label} (${pipe.currentStage + 1}/${pipe.stages.length})`
+                  : `${pipe.id} · Working`;
+            const runPill = el(
+              "button",
+              `hub-run-pill status-${pipe.status === "awaitingGate" ? "gate" : "running"}`,
+            );
+            runPill.type = "button";
+            runPill.title = `Open ${pipe.id} in Run view`;
+            if (pipe.status === "running") {
+              runPill.append(el("span", "hub-run-spinner"));
+            } else {
+              runPill.append(el("span", "hub-run-dot"));
+            }
+            runPill.append(el("span", "", stageText), uiIcon("arrowRight", "hub-run-arrow"));
+            runPill.addEventListener("click", (event) => {
+              event.stopPropagation();
+              goToPipeline(
+                item.repoPath,
+                pipe.id,
+                pipe.status === "awaitingGate" ? null : (pipe.activeRunId ?? pipe.id),
+              );
+            });
+            badges.append(runPill);
+          } else {
+            if (pipe) {
+              const histPill = el(
+                "button",
+                `hub-run-pill status-${pipe.status}`,
+                `${pipe.id} · ${pipelineStatusLabel(pipe.status)}`,
+              );
+              histPill.type = "button";
+              histPill.title = `View ${pipe.id} (${pipelineStatusLabel(pipe.status)})`;
+              histPill.addEventListener("click", (event) => {
+                event.stopPropagation();
+                goToPipeline(item.repoPath, pipe.id, pipe.activeRunId ?? pipe.id);
+              });
+              badges.append(histPill);
+            }
+            const scoreChip = el(
+              "span",
+              `hub-card-score tone-${group.tone}`,
+              `${item.priorityScore}`,
+            );
+            scoreChip.title = `Priority score ${item.priorityScore}/100`;
+            const laneChip = el(
+              "span",
+              `hub-lane-chip lane-${item.recommendedLane}`,
+              `${laneLabel(item.recommendedLane)} Lane`,
+            );
+            badges.append(scoreChip, laneChip);
+          }
+          row1.append(badge, titleEl, badges);
+
+          const row2 = el("div", "hub-card-meta");
+          const leftMeta = el("div", "hub-card-sub");
           const repoTag = el("span", "hub-repo-pill", item.repoName);
           const kindTag = el("span", "hub-kind-pill");
           kindTag.append(
             uiIcon(item.kind === "pullRequest" ? "pr" : "issue", "hub-meta-icon"),
-            el("span", "", item.kind === "pullRequest" ? `#${item.number}` : `#${item.number}`),
+            el("span", "", `#${item.number}`),
           );
-          const laneChip = el(
-            "span",
-            `hub-lane-chip lane-${item.recommendedLane}`,
-            `${laneLabel(item.recommendedLane)} Lane`,
-          );
-          row1.append(badge, repoTag, kindTag, laneChip);
-
-          const titleEl = el("div", "hub-card-title", item.title);
-          const reasonEl = el("div", "hub-card-reason", item.priorityReason);
-
-          const row3 = el("div", "hub-card-foot");
-          const parts = [];
+          leftMeta.append(repoTag, kindTag);
+          if (item.priorityReason) {
+            leftMeta.append(
+              el("span", "hub-card-sep", "·"),
+              el("span", "hub-card-reason", sentenceCase(item.priorityReason)),
+            );
+          }
           if (item.kind === "pullRequest") {
-            parts.push(`+${item.additions} -${item.deletions} (${item.changedFiles}f)`);
-            if (item.checksState) parts.push(`CI: ${item.checksState}`);
+            leftMeta.append(
+              el("span", "hub-card-sep", "·"),
+              el(
+                "span",
+                "hub-card-stat",
+                `+${item.additions} -${item.deletions} (${item.changedFiles}f)`,
+              ),
+            );
+            if (item.checksState) {
+              leftMeta.append(
+                el("span", "hub-card-sep", "·"),
+                el("span", "hub-card-stat", `CI: ${item.checksState}`),
+              );
+            }
           }
           if (item.memories?.length) {
-            parts.push(`${item.memories.length} memor${item.memories.length === 1 ? "y" : "ies"}`);
+            leftMeta.append(
+              el("span", "hub-card-sep", "·"),
+              el(
+                "span",
+                "hub-card-stat",
+                `${item.memories.length} memor${item.memories.length === 1 ? "y" : "ies"}`,
+              ),
+            );
           }
-          if (item.affectedComponents?.length) {
-            parts.push(`Map: ${item.affectedComponents.slice(0, 2).join(", ")}`);
+          if (item.labels?.length) {
+            for (const lbl of item.labels.slice(0, 3)) {
+              leftMeta.append(el("span", "hub-label-chip", lbl));
+            }
           }
+          row2.append(leftMeta);
           const age = formatAge(item.updatedAt);
-          if (age) parts.push(age);
-          row3.textContent = parts.join(" · ");
+          if (age) row2.append(el("span", "hub-card-age", age));
 
-          card.append(row1, titleEl, reasonEl, row3);
+          card.append(row1, row2);
           frag.append(card);
         }
       }
@@ -743,13 +944,20 @@ export function hubView({
     }
     dom.inspFoot.hidden = false;
 
+    const pipe = item.pipeline ?? null;
+    const activePipe = isPipelineActive(pipe);
     const lane = ui.chosenLane ?? item.recommendedLane;
     const prioMeta = PRIORITY_META[item.priority] ?? PRIORITY_META.P2;
     const tone = prioMeta.tone;
 
     dom.inspLaneChip.hidden = false;
-    dom.inspLaneChip.className = `hub-lane-chip lane-${lane}`;
-    dom.inspLaneChip.textContent = `${laneLabel(lane)} Lane`;
+    if (activePipe) {
+      dom.inspLaneChip.className = `hub-lane-chip status-${pipe.status === "awaitingGate" ? "gate" : "running"}`;
+      dom.inspLaneChip.textContent = `${pipe.id} · ${pipelineStatusLabel(pipe.status)}`;
+    } else {
+      dom.inspLaneChip.className = `hub-lane-chip lane-${lane}`;
+      dom.inspLaneChip.textContent = `${laneLabel(lane)} Lane`;
+    }
 
     const frag = document.createDocumentFragment();
     const metaLine = el("div", "hub-insp-meta");
@@ -760,27 +968,38 @@ export function hubView({
       uiIcon(item.kind === "pullRequest" ? "pr" : "issue", "hub-meta-icon"),
       el("span", "", `#${item.number}`),
     );
-    const scoreTag = el("span", `hub-score-pill tone-${tone}`, `Score ${item.priorityScore}/100`);
-    metaLine.append(prioBadge, repoTag, kindTag, scoreTag);
+    metaLine.append(prioBadge, repoTag, kindTag);
+    const age = formatAge(item.updatedAt);
+    if (age) metaLine.append(el("span", "hub-insp-age", age));
     const titleEl = el("h2", "hub-insp-title", item.title);
 
     const signals = el("div", "hub-insp-section");
-    const evalCard = el("div", `hub-eval-card tone-${tone}`);
-    evalCard.append(
-      el("div", "hub-subhead", "Priority & Evaluation"),
-      el("p", "hub-insp-text", item.priorityReason),
-      el("p", "hub-insp-hint", item.laneReason),
-    );
-    const evalBtn = el("button", "button hub-icon-btn");
+    const evalHead = el("div", "hub-roster-head");
+    evalHead.append(el("div", "hub-subhead", "Priority & Evaluation"));
+    const evalBtn = el("button", "button hub-icon-btn hub-eval-refresh");
     evalBtn.type = "button";
-    evalBtn.disabled = ui.evaluating;
+    evalBtn.disabled = ui.evaluating || activePipe;
+    evalBtn.title = activePipe
+      ? `Locked while ${pipe.id} is in progress`
+      : "Re-evaluate priority & lane with hippius-mem";
     evalBtn.append(
       uiIcon("refresh", ui.evaluating ? "spinning" : ""),
-      el("span", "", ui.evaluating ? "Re-evaluating…" : "Re-evaluate with hippius-mem"),
+      el("span", "", ui.evaluating ? "Re-evaluating…" : "Re-evaluate"),
     );
     evalBtn.addEventListener("click", () => void reEvaluate(item));
-    evalCard.append(evalBtn);
-    signals.append(evalCard);
+    evalHead.append(evalBtn);
+
+    const evalCard = el("div", `hub-eval-card tone-${tone}`);
+    const evalTop = el("div", "hub-eval-top");
+    const scoreWrap = el("span", `hub-eval-score tone-${tone}`);
+    const scoreTrack = el("span", "hub-score-track");
+    const scoreFill = el("span", `hub-score-fill tone-${tone}`);
+    scoreFill.style.width = `${Math.max(0, Math.min(100, item.priorityScore ?? 0))}%`;
+    scoreTrack.append(scoreFill);
+    scoreWrap.append(scoreTrack, el("span", "", `${item.priorityScore}/100`));
+    evalTop.append(el("span", "hub-insp-text", sentenceCase(item.priorityReason)), scoreWrap);
+    evalCard.append(evalTop, el("p", "hub-insp-hint", item.laneReason));
+    signals.append(evalHead, evalCard);
 
     frag.append(metaLine, titleEl, signals);
 
@@ -808,154 +1027,278 @@ export function hubView({
       frag.append(mapSec);
     }
 
-    // Description preview
+    // Description preview (GitHub-style rendered Markdown)
     if (item.body?.trim()) {
       const desc = el("div", "hub-insp-section");
-      desc.append(
-        el("div", "hub-subhead", "Description"),
-        el("pre", "hub-insp-desc", item.body.trim().slice(0, 8000)),
-      );
+      const descHead = el("div", "hub-roster-head");
+      descHead.append(el("div", "hub-subhead", "Description"));
+      const descMetaParts = [];
+      if (item.author) descMetaParts.push(`@${item.author}`);
+      if (item.commentsCount > 0) {
+        descMetaParts.push(`${item.commentsCount} comment${item.commentsCount === 1 ? "" : "s"}`);
+      }
+      if (descMetaParts.length) {
+        descHead.append(el("span", "hub-desc-meta", descMetaParts.join(" · ")));
+      }
+      const descBody = el("div", "hub-insp-desc hub-prose");
+      fillMarkdown(descBody, item.body.trim().slice(0, 12000));
+      desc.append(descHead, descBody);
       frag.append(desc);
     }
 
-    // Lane selector
-    const laneSec = el("div", "hub-insp-section");
-    laneSec.append(el("div", "hub-subhead", "Execution Lane"));
-    const laneGroup = el("div", "hub-lane-picker");
-    for (const candidate of LANES) {
-      const active = lane === candidate;
-      const rec = item.recommendedLane === candidate;
-      const opt = el("button", `hub-lane-opt lane-${candidate}${active ? " active" : ""}`);
-      opt.type = "button";
-      opt.addEventListener("click", () => {
-        if (candidate === "custom") {
-          if (!ui.customStages && ui.stagePreview?.stages) {
-            ui.customStages = ui.stagePreview.stages.map((st) => ({ ...st }));
-          }
-          if (ui.chosenLane !== "custom") {
-            ui.baseLane = ui.chosenLane ?? item.recommendedLane;
-          }
-          ui.chosenLane = "custom";
-          render();
-          return;
-        }
-        ui.chosenLane = candidate;
-        ui.baseLane = candidate;
-        ui.customStages = null;
-        ui.stagePreviewKey = null;
-        render();
-      });
-      const head = el("div", "hub-lane-opt-head");
-      const nameWrap = el("span", "hub-lane-opt-name");
-      nameWrap.append(
-        el("span", `hub-lane-dot lane-${candidate}`),
-        el("span", "", `${laneLabel(candidate)} Lane`),
+    if (activePipe) {
+      // Active run section: live stage progress + locked launch controls until finished
+      const activeSec = el("div", "hub-insp-section hub-active-run-section");
+      const activeHead = el("div", "hub-roster-head");
+      activeHead.append(el("div", "hub-subhead", `Active Run · ${pipe.id}`));
+      const activeHeadRight = el("span", "hub-card-badges");
+      activeHeadRight.append(
+        el("span", `hub-lane-chip lane-${pipe.lane}`, `${laneLabel(pipe.lane)} Lane`),
       );
-      head.append(nameWrap);
-      if (rec) head.append(el("span", "hub-rec-badge", "Recommended"));
-      opt.append(head, el("div", "hub-lane-opt-desc", laneSummary(candidate, item.kind)));
-      laneGroup.append(opt);
-    }
-    laneSec.append(laneGroup);
-    frag.append(laneSec);
+      if (pipe.status === "awaitingGate") {
+        const discardBtn = el("button", "button hub-roster-reset", "Discard Gate");
+        discardBtn.type = "button";
+        discardBtn.title = `Stop ${pipe.id} and unlock launching a new run`;
+        discardBtn.addEventListener("click", () => void discardGate(item, pipe));
+        activeHeadRight.append(discardBtn);
+      }
+      activeHead.append(activeHeadRight);
 
-    // Stage Roster section designed like Execution Lane (flat stack of left-accented cards)
-    const rosterSec = el("div", "hub-insp-section hub-roster-section");
-    const stages = activeStages();
-    const enabledAgents = settingsView?.settings?.enabledAgents ?? [];
-    if (ui.stagePreviewError && !ui.customStages) {
-      rosterSec.append(el("div", "hub-subhead", "Stage Roster"));
-      const err = el("div", "hub-roster-error", ui.stagePreviewError);
-      const cfg = el("button", "button", "Configure Tiers in Settings");
-      cfg.type = "button";
-      cfg.addEventListener("click", () => openSettings());
-      rosterSec.append(err, cfg);
-    } else if (stages) {
-      const rosterHead = el("div", "hub-roster-head");
-      rosterHead.append(
+      const banner = el(
+        "div",
+        `hub-active-run-card status-${pipe.status === "awaitingGate" ? "gate" : "running"}`,
+      );
+      const bannerTop = el("div", "hub-active-run-top");
+      bannerTop.append(
+        el("span", pipe.status === "running" ? "hub-run-spinner" : "hub-run-dot"),
         el(
-          "div",
-          "hub-subhead",
-          lane === "custom" ? "Stage Roster (Customized)" : "Stage Roster (from Capability Tiers)",
+          "span",
+          "hub-active-run-title",
+          pipe.status === "awaitingGate"
+            ? "Paused at Plan Gate — waiting for your approval"
+            : (() => {
+                const st = pipe.stages?.[pipe.currentStage];
+                return st
+                  ? `Stage ${pipe.currentStage + 1} of ${pipe.stages.length} — ${st.label}`
+                  : "Pipeline is currently working";
+              })(),
         ),
       );
-      if (lane === "custom") {
-        const resetBtn = el("button", "button hub-roster-reset", "Reset");
-        resetBtn.type = "button";
-        resetBtn.title = `Reset to ${laneLabel(ui.baseLane ?? item.recommendedLane)} Lane defaults`;
-        resetBtn.addEventListener("click", () => {
-          ui.chosenLane = ui.baseLane ?? item.recommendedLane;
+      banner.append(
+        bannerTop,
+        el(
+          "p",
+          "hub-insp-hint",
+          `New launches and roster edits are locked while ${pipe.id} is in progress. Click a stage or open the run below to follow live output.`,
+        ),
+      );
+
+      const liveStages = el("div", "hub-stage-list");
+      for (const [idx, st] of (pipe.stages ?? []).entries()) {
+        const isCurrent = idx === pipe.currentStage && st.status === "running";
+        const clickable = Boolean(st.runId);
+        const row = el(
+          clickable ? "button" : "div",
+          `hub-stage-row hub-live-stage stage-${st.status} lane-${pipe.lane}${isCurrent ? " current" : ""}${clickable ? " clickable" : ""}`,
+        );
+        if (clickable) {
+          row.type = "button";
+          row.title = `Open ${st.runId} (${st.label})`;
+          row.addEventListener("click", () => {
+            goToPipeline(item.repoPath, pipe.id, st.runId);
+          });
+        }
+        const indicator = el("span", `hub-stage-num stage-${st.status}`);
+        if (st.status === "running") {
+          indicator.append(el("span", "hub-run-spinner"));
+        } else if (st.status === "completed") {
+          indicator.textContent = "✓";
+        } else if (st.status === "failed") {
+          indicator.textContent = "✕";
+        } else {
+          indicator.textContent = `${idx + 1}`;
+        }
+        const nameEl = el("span", "hub-stage-name", st.label);
+        nameEl.title = st.label;
+        const agentEl = el("span", "slot-agent hub-stage-agent");
+        const logo = agentLogoIcon(st.agent);
+        if (logo) agentEl.append(logo);
+        agentEl.append(el("span", "hub-live-agent-name", st.agent));
+        const modelEl = el(
+          "span",
+          `hub-live-model${st.model ? "" : " muted"}`,
+          st.model || "Agent default",
+        );
+        modelEl.title = st.model || "Agent default";
+        row.append(indicator, nameEl, agentEl, modelEl);
+        liveStages.append(row);
+      }
+
+      activeSec.append(activeHead, banner, liveStages);
+      frag.append(activeSec);
+    } else {
+      if (pipe) {
+        const lastSec = el("div", "hub-insp-section");
+        const lastCard = el("div", `hub-last-run status-${pipe.status}`);
+        const lastText = el("div", "hub-last-run-info");
+        lastText.append(
+          el("span", "hub-last-run-id", pipe.id),
+          el("span", "", `${laneLabel(pipe.lane)} Lane · ${pipelineStatusLabel(pipe.status)}`),
+        );
+        const viewBtn = el("button", "button hub-icon-btn hub-eval-refresh");
+        viewBtn.type = "button";
+        viewBtn.append(el("span", "", "View Run"), uiIcon("arrowRight"));
+        viewBtn.addEventListener("click", () => {
+          goToPipeline(item.repoPath, pipe.id, pipe.activeRunId ?? pipe.id);
+        });
+        lastCard.append(lastText, viewBtn);
+        lastSec.append(lastCard);
+        frag.append(lastSec);
+      }
+
+      // Lane selector
+      const laneSec = el("div", "hub-insp-section");
+      laneSec.append(el("div", "hub-subhead", "Execution Lane"));
+      const laneGroup = el("div", "hub-lane-picker");
+      for (const candidate of LANES) {
+        const active = lane === candidate;
+        const rec = item.recommendedLane === candidate;
+        const opt = el("button", `hub-lane-opt lane-${candidate}${active ? " active" : ""}`);
+        opt.type = "button";
+        opt.addEventListener("click", () => {
+          if (candidate === "custom") {
+            if (!ui.customStages && ui.stagePreview?.stages) {
+              ui.customStages = ui.stagePreview.stages.map((st) => ({ ...st }));
+            }
+            if (ui.chosenLane !== "custom") {
+              ui.baseLane = ui.chosenLane ?? item.recommendedLane;
+            }
+            ui.chosenLane = "custom";
+            render();
+            return;
+          }
+          ui.chosenLane = candidate;
+          ui.baseLane = candidate;
           ui.customStages = null;
+          ui.stagePreviewKey = null;
           render();
         });
-        rosterHead.append(resetBtn);
-      }
-      rosterSec.append(rosterHead);
-
-      const stageList = el("div", "hub-stage-list");
-      for (const [idx, st] of stages.entries()) {
-        const tierClass = st.tier ? ` tier-${st.tier}` : "";
-        const row = el("div", `hub-stage-row lane-${lane}${tierClass}`);
-        const topLine = el("div", "hub-stage-top");
-        topLine.append(el("span", "hub-stage-name", st.label));
-
-        const controlsRow = el("div", "hub-stage-controls");
-        const agentChoices = enabledAgents.includes(st.agent)
-          ? enabledAgents
-          : [st.agent, ...enabledAgents];
-        const agentSelect = selectBox(
-          `hub-stage-${idx}-agent`,
-          `Agent for ${st.label}`,
-          agentChoices.map((name) => [name, name]),
-          st.agent,
-          (chosen) => editStage(idx, { agent: chosen, model: null }),
+        const head = el("div", "hub-lane-opt-head");
+        const nameWrap = el("span", "hub-lane-opt-name");
+        nameWrap.append(
+          el("span", `hub-lane-dot lane-${candidate}`),
+          el("span", "", `${laneLabel(candidate)} Lane`),
         );
-        const agentCell = el("span", "slot-agent hub-stage-agent");
-        const logo = agentLogoIcon(st.agent);
-        if (logo) agentCell.append(logo);
-        agentCell.append(picker(agentSelect));
-
-        const modelCell = modelSelect(
-          `hub-stage-${idx}-model`,
-          { name: st.agent, model: st.model ?? null },
-          models.models[st.agent],
-          (chosen) => editStage(idx, { model: chosen }),
-        );
-
-        controlsRow.append(agentCell, modelCell);
-
-        row.append(el("span", `hub-stage-num lane-${lane}`, `${idx + 1}`), topLine, controlsRow);
-        stageList.append(row);
+        head.append(nameWrap);
+        if (rec) head.append(el("span", "hub-rec-badge", "Recommended"));
+        opt.append(head, el("div", "hub-lane-opt-desc", laneSummary(candidate, item.kind)));
+        laneGroup.append(opt);
       }
-      rosterSec.append(stageList);
-    } else {
-      rosterSec.append(
-        el("div", "hub-subhead", "Stage Roster"),
-        el("div", "hub-insp-hint", "Resolving capability tiers…"),
-      );
-    }
+      laneSec.append(laneGroup);
+      frag.append(laneSec);
 
-    const hasPlanJudge =
-      lane === "hard" ||
-      (lane === "custom" && Boolean(stages?.some((s) => s.kind === "planJudge")));
-    if (hasPlanJudge && item.kind === "issue") {
-      const gateRow = el("div", "hub-gate-toggle");
-      const gateSwitch = toggleSwitch(
-        "hub-hard-human-gate",
-        ui.humanGate,
-        () => {
-          ui.humanGate = !ui.humanGate;
-          render();
-        },
-        { label: "Pause after Stage 2 (Plan Judge) for my approval" },
-      );
-      gateRow.append(
-        el("span", "hub-gate-label", "Pause after Stage 2 (Plan Judge) for approval"),
-        gateSwitch,
-      );
-      rosterSec.append(gateRow);
+      // Stage Roster section designed like Execution Lane (flat stack of left-accented cards)
+      const rosterSec = el("div", "hub-insp-section hub-roster-section");
+      const stages = activeStages();
+      const enabledAgents = settingsView?.settings?.enabledAgents ?? [];
+      if (ui.stagePreviewError && !ui.customStages) {
+        rosterSec.append(el("div", "hub-subhead", "Stage Roster"));
+        const err = el("div", "hub-roster-error", ui.stagePreviewError);
+        const cfg = el("button", "button", "Configure Tiers in Settings");
+        cfg.type = "button";
+        cfg.addEventListener("click", () => openSettings());
+        rosterSec.append(err, cfg);
+      } else if (stages) {
+        const rosterHead = el("div", "hub-roster-head");
+        rosterHead.append(
+          el(
+            "div",
+            "hub-subhead",
+            lane === "custom"
+              ? "Stage Roster (Customized)"
+              : "Stage Roster (from Capability Tiers)",
+          ),
+        );
+        if (lane === "custom") {
+          const resetBtn = el("button", "button hub-roster-reset", "Reset");
+          resetBtn.type = "button";
+          resetBtn.title = `Reset to ${laneLabel(ui.baseLane ?? item.recommendedLane)} Lane defaults`;
+          resetBtn.addEventListener("click", () => {
+            ui.chosenLane = ui.baseLane ?? item.recommendedLane;
+            ui.customStages = null;
+            render();
+          });
+          rosterHead.append(resetBtn);
+        }
+        rosterSec.append(rosterHead);
+
+        const stageList = el("div", "hub-stage-list");
+        for (const [idx, st] of stages.entries()) {
+          const tierClass = st.tier ? ` tier-${st.tier}` : "";
+          const row = el("div", `hub-stage-row lane-${lane}${tierClass}`);
+          const nameEl = el("span", "hub-stage-name", st.label);
+          nameEl.title = st.label;
+
+          const agentChoices = enabledAgents.includes(st.agent)
+            ? enabledAgents
+            : [st.agent, ...enabledAgents];
+          const agentSelect = selectBox(
+            `hub-stage-${idx}-agent`,
+            `Agent for ${st.label}`,
+            agentChoices.map((name) => [name, name]),
+            st.agent,
+            (chosen) => editStage(idx, { agent: chosen, model: null }),
+          );
+          const agentCell = el("span", "slot-agent hub-stage-agent");
+          const logo = agentLogoIcon(st.agent);
+          if (logo) agentCell.append(logo);
+          agentCell.append(picker(agentSelect));
+
+          const modelCell = modelSelect(
+            `hub-stage-${idx}-model`,
+            { name: st.agent, model: st.model ?? null },
+            models.models[st.agent],
+            (chosen) => editStage(idx, { model: chosen }),
+          );
+
+          row.append(
+            el("span", `hub-stage-num lane-${lane}`, `${idx + 1}`),
+            nameEl,
+            agentCell,
+            modelCell,
+          );
+          stageList.append(row);
+        }
+        rosterSec.append(stageList);
+      } else {
+        rosterSec.append(
+          el("div", "hub-subhead", "Stage Roster"),
+          el("div", "hub-insp-hint", "Resolving capability tiers…"),
+        );
+      }
+
+      const hasPlanJudge =
+        lane === "hard" ||
+        (lane === "custom" && Boolean(stages?.some((s) => s.kind === "planJudge")));
+      if (hasPlanJudge && item.kind === "issue") {
+        const gateRow = el("div", "hub-gate-toggle");
+        const gateSwitch = toggleSwitch(
+          "hub-hard-human-gate",
+          ui.humanGate,
+          () => {
+            ui.humanGate = !ui.humanGate;
+            render();
+          },
+          { label: "Pause after Stage 2 (Plan Judge) for my approval" },
+        );
+        gateRow.append(
+          el("span", "hub-gate-label", "Pause after Stage 2 (Plan Judge) for approval"),
+          gateSwitch,
+        );
+        rosterSec.append(gateRow);
+      }
+      frag.append(rosterSec);
     }
-    frag.append(rosterSec);
     dom.inspBody.replaceChildren(frag);
 
     // Footer launch bar
@@ -963,16 +1306,39 @@ export function hubView({
     openBtn.type = "button";
     openBtn.addEventListener("click", () => openRepo(item.repoPath));
 
-    const verb = item.kind === "pullRequest" ? "Review PR" : "Implement";
-    const startBtn = el("button", "button primary hub-icon-btn");
-    startBtn.type = "button";
-    startBtn.disabled = ui.launching || (Boolean(ui.stagePreviewError) && !ui.customStages);
-    startBtn.append(
-      el("span", "", ui.launching ? "Starting…" : `${verb} in ${laneLabel(lane)} Lane`),
-      uiIcon("arrowRight"),
-    );
-    startBtn.addEventListener("click", () => void startSelected(item, lane));
-    dom.inspFoot.replaceChildren(openBtn, startBtn);
+    if (activePipe) {
+      const goBtn = el("button", "button primary hub-icon-btn");
+      goBtn.type = "button";
+      goBtn.append(
+        el(
+          "span",
+          "",
+          pipe.status === "awaitingGate"
+            ? `Review Plan Gate (${pipe.id})`
+            : `Open Active Run (${pipe.id})`,
+        ),
+        uiIcon("arrowRight"),
+      );
+      goBtn.addEventListener("click", () => {
+        goToPipeline(
+          item.repoPath,
+          pipe.id,
+          pipe.status === "awaitingGate" ? null : (pipe.activeRunId ?? pipe.id),
+        );
+      });
+      dom.inspFoot.replaceChildren(openBtn, goBtn);
+    } else {
+      const verb = item.kind === "pullRequest" ? "Review PR" : "Implement";
+      const startBtn = el("button", "button primary hub-icon-btn");
+      startBtn.type = "button";
+      startBtn.disabled = ui.launching || (Boolean(ui.stagePreviewError) && !ui.customStages);
+      startBtn.append(
+        el("span", "", ui.launching ? "Starting…" : `${verb} in ${laneLabel(lane)} Lane`),
+        uiIcon("arrowRight"),
+      );
+      startBtn.addEventListener("click", () => void startSelected(item, lane));
+      dom.inspFoot.replaceChildren(openBtn, startBtn);
+    }
   }
 
   return {
@@ -992,6 +1358,9 @@ export function hubView({
         document.body.classList.remove("resizing");
       }
       models.reset();
+      ui.reposDigest = null;
+      ui.queueDigest = null;
+      ui.inspDigest = null;
       document.body.classList.remove("hub-mode");
       hubEl.hidden = true;
     },
