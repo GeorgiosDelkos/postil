@@ -209,6 +209,96 @@ impl PrReviewVerdict {
     }
 }
 
+/// A GitHub issue to open with [`create_issue`].
+#[derive(Debug)]
+pub(crate) struct NewIssue<'a> {
+    pub(crate) title: &'a str,
+    pub(crate) body: &'a str,
+    pub(crate) labels: &'a [String],
+}
+
+/// Opens `new` as a GitHub issue with `gh` at `program`, run in the checkout `dir` with
+/// `search_path` as `PATH`, and returns the created [`GhIssue`].
+///
+/// # Errors
+///
+/// [`Error::GitHub`] when `gh` fails (not signed in, unknown label, no GitHub remote) or prints
+/// no issue URL.
+pub(crate) fn create_issue(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    new: &NewIssue<'_>,
+) -> Result<GhIssue> {
+    let mut args: Vec<&str> = vec!["issue", "create", "--title", new.title, "--body-file", "-"];
+    for label in new.labels {
+        let trimmed = label.trim();
+        if !trimmed.is_empty() {
+            args.push("--label");
+            args.push(trimmed);
+        }
+    }
+    let printed = run(program, dir, search_path, &args, Some(new.body))?;
+    let url = issue_url(&printed).ok_or_else(|| Error::GitHub {
+        command: "gh issue create".to_owned(),
+        message: format!("it printed no issue URL: {printed}"),
+    })?;
+    let number = issue_number_from_url(&url).ok_or_else(|| Error::GitHub {
+        command: "gh issue create".to_owned(),
+        message: format!("could not parse issue number from URL: {url}"),
+    })?;
+
+    // Hydrate full issue metadata (author, canonical labels, timestamps) when available, falling
+    // back to the submitted fields if the follow-up view call fails.
+    let view_args = [
+        "issue",
+        "view",
+        url.as_str(),
+        "--json",
+        "number,title,body,url,labels,assignees,author,createdAt,updatedAt,comments",
+    ];
+    if let Ok(stdout) = run(program, dir, search_path, &view_args, None)
+        && let Ok(raw) = serde_json::from_str::<Value>(&stdout)
+        && let Some(issue) = parse_issue_value(&raw)
+    {
+        return Ok(issue);
+    }
+
+    Ok(GhIssue {
+        number,
+        title: new.title.to_owned(),
+        body: new.body.to_owned(),
+        url,
+        labels: new
+            .labels
+            .iter()
+            .map(|l| l.trim().to_owned())
+            .filter(|l| !l.is_empty())
+            .collect(),
+        assignees: Vec::new(),
+        author: String::new(),
+        created_at: String::new(),
+        updated_at: String::new(),
+        comments_count: 0,
+    })
+}
+
+/// The last line of `text` that is an issue's URL: `https://` and `/issues/`.
+fn issue_url(text: &str) -> Option<String> {
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| line.starts_with("https://") && line.contains("/issues/"))
+        .map(str::to_owned)
+}
+
+/// Extracts the trailing numeric issue ID from a GitHub issue URL.
+fn issue_number_from_url(url: &str) -> Option<u64> {
+    let tail = url.rsplit("/issues/").next()?;
+    let digits = tail.split(['?', '#', '/']).next()?;
+    digits.parse().ok()
+}
+
 /// Lists up to 50 open issues for the repository in `dir` via `gh issue list`.
 ///
 /// # Errors
@@ -366,78 +456,76 @@ pub(crate) fn submit_pr_review(
     Ok(())
 }
 
+fn parse_issue_value(item: &Value) -> Option<GhIssue> {
+    let number = item.get("number").and_then(Value::as_u64)?;
+    let title = item
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let body = item
+        .get("body")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let url = item
+        .get("url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let labels = item
+        .get("labels")
+        .and_then(Value::as_array)
+        .map_or_default(|arr| {
+            arr.iter()
+                .filter_map(|l| l.get("name").and_then(Value::as_str).map(str::to_owned))
+                .collect()
+        });
+    let assignees = item
+        .get("assignees")
+        .and_then(Value::as_array)
+        .map_or_default(|arr| {
+            arr.iter()
+                .filter_map(|a| a.get("login").and_then(Value::as_str).map(str::to_owned))
+                .collect()
+        });
+    let author = item
+        .get("author")
+        .and_then(|a| a.get("login"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let created_at = item
+        .get("createdAt")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let updated_at = item
+        .get("updatedAt")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let comments_count = item
+        .get("comments")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    Some(GhIssue {
+        number,
+        title,
+        body,
+        url,
+        labels,
+        assignees,
+        author,
+        created_at,
+        updated_at,
+        comments_count,
+    })
+}
+
 fn parse_issues_json(stdout: &str) -> std::result::Result<Vec<GhIssue>, String> {
     let raw: Vec<Value> = serde_json::from_str(stdout).map_err(|e| format!("invalid JSON: {e}"))?;
-    let mut out = Vec::with_capacity(raw.len());
-    for item in raw {
-        let Some(number) = item.get("number").and_then(Value::as_u64) else {
-            continue;
-        };
-        let title = item
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let body = item
-            .get("body")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let url = item
-            .get("url")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let labels = item
-            .get("labels")
-            .and_then(Value::as_array)
-            .map_or_default(|arr| {
-                arr.iter()
-                    .filter_map(|l| l.get("name").and_then(Value::as_str).map(str::to_owned))
-                    .collect()
-            });
-        let assignees = item
-            .get("assignees")
-            .and_then(Value::as_array)
-            .map_or_default(|arr| {
-                arr.iter()
-                    .filter_map(|a| a.get("login").and_then(Value::as_str).map(str::to_owned))
-                    .collect()
-            });
-        let author = item
-            .get("author")
-            .and_then(|a| a.get("login"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let created_at = item
-            .get("createdAt")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let updated_at = item
-            .get("updatedAt")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let comments_count = item
-            .get("comments")
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len);
-        out.push(GhIssue {
-            number,
-            title,
-            body,
-            url,
-            labels,
-            assignees,
-            author,
-            created_at,
-            updated_at,
-            comments_count,
-        });
-    }
-    Ok(out)
+    Ok(raw.iter().filter_map(parse_issue_value).collect())
 }
 
 fn parse_prs_json(stdout: &str) -> std::result::Result<Vec<GhPr>, String> {
@@ -663,5 +751,18 @@ mod tests {
             { "conclusion": "STARTUP_FAILURE", "status": "COMPLETED" }
         ]);
         assert_eq!(summarize_checks(Some(&startup_fail)), "failing");
+    }
+
+    #[test]
+    fn issue_url_and_number_parsing() {
+        let output = "Creating issue in org/repo\n\nhttps://github.com/org/repo/issues/42\n";
+        let url = issue_url(output).expect("extracts issue URL");
+        assert_eq!(url, "https://github.com/org/repo/issues/42");
+        assert_eq!(issue_number_from_url(&url), Some(42));
+        assert_eq!(
+            issue_number_from_url("https://github.com/org/repo/issues/107?ref=hub#top"),
+            Some(107)
+        );
+        assert_eq!(issue_url("no url here"), None);
     }
 }

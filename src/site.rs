@@ -943,6 +943,26 @@ struct HubEvaluateRequest {
     number: u64,
 }
 
+/// The body of `POST /api/hub/issues`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HubCreateIssueRequest {
+    repo: String,
+    title: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    labels: Vec<String>,
+}
+
+/// The reply of `POST /api/hub/issues`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HubCreateIssueReply {
+    item: crate::hub::HubItem,
+    hub: crate::hub::HubView,
+}
+
 /// The body of `POST /api/open` and `POST /api/init`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1940,6 +1960,12 @@ impl Site {
                 Method::POST => json_or_error(self.hub_evaluate(body)),
                 _ => not_allowed("POST {\"repo\": ..., \"kind\": ..., \"number\": ...}"),
             },
+            "/api/hub/issues" => match *method {
+                Method::POST => json_or_error(self.hub_create_issue(body)),
+                _ => not_allowed(
+                    "POST {\"repo\": ..., \"title\": ..., \"body\": ..., \"labels\": [...]}",
+                ),
+            },
             _ => reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..]),
         }
     }
@@ -1995,6 +2021,24 @@ impl Site {
                 .evaluate_item(&request.repo, request.kind, request.number, use_memory)?;
         self.attach_hub_pipelines(std::slice::from_mut(&mut item));
         Ok(to_json(&item))
+    }
+
+    fn hub_create_issue(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: HubCreateIssueRequest = parse_body(body, Error::BadRequest)?;
+        let settings = self.current_settings();
+        let use_memory = settings.lanes().auto_triage && settings.team_memory() == TeamMemory::On;
+        let mut item = self.hub.create_issue(
+            &request.repo,
+            &crate::github::NewIssue {
+                title: &request.title,
+                body: &request.body,
+                labels: &request.labels,
+            },
+            use_memory,
+        )?;
+        self.attach_hub_pipelines(std::slice::from_mut(&mut item));
+        let hub = self.hub_view();
+        Ok(to_json(&HubCreateIssueReply { item, hub }))
     }
 
     /// Replies to `/api/lanes/preview`, `/api/pipelines`, `/api/lane/*`, and `/api/pr/submit-review`.

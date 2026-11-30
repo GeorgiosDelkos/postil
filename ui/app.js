@@ -417,6 +417,7 @@ async function focusPipelineInCurrentRepo(pipelineId, runId) {
 
 const hub = hubView({
   hubEl: $("hub"),
+  issueDialogEl: $("hub-issue-dialog"),
   getSettingsView: () => settings.view(),
   openSettings: () => settings.open(),
   openRepo: (path) => {

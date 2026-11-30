@@ -60,6 +60,11 @@
   /* A line drawn over the accent fill: a key hint's border, the split button's divider. */
   --line-on-accent: rgb(0 0 0 / 25%);
   --selection: rgb(157 180 214 / 11%);
+  --hub-tab-active-bg: rgb(157 180 214 / 14%);
+  --hub-tab-glow:
+    0 0 0 1px rgb(157 180 214 / 42%),
+    0 0 14px -2px rgb(157 180 214 / 30%),
+    inset 0 1px 0 rgb(255 255 255 / 8%);
   --note: #e2c08d;
   --note-wash: rgb(226 192 141 / 7%);
 
@@ -179,6 +184,11 @@
     /* Paper's accent is dark, so the line over it is light, as its text is. */
     --line-on-accent: rgb(255 255 255 / 35%);
     --selection: rgb(47 95 168 / 10%);
+    --hub-tab-active-bg: rgb(47 95 168 / 10%);
+    --hub-tab-glow:
+      0 0 0 1px rgb(47 95 168 / 36%),
+      0 2px 12px -2px rgb(47 95 168 / 22%),
+      inset 0 1px 0 rgb(255 255 255 / 70%);
     --note: #855600;
     --note-wash: rgb(160 110 10 / 8%);
 
@@ -6682,10 +6692,157 @@ body.resizing .hub-divider.active::after {
   gap: 8px;
 }
 
+.hub-kind-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hub-kind-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    box-shadow 180ms ease;
+}
+
+.hub-kind-tab:hover {
+  background: var(--hover);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.hub-kind-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.hub-kind-tab[aria-checked="true"] {
+  background: var(--hub-tab-active-bg);
+  border-color: var(--accent);
+  color: var(--text-strong);
+  font-weight: 600;
+  box-shadow: var(--hub-tab-glow);
+}
+
+.hub-kind-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  opacity: 0.72;
+  transition: color 140ms ease, opacity 140ms ease;
+}
+
+.hub-kind-tab[aria-checked="true"] .hub-kind-icon {
+  color: var(--accent);
+  opacity: 1;
+}
+
+.hub-kind-count {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: var(--radius-xs);
+  background: var(--card);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.hub-kind-tab[aria-checked="true"] .hub-kind-count {
+  background: var(--selection);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .hub-queue-controls {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.hub-issue-dialog {
+  width: min(var(--dialog-standard), calc(100vw - 32px));
+}
+
+.hub-issue-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: var(--dialog-pad);
+}
+
+.hub-issue-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hub-issue-label {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.hub-issue-select,
+.hub-issue-input,
+.hub-issue-textarea {
+  width: 100%;
+}
+
+.hub-issue-textarea {
+  resize: vertical;
+  min-height: 132px;
+  line-height: 1.5;
+  padding: 8px 10px;
+  font-family: inherit;
+}
+
+.hub-issue-error {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--attention-border);
+  background: var(--removed-wash);
+  color: var(--attention);
+  font-size: var(--fs-sm);
+}
+
+.hub-issue-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.hub-issue-shortcut {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.hub-issue-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .hub-prio-select {

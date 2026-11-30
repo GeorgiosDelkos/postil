@@ -83,6 +83,11 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
         "POST {\"repo\": ..., \"kind\": ..., \"number\": ...}",
     ),
     (
+        "/api/hub/issues",
+        &[Method::POST],
+        "POST {\"repo\": ..., \"title\": ..., \"body\": ..., \"labels\": [...]}",
+    ),
+    (
         "/api/lanes/preview",
         &[Method::GET],
         "GET ?lane=easy|middle|hard&kind=issue|pullRequest",

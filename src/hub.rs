@@ -182,6 +182,8 @@ pub(crate) struct HubView {
 #[derive(Debug, Default)]
 struct RepoSyncState {
     items: Vec<HubItem>,
+    /// Issues created locally while a background sync was already in flight, merged when it lands.
+    pending_created: Vec<HubItem>,
     syncing: bool,
     generation: u64,
     last_synced: Option<u64>,
@@ -234,6 +236,7 @@ impl HubManager {
                     entry.path.clone(),
                     RepoSyncState {
                         items: cached.items,
+                        pending_created: Vec::new(),
                         syncing: false,
                         generation: 0,
                         last_synced: Some(cached.synced_at),
@@ -282,6 +285,7 @@ impl HubManager {
                     .entry(canonical.clone())
                     .or_insert(RepoSyncState {
                         items: cache.items,
+                        pending_created: Vec::new(),
                         syncing: false,
                         generation: 0,
                         last_synced: Some(cache.synced_at),
@@ -446,6 +450,101 @@ impl HubManager {
         Ok(updated)
     }
 
+    /// Creates a new GitHub issue in a monitored repository via `gh issue create`, evaluates it
+    /// immediately for the Hub queue, and caches it locally.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::BadRequest`] for an empty title or unmonitored repository, or
+    /// [`Error::GitHub`] when `gh` is unavailable or fails.
+    pub(crate) fn create_issue(
+        &self,
+        repo_path: &str,
+        new: &github::NewIssue<'_>,
+        use_memory: bool,
+    ) -> Result<HubItem> {
+        let title = new.title.trim();
+        if title.is_empty() {
+            return Err(Error::BadRequest("issue title cannot be empty".to_owned()));
+        }
+        let canonical = canonical_or_raw(repo_path);
+        let key_used = {
+            let inner = lock(&self.inner);
+            inner
+                .repos
+                .iter()
+                .find(|r| r.path == canonical || r.path == repo_path)
+                .map(|r| r.path.clone())
+        }
+        .ok_or_else(|| Error::BadRequest(format!("repository is not in Hub: {repo_path}")))?;
+
+        let repo = Repo::open(Path::new(&key_used))?;
+        let search_path = self.agents.wait();
+        let Some(gh) = agents::find_program("gh", &search_path) else {
+            return Err(Error::GitHub {
+                command: "gh issue create".to_owned(),
+                message: "GitHub CLI (`gh`) is not installed on PATH".to_owned(),
+            });
+        };
+
+        let created = github::create_issue(
+            &gh,
+            repo.root(),
+            &search_path,
+            &github::NewIssue {
+                title,
+                body: new.body.trim_end(),
+                labels: new.labels,
+            },
+        )?;
+
+        let repo_name = repo.name();
+        let memory_repo = repo.memory_name();
+        let components = repo_components(&repo);
+        let memories = if use_memory {
+            let query = format!("{} {}", created.title, created.labels.join(" "));
+            self.memory.recall_for_hub_repo(&HubRecallRequest {
+                repo_dir: repo.root(),
+                repo_name: memory_repo.as_deref(),
+                query: &query,
+                limit: 3,
+                wait_for_check: false,
+            })
+        } else {
+            Vec::new()
+        };
+        let mut item = evaluate_issue(&key_used, &repo_name, created, memories, &components);
+        item.memories_checked = use_memory && self.memory.is_ready();
+
+        let to_save = {
+            let mut inner = lock(&self.inner);
+            // Ensure the target repo is selected so the newly created issue is visible immediately.
+            if let Some(entry) = inner.repos.iter_mut().find(|r| r.path == key_used)
+                && !entry.selected
+            {
+                entry.selected = true;
+                self.save_locked(&inner);
+            }
+            let state = inner.by_path.entry(key_used.clone()).or_default();
+            state.items.retain(|existing| {
+                !(existing.kind == WorkKind::Issue && existing.number == item.number)
+            });
+            state.items.push(item.clone());
+            if state.syncing {
+                state.pending_created.retain(|existing| {
+                    !(existing.kind == WorkKind::Issue && existing.number == item.number)
+                });
+                state.pending_created.push(item.clone());
+            }
+            let ts = state.last_synced.unwrap_or_else(now_secs);
+            state.last_synced = Some(ts);
+            (ts, state.items.clone())
+        };
+        save_repo_cache(&repo, to_save.0, &to_save.1);
+        (self.notify)();
+        Ok(item)
+    }
+
     /// Finds a cached Hub item by repo path, kind, and number.
     pub(crate) fn find_item(
         &self,
@@ -582,7 +681,15 @@ impl HubManager {
             }
             state.syncing = false;
             match result {
-                Ok(items) => {
+                Ok(mut items) => {
+                    for created in std::mem::take(&mut state.pending_created) {
+                        if !items
+                            .iter()
+                            .any(|i| i.kind == created.kind && i.number == created.number)
+                        {
+                            items.push(created);
+                        }
+                    }
                     let ts = now_secs();
                     state.items.clone_from(&items);
                     state.last_synced = Some(ts);
@@ -590,6 +697,7 @@ impl HubManager {
                     Some((ts, items))
                 }
                 Err(error) => {
+                    state.pending_created.clear();
                     state.error = Some(error);
                     None
                 }

@@ -5,6 +5,7 @@ use super::*;
 
 const HUB: &str = "postil://localhost/api/hub";
 const HUB_REPOS: &str = "postil://localhost/api/hub/repos";
+const HUB_ISSUES: &str = "postil://localhost/api/hub/issues";
 const LANES_PREVIEW: &str = "postil://localhost/api/lanes/preview";
 const LANE_START: &str = "postil://localhost/api/lane/start";
 const LANE_APPROVE: &str = "postil://localhost/api/lane/gate/approve";
@@ -91,6 +92,31 @@ fn hub_monitored_repos_crud_and_lane_preview() {
 
     let hub_after = get_json(&site, HUB);
     assert_eq!(hub_after["repos"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn hub_create_issue_validates_title_and_monitored_repo() {
+    let repo = TempRepo::new("hub-create-issue-validation");
+    repo.write("a.txt", "hello\n");
+    let (site, _nudges) = run_site(&repo, "echo");
+
+    let empty_title = serde_json::json!({
+        "repo": repo.root,
+        "title": "   ",
+        "body": "desc",
+    })
+    .to_string();
+    let (status, body) = post(&site, HUB_ISSUES, &empty_title);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let unmonitored = serde_json::json!({
+        "repo": repo.root,
+        "title": "Add auto-sync",
+        "body": "desc",
+    })
+    .to_string();
+    let (status, body) = post(&site, HUB_ISSUES, &unmonitored);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
 
 #[test]

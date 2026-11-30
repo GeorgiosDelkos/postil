@@ -10,6 +10,52 @@ export const PRIORITY_META = {
 
 export const LANES = ["easy", "middle", "hard", "custom"];
 
+// Background auto-sync interval for the Hub view (2 minutes): responsive for active issue/PR
+// triage while staying well within GitHub API rate limits across multiple repositories.
+export const AUTO_SYNC_INTERVAL_MS = 120_000;
+
+// Parses a comma-separated labels input into a deduplicated list of trimmed label names.
+export function parseIssueLabels(raw) {
+  if (!raw || typeof raw !== "string") return [];
+  const seen = new Set();
+  const labels = [];
+  for (const part of raw.split(",")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    labels.push(trimmed);
+  }
+  return labels;
+}
+
+// Counts items by work kind ("issue" vs "pullRequest") for the Hub kind tabs.
+export function countItemsByKind(items) {
+  let issue = 0;
+  let pullRequest = 0;
+  for (const item of items ?? []) {
+    if (item.kind === "pullRequest") pullRequest += 1;
+    else if (item.kind === "issue") issue += 1;
+  }
+  return { issue, pullRequest };
+}
+
+// Returns true when the Hub should trigger a background auto-sync now.
+export function shouldAutoSync({
+  shown,
+  hidden = false,
+  syncing = false,
+  repoCount = 0,
+  ghAvailable = false,
+  lastSyncedMs = 0,
+  nowMs = Date.now(),
+  intervalMs = AUTO_SYNC_INTERVAL_MS,
+}) {
+  if (!shown || hidden || syncing || repoCount <= 0 || !ghAvailable) return false;
+  return nowMs - lastSyncedMs >= intervalMs;
+}
+
 // Filters Hub items by kind ("all" | "issue" | "pullRequest"), priority ("all" | "P0".."P3"),
 // and a case-insensitive search query over title, repo name, number, and labels.
 export function filterHubItems(items, { kind = "all", priority = "all", query = "" } = {}) {
