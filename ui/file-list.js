@@ -38,6 +38,8 @@ export function fileList({
   filterEl,
   codeEl,
   openFile,
+  openFileAtLine,
+  openWorkingDiff,
   menu,
   writeNote,
   analyzeDeeper,
@@ -45,6 +47,91 @@ export function fileList({
 }) {
   // The index of the highlighted row while the file filter has text.
   let activeMatch = 0;
+  // Sidebar mode: "files" | "changed" | "search".
+  let sidebarMode = "files";
+  let searchSeq = 0;
+  let searchTimer = 0;
+  let searchResults = [];
+  let searchBusy = false;
+  let searchError = null;
+
+  const modeFilesBtn = document.getElementById("mode-files");
+  const modeChangedBtn = document.getElementById("mode-changed");
+  const modeSearchBtn = document.getElementById("mode-search");
+  const workingDiffBtn = document.getElementById("btn-working-diff");
+
+  function setMode(next) {
+    sidebarMode = next;
+    modeFilesBtn?.classList.toggle("active", sidebarMode === "files");
+    modeChangedBtn?.classList.toggle("active", sidebarMode === "changed");
+    modeSearchBtn?.classList.toggle("active", sidebarMode === "search");
+    if (sidebarMode === "search") {
+      filterEl.placeholder = "Search repository (git grep)…";
+      triggerRepoSearch();
+    } else if (sidebarMode === "changed") {
+      filterEl.placeholder = "Filter changed files…";
+      renderFiles();
+    } else {
+      filterEl.placeholder = "Find file (or file:line)";
+      renderFiles();
+    }
+  }
+
+  modeFilesBtn?.addEventListener("click", () => setMode("files"));
+  modeChangedBtn?.addEventListener("click", () => setMode("changed"));
+  modeSearchBtn?.addEventListener("click", () => {
+    setMode("search");
+    filterEl.focus();
+    filterEl.select();
+  });
+  workingDiffBtn?.addEventListener("click", () => {
+    if (openWorkingDiff) void openWorkingDiff();
+  });
+
+  function triggerRepoSearch() {
+    clearTimeout(searchTimer);
+    const q = filterEl.value.trim();
+    if (!q) {
+      searchResults = [];
+      searchBusy = false;
+      searchError = null;
+      renderFiles();
+      return;
+    }
+    searchBusy = true;
+    searchError = null;
+    renderFiles();
+    const seq = ++searchSeq;
+    searchTimer = setTimeout(async () => {
+      try {
+        const res = await fetch(`api/search?q=${encodeURIComponent(q)}`);
+        if (seq !== searchSeq) return;
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        searchResults = data.matches ?? [];
+        searchError = null;
+      } catch (error) {
+        if (seq !== searchSeq) return;
+        searchResults = [];
+        searchError = String(error?.message ?? error);
+      } finally {
+        if (seq === searchSeq) {
+          searchBusy = false;
+          renderFiles();
+        }
+      }
+    }, 180);
+  }
+
+  // Parses `path:line` syntax from the file filter input.
+  function parseFilterNeedle(raw) {
+    const trimmed = raw.trim();
+    const match = trimmed.match(/^(.*):(\d+)$/);
+    if (match && match[1]) {
+      return { needle: match[1].toLowerCase(), line: Number(match[2]) };
+    }
+    return { needle: trimmed.toLowerCase(), line: null };
+  }
 
   // Virtualized tree state: flat list of visible rows, folder note totals, path -> index lookup,
   // rendered `[first, last)` window, and the path currently holding `tabIndex = 0`.
@@ -55,11 +142,54 @@ export function fileList({
   let tabStopPath = null;
 
   function renderFiles() {
-    const needle = filterEl.value.trim().toLowerCase();
+    const statusMap = state.repo?.fileStatus ?? {};
+    const changedCount = Object.keys(statusMap).length;
+    if (workingDiffBtn) workingDiffBtn.hidden = changedCount === 0;
+    if (modeChangedBtn) {
+      modeChangedBtn.textContent = changedCount > 0 ? `Changed (${changedCount})` : "Changed";
+    }
+
+    if (sidebarMode === "search") {
+      filesEl.removeAttribute("role");
+      treeData = [];
+      treeIndexByPath = new Map();
+      treeWindow = { first: 0, last: 0 };
+      renderSearchResults();
+      return;
+    }
+
+    const { needle } = parseFilterNeedle(filterEl.value);
     // A row with keyboard focus is replaced; focus moves to the new row for the same path.
     const focused = filesEl.contains(document.activeElement)
       ? document.activeElement.dataset.path
       : null;
+
+    if (sidebarMode === "changed") {
+      filesEl.removeAttribute("role");
+      treeData = [];
+      treeIndexByPath = new Map();
+      treeWindow = { first: 0, last: 0 };
+      const changedPaths = Object.keys(statusMap).sort();
+      const filtered = needle
+        ? changedPaths.filter((p) => p.toLowerCase().includes(needle))
+        : changedPaths;
+      if (filtered.length === 0) {
+        filesEl.replaceChildren(
+          el("div", "empty", changedCount === 0 ? "Working tree is clean." : "No matching changed files."),
+        );
+      } else {
+        replaceRows(
+          filesEl,
+          filtered.map((path, index) => {
+            const row = fileRow(path, path);
+            row.prepend(icon(fileIcon(path.split("/").at(-1))));
+            row.classList.toggle("active", index === activeMatch);
+            return row;
+          }),
+        );
+      }
+      return;
+    }
 
     if (needle) {
       filesEl.removeAttribute("role");
@@ -235,6 +365,51 @@ export function fileList({
     return button;
   }
 
+  function renderSearchResults() {
+    const q = filterEl.value.trim();
+    if (!q) {
+      filesEl.replaceChildren(el("div", "empty", "Type to search the repository (git grep)."));
+      return;
+    }
+    if (searchBusy) {
+      filesEl.replaceChildren(el("div", "empty", "Searching…"));
+      return;
+    }
+    if (searchError) {
+      filesEl.replaceChildren(el("div", "empty", searchError));
+      return;
+    }
+    if (searchResults.length === 0) {
+      filesEl.replaceChildren(el("div", "empty", "No matches."));
+      return;
+    }
+    const grouped = new Map();
+    for (const m of searchResults) {
+      if (!grouped.has(m.path)) grouped.set(m.path, []);
+      grouped.get(m.path).push(m);
+    }
+    const frag = document.createDocumentFragment();
+    for (const [path, hits] of grouped) {
+      const group = el("div", "search-group");
+      group.append(el("div", "search-group-path", `${path} (${hits.length})`));
+      for (const hit of hits) {
+        const btn = el("button", "search-hit");
+        btn.type = "button";
+        btn.append(
+          el("span", "search-hit-line", String(hit.line)),
+          el("span", "search-hit-text", hit.text.trim()),
+        );
+        btn.addEventListener("click", () => {
+          if (openFileAtLine) void openFileAtLine(hit.path, hit.line);
+          else void openFile(hit.path);
+        });
+        group.append(btn);
+      }
+      frag.append(group);
+    }
+    filesEl.replaceChildren(frag);
+  }
+
   // `label` is the text to show, or an element (the filter marks matched characters).
   function fileRow(path, label) {
     const row = el("button", "file");
@@ -242,6 +417,11 @@ export function fileList({
     row.dataset.path = path;
     row.append(typeof label === "string" ? el("span", "name", label) : label);
     if (state.file?.path === path) row.classList.add("open");
+
+    const gitStatus = state.repo?.fileStatus?.[path];
+    if (gitStatus) {
+      row.append(el("span", `git-badge git-badge-${gitStatus === "?" ? "u" : gitStatus.toLowerCase()}`, gitStatus));
+    }
 
     const count = state.noteCountByPath.get(path);
     if (count) row.append(el("span", "count", String(count)));
@@ -428,6 +608,10 @@ export function fileList({
   let filterFrame = 0;
   filterEl.addEventListener("input", () => {
     activeMatch = 0;
+    if (sidebarMode === "search") {
+      triggerRepoSearch();
+      return;
+    }
     if ((state.repo?.files.length ?? 0) > 5000) {
       if (filterFrame) return;
       filterFrame = requestAnimationFrame(() => {
@@ -439,23 +623,40 @@ export function fileList({
     renderFiles();
   });
   filterEl.addEventListener("keydown", (event) => {
+    if (sidebarMode === "search") {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        filterEl.value = "";
+        setMode("files");
+        codeEl.focus();
+      }
+      return;
+    }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       // The highlight moves among the rows shown. Ranking every path again on each key took
       // 27 ms in a repository of 50,000 files.
-      const rows = filterEl.value.trim() ? filesEl.querySelectorAll(".file") : [];
+      const rows =
+        filterEl.value.trim() || sidebarMode === "changed" ? filesEl.querySelectorAll(".file") : [];
       if (rows.length === 0) return;
-      rows[activeMatch].classList.remove("active");
+      rows[activeMatch]?.classList.remove("active");
       const step = event.key === "ArrowDown" ? 1 : -1;
       activeMatch = Math.min(rows.length - 1, Math.max(0, activeMatch + step));
       rows[activeMatch].classList.add("active");
       rows[activeMatch].scrollIntoView({ block: "nearest" });
     } else if (event.key === "Enter") {
       // During IME composition Enter confirms the text; with no filter text there is no match.
-      if (event.isComposing || !filterEl.value.trim()) return;
+      if (event.isComposing || (!filterEl.value.trim() && sidebarMode !== "changed")) return;
       const active = filesEl.querySelector(".file.active") ?? filesEl.querySelector(".file");
+      const { line } = parseFilterNeedle(filterEl.value);
       // Focus moves to the code so the next `c` opens the composer instead of typing a letter.
-      if (active) openFile(active.dataset.path).then((shown) => shown && codeEl.focus());
+      if (active) {
+        const go =
+          line && openFileAtLine
+            ? openFileAtLine(active.dataset.path, line)
+            : openFile(active.dataset.path);
+        Promise.resolve(go).then((shown) => shown !== false && codeEl.focus());
+      }
     } else if (event.key === "Escape") {
       // The window's Escape handler would otherwise discard an open draft note.
       event.stopPropagation();
@@ -480,6 +681,11 @@ export function fileList({
     render: renderFiles,
     reveal: revealFile,
     showFolder,
+    openSearch() {
+      setMode("search");
+      filterEl.focus();
+      filterEl.select();
+    },
     // The file or folder of the row that has the focus, for `c`; null when no row has it.
     focusedRow: () => {
       const row = filesEl.contains(document.activeElement)

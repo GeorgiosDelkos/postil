@@ -607,6 +607,17 @@ struct RepoInfo<'a> {
     /// The repository's name in team memory ([`Repo::memory_name`]); `None` without an
     /// `origin` remote, when the Remember dialog offers only the whole team's memory.
     memory_repo: Option<String>,
+    /// Per-file git status codes (`"M"`, `"A"`, `"D"`, `"R"`, `"?"`) in the working tree.
+    file_status: std::collections::HashMap<String, String>,
+}
+
+/// The body of `POST /api/open-editor`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenEditorBody {
+    path: String,
+    #[serde(default)]
+    line: Option<u64>,
 }
 
 /// An entry of the reply to `/api/recent`.
@@ -1326,14 +1337,8 @@ impl Site {
             path if path == "/api/memory" || path.starts_with("/api/memory/") => {
                 self.respond_memory(request)
             }
-            "/api/usage" => match *method {
-                Method::GET => json_or_error(self.usage_view(query, QuotaFetch::Cached)),
-                _ => not_allowed("GET"),
-            },
-            "/api/usage/refresh" => match *method {
-                Method::POST => json_or_error(self.usage_view(query, QuotaFetch::Refresh)),
-                _ => not_allowed("POST"),
-            },
+            path @ ("/api/usage" | "/api/usage/refresh" | "/api/search" | "/api/working-diff"
+            | "/api/open-editor") => self.respond_workspace(path, method, query, body),
             "/api/layout" => match *method {
                 Method::GET => reply(StatusCode::OK, "application/json", self.layout()),
                 Method::PUT => json_or_error(self.save_layout(body)),
@@ -1368,9 +1373,10 @@ impl Site {
         else {
             return Ok(b"null".to_vec());
         };
-        let (branch, files, memory_repo) = std::thread::scope(|scope| {
+        let (branch, files, memory_repo, file_status) = std::thread::scope(|scope| {
             let files_handle = scope.spawn(|| repo.files());
             let memory_handle = scope.spawn(|| repo.memory_name());
+            let status_handle = scope.spawn(|| repo.file_statuses());
             let branch = repo.branch();
             let files = files_handle
                 .join()
@@ -1378,7 +1384,10 @@ impl Site {
             let memory_repo = memory_handle
                 .join()
                 .expect("repo.memory_name worker does not panic");
-            (branch, files, memory_repo)
+            let file_status = status_handle
+                .join()
+                .expect("repo.file_statuses worker does not panic");
+            (branch, files, memory_repo, file_status)
         });
         let info = RepoInfo {
             name: repo.name(),
@@ -1388,8 +1397,89 @@ impl Site {
             bench: self.bench.as_deref(),
             warning,
             memory_repo,
+            file_status,
         };
         Ok(to_json(&info))
+    }
+
+    fn respond_workspace(&self, path: &str, method: &Method, query: &str, body: &[u8]) -> Reply {
+        match path {
+            "/api/usage" => match *method {
+                Method::GET => json_or_error(self.usage_view(query, QuotaFetch::Cached)),
+                _ => not_allowed("GET"),
+            },
+            "/api/usage/refresh" => match *method {
+                Method::POST => json_or_error(self.usage_view(query, QuotaFetch::Refresh)),
+                _ => not_allowed("POST"),
+            },
+            "/api/search" => match *method {
+                Method::GET => json_or_error(self.search_repo(query)),
+                _ => not_allowed("GET ?q=<query>"),
+            },
+            "/api/working-diff" => match *method {
+                Method::GET => json_or_error(self.working_diff()),
+                _ => not_allowed("GET"),
+            },
+            "/api/open-editor" => match *method {
+                Method::POST => json_or_error(self.open_in_editor(body)),
+                _ => not_allowed("POST {\"path\": \"...\", \"line\": 1}"),
+            },
+            _ => reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..]),
+        }
+    }
+
+    fn search_repo(&self, query: &str) -> Result<Vec<u8>> {
+        let q = query_value(query, "q")
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| Error::BadRequest("expected ?q=<search-query>".to_owned()))?;
+        let case_sensitive = matches!(query_value(query, "case").as_deref(), Some("1" | "true"));
+        let regex = matches!(query_value(query, "regex").as_deref(), Some("1" | "true"));
+        let path_glob = query_value(query, "path");
+        let repo = self.repo()?;
+        let matches = repo.grep(&q, case_sensitive, regex, path_glob.as_deref())?;
+        Ok(to_json(&serde_json::json!({ "matches": matches })))
+    }
+
+    fn working_diff(&self) -> Result<Vec<u8>> {
+        let repo = self.repo()?;
+        let diff = repo.working_diff()?;
+        Ok(to_json(&serde_json::json!({ "diff": diff })))
+    }
+
+    fn open_in_editor(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: OpenEditorBody = parse_body(body, Error::BadRequest)?;
+        let repo = self.repo()?;
+        let rel = request.path.trim();
+        if rel.is_empty() || rel.contains("..") || rel.starts_with('/') {
+            return Err(Error::BadRequest(format!("invalid repo path {rel:?}")));
+        }
+        let full = repo.root().join(rel);
+        if !full.exists() {
+            return Err(Error::BadRequest(format!("file not found: {rel}")));
+        }
+        let search_path = self.agents.wait();
+        let target_arg = match request.line.filter(|&l| l >= 1) {
+            Some(line) => format!("{}:{line}", full.display()),
+            None => full.display().to_string(),
+        };
+        let spawned = if let Some(cmd) = agents::find_program("cursor", &search_path)
+            .or_else(|| agents::find_program("code", &search_path))
+        {
+            std::process::Command::new(cmd)
+                .args(["--goto", &target_arg])
+                .env("PATH", &search_path)
+                .spawn()
+        } else {
+            std::process::Command::new("/usr/bin/open")
+                .args(["-t", &full.display().to_string()])
+                .spawn()
+        };
+        match spawned {
+            Ok(_) => Ok(b"{}".to_vec()),
+            Err(error) => Err(Error::BadRequest(format!(
+                "could not launch editor: {error}"
+            ))),
+        }
     }
 
     fn recent(&self) -> Vec<u8> {

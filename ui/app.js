@@ -114,6 +114,29 @@ const files = fileList({
   filterEl,
   codeEl,
   openFile: (path) => code.openFile(path),
+  openFileAtLine: async (path, line) => {
+    showCode();
+    if (line && line >= 1) {
+      await code.showAnchor({ path, target: "lines", lines: { start: line, end: line } });
+    } else {
+      await code.openFile(path);
+    }
+  },
+  openWorkingDiff: async () => {
+    try {
+      const res = await fetch("api/working-diff");
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      if (!data.diff?.trim()) {
+        showToast("No uncommitted working-tree diff against HEAD.");
+        return;
+      }
+      showCode();
+      changes.showRawDiff("Working tree changes", data.diff);
+    } catch (error) {
+      showToast(String(error?.message ?? error));
+    }
+  },
   menu,
   writeNote: (path, target, options) => pathNote.open(path, target, options),
   analyzeDeeper: (path) => {
@@ -257,9 +280,41 @@ const changes = changesView({
   addNote: async (path, line) => {
     if (await code.openFile(path)) code.openComposer({ start: line - 1, end: line - 1 });
   },
+  saveInlineNote: async ({ path, line, snippet, body }) => {
+    const number = ++notesAsked;
+    const response = await fetch("api/notes", {
+      method: "POST",
+      body: JSON.stringify({ path, lines: { start: line, end: line }, snippet, body }),
+    });
+    if (!response.ok) return await response.text();
+    const { notes } = await response.json();
+    if (applyNotes({ ok: true, body: notes, number })) redrawNotes();
+    showToast(`Saved note on ${path}:${line}`);
+    return null;
+  },
   onError: showToast,
   onClose: () => code.restoreHeader(),
   openMemory: (id) => memoryDetail.open(id),
+  createIssue: async (note) => {
+    if (!state.repo?.root) return;
+    const firstLine = (note.body.split("\n")[0] ?? "").trim();
+    const title = firstLine.slice(0, 120) || `Follow up on ${note.path}`;
+    const loc =
+      note.target === "lines" && note.lines
+        ? `${note.path}:${note.lines.start}-${note.lines.end}`
+        : note.path;
+    const body = `${note.body}\n\n---\nSource: \`${loc}\` (Postil note ${note.id})`;
+    const res = await fetch("api/hub/issues", {
+      method: "POST",
+      body: JSON.stringify({ repo: state.repo.root, title, body, labels: [] }),
+    });
+    if (!res.ok) {
+      showToast(await res.text());
+      return;
+    }
+    const created = await res.json();
+    showToast(`Created GitHub issue #${created.item?.number ?? ""}`);
+  },
 });
 
 const noteDetail = noteDialog($("note-dialog"), {
@@ -299,6 +354,26 @@ const noteDetail = noteDialog($("note-dialog"), {
     return root !== null && runs.threadLive(root);
   },
   openMemory: (id) => memoryDetail.open(id),
+  createIssue: async (note) => {
+    if (!state.repo?.root) return;
+    const firstLine = (note.body.split("\n")[0] ?? "").trim();
+    const title = firstLine.slice(0, 120) || `Follow up on ${note.path}`;
+    const loc =
+      note.target === "lines" && note.lines
+        ? `${note.path}:${note.lines.start}-${note.lines.end}`
+        : note.path;
+    const body = `${note.body}\n\n---\nSource: \`${loc}\` (Postil note ${note.id})`;
+    const res = await fetch("api/hub/issues", {
+      method: "POST",
+      body: JSON.stringify({ repo: state.repo.root, title, body, labels: [] }),
+    });
+    if (!res.ok) {
+      showToast(await res.text());
+      return;
+    }
+    const created = await res.json();
+    showToast(`Created GitHub issue #${created.item?.number ?? ""}`);
+  },
 });
 
 // A note on a whole file or folder, or a question about one, from the file list.
@@ -1016,6 +1091,105 @@ function followRun(run, previous, { liveEnded } = {}) {
   tray.render();
 }
 
+// ---- In-file Find (Cmd-F) & Go-to-Line (Cmd-G) -------------------------------------------
+
+const codeFindBar = $("code-find-bar");
+const codeFindInput = $("code-find-input");
+const codeFindCount = $("code-find-count");
+const codeFindPrev = $("code-find-prev");
+const codeFindNext = $("code-find-next");
+const codeFindClose = $("code-find-close");
+let codeFindMatches = [];
+let codeFindIndex = 0;
+
+function computeCodeFindMatches() {
+  const raw = codeFindInput?.value ?? "";
+  codeFindMatches = [];
+  codeFindIndex = 0;
+  if (!state.file || !raw) {
+    if (codeFindCount) codeFindCount.textContent = "";
+    return;
+  }
+  if (raw.startsWith(":")) {
+    const num = Number(raw.slice(1).trim());
+    const max = state.file.lines?.length ?? 0;
+    if (Number.isInteger(num) && num >= 1 && num <= max) {
+      codeFindMatches = [num];
+      if (codeFindCount) codeFindCount.textContent = `Line ${num}/${max}`;
+    } else {
+      if (codeFindCount) codeFindCount.textContent = `1–${max}`;
+    }
+    return;
+  }
+  const needle = raw.toLowerCase();
+  const lines = state.file.lines ?? [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const tokens = lines[i];
+    const text = Array.isArray(tokens) ? tokens.map((t) => t.text).join("") : String(tokens ?? "");
+    if (text.toLowerCase().includes(needle)) {
+      codeFindMatches.push(i + 1);
+    }
+  }
+  if (codeFindCount) {
+    codeFindCount.textContent = codeFindMatches.length
+      ? `1 / ${codeFindMatches.length}`
+      : "0 matches";
+  }
+}
+
+function jumpCodeFind(delta) {
+  if (!state.file || codeFindMatches.length === 0) return;
+  codeFindIndex = (codeFindIndex + delta + codeFindMatches.length) % codeFindMatches.length;
+  const line = codeFindMatches[codeFindIndex];
+  if (codeFindCount && !codeFindInput.value.startsWith(":")) {
+    codeFindCount.textContent = `${codeFindIndex + 1} / ${codeFindMatches.length}`;
+  }
+  void code.showAnchor({ path: state.file.path, target: "lines", lines: { start: line, end: line } });
+}
+
+function openCodeFind(initial = "") {
+  if (!codeFindBar || !codeFindInput) return;
+  codeFindBar.hidden = false;
+  if (initial !== "") codeFindInput.value = initial;
+  computeCodeFindMatches();
+  codeFindInput.focus();
+  if (initial === ":") codeFindInput.setSelectionRange(1, 1);
+  else codeFindInput.select();
+}
+
+function closeCodeFind() {
+  if (!codeFindBar || codeFindBar.hidden) return;
+  codeFindBar.hidden = true;
+  codeEl.focus();
+}
+
+codeFindInput?.addEventListener("input", () => {
+  computeCodeFindMatches();
+  if (codeFindMatches.length > 0 && !codeFindInput.value.startsWith(":")) {
+    jumpCodeFind(0);
+  }
+});
+codeFindInput?.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    closeCodeFind();
+  } else if (event.key === "Enter") {
+    event.preventDefault();
+    if (codeFindInput.value.startsWith(":")) {
+      if (codeFindMatches.length > 0) {
+        jumpCodeFind(0);
+        closeCodeFind();
+      }
+    } else {
+      jumpCodeFind(event.shiftKey ? -1 : 1);
+    }
+  }
+});
+codeFindPrev?.addEventListener("click", () => jumpCodeFind(-1));
+codeFindNext?.addEventListener("click", () => jumpCodeFind(1));
+codeFindClose?.addEventListener("click", closeCodeFind);
+
 // ---- Input --------------------------------------------------------------------------------
 
 window.addEventListener("keydown", (event) => {
@@ -1063,6 +1237,26 @@ window.addEventListener("keydown", (event) => {
   }
   if (welcome.isShown()) {
     if (event.key === "Escape" && state.projectOpen) welcome.hide();
+    return;
+  }
+
+  if (event.metaKey && event.shiftKey && event.key.toLowerCase() === "f" && state.projectOpen) {
+    event.preventDefault();
+    hideHub();
+    hideRuns();
+    hideReviews();
+    showFiles();
+    files.openSearch();
+    return;
+  }
+  if (event.metaKey && !event.shiftKey && event.key.toLowerCase() === "f" && state.file) {
+    event.preventDefault();
+    openCodeFind("");
+    return;
+  }
+  if (event.metaKey && !event.shiftKey && event.key.toLowerCase() === "g" && state.file) {
+    event.preventDefault();
+    openCodeFind(":");
     return;
   }
 

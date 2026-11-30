@@ -9525,3 +9525,172 @@ body.reviews-mode .sidebar {
 .reviews-pr-finding-row {
   align-items: flex-start;
 }
+
+.reviews-pr-diff-composer,
+.changes-inline-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  margin: 4px 12px 8px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.sidebar-modes {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 10px 6px;
+}
+
+.sidebar-mode-btn {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+
+.sidebar-mode-btn:hover {
+  color: var(--text);
+  background: var(--card);
+}
+
+.sidebar-mode-btn.active {
+  color: var(--text-strong);
+  background: var(--card);
+  border-color: var(--border);
+}
+
+.git-badge {
+  margin-left: auto;
+  padding: 0 4px;
+  border-radius: var(--radius-xs);
+  font: 600 var(--fs-xs) var(--font-mono);
+  color: var(--text-muted);
+}
+
+.git-badge-m {
+  color: var(--note);
+}
+
+.git-badge-a,
+.git-badge-u {
+  color: var(--accent);
+}
+
+.git-badge-d {
+  color: var(--attention);
+}
+
+.search-group {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 8px;
+  gap: 2px;
+}
+
+.search-group-path {
+  font: 500 var(--fs-xs) var(--font-mono);
+  color: var(--text-muted);
+  padding: 4px 4px 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search-hit {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.search-hit:hover {
+  background: var(--card);
+}
+
+.search-hit-line {
+  flex: none;
+  min-width: 28px;
+  text-align: right;
+  font: var(--fs-xs) var(--font-mono);
+  color: var(--text-muted);
+}
+
+.search-hit-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--fs-xs) var(--font-mono);
+}
+
+.code-find-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--canvas);
+}
+
+.code-find-input {
+  flex: 1;
+  min-width: 140px;
+}
+
+.code-find-count {
+  min-width: 68px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.changes-viewed {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 10px;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.changes-split-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-bottom: 1px solid var(--border);
+}
+
+.changes-split-cell {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  font: var(--fs-sm) var(--font-mono);
+  overflow-x: auto;
+}
+
+.changes-split-cell + .changes-split-cell {
+  border-left: 1px solid var(--border);
+}
+
+.changes-split-cell.empty {
+  background: var(--canvas);
+}
+
+.changes-intraline {
+  background: var(--selection);
+  color: inherit;
+  border-radius: var(--radius-xs);
+}

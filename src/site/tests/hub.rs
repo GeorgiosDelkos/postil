@@ -278,6 +278,39 @@ fn pr_draft_comments_round_trip_and_clear() {
 }
 
 #[test]
+fn search_working_diff_and_file_status_routes_work() {
+    let repo = TempRepo::new("search-and-working-diff");
+    repo.write("src/demo.rs", "fn needle_target() {}\nfn other() {}\n");
+    let (site, _nudges) = run_site(&repo, "echo");
+
+    // Modify tracked file & add untracked file.
+    std::fs::write(
+        repo.root.join("src/demo.rs"),
+        "fn needle_target() { let x = 1; }\nfn other() {}\n",
+    )
+    .unwrap();
+    std::fs::write(repo.root.join("notes.txt"), "untracked\n").unwrap();
+
+    let info = get_json(&site, "postil://localhost/api/repo");
+    assert_eq!(info["fileStatus"]["src/demo.rs"], "M");
+    assert_eq!(info["fileStatus"]["notes.txt"], "?");
+
+    let search = get_json(&site, "postil://localhost/api/search?q=needle_target");
+    let matches = search["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0]["path"], "src/demo.rs");
+    assert_eq!(matches[0]["line"], 1);
+
+    let diff = get_json(&site, "postil://localhost/api/working-diff");
+    assert!(
+        diff["diff"]
+            .as_str()
+            .unwrap()
+            .contains("+fn needle_target() { let x = 1; }")
+    );
+}
+
+#[test]
 fn custom_lane_applies_stage_overrides_and_rejects_mismatched_length() {
     let repo = TempRepo::new("hub-custom-lane");
     repo.write("a.txt", "initial\n");

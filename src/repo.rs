@@ -106,6 +106,19 @@ pub(crate) struct Repo {
     copies: AtomicU64,
 }
 
+/// Maximum number of matches returned by [`Repo::grep`].
+const MAX_SEARCH_MATCHES: usize = 200;
+
+/// One match returned by [`Repo::grep`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SearchMatch {
+    pub(crate) path: String,
+    pub(crate) line: u64,
+    pub(crate) column: u64,
+    pub(crate) text: String,
+}
+
 impl Repo {
     /// Finds the working tree that contains `dir`.
     ///
@@ -1215,6 +1228,122 @@ impl Repo {
         }
         let args = ["apply", "--whitespace=nowarn", "-"].map(OsStr::new);
         run_git_with(&self.root, Search::Here, None, &args, Some(patch)).map(drop)
+    }
+
+    /// Searches tracked files in the repository with `git grep`, returning up to
+    /// [`MAX_SEARCH_MATCHES`] matches.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] when `query` is empty, or the git error (such as an invalid regex).
+    pub(crate) fn grep(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+        regex: bool,
+        path_glob: Option<&str>,
+    ) -> Result<Vec<SearchMatch>> {
+        if query.is_empty() {
+            return Err(Error::BadRequest("search query cannot be empty".to_owned()));
+        }
+        let mut args: Vec<&str> = vec!["grep", "-n", "--column", "-I", "--no-color"];
+        if !case_sensitive {
+            args.push("--ignore-case");
+        }
+        if regex {
+            args.push("--extended-regexp");
+        } else {
+            args.push("--fixed-strings");
+        }
+        args.push("-e");
+        args.push(query);
+        if let Some(glob) = path_glob.map(str::trim).filter(|g| !g.is_empty()) {
+            args.push("--");
+            args.push(glob);
+        }
+        let output = match git(&self.root, &args) {
+            Ok(out) => out,
+            // Exit 1 with empty stderr means zero matches.
+            Err(Error::Git { stderr, .. }) if stderr.trim().is_empty() => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let mut matches = Vec::new();
+        for raw in output.lines() {
+            if matches.len() >= MAX_SEARCH_MATCHES {
+                break;
+            }
+            let Some((path, rest)) = raw.split_once(':') else {
+                continue;
+            };
+            let Some((line_str, rest)) = rest.split_once(':') else {
+                continue;
+            };
+            let Some((col_str, text)) = rest.split_once(':') else {
+                continue;
+            };
+            let (Ok(line), Ok(column)) = (line_str.parse::<u64>(), col_str.parse::<u64>()) else {
+                continue;
+            };
+            let trimmed: String = text.chars().take(300).collect();
+            matches.push(SearchMatch {
+                path: path.to_owned(),
+                line,
+                column,
+                text: trimmed,
+            });
+        }
+        Ok(matches)
+    }
+
+    /// Per-file git status codes (`"M"`, `"A"`, `"D"`, `"R"`, `"?"`) for the working tree.
+    pub(crate) fn file_statuses(&self) -> std::collections::HashMap<String, String> {
+        let mut map = std::collections::HashMap::new();
+        let Ok(raw) = git(
+            &self.root,
+            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        ) else {
+            return map;
+        };
+        let mut entries = raw.split('\0');
+        while let Some(entry) = entries.next() {
+            if entry.len() < 4 {
+                continue;
+            }
+            let xy = &entry[..2];
+            let path = &entry[3..];
+            // Renames/copies emit a second NUL-terminated original path; consume it.
+            if xy.starts_with('R') || xy.starts_with('C') {
+                let _ = entries.next();
+            }
+            let code = if xy == "??" {
+                "?"
+            } else if xy.contains('D') {
+                "D"
+            } else if xy.contains('A') {
+                "A"
+            } else if xy.contains('R') {
+                "R"
+            } else {
+                "M"
+            };
+            map.insert(path.to_owned(), code.to_owned());
+        }
+        map
+    }
+
+    /// Unified diff of all uncommitted changes in the working tree against `HEAD` (or the index
+    /// when the repository has no commits yet).
+    ///
+    /// # Errors
+    ///
+    /// The git error.
+    pub(crate) fn working_diff(&self) -> Result<String> {
+        let args: &[&str] = if self.head()?.is_some() {
+            &["diff", "--no-ext-diff", "--no-color", "HEAD"]
+        } else {
+            &["diff", "--no-ext-diff", "--no-color"]
+        };
+        git(&self.root, args)
     }
 
     /// The ignored folders at the top of the working tree that are on disk, such as `target`

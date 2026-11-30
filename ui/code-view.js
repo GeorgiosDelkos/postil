@@ -816,6 +816,17 @@ export function codeView({
         run: () => deleteNote(note),
       });
     }
+    actions.push({
+      label: "Open in Editor",
+      separated: true,
+      run: async () => {
+        const res = await fetch("api/open-editor", {
+          method: "POST",
+          body: JSON.stringify({ path: state.file.path, line: first }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+      },
+    });
     return actions;
   }
 
