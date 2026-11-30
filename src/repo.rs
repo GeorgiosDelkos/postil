@@ -837,6 +837,60 @@ impl Repo {
         output_of(command, &args, None).map(drop)
     }
 
+    /// The remote to use for repository-wide operations (such as fetching a pull request ref):
+    /// the current branch's tracked remote when set, else `origin` when configured, else the
+    /// first remote listed by `git remote`. `None` when the repository has no remotes.
+    ///
+    /// # Errors
+    ///
+    /// The git error when the branch or remotes cannot be read.
+    pub(crate) fn default_remote(&self) -> Result<Option<String>> {
+        let branch = self.branch()?;
+        if !branch.is_empty()
+            && let Some(upstream) = self.upstream(&branch)?
+        {
+            return Ok(Some(upstream.remote));
+        }
+        let remotes = git(&self.root, &["remote"])?;
+        let mut first: Option<String> = None;
+        for line in remotes.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            if line == "origin" {
+                return Ok(Some("origin".to_owned()));
+            }
+            if first.is_none() {
+                first = Some(line.to_owned());
+            }
+        }
+        Ok(first)
+    }
+
+    /// Fetches `pull/<number>/head` from `remote` without touching any local branch and returns
+    /// the resolved commit OID (`FETCH_HEAD`). Uses `search_path` so credential helpers on the
+    /// user's `PATH` work when Postil is launched from the Dock.
+    ///
+    /// # Errors
+    ///
+    /// The git error when the fetch fails or `FETCH_HEAD` does not resolve to a commit.
+    pub(crate) fn fetch_pr_head(
+        &self,
+        remote: &str,
+        number: u64,
+        search_path: &OsStr,
+    ) -> Result<String> {
+        let refspec = format!("pull/{number}/head");
+        let args = ["fetch", "--no-tags", "--quiet", remote, refspec.as_str()].map(OsStr::new);
+        let mut command = git_command(&self.root, Search::Here);
+        command
+            .args(args)
+            .env("PATH", search_path)
+            .env("GIT_TERMINAL_PROMPT", "0");
+        drop(output_of(command, &args, None)?);
+        self.ref_commit("FETCH_HEAD")?.ok_or_else(|| Error::Git {
+            command: format!("git fetch {remote} {refspec}"),
+            stderr: "FETCH_HEAD did not resolve to a commit".to_owned(),
+        })
+    }
+
     /// The commit the full ref name `name` resolves to, or `None` when it names nothing.
     fn ref_commit(&self, name: &str) -> Result<Option<String>> {
         let name = format!("{name}^{{commit}}");

@@ -381,6 +381,7 @@ export function hubView({
         labels: item.labels,
         baseBranch: item.baseRef,
         headBranch: item.headRef,
+        headOid: item.headOid ?? null,
         humanGate: hasPlanJudge ? ui.humanGate : false,
         memories: item.memories ?? [],
       };

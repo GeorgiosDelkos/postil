@@ -2,6 +2,7 @@
 //! `gh` keeps the engineer's sign-in, finds the repository from the checkout's remotes, and
 //! knows GitHub Enterprise hosts; Postil holds no token of its own.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::{self, Read, Write as _};
 use std::os::unix::process::CommandExt as _;
@@ -173,13 +174,43 @@ pub(crate) struct GhPr {
     pub(crate) updated_at: String,
 }
 
+/// Which side of a unified diff an inline PR review comment attaches to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub(crate) enum PrCommentSide {
+    #[default]
+    Right,
+    Left,
+}
+
+impl PrCommentSide {
+    fn as_api_str(self) -> &'static str {
+        match self {
+            Self::Right => "RIGHT",
+            Self::Left => "LEFT",
+        }
+    }
+}
+
 /// One inline comment submitted as part of a pull request review.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PrReviewComment {
     pub(crate) path: String,
     pub(crate) line: u64,
+    #[serde(default)]
+    pub(crate) start_line: Option<u64>,
+    #[serde(default)]
+    pub(crate) side: PrCommentSide,
     pub(crate) body: String,
+}
+
+/// Result of submitting a pull request review via [`submit_pr_review`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PrReviewOutcome {
+    pub(crate) inline_posted: usize,
+    pub(crate) folded_into_body: usize,
 }
 
 /// Overall review verdict submitted to GitHub.
@@ -368,41 +399,75 @@ pub(crate) struct PrReviewSubmission<'a> {
     pub(crate) verdict: PrReviewVerdict,
     pub(crate) body: &'a str,
     pub(crate) comments: &'a [PrReviewComment],
+    /// Optional PR head commit OID pinned as `commit_id` on the review payload.
+    pub(crate) commit_id: Option<&'a str>,
+    /// Optional unified PR diff used to fold out-of-diff inline comments into the review body
+    /// before hitting GitHub's API (preventing 422 rejections).
+    pub(crate) diff: Option<&'a str>,
 }
 
 /// Submits a pull request review (with optional inline comments) to GitHub via `gh`.
 ///
+/// Inline comments that fall outside the PR's diff hunks (or when GitHub rejects inline
+/// placement with HTTP 422) are automatically folded into an `### Additional Findings` section
+/// of the review body so the review is never lost.
+///
 /// # Errors
 ///
-/// [`Error::GitHub`] when `gh` fails.
+/// [`Error::BadRequest`] when a comment is malformed, or [`Error::GitHub`] when `gh` fails.
 pub(crate) fn submit_pr_review(
     program: &Path,
     dir: &Path,
     search_path: &OsStr,
     review: &PrReviewSubmission<'_>,
-) -> Result<()> {
-    if review.comments.is_empty() {
-        let num = review.number.to_string();
-        let args = [
-            "pr",
-            "review",
-            &num,
-            review.verdict.cli_flag(),
-            "--body-file",
-            "-",
-        ];
-        let fallback_body = if review.body.trim().is_empty() {
-            match review.verdict {
-                PrReviewVerdict::Approve => "Approved via Postil.",
-                PrReviewVerdict::RequestChanges => "Changes requested via Postil.",
-                PrReviewVerdict::Comment => "Reviewed via Postil.",
-            }
-        } else {
-            review.body
-        };
-        drop(run(program, dir, search_path, &args, Some(fallback_body))?);
-        return Ok(());
+) -> Result<PrReviewOutcome> {
+    for c in review.comments {
+        if c.path.trim().is_empty() || c.line == 0 || c.body.trim().is_empty() {
+            return Err(Error::BadRequest(format!(
+                "invalid inline review comment on {:?}:{} (path, line >= 1, and body are required)",
+                c.path, c.line
+            )));
+        }
     }
+
+    let (inline, folded) = partition_comments(review.comments, review.diff);
+    let combined_body = append_folded_comments(review.body, &folded);
+
+    if inline.is_empty() {
+        submit_body_only_review(program, dir, search_path, review, &combined_body)?;
+        return Ok(PrReviewOutcome {
+            inline_posted: 0,
+            folded_into_body: folded.len(),
+        });
+    }
+
+    let slug = repo_slug(program, dir, search_path)?;
+    let input = build_review_payload(review, &inline, combined_body);
+    let endpoint = format!("repos/{slug}/pulls/{}/reviews", review.number);
+    let args = ["api", &endpoint, "--method", "POST", "--input", "-"];
+    match run(program, dir, search_path, &args, Some(&input)) {
+        Ok(_) => Ok(PrReviewOutcome {
+            inline_posted: inline.len(),
+            folded_into_body: folded.len(),
+        }),
+        Err(Error::GitHub { message, .. })
+            if message.contains("422") || message.contains("Unprocessable") =>
+        {
+            // PR head moved or GitHub rejected an inline line; fall back to body-only so the
+            // engineer's review is still posted intact.
+            let all_refs: Vec<&PrReviewComment> = review.comments.iter().collect();
+            let fallback = append_folded_comments(review.body, &all_refs);
+            submit_body_only_review(program, dir, search_path, review, &fallback)?;
+            Ok(PrReviewOutcome {
+                inline_posted: 0,
+                folded_into_body: review.comments.len(),
+            })
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn repo_slug(program: &Path, dir: &Path, search_path: &OsStr) -> Result<String> {
     let slug = run(
         program,
         dir,
@@ -424,36 +489,202 @@ pub(crate) fn submit_pr_review(
             message: format!("could not determine owner/repo slug: {slug:?}"),
         });
     }
-    for c in review.comments {
-        if c.path.trim().is_empty() || c.line == 0 || c.body.trim().is_empty() {
-            return Err(Error::BadRequest(format!(
-                "invalid inline review comment on {:?}:{} (path, line >= 1, and body are required)",
-                c.path, c.line
-            )));
-        }
-    }
-    let api_comments: Vec<Value> = review
-        .comments
+    Ok(slug.to_owned())
+}
+
+fn build_review_payload(
+    review: &PrReviewSubmission<'_>,
+    inline: &[&PrReviewComment],
+    body: String,
+) -> String {
+    let api_comments: Vec<Value> = inline
         .iter()
         .map(|c| {
-            serde_json::json!({
-                "path": c.path.trim(),
-                "line": c.line,
-                "side": "RIGHT",
-                "body": c.body.trim(),
-            })
+            let side = c.side.as_api_str();
+            let mut obj = serde_json::Map::new();
+            obj.insert("path".to_owned(), Value::String(c.path.trim().to_owned()));
+            obj.insert("line".to_owned(), Value::from(c.line));
+            obj.insert("side".to_owned(), Value::String(side.to_owned()));
+            obj.insert("body".to_owned(), Value::String(c.body.trim().to_owned()));
+            if let Some(start) = c.start_line
+                && start >= 1
+                && start < c.line
+            {
+                obj.insert("start_line".to_owned(), Value::from(start));
+                obj.insert("start_side".to_owned(), Value::String(side.to_owned()));
+            }
+            Value::Object(obj)
         })
         .collect();
-    let payload = serde_json::json!({
-        "event": review.verdict.api_event(),
-        "body": review.body,
-        "comments": api_comments,
-    });
-    let endpoint = format!("repos/{slug}/pulls/{}/reviews", review.number);
-    let args = ["api", &endpoint, "--method", "POST", "--input", "-"];
-    let input = payload.to_string();
-    drop(run(program, dir, search_path, &args, Some(&input))?);
+
+    let mut payload = serde_json::Map::new();
+    payload.insert(
+        "event".to_owned(),
+        Value::String(review.verdict.api_event().to_owned()),
+    );
+    payload.insert("body".to_owned(), Value::String(body));
+    payload.insert("comments".to_owned(), Value::Array(api_comments));
+    if let Some(oid) = review.commit_id.map(str::trim).filter(|s| !s.is_empty()) {
+        payload.insert("commit_id".to_owned(), Value::String(oid.to_owned()));
+    }
+    Value::Object(payload).to_string()
+}
+
+fn submit_body_only_review(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    review: &PrReviewSubmission<'_>,
+    body: &str,
+) -> Result<()> {
+    let num = review.number.to_string();
+    let args = [
+        "pr",
+        "review",
+        &num,
+        review.verdict.cli_flag(),
+        "--body-file",
+        "-",
+    ];
+    let fallback_body = if body.trim().is_empty() {
+        match review.verdict {
+            PrReviewVerdict::Approve => "Approved via Postil.",
+            PrReviewVerdict::RequestChanges => "Changes requested via Postil.",
+            PrReviewVerdict::Comment => "Reviewed via Postil.",
+        }
+    } else {
+        body
+    };
+    drop(run(program, dir, search_path, &args, Some(fallback_body))?);
     Ok(())
+}
+
+fn partition_comments<'a>(
+    comments: &'a [PrReviewComment],
+    diff: Option<&str>,
+) -> (Vec<&'a PrReviewComment>, Vec<&'a PrReviewComment>) {
+    let Some(diff) = diff else {
+        return (comments.iter().collect(), Vec::new());
+    };
+    let index = diff_commentable_lines(diff);
+    let mut inline = Vec::new();
+    let mut folded = Vec::new();
+    for c in comments {
+        let path = normalize_diff_path(c.path.trim());
+        let in_hunk = index.get(&path).is_some_and(|(left, right)| {
+            let set = match c.side {
+                PrCommentSide::Right => right,
+                PrCommentSide::Left => left,
+            };
+            let end_ok = set.contains(&c.line);
+            let start_ok = c.start_line.is_none_or(|start| set.contains(&start));
+            end_ok && start_ok
+        });
+        if in_hunk {
+            inline.push(c);
+        } else {
+            folded.push(c);
+        }
+    }
+    (inline, folded)
+}
+
+fn append_folded_comments(body: &str, folded: &[&PrReviewComment]) -> String {
+    if folded.is_empty() {
+        return body.to_owned();
+    }
+    let mut section = String::from("### Additional Findings\n");
+    for c in folded {
+        let loc = match c.start_line {
+            Some(start) if start >= 1 && start < c.line => {
+                format!("{}:{start}-{}", c.path.trim(), c.line)
+            }
+            _ => format!("{}:{}", c.path.trim(), c.line),
+        };
+        section.push_str(&format!("- **`{loc}`**: {}\n", c.body.trim()));
+    }
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        section
+    } else {
+        format!("{trimmed}\n\n{section}")
+    }
+}
+
+fn normalize_diff_path(path: &str) -> String {
+    let stripped = path
+        .strip_prefix("a/")
+        .or_else(|| path.strip_prefix("b/"))
+        .unwrap_or(path);
+    stripped.trim_start_matches("./").to_owned()
+}
+
+/// Parses unified diff hunks into a map of `path -> (left_lines, right_lines)` that GitHub's
+/// pull request review API accepts for inline comments.
+fn diff_commentable_lines(diff: &str) -> HashMap<String, (HashSet<u64>, HashSet<u64>)> {
+    let mut map: HashMap<String, (HashSet<u64>, HashSet<u64>)> = HashMap::new();
+    let mut current_path: Option<String> = None;
+    let mut left_line: u64 = 0;
+    let mut right_line: u64 = 0;
+    let mut in_hunk = false;
+
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("+++ ") {
+            let raw = rest.trim();
+            current_path = if raw == "/dev/null" {
+                current_path.take()
+            } else {
+                Some(normalize_diff_path(raw.trim_matches('"')))
+            };
+            in_hunk = false;
+        } else if let Some(rest) = line.strip_prefix("--- ") {
+            let raw = rest.trim();
+            if raw != "/dev/null" {
+                current_path = Some(normalize_diff_path(raw.trim_matches('"')));
+            }
+            in_hunk = false;
+        } else if let Some((l_start, r_start)) = parse_hunk_header(line) {
+            left_line = l_start;
+            right_line = r_start;
+            in_hunk = true;
+        } else if in_hunk && let Some(path) = &current_path {
+            let entry = map.entry(path.clone()).or_default();
+            if line.starts_with('+') && !line.starts_with("+++") {
+                entry.1.insert(right_line);
+                right_line += 1;
+            } else if line.starts_with('-') && !line.starts_with("---") {
+                entry.0.insert(left_line);
+                left_line += 1;
+            } else if line.starts_with(' ') {
+                entry.0.insert(left_line);
+                entry.1.insert(right_line);
+                left_line += 1;
+                right_line += 1;
+            } else if line.starts_with('\\') {
+                // "\ No newline at end of file" does not advance either line counter.
+            } else {
+                in_hunk = false;
+            }
+        }
+    }
+    map
+}
+
+fn parse_hunk_header(line: &str) -> Option<(u64, u64)> {
+    let rest = line.strip_prefix("@@ -")?;
+    let (left_part, after_left) = rest.split_once(" +")?;
+    let (right_part, _) = after_left.split_once(" @@")?;
+    let left_start = left_part
+        .split_once(',')
+        .map_or(left_part, |(s, _)| s)
+        .parse::<u64>()
+        .ok()?;
+    let right_start = right_part
+        .split_once(',')
+        .map_or(right_part, |(s, _)| s)
+        .parse::<u64>()
+        .ok()?;
+    Some((left_start, right_start))
 }
 
 fn parse_issue_value(item: &Value) -> Option<GhIssue> {
@@ -764,5 +995,52 @@ mod tests {
             Some(107)
         );
         assert_eq!(issue_url("no url here"), None);
+    }
+
+    #[test]
+    fn partition_comments_keeps_in_hunk_lines_and_folds_out_of_diff_comments() {
+        let diff = "\
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -10,4 +10,5 @@ fn demo() {
+ let a = 1;
+-let b = 2;
++let b = 3;
++let c = 4;
+ let d = 5;
+";
+        let comments = vec![
+            PrReviewComment {
+                path: "src/lib.rs".to_owned(),
+                line: 12,
+                start_line: Some(11),
+                side: PrCommentSide::Right,
+                body: "Good range".to_owned(),
+            },
+            PrReviewComment {
+                path: "src/lib.rs".to_owned(),
+                line: 11,
+                start_line: None,
+                side: PrCommentSide::Left,
+                body: "Deleted line".to_owned(),
+            },
+            PrReviewComment {
+                path: "src/lib.rs".to_owned(),
+                line: 99,
+                start_line: None,
+                side: PrCommentSide::Right,
+                body: "Outside hunk".to_owned(),
+            },
+        ];
+        let (inline, folded) = partition_comments(&comments, Some(diff));
+        assert_eq!(inline.len(), 2);
+        assert_eq!(folded.len(), 1);
+        assert_eq!(folded[0].line, 99);
+
+        let body = append_folded_comments("Overall LGTM", &folded);
+        assert!(body.contains("Overall LGTM"));
+        assert!(body.contains("### Additional Findings"));
+        assert!(body.contains("`src/lib.rs:99`"));
     }
 }

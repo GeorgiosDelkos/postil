@@ -1566,6 +1566,7 @@ mod tests {
                 labels: Vec::new(),
                 base_branch: None,
                 head_branch: None,
+                head_oid: None,
                 pr_diff: None,
                 human_gate: false,
                 use_memory: false,

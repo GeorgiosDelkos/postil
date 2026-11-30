@@ -151,7 +151,7 @@ fn easy_lane_issue_runs_single_stage_and_completes() {
 fn hard_lane_issue_pauses_at_plan_gate_and_completes_after_approval() {
     let repo = TempRepo::new("hub-hard-lane");
     repo.write("a.txt", "initial\n");
-    let (site, nudges) = run_site(&repo, "echo");
+    let (site, nudges) = run_site(&repo, "pipeline");
 
     let start_body = serde_json::json!({
         "lane": "hard",
@@ -199,6 +199,48 @@ fn hard_lane_issue_pauses_at_plan_gate_and_completes_after_approval() {
         repo.root.join(".git/postil/pipelines.json").is_file(),
         "pipeline state persisted to disk"
     );
+}
+
+#[test]
+fn hard_lane_stage_fails_when_plan_output_is_unparseable() {
+    let repo = TempRepo::new("hub-hard-lane-parse-fail");
+    repo.write("a.txt", "initial\n");
+    let (site, nudges) = run_site(&repo, "echo");
+
+    let start_body = serde_json::json!({
+        "lane": "hard",
+        "kind": "issue",
+        "number": 101,
+        "title": "Unparseable plan test",
+        "body": "Ensure parse failure stops the pipeline instead of advancing.",
+        "humanGate": true,
+    })
+    .to_string();
+    let (status, body) = post(&site, LANE_START, &start_body);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let started: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let pipeline_id = started["id"].as_str().unwrap().to_owned();
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let failed = loop {
+        let list = get_json(&site, PIPELINES);
+        if let Some(found) = list
+            .as_array()
+            .and_then(|arr| arr.iter().find(|p| p["id"] == pipeline_id))
+            && found["status"] == "failed"
+        {
+            break found.clone();
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "timed out waiting for pipeline to fail");
+        let _ = nudges
+            .recv_timeout(left.min(Duration::from_millis(200)))
+            .ok();
+    };
+    let stages = failed["stages"].as_array().unwrap();
+    assert_eq!(stages[0]["status"], "failed");
+    assert!(stages[0]["error"].as_str().is_some_and(|e| !e.is_empty()));
+    assert_eq!(stages[1]["status"], "pending");
 }
 
 #[test]

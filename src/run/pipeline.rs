@@ -6,7 +6,8 @@
 //! and executes every stage as a real Postil [`Run`] in the thread's worktree.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -14,7 +15,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::{self, AgentChoice};
 use crate::error::{Error, Result, error_chain};
-use crate::files::{Stored, is_newer_version, load_versioned, save_json_relaxed};
+use crate::files::{
+    self, Stored, is_newer_version, load_versioned, save_json_relaxed, write_atomically,
+};
 use crate::github::{self, PrReviewComment, PrReviewVerdict};
 use crate::lane::{
     self, Lane, PlanDocument, PlanJudgeResult, PlanProposal, ResolvedStage, StageKind, TaskContext,
@@ -121,7 +124,12 @@ pub(crate) struct PipelineRun {
     pub(crate) base_branch: Option<String>,
     #[serde(default)]
     pub(crate) head_branch: Option<String>,
-    /// Cached PR diff for PR review pipelines.
+    /// Resolved PR head commit OID (used to fork the review worktree and pin `commit_id` on
+    /// GitHub review submission).
+    #[serde(default)]
+    pub(crate) head_oid: Option<String>,
+    /// Cached PR diff for PR review pipelines. Stored externally in `pipelines/<id>.diff` on
+    /// disk; kept in memory for prompt building and diff display.
     #[serde(default)]
     pub(crate) pr_diff: Option<String>,
     pub(crate) human_gate: bool,
@@ -243,6 +251,8 @@ pub(crate) struct StartPipelineRequest {
     #[serde(default)]
     pub(crate) head_branch: Option<String>,
     #[serde(default)]
+    pub(crate) head_oid: Option<String>,
+    #[serde(default)]
     pub(crate) human_gate: Option<bool>,
     #[serde(default)]
     pub(crate) memories: Vec<HubMemoryHit>,
@@ -308,6 +318,20 @@ fn other_process_alive(pid: u32) -> bool {
     }
 }
 
+/// Advisory lock path alongside `<git dir>/postil/pipelines.json`.
+fn pipelines_lock_file(file: &Path) -> PathBuf {
+    file.with_extension("lock")
+}
+
+/// Externalized PR diff path `<git dir>/postil/pipelines/<id>.diff` so large diffs do not bloat
+/// `pipelines.json`.
+fn pipeline_diff_file(file: &Path, id: &str) -> PathBuf {
+    file.parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("pipelines")
+        .join(format!("{id}.diff"))
+}
+
 /// Reads persisted pipelines from `<git dir>/postil/pipelines.json` without mutating the file.
 /// Used by the Hub to display pipeline status for monitored repos that are not currently open.
 /// Any persisted `Running` entry whose owning Postil process is no longer alive is normalized to
@@ -330,6 +354,9 @@ pub(crate) fn read_pipelines(file: &Path) -> Vec<PipelineRun> {
                         }
                     }
                 }
+                if p.pr_diff.is_none() && p.kind == WorkKind::PullRequest {
+                    p.pr_diff = fs::read_to_string(pipeline_diff_file(file, &p.id)).ok();
+                }
                 p
             })
             .collect(),
@@ -339,6 +366,7 @@ pub(crate) fn read_pipelines(file: &Path) -> Vec<PipelineRun> {
 
 /// Marks a persisted `AwaitingGate` pipeline as `Stopped` on disk for a non-open monitored repo.
 pub(crate) fn discard_persisted_gate(file: &Path, pipeline_id: &str) -> Result<()> {
+    let _guard = files::lock(&pipelines_lock_file(file)).ok();
     let mut map = match load_versioned::<PipelinesFile>(file, PIPELINES_VERSION) {
         Stored::Current(stored) => stored
             .pipelines
@@ -358,20 +386,24 @@ pub(crate) fn discard_persisted_gate(file: &Path, pipeline_id: &str) -> Result<(
         )));
     }
     pipeline.status = PipelineStatus::Stopped;
-    save_pipelines(file, &map);
+    save_pipelines_unlocked(file, &map);
     Ok(())
 }
 
 /// Loads persisted pipelines from `<git dir>/postil/pipelines.json`.
 /// Any pipeline that was still `Running` when Postil exited or crashed is marked `Stopped` so it
-/// is never stranded permanently in `Running`.
+/// is never stranded permanently in `Running`, while a pipeline actively owned by another live
+/// Postil process is left untouched.
 pub(super) fn load_pipelines(file: &Path) -> HashMap<String, PipelineRun> {
+    let _guard = files::lock(&pipelines_lock_file(file)).ok();
     match load_versioned::<PipelinesFile>(file, PIPELINES_VERSION) {
         Stored::Current(stored) => {
             let mut changed = false;
             let mut map = HashMap::with_capacity(stored.pipelines.len());
             for mut p in stored.pipelines {
-                if p.status == PipelineStatus::Running {
+                if p.status == PipelineStatus::Running
+                    && !p.owner_pid.is_some_and(other_process_alive)
+                {
                     p.status = PipelineStatus::Stopped;
                     for stage in &mut p.stages {
                         if stage.status == StageStatus::Running {
@@ -381,10 +413,13 @@ pub(super) fn load_pipelines(file: &Path) -> HashMap<String, PipelineRun> {
                     }
                     changed = true;
                 }
+                if p.pr_diff.is_none() && p.kind == WorkKind::PullRequest {
+                    p.pr_diff = fs::read_to_string(pipeline_diff_file(file, &p.id)).ok();
+                }
                 map.insert(p.id.clone(), p);
             }
             if changed {
-                save_pipelines(file, &map);
+                save_pipelines_unlocked(file, &map);
             }
             map
         }
@@ -393,10 +428,27 @@ pub(super) fn load_pipelines(file: &Path) -> HashMap<String, PipelineRun> {
 }
 
 fn save_pipelines(file: &Path, map: &HashMap<String, PipelineRun>) {
+    let _guard = files::lock(&pipelines_lock_file(file)).ok();
+    save_pipelines_unlocked(file, map);
+}
+
+fn save_pipelines_unlocked(file: &Path, map: &HashMap<String, PipelineRun>) {
     if is_newer_version(file, PIPELINES_VERSION) {
         return;
     }
-    let mut list: Vec<PipelineRun> = map.values().cloned().collect();
+    let mut list: Vec<PipelineRun> = map
+        .values()
+        .cloned()
+        .map(|mut p| {
+            if let Some(diff) = p.pr_diff.take() {
+                let diff_path = pipeline_diff_file(file, &p.id);
+                if !diff_path.exists() {
+                    drop(write_atomically(&diff_path, diff.as_bytes()));
+                }
+            }
+            p
+        })
+        .collect();
     list.sort_by(|a, b| {
         b.created_at
             .cmp(&a.created_at)
@@ -409,49 +461,71 @@ fn save_pipelines(file: &Path, map: &HashMap<String, PipelineRun>) {
     drop(save_json_relaxed(file, &stored));
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StageOutcome {
+    Continue,
+    PauseAtGate,
+    Failed,
+}
+
 fn apply_stage_output(
     pipeline: &mut PipelineRun,
     current: usize,
     ended_id: &str,
     reply_text: &str,
-) -> bool {
+) -> StageOutcome {
     match pipeline.stages[current].kind {
         StageKind::Plan => {
             pipeline.plan_reply = Some(reply_text.to_owned());
             match lane::parse_plan(reply_text) {
-                Ok(doc) => pipeline.plan = Some(doc),
-                Err(err) => pipeline.stages[current].error = Some(err),
-            }
-            false
-        }
-        StageKind::PlanJudge => {
-            match lane::parse_plan_judge(reply_text) {
-                Ok(judged) => {
-                    // Default-select `must` and `should` proposals for convenience at the gate.
-                    pipeline.accepted_proposals = judged
-                        .proposals
-                        .iter()
-                        .filter(|p| p.priority != "optional")
-                        .map(|p| p.id.clone())
-                        .collect();
-                    pipeline.plan_judge = Some(judged);
+                Ok(doc) => {
+                    pipeline.plan = Some(doc);
+                    StageOutcome::Continue
                 }
-                Err(err) => pipeline.stages[current].error = Some(err),
+                Err(err) => {
+                    pipeline.stages[current].error = Some(err);
+                    StageOutcome::Failed
+                }
             }
-            pipeline.human_gate
         }
+        StageKind::PlanJudge => match lane::parse_plan_judge(reply_text) {
+            Ok(judged) => {
+                // Default-select `must` and `should` proposals for convenience at the gate.
+                pipeline.accepted_proposals = judged
+                    .proposals
+                    .iter()
+                    .filter(|p| p.priority != "optional")
+                    .map(|p| p.id.clone())
+                    .collect();
+                pipeline.plan_judge = Some(judged);
+                if pipeline.human_gate {
+                    StageOutcome::PauseAtGate
+                } else {
+                    StageOutcome::Continue
+                }
+            }
+            Err(err) => {
+                pipeline.stages[current].error = Some(err);
+                StageOutcome::Failed
+            }
+        },
         StageKind::Implement => {
             pipeline.implement_run_id = Some(ended_id.to_owned());
-            false
+            StageOutcome::Continue
         }
         StageKind::ReviewPropose => {
             let mem_block = pipeline.memory_block();
             let next_num = pipeline.findings.len() + 1;
             match review::findings_in(reply_text, next_num, &mem_block) {
-                Ok(found) => pipeline.findings.extend(found),
-                Err(err) => pipeline.stages[current].error = Some(err),
+                Ok(found) => {
+                    pipeline.findings.extend(found);
+                    StageOutcome::Continue
+                }
+                Err(err) => {
+                    pipeline.stages[current].error = Some(err);
+                    StageOutcome::Failed
+                }
             }
-            false
         }
         StageKind::ReviewJudge => {
             if pipeline.kind == WorkKind::PullRequest {
@@ -465,7 +539,7 @@ fn apply_stage_output(
                     });
                 }
             }
-            false
+            StageOutcome::Continue
         }
     }
 }
@@ -673,25 +747,36 @@ impl Runner {
                 resolved[idx].diverse = curr_diverse;
             }
         }
-        let fork = self.repo.head()?.ok_or(Error::NoCommit)?;
         let team_memory = settings.team_memory();
         let human_gate = request
             .human_gate
             .unwrap_or(settings.lanes().hard_human_gate);
 
-        // Fetch PR diff when reviewing a PR via `gh pr diff`; fail explicitly rather than
-        // auditing a local checkout without the PR diff.
-        let pr_diff = if request.kind == WorkKind::PullRequest {
+        // Fetch PR diff and resolve the PR's head commit when reviewing a PR so the read-only
+        // worktree checks out the PR's actual code rather than the engineer's local HEAD.
+        let (pr_diff, head_oid, fork) = if request.kind == WorkKind::PullRequest {
             let search_path = self.agents.wait();
             let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
-            Some(github::pr_diff(
-                &gh,
-                self.repo.root(),
-                &search_path,
-                request.number,
-            )?)
+            let diff = github::pr_diff(&gh, self.repo.root(), &search_path, request.number)?;
+            let resolved_pr_head = request
+                .head_oid
+                .as_deref()
+                .and_then(|oid| self.repo.resolve_commit(oid).ok().flatten())
+                .or_else(|| {
+                    let remote = self.repo.default_remote().ok().flatten()?;
+                    self.repo
+                        .fetch_pr_head(&remote, request.number, &search_path)
+                        .ok()
+                });
+            let fork = match &resolved_pr_head {
+                Some(oid) => oid.clone(),
+                None => self.repo.head()?.ok_or(Error::NoCommit)?,
+            };
+            let recorded_oid = resolved_pr_head.or(request.head_oid);
+            (Some(diff), recorded_oid, fork)
         } else {
-            None
+            let fork = self.repo.head()?.ok_or(Error::NoCommit)?;
+            (None, request.head_oid, fork)
         };
 
         // Enrich with hippius-mem recalls only when team memory is explicitly enabled.
@@ -749,6 +834,7 @@ impl Runner {
             labels: request.labels,
             base_branch: request.base_branch,
             head_branch: request.head_branch,
+            head_oid,
             pr_diff,
             human_gate,
             use_memory: team_memory == TeamMemory::On,
@@ -957,10 +1043,22 @@ impl Runner {
     /// # Errors
     ///
     /// [`Error::NoGh`] or [`Error::GitHub`] when `gh` is missing or fails.
-    pub(crate) fn submit_pr_review(&self, request: &SubmitPrReviewRequest) -> Result<()> {
+    pub(crate) fn submit_pr_review(
+        &self,
+        request: &SubmitPrReviewRequest,
+    ) -> Result<github::PrReviewOutcome> {
         let search_path = self.agents.wait();
         let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
-        github::submit_pr_review(
+        let (commit_id, pr_diff) = request
+            .pipeline
+            .as_deref()
+            .and_then(|pid| {
+                let map = lock(&self.pipelines);
+                map.get(pid)
+                    .map(|p| (p.head_oid.clone(), p.pr_diff.clone()))
+            })
+            .unwrap_or((None, None));
+        let outcome = github::submit_pr_review(
             &gh,
             self.repo.root(),
             &search_path,
@@ -969,6 +1067,8 @@ impl Runner {
                 verdict: request.verdict,
                 body: &request.body,
                 comments: &request.comments,
+                commit_id: commit_id.as_deref(),
+                diff: pr_diff.as_deref(),
             },
         )?;
         if let Some(pid) = &request.pipeline {
@@ -976,14 +1076,14 @@ impl Runner {
             if let Some(pipeline) = map.get_mut(pid) {
                 pipeline.pr_review_submitted = Some(PrSubmitted {
                     verdict: request.verdict,
-                    comments_count: request.comments.len(),
+                    comments_count: outcome.inline_posted + outcome.folded_into_body,
                     submitted_at: now_secs(),
                 });
                 save_pipelines(&self.repo.pipelines_file(), &map);
             }
         }
         (self.notify)();
-        Ok(())
+        Ok(outcome)
     }
 
     /// Marks any active (`Running` or `AwaitingGate`) pipeline in thread `thread_id` as Stopped.
@@ -1045,12 +1145,24 @@ impl Runner {
                 return;
             }
 
-            pipeline.stages[current].status = StageStatus::Completed;
-            if apply_stage_output(pipeline, current, &ended_id, &reply_text) {
-                pipeline.status = PipelineStatus::AwaitingGate;
-                save_pipelines(&self.repo.pipelines_file(), &map);
-                (self.notify)();
-                return;
+            match apply_stage_output(pipeline, current, &ended_id, &reply_text) {
+                StageOutcome::Failed => {
+                    pipeline.stages[current].status = StageStatus::Failed;
+                    pipeline.status = PipelineStatus::Failed;
+                    save_pipelines(&self.repo.pipelines_file(), &map);
+                    (self.notify)();
+                    return;
+                }
+                StageOutcome::PauseAtGate => {
+                    pipeline.stages[current].status = StageStatus::Completed;
+                    pipeline.status = PipelineStatus::AwaitingGate;
+                    save_pipelines(&self.repo.pipelines_file(), &map);
+                    (self.notify)();
+                    return;
+                }
+                StageOutcome::Continue => {
+                    pipeline.stages[current].status = StageStatus::Completed;
+                }
             }
 
             let mut next = current + 1;

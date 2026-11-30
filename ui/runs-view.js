@@ -31,7 +31,6 @@ import {
   isLive,
   keyFor,
   openPermission,
-  openQuestion,
   permissionKeys,
   statusLine,
   statusWord,
@@ -856,7 +855,7 @@ export function runsView({
         if (f.path) {
           const openBtn = el("button", "button", "Open file");
           openBtn.type = "button";
-          openBtn.addEventListener("click", () => openFile(f.path));
+          openBtn.addEventListener("click", () => openFile(f.path, f.line ?? null));
           head.append(openBtn);
         }
         card.append(head, el("div", "runs-finding-text", f.text));
@@ -1120,21 +1119,11 @@ export function runsView({
       if (perm) {
         sections.push(renderAttentionCard({ kind: "permission", run: live, permission: perm }));
       }
-      const q = openQuestion(items);
-      if (q) {
-        const key = `${live.id}:${q.request}`;
-        if (ui.asking?.key !== key) {
-          ui.asking = {
-            key,
-            node: keptQuestion(q, {
-              onSubmit: (content) => runs.answerQuestion(live.id, q.request, content),
-              onSkip: () => runs.answerQuestion(live.id, q.request, null),
-            }),
-          };
-        }
-        sections.push(ui.asking.node);
-      } else {
-        ui.asking = null;
+      ui.asking = keptQuestion(ui.asking, live, (request, content) =>
+        runs.answerQuestion(live.id, request, content),
+      );
+      if (ui.asking) {
+        sections.push(ui.asking.form);
       }
     } else {
       ui.asking = null;
@@ -1344,8 +1333,8 @@ export function runsView({
     );
     sec.append(head);
 
-    if (turn.followUp?.body) {
-      sec.append(el("div", "runs-followup-prompt", turn.followUp.body));
+    if (turn.followUp?.text) {
+      sec.append(el("div", "runs-followup-prompt", turn.followUp.text));
     }
 
     const folded = foldRun(turn.entries);
@@ -1439,7 +1428,7 @@ export function runsView({
         ui.detailDigest = null;
         render();
         try {
-          await runs.post("api/run/follow", { of: box.latestId, body });
+          await runs.post("api/run/follow", { of: box.latestId, text: body });
           ui.followDrafts.delete(root.id);
           textarea.value = "";
         } catch (error) {
@@ -1493,6 +1482,15 @@ export function runsView({
       syncClock(false);
     },
     isShown: () => ui.shown,
+    hasDraft() {
+      for (const draft of ui.followDrafts.values()) {
+        if (draft.trim()) return true;
+      }
+      for (const gate of ui.gateState.values()) {
+        if (gate.extra?.trim() || gate.feedback?.trim()) return true;
+      }
+      return false;
+    },
     render,
     badgeState,
     selectPipeline(id) {

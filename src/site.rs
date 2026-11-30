@@ -2191,8 +2191,8 @@ impl Site {
 
     fn submit_pr_review(&self, body: &[u8]) -> Result<Vec<u8>> {
         let request: SubmitPrReviewRequest = parse_body(body, Error::BadRequest)?;
-        self.runner()?.submit_pr_review(&request)?;
-        Ok(b"{}".to_vec())
+        let outcome = self.runner()?.submit_pr_review(&request)?;
+        Ok(to_json(&outcome))
     }
 
     /// The replies to `/api/thread` and the routes under it, as [`Site::respond`] gives them:

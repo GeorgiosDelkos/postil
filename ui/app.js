@@ -217,13 +217,13 @@ const tray = notesTray({
   onTab: (tab) => (tab === "memory" ? memory.show() : memory.hide()),
 });
 
-// Team memory: the tray's Memory tab and a memory's dialog. The node is the map's selected
-// node's label, which the map pane (step 8.3) gives; none until then.
+// Team memory: the tray's Memory tab and a memory's dialog.
 const memoryDetail = memoryDialog($("memory-dialog"));
 const memory = memoryTab({
   panelEl: $("memory"),
   headerEl: $("memory-header"),
-  currentFile: () => (state.file ? { path: state.file.path, node: null } : null),
+  currentFile: () =>
+    state.file ? { path: state.file.path, node: map.selectedNodeLabel() } : null,
   openMemory: (id) => memoryDetail.open(id),
   openSettings: () => settings.open(),
 });
@@ -376,18 +376,7 @@ const prReview = prReviewDialog($("pr-review-dialog"), {
   },
 });
 
-const pipelineGate = planGateView({
-  stripEl: $("pipeline-strip"),
-  gateEl: $("plan-gate"),
-  openRun: (id) => runs.openRun(id),
-  showChanges: (from, to) => showChangesAt(from, to, null),
-  openPrReview: (pipeline) => prReview.open(pipeline),
-  onUpdated: () => {
-    void runs.sync();
-    void pipelineGate.sync();
-  },
-  onError: showToast,
-});
+const pipelineGate = planGateView();
 
 async function startLaneInCurrentRepo(payload) {
   const response = await fetch("api/lane/start", {
@@ -471,9 +460,14 @@ const runsMain = runsView({
   pipelineGate,
   noteOf: (id) => state.notes.find((note) => note.id === id) ?? null,
   openNote: (id) => noteDetail.open(id),
-  openFile: (path) => {
+  openFile: async (path, line = null) => {
     hideRuns();
-    return code.openFile(path);
+    showCode();
+    if (line && line >= 1) {
+      await code.showAnchor({ path, target: "lines", lines: { start: line, end: line } });
+    } else {
+      await code.openFile(path);
+    }
   },
   reviewers: () => (state.settings?.reviewers ?? []).map((slot) => formatSlot(slot)),
   showChanges: (from, to) => {
@@ -538,9 +532,40 @@ const reviewsMain = reviewsView({
     remember.open({ note: note.id, where: `${note.id} · ${fullPlace(note)}`, body: note.body }),
   makeNoteFromAsk: makeNote,
   createNoteFromFinding: async (finding) => {
-    const prefix = finding.line ? `Line ${finding.line}: ` : "";
     const fix = finding.fix ? `\n\nSuggested fix: ${finding.fix}` : "";
-    const err = await addPathNote(finding.path, "file", `${prefix}${finding.text}${fix}`);
+    const noteBody = `${finding.text}${fix}`;
+    if (finding.line && finding.line >= 1) {
+      try {
+        const res = await fetch(`api/file?path=${encodeURIComponent(finding.path)}`);
+        if (res.ok) {
+          const data = await res.json();
+          const tokens = data.lines?.[finding.line - 1];
+          if (tokens !== undefined) {
+            const snippet = Array.isArray(tokens) ? tokens.map((t) => t.text).join("") : "";
+            const number = ++notesAsked;
+            const save = await fetch("api/notes", {
+              method: "POST",
+              body: JSON.stringify({
+                path: finding.path,
+                lines: { start: finding.line, end: finding.line },
+                snippet,
+                body: noteBody,
+              }),
+            });
+            if (save.ok) {
+              const { notes } = await save.json();
+              if (applyNotes({ ok: true, body: notes, number })) redrawNotes();
+              showToast(`Created note on ${finding.path}:${finding.line}`);
+              return null;
+            }
+          }
+        }
+      } catch {
+        // Fall back to a file-level note below.
+      }
+    }
+    const prefix = finding.line ? `Line ${finding.line}: ` : "";
+    const err = await addPathNote(finding.path, "file", `${prefix}${noteBody}`);
     if (!err) showToast(`Created note on ${finding.path}`);
     return err;
   },
@@ -1361,6 +1386,24 @@ function guardDraft(action) {
   // A draft in an open dialog (a note's text being edited, a follow-up) keeps its dialog,
   // which says why.
   if ([noteDetail, pathNote, runs, remember].some((dialog) => dialog.holdDraft(action))) {
+    return true;
+  }
+  if (runsMain.hasDraft()) {
+    for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+    hideHub();
+    hideReviews();
+    welcome.hide();
+    showRuns();
+    showToast(`Send or clear your draft in Runs before ${action}.`);
+    return true;
+  }
+  if (reviewsMain.hasDraft()) {
+    for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+    hideHub();
+    hideRuns();
+    welcome.hide();
+    showReviews();
+    showToast(`Save or discard your draft in Reviews before ${action}.`);
     return true;
   }
   // A flow's question in the map's box: the box must be in view to be asked or cleared. It

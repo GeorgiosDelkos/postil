@@ -2133,6 +2133,11 @@ export function diagramView({
     openDiagramId: () => (view.shown ? (current()?.id ?? null) : null),
     // Labels of the nodes in the currently open diagram, for dictation contextualStrings.
     nodeLabels: () => (view.shown ? (current()?.nodes?.map((node) => node.label) ?? []) : []),
+    // Label of the currently selected map node, or null when the map is hidden or none selected.
+    selectedNodeLabel: () => {
+      if (!view.shown || !view.selected) return null;
+      return current()?.nodes?.find((node) => node.id === view.selected)?.label ?? null;
+    },
     revealNode,
     followCode,
     focus,

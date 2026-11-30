@@ -1099,8 +1099,15 @@ export function reviewsView({
         }),
       });
       if (!response.ok) throw new Error(await response.text());
+      const outcome = await response.json().catch(() => null);
       draft.summary = "";
-      onPrSubmitted(`Submitted review to PR #${pr.number} (${comments.length} inline comments).`);
+      const inlineCount = outcome?.inlinePosted ?? comments.length;
+      const foldedCount = outcome?.foldedIntoBody ?? 0;
+      const detail =
+        foldedCount > 0
+          ? `${inlineCount} inline, ${foldedCount} folded into body`
+          : `${inlineCount} inline comments`;
+      onPrSubmitted(`Submitted review to PR #${pr.number} (${detail}).`);
     } catch (error) {
       ui.prErrors.set(pr.id, String(error?.message ?? error));
     } finally {
@@ -1311,6 +1318,13 @@ export function reviewsView({
       document.body.classList.remove("reviews-mode");
     },
     isShown: () => ui.shown,
+    hasDraft() {
+      if (ui.editing?.draft?.trim()) return true;
+      for (const draft of ui.prDrafts.values()) {
+        if (draft.summary?.trim()) return true;
+      }
+      return false;
+    },
     render,
     badgeState,
     selectNote(id) {
