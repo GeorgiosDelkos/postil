@@ -543,6 +543,10 @@ const reviewsMain = reviewsView({
     if (!err) showToast(`Created note on ${finding.path}`);
     return err;
   },
+  sendNoteAlone: (note, { review }) => {
+    if (review || !state.settings?.agent?.name) hideReviews();
+    return tray.sendAlone(note, { review });
+  },
   openSendInWorkspace: () => {
     hideReviews();
     tray.openSend();

@@ -93,6 +93,7 @@ export function reviewsView({
   rememberNote,
   makeNoteFromAsk,
   createNoteFromFinding,
+  sendNoteAlone,
   openSendInWorkspace,
   reviewers,
   openWorkspace,
@@ -558,12 +559,9 @@ export function reviewsView({
     const top = el("div", "runs-card-top");
     const left = el("span", "runs-card-id-group");
     const said = card.outdated ? `${card.status.label} · outdated` : card.status.label;
-    left.append(
-      el("span", `note-status tone-${card.status.tone}`, "").appendChild(
-        statusIcon(card.status.kind),
-      ).parentNode,
-    );
-    left.lastChild.append(said);
+    const statusEl = el("span", `note-status tone-${card.status.tone}`);
+    statusEl.append(statusIcon(card.status.kind), said);
+    left.append(statusEl);
     const right = el("span", "runs-card-right");
     right.append(el("span", "note-place", card.place), el("span", "note-id", note.id));
     top.append(left, right);
@@ -579,7 +577,7 @@ export function reviewsView({
       sendBtn.setAttribute("aria-label", `Send note ${note.id} alone`);
       sendBtn.addEventListener("click", (event) => {
         event.stopPropagation();
-        void tray.sendAlone(note, { review: event.shiftKey });
+        void sendNoteAlone(note, { review: event.shiftKey });
       });
       row.append(sendBtn);
     }
@@ -637,7 +635,7 @@ export function reviewsView({
       card,
       run?.id ?? null,
       run?.status ?? null,
-      run?.total ?? 0,
+      isEditing ? null : (run?.total ?? 0),
       isEditing,
       isEditing ? ui.editing.saving : false,
     ]);
@@ -664,7 +662,7 @@ export function reviewsView({
       sendBtn.type = "button";
       sendBtn.title = "Send now · Shift-click to preview prompt";
       sendBtn.addEventListener("click", (event) => {
-        void tray.sendAlone(note, { review: event.shiftKey });
+        void sendNoteAlone(note, { review: event.shiftKey });
       });
       actions.append(sendBtn);
     }
@@ -1021,15 +1019,28 @@ export function reviewsView({
   }
 
   function prDraftFor(pr) {
+    const findingIds = (pr.findings ?? []).map((f) => f.id);
     let draft = ui.prDrafts.get(pr.id);
     if (!draft) {
       draft = {
-        included: new Set((pr.findings ?? []).map((f) => f.id)),
+        included: new Set(findingIds),
+        knownFindings: new Set(findingIds),
+        verdictTouched: false,
         verdict:
-          pr.status === "running" ? "comment" : pr.findings?.length ? "requestChanges" : "approve",
+          pr.status === "running" ? "comment" : findingIds.length ? "requestChanges" : "approve",
         summary: "",
       };
       ui.prDrafts.set(pr.id, draft);
+    } else {
+      for (const id of findingIds) {
+        if (!draft.knownFindings.has(id)) {
+          draft.knownFindings.add(id);
+          draft.included.add(id);
+        }
+      }
+      if (!draft.verdictTouched && pr.status !== "running") {
+        draft.verdict = findingIds.length ? "requestChanges" : "approve";
+      }
     }
     return draft;
   }
@@ -1238,6 +1249,7 @@ export function reviewsView({
     }
     select.addEventListener("change", () => {
       draft.verdict = select.value;
+      draft.verdictTouched = true;
     });
     verdictRow.append(select);
 
