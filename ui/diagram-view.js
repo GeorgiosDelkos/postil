@@ -29,6 +29,7 @@ import {
   runProblem,
   searchNodes,
   touched,
+  wrapLines,
   zoomAt,
 } from "./diagram.js";
 import { actOnSecondClick, backButton, closeButton, el } from "./dom.js";
@@ -153,6 +154,8 @@ export function diagramView({
   const layouts = new Map();
   // The drawn diagram: its layout, the SVG's viewport group, and the node elements by id.
   let drawn = null;
+  let hoveredNode = null;
+  let hoveredEdge = null;
   let glide = null;
   let loading = null;
 
@@ -1108,11 +1111,13 @@ export function diagramView({
       return showCard(card);
     }
     if (positioned.byId.has(view.selected) === false) view.selected = null;
+    hoveredNode = null;
+    hoveredEdge = null;
     const svg = document.createElementNS(SVG, "svg");
     svg.classList.add("map-canvas");
     svg.setAttribute("role", "group");
     svg.setAttribute("aria-label", diagram.title);
-    svg.append(arrowMarker());
+    svg.append(arrowMarkers());
     const pane = document.createElementNS(SVG, "g");
     pane.classList.add("map-viewport");
     // Precompute parent node IDs once so `nodeCard` checks deeper-diagram existence in O(1).
@@ -1122,27 +1127,37 @@ export function diagramView({
     }
     // The cards, and the boundaries' labels, which select and open a boundary as a card does.
     const cards = new Map();
+    const groupsLayer = svgEl("g", "map-groups");
     for (const group of positioned.groups) {
       const { box, head } = groupBox(group);
       cards.set(group.id, head);
-      pane.append(box);
+      groupsLayer.append(box);
     }
-    for (const edge of positioned.edges) pane.append(edgeLine(edge));
+    const edgesLayer = svgEl("g", "map-edges");
+    const edgeEls = [];
+    for (const item of positioned.edges) {
+      const built = edgeLine(item, positioned.byId);
+      edgeEls.push(built);
+      edgesLayer.append(built.el);
+    }
     // A flow's cards are its steps, in order, numbered as the code's gutter numbers them
     // (diagram.js, `fileMarks`).
+    const nodesLayer = svgEl("g", "map-nodes");
     const flow = diagram.kind === "flow";
     for (const [index, box] of positioned.nodes.entries()) {
       const card = nodeCard(box, flow ? index + 1 : null, parentIds);
       cards.set(box.id, card);
-      pane.append(card);
+      nodesLayer.append(card);
     }
+    pane.append(groupsLayer, edgesLayer, nodesLayer);
     svg.append(pane);
     const zoom = zoomControls();
+    const legend = mapLegend(positioned);
     // A card that had the focus goes with the old SVG, and the focus with it to the page's
     // body: the selected card takes it back, as an analysis read again redraws under the
     // keyboard.
     const focused = body.contains(document.activeElement);
-    body.replaceChildren(svg, zoom.bar);
+    body.replaceChildren(...(legend ? [svg, legend, zoom.bar] : [svg, zoom.bar]));
     drawn = {
       diagram,
       change: view.change,
@@ -1150,6 +1165,7 @@ export function diagramView({
       svg,
       pane,
       cards,
+      edgeEls,
       zoomReadout: zoom.readout,
       lastZoomPct: null,
     };
@@ -1161,7 +1177,43 @@ export function diagramView({
     const placed = checkoutDiagram(diagram);
     view.codeNode = view.code && nodeAtLine(placed, view.code.path, view.code.line);
     syncRings();
+    syncFocus();
     centrePending();
+  }
+
+  // Quiet floating legend in the bottom-left corner showing only the kinds present here.
+  function mapLegend(positioned) {
+    const items = [];
+    const kinds = new Set(positioned.nodes.map((box) => box.node.kind));
+    const kindLabels = [
+      ["component", "Component"],
+      ["store", "Store"],
+      ["external", "External"],
+    ];
+    for (const [kind, label] of kindLabels) {
+      if (kinds.has(kind)) {
+        const item = el("span", `map-legend-item kind-${kind}`);
+        item.append(el("span", "map-legend-swatch"), el("span", "", label));
+        items.push(item);
+      }
+    }
+    if (positioned.groups.length > 0) {
+      const item = el("span", "map-legend-item kind-boundary");
+      item.append(el("span", "map-legend-swatch"), el("span", "", "Boundary"));
+      items.push(item);
+    }
+    if (view.change) {
+      const touchedItem = el("span", "map-legend-item kind-touched");
+      touchedItem.append(el("span", "map-legend-swatch"), el("span", "", "Touched"));
+      const nearItem = el("span", "map-legend-item kind-near");
+      nearItem.append(el("span", "map-legend-swatch"), el("span", "", "Adjacent"));
+      items.push(touchedItem, nearItem);
+    }
+    if (items.length <= 1) return null;
+    const bar = el("div", "map-legend");
+    bar.setAttribute("aria-hidden", "true");
+    bar.append(...items);
+    return bar;
   }
 
   // Quiet floating zoom/fit controls in the bottom-right corner of the canvas.
@@ -1219,35 +1271,56 @@ export function diagramView({
     return node;
   }
 
-  function arrowMarker() {
+  function arrowMarkers() {
     const defs = svgEl("defs");
-    const marker = svgEl("marker", "", {
-      id: "map-arrow",
-      viewBox: "0 0 8 8",
-      refX: "6.5",
-      refY: "4",
-      markerWidth: "7",
-      markerHeight: "7",
-      orient: "auto-start-reverse",
-    });
-    marker.append(svgEl("path", "map-arrow", { d: "M1 1.5 L7 4 L1 6.5 L2.4 4 z" }));
-    defs.append(marker);
+    const variants = [
+      ["map-arrow", "map-arrow"],
+      ["map-arrow-accent", "map-arrow map-arrow-accent"],
+      ["map-arrow-map", "map-arrow map-arrow-map"],
+    ];
+    for (const [id, cls] of variants) {
+      const marker = svgEl("marker", "", {
+        id,
+        viewBox: "0 0 10 10",
+        refX: "8",
+        refY: "5",
+        markerWidth: "7",
+        markerHeight: "7",
+        orient: "auto-start-reverse",
+      });
+      marker.append(svgEl("path", cls, { d: "M 1.5 1.8 L 8.5 5 L 1.5 8.2 L 3.4 5 z" }));
+      defs.append(marker);
+    }
     return defs;
   }
 
-  // A boundary with its cards in it: drawn dashed, as a card is, when its code is outdated or
-  // was never found.
+  // A boundary with its cards in it: soft tinted zone with a clickable header pill at top-left.
   function groupBox(box) {
     const group = svgEl("g", `map-group ${nodeState(box.node)}`);
     const mark = changeMark(box.id);
     if (mark) group.classList.add(mark);
+    const labelText = shorten(box.node.label, Math.max(16, Math.floor((box.width - 44) / 6.5)));
+    const pillW = Math.min(box.width - 20, Math.max(52, labelText.length * 6.5 + 26));
     const head = svgEl("g", "map-group-head", {
       role: "button",
       tabindex: "0",
       "data-node-id": box.id,
       "aria-label": `${box.node.label}, boundary${mark ? `, ${mark}` : ""}`,
     });
-    head.append(svgText("map-group-label", box.x + 12, box.y + 17, box.node.label));
+    const title = svgEl("title");
+    title.textContent = box.node.summary ? `${box.node.label}\n${box.node.summary}` : box.node.label;
+    head.append(
+      title,
+      svgEl("rect", "map-group-head-bg", {
+        x: box.x + 10,
+        y: box.y + 8,
+        width: pillW,
+        height: 22,
+        rx: 6,
+      }),
+      svgEl("circle", "map-group-dot", { cx: box.x + 20, cy: box.y + 19, r: 2.5 }),
+      svgText("map-group-label", box.x + 28, box.y + 22.5, labelText),
+    );
     head.classList.toggle("selected", box.id === view.selected);
     group.append(
       svgEl("rect", "map-group-box", {
@@ -1255,17 +1328,28 @@ export function diagramView({
         y: box.y,
         width: box.width,
         height: box.height,
-        rx: 10,
+        rx: 14,
       }),
       head,
     );
     return { box: group, head };
   }
 
-  // Smooths multi-point dagre routes with quadratic curves through segment midpoints;
-  // two-point edges stay straight.
+  // Smooths multi-point dagre routes with quadratic curves through segment midpoints, and
+  // curves two-point cross-boundary edges gently along their dominant axis so they read softly.
   function edgePath(points) {
-    if (points.length <= 2) {
+    if (points.length === 2) {
+      const [a, b] = points;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      if (Math.abs(dy) >= Math.abs(dx)) {
+        const bend = Math.min(Math.abs(dy) * 0.45, 72) * (dy >= 0 ? 1 : -1);
+        return `M${a.x} ${a.y} C${a.x} ${a.y + bend} ${b.x} ${b.y - bend} ${b.x} ${b.y}`;
+      }
+      const bend = Math.min(Math.abs(dx) * 0.45, 72) * (dx >= 0 ? 1 : -1);
+      return `M${a.x} ${a.y} C${a.x + bend} ${a.y} ${b.x - bend} ${b.y} ${b.x} ${b.y}`;
+    }
+    if (points.length < 2) {
       return points.map((point, index) => `${index ? "L" : "M"}${point.x} ${point.y}`).join(" ");
     }
     const parts = [`M${points[0].x} ${points[0].y}`];
@@ -1281,23 +1365,75 @@ export function diagramView({
     return parts.join(" ");
   }
 
-  function edgeLine({ edge, points }) {
-    const line = svgEl("g", "map-edge");
+  function edgeLine({ edge, points, labelPos }, byId) {
+    const line = svgEl("g", "map-edge", { "data-from": edge.from, "data-to": edge.to });
     const d = edgePath(points);
-    line.append(svgEl("path", "map-edge-line", { d, "marker-end": "url(#map-arrow)" }));
+    const fromLabel = byId.get(edge.from)?.node.label ?? edge.from;
+    const toLabel = byId.get(edge.to)?.node.label ?? edge.to;
+    const title = svgEl("title");
+    title.textContent = edge.label ? `${fromLabel} → ${toLabel}: ${edge.label}` : `${fromLabel} → ${toLabel}`;
+    const hit = svgEl("path", "map-edge-hit", { d });
+    const path = svgEl("path", "map-edge-line", { d, "marker-end": "url(#map-arrow)" });
+    line.append(title, hit, path);
     if (edge.label) {
       const middle =
-        points.length === 2
+        labelPos ??
+        (points.length === 2
           ? { x: (points[0].x + points[1].x) / 2, y: (points[0].y + points[1].y) / 2 }
-          : points[Math.floor(points.length / 2)];
-      line.append(svgText("map-edge-label", middle.x, middle.y - 5, shorten(edge.label, 28)));
+          : points[Math.floor(points.length / 2)]);
+      const text = shorten(edge.label, 26);
+      const pillW = Math.max(28, text.length * 6.0 + 16);
+      const pillH = 20;
+      const pill = svgEl("g", "map-edge-label");
+      pill.append(
+        svgEl("rect", "map-edge-label-bg", {
+          x: middle.x - pillW / 2,
+          y: middle.y - pillH / 2,
+          width: pillW,
+          height: pillH,
+          rx: 6,
+        }),
+        svgText("map-edge-label-text", middle.x, middle.y + 3.5, text),
+      );
+      line.append(pill);
     }
-    return line;
+    return { el: line, from: edge.from, to: edge.to, path };
   }
 
-  // A card: the node's label and summary, or "not found in code"; its shape by its kind; a
-  // mark when a diagram deepens it; in a flow, its `step` number before the label. A button
-  // for the keyboard and assistive technology.
+  // Minimal 12x12 stroke micro-icon for a node's kind, centred at (x, y).
+  function kindIcon(kind, x, y) {
+    const g = svgEl("g", "map-node-icon", { transform: `translate(${x} ${y})` });
+    if (kind === "store") {
+      // Soft database cylinder
+      g.append(
+        svgEl("ellipse", "", { cx: 6, cy: 3, rx: 4.5, ry: 1.8 }),
+        svgEl("path", "", { d: "M1.5 3v6c0 1 2 1.8 4.5 1.8s4.5-.8 4.5-1.8V3" }),
+        svgEl("path", "", { d: "M1.5 6c0 1 2 1.8 4.5 1.8s4.5-.8 4.5-1.8" }),
+      );
+    } else if (kind === "external") {
+      // External link / arrow out of box
+      g.append(
+        svgEl("path", "", { d: "M7.5 1.8h2.7v2.7M10.2 1.8L5.6 6.4" }),
+        svgEl("path", "", { d: "M9.5 6.8v2.2a1.2 1.2 0 0 1-1.2 1.2H3A1.2 1.2 0 0 1 1.8 9V3.7A1.2 1.2 0 0 1 3 2.5h2.2" }),
+      );
+    } else if (kind === "boundary") {
+      // Layered zone
+      g.append(
+        svgEl("path", "", { d: "M6 1.8L10.8 4.4 6 7 1.2 4.4z" }),
+        svgEl("path", "", { d: "M1.2 7.2L6 9.8l4.8-2.6" }),
+      );
+    } else {
+      // Component module box
+      g.append(
+        svgEl("rect", "", { x: 1.8, y: 1.8, width: 8.4, height: 8.4, rx: 2 }),
+        svgEl("path", "", { d: "M4.5 6h3M6 4.5v3" }),
+      );
+    }
+    return g;
+  }
+
+  // A card: soft elevated surface with a subtle semantic accent bar, kind icon or flow step pill,
+  // title, drill-down indicator, and up to two wrapped summary lines.
   function nodeCard(box, step, parentIds) {
     const { node } = box;
     const state = nodeState(node);
@@ -1318,37 +1454,67 @@ export function diagramView({
     title.textContent = node.summary ? `${node.label}\n${node.summary}` : node.label;
     card.append(
       title,
-      svgEl("rect", "map-node-box", { width: box.width, height: box.height, rx: 8 }),
+      svgEl("rect", "map-node-box", { width: box.width, height: box.height, rx: 10 }),
+      svgEl("rect", "map-node-accent", {
+        x: 1,
+        y: 11,
+        width: 3,
+        height: box.height - 22,
+        rx: 1.5,
+      }),
     );
-    if (node.kind === "store")
-      card.append(svgEl("path", "map-node-band", { d: `M0.5 9 H${box.width - 0.5}` }));
-    if (node.kind === "external") {
-      const inset = { x: 3.5, y: 3.5, width: box.width - 7, height: box.height - 7, rx: 5.5 };
-      card.append(svgEl("rect", "map-node-inset", inset));
-    }
+
     const outdated = node.summary ? `outdated · ${node.summary}` : "outdated";
     const sub = { unverified: "not found in code", outdated }[state];
-    // The step number sits in a small pill badge before the label.
-    let left = 12;
-    let labelMax = 24;
+    const summaryLines = wrapLines(sub ?? node.summary, 29, 2);
+    const hasSummary = summaryLines.length > 0;
+    const headerY = hasSummary ? 11 : Math.round((box.height - 20) / 2);
+
+    let left = 13;
+    let labelMax = 21;
     if (step) {
       const digits = String(step);
-      const badgeW = Math.max(18, digits.length * 7 + 8);
+      const badgeW = Math.max(20, digits.length * 7 + 10);
       card.append(
-        svgEl("rect", "map-node-step-bg", { x: 10, y: 11, width: badgeW, height: 15, rx: 4 }),
-        svgText("map-node-step", 10 + badgeW / 2, 22, digits),
+        svgEl("rect", "map-node-step-bg", { x: 13, y: headerY, width: badgeW, height: 18, rx: 5 }),
+        svgText("map-node-step", 13 + badgeW / 2, headerY + 12.5, digits),
       );
-      left = 10 + badgeW + 6;
-      labelMax = digits.length > 1 ? 17 : 20;
+      left = 13 + badgeW + 8;
+      labelMax = digits.length > 1 ? 16 : 18;
+    } else {
+      card.append(
+        svgEl("rect", "map-node-icon-bg", { x: 13, y: headerY - 1, width: 20, height: 20, rx: 6 }),
+        kindIcon(node.kind, 17, headerY + 3),
+      );
+      left = 40;
+      labelMax = 19;
     }
+
     const hasChild = parentIds.has(node.id);
-    if (hasChild) labelMax -= 2;
-    card.append(
-      svgText("map-node-label", left, 23, shorten(node.label, labelMax)),
-      svgText("map-node-summary", 12, 41, shorten(sub ?? node.summary, 30)),
-    );
+    if (hasChild) labelMax -= 3;
+    card.append(svgText("map-node-label", left, headerY + 13, shorten(node.label, labelMax)));
+
+    if (hasSummary) {
+      const summaryEl = svgEl("text", "map-node-summary", { x: 13, y: 44 });
+      summaryLines.forEach((lineText, index) => {
+        const tspan = svgEl("tspan", "", { x: 13, dy: index === 0 ? "0" : "14" });
+        tspan.textContent = lineText;
+        summaryEl.append(tspan);
+      });
+      card.append(summaryEl);
+    }
+
     if (hasChild) {
-      card.append(svgText("map-node-deeper", box.width - 16, 23, "›"));
+      card.append(
+        svgEl("rect", "map-node-deeper-bg", {
+          x: box.width - 28,
+          y: headerY,
+          width: 17,
+          height: 18,
+          rx: 5,
+        }),
+        svgText("map-node-deeper", box.width - 19.5, headerY + 13, "›"),
+      );
     }
     card.classList.toggle("selected", node.id === view.selected);
     return card;
@@ -1367,6 +1533,68 @@ export function diagramView({
       const matched = matches.has(id);
       card.classList.toggle("matched", matched);
       card.classList.toggle("ringed", matched || id === view.codeNode);
+    }
+  }
+
+  // Softly highlights the edges and neighbors connected to the hovered or selected node,
+  // or the hovered edge, so dense diagrams stay easy to trace.
+  function syncFocus() {
+    if (!drawn) return;
+    const { edgeEls, cards } = drawn;
+    if (hoveredEdge) {
+      for (const edge of edgeEls) {
+        const hit = edge.el === hoveredEdge;
+        edge.el.classList.toggle("connected", hit);
+        edge.el.classList.toggle("connected-selected", false);
+        edge.el.classList.toggle("dimmed", !hit);
+        edge.path.setAttribute("marker-end", hit ? "url(#map-arrow-accent)" : "url(#map-arrow)");
+      }
+      const from = hoveredEdge.dataset.from;
+      const to = hoveredEdge.dataset.to;
+      for (const [id, card] of cards) {
+        const peer = id === from || id === to;
+        card.classList.toggle("neighbor", peer);
+        card.classList.toggle("dimmed", !peer);
+      }
+      return;
+    }
+
+    const active = hoveredNode ?? view.selected;
+    const fromHover = Boolean(hoveredNode);
+    if (!active) {
+      for (const edge of edgeEls) {
+        edge.el.classList.remove("connected", "connected-selected", "dimmed");
+        edge.path.setAttribute("marker-end", "url(#map-arrow)");
+      }
+      for (const card of cards.values()) {
+        card.classList.remove("neighbor", "dimmed");
+      }
+      return;
+    }
+
+    const neighbors = new Set([active]);
+    for (const edge of edgeEls) {
+      const connected = edge.from === active || edge.to === active;
+      if (connected) {
+        neighbors.add(edge.from);
+        neighbors.add(edge.to);
+      }
+      edge.el.classList.toggle("connected", connected);
+      edge.el.classList.toggle("connected-selected", connected && !fromHover);
+      edge.el.classList.toggle("dimmed", !connected);
+      edge.path.setAttribute(
+        "marker-end",
+        connected
+          ? fromHover
+            ? "url(#map-arrow-accent)"
+            : "url(#map-arrow-map)"
+          : "url(#map-arrow)",
+      );
+    }
+    for (const [id, card] of cards) {
+      const related = neighbors.has(id);
+      card.classList.toggle("neighbor", related && id !== active);
+      card.classList.toggle("dimmed", fromHover && !related);
     }
   }
 
@@ -1529,6 +1757,7 @@ export function diagramView({
     if (!drawn) return;
     view.selected = id;
     for (const [each, card] of drawn.cards) card.classList.toggle("selected", each === id);
+    syncFocus();
     const box = drawn.positioned.byId.get(id);
     glideTo(centreOn(box, viewport(), transform()));
     drawn.cards.get(id)?.focus({ preventScroll: true });
@@ -1556,6 +1785,24 @@ export function diagramView({
   body.addEventListener("click", (event) => {
     const card = event.target.closest("[data-node-id]");
     if (card) select(card.dataset.nodeId, { show: true });
+  });
+
+  // Hovering a node or edge softly highlights its connected flow so dense diagrams stay easy to read.
+  body.addEventListener("pointerover", (event) => {
+    if (!drawn || panning) return;
+    const card = event.target.closest("[data-node-id]");
+    const nextNode = card ? card.dataset.nodeId : null;
+    const nextEdge = nextNode ? null : event.target.closest(".map-edge");
+    if (nextNode === hoveredNode && nextEdge === hoveredEdge) return;
+    hoveredNode = nextNode;
+    hoveredEdge = nextEdge;
+    syncFocus();
+  });
+  body.addEventListener("pointerleave", () => {
+    if (!hoveredNode && !hoveredEdge) return;
+    hoveredNode = null;
+    hoveredEdge = null;
+    syncFocus();
   });
 
   // Selects node `nodeId` of diagram `diagramId`, a click on its stripe or chip in the code: at

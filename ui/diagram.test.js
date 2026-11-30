@@ -26,6 +26,7 @@ import {
   runProblem,
   searchNodes,
   touched,
+  wrapLines,
   zoomAt,
 } from "./diagram.js";
 
@@ -816,6 +817,30 @@ test("touched matches a line-by-line model, and near never holds a touched node"
       }
     }
   }
+});
+
+test("wrapLines breaks on word boundaries and ellipsises overflow on the final line", () => {
+  assert.deepEqual(wrapLines("", 20, 2), []);
+  assert.deepEqual(wrapLines("Short summary", 20, 2), ["Short summary"]);
+  assert.deepEqual(wrapLines("Streams tool calls from the agent", 20, 2), [
+    "Streams tool calls",
+    "from the agent",
+  ]);
+  const long = wrapLines("Handles incoming HTTP requests and routes them to the worker pool", 22, 2);
+  assert.equal(long.length, 2);
+  assert.ok(long[0].length <= 22 && long[1].length <= 22);
+  assert.ok(long[1].endsWith("…"));
+});
+
+test("labelled intra-level edges receive finite labelPos from dagre", () => {
+  const nodes = [node("D1.1"), node("D1.2")];
+  const laid = layoutDiagram(
+    diagram(nodes, [{ from: "D1.1", to: "D1.2", label: "dispatches run", anchor: null }]),
+    dagre,
+    new Map(),
+  );
+  const pos = laid.edges[0].labelPos;
+  assert.ok(pos && Number.isFinite(pos.x) && Number.isFinite(pos.y), "labelPos is finite");
 });
 
 // A small seeded generator (mulberry32), so a failing case is the same on every run.

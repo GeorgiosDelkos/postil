@@ -397,21 +397,21 @@ async function startLaneInCurrentRepo(payload) {
   if (!response.ok) throw new Error(await response.text());
   const started = await response.json();
   hideHub();
-  hideRuns();
   hideReviews();
-  tray.showTab("run");
   await Promise.all([runs.sync(), pipelineGate.sync()]);
   pipelineGate.select(started.id);
+  showRuns();
+  runsMain.selectPipeline(started.id);
   showToast(`Started ${started.lane} lane for #${started.number}`);
 }
 
 async function focusPipelineInCurrentRepo(pipelineId, runId) {
   hideHub();
-  hideRuns();
   hideReviews();
-  tray.showTab("run");
   await Promise.all([runs.sync(), pipelineGate.sync()]);
   pipelineGate.select(pipelineId);
+  showRuns();
+  runsMain.selectPipeline(pipelineId);
   if (runId) runs.openRun(runId);
 }
 
