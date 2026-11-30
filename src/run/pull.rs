@@ -459,7 +459,11 @@ impl Runner {
             })?;
             drop(held_lock);
             if cleanup {
-                runner.end_thread(&thread_id, crate::run::Ending::Discard)?;
+                if let Ok(Some(stored)) = thread::find(&runner.repo, &thread_id)
+                    && matches!(stored.state, State::Open | State::Evicted)
+                {
+                    runner.end_thread(&thread_id, crate::run::Ending::Discard)?;
+                }
                 if branch.starts_with("postil/") {
                     drop(runner.repo.delete_branch_at(&branch, &tip));
                 }

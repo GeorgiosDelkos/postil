@@ -1563,9 +1563,9 @@ impl Site {
                                 });
                                 open_without_pr.then_some("issueReadyForPr")
                             }
-                            crate::lane::WorkKind::PullRequest => {
-                                p.pr_review_submitted.is_none().then_some("prReviewReady")
-                            }
+                            crate::lane::WorkKind::PullRequest => (!p.writable_pr
+                                && p.pr_review_submitted.is_none())
+                            .then_some("prReviewReady"),
                         },
                         _ => None,
                     };
@@ -2670,7 +2670,9 @@ impl Site {
             return Err(Error::BadRequest("target must not be empty".to_owned()));
         }
         let repo_root = match request.repo.as_deref() {
-            Some(path) if !path.trim().is_empty() => PathBuf::from(path),
+            Some(path) if !path.trim().is_empty() => {
+                Repo::open(Path::new(path))?.root().to_path_buf()
+            }
             _ => self.repo()?.root().to_path_buf(),
         };
         let search_path = self.agents.wait();
@@ -2695,7 +2697,9 @@ impl Site {
             return Err(Error::BadRequest("target must not be empty".to_owned()));
         }
         let repo_root = match request.repo.as_deref() {
-            Some(path) if !path.trim().is_empty() => PathBuf::from(path),
+            Some(path) if !path.trim().is_empty() => {
+                Repo::open(Path::new(path))?.root().to_path_buf()
+            }
             _ => self.repo()?.root().to_path_buf(),
         };
         let search_path = self.agents.wait();

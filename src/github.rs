@@ -517,13 +517,26 @@ pub(crate) fn pr_diff(
     run(program, dir, search_path, &args, None)
 }
 
+fn validate_pr_target(target: &str) -> Result<&str> {
+    let trimmed = target.trim();
+    let valid_num = trimmed.parse::<u64>().is_ok_and(|n| n >= 1);
+    let valid_url = trimmed.starts_with("https://") && trimmed.contains("/pull/");
+    if trimmed.starts_with('-') || (!valid_num && !valid_url) {
+        return Err(Error::BadRequest(format!(
+            "invalid PR target {target:?}: expected a positive PR number or https://.../pull/<n> URL"
+        )));
+    }
+    Ok(trimmed)
+}
+
 /// Marks draft pull request `url` ready for review (`gh pr ready`).
 ///
 /// # Errors
 ///
-/// [`Error::GitHub`] when `gh` fails.
+/// [`Error::BadRequest`] when `url` is not a valid PR target, or [`Error::GitHub`] when `gh` fails.
 pub(crate) fn pr_ready(program: &Path, dir: &Path, search_path: &OsStr, url: &str) -> Result<()> {
-    let args = ["pr", "ready", url];
+    let target = validate_pr_target(url)?;
+    let args = ["pr", "ready", target];
     drop(run(program, dir, search_path, &args, None)?);
     Ok(())
 }
@@ -533,7 +546,7 @@ pub(crate) fn pr_ready(program: &Path, dir: &Path, search_path: &OsStr, url: &st
 ///
 /// # Errors
 ///
-/// [`Error::GitHub`] when `gh` fails.
+/// [`Error::BadRequest`] when `url` is not a valid PR target, or [`Error::GitHub`] when `gh` fails.
 pub(crate) fn pr_merge(
     program: &Path,
     dir: &Path,
@@ -541,7 +554,8 @@ pub(crate) fn pr_merge(
     url: &str,
     method: MergeMethod,
 ) -> Result<()> {
-    let args = ["pr", "merge", url, method.cli_flag()];
+    let target = validate_pr_target(url)?;
+    let args = ["pr", "merge", target, method.cli_flag()];
     drop(run(program, dir, search_path, &args, None)?);
     Ok(())
 }
@@ -558,14 +572,7 @@ pub(crate) fn pr_checks(
     search_path: &OsStr,
     target: &str,
 ) -> Result<Vec<GhCheck>> {
-    let trimmed = target.trim();
-    let valid_num = trimmed.parse::<u64>().is_ok_and(|n| n >= 1);
-    let valid_url = trimmed.starts_with("https://") && trimmed.contains("/pull/");
-    if trimmed.starts_with('-') || (!valid_num && !valid_url) {
-        return Err(Error::BadRequest(format!(
-            "invalid PR target {target:?}: expected a positive PR number or https://.../pull/<n> URL"
-        )));
-    }
+    let trimmed = validate_pr_target(target)?;
     let args = ["pr", "view", trimmed, "--json", "statusCheckRollup"];
     let stdout = run(program, dir, search_path, &args, None)?;
     let val: Value = serde_json::from_str(&stdout).map_err(|error| Error::GitHub {

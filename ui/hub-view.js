@@ -1161,7 +1161,11 @@ export function hubView({
                 pipe.threadState === "open"
               ) {
                 pillLabel = `${pipe.id} · Ready for PR`;
-              } else if (pipe.status === "completed" && item.kind === "pullRequest") {
+              } else if (
+                pipe.status === "completed" &&
+                item.kind === "pullRequest" &&
+                !pipe.writablePr
+              ) {
                 pillLabel = pipe.prReviewSubmitted
                   ? `${pipe.id} · Reviewed`
                   : `${pipe.id} · Ready to Submit`;
@@ -1557,7 +1561,11 @@ export function hubView({
           pipe.threadState === "open"
         ) {
           summaryText = `${laneLabel(pipe.lane)} Lane · Completed — Ready to Open PR`;
-        } else if (pipe.status === "completed" && item.kind === "pullRequest") {
+        } else if (
+          pipe.status === "completed" &&
+          item.kind === "pullRequest" &&
+          !pipe.writablePr
+        ) {
           summaryText = pipe.prReviewSubmitted
             ? `${laneLabel(pipe.lane)} Lane · Review Submitted`
             : `${laneLabel(pipe.lane)} Lane · Completed — Ready to Submit Review`;
@@ -1572,7 +1580,7 @@ export function hubView({
         const readyForAction =
           pipe.status === "completed" &&
           ((item.kind === "issue" && !pr && pipe.threadState === "open") ||
-            (item.kind === "pullRequest" && !pipe.prReviewSubmitted));
+            (item.kind === "pullRequest" && !pipe.writablePr && !pipe.prReviewSubmitted));
         const viewBtn = el(
           "button",
           readyForAction

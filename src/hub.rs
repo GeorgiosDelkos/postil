@@ -164,6 +164,8 @@ pub(crate) struct HubPipelineSummary {
     pub(crate) pull_request: Option<HubPipelinePrSummary>,
     #[serde(default)]
     pub(crate) pr_review_submitted: bool,
+    #[serde(default)]
+    pub(crate) writable_pr: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) thread_state: Option<crate::thread::State>,
 }
@@ -1425,6 +1427,7 @@ fn pick_pipeline_for_item(
         created_at: best.created_at,
         pull_request,
         pr_review_submitted: best.pr_review_submitted.is_some(),
+        writable_pr: best.writable_pr,
         thread_state: thread.map(|t| t.state.clone()),
     })
 }

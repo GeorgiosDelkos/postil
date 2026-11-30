@@ -492,7 +492,16 @@ export function runsView({
     }
 
     // Pipelines section
-    const pipelineIds = new Set(pipelines.map((p) => p.id));
+    const pipelineRunIds = new Set();
+    for (const p of pipelines) {
+      pipelineRunIds.add(p.id);
+      for (const st of p.stages ?? []) {
+        if (st.runId) pipelineRunIds.add(st.runId);
+      }
+      for (const hid of p.historyRunIds ?? []) {
+        pipelineRunIds.add(hid);
+      }
+    }
     if (filtered.pipelines.length > 0) {
       children.push(el("div", "runs-section-head", `Pipelines · ${filtered.pipelines.length}`));
       for (const pipeline of filtered.pipelines) {
@@ -501,7 +510,7 @@ export function runsView({
     }
 
     // Run threads section (exclude threads already represented in Pipelines)
-    const standaloneThreads = filtered.threads.filter((t) => !pipelineIds.has(t.id));
+    const standaloneThreads = filtered.threads.filter((t) => !pipelineRunIds.has(t.id));
     if (standaloneThreads.length > 0) {
       children.push(el("div", "runs-section-head", `Run Threads · ${standaloneThreads.length}`));
       for (const thread of standaloneThreads) {
@@ -765,12 +774,16 @@ export function runsView({
   function renderPipelineDetail(pipeline, knownViews = []) {
     const { detailHeader, detailBody, detailFooter } = ui.dom;
     const record = runs.thread(pipeline.id);
-    const busy = Boolean(runs.busyThread(pipeline.id) || pipeline.status === "running");
+    const busyReason =
+      runs.busyThread(pipeline.id) || (pipeline.status === "running" ? "Pipeline is running…" : null);
+    const busy = Boolean(busyReason);
     const lastStageWithRun = [...(pipeline.stages ?? [])].reverse().find((s) => s.runId);
     const tailId = lastStageWithRun?.runId ?? pipeline.id;
     const tailChain = knownViews.length ? threadOf(tailId, knownViews) : [];
+    const followUpTurns = tailChain.slice(1);
     const root = runs.byId(pipeline.id) ?? {
       id: pipeline.id,
+      agent: pipeline.stages?.[0]?.agent ?? "agent",
       readOnly: record?.mode === "read",
     };
     const latest = tailChain.at(-1) ?? runs.byId(tailId) ?? root;
@@ -799,8 +812,9 @@ export function runsView({
       pipeline.prReviewSubmitted,
       ui.gateBusy,
       record,
-      busy,
+      busyReason,
       latest?.id ?? null,
+      followUpTurns.length ? threadKey(followUpTurns) : null,
       extrasSig,
       ui.followSending.has(pipeline.id),
     ]);
@@ -860,7 +874,8 @@ export function runsView({
       (record.state === "open" || record.state === "evicted") &&
       pipeline.status === "completed";
     if (canFollowUp) {
-      renderFollowUpFooter(root, latest, busy);
+      detailFooter.hidden = false;
+      renderFollowUpFooter(root, latest, busyReason);
     } else {
       detailFooter.hidden = true;
       ui.followBox = null;
@@ -930,6 +945,11 @@ export function runsView({
       }
       findSec.append(list);
       sections.push(findSec);
+    }
+
+    // Follow-up turns (manual follow-ups, CI fixes, PR comment fixes) sent after pipeline stages
+    for (let i = 0; i < followUpTurns.length; i++) {
+      sections.push(renderTurnSection(followUpTurns[i], i + 1));
     }
 
     detailBody.replaceChildren(...sections);

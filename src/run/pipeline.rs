@@ -901,6 +901,17 @@ impl Runner {
             .collect();
 
         let writable_pr = request.kind == WorkKind::PullRequest && request.writable_pr;
+        if writable_pr
+            && request
+                .head_branch
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+        {
+            return Err(Error::BadRequest(format!(
+                "PR #{} is missing a head branch name; sync Hub before launching writable Fix & Ready mode",
+                request.number
+            )));
+        }
         let pr_url_for_thread = request.url.clone();
         let pr_head_branch_for_thread = request.head_branch.clone();
         let pr_is_draft_for_thread = request.is_draft;
@@ -953,8 +964,13 @@ impl Runner {
             WorkKind::PullRequest => format!("pr-{} {}", draft.number, draft.title),
         };
         let stage_read_only = first_stage.read_only;
+        let skill_kind = if draft.writable_pr {
+            WorkKind::Issue
+        } else {
+            draft.kind
+        };
         let skill_task = Some(skills::for_pipeline_stage(
-            draft.kind,
+            skill_kind,
             first_stage.kind,
             stage_read_only,
         ));
@@ -1408,8 +1424,13 @@ impl Runner {
             TeamMemory::Off
         };
         let stage_read_only = stage.read_only;
+        let skill_kind = if pipeline.writable_pr {
+            WorkKind::Issue
+        } else {
+            pipeline.kind
+        };
         let skill_task = Some(skills::for_pipeline_stage(
-            pipeline.kind,
+            skill_kind,
             stage.kind,
             stage_read_only,
         ));
@@ -1524,7 +1545,7 @@ impl Runner {
             ) => lane::pr_synthesis_prompt(&task, &mem_block, &pipeline.findings),
         };
         let (skill_task, access) =
-            skills::for_pipeline_stage(pipeline.kind, stage.kind, stage.read_only);
+            skills::for_pipeline_stage(effective_kind, stage.kind, stage.read_only);
         skills::apply_to_prompt(&base, &stage.agent, skill_task, access, None)
     }
 
