@@ -7,22 +7,22 @@
 // reference `{ path, target, lines, snippet, state, reason }`, `state` "found", "outdated" or
 // "unverified".
 
-// A node's card in CSS px, at zoom 1: a label and a summary line at the page's 12 px. Fixed,
-// so a change of the code font never lays the diagram out again. Arbitrary.
-export const NODE_WIDTH = 184;
-export const NODE_HEIGHT = 54;
+// A node's card in CSS px, at zoom 1: a header row (kind icon or step badge + label) and up to
+// two wrapped summary lines. Fixed, so a change of the code font never lays the diagram out again.
+export const NODE_WIDTH = 204;
+export const NODE_HEIGHT = 68;
 
 // How far the map zooms out and in: 25% shows a 200-node diagram whole in a 1440 px window;
 // past 200% a card's text is larger than anything else on the page.
 export const ZOOM_MIN = 0.25;
 export const ZOOM_MAX = 2;
 
-// dagre's spacing, in CSS px: between nodes of one rank, between ranks, and around the
-// diagram. Top-to-bottom fits the narrow map pane beside the code without forcing heavy zoom-out.
-const SPACING = { nodesep: 28, ranksep: 48, marginx: 24, marginy: 24 };
-// Padding inside a boundary box around its laid-out children, with room at the top for its label.
-const GROUP_PAD = 16;
-const GROUP_HEADER = 30;
+// dagre's spacing, in CSS px: compact horizontally so multi-node ranks stay legible in the map
+// pane, with generous vertical rank separation for pill edge labels and curved arrows.
+const SPACING = { nodesep: 28, ranksep: 64, edgesep: 18, marginx: 24, marginy: 28 };
+// Padding inside a boundary box around its laid-out children, with room at the top for its header pill.
+const GROUP_PAD = 18;
+const GROUP_HEADER = 36;
 
 // The layout of `diagram` by `dagre` (the vendored window.dagre, ui/vendor/). The coordinates
 // are kept in `cache` by the diagram's id and the run that made it, while its shape (its
@@ -38,7 +38,7 @@ export function layoutDiagram(diagram, dagre, cache) {
   const key = `${diagram.id}:${diagram.run}`;
   const shape = JSON.stringify([
     diagram.nodes.map((node) => [node.id, node.group ?? null]),
-    diagram.edges.map((edge) => [edge.from, edge.to]),
+    diagram.edges.map((edge) => [edge.from, edge.to, edge.label ?? ""]),
   ]);
   let geometry = cache.get(key);
   if (geometry?.shape !== shape) {
@@ -58,6 +58,7 @@ export function layoutDiagram(diagram, dagre, cache) {
   const edges = diagram.edges.map((edge, index) => ({
     edge,
     points: geometry.points[index] ?? straight(byId.get(edge.from), byId.get(edge.to)),
+    labelPos: geometry.labelPos[index] ?? null,
   }));
   return { width: geometry.width, height: geometry.height, nodes, groups, edges, byId };
 }
@@ -138,7 +139,15 @@ function layoutWith(diagram, dagre) {
       if (!from || !to || from === to) return;
       if (from === edge.from && to === edge.to && card(from) && card(to)) {
         laid.set(index, String(index));
-        graph.setEdge(from, to, {}, String(index));
+        const label = edge.label ? edge.label.trim() : "";
+        const edgeAttr = label
+          ? {
+              width: Math.min(28, label.length) * 6.2 + 18,
+              height: 22,
+              labelpos: "c",
+            }
+          : {};
+        graph.setEdge(from, to, edgeAttr, String(index));
       } else {
         // Cross-boundary edge (or edge touching a boundary): add one proxy edge per ordered pair
         // so dagre ranks the boundaries and external nodes cleanly relative to each other.
@@ -172,6 +181,7 @@ function layoutWith(diagram, dagre) {
 
     const boxes = new Map();
     const routed = new Map();
+    const labelPositions = new Map();
     for (const node of members) {
       const box = graph.node(node.id);
       const x = box.x - box.width / 2;
@@ -195,21 +205,63 @@ function layoutWith(diagram, dagre) {
             pts.map((pt) => ({ x: pt.x + ox, y: pt.y + oy })),
           );
         }
+        for (const [edgeIndex, pos] of sub.labelPositions) {
+          labelPositions.set(edgeIndex, { x: pos.x + ox, y: pos.y + oy });
+        }
       }
     }
 
     for (const [edgeIndex, name] of laid) {
       const edge = diagram.edges[edgeIndex];
-      routed.set(edgeIndex, graph.edge({ v: edge.from, w: edge.to, name }).points);
+      const data = graph.edge({ v: edge.from, w: edge.to, name });
+      routed.set(edgeIndex, data.points);
+      if (Number.isFinite(data.x) && Number.isFinite(data.y)) {
+        labelPositions.set(edgeIndex, { x: data.x, y: data.y });
+      }
     }
 
     const { width, height } = graph.graph();
-    return { width, height, boxes, routed };
+    return { width, height, boxes, routed, labelPositions };
   }
 
   const root = layoutLevel(null);
   const points = diagram.edges.map((_, index) => root.routed.get(index) ?? null);
-  return { width: root.width, height: root.height, boxes: root.boxes, points };
+  const labelPos = diagram.edges.map((_, index) => root.labelPositions.get(index) ?? null);
+  return { width: root.width, height: root.height, boxes: root.boxes, points, labelPos };
+}
+
+// Wraps `text` onto at most `maxLines` lines of at most `maxChars` characters, breaking on
+// spaces when possible and ellipsising the final line when text overflows.
+export function wrapLines(text, maxChars, maxLines = 2) {
+  const clean = String(text ?? "")
+    .trim()
+    .replace(/\s+/g, " ");
+  if (!clean) return [];
+  const words = clean.split(" ");
+  const lines = [];
+  let line = "";
+  for (let i = 0; i < words.length; i += 1) {
+    const word = words[i];
+    const next = line ? `${line} ${word}` : word;
+    if (next.length <= maxChars) {
+      line = next;
+      continue;
+    }
+    if (lines.length === maxLines - 1) {
+      const rest = line ? `${line} ${words.slice(i).join(" ")}` : words.slice(i).join(" ");
+      lines.push(rest.length > maxChars ? `${rest.slice(0, maxChars - 1).trimEnd()}…` : rest);
+      return lines;
+    }
+    if (line) {
+      lines.push(line);
+      line = word.length > maxChars ? word.slice(0, maxChars) : word;
+    } else {
+      lines.push(`${word.slice(0, maxChars - 1)}…`);
+      line = "";
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
 }
 
 // The line between the centres of boxes `from` and `to`, cut where it leaves each box.
