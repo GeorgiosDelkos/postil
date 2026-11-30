@@ -7969,22 +7969,28 @@ body.resizing .hub-divider.active::after {
   background: var(--attention);
 }
 
-/* Dedicated Runs Main View */
-body.runs-mode {
+/* Dedicated Runs & Reviews Main Views */
+body.runs-mode,
+body.reviews-mode {
   grid-template-columns: var(--rail-width, 48px) minmax(0, 1fr);
 }
 
-body.runs-mode > .left-rail {
+body.runs-mode > .left-rail,
+body.reviews-mode > .left-rail {
   border-right: 0;
 }
 
 body.runs-mode > .pane,
 body.runs-mode > .divider,
-body.runs-mode .sidebar {
+body.runs-mode .sidebar,
+body.reviews-mode > .pane,
+body.reviews-mode > .divider,
+body.reviews-mode .sidebar {
   display: none;
 }
 
-.runs-view {
+.runs-view,
+.reviews-view {
   grid-column: 2;
   grid-row: 2;
   min-width: 0;
@@ -8630,4 +8636,79 @@ body.runs-mode .sidebar {
   flex: 1;
   min-width: 0;
   resize: vertical;
+}
+
+/* Dedicated Reviews Main View */
+.reviews-shell {
+  display: grid;
+  grid-template-columns: var(--reviews-list-width, 360px) 8px minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+}
+
+.reviews-list-pane,
+.reviews-detail-pane {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.reviews-sub-tabs {
+  padding-top: 2px;
+}
+
+.reviews-note-row {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.reviews-note-card {
+  flex: 1;
+  min-width: 0;
+}
+
+.reviews-note-preview {
+  font-weight: 400;
+}
+
+.reviews-quick-send {
+  flex: none;
+  align-self: center;
+}
+
+.reviews-section-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.reviews-snippet {
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+}
+
+.reviews-note-body-card {
+  padding: 12px 14px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  font-size: var(--fs-md);
+  line-height: 1.55;
+  color: var(--text-strong);
+  white-space: pre-wrap;
+}
+
+.reviews-note-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.reviews-pr-finding-row {
+  align-items: flex-start;
 }

@@ -32,6 +32,7 @@ import { notesTray } from "./notes-tray.js";
 import { pathNoteDialog } from "./path-note-dialog.js";
 import { planGateView } from "./plan-gate.js";
 import { prReviewDialog } from "./pr-review.js";
+import { reviewsView } from "./reviews-view.js";
 import { runPanel } from "./run-panel.js";
 import { runsView } from "./runs-view.js";
 import { escapeAction, foldRun, isAsk, isOpen, isResolved, sentIn } from "./run.js";
@@ -397,6 +398,7 @@ async function startLaneInCurrentRepo(payload) {
   const started = await response.json();
   hideHub();
   hideRuns();
+  hideReviews();
   tray.showTab("run");
   await Promise.all([runs.sync(), pipelineGate.sync()]);
   pipelineGate.select(started.id);
@@ -406,6 +408,7 @@ async function startLaneInCurrentRepo(payload) {
 async function focusPipelineInCurrentRepo(pipelineId, runId) {
   hideHub();
   hideRuns();
+  hideReviews();
   tray.showTab("run");
   await Promise.all([runs.sync(), pipelineGate.sync()]);
   pipelineGate.select(pipelineId);
@@ -489,6 +492,74 @@ const runsMain = runsView({
   onError: showToast,
 });
 
+const reviewsMain = reviewsView({
+  viewEl: $("reviews-view"),
+  state,
+  runs,
+  tray,
+  pipelineGate,
+  openNoteInCode: (note) => {
+    hideReviews();
+    if (note.target === "folder") {
+      showFiles();
+      files.showFolder(note.path);
+    } else {
+      code.showNote(note);
+    }
+  },
+  openFileAtLine: async (path, line) => {
+    hideReviews();
+    showCode();
+    if (line && line >= 1) {
+      await code.showAnchor({ path, target: "lines", lines: { start: line, end: line } });
+    } else {
+      await code.openFile(path);
+    }
+  },
+  openRunInRuns: (runId) => {
+    runsMain.selectRun(runId);
+    showRuns();
+  },
+  openPipelineInRuns: (pipelineId) => {
+    runsMain.selectPipeline(pipelineId);
+    showRuns();
+  },
+  showChanges: (from, to) => {
+    hideReviews();
+    showChangesAt(from, to, null);
+  },
+  openMemory: (id) => memoryDetail.open(id),
+  editNote,
+  resolveNote: (note) => changeNote("resolve", note),
+  reopenNote: (note) => changeNote("reopen", note),
+  deleteNote,
+  rememberNote: (note) =>
+    remember.open({ note: note.id, where: `${note.id} · ${fullPlace(note)}`, body: note.body }),
+  makeNoteFromAsk: makeNote,
+  createNoteFromFinding: async (finding) => {
+    const prefix = finding.line ? `Line ${finding.line}: ` : "";
+    const fix = finding.fix ? `\n\nSuggested fix: ${finding.fix}` : "";
+    const err = await addPathNote(finding.path, "file", `${prefix}${finding.text}${fix}`);
+    if (!err) showToast(`Created note on ${finding.path}`);
+    return err;
+  },
+  sendNoteAlone: (note, { review }) => {
+    if (review || !state.settings?.agent?.name) hideReviews();
+    return tray.sendAlone(note, { review });
+  },
+  openSendInWorkspace: () => {
+    hideReviews();
+    tray.openSend();
+  },
+  reviewers: () => (state.settings?.reviewers ?? []).map((slot) => formatSlot(slot)),
+  openWorkspace: () => hideReviews(),
+  onPrSubmitted: (message) => {
+    showToast(message);
+    void pipelineGate.sync();
+  },
+  onError: showToast,
+});
+
 function updateRunsBadge() {
   const dot = $("runs-badge-dot");
   if (!dot) return;
@@ -499,23 +570,39 @@ function updateRunsBadge() {
   dot.classList.toggle("live", attentionCount === 0 && liveCount > 0);
 }
 
+function updateReviewsBadge() {
+  const dot = $("reviews-badge-dot");
+  if (!dot) return;
+  const { openNotesCount, pendingPrCount } = reviewsMain.badgeState();
+  const visible = state.projectOpen && (openNotesCount > 0 || pendingPrCount > 0);
+  dot.hidden = !visible;
+  dot.classList.toggle("attention", pendingPrCount > 0);
+  dot.classList.toggle("live", pendingPrCount === 0 && openNotesCount > 0);
+}
+
 runs.onRender(() => {
   runsMain.render();
+  reviewsMain.render();
   updateRunsBadge();
+  updateReviewsBadge();
 });
 pipelineGate.onChange(() => {
   runsMain.render();
+  reviewsMain.render();
   updateRunsBadge();
+  updateReviewsBadge();
 });
 
 function showHub() {
   leaveFocus();
   welcome.hide();
   runsMain.hide();
+  reviewsMain.hide();
   hub.show();
   $("toggle-hub").setAttribute("aria-pressed", "true");
   $("toggle-files").setAttribute("aria-pressed", "false");
   $("toggle-runs").setAttribute("aria-pressed", "false");
+  $("toggle-reviews").setAttribute("aria-pressed", "false");
   $("toggle-map").setAttribute("aria-pressed", "false");
 }
 
@@ -523,7 +610,7 @@ function hideHub() {
   hubPickPending = false;
   hub.hide();
   $("toggle-hub").setAttribute("aria-pressed", "false");
-  if (state.projectOpen && !runsMain.isShown()) {
+  if (state.projectOpen && !runsMain.isShown() && !reviewsMain.isShown()) {
     $("toggle-files").setAttribute("aria-pressed", String(filesOpen));
     $("toggle-map").setAttribute("aria-pressed", String(mapMode.open));
   }
@@ -538,10 +625,12 @@ function showRuns() {
   welcome.hide();
   hubPickPending = false;
   hub.hide();
+  reviewsMain.hide();
   runsMain.show();
   $("toggle-hub").setAttribute("aria-pressed", "false");
   $("toggle-files").setAttribute("aria-pressed", "false");
   $("toggle-runs").setAttribute("aria-pressed", "true");
+  $("toggle-reviews").setAttribute("aria-pressed", "false");
   $("toggle-map").setAttribute("aria-pressed", "false");
 }
 
@@ -549,7 +638,35 @@ function hideRuns() {
   if (!runsMain.isShown()) return;
   runsMain.hide();
   $("toggle-runs").setAttribute("aria-pressed", "false");
-  if (state.projectOpen && !hub.isShown()) {
+  if (state.projectOpen && !hub.isShown() && !reviewsMain.isShown()) {
+    $("toggle-files").setAttribute("aria-pressed", String(filesOpen));
+    $("toggle-map").setAttribute("aria-pressed", String(mapMode.open));
+  }
+}
+
+function showReviews() {
+  if (!state.projectOpen) {
+    void openWorkspaceFromHub({ targetView: "reviews" });
+    return;
+  }
+  leaveFocus();
+  welcome.hide();
+  hubPickPending = false;
+  hub.hide();
+  runsMain.hide();
+  reviewsMain.show();
+  $("toggle-hub").setAttribute("aria-pressed", "false");
+  $("toggle-files").setAttribute("aria-pressed", "false");
+  $("toggle-runs").setAttribute("aria-pressed", "false");
+  $("toggle-reviews").setAttribute("aria-pressed", "true");
+  $("toggle-map").setAttribute("aria-pressed", "false");
+}
+
+function hideReviews() {
+  if (!reviewsMain.isShown()) return;
+  reviewsMain.hide();
+  $("toggle-reviews").setAttribute("aria-pressed", "false");
+  if (state.projectOpen && !hub.isShown() && !runsMain.isShown()) {
     $("toggle-files").setAttribute("aria-pressed", String(filesOpen));
     $("toggle-map").setAttribute("aria-pressed", String(mapMode.open));
   }
@@ -562,8 +679,11 @@ async function openWorkspaceFromHub({ openMap = false, targetView = null } = {})
     hideHub();
     if (targetView === "runs") {
       showRuns();
+    } else if (targetView === "reviews") {
+      showReviews();
     } else {
       hideRuns();
+      hideReviews();
       if (openMap) setMapOpen(true);
       else setFilesOpen(true);
     }
@@ -599,6 +719,15 @@ $("toggle-runs").addEventListener("click", () => {
     hideRuns();
   } else {
     showRuns();
+  }
+});
+
+$("toggle-reviews").addEventListener("click", () => {
+  if (welcome.isShown()) return;
+  if (reviewsMain.isShown()) {
+    hideReviews();
+  } else {
+    showReviews();
   }
 });
 
@@ -639,6 +768,8 @@ function redrawNotes() {
   files.render();
   code.redecorate();
   runsMain.render();
+  reviewsMain.render();
+  updateReviewsBadge();
 }
 
 // Rebuilds the lookups derived from `state.notes`. Lost notes are counted but not drawn on the
@@ -876,11 +1007,17 @@ window.addEventListener("keydown", (event) => {
     event.preventDefault();
     hideHub();
     hideRuns();
+    hideReviews();
     return;
   }
   if (event.metaKey && event.key === "3") {
     event.preventDefault();
     showRuns();
+    return;
+  }
+  if (event.metaKey && event.key === "4") {
+    event.preventDefault();
+    showReviews();
     return;
   }
   if (hub.isShown()) {
@@ -891,6 +1028,11 @@ window.addEventListener("keydown", (event) => {
     const typing = event.target.matches("input, textarea");
     if (!typing && runs.keydown(event)) return;
     if (event.key === "Escape" && !typing && state.projectOpen) hideRuns();
+    return;
+  }
+  if (reviewsMain.isShown()) {
+    const typing = event.target.matches("input, textarea");
+    if (event.key === "Escape" && !typing && state.projectOpen) hideReviews();
     return;
   }
   if (welcome.isShown()) {
@@ -973,7 +1115,11 @@ let voiceHandled = false;
 
 function currentVoiceContext() {
   const projectOpen =
-    state.projectOpen && !welcome.isShown() && !hub.isShown() && !runsMain.isShown();
+    state.projectOpen &&
+    !welcome.isShown() &&
+    !hub.isShown() &&
+    !runsMain.isShown() &&
+    !reviewsMain.isShown();
   const dialogOpen = Boolean(document.querySelector("dialog[open]"));
   const latestRun = projectOpen ? runs.run() : null;
   const hasSnapshot = Boolean(
@@ -1222,6 +1368,7 @@ function guardDraft(action) {
     for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
     hideHub();
     hideRuns();
+    hideReviews();
     welcome.hide();
     showMap();
     map.holdDraft(action);
@@ -1232,6 +1379,7 @@ function guardDraft(action) {
   for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
   hideHub();
   hideRuns();
+  hideReviews();
   welcome.hide();
   const label = state.composer.node.querySelector(".composer-label");
   const draft =
@@ -1306,6 +1454,8 @@ async function refresh() {
   if (file) code.showFile(path, file, { keepView: true });
   else indexNotes();
   tray.render();
+  reviewsMain.render();
+  updateReviewsBadge();
   if (filesChanged || countsChanged) files.render();
 }
 
@@ -1393,6 +1543,7 @@ window.postil = {
     }
     hideHub();
     hideRuns();
+    hideReviews();
     welcome.requestProject("api/open", path);
   },
   menu: (command) => {
@@ -1406,6 +1557,7 @@ window.postil = {
     } else if (command === "switch-project") {
       hideHub();
       hideRuns();
+      hideReviews();
       welcome.show();
     } else if (command === "go-to-file") goToFile();
     else if (command === "settings") {
@@ -1461,7 +1613,15 @@ window.postil = {
 // The pill shows only in focus mode, by CSS: no code path can leave it behind. Every way out
 // goes through `leaveFocus`.
 function toggleFocus() {
-  if (welcome.isShown() || hub.isShown() || runsMain.isShown() || !state.projectOpen) return;
+  if (
+    welcome.isShown() ||
+    hub.isShown() ||
+    runsMain.isShown() ||
+    reviewsMain.isShown() ||
+    !state.projectOpen
+  ) {
+    return;
+  }
   if (inFocus()) {
     leaveFocus();
     return;
@@ -1525,8 +1685,9 @@ function toggleFiles() {
     void openWorkspaceFromHub({ openMap: false });
     return;
   }
-  if (runsMain.isShown()) {
+  if (runsMain.isShown() || reviewsMain.isShown()) {
     hideRuns();
+    hideReviews();
     setFilesOpen(true);
     return;
   }
@@ -1553,8 +1714,9 @@ function toggleMap() {
     void openWorkspaceFromHub({ openMap: true });
     return;
   }
-  if (runsMain.isShown()) {
+  if (runsMain.isShown() || reviewsMain.isShown()) {
     hideRuns();
+    hideReviews();
     setMapOpen(true);
     return;
   }
@@ -1590,8 +1752,9 @@ $("toggle-map").addEventListener("click", () => {
     void openWorkspaceFromHub({ openMap: true });
     return;
   }
-  if (runsMain.isShown()) {
+  if (runsMain.isShown() || reviewsMain.isShown()) {
     hideRuns();
+    hideReviews();
     setMapOpen(true);
     return;
   }
@@ -1670,6 +1833,7 @@ function goToFile() {
   if (welcome.isShown() || !state.projectOpen) return;
   if (hub.isShown()) hideHub();
   if (runsMain.isShown()) hideRuns();
+  if (reviewsMain.isShown()) hideReviews();
   // The filter is in the file list, which focus mode or a collapsed drawer hides.
   showFiles();
   filterEl.focus();
@@ -1785,6 +1949,7 @@ async function start() {
   if (notes) applyNotes(notes);
   files.render();
   tray.render();
+  updateReviewsBadge();
   if (analysis) {
     await map.applyAnalysis(analysis).catch((error) => showToast(String(error)));
   }
@@ -1796,6 +1961,7 @@ async function start() {
     sessionStorage.removeItem(PENDING_VIEW_KEY);
     if (pendingView === "map") setMapOpen(true);
     else if (pendingView === "runs") showRuns();
+    else if (pendingView === "reviews") showReviews();
   }
 
   const pendingRaw = sessionStorage.getItem(PENDING_LANE_KEY);

@@ -1,0 +1,164 @@
+// Pure state, filtering, summary, and pane-layout rules for the dedicated Reviews main view.
+// Kept free of DOM globals so `node --test ui/reviews-overview.test.js` runs them directly.
+
+import { fullPlace, shortPlace } from "./note-place.js";
+import { groupNotes, latestOfThreads, reviewOf } from "./status.js";
+
+export const REVIEWS_PANE_DEFAULTS = { list: 360 };
+export const REVIEWS_PANE_LIMITS = { list: [260, 540] };
+export const REVIEWS_DETAIL_MIN = 420;
+const REVIEWS_DIVIDER_WIDTH = 8;
+
+const clamp = (value, [min, max]) => Math.min(Math.max(value, min), max);
+
+export function fitReviewsPanes(layout, totalWidth) {
+  const raw = Number.isFinite(layout?.list) ? layout.list : REVIEWS_PANE_DEFAULTS.list;
+  let list = clamp(raw, REVIEWS_PANE_LIMITS.list);
+  const maxList = Math.max(
+    REVIEWS_PANE_LIMITS.list[0],
+    totalWidth - REVIEWS_DIVIDER_WIDTH - REVIEWS_DETAIL_MIN,
+  );
+  list = Math.min(list, maxList);
+  return { list: Math.round(list) };
+}
+
+export function dragReviewsPane(layout, localX, totalWidth) {
+  const fitted = fitReviewsPanes({ list: localX - REVIEWS_DIVIDER_WIDTH / 2 }, totalWidth);
+  return { ...layout, list: fitted.list };
+}
+
+export function stepReviewsPane(layout, delta, totalWidth) {
+  const current = fitReviewsPanes(layout, totalWidth).list;
+  return fitReviewsPanes({ list: current + delta }, totalWidth);
+}
+
+export function resetReviewsPane() {
+  return { ...REVIEWS_PANE_DEFAULTS };
+}
+
+// Collects every root run thread that has a peer review, newest first.
+export function collectReviewRuns({ knownViews = [] }) {
+  const latests = latestOfThreads(knownViews);
+  const roots = knownViews
+    .filter((v) => !v.review && !v.followUp && !v.analysis && !v.remember)
+    .sort((a, b) => Number(b.id.slice(1)) - Number(a.id.slice(1)));
+
+  const items = [];
+  for (const root of roots) {
+    const review = reviewOf(root.id, knownViews);
+    if (!review) continue;
+    const latest = latests.get(root.id) ?? root;
+    items.push({
+      id: root.id,
+      root,
+      latest,
+      review,
+      findingsCount: review.findings?.length ?? 0,
+    });
+  }
+  return items;
+}
+
+export function collectPrPipelines(pipelines = []) {
+  return pipelines.filter((p) => p.kind === "pullRequest");
+}
+
+export function collectReviewSummary({ notes = [], statusOf, reviewRuns = [], prPipelines = [] }) {
+  const groups = groupNotes(notes, statusOf);
+  const runFindings = reviewRuns.reduce((sum, item) => sum + item.findingsCount, 0);
+  const prFindings = prPipelines.reduce((sum, p) => sum + (p.findings?.length ?? 0), 0);
+  const pendingPrCount = prPipelines.filter((p) => !p.prReviewSubmitted).length;
+  return {
+    totalNotes: notes.length,
+    openCount: groups.open.length,
+    inRunCount: groups.inRun.length,
+    doneCount: groups.done.length,
+    resolvedCount: groups.resolved.length,
+    reviewRunsCount: reviewRuns.length,
+    findingsCount: runFindings + prFindings,
+    prCount: prPipelines.length,
+    pendingPrCount,
+  };
+}
+
+export function filterReviews({
+  notes = [],
+  statusOf,
+  reviewRuns = [],
+  prPipelines = [],
+  category = "all",
+  noteFilter = "all",
+  query = "",
+}) {
+  const needle = query.trim().toLowerCase();
+
+  const matchesNote = (note) => {
+    if (category === "agent" || category === "prs") return false;
+    const status = statusOf(note);
+    if (noteFilter === "open" && status.kind !== "open") return false;
+    if (noteFilter === "inRun" && !["starting", "working", "needs"].includes(status.kind)) {
+      return false;
+    }
+    if (noteFilter === "resolved" && status.kind !== "resolved") return false;
+    if (
+      noteFilter === "done" &&
+      ["open", "starting", "working", "needs", "resolved"].includes(status.kind)
+    ) {
+      return false;
+    }
+    if (!needle) return true;
+    const haystack = [
+      note.id,
+      note.path,
+      shortPlace(note),
+      fullPlace(note),
+      note.body,
+      status.label,
+      note.intent ?? "change",
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(needle);
+  };
+
+  const matchesReviewRun = (item) => {
+    if (category === "notes" || category === "prs") return false;
+    if (!needle) return true;
+    const haystack = [
+      item.id,
+      item.root.agent,
+      ...(item.root.notes ?? []),
+      ...(item.review.findings ?? []).map((f) => `${f.id} ${f.path ?? ""} ${f.text}`),
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(needle);
+  };
+
+  const matchesPr = (pipeline) => {
+    if (category === "notes" || category === "agent") return false;
+    if (!needle) return true;
+    const haystack = [
+      pipeline.id,
+      `#${pipeline.number}`,
+      pipeline.title,
+      pipeline.lane,
+      pipeline.status,
+      ...(pipeline.findings ?? []).map((f) => `${f.id} ${f.path ?? ""} ${f.text}`),
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(needle);
+  };
+
+  const filteredNotes = notes.filter(matchesNote);
+  return {
+    noteGroups: groupNotes(filteredNotes, statusOf),
+    notes: filteredNotes,
+    reviewRuns: reviewRuns.filter(matchesReviewRun),
+    prPipelines: prPipelines.filter(matchesPr),
+  };
+}

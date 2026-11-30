@@ -34,6 +34,13 @@
         </svg>
         <span class="activity-badge-dot" id="runs-badge-dot" hidden></span>
       </button>
+      <button type="button" class="activity-btn" id="toggle-reviews" aria-pressed="false" aria-controls="reviews-view" aria-label="Reviews" title="Reviews (⌘4)">
+        <svg class="activity-glyph" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M3 3.25h10a1.25 1.25 0 0 1 1.25 1.25v6a1.25 1.25 0 0 1-1.25 1.25H6.75L3.75 14v-2.25H3A1.25 1.25 0 0 1 1.75 10.5v-6A1.25 1.25 0 0 1 3 3.25Z"/>
+          <path d="M5.25 7.5 7 9.25 10.75 5.75"/>
+        </svg>
+        <span class="activity-badge-dot" id="reviews-badge-dot" hidden></span>
+      </button>
       <button type="button" class="activity-btn activity-btn-map" id="toggle-map" aria-pressed="false" aria-controls="map" aria-label="Map" title="Map (⇧⌘M)">
         <svg class="activity-glyph" viewBox="0 0 16 16" aria-hidden="true">
           <rect x="2" y="2.5" width="4.5" height="3.5" rx="1"/>
@@ -130,6 +137,7 @@
 
 <section class="hub" id="hub" aria-label="Agentic Hub" hidden></section>
 <section class="runs-view" id="runs-view" aria-label="Runs" hidden></section>
+<section class="reviews-view" id="reviews-view" aria-label="Reviews" hidden></section>
 
 <section class="welcome" id="welcome" aria-labelledby="welcome-title" hidden>
   <div class="drag-strip" data-drag></div>

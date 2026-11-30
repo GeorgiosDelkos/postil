@@ -1,0 +1,1335 @@
+// The dedicated Reviews main view: a full-canvas 2-pane review workspace bringing together
+// margin notes, agent peer-review findings, and PR review pipelines with inline editing,
+// code navigation, note creation from findings, and GitHub PR review submission.
+//
+// Builds its 2-pane shell and search input once so live run updates never drop focus,
+// caret position, inline note edits, PR review drafts, or scroll offsets.
+
+import { fillMarkdown } from "./dialog-parts.js";
+import { actOnSecondClick, agentLogoIcon, el, postilCheckbox, statusIcon, uiIcon } from "./dom.js";
+import { laneLabel } from "./hub.js";
+import { fullPlace } from "./note-place.js";
+import { BIG_STEP, STEP } from "./panes.js";
+import {
+  REVIEWS_PANE_DEFAULTS,
+  collectPrPipelines,
+  collectReviewRuns,
+  collectReviewSummary,
+  dragReviewsPane,
+  filterReviews,
+  fitReviewsPanes,
+  resetReviewsPane,
+  stepReviewsPane,
+} from "./reviews-overview.js";
+import { isAsk, isResolved, statusLine, statusWord, waitsToSend } from "./run.js";
+import {
+  agentSaid,
+  changedFiles,
+  fileStats,
+  noteHistory,
+  replyShown,
+  reviewKey,
+} from "./status.js";
+
+const REVIEWS_LAYOUT_KEY = "postil.reviews.layout";
+
+const CATEGORIES = [
+  { id: "all", label: "All" },
+  { id: "notes", label: "Notes" },
+  { id: "agent", label: "Agent Reviews" },
+  { id: "prs", label: "PR Reviews" },
+];
+
+const NOTE_FILTERS = [
+  { id: "all", label: "All statuses" },
+  { id: "open", label: "Open" },
+  { id: "inRun", label: "In run" },
+  { id: "done", label: "Done" },
+  { id: "resolved", label: "Resolved" },
+];
+
+function loadReviewsLayout() {
+  try {
+    const raw = localStorage.getItem(REVIEWS_LAYOUT_KEY);
+    if (!raw) return { ...REVIEWS_PANE_DEFAULTS };
+    const parsed = JSON.parse(raw);
+    const list = Number(parsed?.list);
+    return { list: Number.isFinite(list) ? list : REVIEWS_PANE_DEFAULTS.list };
+  } catch {
+    return { ...REVIEWS_PANE_DEFAULTS };
+  }
+}
+
+function saveReviewsLayout(layout) {
+  try {
+    localStorage.setItem(REVIEWS_LAYOUT_KEY, JSON.stringify(layout));
+  } catch {
+    // Ignore storage quota / privacy mode errors.
+  }
+}
+
+function hasBeforeSnapshot(run) {
+  return Boolean(
+    run?.entries?.some((entry) => entry.kind === "snapshot" && entry.point === "before"),
+  );
+}
+
+export function reviewsView({
+  viewEl,
+  state,
+  runs,
+  tray,
+  pipelineGate,
+  openNoteInCode,
+  openFileAtLine,
+  openRunInRuns,
+  openPipelineInRuns,
+  showChanges,
+  openMemory,
+  editNote,
+  resolveNote,
+  reopenNote,
+  deleteNote,
+  rememberNote,
+  makeNoteFromAsk,
+  createNoteFromFinding,
+  sendNoteAlone,
+  openSendInWorkspace,
+  reviewers,
+  openWorkspace,
+  onPrSubmitted,
+  onError,
+}) {
+  const ui = {
+    shown: false,
+    category: "all",
+    noteFilter: "all",
+    query: "",
+    // `{ kind: "note" | "agent" | "pr", id: string } | null`
+    selected: null,
+    layout: loadReviewsLayout(),
+    dom: null,
+    listDigest: null,
+    detailDigest: null,
+    // Inline note edit state: `{ noteId, text, saving } | null`
+    editing: null,
+    // Inline PR review draft state keyed by pipeline id
+    prDrafts: new Map(),
+    prSubmitting: new Set(),
+    prErrors: new Map(),
+  };
+
+  function ensureShell() {
+    if (ui.dom) return;
+
+    const shell = el("div", "reviews-shell");
+
+    // Left pane: summary strip, filters, search, grouped review queue
+    const listPane = el("section", "pane reviews-list-pane");
+    const listHeader = el("header", "pane-header");
+    listHeader.setAttribute("data-drag", "");
+    const listTitle = el("span", "hub-pane-title", "Reviews");
+    const listHeaderRight = el("div", "runs-header-right");
+    const listMeta = el("span", "meta");
+    const sendOpenBtn = el("button", "button primary", "Send open…");
+    sendOpenBtn.type = "button";
+    sendOpenBtn.hidden = true;
+    sendOpenBtn.addEventListener("click", () => openSendInWorkspace());
+    listHeaderRight.append(listMeta, sendOpenBtn);
+    listHeader.append(listTitle, listHeaderRight);
+
+    const summaryBar = el("div", "runs-summary-strip");
+    const filterBar = el("div", "runs-filter-bar");
+
+    const catTabs = el("div", "runs-filter-tabs");
+    const catButtons = new Map();
+    for (const item of CATEGORIES) {
+      const btn = el("button", "runs-filter-btn", item.label);
+      btn.type = "button";
+      btn.addEventListener("click", () => {
+        ui.category = item.id;
+        syncFilterControls();
+        ui.listDigest = null;
+        render();
+      });
+      catButtons.set(item.id, btn);
+      catTabs.append(btn);
+    }
+
+    const noteStatusTabs = el("div", "runs-filter-tabs reviews-sub-tabs");
+    const noteFilterButtons = new Map();
+    for (const item of NOTE_FILTERS) {
+      const btn = el("button", "runs-filter-btn", item.label);
+      btn.type = "button";
+      btn.addEventListener("click", () => {
+        ui.noteFilter = item.id;
+        syncFilterControls();
+        ui.listDigest = null;
+        render();
+      });
+      noteFilterButtons.set(item.id, btn);
+      noteStatusTabs.append(btn);
+    }
+
+    const searchInput = el("input", "field runs-search");
+    searchInput.type = "search";
+    searchInput.placeholder = "Filter by file, note, finding, PR…";
+    searchInput.setAttribute("aria-label", "Filter reviews");
+    searchInput.addEventListener("input", () => {
+      ui.query = searchInput.value;
+      ui.listDigest = null;
+      render();
+    });
+
+    filterBar.append(catTabs, noteStatusTabs, searchInput);
+
+    const listBody = el("div", "runs-list-body");
+    listPane.append(listHeader, summaryBar, filterBar, listBody);
+
+    // Resizable divider
+    const divider = el("div", "hub-divider");
+    divider.setAttribute("role", "separator");
+    divider.setAttribute("aria-orientation", "vertical");
+    divider.setAttribute("aria-label", "Reviews list width");
+    divider.tabIndex = 0;
+    divider.title = "Drag to resize · double-click to reset";
+    divider.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      divider.classList.add("active");
+      document.body.classList.add("resizing");
+      const onMove = (moveEvent) => {
+        const rect = shell.getBoundingClientRect();
+        ui.layout = dragReviewsPane(ui.layout, moveEvent.clientX - rect.left, rect.width);
+        applyLayout();
+      };
+      const onUp = () => {
+        divider.classList.remove("active");
+        document.body.classList.remove("resizing");
+        saveReviewsLayout(ui.layout);
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
+    divider.addEventListener("dblclick", () => {
+      ui.layout = resetReviewsPane();
+      applyLayout();
+      saveReviewsLayout(ui.layout);
+    });
+    divider.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      const step = event.shiftKey ? BIG_STEP : STEP;
+      const delta = event.key === "ArrowRight" ? step : -step;
+      const rect = shell.getBoundingClientRect();
+      ui.layout = stepReviewsPane(ui.layout, delta, rect.width);
+      applyLayout();
+      saveReviewsLayout(ui.layout);
+    });
+
+    // Right pane: detail inspector
+    const detailPane = el("section", "pane reviews-detail-pane");
+    const detailHeader = el("header", "pane-header runs-detail-header");
+    detailHeader.setAttribute("data-drag", "");
+    const detailBody = el("div", "runs-detail-body");
+    detailPane.append(detailHeader, detailBody);
+
+    shell.append(listPane, divider, detailPane);
+    viewEl.replaceChildren(shell);
+
+    ui.dom = {
+      shell,
+      listMeta,
+      sendOpenBtn,
+      summaryBar,
+      catButtons,
+      noteStatusTabs,
+      noteFilterButtons,
+      searchInput,
+      listBody,
+      detailHeader,
+      detailBody,
+    };
+    syncFilterControls();
+    applyLayout();
+  }
+
+  function syncFilterControls() {
+    if (!ui.dom) return;
+    for (const [id, btn] of ui.dom.catButtons) {
+      btn.classList.toggle("active", ui.category === id);
+      btn.setAttribute("aria-pressed", String(ui.category === id));
+    }
+    const showNoteSub = ui.category === "all" || ui.category === "notes";
+    ui.dom.noteStatusTabs.hidden = !showNoteSub;
+    for (const [id, btn] of ui.dom.noteFilterButtons) {
+      btn.classList.toggle("active", ui.noteFilter === id);
+      btn.setAttribute("aria-pressed", String(ui.noteFilter === id));
+    }
+  }
+
+  function applyLayout() {
+    if (!ui.dom) return;
+    const width = ui.dom.shell.getBoundingClientRect().width || window.innerWidth - 48;
+    const fitted = fitReviewsPanes(ui.layout, width);
+    ui.dom.shell.style.setProperty("--reviews-list-width", `${fitted.list}px`);
+  }
+
+  window.addEventListener("resize", () => {
+    if (ui.shown) applyLayout();
+  });
+
+  function gatherData() {
+    const notes = state.notes;
+    const liveRuns = runs.liveRuns();
+    const cards = new Map(notes.map((n) => [n.id, tray.cardOf(n, liveRuns)]));
+    const statusOf = (note) => cards.get(note.id).status;
+    const reviewRuns = collectReviewRuns({ knownViews: runs.knownViews() });
+    const prPipelines = collectPrPipelines(pipelineGate.pipelines());
+    const summary = collectReviewSummary({ notes, statusOf, reviewRuns, prPipelines });
+    return { notes, cards, statusOf, reviewRuns, prPipelines, summary };
+  }
+
+  function resolveSelection(filtered, all) {
+    if (ui.selected?.kind === "note") {
+      if (all.notes.some((n) => n.id === ui.selected.id)) return ui.selected;
+    } else if (ui.selected?.kind === "agent") {
+      if (all.reviewRuns.some((r) => r.id === ui.selected.id)) return ui.selected;
+    } else if (ui.selected?.kind === "pr") {
+      if (all.prPipelines.some((p) => p.id === ui.selected.id)) return ui.selected;
+    }
+    if (filtered.prPipelines.length > 0) return { kind: "pr", id: filtered.prPipelines[0].id };
+    if (filtered.reviewRuns.length > 0) return { kind: "agent", id: filtered.reviewRuns[0].id };
+    if (filtered.noteGroups.inRun.length > 0) {
+      return { kind: "note", id: filtered.noteGroups.inRun[0].id };
+    }
+    if (filtered.noteGroups.open.length > 0) {
+      return { kind: "note", id: filtered.noteGroups.open[0].id };
+    }
+    if (filtered.notes.length > 0) return { kind: "note", id: filtered.notes[0].id };
+    return null;
+  }
+
+  function render() {
+    if (!ui.shown) return;
+    ensureShell();
+    const data = gatherData();
+    const filtered = filterReviews({
+      notes: data.notes,
+      statusOf: data.statusOf,
+      reviewRuns: data.reviewRuns,
+      prPipelines: data.prPipelines,
+      category: ui.category,
+      noteFilter: ui.noteFilter,
+      query: ui.query,
+    });
+    ui.selected = resolveSelection(filtered, data);
+
+    renderListPane(data, filtered);
+    renderDetailPane(data);
+  }
+
+  function selectItem(kind, id) {
+    if (ui.editing && (kind !== "note" || ui.editing.noteId !== id)) {
+      ui.editing = null;
+    }
+    ui.selected = { kind, id };
+    ui.listDigest = null;
+    ui.detailDigest = null;
+    render();
+  }
+
+  function renderListPane(data, filtered) {
+    const { listMeta, sendOpenBtn, summaryBar, listBody } = ui.dom;
+    const { summary, cards } = data;
+    const sendableOpen = data.notes.filter(waitsToSend).length;
+    sendOpenBtn.hidden = !(state.projectOpen && sendableOpen > 0 && !runs.full());
+    sendOpenBtn.textContent = sendableOpen === 1 ? "Send 1 open…" : `Send ${sendableOpen} open…`;
+
+    listMeta.textContent = `${summary.totalNotes} notes · ${summary.findingsCount} findings`;
+
+    const listDigest = JSON.stringify([
+      ui.category,
+      ui.noteFilter,
+      ui.query,
+      ui.selected,
+      summary,
+      sendableOpen,
+      runs.full(),
+      filtered.prPipelines.map((p) => [
+        p.id,
+        p.status,
+        p.lane,
+        p.number,
+        p.title,
+        p.findings?.length ?? 0,
+        Boolean(p.prReviewSubmitted),
+      ]),
+      filtered.reviewRuns.map((r) => [r.id, r.root.agent, r.findingsCount, reviewKey(r.review)]),
+      filtered.notes.map((n) => cards.get(n.id)),
+    ]);
+    if (listDigest === ui.listDigest) return;
+    ui.listDigest = listDigest;
+
+    // Summary stats
+    const stats = [
+      {
+        label: "Open",
+        value: String(summary.openCount),
+        tone: summary.openCount > 0 ? "accent" : "idle",
+        active: ui.category === "notes" && ui.noteFilter === "open",
+        onClick: () => {
+          ui.category = "notes";
+          ui.noteFilter = "open";
+        },
+      },
+      {
+        label: "In Run",
+        value: String(summary.inRunCount),
+        tone: summary.inRunCount > 0 ? "busy" : "idle",
+        active: ui.category === "notes" && ui.noteFilter === "inRun",
+        onClick: () => {
+          ui.category = "notes";
+          ui.noteFilter = "inRun";
+        },
+      },
+      {
+        label: "Findings",
+        value: String(summary.findingsCount),
+        tone: summary.findingsCount > 0 ? "attention" : "idle",
+        active: ui.category === "agent",
+        onClick: () => {
+          ui.category = "agent";
+        },
+      },
+      {
+        label: "PR Reviews",
+        value: String(summary.prCount),
+        tone: summary.pendingPrCount > 0 ? "accent" : "idle",
+        active: ui.category === "prs",
+        onClick: () => {
+          ui.category = "prs";
+        },
+      },
+    ];
+    summaryBar.replaceChildren(
+      ...stats.map((stat) => {
+        const btn = el("button", `runs-stat tone-${stat.tone}`);
+        btn.type = "button";
+        btn.classList.toggle("active", stat.active);
+        btn.append(
+          el("span", "runs-stat-value", stat.value),
+          el("span", "runs-stat-label", stat.label),
+        );
+        btn.addEventListener("click", () => {
+          stat.onClick();
+          syncFilterControls();
+          ui.listDigest = null;
+          render();
+        });
+        return btn;
+      }),
+    );
+
+    const children = [];
+
+    // PR Reviews
+    if (filtered.prPipelines.length > 0) {
+      children.push(el("div", "runs-section-head", `PR Reviews · ${filtered.prPipelines.length}`));
+      for (const pr of filtered.prPipelines) {
+        children.push(renderPrCard(pr));
+      }
+    }
+
+    // Agent Peer Reviews
+    if (filtered.reviewRuns.length > 0) {
+      children.push(
+        el("div", "runs-section-head", `Agent Peer Reviews · ${filtered.reviewRuns.length}`),
+      );
+      for (const item of filtered.reviewRuns) {
+        children.push(renderAgentReviewCard(item));
+      }
+    }
+
+    // Margin Notes (grouped)
+    const { noteGroups } = filtered;
+    const appendNoteGroup = (title, items) => {
+      if (!items.length) return;
+      children.push(el("div", "runs-section-head", `${title} · ${items.length}`));
+      for (const note of items) {
+        children.push(renderNoteListCard(note, cards.get(note.id)));
+      }
+    };
+    appendNoteGroup("In Run", noteGroups.inRun);
+    appendNoteGroup("Open Notes", noteGroups.open);
+    appendNoteGroup("Done", noteGroups.done);
+    appendNoteGroup("Resolved", noteGroups.resolved);
+
+    if (children.length === 0) {
+      const empty = el("div", "runs-empty-list");
+      const msg =
+        ui.query.trim() || ui.category !== "all" || ui.noteFilter !== "all"
+          ? "No reviews or notes match this filter."
+          : "No notes or reviews yet. Select lines in Files and press c to write a margin note.";
+      empty.append(el("p", "empty", msg));
+      if (!ui.query.trim() && ui.category === "all" && ui.noteFilter === "all") {
+        const actions = el("div", "runs-empty-actions");
+        const toCode = el("button", "button primary", "Go to Files");
+        toCode.type = "button";
+        toCode.addEventListener("click", openWorkspace);
+        actions.append(toCode);
+        empty.append(actions);
+      }
+      children.push(empty);
+    }
+
+    listBody.replaceChildren(...children);
+  }
+
+  function renderPrCard(pr) {
+    const selected = ui.selected?.kind === "pr" && ui.selected.id === pr.id;
+    const card = el("button", `runs-card${selected ? " selected" : ""}`);
+    card.type = "button";
+    const top = el("div", "runs-card-top");
+    const left = el("span", "runs-card-id-group");
+    left.append(
+      uiIcon("pr", "hub-meta-icon"),
+      el("span", "run-id", `PR #${pr.number}`),
+      el("span", `hub-lane-chip lane-${pr.lane}`, laneLabel(pr.lane)),
+    );
+    const right = el("span", "runs-card-right");
+    const findingsCount = pr.findings?.length ?? 0;
+    right.append(
+      el("span", "meta", findingsCount === 1 ? "1 finding" : `${findingsCount} findings`),
+    );
+    if (pr.prReviewSubmitted) {
+      right.append(el("span", "run-entry-status tone-done", "Submitted"));
+    }
+    top.append(left, right);
+    card.append(top, el("div", "runs-card-title", pr.title));
+    card.addEventListener("click", () => selectItem("pr", pr.id));
+    return card;
+  }
+
+  function renderAgentReviewCard(item) {
+    const selected = ui.selected?.kind === "agent" && ui.selected.id === item.id;
+    const card = el("button", `runs-card${selected ? " selected" : ""}`);
+    card.type = "button";
+    const top = el("div", "runs-card-top");
+    const left = el("span", "runs-card-id-group");
+    left.append(
+      statusIcon(item.findingsCount > 0 ? "needs" : "resolved"),
+      el("span", "run-id", item.id),
+    );
+    const logo = agentLogoIcon(item.root.agent);
+    if (logo) left.append(logo);
+    left.append(el("span", "runs-card-agent", item.root.agent));
+
+    const right = el("span", "runs-card-right");
+    right.append(
+      el(
+        "span",
+        `run-entry-status tone-${item.findingsCount > 0 ? "attention" : "done"}`,
+        item.findingsCount === 0
+          ? "Clean"
+          : item.findingsCount === 1
+            ? "1 finding"
+            : `${item.findingsCount} findings`,
+      ),
+    );
+    top.append(left, right);
+
+    const stages = (item.review.stages ?? [])
+      .map((s) => s.agent)
+      .filter(Boolean)
+      .join(" → ");
+    const sub = stages ? `Reviewers: ${stages}` : "Peer review";
+    card.append(top, el("div", "runs-card-sub", sub));
+    card.addEventListener("click", () => selectItem("agent", item.id));
+    return card;
+  }
+
+  function renderNoteListCard(note, card) {
+    const selected = ui.selected?.kind === "note" && ui.selected.id === note.id;
+    const row = el("div", `reviews-note-row${selected ? " selected" : ""}`);
+    const btn = el("button", `runs-card reviews-note-card${selected ? " selected" : ""}`);
+    btn.type = "button";
+    const top = el("div", "runs-card-top");
+    const left = el("span", "runs-card-id-group");
+    const said = card.outdated ? `${card.status.label} · outdated` : card.status.label;
+    const statusEl = el("span", `note-status tone-${card.status.tone}`);
+    statusEl.append(statusIcon(card.status.kind), said);
+    left.append(statusEl);
+    const right = el("span", "runs-card-right");
+    right.append(el("span", "note-place", card.place), el("span", "note-id", note.id));
+    top.append(left, right);
+
+    btn.append(top, el("div", "runs-card-title reviews-note-preview", note.body));
+    btn.addEventListener("click", () => selectItem("note", note.id));
+    row.append(btn);
+
+    if (card.sendable) {
+      const sendBtn = el("button", "note-send reviews-quick-send", "↗");
+      sendBtn.type = "button";
+      sendBtn.title = `Send ${note.id} alone · Shift-click to preview prompt`;
+      sendBtn.setAttribute("aria-label", `Send note ${note.id} alone`);
+      sendBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        void sendNoteAlone(note, { review: event.shiftKey });
+      });
+      row.append(sendBtn);
+    }
+    return row;
+  }
+
+  // ---- Right Pane: Detail Inspectors ---------------------------------------------------------
+
+  function renderDetailPane(data) {
+    const { detailHeader, detailBody } = ui.dom;
+
+    if (!ui.selected) {
+      const sig = "empty";
+      if (ui.detailDigest === sig) return;
+      ui.detailDigest = sig;
+      detailHeader.replaceChildren(el("span", "hub-pane-title", "Review Inspector"));
+      detailBody.replaceChildren(
+        el(
+          "div",
+          "runs-detail-empty",
+          "Select a margin note, agent peer review, or pull request review on the left to inspect and act on it.",
+        ),
+      );
+      return;
+    }
+
+    if (ui.selected.kind === "note") {
+      const note = data.notes.find((n) => n.id === ui.selected.id);
+      if (!note) return;
+      renderNoteDetail(note, data.cards.get(note.id));
+      return;
+    }
+
+    if (ui.selected.kind === "agent") {
+      const item = data.reviewRuns.find((r) => r.id === ui.selected.id);
+      if (!item) return;
+      renderAgentReviewDetail(item);
+      return;
+    }
+
+    if (ui.selected.kind === "pr") {
+      const pr = data.prPipelines.find((p) => p.id === ui.selected.id);
+      if (!pr) return;
+      renderPrDetail(pr);
+    }
+  }
+
+  function renderNoteDetail(note, card) {
+    const { detailHeader, detailBody } = ui.dom;
+    const run = tray.runFor(note);
+    const isEditing = ui.editing?.noteId === note.id;
+    const sig = JSON.stringify([
+      "note",
+      note,
+      card,
+      run?.id ?? null,
+      run?.status ?? null,
+      isEditing ? null : (run?.total ?? 0),
+      isEditing,
+      isEditing ? ui.editing.saving : false,
+    ]);
+    if (sig === ui.detailDigest) return;
+    ui.detailDigest = sig;
+
+    // Header
+    const titleGroup = el("div", "runs-detail-title-group");
+    titleGroup.append(
+      statusIcon(card.status.kind),
+      el("span", "run-id", note.id),
+      el("span", "hub-pane-title", fullPlace(note)),
+      el("span", "runs-followup-badge", isAsk(note) ? "Question" : "Change"),
+    );
+
+    const actions = el("div", "runs-detail-actions");
+    const openCodeBtn = el("button", "button", "Open in Code");
+    openCodeBtn.type = "button";
+    openCodeBtn.addEventListener("click", () => openNoteInCode(note));
+    actions.append(openCodeBtn);
+
+    if (card.sendable) {
+      const sendBtn = el("button", "button primary", "Send alone");
+      sendBtn.type = "button";
+      sendBtn.title = "Send now · Shift-click to preview prompt";
+      sendBtn.addEventListener("click", (event) => {
+        void sendNoteAlone(note, { review: event.shiftKey });
+      });
+      actions.append(sendBtn);
+    }
+
+    if (!isResolved(note)) {
+      const resBtn = el("button", "button", "Resolve");
+      resBtn.type = "button";
+      resBtn.addEventListener("click", () => void resolveNote(note));
+      actions.append(resBtn);
+    } else {
+      const reopenBtn = el("button", "button", "Reopen");
+      reopenBtn.type = "button";
+      reopenBtn.addEventListener("click", () => void reopenNote(note));
+      actions.append(reopenBtn);
+    }
+
+    detailHeader.replaceChildren(titleGroup, actions);
+
+    // Body
+    const sections = [];
+
+    if (note.anchor === "lost") {
+      sections.push(
+        el(
+          "div",
+          "send-warning",
+          "This note's original lines moved or changed since it was written. You can still send it or jump to its file.",
+        ),
+      );
+    }
+
+    // Snippet
+    if (note.snippet) {
+      const snipSec = el("section", "runs-detail-section");
+      snipSec.append(
+        el("div", "hub-subhead", `Code Context · ${fullPlace(note)}`),
+        el("pre", "run-code reviews-snippet", note.snippet),
+      );
+      sections.push(snipSec);
+    }
+
+    // Note Body (with inline edit!)
+    const bodySec = el("section", "runs-detail-section");
+    const bodyHead = el("div", "reviews-section-bar");
+    bodyHead.append(el("div", "hub-subhead", isAsk(note) ? "Question" : "Note"));
+    const bodyBtns = el("div", "runs-detail-actions");
+    if (!isEditing) {
+      const editBtn = el("button", "button", "Edit");
+      editBtn.type = "button";
+      editBtn.addEventListener("click", () => {
+        ui.editing = { noteId: note.id, text: note.body, saving: false };
+        ui.detailDigest = null;
+        render();
+      });
+      bodyBtns.append(editBtn);
+
+      if (isAsk(note)) {
+        const makeBtn = el("button", "button", "Make Change Note");
+        makeBtn.type = "button";
+        makeBtn.addEventListener("click", async () => {
+          const problem = await makeNoteFromAsk(note);
+          if (problem) onError(problem);
+        });
+        bodyBtns.append(makeBtn);
+      }
+
+      const memBtn = el("button", "button", note.memory ? "View Memory" : "Remember");
+      memBtn.type = "button";
+      memBtn.addEventListener("click", () => {
+        if (note.memory) openMemory(note.memory);
+        else rememberNote(note);
+      });
+      bodyBtns.append(memBtn);
+
+      const delBtn = el("button", "button", "Delete");
+      delBtn.type = "button";
+      actOnSecondClick(delBtn, {
+        arm: () => {
+          delBtn.textContent = "Confirm Delete";
+        },
+        disarm: () => {
+          delBtn.textContent = "Delete";
+        },
+        act: () => void deleteNote(note),
+      });
+      bodyBtns.append(delBtn);
+    }
+    bodyHead.append(bodyBtns);
+    bodySec.append(bodyHead);
+
+    if (isEditing) {
+      const editor = el("div", "reviews-note-editor");
+      const textarea = el("textarea", "field");
+      textarea.rows = 4;
+      textarea.value = ui.editing.text;
+      textarea.disabled = ui.editing.saving;
+      textarea.addEventListener("input", () => {
+        if (ui.editing) ui.editing.text = textarea.value;
+      });
+      const saveEdit = async () => {
+        const nextBody = ui.editing?.text.trim() ?? "";
+        if (!nextBody || ui.editing.saving) return;
+        ui.editing.saving = true;
+        ui.detailDigest = null;
+        render();
+        const saved = await editNote(note, nextBody);
+        if (saved) ui.editing = null;
+        else if (ui.editing) ui.editing.saving = false;
+        ui.detailDigest = null;
+        render();
+      };
+      textarea.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && event.metaKey) {
+          event.preventDefault();
+          void saveEdit();
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          ui.editing = null;
+          ui.detailDigest = null;
+          render();
+        }
+      });
+      const editActions = el("div", "plan-gate-actions");
+      const cancelBtn = el("button", "button", "Cancel");
+      cancelBtn.type = "button";
+      cancelBtn.disabled = ui.editing.saving;
+      cancelBtn.addEventListener("click", () => {
+        ui.editing = null;
+        ui.detailDigest = null;
+        render();
+      });
+      const saveBtn = el("button", "button primary", ui.editing.saving ? "Saving…" : "Save");
+      saveBtn.type = "button";
+      saveBtn.disabled = ui.editing.saving;
+      saveBtn.addEventListener("click", () => void saveEdit());
+      editActions.append(cancelBtn, saveBtn);
+      editor.append(textarea, editActions);
+      bodySec.append(editor);
+      queueMicrotask(() => textarea.focus());
+    } else {
+      bodySec.append(el("div", "reviews-note-body-card", note.body));
+    }
+    sections.push(bodySec);
+
+    // Linked Run & Agent Response
+    if (run) {
+      const runSec = el("section", "runs-detail-section runs-turn-section");
+      const runHead = el("div", "reviews-section-bar");
+      const runInfo = el("div", "runs-detail-title-group");
+      runInfo.append(
+        statusIcon(card.status.kind),
+        el("span", "run-id", run.id),
+        el("span", "runs-card-agent", run.agent),
+        el("span", `run-entry-status tone-${statusLine(run).tone}`, statusWord(run)),
+      );
+      const runBtns = el("div", "runs-detail-actions");
+      const openRunBtn = el("button", "button", "Open in Runs");
+      openRunBtn.type = "button";
+      openRunBtn.addEventListener("click", () => openRunInRuns(run.id));
+      runBtns.append(openRunBtn);
+      if (hasBeforeSnapshot(run)) {
+        const diffBtn = el("button", "button", "Walkthrough");
+        diffBtn.type = "button";
+        diffBtn.addEventListener("click", () => showChanges(run.id, run.id));
+        runBtns.append(diffBtn);
+      }
+      runHead.append(runInfo, runBtns);
+      runSec.append(runHead);
+
+      const said = agentSaid(run, note.id);
+      if (said) {
+        runSec.append(el("div", "runs-followup-prompt", said));
+      } else if (isAsk(note)) {
+        const reply = replyShown(run);
+        if (reply?.trim()) {
+          const prose = el("div", "run-message");
+          fillMarkdown(prose, reply);
+          runSec.append(prose);
+        }
+      }
+
+      const stats = fileStats(note, run);
+      if (stats) {
+        runSec.append(el("div", "meta", `Changes on target: +${stats.added} −${stats.removed}`));
+      }
+      const filesChanged = changedFiles(note, run);
+      if (filesChanged.length > 0) {
+        const list = el("div", "runs-notes-row");
+        for (const f of filesChanged) {
+          const chip = el("button", "runs-note-chip");
+          chip.type = "button";
+          chip.append(el("span", "", f.path), el("span", "meta", `+${f.added} −${f.removed}`));
+          chip.addEventListener("click", () => openFileAtLine(f.path, null));
+          list.append(chip);
+        }
+        runSec.append(list);
+      }
+
+      const history = noteHistory(note, run);
+      if (history.length > 0) {
+        const list = el("div", "runs-tool-list");
+        for (const step of history.slice(-10)) {
+          const row = el("div", "runs-check-row");
+          if (step.kind === "tool") {
+            row.append(
+              el(
+                "span",
+                `tool-state ${step.state}`,
+                step.running ? "…" : step.state === "failed" ? "×" : "✓",
+              ),
+              el("span", "runs-tool-verb", step.verb),
+              el("span", "runs-tool-target", step.target),
+            );
+          } else {
+            row.append(
+              statusIcon(step.status === "completed" ? "resolved" : "pending"),
+              el("span", "", step.text),
+            );
+          }
+          list.append(row);
+        }
+        runSec.append(list);
+      }
+
+      sections.push(runSec);
+    }
+
+    detailBody.replaceChildren(...sections);
+  }
+
+  function renderAgentReviewDetail(item) {
+    const { detailHeader, detailBody } = ui.dom;
+    const { root, latest, review } = item;
+    const busy = Boolean(runs.busyThread(root.id));
+    const sig = JSON.stringify(["agent", root.id, latest.id, reviewKey(review), busy, reviewers()]);
+    if (sig === ui.detailDigest) return;
+    ui.detailDigest = sig;
+
+    const titleGroup = el("div", "runs-detail-title-group");
+    titleGroup.append(
+      statusIcon(item.findingsCount > 0 ? "needs" : "resolved"),
+      el("span", "run-id", root.id),
+      el("span", "hub-pane-title", `Peer Review · ${root.agent}`),
+      el(
+        "span",
+        `run-entry-status tone-${item.findingsCount > 0 ? "attention" : "done"}`,
+        item.findingsCount === 0
+          ? "Clean"
+          : item.findingsCount === 1
+            ? "1 finding"
+            : `${item.findingsCount} findings`,
+      ),
+    );
+
+    const actions = el("div", "runs-detail-actions");
+    const openRunBtn = el("button", "button", "Open in Runs");
+    openRunBtn.type = "button";
+    openRunBtn.addEventListener("click", () => openRunInRuns(root.id));
+    actions.append(openRunBtn);
+
+    if (hasBeforeSnapshot(root)) {
+      const diffBtn = el("button", "button", "Walkthrough");
+      diffBtn.type = "button";
+      diffBtn.addEventListener("click", () => showChanges(root.id, latest.id));
+      actions.append(diffBtn);
+    }
+
+    const againBtn = el("button", "button primary", "Review again");
+    againBtn.type = "button";
+    againBtn.disabled = busy || reviewers().length === 0;
+    againBtn.addEventListener("click", () => void runs.startReview(latest.id));
+    actions.append(againBtn);
+
+    detailHeader.replaceChildren(titleGroup, actions);
+
+    const sections = [];
+
+    // Reviewer stages
+    if (review.stages?.length) {
+      const stagesSec = el("section", "runs-detail-section");
+      stagesSec.append(el("div", "hub-subhead", `Reviewer Stages (${review.stages.length})`));
+      const grid = el("div", "runs-stage-grid");
+      for (const stage of review.stages) {
+        const card = el("div", "runs-stage-card");
+        const top = el("div", "runs-stage-card-top");
+        const logo = agentLogoIcon(stage.agent);
+        if (logo) top.append(logo);
+        top.append(
+          el(
+            "span",
+            "runs-stage-label",
+            `${stage.review?.reviewer ?? ""}. ${stage.agent || "Reviewer"}`,
+          ),
+          el("span", "runs-stage-state", statusWord(stage)),
+        );
+        card.append(top);
+        grid.append(card);
+      }
+      stagesSec.append(grid);
+      sections.push(stagesSec);
+    }
+
+    // Findings
+    const findings = review.findings ?? [];
+    const findSec = el("section", "runs-detail-section");
+    findSec.append(el("div", "hub-subhead", `Findings (${findings.length})`));
+    if (findings.length === 0) {
+      findSec.append(el("p", "empty", "No issues raised by reviewers."));
+    } else {
+      const list = el("div", "runs-findings-list");
+      for (const f of findings) {
+        const card = el("div", "runs-finding-card");
+        const head = el("div", "runs-finding-head");
+        const where = f.path ? `${f.path}${f.line ? `:${f.line}` : ""}` : "General";
+        head.append(el("span", "run-id", f.id), el("span", "runs-finding-where", where));
+        if (f.verdict?.word) {
+          head.append(el("span", "runs-followup-badge", f.verdict.word));
+        }
+        if (f.memory) {
+          const memBtn = el("button", "button", `Memory ${f.memory}`);
+          memBtn.type = "button";
+          memBtn.addEventListener("click", () => openMemory(f.memory));
+          head.append(memBtn);
+        }
+        if (f.path) {
+          const openBtn = el("button", "button", "Open in Code");
+          openBtn.type = "button";
+          openBtn.addEventListener("click", () => openFileAtLine(f.path, f.line ?? null));
+          head.append(openBtn);
+
+          const noteBtn = el("button", "button primary", "Create Note");
+          noteBtn.type = "button";
+          noteBtn.addEventListener("click", async () => {
+            noteBtn.disabled = true;
+            const err = await createNoteFromFinding(f);
+            if (err) {
+              onError(err);
+              noteBtn.disabled = false;
+            }
+          });
+          head.append(noteBtn);
+        }
+        card.append(head, el("div", "runs-finding-text", f.text));
+        if (f.fix) card.append(el("div", "hub-insp-hint", `Suggested fix: ${f.fix}`));
+        if (f.verdict?.text) card.append(el("div", "hub-insp-hint", `Judge: ${f.verdict.text}`));
+        list.append(card);
+      }
+      findSec.append(list);
+    }
+    sections.push(findSec);
+
+    detailBody.replaceChildren(...sections);
+  }
+
+  function prDraftFor(pr) {
+    const findingIds = (pr.findings ?? []).map((f) => f.id);
+    let draft = ui.prDrafts.get(pr.id);
+    if (!draft) {
+      draft = {
+        included: new Set(findingIds),
+        knownFindings: new Set(findingIds),
+        verdictTouched: false,
+        verdict:
+          pr.status === "running" ? "comment" : findingIds.length ? "requestChanges" : "approve",
+        summary: "",
+      };
+      ui.prDrafts.set(pr.id, draft);
+    } else {
+      for (const id of findingIds) {
+        if (!draft.knownFindings.has(id)) {
+          draft.knownFindings.add(id);
+          draft.included.add(id);
+        }
+      }
+      if (!draft.verdictTouched && pr.status !== "running") {
+        draft.verdict = findingIds.length ? "requestChanges" : "approve";
+      }
+    }
+    return draft;
+  }
+
+  function eligibleNotes() {
+    return state.notes.filter(
+      (n) =>
+        n.target === "lines" &&
+        n.intent !== "ask" &&
+        n.state !== "resolved" &&
+        n.anchor !== "lost" &&
+        n.lines?.end,
+    );
+  }
+
+  async function submitPrReview(pr) {
+    if (ui.prSubmitting.has(pr.id)) return;
+    const draft = prDraftFor(pr);
+    ui.prSubmitting.add(pr.id);
+    ui.prErrors.delete(pr.id);
+    ui.detailDigest = null;
+    render();
+
+    const comments = [];
+    const generalFindings = [];
+    for (const finding of pr.findings ?? []) {
+      if (!draft.included.has(finding.id)) continue;
+      let body = finding.text;
+      if (finding.fix) body += `\n\nSuggested fix: ${finding.fix}`;
+      if (finding.memory) body += `\n\n_(Team memory: \`${finding.memory}\`)_`;
+      if (finding.path && finding.line && finding.line >= 1) {
+        comments.push({ path: finding.path, line: finding.line, body });
+      } else {
+        generalFindings.push(`- **${finding.id}**: ${body}`);
+      }
+    }
+    for (const note of eligibleNotes()) {
+      if (!draft.included.has(note.id)) continue;
+      comments.push({ path: note.path, line: note.lines.end, body: note.body });
+    }
+    let finalBody = draft.summary.trim();
+    if (generalFindings.length > 0) {
+      const section = `### Additional Findings\n${generalFindings.join("\n")}`;
+      finalBody = finalBody ? `${finalBody}\n\n${section}` : section;
+    }
+
+    try {
+      const response = await fetch("api/pr/submit-review", {
+        method: "POST",
+        body: JSON.stringify({
+          pipeline: pr.id,
+          number: pr.number,
+          verdict: draft.verdict,
+          body: finalBody,
+          comments,
+        }),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      draft.summary = "";
+      onPrSubmitted(`Submitted review to PR #${pr.number} (${comments.length} inline comments).`);
+    } catch (error) {
+      ui.prErrors.set(pr.id, String(error?.message ?? error));
+    } finally {
+      ui.prSubmitting.delete(pr.id);
+      ui.detailDigest = null;
+      render();
+    }
+  }
+
+  function renderPrDetail(pr) {
+    const { detailHeader, detailBody } = ui.dom;
+    const draft = prDraftFor(pr);
+    const submitting = ui.prSubmitting.has(pr.id);
+    const submitError = ui.prErrors.get(pr.id) ?? null;
+    const lineNotes = eligibleNotes();
+
+    const sig = JSON.stringify([
+      "pr",
+      pr.id,
+      pr.status,
+      pr.findings,
+      pr.prReviewSubmitted,
+      lineNotes.map((n) => [n.id, n.path, n.lines?.end, n.body]),
+      submitting,
+      submitError,
+    ]);
+    if (sig === ui.detailDigest) return;
+    ui.detailDigest = sig;
+
+    const titleGroup = el("div", "runs-detail-title-group");
+    titleGroup.append(
+      el("span", `hub-lane-chip lane-${pr.lane}`, `${laneLabel(pr.lane)} Lane`),
+      uiIcon("pr", "hub-meta-icon"),
+      el("span", "hub-pane-title", `PR #${pr.number}: ${pr.title}`),
+    );
+    const actions = el("div", "runs-detail-actions");
+    const openRunsBtn = el("button", "button", "Open in Runs");
+    openRunsBtn.type = "button";
+    openRunsBtn.addEventListener("click", () => openPipelineInRuns(pr.id));
+    actions.append(openRunsBtn);
+    detailHeader.replaceChildren(titleGroup, actions);
+
+    const sections = [];
+    if (pr.status === "running") {
+      sections.push(
+        el(
+          "div",
+          "hub-banner",
+          "This PR review pipeline is still running. Wait for all stages to finish before approving, or post a comment now.",
+        ),
+      );
+    }
+    if (pr.prReviewSubmitted) {
+      sections.push(
+        el(
+          "div",
+          "hub-banner",
+          `Previously submitted (${pr.prReviewSubmitted.verdict}, ${pr.prReviewSubmitted.commentsCount} comments).`,
+        ),
+      );
+    }
+
+    // Findings selection
+    const findings = pr.findings ?? [];
+    const findSec = el("section", "runs-detail-section");
+    findSec.append(el("div", "hub-subhead", `Agent Findings (${findings.length})`));
+    if (findings.length === 0) {
+      findSec.append(el("p", "hub-insp-hint", "No structured agent findings recorded yet."));
+    } else {
+      const list = el("div", "proposal-list");
+      for (const f of findings) {
+        const hasLine = Boolean(f.path && f.line && f.line >= 1);
+        const row = el("div", "proposal-item reviews-pr-finding-row");
+        const cb = postilCheckbox({
+          checked: draft.included.has(f.id),
+          disabled: submitting,
+          ariaLabel: `Include finding ${f.id}`,
+          onChange: (checked) => {
+            if (checked) draft.included.add(f.id);
+            else draft.included.delete(f.id);
+          },
+        });
+        const where = hasLine ? `${f.path}:${f.line}` : "(included in summary)";
+        const info = el("div", "proposal-text");
+        info.append(
+          el("div", "proposal-title", `${f.id} · ${where}${f.memory ? ` · ${f.memory}` : ""}`),
+          el("div", "hub-insp-hint", f.text),
+        );
+        row.append(cb, info);
+        if (f.path) {
+          const openBtn = el("button", "button", "Open");
+          openBtn.type = "button";
+          openBtn.addEventListener("click", () => openFileAtLine(f.path, f.line ?? null));
+          row.append(openBtn);
+        }
+        list.append(row);
+      }
+      findSec.append(list);
+    }
+    sections.push(findSec);
+
+    // Eligible open margin notes
+    if (lineNotes.length > 0) {
+      const notesSec = el("section", "runs-detail-section");
+      notesSec.append(el("div", "hub-subhead", `Your Open Margin Notes (${lineNotes.length})`));
+      const list = el("div", "proposal-list");
+      for (const n of lineNotes) {
+        const row = el("label", "proposal-item");
+        const cb = postilCheckbox({
+          checked: draft.included.has(n.id),
+          disabled: submitting,
+          ariaLabel: `Include note ${n.id}`,
+          onChange: (checked) => {
+            if (checked) draft.included.add(n.id);
+            else draft.included.delete(n.id);
+          },
+        });
+        const info = el("div", "proposal-text");
+        info.append(
+          el("div", "proposal-title", `${n.id} · ${n.path}:${n.lines.end}`),
+          el("div", "hub-insp-hint", n.body),
+        );
+        row.append(cb, info);
+        list.append(row);
+      }
+      notesSec.append(list);
+      sections.push(notesSec);
+    }
+
+    // Verdict + Summary + Submit
+    const submitSec = el("section", "runs-detail-section runs-turn-section");
+    const verdictRow = el("div", "pr-verdict-row");
+    verdictRow.append(el("span", "hub-subhead", "GitHub Verdict"));
+    const select = el("select", "select");
+    select.setAttribute("aria-label", "GitHub review verdict");
+    select.disabled = submitting;
+    for (const [val, label] of [
+      ["comment", "Comment"],
+      ["approve", "Approve"],
+      ["requestChanges", "Request Changes"],
+    ]) {
+      const opt = el("option", "", label);
+      opt.value = val;
+      opt.selected = draft.verdict === val;
+      select.append(opt);
+    }
+    select.addEventListener("change", () => {
+      draft.verdict = select.value;
+      draft.verdictTouched = true;
+    });
+    verdictRow.append(select);
+
+    const sumLabel = el("label", "plan-gate-field");
+    sumLabel.append(el("span", "hub-subhead", "Overall review summary"));
+    const sumArea = el("textarea", "field");
+    sumArea.rows = 3;
+    sumArea.value = draft.summary;
+    sumArea.disabled = submitting;
+    sumArea.placeholder = "Optional overall summary posted with the review…";
+    sumArea.addEventListener("input", () => {
+      draft.summary = sumArea.value;
+    });
+    sumLabel.append(sumArea);
+
+    const foot = el("div", "plan-gate-actions");
+    if (submitError) {
+      foot.append(el("span", "settings-status failed", submitError));
+    }
+    const postBtn = el("button", "button primary hub-icon-btn");
+    postBtn.type = "button";
+    postBtn.disabled = submitting;
+    postBtn.append(
+      el("span", "", submitting ? "Posting…" : `Post Review to PR #${pr.number}`),
+      uiIcon("arrowRight"),
+    );
+    postBtn.addEventListener("click", () => void submitPrReview(pr));
+    foot.append(postBtn);
+
+    submitSec.append(verdictRow, sumLabel, foot);
+    sections.push(submitSec);
+
+    detailBody.replaceChildren(...sections);
+  }
+
+  function badgeState() {
+    const openNotesCount = state.notes.filter(waitsToSend).length;
+    const pendingPrCount = collectPrPipelines(pipelineGate.pipelines()).filter(
+      (p) => !p.prReviewSubmitted,
+    ).length;
+    return { openNotesCount, pendingPrCount };
+  }
+
+  return {
+    show() {
+      ui.shown = true;
+      viewEl.hidden = false;
+      document.body.classList.add("reviews-mode");
+      ui.listDigest = null;
+      ui.detailDigest = null;
+      ensureShell();
+      applyLayout();
+      render();
+    },
+    hide() {
+      ui.shown = false;
+      ui.editing = null;
+      viewEl.hidden = true;
+      document.body.classList.remove("reviews-mode");
+    },
+    isShown: () => ui.shown,
+    render,
+    badgeState,
+    selectNote(id) {
+      ui.selected = { kind: "note", id };
+      ui.listDigest = null;
+      ui.detailDigest = null;
+      if (ui.shown) render();
+    },
+    selectReviewRun(id) {
+      ui.selected = { kind: "agent", id };
+      ui.listDigest = null;
+      ui.detailDigest = null;
+      if (ui.shown) render();
+    },
+    selectPr(id) {
+      ui.selected = { kind: "pr", id };
+      ui.listDigest = null;
+      ui.detailDigest = null;
+      if (ui.shown) render();
+    },
+  };
+}
