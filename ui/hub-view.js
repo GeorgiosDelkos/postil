@@ -10,11 +10,13 @@
 import { fillMarkdown } from "./dialog-parts.js";
 import { agentLogoIcon, el, postilCheckbox, uiIcon } from "./dom.js";
 import {
+  AUTO_SYNC_INTERVAL_MS,
   HUB_PANE_DEFAULTS,
   HUB_PANE_LIMITS,
   LANES,
   PRIORITY_META,
   applyStageOverride,
+  countItemsByKind,
   dragHubPane,
   filterHubItems,
   fitHubPanes,
@@ -24,7 +26,9 @@ import {
   laneLabel,
   laneSummary,
   memoryBackendSummary,
+  parseIssueLabels,
   resetHubPane,
+  shouldAutoSync,
   stepHubPane,
 } from "./hub.js";
 import { BIG_STEP, STEP } from "./panes.js";
@@ -87,6 +91,7 @@ function saveHubLayout(layout) {
 
 export function hubView({
   hubEl,
+  issueDialogEl,
   getSettingsView,
   openSettings,
   openRepo,
@@ -99,7 +104,7 @@ export function hubView({
     shown: false,
     data: null,
     recent: [],
-    kind: "all",
+    kind: "issue",
     priority: "all",
     query: "",
     selectedKey: null,
@@ -113,6 +118,8 @@ export function hubView({
     evaluating: false,
     launching: false,
     pollTimer: null,
+    autoSyncTimer: null,
+    lastAutoSyncMs: 0,
     loadSeq: 0,
     layout: loadHubLayout(),
     dragging: null,
@@ -147,6 +154,7 @@ export function hubView({
 
   async function load({ sync = false, background = false } = {}) {
     const seq = ++ui.loadSeq;
+    if (sync) ui.lastAutoSyncMs = Date.now();
     try {
       const hubPromise = fetchJson(
         sync ? "api/hub/sync" : "api/hub",
@@ -160,13 +168,63 @@ export function hubView({
       if (seq !== ui.loadSeq) return;
       ui.data = hub;
       ui.recent = recent;
+      if (ui.lastAutoSyncMs === 0) {
+        const latestRepoSync = (hub.repos ?? []).reduce(
+          (max, r) => Math.max(max, r.lastSynced ? r.lastSynced * 1000 : 0),
+          0,
+        );
+        ui.lastAutoSyncMs = latestRepoSync || Date.now();
+      }
       syncPoll();
+      scheduleAutoSync();
       render();
     } catch (error) {
       if (seq !== ui.loadSeq) return;
-      onError(String(error.message ?? error));
+      scheduleAutoSync();
+      if (!background) onError(String(error.message ?? error));
     }
   }
+
+  function autoSyncSnapshot(nowMs = Date.now()) {
+    return {
+      shown: ui.shown,
+      hidden: document.hidden,
+      syncing: Boolean(ui.data?.syncing),
+      repoCount: ui.data?.repos?.length ?? 0,
+      ghAvailable: Boolean(ui.data?.ghAvailable),
+      lastSyncedMs: ui.lastAutoSyncMs,
+      nowMs,
+      intervalMs: AUTO_SYNC_INTERVAL_MS,
+    };
+  }
+
+  function scheduleAutoSync() {
+    clearTimeout(ui.autoSyncTimer);
+    ui.autoSyncTimer = null;
+    if (!ui.shown) return;
+    const elapsed = Date.now() - ui.lastAutoSyncMs;
+    const wait = Math.max(1000, AUTO_SYNC_INTERVAL_MS - elapsed);
+    ui.autoSyncTimer = setTimeout(() => {
+      ui.autoSyncTimer = null;
+      if (shouldAutoSync(autoSyncSnapshot())) {
+        void load({ sync: true, background: true });
+      } else {
+        scheduleAutoSync();
+      }
+    }, wait);
+  }
+
+  function maybeResumeAutoSync() {
+    if (!ui.shown || document.hidden) return;
+    if (shouldAutoSync(autoSyncSnapshot())) {
+      void load({ sync: true, background: true });
+    } else {
+      scheduleAutoSync();
+    }
+  }
+
+  document.addEventListener("visibilitychange", maybeResumeAutoSync);
+  window.addEventListener("focus", maybeResumeAutoSync);
 
   function syncPoll() {
     clearTimeout(ui.pollTimer);
@@ -344,22 +402,188 @@ export function hubView({
     }
   }
 
+  function openCreateIssueDialog() {
+    const dialog = issueDialogEl;
+    if (!dialog) return;
+    const repos = (ui.data?.repos ?? []).filter((r) => r.exists);
+    if (repos.length === 0) return;
+
+    const currentSelected = activeItem(visibleItems());
+    const defaultRepo =
+      (currentSelected && repos.find((r) => r.path === currentSelected.repoPath)?.path) ||
+      repos.find((r) => r.selected)?.path ||
+      repos[0].path;
+
+    const header = el("header", "note-dialog-head");
+    const titleHead = el("h2", "note-dialog-title", "New Issue");
+    titleHead.id = "hub-issue-dialog-title";
+    const closeBtn = el("button", "icon-button");
+    closeBtn.type = "button";
+    closeBtn.setAttribute("aria-label", "Close");
+    closeBtn.append(uiIcon("close"));
+    header.append(titleHead, closeBtn);
+
+    const form = el("form", "hub-issue-form");
+    form.noValidate = true;
+
+    const repoField = el("label", "hub-issue-field");
+    const repoSelect = el("select", "select hub-issue-select");
+    repoSelect.id = "hub-issue-repo";
+    for (const r of repos) {
+      const opt = el("option", "", r.branch ? `${r.name} (${r.branch})` : r.name);
+      opt.value = r.path;
+      repoSelect.append(opt);
+    }
+    repoSelect.value = defaultRepo;
+    repoField.append(el("span", "hub-issue-label", "Repository"), repoSelect);
+
+    const titleField = el("label", "hub-issue-field");
+    const titleInput = el("input", "field hub-issue-input");
+    titleInput.id = "hub-issue-title";
+    titleInput.type = "text";
+    titleInput.placeholder = "Short summary of the bug or missing feature…";
+    titleInput.autocomplete = "off";
+    titleField.append(el("span", "hub-issue-label", "Title"), titleInput);
+
+    const bodyField = el("label", "hub-issue-field");
+    const bodyInput = el("textarea", "field hub-issue-textarea");
+    bodyInput.id = "hub-issue-body";
+    bodyInput.rows = 7;
+    bodyInput.placeholder =
+      "Describe what you found, steps to reproduce, or what should be implemented (Markdown supported)…";
+    bodyField.append(el("span", "hub-issue-label", "Description"), bodyInput);
+
+    const labelsField = el("label", "hub-issue-field");
+    const labelsInput = el("input", "field hub-issue-input");
+    labelsInput.id = "hub-issue-labels";
+    labelsInput.type = "text";
+    labelsInput.placeholder = "bug, enhancement (optional, comma-separated)";
+    labelsInput.autocomplete = "off";
+    labelsField.append(el("span", "hub-issue-label", "Labels"), labelsInput);
+
+    const errorEl = el("div", "hub-issue-error");
+    errorEl.setAttribute("role", "alert");
+    errorEl.hidden = true;
+
+    const footer = el("footer", "hub-issue-foot");
+    const hint = el("span", "hub-issue-shortcut", "⌘↵ to create");
+    const actions = el("div", "hub-issue-actions");
+    const cancelBtn = el("button", "button", "Cancel");
+    cancelBtn.type = "button";
+    const submitBtn = el("button", "button primary hub-icon-btn");
+    submitBtn.type = "submit";
+    const submitLabel = el("span", "", "Create Issue");
+    submitBtn.append(uiIcon("plus"), submitLabel);
+    actions.append(cancelBtn, submitBtn);
+    footer.append(hint, actions);
+
+    form.append(repoField, titleField, bodyField, labelsField, errorEl, footer);
+    dialog.replaceChildren(header, form);
+
+    let submitting = false;
+    const setBusy = (busy) => {
+      submitting = busy;
+      repoSelect.disabled = busy;
+      titleInput.disabled = busy;
+      bodyInput.disabled = busy;
+      labelsInput.disabled = busy;
+      cancelBtn.disabled = busy;
+      closeBtn.disabled = busy;
+      submitBtn.disabled = busy;
+      submitLabel.textContent = busy ? "Creating…" : "Create Issue";
+    };
+
+    const close = () => {
+      if (!submitting && dialog.open) dialog.close();
+    };
+    closeBtn.addEventListener("click", close);
+    cancelBtn.addEventListener("click", close);
+
+    const submit = async () => {
+      if (submitting) return;
+      const title = titleInput.value.trim();
+      if (!title) {
+        errorEl.textContent = "Please enter an issue title.";
+        errorEl.hidden = false;
+        titleInput.focus();
+        return;
+      }
+      errorEl.hidden = true;
+      setBusy(true);
+      try {
+        const reply = await fetchJson("api/hub/issues", {
+          method: "POST",
+          body: JSON.stringify({
+            repo: repoSelect.value,
+            title,
+            body: bodyInput.value,
+            labels: parseIssueLabels(labelsInput.value),
+          }),
+        });
+        ui.data = reply.hub;
+        ui.kind = "issue";
+        ui.priority = "all";
+        ui.query = "";
+        if (ui.dom) ui.dom.searchInput.value = "";
+        ui.lastAutoSyncMs = Date.now();
+        syncPoll();
+        scheduleAutoSync();
+        if (reply.item) {
+          selectItem(reply.item);
+        } else {
+          render();
+        }
+        setBusy(false);
+        if (dialog.open) dialog.close();
+      } catch (error) {
+        setBusy(false);
+        errorEl.textContent = String(error?.message ?? error);
+        errorEl.hidden = false;
+      }
+    };
+
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void submit();
+    });
+    form.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault();
+        void submit();
+      }
+    });
+    const onBackdropClick = (event) => {
+      if (event.target === dialog) close();
+    };
+    dialog.addEventListener("click", onBackdropClick);
+    dialog.addEventListener(
+      "close",
+      () => {
+        dialog.removeEventListener("click", onBackdropClick);
+      },
+      { once: true },
+    );
+
+    if (!dialog.open) dialog.showModal();
+    titleInput.focus();
+  }
+
   function ensureShell() {
     if (ui.dom) return ui.dom;
 
     const shell = el("div", "hub-shell");
 
-    // Left pane: Monitored Repos
+    // Left pane: Repositories
     const reposPane = el("aside", "pane hub-repos");
     reposPane.id = "hub-repos";
     const reposHeader = el("header", "pane-header");
     reposHeader.dataset.drag = "";
     const addBtn = el("button", "button hub-icon-btn");
     addBtn.type = "button";
-    addBtn.title = "Add repository to monitoring";
+    addBtn.title = "Add repository";
     addBtn.append(uiIcon("plus"), el("span", "", "Add"));
     addBtn.addEventListener("click", () => chooseFolderForHub());
-    reposHeader.append(el("span", "hub-pane-title", "Monitored Repos"), addBtn);
+    reposHeader.append(el("span", "hub-pane-title", "Repositories"), addBtn);
     const repoList = el("div", "hub-repo-list");
     const reposFoot = el("footer", "hub-repos-foot");
     reposPane.append(reposHeader, repoList, reposFoot);
@@ -370,28 +594,38 @@ export function hubView({
     const queueHeader = el("header", "pane-header hub-queue-header");
     queueHeader.dataset.drag = "";
 
-    const kindTabs = el("div", "segmented hub-kind-tabs");
+    const kindTabs = el("div", "hub-kind-tabs");
     kindTabs.setAttribute("role", "radiogroup");
-    kindTabs.setAttribute("aria-label", "Filter work type");
+    kindTabs.setAttribute("aria-label", "Work type");
     const kindButtons = new Map();
-    for (const [value, label] of [
-      ["all", "All"],
-      ["issue", "Issues"],
-      ["pullRequest", "PRs"],
+    const kindCounts = new Map();
+    for (const [value, label, iconName] of [
+      ["issue", "Issues", "issue"],
+      ["pullRequest", "PRs", "pr"],
     ]) {
-      const btn = el("button", "segment", label);
+      const btn = el("button", "hub-kind-tab");
       btn.type = "button";
       btn.setAttribute("role", "radio");
       btn.setAttribute("aria-checked", String(ui.kind === value));
+      const countEl = el("span", "hub-kind-count", "0");
+      btn.append(uiIcon(iconName, "hub-kind-icon"), el("span", "hub-kind-label", label), countEl);
       btn.addEventListener("click", () => {
+        if (ui.kind === value) return;
         ui.kind = value;
         render();
       });
       kindButtons.set(value, btn);
+      kindCounts.set(value, countEl);
       kindTabs.append(btn);
     }
 
     const controls = el("div", "hub-queue-controls");
+    const newIssueBtn = el("button", "button primary hub-icon-btn hub-new-issue-btn");
+    newIssueBtn.type = "button";
+    newIssueBtn.title = "Create a new GitHub issue";
+    newIssueBtn.append(uiIcon("plus"), el("span", "", "New Issue"));
+    newIssueBtn.addEventListener("click", () => openCreateIssueDialog());
+
     const prioSelect = el("select", "select hub-prio-select");
     prioSelect.setAttribute("aria-label", "Filter by priority");
     for (const [val, label] of [
@@ -416,14 +650,14 @@ export function hubView({
     const syncLabel = el("span", "", "Sync");
     syncBtn.append(syncIcon, syncLabel);
     syncBtn.addEventListener("click", () => void load({ sync: true }));
-    controls.append(prioSelect, syncBtn);
+    controls.append(newIssueBtn, prioSelect, syncBtn);
     queueHeader.append(kindTabs, controls);
 
     const searchWrap = el("div", "hub-search-wrap");
     const searchInput = el("input", "field hub-search");
     searchInput.type = "text";
-    searchInput.setAttribute("aria-label", "Filter issues and pull requests");
-    searchInput.placeholder = "Filter issues & PRs by repo, #number, label, or keyword…";
+    searchInput.setAttribute("aria-label", "Filter issues");
+    searchInput.placeholder = "Filter issues by repo, #number, label, or keyword…";
     searchInput.autocomplete = "off";
     searchInput.spellcheck = false;
     searchInput.addEventListener("input", () => {
@@ -519,7 +753,7 @@ export function hubView({
       return div;
     }
 
-    const reposDivider = makeDivider("repos", "Monitored repositories width", "hub-repos");
+    const reposDivider = makeDivider("repos", "Repositories width", "hub-repos");
     const inspDivider = makeDivider("inspector", "Evaluation panel width", "hub-inspector");
 
     shell.append(reposPane, reposDivider, queuePane, inspDivider, inspPane);
@@ -532,6 +766,8 @@ export function hubView({
       repoList,
       reposFoot,
       kindButtons,
+      kindCounts,
+      newIssueBtn,
       prioSelect,
       syncBtn,
       syncIcon,
@@ -596,6 +832,7 @@ export function hubView({
       ui.recent,
       settingsView?.memory ?? null,
     ]);
+    const kindTotals = countItemsByKind(ui.data?.items);
     const queueDigest = JSON.stringify([
       minuteBucket,
       ui.kind,
@@ -604,6 +841,8 @@ export function hubView({
       Boolean(ui.data?.ghAvailable),
       Boolean(ui.data?.ghScanning),
       (ui.data?.repos ?? []).length,
+      (ui.data?.repos ?? []).some((r) => r.exists),
+      kindTotals,
       selected ? itemKey(selected) : null,
       items,
     ]);
@@ -652,10 +891,10 @@ export function hubView({
       const allRow = el("label", "hub-repo-all");
       const cb = postilCheckbox({
         checked: allSelected,
-        ariaLabel: "Toggle all monitored repositories",
+        ariaLabel: "Toggle all repositories",
         onChange: (checked) => mutateRepo({ action: "selectAll", selected: checked }),
       });
-      allRow.append(cb, el("span", "", `All monitored (${repos.length})`));
+      allRow.append(cb, el("span", "", `All (${repos.length})`));
       frag.append(allRow);
 
       for (const repo of repos) {
@@ -750,14 +989,41 @@ export function hubView({
   }
 
   function renderQueueContent(dom, items, selected) {
+    const kindTotals = countItemsByKind(ui.data?.items);
     for (const [value, btn] of dom.kindButtons.entries()) {
       btn.setAttribute("aria-checked", String(ui.kind === value));
     }
+    for (const [value, countEl] of dom.kindCounts.entries()) {
+      countEl.textContent = String(kindTotals[value] ?? 0);
+    }
+    const isPrView = ui.kind === "pullRequest";
+    dom.searchInput.setAttribute(
+      "aria-label",
+      isPrView ? "Filter pull requests" : "Filter issues",
+    );
+    dom.searchInput.placeholder = isPrView
+      ? "Filter pull requests by repo, #number, label, or keyword…"
+      : "Filter issues by repo, #number, label, or keyword…";
+
     dom.prioSelect.value = ui.priority;
     const syncing = Boolean(ui.data?.syncing);
+    const hasExistingRepo = Boolean(ui.data?.repos?.some((r) => r.exists));
+    const ghAvailable = Boolean(ui.data?.ghAvailable);
+    dom.newIssueBtn.disabled = !hasExistingRepo || !ghAvailable;
+    dom.newIssueBtn.title = !hasExistingRepo
+      ? "Add a repository first to create an issue"
+      : !ghAvailable
+        ? "Install and authenticate GitHub CLI (`gh`) to create issues"
+        : "Create a new GitHub issue";
+
     dom.syncBtn.disabled = syncing || (ui.data?.repos?.length ?? 0) === 0;
     dom.syncIcon.classList.toggle("spinning", syncing);
     dom.syncLabel.textContent = syncing ? "Syncing…" : "Sync";
+    const intervalMins = Math.round(AUTO_SYNC_INTERVAL_MS / 60_000);
+    const lastAge = ui.lastAutoSyncMs ? formatAge(Math.floor(ui.lastAutoSyncMs / 1000)) : "";
+    dom.syncBtn.title = lastAge
+      ? `Sync now · Auto-syncs every ${intervalMins}m · Last synced ${lastAge}`
+      : `Sync now · Auto-syncs every ${intervalMins}m`;
 
     const frag = document.createDocumentFragment();
     if (ui.data && !ui.data.ghAvailable && !ui.data.ghScanning) {
@@ -774,10 +1040,14 @@ export function hubView({
     if (groups.length === 0) {
       const msg =
         (ui.data?.repos?.length ?? 0) === 0
-          ? "Monitor a repository on the left to load prioritized issues and PRs."
+          ? "Add a repository on the left to load prioritized issues and PRs."
           : syncing
-            ? "Fetching open issues & PRs and recalling team memory…"
-            : "No open issues or pull requests match the current filters.";
+            ? isPrView
+              ? "Fetching open pull requests and recalling team memory…"
+              : "Fetching open issues and recalling team memory…"
+            : isPrView
+              ? "No open pull requests match the current filters."
+              : "No open issues match the current filters.";
       frag.append(el("div", "empty", msg));
     } else {
       for (const group of groups) {
@@ -1353,6 +1623,8 @@ export function hubView({
     hide() {
       ui.shown = false;
       clearTimeout(ui.pollTimer);
+      clearTimeout(ui.autoSyncTimer);
+      ui.autoSyncTimer = null;
       if (ui.dragging) {
         ui.dragging = null;
         document.body.classList.remove("resizing");
