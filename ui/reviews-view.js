@@ -10,6 +10,7 @@ import { actOnSecondClick, agentLogoIcon, el, postilCheckbox, statusIcon, uiIcon
 import { laneLabel } from "./hub.js";
 import { fullPlace } from "./note-place.js";
 import { BIG_STEP, STEP } from "./panes.js";
+import { parsePatch } from "./patch.js";
 import {
   REVIEWS_PANE_DEFAULTS,
   collectPrPipelines,
@@ -117,6 +118,8 @@ export function reviewsView({
     prDrafts: new Map(),
     prSubmitting: new Set(),
     prErrors: new Map(),
+    // Loaded PR diff + manual draft comments keyed by PR number
+    prDiffs: new Map(),
   };
 
   function ensureShell() {
@@ -1018,6 +1021,75 @@ export function reviewsView({
     detailBody.replaceChildren(...sections);
   }
 
+  function prDiffStateFor(number) {
+    let st = ui.prDiffs.get(number);
+    if (!st) {
+      st = {
+        open: false,
+        loading: false,
+        error: null,
+        detail: null,
+        draftComments: [],
+        composer: null, // `{ path, line, side, text }`
+      };
+      ui.prDiffs.set(number, st);
+    }
+    return st;
+  }
+
+  async function togglePrDiff(number) {
+    const st = prDiffStateFor(number);
+    if (st.open) {
+      st.open = false;
+      ui.detailDigest = null;
+      render();
+      return;
+    }
+    st.open = true;
+    if (!st.detail && !st.loading) {
+      st.loading = true;
+      st.error = null;
+      ui.detailDigest = null;
+      render();
+      try {
+        const [diffRes, draftRes] = await Promise.all([
+          fetch(`api/pr/diff?number=${encodeURIComponent(number)}`),
+          fetch(`api/pr/draft-comments?number=${encodeURIComponent(number)}`),
+        ]);
+        if (!diffRes.ok) throw new Error(await diffRes.text());
+        st.detail = await diffRes.json();
+        if (draftRes.ok) {
+          const saved = await draftRes.json();
+          st.draftComments = Array.isArray(saved) ? saved : [];
+        }
+      } catch (error) {
+        st.error = String(error?.message ?? error);
+      } finally {
+        st.loading = false;
+        ui.detailDigest = null;
+        render();
+      }
+    } else {
+      ui.detailDigest = null;
+      render();
+    }
+  }
+
+  async function persistPrDraftComments(number, comments) {
+    const st = prDiffStateFor(number);
+    st.draftComments = comments;
+    ui.detailDigest = null;
+    render();
+    try {
+      await fetch("api/pr/draft-comments", {
+        method: "POST",
+        body: JSON.stringify({ number, comments }),
+      });
+    } catch {
+      // Best-effort persistence; comments stay in memory.
+    }
+  }
+
   function prDraftFor(pr) {
     const findingIds = (pr.findings ?? []).map((f) => f.id);
     let draft = ui.prDrafts.get(pr.id);
@@ -1025,6 +1097,8 @@ export function reviewsView({
       draft = {
         included: new Set(findingIds),
         knownFindings: new Set(findingIds),
+        edits: new Map(),
+        editingFinding: null,
         verdictTouched: false,
         verdict:
           pr.status === "running" ? "comment" : findingIds.length ? "requestChanges" : "approve",
@@ -1068,14 +1142,40 @@ export function reviewsView({
     const generalFindings = [];
     for (const finding of pr.findings ?? []) {
       if (!draft.included.has(finding.id)) continue;
-      let body = finding.text;
-      if (finding.fix) body += `\n\nSuggested fix: ${finding.fix}`;
+      const customText = draft.edits.get(finding.id);
+      let body = customText !== undefined ? customText : finding.text;
+      if (customText === undefined && finding.fix) body += `\n\nSuggested fix: ${finding.fix}`;
       if (finding.memory) body += `\n\n_(Team memory: \`${finding.memory}\`)_`;
       if (finding.path && finding.line && finding.line >= 1) {
         comments.push({ path: finding.path, line: finding.line, body });
       } else {
         generalFindings.push(`- **${finding.id}**: ${body}`);
       }
+    }
+    let diffState = ui.prDiffs.get(pr.number);
+    if (!diffState) {
+      // Load any persisted manual PR diff comments from disk so they are included even when
+      // submitting without opening the PR Diff section first.
+      try {
+        const res = await fetch(`api/pr/draft-comments?number=${encodeURIComponent(pr.number)}`);
+        if (res.ok) {
+          const saved = await res.json();
+          if (Array.isArray(saved) && saved.length > 0) {
+            diffState = prDiffStateFor(pr.number);
+            diffState.draftComments = saved;
+          }
+        }
+      } catch {
+        // Ignore; proceed with in-memory comments.
+      }
+    }
+    for (const c of diffState?.draftComments ?? []) {
+      comments.push({
+        path: c.path,
+        line: c.line,
+        side: c.side || "RIGHT",
+        body: c.body,
+      });
     }
     for (const note of eligibleNotes()) {
       if (!draft.included.has(note.id)) continue;
@@ -1099,8 +1199,21 @@ export function reviewsView({
         }),
       });
       if (!response.ok) throw new Error(await response.text());
+      const outcome = await response.json().catch(() => null);
       draft.summary = "";
-      onPrSubmitted(`Submitted review to PR #${pr.number} (${comments.length} inline comments).`);
+      if (diffState?.draftComments?.length) {
+        diffState.draftComments = [];
+        void fetch(`api/pr/draft-comments?number=${encodeURIComponent(pr.number)}`, {
+          method: "DELETE",
+        }).catch(() => {});
+      }
+      const inlineCount = outcome?.inlinePosted ?? comments.length;
+      const foldedCount = outcome?.foldedIntoBody ?? 0;
+      const detail =
+        foldedCount > 0
+          ? `${inlineCount} inline, ${foldedCount} folded into body`
+          : `${inlineCount} inline comments`;
+      onPrSubmitted(`Submitted review to PR #${pr.number} (${detail}).`);
     } catch (error) {
       ui.prErrors.set(pr.id, String(error?.message ?? error));
     } finally {
@@ -1110,9 +1223,187 @@ export function reviewsView({
     }
   }
 
+  function renderPrDiffSection(pr, diffState) {
+    const sec = el("section", "runs-detail-section");
+    const head = el("div", "hub-roster-head");
+    head.append(el("div", "hub-subhead", `PR #${pr.number} Diff`));
+    if (diffState.detail?.baseRef && diffState.detail?.headRef) {
+      head.append(el("span", "meta", `${diffState.detail.headRef} → ${diffState.detail.baseRef}`));
+    }
+    sec.append(head);
+
+    if (diffState.loading) {
+      sec.append(el("p", "hub-insp-hint", "Loading PR diff from GitHub…"));
+      return sec;
+    }
+    if (diffState.error) {
+      sec.append(el("div", "hub-banner", `Could not load PR diff: ${diffState.error}`));
+      return sec;
+    }
+    const files = parsePatch(diffState.detail?.diff ?? "");
+    if (files.length === 0) {
+      sec.append(el("p", "hub-insp-hint", "No changed files in this PR diff."));
+      return sec;
+    }
+
+    sec.append(
+      el(
+        "p",
+        "hub-insp-hint",
+        "Click any diff line number to attach a manual inline comment to this GitHub review.",
+      ),
+    );
+
+    for (const file of files) {
+      const fileBox = el("div", "changes-file");
+      const fileHead = el("header", "changes-file-head");
+      fileHead.append(
+        el("span", "changes-path", file.path),
+        el("span", "changes-stats", `+${file.added} -${file.removed}`),
+      );
+      fileBox.append(fileHead);
+
+      for (const hunk of file.hunks) {
+        const hunkEl = el("div", "changes-hunk-block");
+        const hunkHead = el("div", "changes-hunk");
+        hunkHead.append(el("span", "changes-hunk-header", hunk.header));
+        hunkEl.append(hunkHead);
+        for (const line of hunk.lines) {
+          const isDel = line.kind === "del";
+          const lineNum = isDel ? line.old : line.new;
+          const side = isDel ? "LEFT" : "RIGHT";
+          const row = el("div", `changes-line ${line.kind}`);
+          const oldCell =
+            isDel && line.old !== null
+              ? (() => {
+                  const btn = el("button", "changes-number new", String(line.old));
+                  btn.type = "button";
+                  btn.title = `Add PR comment on ${file.path}:${line.old} (LEFT)`;
+                  btn.addEventListener("click", () => {
+                    diffState.composer = {
+                      path: file.path,
+                      line: line.old,
+                      side: "LEFT",
+                      text: "",
+                    };
+                    ui.detailDigest = null;
+                    render();
+                  });
+                  return btn;
+                })()
+              : el("span", "changes-number", line.old === null ? "" : String(line.old));
+          const newCell =
+            !isDel && line.new !== null
+              ? (() => {
+                  const btn = el("button", "changes-number new", String(line.new));
+                  btn.type = "button";
+                  btn.title = `Add PR comment on ${file.path}:${line.new} (RIGHT)`;
+                  btn.addEventListener("click", () => {
+                    diffState.composer = {
+                      path: file.path,
+                      line: line.new,
+                      side: "RIGHT",
+                      text: "",
+                    };
+                    ui.detailDigest = null;
+                    render();
+                  });
+                  return btn;
+                })()
+              : el("span", "changes-number", line.new === null ? "" : String(line.new));
+          const prefix = line.kind === "add" ? "+" : line.kind === "del" ? "-" : " ";
+          row.append(
+            oldCell,
+            newCell,
+            el("span", "changes-sign", prefix),
+            el("span", "changes-text", line.text),
+          );
+          hunkEl.append(row);
+
+          if (
+            diffState.composer &&
+            diffState.composer.path === file.path &&
+            diffState.composer.line === lineNum &&
+            diffState.composer.side === side
+          ) {
+            const comp = el("div", "reviews-pr-diff-composer");
+            const area = el("textarea", "field");
+            area.rows = 2;
+            area.placeholder = `Comment on ${file.path}:${lineNum} (${side})…`;
+            area.value = diffState.composer.text;
+            area.addEventListener("input", () => {
+              diffState.composer.text = area.value;
+            });
+            area.addEventListener("keydown", (event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                diffState.composer = null;
+                ui.detailDigest = null;
+                render();
+              }
+            });
+            queueMicrotask(() => area.focus());
+            const compActs = el("div", "plan-gate-actions");
+            const cancelBtn = el("button", "button", "Cancel");
+            cancelBtn.type = "button";
+            cancelBtn.addEventListener("click", () => {
+              diffState.composer = null;
+              ui.detailDigest = null;
+              render();
+            });
+            const addBtn = el("button", "button primary", "Add Comment");
+            addBtn.type = "button";
+            addBtn.addEventListener("click", () => {
+              const body = diffState.composer.text.trim();
+              if (!body) return;
+              const next = [
+                ...diffState.draftComments,
+                { path: file.path, line: lineNum, side, body },
+              ];
+              diffState.composer = null;
+              void persistPrDraftComments(pr.number, next);
+            });
+            compActs.append(cancelBtn, addBtn);
+            comp.append(area, compActs);
+            hunkEl.append(comp);
+          }
+        }
+        fileBox.append(hunkEl);
+      }
+      sec.append(fileBox);
+    }
+
+    if (diffState.draftComments.length > 0) {
+      const draftsWrap = el("div", "runs-findings-list");
+      draftsWrap.append(
+        el("div", "hub-subhead", `Manual PR Diff Comments (${diffState.draftComments.length})`),
+      );
+      diffState.draftComments.forEach((c, idx) => {
+        const row = el("div", "proposal-item reviews-pr-finding-row");
+        const info = el("div", "proposal-text");
+        info.append(
+          el("div", "proposal-title", `${c.path}:${c.line} (${c.side || "RIGHT"})`),
+          el("div", "hub-insp-hint", c.body),
+        );
+        const delBtn = el("button", "button", "Remove");
+        delBtn.type = "button";
+        delBtn.addEventListener("click", () => {
+          const next = diffState.draftComments.filter((_, i) => i !== idx);
+          void persistPrDraftComments(pr.number, next);
+        });
+        row.append(info, delBtn);
+        draftsWrap.append(row);
+      });
+      sec.append(draftsWrap);
+    }
+    return sec;
+  }
+
   function renderPrDetail(pr) {
     const { detailHeader, detailBody } = ui.dom;
     const draft = prDraftFor(pr);
+    const diffState = prDiffStateFor(pr.number);
     const submitting = ui.prSubmitting.has(pr.id);
     const submitError = ui.prErrors.get(pr.id) ?? null;
     const lineNotes = eligibleNotes();
@@ -1124,6 +1415,15 @@ export function reviewsView({
       pr.findings,
       pr.prReviewSubmitted,
       lineNotes.map((n) => [n.id, n.path, n.lines?.end, n.body]),
+      draft.editingFinding,
+      draft.editingFinding === null ? draft.edits.size : null,
+      diffState.open,
+      diffState.loading,
+      diffState.error,
+      diffState.draftComments.length,
+      diffState.composer
+        ? `${diffState.composer.path}:${diffState.composer.line}:${diffState.composer.side}`
+        : null,
       submitting,
       submitError,
     ]);
@@ -1137,6 +1437,16 @@ export function reviewsView({
       el("span", "hub-pane-title", `PR #${pr.number}: ${pr.title}`),
     );
     const actions = el("div", "runs-detail-actions");
+    const diffBtn = el("button", "button", diffState.open ? "Hide PR Diff" : "View PR Diff");
+    diffBtn.type = "button";
+    diffBtn.addEventListener("click", () => void togglePrDiff(pr.number));
+    actions.append(diffBtn);
+    if (pr.url) {
+      const ghLink = el("a", "button", "GitHub ↗");
+      ghLink.href = pr.url;
+      ghLink.rel = "noopener noreferrer";
+      actions.append(ghLink);
+    }
     const openRunsBtn = el("button", "button", "Open in Runs");
     openRunsBtn.type = "button";
     openRunsBtn.addEventListener("click", () => openPipelineInRuns(pr.id));
@@ -1144,6 +1454,9 @@ export function reviewsView({
     detailHeader.replaceChildren(titleGroup, actions);
 
     const sections = [];
+    if (diffState.open) {
+      sections.push(renderPrDiffSection(pr, diffState));
+    }
     if (pr.status === "running") {
       sections.push(
         el(
@@ -1163,7 +1476,7 @@ export function reviewsView({
       );
     }
 
-    // Findings selection
+    // Findings selection (with inline edit before posting)
     const findings = pr.findings ?? [];
     const findSec = el("section", "runs-detail-section");
     findSec.append(el("div", "hub-subhead", `Agent Findings (${findings.length})`));
@@ -1185,11 +1498,51 @@ export function reviewsView({
         });
         const where = hasLine ? `${f.path}:${f.line}` : "(included in summary)";
         const info = el("div", "proposal-text");
+        const currentText =
+          draft.edits.get(f.id) ?? (f.fix ? `${f.text}\n\nSuggested fix: ${f.fix}` : f.text);
         info.append(
           el("div", "proposal-title", `${f.id} · ${where}${f.memory ? ` · ${f.memory}` : ""}`),
-          el("div", "hub-insp-hint", f.text),
         );
+        if (draft.editingFinding === f.id) {
+          const area = el("textarea", "field");
+          area.rows = 3;
+          area.value = currentText;
+          area.addEventListener("input", () => {
+            draft.edits.set(f.id, area.value);
+          });
+          area.addEventListener("keydown", (event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              draft.editingFinding = null;
+              ui.detailDigest = null;
+              render();
+            }
+          });
+          queueMicrotask(() => area.focus());
+          const doneBtn = el("button", "button primary", "Done");
+          doneBtn.type = "button";
+          doneBtn.addEventListener("click", () => {
+            draft.editingFinding = null;
+            ui.detailDigest = null;
+            render();
+          });
+          info.append(area, doneBtn);
+        } else {
+          info.append(el("div", "hub-insp-hint", currentText));
+        }
         row.append(cb, info);
+        if (draft.editingFinding !== f.id) {
+          const editBtn = el("button", "button", "Edit");
+          editBtn.type = "button";
+          editBtn.disabled = submitting;
+          editBtn.addEventListener("click", () => {
+            draft.editingFinding = f.id;
+            ui.detailDigest = null;
+            render();
+          });
+          row.append(editBtn);
+        }
         if (f.path) {
           const openBtn = el("button", "button", "Open");
           openBtn.type = "button";
@@ -1311,6 +1664,16 @@ export function reviewsView({
       document.body.classList.remove("reviews-mode");
     },
     isShown: () => ui.shown,
+    hasDraft() {
+      if (ui.editing?.draft?.trim()) return true;
+      for (const draft of ui.prDrafts.values()) {
+        if (draft.summary?.trim() || draft.editingFinding !== null) return true;
+      }
+      for (const diff of ui.prDiffs.values()) {
+        if (diff.composer?.text?.trim()) return true;
+      }
+      return false;
+    },
     render,
     badgeState,
     selectNote(id) {

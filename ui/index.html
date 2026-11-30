@@ -76,9 +76,15 @@
       </div>
       <div class="repo-warning" id="repo-warning" hidden></div>
     </div>
+    <div class="sidebar-modes" id="sidebar-modes">
+      <button type="button" class="sidebar-mode-btn active" id="mode-files">Files</button>
+      <button type="button" class="sidebar-mode-btn" id="mode-changed">Changed</button>
+      <button type="button" class="sidebar-mode-btn" id="mode-search" title="Search repository (⇧⌘F)">Search</button>
+      <button type="button" class="sidebar-mode-btn" id="btn-working-diff" title="View working tree diff" hidden>Diff</button>
+    </div>
     <div class="filter">
       <label class="visually-hidden" for="filter">Find file</label>
-      <input class="field" id="filter" type="text" placeholder="Find file" autocomplete="off" spellcheck="false">
+      <input class="field" id="filter" type="text" placeholder="Find file (or file:line)" autocomplete="off" spellcheck="false">
     </div>
     <div class="files" id="files"></div>
     <div class="sidebar-footer">
@@ -95,8 +101,13 @@
       <div class="crumbs" id="crumbs"></div>
       <div class="meta" id="file-meta"></div>
     </header>
-    <div class="pipeline-strip" id="pipeline-strip" hidden></div>
-    <div class="plan-gate" id="plan-gate" hidden></div>
+    <div class="code-find-bar" id="code-find-bar" hidden>
+      <input class="field code-find-input" id="code-find-input" type="text" placeholder="Find in file (⌘F) or :line (⌘G)" autocomplete="off" spellcheck="false">
+      <span class="meta code-find-count" id="code-find-count"></span>
+      <button type="button" class="button" id="code-find-prev" title="Previous match (⇧↵)">↑</button>
+      <button type="button" class="button" id="code-find-next" title="Next match (↵)">↓</button>
+      <button type="button" class="button" id="code-find-close" title="Close (Esc)">×</button>
+    </div>
     <div class="code-stage">
       <div class="code" id="code" tabindex="0">
         <div class="code-rows" id="code-rows"></div>

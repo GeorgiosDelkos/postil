@@ -130,7 +130,7 @@ pub(crate) fn save_json_relaxed<T: Serialize>(file: &Path, value: &T) -> io::Res
 /// Every call writes a temporary file of its own, so calls on one file at once, from this
 /// process or another, never write into each other's; the last rename wins. A crash between
 /// creating the temporary and the rename leaves it behind; readers ignore it.
-fn write_atomically(file: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomically(file: &Path, bytes: &[u8]) -> io::Result<()> {
     write_atomically_mode(file, bytes, true)
 }
 

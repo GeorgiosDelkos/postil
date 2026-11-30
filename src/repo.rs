@@ -106,6 +106,19 @@ pub(crate) struct Repo {
     copies: AtomicU64,
 }
 
+/// Maximum number of matches returned by [`Repo::grep`].
+const MAX_SEARCH_MATCHES: usize = 200;
+
+/// One match returned by [`Repo::grep`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SearchMatch {
+    pub(crate) path: String,
+    pub(crate) line: u64,
+    pub(crate) column: u64,
+    pub(crate) text: String,
+}
+
 impl Repo {
     /// Finds the working tree that contains `dir`.
     ///
@@ -837,6 +850,70 @@ impl Repo {
         output_of(command, &args, None).map(drop)
     }
 
+    /// The remote to use for repository-wide operations (such as fetching a pull request ref):
+    /// the current branch's tracked remote when set, else `origin` when configured, else the
+    /// first remote listed by `git remote`. `None` when the repository has no remotes.
+    ///
+    /// # Errors
+    ///
+    /// The git error when the branch or remotes cannot be read.
+    pub(crate) fn default_remote(&self) -> Result<Option<String>> {
+        let branch = self.branch()?;
+        if !branch.is_empty()
+            && let Some(upstream) = self.upstream(&branch)?
+        {
+            return Ok(Some(upstream.remote));
+        }
+        let remotes = git(&self.root, &["remote"])?;
+        let mut first: Option<String> = None;
+        for line in remotes.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            if line == "origin" {
+                return Ok(Some("origin".to_owned()));
+            }
+            if first.is_none() {
+                first = Some(line.to_owned());
+            }
+        }
+        Ok(first)
+    }
+
+    /// Fetches `pull/<number>/head` from `remote` into a PR-scoped ref
+    /// (`refs/postil/pr/<number>`) without writing `FETCH_HEAD` or touching any local branch,
+    /// and returns the resolved commit OID. Uses `search_path` so credential helpers on the
+    /// user's `PATH` work when Postil is launched from the Dock.
+    ///
+    /// # Errors
+    ///
+    /// The git error when the fetch fails or the PR ref does not resolve to a commit.
+    pub(crate) fn fetch_pr_head(
+        &self,
+        remote: &str,
+        number: u64,
+        search_path: &OsStr,
+    ) -> Result<String> {
+        let local_ref = format!("refs/postil/pr/{number}");
+        let refspec = format!("+pull/{number}/head:{local_ref}");
+        let args = [
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--quiet",
+            remote,
+            refspec.as_str(),
+        ]
+        .map(OsStr::new);
+        let mut command = git_command(&self.root, Search::Here);
+        command
+            .args(args)
+            .env("PATH", search_path)
+            .env("GIT_TERMINAL_PROMPT", "0");
+        drop(output_of(command, &args, None)?);
+        self.ref_commit(&local_ref)?.ok_or_else(|| Error::Git {
+            command: format!("git fetch {remote} {refspec}"),
+            stderr: format!("{local_ref} did not resolve to a commit"),
+        })
+    }
+
     /// The commit the full ref name `name` resolves to, or `None` when it names nothing.
     fn ref_commit(&self, name: &str) -> Result<Option<String>> {
         let name = format!("{name}^{{commit}}");
@@ -1161,6 +1238,142 @@ impl Repo {
         }
         let args = ["apply", "--whitespace=nowarn", "-"].map(OsStr::new);
         run_git_with(&self.root, Search::Here, None, &args, Some(patch)).map(drop)
+    }
+
+    /// Applies `patch` with `--3way` fallback so overlapping local edits are merged with
+    /// standard conflict markers instead of failing outright. Returns `Ok(())` both when the
+    /// patch applies cleanly and when git writes 3-way conflict markers into the working tree;
+    /// returns `Err` only on a hard git failure where nothing was applied.
+    ///
+    /// # Errors
+    ///
+    /// The git error when git cannot apply or 3-way merge the patch.
+    pub(crate) fn apply_three_way(&self, patch: &[u8]) -> Result<()> {
+        if patch.is_empty() {
+            return Ok(());
+        }
+        let args = ["apply", "--3way", "--whitespace=nowarn", "-"].map(OsStr::new);
+        match run_git_with(&self.root, Search::Here, None, &args, Some(patch)) {
+            Ok(_) => Ok(()),
+            Err(Error::Git { stderr, .. }) if stderr.contains("with conflicts") => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Searches tracked files in the repository with `git grep`, returning up to
+    /// [`MAX_SEARCH_MATCHES`] matches.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] when `query` is empty, or the git error (such as an invalid regex).
+    pub(crate) fn grep(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+        regex: bool,
+        path_glob: Option<&str>,
+    ) -> Result<Vec<SearchMatch>> {
+        if query.is_empty() {
+            return Err(Error::BadRequest("search query cannot be empty".to_owned()));
+        }
+        let mut args: Vec<&str> = vec!["grep", "-n", "--column", "-I", "--no-color"];
+        if !case_sensitive {
+            args.push("--ignore-case");
+        }
+        if regex {
+            args.push("--extended-regexp");
+        } else {
+            args.push("--fixed-strings");
+        }
+        args.push("-e");
+        args.push(query);
+        if let Some(glob) = path_glob.map(str::trim).filter(|g| !g.is_empty()) {
+            args.push("--");
+            args.push(glob);
+        }
+        let output = match git(&self.root, &args) {
+            Ok(out) => out,
+            // Exit 1 with empty stderr means zero matches.
+            Err(Error::Git { stderr, .. }) if stderr.trim().is_empty() => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let mut matches = Vec::new();
+        for raw in output.lines() {
+            if matches.len() >= MAX_SEARCH_MATCHES {
+                break;
+            }
+            let Some((path, rest)) = raw.split_once(':') else {
+                continue;
+            };
+            let Some((line_str, rest)) = rest.split_once(':') else {
+                continue;
+            };
+            let Some((col_str, text)) = rest.split_once(':') else {
+                continue;
+            };
+            let (Ok(line), Ok(column)) = (line_str.parse::<u64>(), col_str.parse::<u64>()) else {
+                continue;
+            };
+            let trimmed: String = text.chars().take(300).collect();
+            matches.push(SearchMatch {
+                path: path.to_owned(),
+                line,
+                column,
+                text: trimmed,
+            });
+        }
+        Ok(matches)
+    }
+
+    /// Per-file git status codes (`"M"`, `"A"`, `"D"`, `"R"`, `"?"`) for the working tree.
+    pub(crate) fn file_statuses(&self) -> std::collections::HashMap<String, String> {
+        let mut map = std::collections::HashMap::new();
+        let Ok(raw) = git(
+            &self.root,
+            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        ) else {
+            return map;
+        };
+        let mut entries = raw.split('\0');
+        while let Some(entry) = entries.next() {
+            if entry.len() < 4 {
+                continue;
+            }
+            let xy = &entry[..2];
+            let path = &entry[3..];
+            // Renames/copies emit a second NUL-terminated original path; consume it.
+            if xy.starts_with('R') || xy.starts_with('C') {
+                let _ = entries.next();
+            }
+            let code = if xy == "??" {
+                "?"
+            } else if xy.contains('D') {
+                "D"
+            } else if xy.contains('A') {
+                "A"
+            } else if xy.contains('R') {
+                "R"
+            } else {
+                "M"
+            };
+            map.insert(path.to_owned(), code.to_owned());
+        }
+        map
+    }
+
+    /// Unified diff of all uncommitted changes in the working tree against `HEAD` (or the index
+    /// when the repository has no commits yet).
+    ///
+    /// # Errors
+    ///
+    /// The git error.
+    pub(crate) fn working_diff(&self) -> Result<String> {
+        let args: &[&str] = if self.head()?.is_some() {
+            &["diff", "--no-ext-diff", "--no-color", "HEAD"]
+        } else {
+            &["diff", "--no-ext-diff", "--no-color"]
+        };
+        git(&self.root, args)
     }
 
     /// The ignored folders at the top of the working tree that are on disk, such as `target`

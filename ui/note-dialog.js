@@ -60,6 +60,7 @@ export function noteDialog(
     remember,
     threadLive,
     openMemory,
+    createIssue,
   },
 ) {
   let shownId = null;
@@ -477,15 +478,35 @@ export function noteDialog(
       : isResolved(note)
         ? "Reopen it to send it again."
         : "Wait for the run under way, or stop it.";
+    const issueBtn = createIssue ? createIssueButton(note) : null;
     foot.append(
       remove,
       el("span", "spacer"),
       el("span", "note-dialog-why", why),
+      ...(issueBtn ? [issueBtn] : []),
       keep.button,
       resolveButton(note),
       button,
     );
     return foot;
+  }
+
+  function createIssueButton(note) {
+    const button = el("button", "button note-dialog-issue", "Create Issue");
+    button.type = "button";
+    button.title = "Create a GitHub issue from this note";
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      button.textContent = "Creating…";
+      try {
+        const created = await createIssue(note);
+        if (created) dialogEl.close();
+      } finally {
+        button.disabled = false;
+        button.textContent = "Create Issue";
+      }
+    });
+    return button;
   }
 
   // Remember drafts a team memory from the note, in its thread; not while a run of the thread

@@ -58,7 +58,10 @@ use crate::repo::{Checkout, Repo};
 /// The format version of `threads.json`. Version 2 added `lastRun` and the evicted state,
 /// version 3 `pullRequest`, version 4 `mode`; every older version is still read, version 1 as
 /// threads with no time of a last run, and versions 1 to 3 as threads that work.
-const THREADS_VERSION: u32 = 4;
+/// Version of `threads.json`.
+///
+/// Version 5 adds `isDraft` and `lastPushed` on `PullRequest`.
+const THREADS_VERSION: u32 = 5;
 
 /// The longest slug a branch name takes from a note, in characters. Arbitrary: long enough to
 /// tell threads apart in `git branch`, short enough for a pull request's head.
@@ -120,6 +123,10 @@ pub(crate) enum Mode {
 pub(crate) struct PullRequest {
     pub(crate) url: String,
     pub(crate) state: PullState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) is_draft: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_pushed: Option<String>,
 }
 
 /// Whether a pull request is open, or how it closed.
@@ -1056,7 +1063,7 @@ mod tests {
             )
         };
         let expected = format!(
-            "{{\n  \"version\": 4,\n  \"threads\": [\n{},\n{}\n  ]\n}}\n",
+            "{{\n  \"version\": 5,\n  \"threads\": [\n{},\n{}\n  ]\n}}\n",
             entry("r1", "work"),
             entry("r2", "read")
         );

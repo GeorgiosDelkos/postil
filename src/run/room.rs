@@ -63,7 +63,7 @@ impl fmt::Debug for TestDisk {
 /// What came of trying to take a thread for eviction ([`Runner::take_idle`]).
 enum Taken {
     /// Idle, and held: its lock is held until this is dropped, so no run starts in it.
-    Idle { thread: Thread, lock: File },
+    Idle { thread: Box<Thread>, lock: File },
     /// No longer an open thread with a worktree on disk: another window ended, evicted or
     /// forgot it since it was listed. It no longer counts toward the cap.
     Gone,
@@ -200,7 +200,10 @@ impl Runner {
         if let Err(error) = thread::check(&self.repo, home, &thread) {
             return Taken::Kept(error_chain(&error));
         }
-        Taken::Idle { thread, lock }
+        Taken::Idle {
+            thread: Box::new(thread),
+            lock,
+        }
     }
 
     /// Stops the agent this window keeps in idle `thread`, whose working directory is its

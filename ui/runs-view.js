@@ -31,7 +31,6 @@ import {
   isLive,
   keyFor,
   openPermission,
-  openQuestion,
   permissionKeys,
   statusLine,
   statusWord,
@@ -164,6 +163,8 @@ export function runsView({
     // Plan Gate inline state keyed by pipeline id.
     gateState: new Map(),
     gateBusy: false,
+    // PR CI checks & incoming PR comments panels keyed by thread id.
+    prExtras: new Map(),
   };
 
   function ensureShell() {
@@ -786,6 +787,24 @@ export function runsView({
     );
 
     const actions = el("div", "runs-detail-actions");
+    if (pipeline.status === "failed" || pipeline.status === "stopped") {
+      const retryBtn = el("button", "button primary", "Retry Stage");
+      retryBtn.type = "button";
+      retryBtn.addEventListener("click", async () => {
+        retryBtn.disabled = true;
+        retryBtn.textContent = "Retrying…";
+        try {
+          await runs.post("api/lane/retry", { pipeline: pipeline.id });
+          await Promise.all([runs.sync(), pipelineGate.sync()]);
+        } catch (error) {
+          onError(String(error?.message ?? error));
+        } finally {
+          retryBtn.disabled = false;
+          retryBtn.textContent = "Retry Stage";
+        }
+      });
+      actions.append(retryBtn);
+    }
     if (pipeline.kind === "issue" && pipeline.implementRunId) {
       const lastStageWithRun = [...(pipeline.stages ?? [])]
         .reverse()
@@ -856,7 +875,7 @@ export function runsView({
         if (f.path) {
           const openBtn = el("button", "button", "Open file");
           openBtn.type = "button";
-          openBtn.addEventListener("click", () => openFile(f.path));
+          openBtn.addEventListener("click", () => openFile(f.path, f.line ?? null));
           head.append(openBtn);
         }
         card.append(head, el("div", "runs-finding-text", f.text));
@@ -1034,6 +1053,20 @@ export function runsView({
       const note = noteOf(id);
       return note ? [id, note.state, note.anchor, note.body] : [id, null];
     });
+    const extras = ui.prExtras.get(root.id);
+    const extrasSig = extras
+      ? [
+          extras.checksOpen,
+          extras.checksLoading,
+          extras.checksError,
+          extras.checks?.length ?? null,
+          extras.commentsOpen,
+          extras.commentsLoading,
+          extras.commentsError,
+          extras.comments?.length ?? null,
+          extras.actionBusy,
+        ]
+      : null;
     const sig = JSON.stringify([
       "run",
       root.id,
@@ -1046,6 +1079,7 @@ export function runsView({
       busy,
       changeMapState(),
       ui.followSending.has(root.id),
+      extrasSig,
     ]);
     if (sig === ui.detailDigest) return;
     ui.detailDigest = sig;
@@ -1120,21 +1154,9 @@ export function runsView({
       if (perm) {
         sections.push(renderAttentionCard({ kind: "permission", run: live, permission: perm }));
       }
-      const q = openQuestion(items);
-      if (q) {
-        const key = `${live.id}:${q.request}`;
-        if (ui.asking?.key !== key) {
-          ui.asking = {
-            key,
-            node: keptQuestion(q, {
-              onSubmit: (content) => runs.answerQuestion(live.id, q.request, content),
-              onSkip: () => runs.answerQuestion(live.id, q.request, null),
-            }),
-          };
-        }
-        sections.push(ui.asking.node);
-      } else {
-        ui.asking = null;
+      ui.asking = keptQuestion(ui.asking, live, runs.answerQuestion);
+      if (ui.asking) {
+        sections.push(ui.asking.form);
       }
     } else {
       ui.asking = null;
@@ -1142,7 +1164,7 @@ export function runsView({
 
     // Thread worktree / branch bar
     if (record) {
-      sections.push(renderThreadBar(root, record, Boolean(busy)));
+      sections.push(renderThreadBar(root, latest, record, Boolean(busy)));
     }
 
     // Notes sent in this run
@@ -1275,8 +1297,100 @@ export function runsView({
     }
   }
 
-  function renderThreadBar(root, record, busy) {
-    const bar = el("section", "runs-detail-section runs-thread-bar");
+  function prExtrasFor(threadId) {
+    let st = ui.prExtras.get(threadId);
+    if (!st) {
+      st = {
+        checksOpen: false,
+        checksLoading: false,
+        checks: null,
+        checksError: null,
+        commentsOpen: false,
+        commentsLoading: false,
+        comments: null,
+        commentsError: null,
+        selectedComments: new Set(),
+        actionBusy: false,
+      };
+      ui.prExtras.set(threadId, st);
+    }
+    return st;
+  }
+
+  async function toggleThreadChecks(threadId, prUrl) {
+    const st = prExtrasFor(threadId);
+    if (st.checksOpen) {
+      st.checksOpen = false;
+      ui.detailDigest = null;
+      render();
+      return;
+    }
+    st.checksOpen = true;
+    st.checksLoading = true;
+    st.checksError = null;
+    ui.detailDigest = null;
+    render();
+    try {
+      const res = await fetch(`api/pr/checks?target=${encodeURIComponent(prUrl)}`);
+      if (!res.ok) throw new Error(await res.text());
+      st.checks = await res.json();
+    } catch (error) {
+      st.checksError = String(error?.message ?? error);
+    } finally {
+      st.checksLoading = false;
+      ui.detailDigest = null;
+      render();
+    }
+  }
+
+  async function toggleThreadComments(threadId, prNumber) {
+    const st = prExtrasFor(threadId);
+    if (st.commentsOpen) {
+      st.commentsOpen = false;
+      ui.detailDigest = null;
+      render();
+      return;
+    }
+    st.commentsOpen = true;
+    st.commentsLoading = true;
+    st.commentsError = null;
+    ui.detailDigest = null;
+    render();
+    try {
+      const res = await fetch(`api/pr/comments?number=${encodeURIComponent(prNumber)}`);
+      if (!res.ok) throw new Error(await res.text());
+      st.comments = await res.json();
+      st.selectedComments = new Set((st.comments ?? []).map((c) => c.id));
+    } catch (error) {
+      st.commentsError = String(error?.message ?? error);
+    } finally {
+      st.commentsLoading = false;
+      ui.detailDigest = null;
+      render();
+    }
+  }
+
+  async function runThreadPrAction(threadId, route, payload) {
+    const st = prExtrasFor(threadId);
+    if (st.actionBusy) return;
+    st.actionBusy = true;
+    ui.detailDigest = null;
+    render();
+    try {
+      await runs.post(route, payload);
+      await runs.sync();
+    } catch (error) {
+      onError(String(error?.message ?? error));
+    } finally {
+      st.actionBusy = false;
+      ui.detailDigest = null;
+      render();
+    }
+  }
+
+  function renderThreadBar(root, latest, record, busy) {
+    const wrap = el("section", "runs-detail-section");
+    const bar = el("div", "runs-thread-bar");
     const info = el("div", "runs-thread-info");
     info.append(uiIcon("branch", "hub-meta-icon"));
     const branchText = record.branch || "Thread worktree";
@@ -1284,13 +1398,20 @@ export function runsView({
     if (record.state) {
       info.append(el("span", "meta", record.state));
     }
-    if (record.pullRequest?.url) {
+    const pr = record.pullRequest;
+    const prNumber = pr?.url?.match(/\/pull\/(\d+)/)?.[1] ?? null;
+    const prBusy = Boolean(record.pullRequestWork && record.pullRequestWork.kind !== "failed");
+    const extras = prExtrasFor(root.id);
+    const actionsDisabled = busy || prBusy || extras.actionBusy;
+
+    if (pr?.url) {
+      const draftTag = pr.isDraft ? " · draft" : "";
       const link = el(
         "a",
         "md-link",
-        `PR #${record.pullRequest.number} (${record.pullRequest.state})`,
+        `${prNumber ? `PR #${prNumber}` : "PR"} (${pr.state}${draftTag}) ↗`,
       );
-      link.href = record.pullRequest.url;
+      link.href = pr.url;
       link.rel = "noopener noreferrer";
       info.append(link);
     }
@@ -1299,27 +1420,106 @@ export function runsView({
     if (record.state === "open") {
       const applyBtn = el("button", "button primary", "Apply");
       applyBtn.type = "button";
-      applyBtn.disabled = busy;
+      applyBtn.disabled = actionsDisabled;
       applyBtn.addEventListener("click", () => void runs.endThread(root.id, "apply"));
       btns.append(applyBtn);
 
-      if (!record.pullRequest) {
+      const threeWayBtn = el("button", "button", "3-Way Apply");
+      threeWayBtn.type = "button";
+      threeWayBtn.title = "Apply with git apply --3way to merge overlapping local edits";
+      threeWayBtn.disabled = actionsDisabled;
+      threeWayBtn.addEventListener(
+        "click",
+        () =>
+          void runThreadPrAction(root.id, "api/thread/apply", {
+            thread: root.id,
+            threeWay: true,
+          }),
+      );
+      btns.append(threeWayBtn);
+
+      if (!pr) {
         const prBtn = el("button", "button", "Open PR");
         prBtn.type = "button";
-        prBtn.disabled = busy || Boolean(record.pullRequestWork);
+        prBtn.disabled = actionsDisabled;
         prBtn.addEventListener("click", () => void runs.openPullRequest(root.id));
         btns.append(prBtn);
+      } else if (pr.state === "open") {
+        const ahead = Boolean(pr.lastPushed && record.tip && pr.lastPushed !== record.tip);
+        const pushBtn = el(
+          "button",
+          ahead ? "button primary" : "button",
+          ahead ? "Push Updates" : "Push PR",
+        );
+        pushBtn.type = "button";
+        pushBtn.disabled = actionsDisabled;
+        pushBtn.addEventListener(
+          "click",
+          () => void runThreadPrAction(root.id, "api/thread/pr/push", { thread: root.id }),
+        );
+        btns.append(pushBtn);
+
+        if (pr.isDraft !== false) {
+          const readyBtn = el("button", "button", "Mark Ready");
+          readyBtn.type = "button";
+          readyBtn.disabled = actionsDisabled;
+          readyBtn.addEventListener(
+            "click",
+            () => void runThreadPrAction(root.id, "api/thread/pr/ready", { thread: root.id }),
+          );
+          btns.append(readyBtn);
+        }
+
+        const mergeBtn = el("button", "button", "Merge");
+        mergeBtn.type = "button";
+        mergeBtn.disabled = actionsDisabled;
+        actOnSecondClick(mergeBtn, {
+          arm: () => {
+            mergeBtn.textContent = "Confirm Squash Merge";
+          },
+          disarm: () => {
+            mergeBtn.textContent = "Merge";
+          },
+          act: () =>
+            void runThreadPrAction(root.id, "api/thread/pr/merge", {
+              thread: root.id,
+              method: "squash",
+              cleanup: true,
+            }),
+        });
+        btns.append(mergeBtn);
+
+        const checksBtn = el("button", "button", extras.checksOpen ? "Hide CI" : "CI Checks");
+        checksBtn.type = "button";
+        checksBtn.addEventListener("click", () => void toggleThreadChecks(root.id, pr.url));
+        btns.append(checksBtn);
+
+        if (prNumber) {
+          const commentsBtn = el(
+            "button",
+            "button",
+            extras.commentsOpen ? "Hide Comments" : "PR Comments",
+          );
+          commentsBtn.type = "button";
+          commentsBtn.addEventListener(
+            "click",
+            () => void toggleThreadComments(root.id, Number(prNumber)),
+          );
+          btns.append(commentsBtn);
+        }
       }
 
-      const discardBtn = el("button", "button", "Discard");
+      const discardLabel =
+        pr && (pr.state === "merged" || pr.state === "closed") ? "Clean Up Worktree" : "Discard";
+      const discardBtn = el("button", "button", discardLabel);
       discardBtn.type = "button";
-      discardBtn.disabled = busy;
+      discardBtn.disabled = actionsDisabled;
       actOnSecondClick(discardBtn, {
         arm: () => {
           discardBtn.textContent = "Confirm Discard";
         },
         disarm: () => {
-          discardBtn.textContent = "Discard";
+          discardBtn.textContent = discardLabel;
         },
         act: () => void runs.endThread(root.id, "discard"),
       });
@@ -1327,7 +1527,116 @@ export function runsView({
     }
 
     bar.append(info, btns);
-    return bar;
+    wrap.append(bar);
+
+    if (record.pullRequestWork?.kind === "failed") {
+      wrap.append(el("div", "hub-banner", `PR error: ${record.pullRequestWork.error}`));
+    }
+
+    // Expandable CI Checks drawer + Fix Failing CI button
+    if (pr?.state === "open" && extras.checksOpen) {
+      const ciBox = el("div", "runs-findings-list");
+      if (extras.checksLoading) {
+        ciBox.append(el("p", "hub-insp-hint", "Loading CI checks…"));
+      } else if (extras.checksError) {
+        ciBox.append(el("div", "hub-banner", `Could not load CI checks: ${extras.checksError}`));
+      } else if (!extras.checks?.length) {
+        ciBox.append(el("p", "hub-insp-hint", "No CI checks reported on this PR."));
+      } else {
+        let hasFailing = false;
+        for (const chk of extras.checks) {
+          const stateText = chk.conclusion || chk.status || "PENDING";
+          const upper = stateText.toUpperCase();
+          const failed =
+            upper === "FAILURE" ||
+            upper === "ERROR" ||
+            upper === "TIMED_OUT" ||
+            upper === "CANCELLED" ||
+            upper === "STARTUP_FAILURE";
+          if (failed) hasFailing = true;
+          const tone = failed
+            ? "failed"
+            : upper === "SUCCESS" || upper === "NEUTRAL" || upper === "SKIPPED"
+              ? "done"
+              : "working";
+          const row = el("div", "hub-mem-hit");
+          row.append(
+            el("span", `run-entry-status tone-${tone}`, stateText.toLowerCase()),
+            el("span", "", chk.workflowName ? `${chk.workflowName} / ${chk.name}` : chk.name),
+          );
+          if (chk.detailsUrl) {
+            const link = el("a", "md-link", "Log ↗");
+            link.href = chk.detailsUrl;
+            link.rel = "noopener noreferrer";
+            link.style.marginLeft = "auto";
+            row.append(link);
+          }
+          ciBox.append(row);
+        }
+        if (hasFailing) {
+          const fixBtn = el("button", "button primary", "Fix Failing CI with Agent");
+          fixBtn.type = "button";
+          fixBtn.disabled = actionsDisabled;
+          fixBtn.addEventListener(
+            "click",
+            () =>
+              void runThreadPrAction(root.id, "api/thread/fix-ci", {
+                thread: root.id,
+                latestRun: latest.id,
+              }),
+          );
+          ciBox.append(fixBtn);
+        }
+      }
+      wrap.append(ciBox);
+    }
+
+    // Expandable PR Comments drawer + Address Selected Comments button
+    if (pr?.state === "open" && extras.commentsOpen) {
+      const cBox = el("div", "runs-findings-list");
+      if (extras.commentsLoading) {
+        cBox.append(el("p", "hub-insp-hint", "Loading PR review comments…"));
+      } else if (extras.commentsError) {
+        cBox.append(el("div", "hub-banner", `Could not load PR comments: ${extras.commentsError}`));
+      } else if (!extras.comments?.length) {
+        cBox.append(el("p", "hub-insp-hint", "No review comments on this PR."));
+      } else {
+        for (const c of extras.comments) {
+          const row = el("div", "proposal-item");
+          const cb = postilCheckbox({
+            checked: extras.selectedComments.has(c.id),
+            ariaLabel: `Select comment by ${c.author || "reviewer"}`,
+            onChange: (checked) => {
+              if (checked) extras.selectedComments.add(c.id);
+              else extras.selectedComments.delete(c.id);
+            },
+          });
+          const where = c.path ? `${c.path}${c.line ? `:${c.line}` : ""}` : "General";
+          const infoEl = el("div", "proposal-text");
+          infoEl.append(
+            el("div", "proposal-title", `@${c.author || "reviewer"} · ${where}`),
+            el("div", "hub-insp-hint", c.body),
+          );
+          row.append(cb, infoEl);
+          cBox.append(row);
+        }
+        const addrBtn = el("button", "button primary", "Address Selected Comments with Agent");
+        addrBtn.type = "button";
+        addrBtn.disabled = actionsDisabled;
+        addrBtn.addEventListener("click", () => {
+          const chosen = (extras.comments ?? []).filter((c) => extras.selectedComments.has(c.id));
+          if (chosen.length === 0) return;
+          void runThreadPrAction(root.id, "api/thread/address-comments", {
+            latestRun: latest.id,
+            comments: chosen,
+          });
+        });
+        cBox.append(addrBtn);
+      }
+      wrap.append(cBox);
+    }
+
+    return wrap;
   }
 
   function renderTurnSection(turn, index) {
@@ -1344,8 +1653,8 @@ export function runsView({
     );
     sec.append(head);
 
-    if (turn.followUp?.body) {
-      sec.append(el("div", "runs-followup-prompt", turn.followUp.body));
+    if (turn.followUp?.text) {
+      sec.append(el("div", "runs-followup-prompt", turn.followUp.text));
     }
 
     const folded = foldRun(turn.entries);
@@ -1439,7 +1748,7 @@ export function runsView({
         ui.detailDigest = null;
         render();
         try {
-          await runs.post("api/run/follow", { of: box.latestId, body });
+          await runs.post("api/run/follow", { of: box.latestId, text: body });
           ui.followDrafts.delete(root.id);
           textarea.value = "";
         } catch (error) {
@@ -1493,6 +1802,15 @@ export function runsView({
       syncClock(false);
     },
     isShown: () => ui.shown,
+    hasDraft() {
+      for (const draft of ui.followDrafts.values()) {
+        if (draft.trim()) return true;
+      }
+      for (const gate of ui.gateState.values()) {
+        if (gate.extra?.trim() || gate.feedback?.trim()) return true;
+      }
+      return false;
+    },
     render,
     badgeState,
     selectPipeline(id) {

@@ -401,8 +401,13 @@ fn startup_repo(
 pub(crate) struct Site {
     /// The open project, if any.
     project: RwLock<Option<Project>>,
+    /// Projects kept alive in the background when switching repos with `keepBackground: true`
+    /// so live runs/pipelines continue across repo switches (bounded to 4 entries).
+    background_projects: Mutex<std::collections::HashMap<PathBuf, Project>>,
     /// Serializes `open_with_settings` so slow project setup runs outside `project.write()`.
     open_lock: Mutex<()>,
+    /// Serializes `save_settings` and `reset_settings` across the 4-thread worker pool.
+    settings_lock: Mutex<()>,
     highlighter: Highlighter,
     /// The file the benchmark opens, when this is a benchmark run.
     bench: Option<String>,
@@ -607,6 +612,17 @@ struct RepoInfo<'a> {
     /// The repository's name in team memory ([`Repo::memory_name`]); `None` without an
     /// `origin` remote, when the Remember dialog offers only the whole team's memory.
     memory_repo: Option<String>,
+    /// Per-file git status codes (`"M"`, `"A"`, `"D"`, `"R"`, `"?"`) in the working tree.
+    file_status: std::collections::HashMap<String, String>,
+}
+
+/// The body of `POST /api/open-editor`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenEditorBody {
+    path: String,
+    #[serde(default)]
+    line: Option<u64>,
 }
 
 /// An entry of the reply to `/api/recent`.
@@ -861,12 +877,84 @@ struct FollowRun {
     text: String,
 }
 
-/// The body of the `POST` routes under `/api/thread`: `apply`, `discard`, `pr`, `pr/state`.
+/// The body of `POST /api/thread/apply`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ApplyThreadBody {
+    thread: String,
+    #[serde(default)]
+    three_way: bool,
+}
+
+/// The body of `POST /api/lane/retry`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RetryPipelineBody {
+    pipeline: String,
+}
+
+/// One cross-repo attention item returned by `GET /api/inbox`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InboxItem {
+    repo_path: String,
+    repo_name: String,
+    kind: &'static str,
+    id: String,
+    title: String,
+    status: String,
+}
+
+/// The body of the `POST` routes under `/api/thread`: `apply`, `discard`, `pr`, `pr/state`,
+/// `pr/push`, `pr/ready`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ThreadBody {
     /// The thread, by its first run: `R3`.
     thread: String,
+}
+
+/// The body of `POST /api/thread/pr/merge`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MergeThreadPrBody {
+    thread: String,
+    #[serde(default)]
+    method: crate::github::MergeMethod,
+    #[serde(default)]
+    cleanup: bool,
+}
+
+/// The body of `POST /api/thread/fix-ci`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FixThreadCiBody {
+    thread: String,
+    latest_run: String,
+}
+
+/// The body of `POST /api/thread/address-comments`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AddressPrCommentsBody {
+    latest_run: String,
+    comments: Vec<crate::github::GhPrComment>,
+}
+
+/// Persisted manual draft comments for a PR diff (`<git dir>/postil/pr-reviews/PR<n>.json`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PrDraftCommentsFile {
+    version: u32,
+    comments: Vec<crate::github::PrReviewComment>,
+}
+
+/// The body of `POST /api/pr/draft-comments`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SavePrDraftCommentsBody {
+    number: u64,
+    comments: Vec<crate::github::PrReviewComment>,
 }
 /// The body of `POST /api/run/question`.
 #[derive(Debug, Deserialize)]
@@ -965,13 +1053,16 @@ struct HubCreateIssueReply {
 
 /// The body of `POST /api/open` and `POST /api/init`.
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct FolderRequest {
     path: PathBuf,
     /// Whether to stop a run under way in another project; refused (409) without it. The
     /// page sends it once the engineer agreed.
     #[serde(default)]
     stop: bool,
+    /// Whether to keep a busy previous project alive in the background instead of stopping it.
+    #[serde(default)]
+    keep_background: bool,
 }
 
 /// What opening another project does while the open one has a run under way.
@@ -981,6 +1072,8 @@ enum LiveRun {
     Refuse,
     /// Stops the run.
     Stop,
+    /// Keeps the previous project alive in `Site::background_projects`.
+    KeepBackground,
 }
 
 /// The reply to `POST /api/analysis/check` ([`Site::check_analysis`]), as `{"state": ...}`.
@@ -1035,7 +1128,9 @@ impl Site {
         );
         Self {
             project: RwLock::new(None),
+            background_projects: Mutex::new(std::collections::HashMap::new()),
             open_lock: Mutex::new(()),
+            settings_lock: Mutex::new(()),
             highlighter: Highlighter::new(),
             bench: bench.map(str::to_owned),
             recent_file: config.map(|dir| dir.join("recent.json")),
@@ -1154,56 +1249,115 @@ impl Site {
                 return Ok(());
             }
         }
-        let repo = Arc::new(repo);
         let team_memory = settings.map_or_else(
             || self.current_settings().team_memory(),
             Settings::team_memory,
         );
+        let reused = {
+            let mut bg = self
+                .background_projects
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            bg.remove(repo.root())
+        };
+        if let Some(mut restored) = reused {
+            restored.warning = warning;
+            return self.commit_open_project(restored, live, team_memory, true);
+        }
+        let repo_arc = Arc::new(repo);
         let runner = Runner::new(
-            Arc::clone(&repo),
+            Arc::clone(&repo_arc),
             self.agents.clone(),
             self.memory.clone(),
             Arc::clone(&self.notify),
             self.home.clone(),
             self.usage_file.clone(),
         );
-        let definitions = Definitions::new(Arc::clone(&repo));
+        let definitions = Definitions::new(Arc::clone(&repo_arc));
         let next = Project {
-            repo: Arc::clone(&repo),
+            repo: repo_arc,
             runner,
             definitions,
             warning,
             file_cache: Arc::new(Mutex::new(FileCache::default())),
             notes_cache: Arc::new(Mutex::new(None)),
         };
+        self.commit_open_project(next, live, team_memory, false)
+    }
+
+    fn commit_open_project(
+        &self,
+        next: Project,
+        live: LiveRun,
+        team_memory: TeamMemory,
+        was_background: bool,
+    ) -> Result<()> {
+        let repo_arc = Arc::clone(&next.repo);
         let old = {
             let mut project = self.project.write().unwrap_or_else(PoisonError::into_inner);
             if matches!(live, LiveRun::Refuse)
                 && project.as_ref().is_some_and(|open| open.runner.busy())
             {
                 drop(project);
-                next.definitions.close();
-                next.runner.close();
+                if was_background {
+                    let mut bg = self
+                        .background_projects
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    bg.insert(next.repo.root().to_path_buf(), next);
+                } else {
+                    next.definitions.close();
+                    next.runner.close();
+                }
                 return Err(Error::RunInOpenProject);
             }
             project.replace(next)
         };
         // Switch `Memory` only after `project.replace(next)` commits so a refused open never
         // switches team memory away from the still-open busy project.
-        self.memory.open_project(&repo);
-        // A run gives its agent team memory only once a check found hippius-mem Ready, and the
-        // first check would otherwise wait for the first send or the settings dialog: the send
-        // step's preview would leave out the line about it that the send then has.
+        self.memory.open_project(&repo_arc);
         if team_memory == TeamMemory::On {
             drop(self.memory.status());
         }
-        // Stops the index and the agent of the project this one replaces, while still holding
-        // `open_lock` so a concurrent `POST /api/open` cannot overlap with `old.runner.close()`.
         if let Some(old) = old {
-            old.definitions.close();
-            old.runner.close();
+            self.retire_or_background_project(old, live);
         }
         Ok(())
+    }
+
+    fn retire_or_background_project(&self, old: Project, live: LiveRun) {
+        const MAX_BACKGROUND_PROJECTS: usize = 4;
+        if matches!(live, LiveRun::KeepBackground) && old.runner.busy() {
+            let mut bg = self
+                .background_projects
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if bg.len() >= MAX_BACKGROUND_PROJECTS {
+                // Evict an idle background project first, else any entry.
+                let evict_key = bg
+                    .iter()
+                    .find(|(_, p)| !p.runner.busy())
+                    .or_else(|| bg.iter().next())
+                    .map(|(k, _)| k.clone());
+                if let Some(key) = evict_key
+                    && let Some(evicted) = bg.remove(&key)
+                {
+                    drop(bg);
+                    evicted.definitions.close();
+                    evicted.runner.close();
+                    let mut bg = self
+                        .background_projects
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    bg.insert(old.repo.root().to_path_buf(), old);
+                    return;
+                }
+            }
+            bg.insert(old.repo.root().to_path_buf(), old);
+            return;
+        }
+        old.definitions.close();
+        old.runner.close();
     }
 
     /// The reply to `request`: a page file, or the API route its path names. Each route is
@@ -1282,14 +1436,10 @@ impl Site {
             path if path == "/api/memory" || path.starts_with("/api/memory/") => {
                 self.respond_memory(request)
             }
-            "/api/usage" => match *method {
-                Method::GET => json_or_error(self.usage_view(query, QuotaFetch::Cached)),
-                _ => not_allowed("GET"),
-            },
-            "/api/usage/refresh" => match *method {
-                Method::POST => json_or_error(self.usage_view(query, QuotaFetch::Refresh)),
-                _ => not_allowed("POST"),
-            },
+            path @ ("/api/usage" | "/api/usage/refresh" | "/api/search" | "/api/working-diff"
+            | "/api/open-editor" | "/api/inbox") => {
+                self.respond_workspace(path, method, query, body)
+            }
             "/api/layout" => match *method {
                 Method::GET => reply(StatusCode::OK, "application/json", self.layout()),
                 Method::PUT => json_or_error(self.save_layout(body)),
@@ -1324,9 +1474,10 @@ impl Site {
         else {
             return Ok(b"null".to_vec());
         };
-        let (branch, files, memory_repo) = std::thread::scope(|scope| {
+        let (branch, files, memory_repo, file_status) = std::thread::scope(|scope| {
             let files_handle = scope.spawn(|| repo.files());
             let memory_handle = scope.spawn(|| repo.memory_name());
+            let status_handle = scope.spawn(|| repo.file_statuses());
             let branch = repo.branch();
             let files = files_handle
                 .join()
@@ -1334,7 +1485,10 @@ impl Site {
             let memory_repo = memory_handle
                 .join()
                 .expect("repo.memory_name worker does not panic");
-            (branch, files, memory_repo)
+            let file_status = status_handle
+                .join()
+                .expect("repo.file_statuses worker does not panic");
+            (branch, files, memory_repo, file_status)
         });
         let info = RepoInfo {
             name: repo.name(),
@@ -1344,8 +1498,177 @@ impl Site {
             bench: self.bench.as_deref(),
             warning,
             memory_repo,
+            file_status,
         };
         Ok(to_json(&info))
+    }
+
+    fn respond_workspace(&self, path: &str, method: &Method, query: &str, body: &[u8]) -> Reply {
+        match path {
+            "/api/usage" => match *method {
+                Method::GET => json_or_error(self.usage_view(query, QuotaFetch::Cached)),
+                _ => not_allowed("GET"),
+            },
+            "/api/usage/refresh" => match *method {
+                Method::POST => json_or_error(self.usage_view(query, QuotaFetch::Refresh)),
+                _ => not_allowed("POST"),
+            },
+            "/api/search" => match *method {
+                Method::GET => json_or_error(self.search_repo(query)),
+                _ => not_allowed("GET ?q=<query>"),
+            },
+            "/api/working-diff" => match *method {
+                Method::GET => json_or_error(self.working_diff()),
+                _ => not_allowed("GET"),
+            },
+            "/api/open-editor" => match *method {
+                Method::POST => json_or_error(self.open_in_editor(body)),
+                _ => not_allowed("POST {\"path\": \"...\", \"line\": 1}"),
+            },
+            "/api/inbox" => match *method {
+                Method::GET => reply(
+                    StatusCode::OK,
+                    "application/json",
+                    to_json(&self.inbox_items()),
+                ),
+                _ => not_allowed("GET"),
+            },
+            _ => reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..]),
+        }
+    }
+
+    fn inbox_items(&self) -> Vec<InboxItem> {
+        let mut items = Vec::new();
+        let mut seen_repos = std::collections::HashSet::new();
+        let mut push_pipelines =
+            |repo_path: &str, repo_name: &str, pipes: Vec<crate::run::pipeline::PipelineRun>| {
+                for p in pipes {
+                    if matches!(
+                        p.status,
+                        crate::run::pipeline::PipelineStatus::AwaitingGate
+                            | crate::run::pipeline::PipelineStatus::Failed
+                    ) {
+                        items.push(InboxItem {
+                            repo_path: repo_path.to_owned(),
+                            repo_name: repo_name.to_owned(),
+                            kind: if p.status == crate::run::pipeline::PipelineStatus::AwaitingGate
+                            {
+                                "planGate"
+                            } else {
+                                "pipelineFailed"
+                            },
+                            id: p.id,
+                            title: format!("#{} {}", p.number, p.title),
+                            status: format!("{:?}", p.status),
+                        });
+                    }
+                }
+            };
+        if let Some(project) = self
+            .project
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            let root = project.repo.root().to_string_lossy().into_owned();
+            seen_repos.insert(root.clone());
+            push_pipelines(&root, &project.repo.name(), project.runner.pipelines());
+        }
+        {
+            let bg = self
+                .background_projects
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for project in bg.values() {
+                let root = project.repo.root().to_string_lossy().into_owned();
+                if seen_repos.insert(root.clone()) {
+                    push_pipelines(&root, &project.repo.name(), project.runner.pipelines());
+                }
+            }
+        }
+        for repo in self.hub.view().repos {
+            if !repo.exists {
+                continue;
+            }
+            if let Ok(opened) = Repo::open(Path::new(&repo.path)) {
+                let canonical = opened.root().to_string_lossy().into_owned();
+                if !seen_repos.insert(canonical.clone()) {
+                    continue;
+                }
+                let pipes = crate::run::pipeline::read_pipelines_summary(&opened.pipelines_file());
+                push_pipelines(&canonical, &repo.name, pipes);
+            }
+        }
+        items
+    }
+
+    fn search_repo(&self, query: &str) -> Result<Vec<u8>> {
+        let q = query_value(query, "q")
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| Error::BadRequest("expected ?q=<search-query>".to_owned()))?;
+        let case_sensitive = matches!(query_value(query, "case").as_deref(), Some("1" | "true"));
+        let regex = matches!(query_value(query, "regex").as_deref(), Some("1" | "true"));
+        let path_glob = query_value(query, "path");
+        let repo = self.repo()?;
+        let matches = repo.grep(&q, case_sensitive, regex, path_glob.as_deref())?;
+        Ok(to_json(&serde_json::json!({ "matches": matches })))
+    }
+
+    fn working_diff(&self) -> Result<Vec<u8>> {
+        let repo = self.repo()?;
+        let diff = repo.working_diff()?;
+        Ok(to_json(&serde_json::json!({ "diff": diff })))
+    }
+
+    fn open_in_editor(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: OpenEditorBody = parse_body(body, Error::BadRequest)?;
+        let repo = self.repo()?;
+        let rel = request.path.trim();
+        let rel_path = Path::new(rel);
+        let invalid_component = rel_path.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        });
+        if rel.is_empty() || invalid_component {
+            return Err(Error::BadRequest(format!("invalid repo path {rel:?}")));
+        }
+        let canonical_root = std::fs::canonicalize(repo.root()).map_err(|error| {
+            Error::BadRequest(format!("cannot resolve repository root: {error}"))
+        })?;
+        let full = std::fs::canonicalize(canonical_root.join(rel_path))
+            .map_err(|_| Error::BadRequest(format!("file not found: {rel}")))?;
+        if !full.starts_with(&canonical_root) || !full.is_file() {
+            return Err(Error::BadRequest(format!(
+                "path escapes repository or is not a regular file: {rel}"
+            )));
+        }
+        let search_path = self.agents.wait();
+        let target_arg = match request.line.filter(|&l| l >= 1) {
+            Some(line) => format!("{}:{line}", full.display()),
+            None => full.display().to_string(),
+        };
+        let spawned = if let Some(cmd) = agents::find_program("cursor", &search_path)
+            .or_else(|| agents::find_program("code", &search_path))
+        {
+            std::process::Command::new(cmd)
+                .args(["--goto", &target_arg])
+                .env("PATH", &search_path)
+                .spawn()
+        } else {
+            std::process::Command::new("/usr/bin/open")
+                .args(["-t", &full.display().to_string()])
+                .spawn()
+        };
+        match spawned {
+            Ok(_) => Ok(b"{}".to_vec()),
+            Err(error) => Err(Error::BadRequest(format!(
+                "could not launch editor: {error}"
+            ))),
+        }
     }
 
     fn recent(&self) -> Vec<u8> {
@@ -1374,7 +1697,9 @@ impl Site {
     /// repository first), and answers `{}`. The page then reloads.
     fn open_folder(&self, body: &[u8], open_repo: fn(&Path) -> Result<Repo>) -> Result<Vec<u8>> {
         let request: FolderRequest = parse_body(body, Error::BadRequest)?;
-        let live = if request.stop {
+        let live = if request.keep_background {
+            LiveRun::KeepBackground
+        } else if request.stop {
             LiveRun::Stop
         } else {
             LiveRun::Refuse
@@ -2072,9 +2397,35 @@ impl Site {
                 Method::POST => json_or_error(self.discard_lane_gate(body)),
                 _ => not_allowed("POST {\"pipeline\": \"R1\", \"repo\": \"...\"}"),
             },
+            "/api/lane/retry" => match *method {
+                Method::POST => json_or_error(self.retry_lane(body)),
+                _ => not_allowed("POST {\"pipeline\": \"R1\"}"),
+            },
             "/api/pr/submit-review" => match *method {
                 Method::POST => json_or_error(self.submit_pr_review(body)),
                 _ => not_allowed("POST {\"number\": ..., \"verdict\": ..., ...}"),
+            },
+            "/api/pr/diff" => match *method {
+                Method::GET => json_or_error(self.pr_diff_detail(query)),
+                _ => not_allowed("GET ?number=<n>"),
+            },
+            "/api/pr/checks" => match *method {
+                Method::GET => json_or_error(self.pr_checks(query)),
+                _ => not_allowed("GET ?target=<url-or-number>"),
+            },
+            "/api/pr/check-log" => match *method {
+                Method::GET => json_or_error(self.pr_check_log(query)),
+                _ => not_allowed("GET ?run_id=<id>"),
+            },
+            "/api/pr/comments" => match *method {
+                Method::GET => json_or_error(self.pr_comments(query)),
+                _ => not_allowed("GET ?number=<n>"),
+            },
+            "/api/pr/draft-comments" => match *method {
+                Method::GET => json_or_error(self.get_pr_draft_comments(query)),
+                Method::POST => json_or_error(self.save_pr_draft_comments(body)),
+                Method::DELETE => json_or_error(self.clear_pr_draft_comments(query)),
+                _ => not_allowed("GET ?number=<n>, POST, or DELETE ?number=<n>"),
             },
             _ => reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..]),
         }
@@ -2184,6 +2535,17 @@ impl Site {
         let Some(repo_path) = request.repo.as_deref() else {
             return Err(Error::NoProject);
         };
+        if let Ok(canonical_req) = std::fs::canonicalize(repo_path) {
+            let bg = self
+                .background_projects
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(project) = bg.get(&canonical_req) {
+                project.runner.stop_pipeline(&request.pipeline);
+                drop(bg);
+                return Ok(to_json(&self.hub_view()));
+            }
+        }
         let repo = Repo::open(Path::new(repo_path))?;
         crate::run::pipeline::discard_persisted_gate(&repo.pipelines_file(), &request.pipeline)?;
         Ok(to_json(&self.hub_view()))
@@ -2191,8 +2553,95 @@ impl Site {
 
     fn submit_pr_review(&self, body: &[u8]) -> Result<Vec<u8>> {
         let request: SubmitPrReviewRequest = parse_body(body, Error::BadRequest)?;
-        self.runner()?.submit_pr_review(&request)?;
-        Ok(b"{}".to_vec())
+        let outcome = self.runner()?.submit_pr_review(&request)?;
+        Ok(to_json(&outcome))
+    }
+
+    fn pr_diff_detail(&self, query: &str) -> Result<Vec<u8>> {
+        let number = parse_pr_number_query(query)?;
+        let repo = self.repo()?;
+        let search_path = self.agents.wait();
+        let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
+        let detail = crate::github::pr_detail(&gh, repo.root(), &search_path, number)?;
+        Ok(to_json(&detail))
+    }
+
+    fn pr_checks(&self, query: &str) -> Result<Vec<u8>> {
+        let target = query_value(query, "target")
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| Error::BadRequest("expected ?target=<pr-url-or-number>".to_owned()))?;
+        let repo = self.repo()?;
+        let search_path = self.agents.wait();
+        let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
+        let checks = crate::github::pr_checks(&gh, repo.root(), &search_path, &target)?;
+        Ok(to_json(&checks))
+    }
+
+    fn pr_check_log(&self, query: &str) -> Result<Vec<u8>> {
+        let run_id = query_value(query, "run_id")
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| Error::BadRequest("expected ?run_id=<actions-run-id>".to_owned()))?;
+        let repo = self.repo()?;
+        let search_path = self.agents.wait();
+        let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
+        let log = crate::github::run_failed_log(&gh, repo.root(), &search_path, &run_id)?;
+        Ok(to_json(&serde_json::json!({ "log": log })))
+    }
+
+    fn pr_comments(&self, query: &str) -> Result<Vec<u8>> {
+        let number = parse_pr_number_query(query)?;
+        let repo = self.repo()?;
+        let search_path = self.agents.wait();
+        let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
+        let comments = crate::github::pr_comments(&gh, repo.root(), &search_path, number);
+        Ok(to_json(&comments))
+    }
+
+    fn get_pr_draft_comments(&self, query: &str) -> Result<Vec<u8>> {
+        let number = parse_pr_number_query(query)?;
+        let repo = self.repo()?;
+        let path = repo
+            .postil_dir()
+            .join("pr-reviews")
+            .join(format!("PR{number}.json"));
+        let comments = match crate::files::load_versioned::<PrDraftCommentsFile>(&path, 1) {
+            crate::files::Stored::Current(stored) => stored.comments,
+            crate::files::Stored::Newer | crate::files::Stored::Nothing => Vec::new(),
+        };
+        Ok(to_json(&comments))
+    }
+
+    fn save_pr_draft_comments(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: SavePrDraftCommentsBody = parse_body(body, Error::BadRequest)?;
+        if request.number == 0 {
+            return Err(Error::BadRequest("invalid PR number 0".to_owned()));
+        }
+        let repo = self.repo()?;
+        let path = repo
+            .postil_dir()
+            .join("pr-reviews")
+            .join(format!("PR{}.json", request.number));
+        let stored = PrDraftCommentsFile {
+            version: 1,
+            comments: request.comments,
+        };
+        crate::files::save_json_relaxed(&path, &stored).map_err(|error| {
+            Error::BadRequest(format!("could not save PR draft comments: {error}"))
+        })?;
+        Ok(to_json(&stored.comments))
+    }
+
+    fn clear_pr_draft_comments(&self, query: &str) -> Result<Vec<u8>> {
+        let number = parse_pr_number_query(query)?;
+        let repo = self.repo()?;
+        let path = repo
+            .postil_dir()
+            .join("pr-reviews")
+            .join(format!("PR{number}.json"));
+        if path.exists() {
+            drop(std::fs::remove_file(&path));
+        }
+        Ok(b"[]".to_vec())
     }
 
     /// The replies to `/api/thread` and the routes under it, as [`Site::respond`] gives them:
@@ -2211,7 +2660,7 @@ impl Site {
                 _ => not_allowed("GET ?id=R1"),
             },
             "/api/thread/apply" => match *method {
-                Method::POST => json_or_error(self.end_thread(body, Ending::Apply)),
+                Method::POST => json_or_error(self.apply_thread(body)),
                 _ => not_allowed("POST"),
             },
             "/api/thread/discard" => match *method {
@@ -2224,6 +2673,26 @@ impl Site {
             },
             "/api/thread/pr/state" => match *method {
                 Method::POST => json_or_error(self.check_pull_request(body)),
+                _ => not_allowed("POST"),
+            },
+            "/api/thread/pr/push" => match *method {
+                Method::POST => json_or_error(self.push_pull_request(body)),
+                _ => not_allowed("POST"),
+            },
+            "/api/thread/pr/ready" => match *method {
+                Method::POST => json_or_error(self.ready_pull_request(body)),
+                _ => not_allowed("POST"),
+            },
+            "/api/thread/pr/merge" => match *method {
+                Method::POST => json_or_error(self.merge_pull_request(body)),
+                _ => not_allowed("POST"),
+            },
+            "/api/thread/fix-ci" => match *method {
+                Method::POST => json_or_error(self.fix_pull_request_ci(body)),
+                _ => not_allowed("POST"),
+            },
+            "/api/thread/address-comments" => match *method {
+                Method::POST => json_or_error(self.address_pr_comments(body)),
                 _ => not_allowed("POST"),
             },
             _ => reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..]),
@@ -2491,6 +2960,23 @@ impl Site {
 
     /// The reply to `POST /api/thread/apply` and `POST /api/thread/discard`: ends the thread
     /// in the body as `ending` says, and answers `{}`.
+    fn retry_lane(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: RetryPipelineBody = parse_body(body, Error::BadRequest)?;
+        let pipeline = self.runner()?.retry_pipeline(&request.pipeline)?;
+        Ok(to_json(&pipeline))
+    }
+
+    fn apply_thread(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: ApplyThreadBody = parse_body(body, Error::BadRequest)?;
+        let ending = if request.three_way {
+            Ending::ApplyThreeWay
+        } else {
+            Ending::Apply
+        };
+        self.runner()?.end_thread(&request.thread, ending)?;
+        Ok(b"{}".to_vec())
+    }
+
     fn end_thread(&self, body: &[u8], ending: Ending) -> Result<Vec<u8>> {
         let request: ThreadBody = parse_body(body, Error::BadRequest)?;
         self.runner()?.end_thread(&request.thread, ending)?;
@@ -2510,6 +2996,41 @@ impl Site {
     fn check_pull_request(&self, body: &[u8]) -> Result<Vec<u8>> {
         let request: ThreadBody = parse_body(body, Error::BadRequest)?;
         self.runner()?.check_pull_request(&request.thread)?;
+        Ok(b"{}".to_vec())
+    }
+
+    fn push_pull_request(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: ThreadBody = parse_body(body, Error::BadRequest)?;
+        self.runner()?.push_pull_request(&request.thread)?;
+        Ok(b"{}".to_vec())
+    }
+
+    fn ready_pull_request(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: ThreadBody = parse_body(body, Error::BadRequest)?;
+        self.runner()?.ready_pull_request(&request.thread)?;
+        Ok(b"{}".to_vec())
+    }
+
+    fn merge_pull_request(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: MergeThreadPrBody = parse_body(body, Error::BadRequest)?;
+        self.runner()?
+            .merge_pull_request(&request.thread, request.method, request.cleanup)?;
+        Ok(b"{}".to_vec())
+    }
+
+    fn fix_pull_request_ci(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: FixThreadCiBody = parse_body(body, Error::BadRequest)?;
+        let settings = self.current_settings();
+        self.runner()?
+            .fix_pull_request_ci(&request.thread, &request.latest_run, &settings)?;
+        Ok(b"{}".to_vec())
+    }
+
+    fn address_pr_comments(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: AddressPrCommentsBody = parse_body(body, Error::BadRequest)?;
+        let settings = self.current_settings();
+        self.runner()?
+            .address_pr_comments(&request.latest_run, &request.comments, &settings)?;
         Ok(b"{}".to_vec())
     }
 
@@ -2612,6 +3133,10 @@ impl Site {
     /// The reply to `PUT /api/settings`: checks and saves the settings in the body, if the
     /// file is still at the revision the body names.
     fn save_settings(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let _saving = self
+            .settings_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let request: SaveSettings = parse_body(body, Error::InvalidSettings)?;
         let file = self.settings_file.as_deref().ok_or(Error::NoHome)?;
         // Checked here, not by serde, for the same reason as `save_layout`.
@@ -2634,6 +3159,10 @@ impl Site {
 
     /// The reply to `POST /api/settings/reset`: writes the defaults over the file.
     fn reset_settings(&self) -> Result<Vec<u8>> {
+        let _saving = self
+            .settings_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         settings::reset(self.settings_file.as_deref().ok_or(Error::NoHome)?)?;
         self.invalidate_settings_cache();
         Ok(self.settings())
@@ -2975,6 +3504,17 @@ impl Drop for Site {
             project.definitions.close();
             project.runner.close();
         }
+        let bg: Vec<Project> = self
+            .background_projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain()
+            .map(|(_, p)| p)
+            .collect();
+        for project in bg {
+            project.definitions.close();
+            project.runner.close();
+        }
         // A model probe's agent would otherwise run on until its timeout.
         self.models.close();
         // The memory server, a process of its own, would otherwise outlive the window.
@@ -3047,13 +3587,23 @@ fn after_of(query: &str) -> Result<usize> {
     })
 }
 
+fn parse_pr_number_query(query: &str) -> Result<u64> {
+    let raw = query_value(query, "number")
+        .ok_or_else(|| Error::BadRequest("expected ?number=<pull-request-number>".to_owned()))?;
+    raw.trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|&n| n >= 1)
+        .ok_or_else(|| Error::BadRequest(format!("invalid PR number {raw:?}")))
+}
+
 fn is_hub_or_lane_path(path: &str) -> bool {
     path == "/api/hub"
         || path.starts_with("/api/hub/")
         || path == "/api/pipelines"
         || path.starts_with("/api/lanes/")
         || path.starts_with("/api/lane/")
-        || path == "/api/pr/submit-review"
+        || path.starts_with("/api/pr/")
 }
 
 fn to_json<T: Serialize>(value: &T) -> Vec<u8> {

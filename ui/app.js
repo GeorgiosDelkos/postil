@@ -114,6 +114,29 @@ const files = fileList({
   filterEl,
   codeEl,
   openFile: (path) => code.openFile(path),
+  openFileAtLine: async (path, line) => {
+    showCode();
+    if (line && line >= 1) {
+      await code.showAnchor({ path, target: "lines", lines: { start: line, end: line } });
+    } else {
+      await code.openFile(path);
+    }
+  },
+  openWorkingDiff: async () => {
+    try {
+      const res = await fetch("api/working-diff");
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      if (!data.diff?.trim()) {
+        showToast("No uncommitted working-tree diff against HEAD.");
+        return;
+      }
+      showCode();
+      changes.showRawDiff("Working tree changes", data.diff);
+    } catch (error) {
+      showToast(String(error?.message ?? error));
+    }
+  },
   menu,
   writeNote: (path, target, options) => pathNote.open(path, target, options),
   analyzeDeeper: (path) => {
@@ -151,7 +174,10 @@ const code = codeView({
   },
   // The ask's card shows its run, as a note sent alone does.
   onAsked: () => runs.sync(),
-  onFileOpened: () => memory.fileOpened(),
+  onFileOpened: () => {
+    memory.fileOpened();
+    if (codeFindBar && !codeFindBar.hidden) computeCodeFindMatches();
+  },
 });
 
 const runs = runPanel({
@@ -217,13 +243,12 @@ const tray = notesTray({
   onTab: (tab) => (tab === "memory" ? memory.show() : memory.hide()),
 });
 
-// Team memory: the tray's Memory tab and a memory's dialog. The node is the map's selected
-// node's label, which the map pane (step 8.3) gives; none until then.
+// Team memory: the tray's Memory tab and a memory's dialog.
 const memoryDetail = memoryDialog($("memory-dialog"));
 const memory = memoryTab({
   panelEl: $("memory"),
   headerEl: $("memory-header"),
-  currentFile: () => (state.file ? { path: state.file.path, node: null } : null),
+  currentFile: () => (state.file ? { path: state.file.path, node: map.selectedNodeLabel() } : null),
   openMemory: (id) => memoryDetail.open(id),
   openSettings: () => settings.open(),
 });
@@ -256,6 +281,18 @@ const changes = changesView({
   noteCard: (note) => tray.noteCard(tray.cardOf(note), () => noteDetail.open(note.id)),
   addNote: async (path, line) => {
     if (await code.openFile(path)) code.openComposer({ start: line - 1, end: line - 1 });
+  },
+  saveInlineNote: async ({ path, line, snippet, body }) => {
+    const number = ++notesAsked;
+    const response = await fetch("api/notes", {
+      method: "POST",
+      body: JSON.stringify({ path, lines: { start: line, end: line }, snippet, body }),
+    });
+    if (!response.ok) return await response.text();
+    const { notes } = await response.json();
+    if (applyNotes({ ok: true, body: notes, number })) redrawNotes();
+    showToast(`Saved note on ${path}:${line}`);
+    return null;
   },
   onError: showToast,
   onClose: () => code.restoreHeader(),
@@ -299,6 +336,32 @@ const noteDetail = noteDialog($("note-dialog"), {
     return root !== null && runs.threadLive(root);
   },
   openMemory: (id) => memoryDetail.open(id),
+  createIssue: async (note) => {
+    if (!state.repo?.root) return false;
+    const firstLine = (note.body.split("\n")[0] ?? "").trim();
+    const title = firstLine.slice(0, 120) || `Follow up on ${note.path}`;
+    const loc =
+      note.target === "lines" && note.lines
+        ? `${note.path}:${note.lines.start}-${note.lines.end}`
+        : note.path;
+    const body = `${note.body}\n\n---\nSource: \`${loc}\` (Postil note ${note.id})`;
+    try {
+      const res = await fetch("api/hub/issues", {
+        method: "POST",
+        body: JSON.stringify({ repo: state.repo.root, title, body, labels: [] }),
+      });
+      if (!res.ok) {
+        showToast(await res.text());
+        return false;
+      }
+      const created = await res.json();
+      showToast(`Created GitHub issue #${created.item?.number ?? ""}`);
+      return true;
+    } catch (error) {
+      showToast(String(error?.message ?? error));
+      return false;
+    }
+  },
 });
 
 // A note on a whole file or folder, or a question about one, from the file list.
@@ -376,18 +439,7 @@ const prReview = prReviewDialog($("pr-review-dialog"), {
   },
 });
 
-const pipelineGate = planGateView({
-  stripEl: $("pipeline-strip"),
-  gateEl: $("plan-gate"),
-  openRun: (id) => runs.openRun(id),
-  showChanges: (from, to) => showChangesAt(from, to, null),
-  openPrReview: (pipeline) => prReview.open(pipeline),
-  onUpdated: () => {
-    void runs.sync();
-    void pipelineGate.sync();
-  },
-  onError: showToast,
-});
+const pipelineGate = planGateView();
 
 async function startLaneInCurrentRepo(payload) {
   const response = await fetch("api/lane/start", {
@@ -471,9 +523,14 @@ const runsMain = runsView({
   pipelineGate,
   noteOf: (id) => state.notes.find((note) => note.id === id) ?? null,
   openNote: (id) => noteDetail.open(id),
-  openFile: (path) => {
+  openFile: async (path, line = null) => {
     hideRuns();
-    return code.openFile(path);
+    showCode();
+    if (line && line >= 1) {
+      await code.showAnchor({ path, target: "lines", lines: { start: line, end: line } });
+    } else {
+      await code.openFile(path);
+    }
   },
   reviewers: () => (state.settings?.reviewers ?? []).map((slot) => formatSlot(slot)),
   showChanges: (from, to) => {
@@ -538,9 +595,40 @@ const reviewsMain = reviewsView({
     remember.open({ note: note.id, where: `${note.id} · ${fullPlace(note)}`, body: note.body }),
   makeNoteFromAsk: makeNote,
   createNoteFromFinding: async (finding) => {
-    const prefix = finding.line ? `Line ${finding.line}: ` : "";
     const fix = finding.fix ? `\n\nSuggested fix: ${finding.fix}` : "";
-    const err = await addPathNote(finding.path, "file", `${prefix}${finding.text}${fix}`);
+    const noteBody = `${finding.text}${fix}`;
+    if (finding.line && finding.line >= 1) {
+      try {
+        const res = await fetch(`api/file?path=${encodeURIComponent(finding.path)}`);
+        if (res.ok) {
+          const data = await res.json();
+          const tokens = data.lines?.[finding.line - 1];
+          if (tokens !== undefined) {
+            const snippet = Array.isArray(tokens) ? tokens.map((t) => t.text).join("") : "";
+            const number = ++notesAsked;
+            const save = await fetch("api/notes", {
+              method: "POST",
+              body: JSON.stringify({
+                path: finding.path,
+                lines: { start: finding.line, end: finding.line },
+                snippet,
+                body: noteBody,
+              }),
+            });
+            if (save.ok) {
+              const { notes } = await save.json();
+              if (applyNotes({ ok: true, body: notes, number })) redrawNotes();
+              showToast(`Created note on ${finding.path}:${finding.line}`);
+              return null;
+            }
+          }
+        }
+      } catch {
+        // Fall back to a file-level note below.
+      }
+    }
+    const prefix = finding.line ? `Line ${finding.line}: ` : "";
+    const err = await addPathNote(finding.path, "file", `${prefix}${noteBody}`);
     if (!err) showToast(`Created note on ${finding.path}`);
     return err;
   },
@@ -991,6 +1079,109 @@ function followRun(run, previous, { liveEnded } = {}) {
   tray.render();
 }
 
+// ---- In-file Find (Cmd-F) & Go-to-Line (Cmd-G) -------------------------------------------
+
+const codeFindBar = $("code-find-bar");
+const codeFindInput = $("code-find-input");
+const codeFindCount = $("code-find-count");
+const codeFindPrev = $("code-find-prev");
+const codeFindNext = $("code-find-next");
+const codeFindClose = $("code-find-close");
+let codeFindMatches = [];
+let codeFindIndex = 0;
+
+function computeCodeFindMatches() {
+  const raw = codeFindInput?.value ?? "";
+  codeFindMatches = [];
+  codeFindIndex = 0;
+  if (!state.file || !raw) {
+    if (codeFindCount) codeFindCount.textContent = "";
+    return;
+  }
+  if (raw.startsWith(":")) {
+    const num = Number(raw.slice(1).trim());
+    const max = state.file.lines?.length ?? 0;
+    if (Number.isInteger(num) && num >= 1 && num <= max) {
+      codeFindMatches = [num];
+      if (codeFindCount) codeFindCount.textContent = `Line ${num}/${max}`;
+    } else {
+      if (codeFindCount) codeFindCount.textContent = `1–${max}`;
+    }
+    return;
+  }
+  const needle = raw.toLowerCase();
+  const lines = state.file.lines ?? [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const tokens = lines[i];
+    const text = Array.isArray(tokens) ? tokens.map((t) => t.text).join("") : String(tokens ?? "");
+    if (text.toLowerCase().includes(needle)) {
+      codeFindMatches.push(i + 1);
+    }
+  }
+  if (codeFindCount) {
+    codeFindCount.textContent = codeFindMatches.length
+      ? `1 / ${codeFindMatches.length}`
+      : "0 matches";
+  }
+}
+
+function jumpCodeFind(delta) {
+  if (!state.file || codeFindMatches.length === 0) return;
+  codeFindIndex = (codeFindIndex + delta + codeFindMatches.length) % codeFindMatches.length;
+  const line = codeFindMatches[codeFindIndex];
+  if (codeFindCount && !codeFindInput.value.startsWith(":")) {
+    codeFindCount.textContent = `${codeFindIndex + 1} / ${codeFindMatches.length}`;
+  }
+  void code.showAnchor({
+    path: state.file.path,
+    target: "lines",
+    lines: { start: line, end: line },
+  });
+}
+
+function openCodeFind(initial = "") {
+  if (!codeFindBar || !codeFindInput) return;
+  codeFindBar.hidden = false;
+  if (initial !== "") codeFindInput.value = initial;
+  computeCodeFindMatches();
+  codeFindInput.focus();
+  if (initial === ":") codeFindInput.setSelectionRange(1, 1);
+  else codeFindInput.select();
+}
+
+function closeCodeFind() {
+  if (!codeFindBar || codeFindBar.hidden) return;
+  codeFindBar.hidden = true;
+  codeEl.focus();
+}
+
+codeFindInput?.addEventListener("input", () => {
+  computeCodeFindMatches();
+  if (codeFindMatches.length > 0 && !codeFindInput.value.startsWith(":")) {
+    jumpCodeFind(0);
+  }
+});
+codeFindInput?.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    closeCodeFind();
+  } else if (event.key === "Enter") {
+    event.preventDefault();
+    if (codeFindInput.value.startsWith(":")) {
+      if (codeFindMatches.length > 0) {
+        jumpCodeFind(0);
+        closeCodeFind();
+      }
+    } else {
+      jumpCodeFind(event.shiftKey ? -1 : 1);
+    }
+  }
+});
+codeFindPrev?.addEventListener("click", () => jumpCodeFind(-1));
+codeFindNext?.addEventListener("click", () => jumpCodeFind(1));
+codeFindClose?.addEventListener("click", closeCodeFind);
+
 // ---- Input --------------------------------------------------------------------------------
 
 window.addEventListener("keydown", (event) => {
@@ -1021,6 +1212,16 @@ window.addEventListener("keydown", (event) => {
     showReviews();
     return;
   }
+  if (event.metaKey && event.shiftKey && event.key.toLowerCase() === "f" && state.projectOpen) {
+    event.preventDefault();
+    hideHub();
+    hideRuns();
+    hideReviews();
+    welcome.hide();
+    showFiles();
+    files.openSearch();
+    return;
+  }
   if (hub.isShown()) {
     if (event.key === "Escape" && state.projectOpen) hideHub();
     return;
@@ -1038,6 +1239,31 @@ window.addEventListener("keydown", (event) => {
   }
   if (welcome.isShown()) {
     if (event.key === "Escape" && state.projectOpen) welcome.hide();
+    return;
+  }
+
+  if (
+    event.metaKey &&
+    !event.shiftKey &&
+    event.key.toLowerCase() === "f" &&
+    state.file &&
+    !changes.isOpen() &&
+    !state.send
+  ) {
+    event.preventDefault();
+    openCodeFind("");
+    return;
+  }
+  if (
+    event.metaKey &&
+    !event.shiftKey &&
+    event.key.toLowerCase() === "g" &&
+    state.file &&
+    !changes.isOpen() &&
+    !state.send
+  ) {
+    event.preventDefault();
+    openCodeFind(":");
     return;
   }
 
@@ -1060,6 +1286,11 @@ window.addEventListener("keydown", (event) => {
   const runKeys = !typing && !state.composer && state.tab === "run" && !inFocus();
   if (runKeys && runs.keydown(event)) return;
   if (event.key === "Escape") {
+    if (codeFindBar && !codeFindBar.hidden) {
+      event.preventDefault();
+      closeCodeFind();
+      return;
+    }
     // A jump still waiting for the index is not wanted any more.
     code.cancelJump();
     const action = escapeAction({
@@ -1361,6 +1592,24 @@ function guardDraft(action) {
   // A draft in an open dialog (a note's text being edited, a follow-up) keeps its dialog,
   // which says why.
   if ([noteDetail, pathNote, runs, remember].some((dialog) => dialog.holdDraft(action))) {
+    return true;
+  }
+  if (runsMain.hasDraft()) {
+    for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+    hideHub();
+    hideReviews();
+    welcome.hide();
+    showRuns();
+    showToast(`Send or clear your draft in Runs before ${action}.`);
+    return true;
+  }
+  if (reviewsMain.hasDraft()) {
+    for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+    hideHub();
+    hideRuns();
+    welcome.hide();
+    showReviews();
+    showToast(`Save or discard your draft in Reviews before ${action}.`);
     return true;
   }
   // A flow's question in the map's box: the box must be in view to be asked or cleared. It

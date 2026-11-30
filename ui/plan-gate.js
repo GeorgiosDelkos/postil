@@ -1,10 +1,9 @@
 // Shared Lane pipeline store for the workspace.
 //
-// Fetches `GET api/pipelines`, notifies the dedicated Runs and Reviews views (and their
-// sidebar badges) when pipelines change, and keeps the legacy inline strip/gate placeholders
-// inside the code pane hidden so pipeline runs never overlay files or the map.
+// Fetches `GET api/pipelines` and notifies the dedicated Runs and Reviews views (and their
+// sidebar badges) when pipelines change.
 
-export function planGateView({ stripEl, gateEl }) {
+export function planGateView() {
   let pipelines = [];
   let activeId = null;
   let syncSeq = 0;
@@ -29,23 +28,17 @@ export function planGateView({ stripEl, gateEl }) {
       pipelines = Array.isArray(list) ? list : [];
       const active = current();
       if (active) activeId = active.id;
-      render();
+      notifyChange();
     } catch {
       if (seq !== syncSeq) return;
       pipelines = [];
-      render();
+      notifyChange();
     }
   }
 
   function current() {
     if (pipelines.length === 0) return null;
     return pipelines.find((p) => p.id === activeId) ?? pipelines[0];
-  }
-
-  function render() {
-    notifyChange();
-    if (stripEl) stripEl.hidden = true;
-    if (gateEl) gateEl.hidden = true;
   }
 
   return {
@@ -58,7 +51,7 @@ export function planGateView({ stripEl, gateEl }) {
     },
     select(id) {
       activeId = id;
-      render();
+      notifyChange();
     },
   };
 }

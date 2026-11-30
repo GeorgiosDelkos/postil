@@ -37,11 +37,12 @@ export function changesView({
   notes,
   noteCard,
   addNote,
+  saveInlineNote,
   onError,
   onClose,
   openMemory,
 }) {
-  // What is shown: `{ from, to, run }`, or null while the view is closed.
+  // What is shown: `{ from, to, run, rawTitle }`, or null while the view is closed.
   let shown = null;
   let request = 0;
   // The diff once read: `{ files, sinceNow }`.
@@ -49,6 +50,12 @@ export function changesView({
   // "walkthrough" or "files", and whether steps rated `eyes` come first.
   let order = "files";
   let eyesFirst = false;
+  // "unified" or "split" (side-by-side) diff rendering.
+  let diffMode = "unified";
+  // Paths marked "Viewed" by the engineer in the current diff session.
+  let viewedFiles = new Set();
+  // Active inline note composer inside the diff: `{ path, line, snippet, row } | null`.
+  let inlineComposer = null;
   // The folded hunks a click opened, kept while the view shows the same changes.
   let opened = new Set();
   // The index of the current step among the drawn `.changes-step` sections.
@@ -90,10 +97,12 @@ export function changesView({
       if (match || runChanged || viewEl.childElementCount === 0) focusOn(match);
       return;
     }
+    closeInlineComposer();
     shown = { from, to, run };
     read = null;
     focus = null;
     opened = new Set();
+    viewedFiles = new Set();
     current = 0;
     eyesFirst = false;
     order = hasSteps() ? "walkthrough" : "files";
@@ -200,7 +209,11 @@ export function changesView({
     const added = files.reduce((sum, file) => sum + file.added, 0);
     const removed = files.reduce((sum, file) => sum + file.removed, 0);
     const count = files.length === 1 ? "1 file" : `${files.length} files`;
-    setHeader(title(shown.from, shown.to), `${count} · +${added} -${removed}`, controls());
+    setHeader(
+      shown.rawTitle || title(shown.from, shown.to),
+      `${count} · +${added} -${removed}`,
+      controls(),
+    );
     const parts = [];
     // The run is under way, or ended without a snapshot after it: the files as they are now
     // stand in for it, and may hold changes made since.
@@ -278,7 +291,16 @@ export function changesView({
       { disabled: order !== "walkthrough" },
     );
     if (order !== "walkthrough") riskControl.title = "Ratings order the walkthrough's steps";
-    return [orderControl, riskControl];
+    const modeControl = segmented(
+      "changes-mode",
+      [
+        ["unified", "Unified"],
+        ["split", "Split"],
+      ],
+      diffMode,
+      choose((value) => (diffMode = value)),
+    );
+    return [orderControl, riskControl, modeControl];
   }
 
   // Each file's notes and findings by line, cached per `(files, notes, findings)`.
@@ -467,6 +489,9 @@ export function changesView({
       return part;
     }
     const rows = el("div", "changes-rows");
+    if (viewedFiles.has(file.path)) {
+      return part;
+    }
     let used = 0;
     const total = file.hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0);
     for (const hunk of file.hunks) {
@@ -495,6 +520,17 @@ export function changesView({
     head.append(el("span", "changes-path", file.path));
     if (status) head.append(el("span", `changes-status ${file.status}`, status));
     head.append(el("span", "changes-stats", `+${file.added} -${file.removed}`));
+    const viewedLabel = el("label", "changes-viewed");
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = viewedFiles.has(file.path);
+    checkbox.addEventListener("change", () => {
+      if (checkbox.checked) viewedFiles.add(file.path);
+      else viewedFiles.delete(file.path);
+      draw();
+    });
+    viewedLabel.append(checkbox, el("span", "", "Viewed"));
+    head.append(viewedLabel);
     return head;
   }
 
@@ -556,20 +592,150 @@ export function changesView({
     if (shownRisk) head.append(riskLabel(shownRisk));
     block.append(head);
     let used = 0;
-    for (const line of hunk.lines) {
-      if (used >= limit) break;
-      used += 1;
-      block.append(lineRow(file, line));
-      const placedNotes = line.new === null ? undefined : marks.notes.get(line.new);
-      const placedFindings = line.new === null ? undefined : marks.findings.placed.get(line.new);
-      if (placedNotes || placedFindings) {
-        const cards = el("div", "changes-notes");
-        for (const note of placedNotes ?? []) cards.append(noteCard(note));
-        for (const finding of placedFindings ?? []) cards.append(findingCard(finding));
-        block.append(cards);
+    if (diffMode === "split") {
+      used = appendSplitLines(block, file, hunk.lines, marks, limit);
+    } else {
+      const pairs = intralinePairs(hunk.lines);
+      for (let i = 0; i < hunk.lines.length; i += 1) {
+        if (used >= limit) break;
+        const line = hunk.lines[i];
+        used += 1;
+        block.append(lineRow(file, line, pairs.get(i) ?? null));
+        const placedNotes = line.new === null ? undefined : marks.notes.get(line.new);
+        const placedFindings = line.new === null ? undefined : marks.findings.placed.get(line.new);
+        if (placedNotes || placedFindings) {
+          const cards = el("div", "changes-notes");
+          for (const note of placedNotes ?? []) cards.append(noteCard(note));
+          for (const finding of placedFindings ?? []) cards.append(findingCard(finding));
+          block.append(cards);
+        }
       }
     }
     return { node: block, used };
+  }
+
+  function intralinePairs(lines) {
+    const map = new Map();
+    let i = 0;
+    while (i < lines.length) {
+      if (lines[i].kind !== "del") {
+        i += 1;
+        continue;
+      }
+      const delStart = i;
+      while (i < lines.length && lines[i].kind === "del") i += 1;
+      const addStart = i;
+      while (i < lines.length && lines[i].kind === "add") i += 1;
+      const pairCount = Math.min(addStart - delStart, i - addStart);
+      for (let k = 0; k < pairCount; k += 1) {
+        const oldText = lines[delStart + k].text;
+        const newText = lines[addStart + k].text;
+        let pre = 0;
+        const minLen = Math.min(oldText.length, newText.length);
+        while (pre < minLen && oldText[pre] === newText[pre]) pre += 1;
+        let suf = 0;
+        while (
+          suf < minLen - pre &&
+          oldText[oldText.length - 1 - suf] === newText[newText.length - 1 - suf]
+        ) {
+          suf += 1;
+        }
+        const oldEnd = oldText.length - suf;
+        const newEnd = newText.length - suf;
+        if (pre < oldEnd) map.set(delStart + k, { start: pre, end: oldEnd });
+        if (pre < newEnd) map.set(addStart + k, { start: pre, end: newEnd });
+      }
+    }
+    return map;
+  }
+
+  function renderDiffText(text, range) {
+    const span = el("span", "changes-text");
+    if (!range || range.start >= range.end) {
+      span.textContent = text;
+      return span;
+    }
+    if (range.start > 0) span.append(text.slice(0, range.start));
+    span.append(el("mark", "changes-intraline", text.slice(range.start, range.end)));
+    if (range.end < text.length) span.append(text.slice(range.end));
+    return span;
+  }
+
+  function appendSplitLines(block, file, lines, marks, limit) {
+    const pairs = intralinePairs(lines);
+    let consumed = 0;
+    let i = 0;
+    while (i < lines.length && consumed < limit) {
+      if (lines[i].kind === "context") {
+        const line = lines[i];
+        const row = el("div", "changes-split-row");
+        row.append(splitCell(file, line, "old", null), splitCell(file, line, "new", null));
+        block.append(row);
+        const placedNotes = line.new === null ? undefined : marks.notes.get(line.new);
+        const placedFindings = line.new === null ? undefined : marks.findings.placed.get(line.new);
+        if (placedNotes || placedFindings) {
+          const cards = el("div", "changes-notes");
+          for (const note of placedNotes ?? []) cards.append(noteCard(note));
+          for (const finding of placedFindings ?? []) cards.append(findingCard(finding));
+          block.append(cards);
+        }
+        i += 1;
+        consumed += 1;
+        continue;
+      }
+      const dels = [];
+      const adds = [];
+      while (i < lines.length && lines[i].kind === "del") {
+        dels.push({ line: lines[i], idx: i });
+        i += 1;
+      }
+      while (i < lines.length && lines[i].kind === "add") {
+        adds.push({ line: lines[i], idx: i });
+        i += 1;
+      }
+      const rows = Math.max(dels.length, adds.length);
+      for (let k = 0; k < rows && consumed < limit; k += 1) {
+        const d = dels[k] ?? null;
+        const a = adds[k] ?? null;
+        const row = el("div", "changes-split-row");
+        row.append(
+          splitCell(file, d?.line ?? null, "old", d ? (pairs.get(d.idx) ?? null) : null),
+          splitCell(file, a?.line ?? null, "new", a ? (pairs.get(a.idx) ?? null) : null),
+        );
+        block.append(row);
+        if (a && a.line.new !== null) {
+          const placedNotes = marks.notes.get(a.line.new);
+          const placedFindings = marks.findings.placed.get(a.line.new);
+          if (placedNotes || placedFindings) {
+            const cards = el("div", "changes-notes");
+            for (const note of placedNotes ?? []) cards.append(noteCard(note));
+            for (const finding of placedFindings ?? []) cards.append(findingCard(finding));
+            block.append(cards);
+          }
+        }
+        consumed += (d ? 1 : 0) + (a ? 1 : 0);
+      }
+    }
+    return consumed;
+  }
+
+  function splitCell(file, line, side, range) {
+    if (!line) return el("div", "changes-split-cell empty");
+    const cell = el("div", `changes-split-cell ${line.kind}`);
+    if (side === "new" && line.new !== null) {
+      const btn = el("button", "changes-number new", String(line.new));
+      btn.type = "button";
+      btn.title = `Write a note on ${file.path}:${line.new}`;
+      btn.dataset.path = file.path;
+      btn.dataset.line = String(line.new);
+      btn.dataset.snippet = line.text;
+      cell.append(btn);
+    } else {
+      const n = side === "old" ? line.old : line.new;
+      cell.append(el("span", "changes-number", n === null ? "" : String(n)));
+    }
+    cell.append(renderDiffText(line.text, range));
+    return cell;
   }
 
   function riskLabel(risk) {
@@ -604,7 +770,7 @@ export function changesView({
     return card;
   }
 
-  function lineRow(file, line) {
+  function lineRow(file, line, range = null) {
     const row = el("div", `changes-line ${line.kind}`);
     const sign = { add: "+", del: "-", context: " " }[line.kind];
     row.append(el("span", "changes-number", line.old === null ? "" : String(line.old)));
@@ -615,9 +781,10 @@ export function changesView({
       button.title = `Write a note on ${file.path}:${line.new}`;
       button.dataset.path = file.path;
       button.dataset.line = String(line.new);
+      button.dataset.snippet = line.text;
       row.append(button);
     } else row.append(el("span", "changes-number", ""));
-    row.append(el("span", "changes-sign", sign), el("span", "changes-text", line.text));
+    row.append(el("span", "changes-sign", sign), renderDiffText(line.text, range));
     return row;
   }
 
@@ -663,6 +830,7 @@ export function changesView({
 
   function close() {
     if (!shown) return;
+    closeInlineComposer();
     shown = null;
     read = null;
     focus = null;
@@ -675,27 +843,101 @@ export function changesView({
     onClose();
   }
 
-  // One listener for the line numbers of the new side, which a file has up to `LINES_SHOWN` of
-  // (and all of them once shown whole): one each took 0.8 ms of a 400-line file's 10 ms draw.
+  function closeInlineComposer() {
+    if (inlineComposer) {
+      inlineComposer.node.remove();
+      inlineComposer = null;
+    }
+  }
+
+  function openInlineComposer(anchorEl, path, line, snippet) {
+    closeInlineComposer();
+    const row = anchorEl.closest(".changes-line, .changes-split-row");
+    if (!row || !saveInlineNote) {
+      close();
+      addNote(path, line);
+      return;
+    }
+    const box = el("div", "changes-inline-composer");
+    const label = el("div", "composer-label", `Note on ${path}:${line}`);
+    const area = el("textarea", "field");
+    area.rows = 3;
+    area.placeholder = "Write a note on this line… (⌘↵ to save)";
+    const acts = el("div", "plan-gate-actions");
+    const jumpBtn = el("button", "button", "Open in file");
+    jumpBtn.type = "button";
+    jumpBtn.addEventListener("click", () => {
+      closeInlineComposer();
+      close();
+      addNote(path, line);
+    });
+    const cancelBtn = el("button", "button", "Cancel");
+    cancelBtn.type = "button";
+    cancelBtn.addEventListener("click", closeInlineComposer);
+    const saveBtn = el("button", "button primary", "Save note");
+    saveBtn.type = "button";
+    async function save() {
+      const body = area.value.trim();
+      if (!body) return;
+      saveBtn.disabled = true;
+      const err = await saveInlineNote({ path, line, snippet, body });
+      saveBtn.disabled = false;
+      if (err) {
+        onError(err);
+      } else {
+        closeInlineComposer();
+        cachedMarks = null;
+        draw();
+      }
+    }
+    saveBtn.addEventListener("click", () => void save());
+    area.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeInlineComposer();
+      } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        e.preventDefault();
+        void save();
+      }
+    });
+    acts.append(jumpBtn, cancelBtn, saveBtn);
+    box.append(label, area, acts);
+    row.after(box);
+    inlineComposer = { path, line, node: box };
+    area.focus();
+  }
+
+  // One listener for the line numbers of the new side: opens an inline note composer right
+  // under the clicked diff line without leaving Changes view.
   viewEl.addEventListener("click", (event) => {
     const number = event.target.closest(".changes-number.new");
     if (!number) return;
-    close();
-    addNote(number.dataset.path, Number(number.dataset.line));
+    openInlineComposer(
+      number,
+      number.dataset.path,
+      Number(number.dataset.line),
+      number.dataset.snippet ?? "",
+    );
   });
 
   viewEl.addEventListener("keydown", (event) => {
+    if (event.target.closest("textarea, input")) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
+      if (inlineComposer) {
+        closeInlineComposer();
+        return;
+      }
       close();
       return;
     }
     const held = event.metaKey || event.ctrlKey || event.altKey || event.shiftKey;
-    if (held || order !== "walkthrough" || !read) return;
+    if (held || !read) return;
     if (event.key === "n" || event.key === "p") {
       event.preventDefault();
-      move(event.key === "n" ? 1 : -1);
+      step(event.key === "n" ? 1 : -1);
     }
   });
 
@@ -735,5 +977,24 @@ export function changesView({
     return { path: number.dataset.path, line: Number(number.dataset.line) };
   }
 
-  return { show, close, step, currentTarget, isOpen: () => shown !== null };
+  // Opens a raw unified diff (such as `GET api/working-diff`) directly in Changes view.
+  function showRawDiff(title, diffText) {
+    closeInlineComposer();
+    request += 1;
+    shown = { from: "", to: "", run: null, rawTitle: title };
+    opened = new Set();
+    viewedFiles = new Set();
+    cachedMarks = null;
+    cachedGuide = null;
+    order = "files";
+    current = 0;
+    const files = parsePatch(diffText ?? "");
+    read = { files, sinceNow: null };
+    viewEl.hidden = false;
+    draw();
+    viewEl.scrollTop = 0;
+    viewEl.focus();
+  }
+
+  return { show, showRawDiff, close, step, currentTarget, isOpen: () => shown !== null };
 }

@@ -12,7 +12,7 @@ use crate::agents::{self, Scanner};
 use crate::analysis;
 use crate::error::{Error, Result, error_chain};
 use crate::files::{Stored, load_versioned, save_json_relaxed};
-use crate::github::{self, GhIssue, GhPr};
+use crate::github::{self, GhCheck, GhIssue, GhPr};
 use crate::lane::{Lane, WorkKind};
 use crate::memory::{HubMemoryHit, HubRecallRequest, Memory};
 use crate::repo::Repo;
@@ -96,6 +96,8 @@ pub(crate) struct HubItem {
     pub(crate) review_decision: Option<String>,
     #[serde(default)]
     pub(crate) checks_state: Option<String>,
+    #[serde(default)]
+    pub(crate) checks: Vec<GhCheck>,
     #[serde(default)]
     pub(crate) additions: u64,
     #[serde(default)]
@@ -333,14 +335,59 @@ impl HubManager {
         self.save_locked(&inner);
     }
 
-    /// Triggers a background GitHub + `hippius-mem` sync for all monitored repositories.
+    /// Triggers a background GitHub + `hippius-mem` sync for all monitored repositories, bounded
+    /// to at most 4 concurrent worker threads so large repo lists never flood `gh` or the OS.
     pub(crate) fn sync_all(&self, use_memory: bool) {
-        let paths: Vec<String> = {
-            let inner = lock(&self.inner);
-            inner.repos.iter().map(|r| r.path.clone()).collect()
+        const MAX_CONCURRENT_SYNCS: usize = 4;
+        let jobs: Vec<(String, u64)> = {
+            let mut inner = lock(&self.inner);
+            let paths: Vec<String> = inner.repos.iter().map(|r| r.path.clone()).collect();
+            let mut scheduled = Vec::new();
+            for path in paths {
+                if inner.by_path.get(&path).is_some_and(|e| e.syncing) {
+                    continue;
+                }
+                inner.sync_generation += 1;
+                let gen_id = inner.sync_generation;
+                let entry = inner.by_path.entry(path.clone()).or_default();
+                entry.syncing = true;
+                entry.generation = gen_id;
+                entry.error = None;
+                scheduled.push((path, gen_id));
+            }
+            scheduled
         };
-        for path in paths {
-            self.sync_repo(&path, use_memory);
+        if jobs.is_empty() {
+            return;
+        }
+        let workers = jobs.len().min(MAX_CONCURRENT_SYNCS);
+        let queue = Arc::new(Mutex::new(std::collections::VecDeque::from(jobs)));
+        let mut spawned_count = 0usize;
+        for _ in 0..workers {
+            let manager = self.clone();
+            let worker_queue = Arc::clone(&queue);
+            let spawned = std::thread::Builder::new()
+                .name("hub-sync".to_owned())
+                .spawn(move || {
+                    while let Some((path, generation)) = lock(&worker_queue).pop_front() {
+                        manager.run_sync(&path, generation, use_memory);
+                    }
+                });
+            if spawned.is_ok() {
+                spawned_count += 1;
+            }
+        }
+        if spawned_count == 0 {
+            while let Some((path, generation)) = lock(&queue).pop_front() {
+                let mut inner = lock(&self.inner);
+                if let Some(entry) = inner.by_path.get_mut(&path)
+                    && entry.generation == generation
+                {
+                    entry.syncing = false;
+                    entry.error = Some("failed to spawn sync worker thread".to_owned());
+                }
+            }
+            (self.notify)();
         }
     }
 
@@ -849,6 +896,7 @@ pub(crate) fn evaluate_issue(
         mergeable: None,
         review_decision: None,
         checks_state: None,
+        checks: Vec::new(),
         additions: 0,
         deletions: 0,
         changed_files: 0,
@@ -896,6 +944,7 @@ pub(crate) fn evaluate_pr(
         mergeable: (!pr.mergeable.is_empty()).then_some(pr.mergeable),
         review_decision: (!pr.review_decision.is_empty()).then_some(pr.review_decision),
         checks_state: (!pr.checks_state.is_empty()).then_some(pr.checks_state),
+        checks: pr.checks,
         additions: pr.additions,
         deletions: pr.deletions,
         changed_files: pr.changed_files,
@@ -1472,6 +1521,7 @@ mod tests {
             mergeable: "MERGEABLE".to_owned(),
             review_decision: String::new(),
             checks_state: "failing".to_owned(),
+            checks: Vec::new(),
             additions: 450,
             deletions: 120,
             changed_files: 14,
@@ -1497,6 +1547,7 @@ mod tests {
             mergeable: "MERGEABLE".to_owned(),
             review_decision: String::new(),
             checks_state: "passing".to_owned(),
+            checks: Vec::new(),
             additions: 4,
             deletions: 2,
             changed_files: 1,
@@ -1566,6 +1617,7 @@ mod tests {
                 labels: Vec::new(),
                 base_branch: None,
                 head_branch: None,
+                head_oid: None,
                 pr_diff: None,
                 human_gate: false,
                 use_memory: false,
@@ -1653,6 +1705,7 @@ mod tests {
             mergeable: "MERGEABLE".to_owned(),
             review_decision: String::new(),
             checks_state: "passing".to_owned(),
+            checks: Vec::new(),
             additions: 1500,
             deletions: 800,
             changed_files: 40,

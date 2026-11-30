@@ -118,8 +118,13 @@ fn open_pull_request_pushes_the_branch_and_opens_a_draft_into_the_base_branch() 
     let record = settled(&site, &nudges, "R1");
 
     assert_eq!(
-        record["pullRequest"],
-        serde_json::json!({ "url": "https://github.com/owner/repo/pull/7", "state": "open" }),
+        record["pullRequest"]["url"], "https://github.com/owner/repo/pull/7",
+        "{record}"
+    );
+    assert_eq!(record["pullRequest"]["state"], "open", "{record}");
+    assert_eq!(record["pullRequest"]["isDraft"], true, "{record}");
+    assert_eq!(
+        record["pullRequest"]["lastPushed"], record["tip"],
         "{record}"
     );
     let branch = record["branch"].as_str().unwrap();

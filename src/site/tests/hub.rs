@@ -151,7 +151,7 @@ fn easy_lane_issue_runs_single_stage_and_completes() {
 fn hard_lane_issue_pauses_at_plan_gate_and_completes_after_approval() {
     let repo = TempRepo::new("hub-hard-lane");
     repo.write("a.txt", "initial\n");
-    let (site, nudges) = run_site(&repo, "echo");
+    let (site, nudges) = run_site(&repo, "pipeline");
 
     let start_body = serde_json::json!({
         "lane": "hard",
@@ -198,6 +198,171 @@ fn hard_lane_issue_pauses_at_plan_gate_and_completes_after_approval() {
     assert!(
         repo.root.join(".git/postil/pipelines.json").is_file(),
         "pipeline state persisted to disk"
+    );
+}
+
+#[test]
+fn hard_lane_stage_fails_when_plan_output_is_unparseable() {
+    let repo = TempRepo::new("hub-hard-lane-parse-fail");
+    repo.write("a.txt", "initial\n");
+    let (site, nudges) = run_site(&repo, "echo");
+
+    let start_body = serde_json::json!({
+        "lane": "hard",
+        "kind": "issue",
+        "number": 101,
+        "title": "Unparseable plan test",
+        "body": "Ensure parse failure stops the pipeline instead of advancing.",
+        "humanGate": true,
+    })
+    .to_string();
+    let (status, body) = post(&site, LANE_START, &start_body);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let started: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let pipeline_id = started["id"].as_str().unwrap().to_owned();
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let failed = loop {
+        let list = get_json(&site, PIPELINES);
+        if let Some(found) = list
+            .as_array()
+            .and_then(|arr| arr.iter().find(|p| p["id"] == pipeline_id))
+            && found["status"] == "failed"
+        {
+            break found.clone();
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "timed out waiting for pipeline to fail");
+        let _ = nudges
+            .recv_timeout(left.min(Duration::from_millis(200)))
+            .ok();
+    };
+    let stages = failed["stages"].as_array().unwrap();
+    assert_eq!(stages[0]["status"], "failed");
+    assert!(stages[0]["error"].as_str().is_some_and(|e| !e.is_empty()));
+    assert_eq!(stages[1]["status"], "pending");
+}
+
+#[test]
+fn pr_draft_comments_round_trip_and_clear() {
+    let repo = TempRepo::new("pr-draft-comments");
+    repo.write("a.txt", "hello\n");
+    let (site, _nudges) = run_site(&repo, "echo");
+
+    let draft_url = "postil://localhost/api/pr/draft-comments?number=42";
+    let initial = get_json(&site, draft_url);
+    assert_eq!(initial.as_array().unwrap().len(), 0);
+
+    let save_body = serde_json::json!({
+        "number": 42,
+        "comments": [
+            { "path": "a.txt", "line": 1, "side": "RIGHT", "body": "Nit: capitalize" }
+        ]
+    })
+    .to_string();
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/pr/draft-comments",
+        &save_body,
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let loaded = get_json(&site, draft_url);
+    assert_eq!(loaded.as_array().unwrap().len(), 1);
+    assert_eq!(loaded[0]["body"], "Nit: capitalize");
+
+    let (status, _) = call(&site, Method::DELETE, draft_url, "");
+    assert_eq!(status, StatusCode::OK);
+    let after_clear = get_json(&site, draft_url);
+    assert_eq!(after_clear.as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn search_working_diff_and_file_status_routes_work() {
+    let repo = TempRepo::new("search-and-working-diff");
+    repo.write("src/demo.rs", "fn needle_target() {}\nfn other() {}\n");
+    let (site, _nudges) = run_site(&repo, "echo");
+
+    // Modify tracked file & add untracked file.
+    std::fs::write(
+        repo.root.join("src/demo.rs"),
+        "fn needle_target() { let x = 1; }\nfn other() {}\n",
+    )
+    .unwrap();
+    std::fs::write(repo.root.join("notes.txt"), "untracked\n").unwrap();
+
+    let info = get_json(&site, "postil://localhost/api/repo");
+    assert_eq!(info["fileStatus"]["src/demo.rs"], "M");
+    assert_eq!(info["fileStatus"]["notes.txt"], "?");
+
+    let search = get_json(&site, "postil://localhost/api/search?q=needle_target");
+    let matches = search["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0]["path"], "src/demo.rs");
+    assert_eq!(matches[0]["line"], 1);
+
+    let diff = get_json(&site, "postil://localhost/api/working-diff");
+    assert!(
+        diff["diff"]
+            .as_str()
+            .unwrap()
+            .contains("+fn needle_target() { let x = 1; }")
+    );
+}
+
+#[test]
+fn inbox_reports_failed_pipeline_and_retry_restarts_failed_stage() {
+    let repo = TempRepo::new("pipeline-retry-and-inbox");
+    repo.write("a.txt", "initial\n");
+    let (site, nudges) = run_site(&repo, "echo");
+
+    let start_body = serde_json::json!({
+        "lane": "hard",
+        "kind": "issue",
+        "number": 202,
+        "title": "Retryable failure",
+        "body": "Stage 0 fails parse, then inbox reports it and retry re-runs it.",
+        "humanGate": true,
+    })
+    .to_string();
+    let (status, body) = post(&site, LANE_START, &start_body);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let started: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let pipeline_id = started["id"].as_str().unwrap().to_owned();
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let list = get_json(&site, PIPELINES);
+        if list
+            .as_array()
+            .and_then(|arr| arr.iter().find(|p| p["id"] == pipeline_id))
+            .is_some_and(|p| p["status"] == "failed")
+        {
+            break;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "timed out waiting for pipeline to fail");
+        let _ = nudges
+            .recv_timeout(left.min(Duration::from_millis(200)))
+            .ok();
+    }
+
+    let inbox = get_json(&site, "postil://localhost/api/inbox");
+    let items = inbox.as_array().unwrap();
+    assert!(
+        items
+            .iter()
+            .any(|i| i["id"] == pipeline_id && i["kind"] == "pipelineFailed"),
+        "expected failed pipeline in inbox: {inbox}"
+    );
+
+    let retry_body = serde_json::json!({ "pipeline": pipeline_id }).to_string();
+    let (status, body) = post(&site, "postil://localhost/api/lane/retry", &retry_body);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let retried: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(
+        !retried["historyRunIds"].as_array().unwrap().is_empty(),
+        "old failed run id should be archived in historyRunIds"
     );
 }
 

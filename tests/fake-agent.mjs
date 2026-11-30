@@ -245,6 +245,26 @@ async function prompt(id, params) {
   say(`got ${blocks.join(" | ")}`);
   say(`prompt ${prompts}`);
   switch (scenario) {
+    case "pipeline": {
+      const promptText = blocks[0] ?? "";
+      if (promptText.includes("You are an independent Principal Engineer judging")) {
+        say(
+          'Plan looks solid.\n\n```json\n{"verdict":"approve","summary":"Looks good.","proposals":[]}\n```',
+        );
+      } else if (promptText.includes("You are the Lead Architect planning")) {
+        say(
+          'Proposed plan.\n\n```json\n{"summary":"Refactor locks","approach":"Narrow lock scopes","steps":[{"path":"src/run.rs","change":"Split slot lock"}],"invariants":["No lock across git I/O"],"risks":[],"tests":["cargo test"]}\n```',
+        );
+      } else if (
+        promptText.includes("Do not change any file") ||
+        promptText.includes("Do not change any files")
+      ) {
+        say("No issues found.\n\n```json\n[]\n```");
+      } else {
+        say("Implemented changes.");
+      }
+      return send({ id, result: { stopReason: "end_turn" } });
+    }
     case "echo-session":
     case "refuse-servers":
       // Answers each kind of run well enough to end: an analysis with its diagrams, a

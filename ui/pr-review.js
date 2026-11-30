@@ -83,11 +83,16 @@ export function prReviewDialog(dialogEl, { notes, onSubmitted }) {
         }),
       });
       if (!response.ok) throw new Error(await response.text());
+      const outcome = await response.json().catch(() => null);
       submitting = false;
       dialogEl.close();
-      onSubmitted(
-        `Submitted review to PR #${pipeline.number} (${comments.length} inline comments).`,
-      );
+      const inlineCount = outcome?.inlinePosted ?? comments.length;
+      const foldedCount = outcome?.foldedIntoBody ?? 0;
+      const detail =
+        foldedCount > 0
+          ? `${inlineCount} inline, ${foldedCount} folded into body`
+          : `${inlineCount} inline comments`;
+      onSubmitted(`Submitted review to PR #${pipeline.number} (${detail}).`);
     } catch (error) {
       submitting = false;
       submitError = String(error.message ?? error);
