@@ -1,0 +1,122 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { runInNewContext } from "node:vm";
+
+import { parseMermaid, renderMermaidSvg } from "./mermaid.js";
+
+const dagre = runInNewContext(
+  `${readFileSync(new URL("vendor/dagre.min.js", import.meta.url), "utf8")};dagre`,
+);
+
+function makeFakeDocument() {
+  const makeNode = (tag) => ({
+    tag,
+    attrs: {},
+    children: [],
+    textContent: "",
+    setAttribute(k, v) {
+      this.attrs[k] = v;
+    },
+    append(...items) {
+      this.children.push(...items);
+    },
+  });
+  return {
+    createElementNS(_ns, tag) {
+      return makeNode(tag);
+    },
+  };
+}
+
+test("parseMermaid parses flowchart nodes, shapes, edges, labels, chains, and subgraphs", () => {
+  const ir = parseMermaid(`
+    flowchart LR
+      %% comment ignored
+      subgraph Backend [API Layer]
+        A["Client<br/>App"] -->|HTTP| B(Gateway)
+        B --> C{Auth?}
+      end
+      C -- yes --> D[(Database)]
+      C -. no .-> E([Reject])
+      D & E ==> F((Done))
+  `);
+  assert.equal(ir.kind, "flowchart");
+  assert.equal(ir.direction, "LR");
+  assert.equal(ir.nodes.get("A").label, "Client\nApp");
+  assert.equal(ir.nodes.get("B").shape, "round");
+  assert.equal(ir.nodes.get("C").shape, "diamond");
+  assert.equal(ir.nodes.get("D").shape, "cylinder");
+  assert.equal(ir.nodes.get("E").shape, "stadium");
+  assert.equal(ir.nodes.get("F").shape, "circle");
+  assert.equal(ir.subgraphs.length, 1);
+  assert.equal(ir.subgraphs[0].title, "API Layer");
+  assert.ok(ir.subgraphs[0].nodes.has("A"));
+  assert.equal(ir.edges.length, 6);
+  assert.equal(ir.edges[0].label, "HTTP");
+  assert.equal(ir.edges[2].label, "yes");
+  assert.equal(ir.edges[3].style, "dotted");
+  assert.equal(ir.edges[4].style, "thick");
+});
+
+test("parseMermaid parses sequenceDiagram with participants, messages, notes, and frames", () => {
+  const ir = parseMermaid(`
+    sequenceDiagram
+      actor U as User
+      participant S as Server
+      U->>+S: POST /run
+      Note over U,S: Streaming response
+      alt ok
+        S-->>-U: 200 OK
+      else error
+        S--xU: 500
+      end
+  `);
+  assert.equal(ir.kind, "sequence");
+  assert.equal(ir.participants.length, 2);
+  assert.equal(ir.participants[0].label, "User");
+  assert.equal(ir.participants[0].actor, true);
+  assert.equal(ir.events.filter((e) => e.type === "message").length, 3);
+  assert.equal(ir.events.filter((e) => e.type === "note").length, 1);
+  assert.equal(ir.events.filter((e) => e.type === "frameStart").length, 1);
+});
+
+test("parseMermaid parses stateDiagram-v2 with start/end markers", () => {
+  const ir = parseMermaid(`
+    stateDiagram-v2
+      direction LR
+      [*] --> Idle
+      Idle --> Running : start
+      Running --> [*] : done
+  `);
+  assert.equal(ir.kind, "flowchart");
+  assert.equal(ir.direction, "LR");
+  assert.equal(ir.edges.length, 3);
+  assert.equal(ir.nodes.get("__start_1").shape, "dot");
+  assert.equal(ir.nodes.get("__end_1").shape, "endDot");
+});
+
+test("parseMermaid returns null for unsupported or empty diagrams", () => {
+  assert.equal(parseMermaid(""), null);
+  assert.equal(parseMermaid("pie title Pets\n  \"Dogs\" : 386"), null);
+});
+
+test("renderMermaidSvg builds SVG elements for flowchart (with dagre) and sequence diagrams", () => {
+  const prevDoc = globalThis.document;
+  globalThis.document = makeFakeDocument();
+  try {
+    const flow = parseMermaid("flowchart TD\n  A[Start] --> B{Check}\n  B -->|ok| C[Done]");
+    const flowSvg = renderMermaidSvg(flow, dagre);
+    assert.equal(flowSvg.tag, "svg");
+    assert.ok(flowSvg.attrs.viewBox);
+    assert.ok(flowSvg.children.length > 3);
+
+    const seq = parseMermaid("sequenceDiagram\n  A->>B: ping\n  B-->>A: pong\n  A->>A: log");
+    const seqSvg = renderMermaidSvg(seq);
+    assert.equal(seqSvg.tag, "svg");
+    assert.ok(seqSvg.attrs.viewBox);
+    assert.ok(seqSvg.children.length > 4);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});

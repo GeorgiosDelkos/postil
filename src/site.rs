@@ -293,6 +293,11 @@ const PAGE: &[(&str, &str, &[u8])] = &[
         "text/javascript",
         include_bytes!("../ui/diagram-view.js"),
     ),
+    (
+        "/mermaid.js",
+        "text/javascript",
+        include_bytes!("../ui/mermaid.js"),
+    ),
     // The map's layout library (ui/vendor/dagre.LICENSE), loaded by a script element when the
     // map first opens, not imported.
     (

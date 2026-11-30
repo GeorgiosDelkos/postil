@@ -647,9 +647,10 @@ export function promptLines(text) {
     });
 }
 
-// The agent's text as blocks of a small Markdown subset: fenced code, headings, lists, and
-// paragraphs, with inline code, bold and italic inside them. Agents write Markdown; the
-// panel builds elements from these blocks and never parses the text as HTML.
+// The agent's text as blocks of Markdown: fenced code, GFM tables, headings, lists, blockquotes
+// (with GitHub alerts), collapsible `<details>`, horizontal rules, and paragraphs, with inline
+// code, links, bold, italic, strikethrough, and `<br>` breaks. Agents write Markdown; the UI
+// builds elements from these blocks and never parses the text as HTML.
 export function markdownBlocks(text) {
   const blocks = [];
   const lines = text.replace(/\r\n/g, "\n").split("\n");
@@ -661,20 +662,67 @@ export function markdownBlocks(text) {
   };
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
-    const fence = line.match(/^\s*```(\S*)/);
+    const fence = line.match(/^\s*(`{3,}|~{3,})(\S*)/);
     if (fence) {
       flush();
+      const fenceChar = fence[1][0];
+      const fenceLen = fence[1].length;
+      const closeFence = new RegExp(`^\\s*${fenceChar}{${fenceLen},}\\s*$`);
       const code = [];
-      for (index += 1; index < lines.length && !/^\s*```/.test(lines[index]); index += 1) {
+      for (index += 1; index < lines.length && !closeFence.test(lines[index]); index += 1) {
         code.push(lines[index]);
       }
-      blocks.push({ type: "code", lang: fence[1] || "", text: code.join("\n") });
+      blocks.push({ type: "code", lang: (fence[2] || "").trim(), text: code.join("\n") });
       continue;
     }
     if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(line)) {
       flush();
       blocks.push({ type: "hr" });
       continue;
+    }
+    const detailsOpen = line.match(/^\s*<details(\s+open)?>\s*$/i);
+    if (detailsOpen) {
+      const parsed = parseDetailsBlock(lines, index, Boolean(detailsOpen[1]));
+      if (parsed) {
+        flush();
+        blocks.push(parsed.block);
+        index = parsed.endIndex;
+        continue;
+      }
+    }
+    if (index + 1 < lines.length && line.includes("|") && isTableSeparator(lines[index + 1])) {
+      const headerCells = splitTableRow(line);
+      const sepCells = splitTableRow(lines[index + 1]);
+      if (headerCells.length > 0 && headerCells.length === sepCells.length) {
+        flush();
+        const align = sepCells.map(tableCellAlign);
+        const rows = [];
+        index += 1;
+        while (index + 1 < lines.length) {
+          const next = lines[index + 1];
+          if (
+            next.trim() === "" ||
+            !next.includes("|") ||
+            /^\s*(?:`{3,}|~{3,}|#{1,6}\s|>\s?|(?:---+|\*\*\*+|___+)\s*$|<details[\s>])/i.test(next)
+          ) {
+            break;
+          }
+          index += 1;
+          const cells = splitTableRow(next);
+          const row = [];
+          for (let col = 0; col < align.length; col += 1) {
+            row.push(inline(cells[col] ?? ""));
+          }
+          rows.push(row);
+        }
+        blocks.push({
+          type: "table",
+          align,
+          header: headerCells.map(inline),
+          rows,
+        });
+        continue;
+      }
     }
     const quote = line.match(/^\s*>\s?(.*)$/);
     if (quote) {
@@ -686,21 +734,36 @@ export function markdownBlocks(text) {
         quoted.push(next[1]);
         index += 1;
       }
-      blocks.push({ type: "quote", inline: inline(quoted.join("\n")) });
+      const alertMatch = quoted[0].match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i);
+      if (alertMatch) {
+        blocks.push({
+          type: "quote",
+          alert: alertMatch[1].toLowerCase(),
+          inline: inline(quoted.slice(1).join("\n").trim()),
+        });
+      } else {
+        blocks.push({ type: "quote", inline: inline(quoted.join("\n")) });
+      }
       continue;
     }
     const heading = line.match(/^(#{1,6})\s+(.*)$/);
-    const item = line.match(/^\s*(?:[-*+]|(\d+)[.)])\s+(.*)$/);
+    const item = line.match(/^(\s*)(?:[-*+]|(\d+)[.)])\s+(.*)$/);
     if (heading) {
       flush();
       blocks.push({ type: "heading", level: heading[1].length, inline: inline(heading[2]) });
     } else if (item) {
       flush();
-      const ordered = item[1] !== undefined;
+      const indent = item[1].replace(/\t/g, "  ").length;
+      const depth = Math.min(4, Math.floor(indent / 2));
+      const ordered = item[2] !== undefined;
       const last = blocks.at(-1);
       const list = last?.type === "list" && last.ordered === ordered ? last : null;
-      if (list) list.items.push(inline(item[2]));
-      else blocks.push({ type: "list", ordered, items: [inline(item[2])] });
+      if (list) {
+        list.items.push(inline(item[3]));
+        list.depths.push(depth);
+      } else {
+        blocks.push({ type: "list", ordered, items: [inline(item[3])], depths: [depth] });
+      }
     } else if (line.trim() === "") {
       flush();
     } else {
@@ -711,14 +774,102 @@ export function markdownBlocks(text) {
   return blocks;
 }
 
-// Inline Markdown: `code`, [links](https://...), ![alt](https://...), **bold** and *italic*
-// (or _italic_). Code is taken first, so stars inside it stay text; an unclosed mark stays text
-// too. Only `https://` links are matched (matching Postil's macOS WKWebView navigation handler),
-// with support for balanced parentheses in URLs (e.g. Wikipedia links).
+// Splits a GFM pipe table row into trimmed cell strings, respecting `\|` escapes and
+// backtick-quoted inline code spans so pipes inside code do not split cells.
+function splitTableRow(line) {
+  let raw = line.trim();
+  if (raw.startsWith("|")) raw = raw.slice(1);
+  if (raw.endsWith("|") && !raw.endsWith("\\|")) raw = raw.slice(0, -1);
+  const cells = [];
+  let current = "";
+  let ticks = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch === "\\" && raw[i + 1] === "|" && ticks === 0) {
+      current += "|";
+      i += 1;
+      continue;
+    }
+    if (ch === "`") {
+      let run = 1;
+      while (raw[i + run] === "`") run += 1;
+      current += raw.slice(i, i + run);
+      if (ticks === 0) ticks = run;
+      else if (ticks === run) ticks = 0;
+      i += run - 1;
+      continue;
+    }
+    if (ch === "|" && ticks === 0) {
+      cells.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+function isTableSeparator(line) {
+  if (!line.includes("|")) return false;
+  const cells = splitTableRow(line);
+  return cells.length > 0 && cells.every((cell) => /^:?-{1,}:?$/.test(cell));
+}
+
+function tableCellAlign(cell) {
+  const left = cell.startsWith(":");
+  const right = cell.endsWith(":");
+  if (left && right) return "center";
+  if (right) return "right";
+  if (left) return "left";
+  return null;
+}
+
+function parseDetailsBlock(lines, startIndex, open) {
+  let depth = 1;
+  let endIndex = -1;
+  for (let i = startIndex + 1; i < lines.length; i += 1) {
+    if (/^\s*<details(?:\s+open)?>\s*$/i.test(lines[i])) depth += 1;
+    else if (/^\s*<\/details>\s*$/i.test(lines[i])) {
+      depth -= 1;
+      if (depth === 0) {
+        endIndex = i;
+        break;
+      }
+    }
+  }
+  if (endIndex === -1) return null;
+  const innerLines = lines.slice(startIndex + 1, endIndex);
+  let summaryText = "Details";
+  let bodyStart = 0;
+  while (bodyStart < innerLines.length && innerLines[bodyStart].trim() === "") bodyStart += 1;
+  if (bodyStart < innerLines.length) {
+    const singleSummary = innerLines[bodyStart].match(/^\s*<summary>([\s\S]*?)<\/summary>\s*$/i);
+    if (singleSummary) {
+      summaryText = singleSummary[1].trim() || "Details";
+      bodyStart += 1;
+    }
+  }
+  const innerBody = innerLines.slice(bodyStart).join("\n").trim();
+  return {
+    endIndex,
+    block: {
+      type: "details",
+      open,
+      summary: inline(summaryText),
+      blocks: innerBody ? markdownBlocks(innerBody) : [],
+    },
+  };
+}
+
+// Inline Markdown: `code`, [links](https://...), ![alt](https://...), **bold**, ~~strike~~,
+// *italic* (or _italic_), and `<br>` line breaks. Code is taken first, so stars/tildes inside
+// it stay text; an unclosed mark stays text too. Only `https://` links are matched (matching
+// Postil's macOS WKWebView navigation handler), with support for balanced parentheses in URLs.
 export function inline(text) {
   const parts = [];
   const pattern =
-    /(`+)([\s\S]+?)\1|(!)?\[([^\]\n]*)\]\((https:\/\/(?:[^\s()]+|\([^\s()]*\))+)\)|\*\*([\s\S]+?)\*\*|(?<![\w*])[*_]([^*_\s][^*_]*?)[*_](?![\w*])/g;
+    /(`+)([\s\S]+?)\1|(!)?\[([^\]\n]*)\]\((https:\/\/(?:[^\s()]+|\([^\s()]*\))+)\)|\*\*([\s\S]+?)\*\*|~~([\s\S]+?)~~|(?<![\w*])[*_]([^*_\s][^*_]*?)[*_](?![\w*])|<br\s*\/?>/gi;
   let at = 0;
   for (const match of text.matchAll(pattern)) {
     if (match.index > at) parts.push({ type: "text", text: text.slice(at, match.index) });
@@ -728,7 +879,9 @@ export function inline(text) {
       const label = match[4] || (isImage ? "image" : match[5]);
       parts.push({ type: "link", text: label, href: match[5] });
     } else if (match[6] !== undefined) parts.push({ type: "strong", text: match[6] });
-    else parts.push({ type: "em", text: match[7] });
+    else if (match[7] !== undefined) parts.push({ type: "del", text: match[7] });
+    else if (match[8] !== undefined) parts.push({ type: "em", text: match[8] });
+    else parts.push({ type: "br" });
     at = match.index + match[0].length;
   }
   if (at < text.length) parts.push({ type: "text", text: text.slice(at) });

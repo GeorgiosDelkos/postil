@@ -2,6 +2,7 @@
 // agent's Markdown.
 
 import { el } from "./dom.js";
+import { renderMermaidBlock } from "./mermaid.js";
 import { markdownBlocks, partLines } from "./run.js";
 
 // A diff as lines marked removed, added or unchanged (run.js, `partLines`).
@@ -72,12 +73,31 @@ export function askWarning(reply) {
   return warning;
 }
 
+const ALERT_TITLES = {
+  note: "Note",
+  tip: "Tip",
+  important: "Important",
+  warning: "Warning",
+  caution: "Caution",
+};
+
 // Fills `view` with Markdown as elements, built node by node: its text is never parsed as HTML.
 // Styled by `.run-message` or `.hub-prose` in app.css.
 export function fillMarkdown(view, text) {
   view.replaceChildren();
-  for (const block of markdownBlocks(text.trim())) {
+  appendBlocks(view, markdownBlocks(text.trim()));
+}
+
+function appendBlocks(view, blocks) {
+  for (const block of blocks) {
     if (block.type === "code") {
+      if (block.lang.toLowerCase() === "mermaid") {
+        const diagram = renderMermaidBlock(block.text);
+        if (diagram) {
+          view.append(diagram);
+          continue;
+        }
+      }
       if (block.lang) {
         const wrap = el("div", "md-code-wrap");
         wrap.append(el("span", "md-code-lang", block.lang), el("pre", "run-code", block.text));
@@ -85,15 +105,57 @@ export function fillMarkdown(view, text) {
       } else {
         view.append(el("pre", "run-code", block.text));
       }
+    } else if (block.type === "table") {
+      const wrap = el("div", "md-table-wrap");
+      const table = el("table", "md-table");
+      const thead = el("thead");
+      const headRow = el("tr");
+      block.header.forEach((cell, col) => {
+        const th = inlineView("th", cell);
+        if (block.align[col]) th.style.textAlign = block.align[col];
+        headRow.append(th);
+      });
+      thead.append(headRow);
+      table.append(thead);
+      if (block.rows.length > 0) {
+        const tbody = el("tbody");
+        for (const row of block.rows) {
+          const tr = el("tr");
+          row.forEach((cell, col) => {
+            const td = inlineView("td", cell);
+            if (block.align[col]) td.style.textAlign = block.align[col];
+            tr.append(td);
+          });
+          tbody.append(tr);
+        }
+        table.append(tbody);
+      }
+      wrap.append(table);
+      view.append(wrap);
     } else if (block.type === "hr") {
       view.append(el("hr", "md-hr"));
     } else if (block.type === "quote") {
-      const bq = el("blockquote", "md-quote");
-      bq.append(inlineView("p", block.inline));
+      const cls = block.alert ? `md-quote md-alert md-alert-${block.alert}` : "md-quote";
+      const bq = el("blockquote", cls);
+      if (block.alert) {
+        bq.append(el("div", "md-alert-title", ALERT_TITLES[block.alert] ?? block.alert));
+      }
+      if (block.inline.length > 0) bq.append(inlineView("p", block.inline));
       view.append(bq);
+    } else if (block.type === "details") {
+      const details = el("details", "md-details");
+      if (block.open) details.open = true;
+      const summary = inlineView("summary", block.summary);
+      summary.className = "md-details-summary";
+      const body = el("div", "md-details-body");
+      appendBlocks(body, block.blocks);
+      details.append(summary, body);
+      view.append(details);
     } else if (block.type === "list") {
       const list = el(block.ordered ? "ol" : "ul");
-      for (const item of block.items) {
+      block.items.forEach((item, idx) => {
+        const depth = block.depths?.[idx] ?? 0;
+        const indentCls = depth > 0 ? ` md-indent-${depth}` : "";
         const first = item[0];
         const task =
           !block.ordered && first?.type === "text"
@@ -101,16 +163,18 @@ export function fillMarkdown(view, text) {
             : null;
         if (task) {
           const checked = task[1].toLowerCase() === "x";
-          const li = el("li", `md-task${checked ? " checked" : ""}`);
+          const li = el("li", `md-task${checked ? " checked" : ""}${indentCls}`);
           const box = el("span", "md-task-box", checked ? "✓" : "");
           box.setAttribute("aria-hidden", "true");
           const rest = [{ type: "text", text: task[2] }, ...item.slice(1)];
           li.append(box, inlineView("span", rest));
           list.append(li);
         } else {
-          list.append(inlineView("li", item));
+          const li = inlineView("li", item);
+          if (indentCls) li.className = indentCls.trim();
+          list.append(li);
         }
-      }
+      });
       view.append(list);
     } else if (block.type === "heading") {
       const tag = block.level <= 1 ? "h2" : block.level === 2 ? "h3" : "h4";
@@ -124,13 +188,15 @@ export function fillMarkdown(view, text) {
 function inlineView(tag, parts) {
   const node = el(tag);
   for (const part of parts) {
-    if (part.type === "link") {
+    if (part.type === "br") {
+      node.append(el("br"));
+    } else if (part.type === "link") {
       const a = el("a", "md-link", part.text);
       a.href = part.href;
       a.rel = "noopener noreferrer";
       node.append(a);
     } else {
-      const wrap = { code: "code", strong: "strong", em: "em" }[part.type];
+      const wrap = { code: "code", strong: "strong", em: "em", del: "del" }[part.type];
       node.append(wrap ? el(wrap, "", part.text) : part.text);
     }
   }

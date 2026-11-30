@@ -5,6 +5,7 @@
 // `agentLogoIcon`, `postilCheckbox`, and inline SVG icons, and renders the interactive Plan &
 // Plan Judge review surface when Hard Lane pauses for human approval.
 
+import { fillMarkdown } from "./dialog-parts.js";
 import { agentLogoIcon, el, postilCheckbox, statusIcon, uiIcon } from "./dom.js";
 import { laneLabel } from "./hub.js";
 
@@ -369,9 +370,9 @@ export function planGateView({
         );
       }
     } else {
-      planBox.append(
-        el("pre", "hub-insp-desc", pipeline.planReply || "No structured plan captured."),
-      );
+      const planBody = el("div", "hub-insp-desc hub-prose");
+      fillMarkdown(planBody, pipeline.planReply || "No structured plan captured.");
+      planBox.append(planBody);
     }
 
     // Right: Plan Judge (Model B)

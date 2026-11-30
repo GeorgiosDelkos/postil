@@ -896,9 +896,9 @@ export function runsView({
         planBox.append(ol);
       }
     } else {
-      planBox.append(
-        el("pre", "hub-insp-desc", pipeline.planReply || "No structured plan captured."),
-      );
+      const planBody = el("div", "hub-insp-desc hub-prose");
+      fillMarkdown(planBody, pipeline.planReply || "No structured plan captured.");
+      planBox.append(planBody);
     }
 
     const judgeBox = el("section", "plan-box");
