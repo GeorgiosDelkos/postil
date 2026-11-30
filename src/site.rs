@@ -401,8 +401,13 @@ fn startup_repo(
 pub(crate) struct Site {
     /// The open project, if any.
     project: RwLock<Option<Project>>,
+    /// Projects kept alive in the background when switching repos with `keepBackground: true`
+    /// so live runs/pipelines continue across repo switches (bounded to 4 entries).
+    background_projects: Mutex<std::collections::HashMap<PathBuf, Project>>,
     /// Serializes `open_with_settings` so slow project setup runs outside `project.write()`.
     open_lock: Mutex<()>,
+    /// Serializes `save_settings` and `reset_settings` across the 4-thread worker pool.
+    settings_lock: Mutex<()>,
     highlighter: Highlighter,
     /// The file the benchmark opens, when this is a benchmark run.
     bench: Option<String>,
@@ -872,6 +877,34 @@ struct FollowRun {
     text: String,
 }
 
+/// The body of `POST /api/thread/apply`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ApplyThreadBody {
+    thread: String,
+    #[serde(default)]
+    three_way: bool,
+}
+
+/// The body of `POST /api/lane/retry`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RetryPipelineBody {
+    pipeline: String,
+}
+
+/// One cross-repo attention item returned by `GET /api/inbox`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InboxItem {
+    repo_path: String,
+    repo_name: String,
+    kind: &'static str,
+    id: String,
+    title: String,
+    status: String,
+}
+
 /// The body of the `POST` routes under `/api/thread`: `apply`, `discard`, `pr`, `pr/state`,
 /// `pr/push`, `pr/ready`.
 #[derive(Debug, Deserialize)]
@@ -1020,13 +1053,16 @@ struct HubCreateIssueReply {
 
 /// The body of `POST /api/open` and `POST /api/init`.
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct FolderRequest {
     path: PathBuf,
     /// Whether to stop a run under way in another project; refused (409) without it. The
     /// page sends it once the engineer agreed.
     #[serde(default)]
     stop: bool,
+    /// Whether to keep a busy previous project alive in the background instead of stopping it.
+    #[serde(default)]
+    keep_background: bool,
 }
 
 /// What opening another project does while the open one has a run under way.
@@ -1036,6 +1072,8 @@ enum LiveRun {
     Refuse,
     /// Stops the run.
     Stop,
+    /// Keeps the previous project alive in `Site::background_projects`.
+    KeepBackground,
 }
 
 /// The reply to `POST /api/analysis/check` ([`Site::check_analysis`]), as `{"state": ...}`.
@@ -1090,7 +1128,9 @@ impl Site {
         );
         Self {
             project: RwLock::new(None),
+            background_projects: Mutex::new(std::collections::HashMap::new()),
             open_lock: Mutex::new(()),
+            settings_lock: Mutex::new(()),
             highlighter: Highlighter::new(),
             bench: bench.map(str::to_owned),
             recent_file: config.map(|dir| dir.join("recent.json")),
@@ -1209,56 +1249,115 @@ impl Site {
                 return Ok(());
             }
         }
-        let repo = Arc::new(repo);
         let team_memory = settings.map_or_else(
             || self.current_settings().team_memory(),
             Settings::team_memory,
         );
+        let reused = {
+            let mut bg = self
+                .background_projects
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            bg.remove(repo.root())
+        };
+        if let Some(mut restored) = reused {
+            restored.warning = warning;
+            return self.commit_open_project(restored, live, team_memory, true);
+        }
+        let repo_arc = Arc::new(repo);
         let runner = Runner::new(
-            Arc::clone(&repo),
+            Arc::clone(&repo_arc),
             self.agents.clone(),
             self.memory.clone(),
             Arc::clone(&self.notify),
             self.home.clone(),
             self.usage_file.clone(),
         );
-        let definitions = Definitions::new(Arc::clone(&repo));
+        let definitions = Definitions::new(Arc::clone(&repo_arc));
         let next = Project {
-            repo: Arc::clone(&repo),
+            repo: repo_arc,
             runner,
             definitions,
             warning,
             file_cache: Arc::new(Mutex::new(FileCache::default())),
             notes_cache: Arc::new(Mutex::new(None)),
         };
+        self.commit_open_project(next, live, team_memory, false)
+    }
+
+    fn commit_open_project(
+        &self,
+        next: Project,
+        live: LiveRun,
+        team_memory: TeamMemory,
+        was_background: bool,
+    ) -> Result<()> {
+        let repo_arc = Arc::clone(&next.repo);
         let old = {
             let mut project = self.project.write().unwrap_or_else(PoisonError::into_inner);
             if matches!(live, LiveRun::Refuse)
                 && project.as_ref().is_some_and(|open| open.runner.busy())
             {
                 drop(project);
-                next.definitions.close();
-                next.runner.close();
+                if was_background {
+                    let mut bg = self
+                        .background_projects
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    bg.insert(next.repo.root().to_path_buf(), next);
+                } else {
+                    next.definitions.close();
+                    next.runner.close();
+                }
                 return Err(Error::RunInOpenProject);
             }
             project.replace(next)
         };
         // Switch `Memory` only after `project.replace(next)` commits so a refused open never
         // switches team memory away from the still-open busy project.
-        self.memory.open_project(&repo);
-        // A run gives its agent team memory only once a check found hippius-mem Ready, and the
-        // first check would otherwise wait for the first send or the settings dialog: the send
-        // step's preview would leave out the line about it that the send then has.
+        self.memory.open_project(&repo_arc);
         if team_memory == TeamMemory::On {
             drop(self.memory.status());
         }
-        // Stops the index and the agent of the project this one replaces, while still holding
-        // `open_lock` so a concurrent `POST /api/open` cannot overlap with `old.runner.close()`.
         if let Some(old) = old {
-            old.definitions.close();
-            old.runner.close();
+            self.retire_or_background_project(old, live);
         }
         Ok(())
+    }
+
+    fn retire_or_background_project(&self, old: Project, live: LiveRun) {
+        const MAX_BACKGROUND_PROJECTS: usize = 4;
+        if matches!(live, LiveRun::KeepBackground) {
+            let mut bg = self
+                .background_projects
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if bg.len() >= MAX_BACKGROUND_PROJECTS {
+                // Evict an idle background project first, else any entry.
+                let evict_key = bg
+                    .iter()
+                    .find(|(_, p)| !p.runner.busy())
+                    .or_else(|| bg.iter().next())
+                    .map(|(k, _)| k.clone());
+                if let Some(key) = evict_key
+                    && let Some(evicted) = bg.remove(&key)
+                {
+                    drop(bg);
+                    evicted.definitions.close();
+                    evicted.runner.close();
+                    let mut bg = self
+                        .background_projects
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    bg.insert(old.repo.root().to_path_buf(), old);
+                    return;
+                }
+            }
+            bg.insert(old.repo.root().to_path_buf(), old);
+            return;
+        }
+        old.definitions.close();
+        old.runner.close();
     }
 
     /// The reply to `request`: a page file, or the API route its path names. Each route is
@@ -1338,7 +1437,9 @@ impl Site {
                 self.respond_memory(request)
             }
             path @ ("/api/usage" | "/api/usage/refresh" | "/api/search" | "/api/working-diff"
-            | "/api/open-editor") => self.respond_workspace(path, method, query, body),
+            | "/api/open-editor" | "/api/inbox") => {
+                self.respond_workspace(path, method, query, body)
+            }
             "/api/layout" => match *method {
                 Method::GET => reply(StatusCode::OK, "application/json", self.layout()),
                 Method::PUT => json_or_error(self.save_layout(body)),
@@ -1424,8 +1525,77 @@ impl Site {
                 Method::POST => json_or_error(self.open_in_editor(body)),
                 _ => not_allowed("POST {\"path\": \"...\", \"line\": 1}"),
             },
+            "/api/inbox" => match *method {
+                Method::GET => reply(
+                    StatusCode::OK,
+                    "application/json",
+                    to_json(&self.inbox_items()),
+                ),
+                _ => not_allowed("GET"),
+            },
             _ => reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..]),
         }
+    }
+
+    fn inbox_items(&self) -> Vec<InboxItem> {
+        let mut items = Vec::new();
+        let mut seen_repos = std::collections::HashSet::new();
+        let mut push_pipelines =
+            |repo_path: &str, repo_name: &str, pipes: Vec<crate::run::pipeline::PipelineRun>| {
+                for p in pipes {
+                    if matches!(
+                        p.status,
+                        crate::run::pipeline::PipelineStatus::AwaitingGate
+                            | crate::run::pipeline::PipelineStatus::Failed
+                    ) {
+                        items.push(InboxItem {
+                            repo_path: repo_path.to_owned(),
+                            repo_name: repo_name.to_owned(),
+                            kind: if p.status == crate::run::pipeline::PipelineStatus::AwaitingGate
+                            {
+                                "planGate"
+                            } else {
+                                "pipelineFailed"
+                            },
+                            id: p.id,
+                            title: format!("#{} {}", p.number, p.title),
+                            status: format!("{:?}", p.status),
+                        });
+                    }
+                }
+            };
+        if let Some(project) = self
+            .project
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            let root = project.repo.root().to_string_lossy().into_owned();
+            seen_repos.insert(root.clone());
+            push_pipelines(&root, &project.repo.name(), project.runner.pipelines());
+        }
+        {
+            let bg = self
+                .background_projects
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for project in bg.values() {
+                let root = project.repo.root().to_string_lossy().into_owned();
+                if seen_repos.insert(root.clone()) {
+                    push_pipelines(&root, &project.repo.name(), project.runner.pipelines());
+                }
+            }
+        }
+        for repo in self.hub.view().repos {
+            if !repo.exists || !seen_repos.insert(repo.path.clone()) {
+                continue;
+            }
+            if let Ok(opened) = Repo::open(Path::new(&repo.path)) {
+                let pipes = crate::run::pipeline::read_pipelines(&opened.pipelines_file());
+                push_pipelines(&repo.path, &repo.name, pipes);
+            }
+        }
+        items
     }
 
     fn search_repo(&self, query: &str) -> Result<Vec<u8>> {
@@ -1508,7 +1678,9 @@ impl Site {
     /// repository first), and answers `{}`. The page then reloads.
     fn open_folder(&self, body: &[u8], open_repo: fn(&Path) -> Result<Repo>) -> Result<Vec<u8>> {
         let request: FolderRequest = parse_body(body, Error::BadRequest)?;
-        let live = if request.stop {
+        let live = if request.keep_background {
+            LiveRun::KeepBackground
+        } else if request.stop {
             LiveRun::Stop
         } else {
             LiveRun::Refuse
@@ -2206,6 +2378,10 @@ impl Site {
                 Method::POST => json_or_error(self.discard_lane_gate(body)),
                 _ => not_allowed("POST {\"pipeline\": \"R1\", \"repo\": \"...\"}"),
             },
+            "/api/lane/retry" => match *method {
+                Method::POST => json_or_error(self.retry_lane(body)),
+                _ => not_allowed("POST {\"pipeline\": \"R1\"}"),
+            },
             "/api/pr/submit-review" => match *method {
                 Method::POST => json_or_error(self.submit_pr_review(body)),
                 _ => not_allowed("POST {\"number\": ..., \"verdict\": ..., ...}"),
@@ -2451,7 +2627,7 @@ impl Site {
                 _ => not_allowed("GET ?id=R1"),
             },
             "/api/thread/apply" => match *method {
-                Method::POST => json_or_error(self.end_thread(body, Ending::Apply)),
+                Method::POST => json_or_error(self.apply_thread(body)),
                 _ => not_allowed("POST"),
             },
             "/api/thread/discard" => match *method {
@@ -2751,6 +2927,23 @@ impl Site {
 
     /// The reply to `POST /api/thread/apply` and `POST /api/thread/discard`: ends the thread
     /// in the body as `ending` says, and answers `{}`.
+    fn retry_lane(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: RetryPipelineBody = parse_body(body, Error::BadRequest)?;
+        let pipeline = self.runner()?.retry_pipeline(&request.pipeline)?;
+        Ok(to_json(&pipeline))
+    }
+
+    fn apply_thread(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: ApplyThreadBody = parse_body(body, Error::BadRequest)?;
+        let ending = if request.three_way {
+            Ending::ApplyThreeWay
+        } else {
+            Ending::Apply
+        };
+        self.runner()?.end_thread(&request.thread, ending)?;
+        Ok(b"{}".to_vec())
+    }
+
     fn end_thread(&self, body: &[u8], ending: Ending) -> Result<Vec<u8>> {
         let request: ThreadBody = parse_body(body, Error::BadRequest)?;
         self.runner()?.end_thread(&request.thread, ending)?;
@@ -2907,6 +3100,10 @@ impl Site {
     /// The reply to `PUT /api/settings`: checks and saves the settings in the body, if the
     /// file is still at the revision the body names.
     fn save_settings(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let _saving = self
+            .settings_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let request: SaveSettings = parse_body(body, Error::InvalidSettings)?;
         let file = self.settings_file.as_deref().ok_or(Error::NoHome)?;
         // Checked here, not by serde, for the same reason as `save_layout`.
@@ -2929,6 +3126,10 @@ impl Site {
 
     /// The reply to `POST /api/settings/reset`: writes the defaults over the file.
     fn reset_settings(&self) -> Result<Vec<u8>> {
+        let _saving = self
+            .settings_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         settings::reset(self.settings_file.as_deref().ok_or(Error::NoHome)?)?;
         self.invalidate_settings_cache();
         Ok(self.settings())
@@ -3267,6 +3468,17 @@ impl Drop for Site {
             .take()
         {
             // The index first, as in `open`: telling it to stop waits for nothing.
+            project.definitions.close();
+            project.runner.close();
+        }
+        let bg: Vec<Project> = self
+            .background_projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain()
+            .map(|(_, p)| p)
+            .collect();
+        for project in bg {
             project.definitions.close();
             project.runner.close();
         }

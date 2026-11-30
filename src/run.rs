@@ -570,8 +570,10 @@ impl Place {
 /// How the engineer ends a thread (docs/design.md, "Ending a thread").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ending {
-    /// Writes the thread's changes into the engineer's working tree.
+    /// Writes the thread's changes into the engineer's working tree (strict all-or-nothing).
     Apply,
+    /// Writes the thread's changes using `git apply --3way` to merge overlapping local edits.
+    ApplyThreeWay,
     /// Ends it with nothing applied.
     Discard,
 }
@@ -2231,16 +2233,22 @@ impl Runner {
             Some(_) => return Err(Error::BadRequest(format!("thread {id} already ended"))),
             None => return Err(Error::BadRequest(format!("there is no thread {id}"))),
         };
-        if ending == Ending::Apply && thread.mode == Mode::Read {
+        let applying = matches!(ending, Ending::Apply | Ending::ApplyThreeWay);
+        if applying && thread.mode == Mode::Read {
             return Err(Error::BadRequest(format!(
                 "thread {id} only reads: it has no changes to apply"
             )));
         }
         thread::check_place(&self.repo, home, &thread)?;
         let tip = thread::check(&self.repo, home, &thread)?;
-        if ending == Ending::Apply {
+        if applying {
             let patch = self.repo.patch(&thread.fork, &tip)?;
-            self.repo.apply(&patch).map_err(|error| match error {
+            let apply_res = if ending == Ending::ApplyThreeWay {
+                self.repo.apply_three_way(&patch)
+            } else {
+                self.repo.apply(&patch)
+            };
+            apply_res.map_err(|error| match error {
                 Error::Git { stderr, .. } => Error::ApplyConflict { stderr },
                 error => error,
             })?;
@@ -2256,11 +2264,11 @@ impl Runner {
             // Applied, the engineer's commits past Postil's are in their working tree, and
             // the branch may go with the thread's note. Discarded, they are nowhere else:
             // the tip stays Postil's, so deleting the note keeps a branch past it.
-            if ending == Ending::Apply {
+            if applying {
                 stored.tip = tip;
             }
             stored.state = match ending {
-                Ending::Apply => State::Applied,
+                Ending::Apply | Ending::ApplyThreeWay => State::Applied,
                 Ending::Discard => State::Discarded,
             };
         })

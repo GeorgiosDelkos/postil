@@ -1230,6 +1230,20 @@ impl Repo {
         run_git_with(&self.root, Search::Here, None, &args, Some(patch)).map(drop)
     }
 
+    /// Applies `patch` with `--3way` fallback so overlapping local edits are merged with
+    /// standard conflict markers instead of failing outright.
+    ///
+    /// # Errors
+    ///
+    /// The git error when git cannot apply or merge the patch.
+    pub(crate) fn apply_three_way(&self, patch: &[u8]) -> Result<()> {
+        if patch.is_empty() {
+            return Ok(());
+        }
+        let args = ["apply", "--3way", "--whitespace=nowarn", "-"].map(OsStr::new);
+        run_git_with(&self.root, Search::Here, None, &args, Some(patch)).map(drop)
+    }
+
     /// Searches tracked files in the repository with `git grep`, returning up to
     /// [`MAX_SEARCH_MATCHES`] matches.
     ///

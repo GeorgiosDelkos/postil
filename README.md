@@ -4,18 +4,21 @@
 [![check](https://github.com/GeorgiosDelkos/postil/actions/workflows/check.yml/badge.svg)](https://github.com/GeorgiosDelkos/postil/actions/workflows/check.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Postil is a macOS app for reviewing code with a coding agent. You open a local git repository,
-read the code, write notes on line ranges, and send the notes to an agent over the
-[Agent Client Protocol](https://agentclientprotocol.com) (ACP). You watch the agent work, see
-what it changed, and send follow-ups or more notes on the changes, all in one window.
+Postil is a native macOS workbench for manual code review and everyday agentic engineering.
+You can open local git repositories, read and search code, attach snippet-anchored notes or
+read-only questions, send notes to coding agents over the
+[Agent Client Protocol](https://agentclientprotocol.com) (ACP) in isolated git worktrees, and
+triage GitHub Issues and Pull Requests through multi-stage Easy/Middle/Hard pipelines with Plan
+Gates, PR diff review, and CI fix loops — all in one window.
 
 A postil is a note written in the margin of a text.
 
 ![Postil's changes view: the diff a run made to two files, with the note it addressed under the
 changed lines, and the Run tab on the right.](docs/screenshot.png)
 
-Postil is a reader with a notes tray and an agent panel. It is not an editor, a terminal or a
-pull request tool: the agent edits, and you read and write notes.
+Postil keeps you in control of review, planning, and shipping while coding agents handle the
+edits in isolated worktrees (with an "Open in Editor" escape hatch whenever you want to tweak a
+line directly).
 
 > **Status:** early (0.1.0). macOS only. The app is built from source, and can be signed and
 > notarized with your own Developer ID (see [Build and run](#build-and-run)); there is no
@@ -151,17 +154,25 @@ own: if a run fails at start, run the agent's command in a terminal once.
 
 ## Keyboard
 
-| Keys                 | Action                                                    |
-| -------------------- | --------------------------------------------------------- |
-| `Cmd-O`              | Open a folder                                             |
-| `Cmd-P`              | Find a file                                               |
-| `Cmd-\`              | Focus mode: the code alone, centered                      |
-| `c`                  | Write a note on the selected lines, or on the focused file or folder in the tree |
-| `Cmd-Enter`          | Save a note; in a dialog, send it or save the edit        |
-| `Cmd-Shift-Enter`    | Open the send step; press again to send                   |
-| `Esc`                | Stop the run; close a dialog, the send step or the view   |
-| `a`, `Shift-a`, `r`  | Answer a permission request Postil could not answer       |
-| `Cmd-,`              | Settings                                                  |
+| Keys                 | Action                                                                         |
+| -------------------- | ------------------------------------------------------------------------------ |
+| `Cmd-1` / `2` / `3` / `4` | Switch between Agentic Hub, Code Workspace, Runs, and Reviews             |
+| `Cmd-O` / `Cmd-Shift-O`   | Open a folder / Switch project                                            |
+| `Cmd-B`              | Toggle the Files sidebar                                                       |
+| `Cmd-P`              | Find a file (supports `file:line`)                                             |
+| `Cmd-F` / `Cmd-G`    | Find in current file / Go to line (`:line`)                                    |
+| `Cmd-Shift-F`        | Search across the repository (`git grep`)                                      |
+| `Cmd-Shift-M`        | Toggle the Architecture / Flow Map                                             |
+| `Cmd-\`              | Focus mode: the code alone, centered                                           |
+| `Cmd-click`, `Cmd-[` / `]` | Go to definition and navigate jump history                               |
+| `c` / `q`            | Write a change note / Ask a read-only question on selected lines or tree row   |
+| `n` / `p`            | Next / previous step or hunk in Changes view                                   |
+| `Cmd-Enter`          | Save a note; in a dialog, send it or save the edit                             |
+| `Cmd-Shift-Enter`    | Open the send step; press again to send                                        |
+| `Esc`                | Stop the run; close a dialog, find bar, send step, or overlay view             |
+| `Right Option` (hold)| On-device voice dictation / voice commands                                     |
+| `Cmd-Shift-U`        | Usage and live provider quotas                                                 |
+| `Cmd-,`              | Settings                                                                       |
 
 ## Where Postil keeps its data
 

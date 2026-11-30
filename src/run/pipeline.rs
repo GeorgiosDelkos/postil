@@ -1038,6 +1038,59 @@ impl Runner {
             .expect("pipeline exists after revise"))
     }
 
+    /// Retries a `Failed` or `Stopped` pipeline from its failed/current stage without losing
+    /// prior completed stages or the thread's worktree.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] when the pipeline does not exist or is not failed/stopped.
+    pub(crate) fn retry_pipeline(self: &Arc<Self>, pipeline_id: &str) -> Result<PipelineRun> {
+        let (prior, retry_index) = {
+            let mut map = lock(&self.pipelines);
+            let pipeline = map
+                .get_mut(pipeline_id)
+                .ok_or_else(|| Error::BadRequest(format!("no pipeline with id {pipeline_id:?}")))?;
+            if !matches!(
+                pipeline.status,
+                PipelineStatus::Failed | PipelineStatus::Stopped
+            ) {
+                return Err(Error::BadRequest(format!(
+                    "pipeline {pipeline_id} is {:?}, not failed or stopped",
+                    pipeline.status
+                )));
+            }
+            let prior = pipeline.clone();
+            let stage_idx = pipeline
+                .stages
+                .iter()
+                .position(|s| s.status == StageStatus::Failed)
+                .unwrap_or(pipeline.current_stage)
+                .min(pipeline.stages.len().saturating_sub(1));
+            if let Some(old_run) = pipeline.stages[stage_idx].run_id.take()
+                && !pipeline.history_run_ids.contains(&old_run)
+            {
+                pipeline.history_run_ids.push(old_run);
+            }
+            pipeline.stages[stage_idx].status = StageStatus::Running;
+            pipeline.stages[stage_idx].error = None;
+            pipeline.current_stage = stage_idx;
+            pipeline.status = PipelineStatus::Running;
+            pipeline.owner_pid = Some(std::process::id());
+            save_pipelines(&self.repo.pipelines_file(), &map);
+            (prior, stage_idx)
+        };
+        if let Err(error) = self.launch_next_pipeline_stage(pipeline_id, retry_index, None) {
+            let mut map = lock(&self.pipelines);
+            map.insert(pipeline_id.to_owned(), prior);
+            save_pipelines(&self.repo.pipelines_file(), &map);
+            return Err(error);
+        }
+        (self.notify)();
+        Ok(self
+            .pipeline(pipeline_id)
+            .expect("pipeline exists after retry"))
+    }
+
     /// Submits a PR review (selected findings + engineer notes) to GitHub via `gh`.
     ///
     /// # Errors

@@ -787,6 +787,24 @@ export function runsView({
     );
 
     const actions = el("div", "runs-detail-actions");
+    if (pipeline.status === "failed" || pipeline.status === "stopped") {
+      const retryBtn = el("button", "button primary", "Retry Stage");
+      retryBtn.type = "button";
+      retryBtn.addEventListener("click", async () => {
+        retryBtn.disabled = true;
+        retryBtn.textContent = "Retrying…";
+        try {
+          await runs.post("api/lane/retry", { pipeline: pipeline.id });
+          await Promise.all([runs.sync(), pipelineGate.sync()]);
+        } catch (error) {
+          onError(String(error?.message ?? error));
+        } finally {
+          retryBtn.disabled = false;
+          retryBtn.textContent = "Retry Stage";
+        }
+      });
+      actions.append(retryBtn);
+    }
     if (pipeline.kind === "issue" && pipeline.implementRunId) {
       const lastStageWithRun = [...(pipeline.stages ?? [])]
         .reverse()
@@ -1392,6 +1410,20 @@ export function runsView({
       applyBtn.disabled = actionsDisabled;
       applyBtn.addEventListener("click", () => void runs.endThread(root.id, "apply"));
       btns.append(applyBtn);
+
+      const threeWayBtn = el("button", "button", "3-Way Apply");
+      threeWayBtn.type = "button";
+      threeWayBtn.title = "Apply with git apply --3way to merge overlapping local edits";
+      threeWayBtn.disabled = actionsDisabled;
+      threeWayBtn.addEventListener(
+        "click",
+        () =>
+          void runThreadPrAction(root.id, "api/thread/apply", {
+            thread: root.id,
+            threeWay: true,
+          }),
+      );
+      btns.append(threeWayBtn);
 
       if (!pr) {
         const prBtn = el("button", "button", "Open PR");

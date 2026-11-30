@@ -311,6 +311,62 @@ fn search_working_diff_and_file_status_routes_work() {
 }
 
 #[test]
+fn inbox_reports_failed_pipeline_and_retry_restarts_failed_stage() {
+    let repo = TempRepo::new("pipeline-retry-and-inbox");
+    repo.write("a.txt", "initial\n");
+    let (site, nudges) = run_site(&repo, "echo");
+
+    let start_body = serde_json::json!({
+        "lane": "hard",
+        "kind": "issue",
+        "number": 202,
+        "title": "Retryable failure",
+        "body": "Stage 0 fails parse, then inbox reports it and retry re-runs it.",
+        "humanGate": true,
+    })
+    .to_string();
+    let (status, body) = post(&site, LANE_START, &start_body);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let started: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let pipeline_id = started["id"].as_str().unwrap().to_owned();
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let list = get_json(&site, PIPELINES);
+        if list
+            .as_array()
+            .and_then(|arr| arr.iter().find(|p| p["id"] == pipeline_id))
+            .is_some_and(|p| p["status"] == "failed")
+        {
+            break;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "timed out waiting for pipeline to fail");
+        let _ = nudges
+            .recv_timeout(left.min(Duration::from_millis(200)))
+            .ok();
+    }
+
+    let inbox = get_json(&site, "postil://localhost/api/inbox");
+    let items = inbox.as_array().unwrap();
+    assert!(
+        items
+            .iter()
+            .any(|i| i["id"] == pipeline_id && i["kind"] == "pipelineFailed"),
+        "expected failed pipeline in inbox: {inbox}"
+    );
+
+    let retry_body = serde_json::json!({ "pipeline": pipeline_id }).to_string();
+    let (status, body) = post(&site, "postil://localhost/api/lane/retry", &retry_body);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let retried: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(
+        !retried["historyRunIds"].as_array().unwrap().is_empty(),
+        "old failed run id should be archived in historyRunIds"
+    );
+}
+
+#[test]
 fn custom_lane_applies_stage_overrides_and_rejects_mismatched_length() {
     let repo = TempRepo::new("hub-custom-lane");
     repo.write("a.txt", "initial\n");
