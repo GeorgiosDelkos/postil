@@ -198,18 +198,19 @@ export function hubView({
     };
   }
 
-  function scheduleAutoSync() {
+  function scheduleAutoSync(delayOverrideMs = null) {
     clearTimeout(ui.autoSyncTimer);
     ui.autoSyncTimer = null;
-    if (!ui.shown) return;
+    if (!ui.shown || document.hidden) return;
     const elapsed = Date.now() - ui.lastAutoSyncMs;
-    const wait = Math.max(1000, AUTO_SYNC_INTERVAL_MS - elapsed);
+    const wait =
+      delayOverrideMs ?? Math.max(1000, AUTO_SYNC_INTERVAL_MS - elapsed);
     ui.autoSyncTimer = setTimeout(() => {
       ui.autoSyncTimer = null;
       if (shouldAutoSync(autoSyncSnapshot())) {
         void load({ sync: true, background: true });
-      } else {
-        scheduleAutoSync();
+      } else if (ui.shown && !document.hidden) {
+        scheduleAutoSync(AUTO_SYNC_INTERVAL_MS);
       }
     }, wait);
   }
@@ -555,11 +556,16 @@ export function hubView({
     const onBackdropClick = (event) => {
       if (event.target === dialog) close();
     };
+    const onCancel = (event) => {
+      if (submitting) event.preventDefault();
+    };
     dialog.addEventListener("click", onBackdropClick);
+    dialog.addEventListener("cancel", onCancel);
     dialog.addEventListener(
       "close",
       () => {
         dialog.removeEventListener("click", onBackdropClick);
+        dialog.removeEventListener("cancel", onCancel);
       },
       { once: true },
     );

@@ -182,6 +182,8 @@ pub(crate) struct HubView {
 #[derive(Debug, Default)]
 struct RepoSyncState {
     items: Vec<HubItem>,
+    /// Issues created locally while a background sync was already in flight, merged when it lands.
+    pending_created: Vec<HubItem>,
     syncing: bool,
     generation: u64,
     last_synced: Option<u64>,
@@ -234,6 +236,7 @@ impl HubManager {
                     entry.path.clone(),
                     RepoSyncState {
                         items: cached.items,
+                        pending_created: Vec::new(),
                         syncing: false,
                         generation: 0,
                         last_synced: Some(cached.synced_at),
@@ -282,6 +285,7 @@ impl HubManager {
                     .entry(canonical.clone())
                     .or_insert(RepoSyncState {
                         items: cache.items,
+                        pending_created: Vec::new(),
                         syncing: false,
                         generation: 0,
                         last_synced: Some(cache.synced_at),
@@ -526,6 +530,12 @@ impl HubManager {
                 .items
                 .retain(|existing| !(existing.kind == WorkKind::Issue && existing.number == item.number));
             state.items.push(item.clone());
+            if state.syncing {
+                state.pending_created.retain(|existing| {
+                    !(existing.kind == WorkKind::Issue && existing.number == item.number)
+                });
+                state.pending_created.push(item.clone());
+            }
             let ts = state.last_synced.unwrap_or_else(now_secs);
             state.last_synced = Some(ts);
             (ts, state.items.clone())
@@ -671,7 +681,15 @@ impl HubManager {
             }
             state.syncing = false;
             match result {
-                Ok(items) => {
+                Ok(mut items) => {
+                    for created in std::mem::take(&mut state.pending_created) {
+                        if !items
+                            .iter()
+                            .any(|i| i.kind == created.kind && i.number == created.number)
+                        {
+                            items.push(created);
+                        }
+                    }
                     let ts = now_secs();
                     state.items.clone_from(&items);
                     state.last_synced = Some(ts);
@@ -679,6 +697,7 @@ impl HubManager {
                     Some((ts, items))
                 }
                 Err(error) => {
+                    state.pending_created.clear();
                     state.error = Some(error);
                     None
                 }
