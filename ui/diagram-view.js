@@ -1308,7 +1308,9 @@ export function diagramView({
       "aria-label": `${box.node.label}, boundary${mark ? `, ${mark}` : ""}`,
     });
     const title = svgEl("title");
-    title.textContent = box.node.summary ? `${box.node.label}\n${box.node.summary}` : box.node.label;
+    title.textContent = box.node.summary
+      ? `${box.node.label}\n${box.node.summary}`
+      : box.node.label;
     head.append(
       title,
       svgEl("rect", "map-group-head-bg", {
@@ -1371,7 +1373,9 @@ export function diagramView({
     const fromLabel = byId.get(edge.from)?.node.label ?? edge.from;
     const toLabel = byId.get(edge.to)?.node.label ?? edge.to;
     const title = svgEl("title");
-    title.textContent = edge.label ? `${fromLabel} → ${toLabel}: ${edge.label}` : `${fromLabel} → ${toLabel}`;
+    title.textContent = edge.label
+      ? `${fromLabel} → ${toLabel}: ${edge.label}`
+      : `${fromLabel} → ${toLabel}`;
     const hit = svgEl("path", "map-edge-hit", { d });
     const path = svgEl("path", "map-edge-line", { d, "marker-end": "url(#map-arrow)" });
     line.append(title, hit, path);
@@ -1414,7 +1418,9 @@ export function diagramView({
       // External link / arrow out of box
       g.append(
         svgEl("path", "", { d: "M7.5 1.8h2.7v2.7M10.2 1.8L5.6 6.4" }),
-        svgEl("path", "", { d: "M9.5 6.8v2.2a1.2 1.2 0 0 1-1.2 1.2H3A1.2 1.2 0 0 1 1.8 9V3.7A1.2 1.2 0 0 1 3 2.5h2.2" }),
+        svgEl("path", "", {
+          d: "M9.5 6.8v2.2a1.2 1.2 0 0 1-1.2 1.2H3A1.2 1.2 0 0 1 1.8 9V3.7A1.2 1.2 0 0 1 3 2.5h2.2",
+        }),
       );
     } else if (kind === "boundary") {
       // Layered zone

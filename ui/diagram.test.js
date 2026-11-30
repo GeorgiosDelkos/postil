@@ -826,7 +826,11 @@ test("wrapLines breaks on word boundaries and ellipsises overflow on the final l
     "Streams tool calls",
     "from the agent",
   ]);
-  const long = wrapLines("Handles incoming HTTP requests and routes them to the worker pool", 22, 2);
+  const long = wrapLines(
+    "Handles incoming HTTP requests and routes them to the worker pool",
+    22,
+    2,
+  );
   assert.equal(long.length, 2);
   assert.ok(long[0].length <= 22 && long[1].length <= 22);
   assert.ok(long[1].endsWith("…"));

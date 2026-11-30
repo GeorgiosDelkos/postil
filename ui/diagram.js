@@ -233,7 +233,9 @@ function layoutWith(diagram, dagre) {
 // Wraps `text` onto at most `maxLines` lines of at most `maxChars` characters, breaking on
 // spaces when possible and ellipsising the final line when text overflows.
 export function wrapLines(text, maxChars, maxLines = 2) {
-  const clean = String(text ?? "").trim().replace(/\s+/g, " ");
+  const clean = String(text ?? "")
+    .trim()
+    .replace(/\s+/g, " ");
   if (!clean) return [];
   const words = clean.split(" ");
   const lines = [];
