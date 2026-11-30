@@ -6970,8 +6970,10 @@ body.resizing .hub-divider.active::after {
   background: var(--canvas);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  font: var(--fs-sm)/1.55 var(--font-mono);
+  font: var(--fs-sm)/1.45 var(--font-mono);
   color: var(--text);
+  white-space: pre;
+  tab-size: 4;
   overflow-x: auto;
 }
 
@@ -7009,6 +7011,356 @@ body.resizing .hub-divider.active::after {
 .hub-prose .md-link:hover,
 .run-message .md-link:hover {
   text-decoration: underline;
+}
+
+.hub-prose del,
+.run-message del {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+.hub-prose li.md-indent-1,
+.run-message li.md-indent-1 {
+  padding-left: 16px;
+}
+
+.hub-prose li.md-indent-2,
+.run-message li.md-indent-2 {
+  padding-left: 32px;
+}
+
+.hub-prose li.md-indent-3,
+.run-message li.md-indent-3 {
+  padding-left: 48px;
+}
+
+.hub-prose li.md-indent-4,
+.run-message li.md-indent-4 {
+  padding-left: 64px;
+}
+
+/* GFM tables inside rendered Markdown (.hub-prose and .run-message). */
+.hub-prose .md-table-wrap,
+.run-message .md-table-wrap {
+  margin: 0 0 12px;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+}
+
+.hub-prose .md-table,
+.run-message .md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  text-align: left;
+}
+
+.hub-prose .md-table th,
+.hub-prose .md-table td,
+.run-message .md-table th,
+.run-message .md-table td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  vertical-align: top;
+  overflow-wrap: break-word;
+}
+
+.hub-prose .md-table th:last-child,
+.hub-prose .md-table td:last-child,
+.run-message .md-table th:last-child,
+.run-message .md-table td:last-child {
+  border-right: none;
+}
+
+.hub-prose .md-table tbody tr:last-child td,
+.run-message .md-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.hub-prose .md-table thead th,
+.run-message .md-table thead th {
+  background: var(--surface);
+  color: var(--text-strong);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.hub-prose .md-table tbody tr:nth-child(even),
+.run-message .md-table tbody tr:nth-child(even) {
+  background: var(--chrome);
+}
+
+.hub-prose .md-table tbody tr:hover,
+.run-message .md-table tbody tr:hover {
+  background: var(--hover);
+}
+
+/* GitHub-style alerts inside blockquotes. */
+.hub-prose .md-alert,
+.run-message .md-alert {
+  padding: 8px 12px;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.hub-prose .md-alert-title,
+.run-message .md-alert-title {
+  margin-bottom: 4px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.hub-prose .md-alert-note,
+.run-message .md-alert-note {
+  border-left-color: var(--accent);
+}
+
+.hub-prose .md-alert-note .md-alert-title,
+.run-message .md-alert-note .md-alert-title {
+  color: var(--accent);
+}
+
+.hub-prose .md-alert-tip,
+.run-message .md-alert-tip {
+  border-left-color: var(--added);
+}
+
+.hub-prose .md-alert-tip .md-alert-title,
+.run-message .md-alert-tip .md-alert-title {
+  color: var(--added);
+}
+
+.hub-prose .md-alert-important,
+.run-message .md-alert-important {
+  border-left-color: var(--map);
+}
+
+.hub-prose .md-alert-important .md-alert-title,
+.run-message .md-alert-important .md-alert-title {
+  color: var(--map);
+}
+
+.hub-prose .md-alert-warning,
+.run-message .md-alert-warning {
+  border-left-color: var(--note);
+}
+
+.hub-prose .md-alert-warning .md-alert-title,
+.run-message .md-alert-warning .md-alert-title {
+  color: var(--note);
+}
+
+.hub-prose .md-alert-caution,
+.run-message .md-alert-caution {
+  border-left-color: var(--removed);
+}
+
+.hub-prose .md-alert-caution .md-alert-title,
+.run-message .md-alert-caution .md-alert-title {
+  color: var(--removed);
+}
+
+/* Collapsible <details> blocks inside rendered Markdown. */
+.hub-prose .md-details,
+.run-message .md-details {
+  margin: 0 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+}
+
+.hub-prose .md-details-summary,
+.run-message .md-details-summary {
+  padding: 6px 10px;
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--text-strong);
+  user-select: none;
+}
+
+.hub-prose .md-details-summary:hover,
+.run-message .md-details-summary:hover {
+  background: var(--hover);
+}
+
+.hub-prose .md-details-body,
+.run-message .md-details-body {
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--border);
+}
+
+.hub-prose .md-details-body > :first-child,
+.run-message .md-details-body > :first-child {
+  margin-top: 0;
+}
+
+.hub-prose .md-details-body > :last-child,
+.run-message .md-details-body > :last-child {
+  margin-bottom: 0;
+}
+
+/* Rendered Mermaid diagrams inside Markdown prose. */
+.hub-prose .md-mermaid,
+.run-message .md-mermaid {
+  margin: 0 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+  overflow: hidden;
+}
+
+.md-mermaid-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.md-mermaid-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  text-transform: lowercase;
+}
+
+.md-mermaid-toggle {
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--card);
+  color: var(--text-soft);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.md-mermaid-toggle:hover {
+  background: var(--hover);
+  color: var(--text-strong);
+  border-color: var(--border-strong);
+}
+
+.md-mermaid-stage {
+  padding: 12px;
+  overflow-x: auto;
+  display: flex;
+  justify-content: center;
+}
+
+.hub-prose .md-mermaid .run-code,
+.run-message .md-mermaid .run-code {
+  margin: 0;
+  border: none;
+  border-radius: 0;
+}
+
+.md-mermaid-svg {
+  max-width: 100%;
+  height: auto;
+  display: block;
+}
+
+.md-mermaid-node rect,
+.md-mermaid-node polygon,
+.md-mermaid-node circle,
+.md-mermaid-node path,
+.md-mermaid-cyl-top {
+  fill: var(--card);
+  stroke: var(--border-strong);
+  stroke-width: 1.25;
+}
+
+.md-mermaid-node line {
+  stroke: var(--border-strong);
+  stroke-width: 1.25;
+}
+
+.md-mermaid-node.shape-diamond polygon {
+  fill: var(--surface);
+  stroke: var(--accent);
+}
+
+.md-mermaid-dot {
+  fill: var(--accent);
+  stroke: var(--accent);
+}
+
+.md-mermaid-end-outer {
+  fill: var(--canvas);
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+
+.md-mermaid-label {
+  fill: var(--text-strong);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.md-mermaid-edge {
+  fill: none;
+  stroke: var(--text-muted);
+  stroke-width: 1.4;
+}
+
+.md-mermaid-edge.dotted {
+  stroke-dasharray: 4 3;
+}
+
+.md-mermaid-edge.thick {
+  stroke-width: 2.2;
+  stroke: var(--accent);
+}
+
+.md-mermaid-arrow {
+  fill: var(--text-muted);
+}
+
+.md-mermaid-edge-label rect {
+  fill: var(--canvas);
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.md-mermaid-edge-text {
+  fill: var(--text-soft);
+  font-family: inherit;
+  font-size: 11px;
+}
+
+.md-mermaid-subgraph rect {
+  fill: var(--surface);
+  stroke: var(--border-strong);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+}
+
+.md-mermaid-sg-title {
+  fill: var(--text-muted);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.md-mermaid-lifeline {
+  stroke: var(--border-strong);
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+}
+
+.md-mermaid-note rect {
+  fill: var(--note-wash);
+  stroke: var(--note);
+  stroke-width: 1;
 }
 
 .hub-mem-hit {

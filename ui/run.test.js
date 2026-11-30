@@ -513,6 +513,63 @@ test("markdown blocks: heading levels, code lang, blockquotes, and rules", () =>
   assert.equal(blocks[3].lang, "sh");
 });
 
+test("markdown blocks: GFM tables with alignment, inline code pipes, escapes, and <br>", () => {
+  const blocks = markdownBlocks(
+    "| File | Change | Lines |\n" +
+      "| :--- | :---: | ---: |\n" +
+      "| `a\\|b` | **Added** `x \\| y`<br>line 2 | ~~10~~ 12 |\n" +
+      "| `ui/run.js` | Updated | 42 |",
+  );
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].type, "table");
+  assert.deepEqual(blocks[0].align, ["left", "center", "right"]);
+  assert.equal(blocks[0].header.length, 3);
+  assert.equal(blocks[0].rows.length, 2);
+  assert.deepEqual(blocks[0].rows[0][0], [{ type: "code", text: "a\\|b" }]);
+  assert.deepEqual(blocks[0].rows[0][1], [
+    { type: "strong", text: "Added" },
+    { type: "text", text: " " },
+    { type: "code", text: "x \\| y" },
+    { type: "br" },
+    { type: "text", text: "line 2" },
+  ]);
+  assert.deepEqual(blocks[0].rows[0][2], [
+    { type: "del", text: "10" },
+    { type: "text", text: " 12" },
+  ]);
+});
+
+test("markdown blocks: GitHub alerts, <details>, tilde fences, and nested lists", () => {
+  const blocks = markdownBlocks(
+    "> [!WARNING]\n> Watch out for **races**.\n\n" +
+      "<details>\n<summary>Metrics</summary>\n\n| K | V |\n| - | - |\n| a | 1 |\n\n</details>\n\n" +
+      "~~~mermaid\nflowchart LR\n  A --> B\n~~~\n\n" +
+      "- top\n  - nested\n    - deeper",
+  );
+  assert.deepEqual(
+    blocks.map((b) => b.type),
+    ["quote", "details", "code", "list"],
+  );
+  assert.equal(blocks[0].alert, "warning");
+  assert.equal(blocks[1].open, false);
+  assert.deepEqual(blocks[1].summary, [{ type: "text", text: "Metrics" }]);
+  assert.equal(blocks[1].blocks[0].type, "table");
+  assert.equal(blocks[2].lang, "mermaid");
+  assert.equal(blocks[2].text, "flowchart LR\n  A --> B");
+  assert.deepEqual(blocks[3].depths, [0, 1, 2]);
+});
+
+test("markdown blocks: <details> ignores </details> inside fenced code blocks", () => {
+  const blocks = markdownBlocks(
+    "<details>\n<summary>\nHTML sample\n</summary>\n\n```html\n</details>\n```\n\n</details>",
+  );
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].type, "details");
+  assert.deepEqual(blocks[0].summary, [{ type: "text", text: "HTML sample" }]);
+  assert.equal(blocks[0].blocks[0].type, "code");
+  assert.equal(blocks[0].blocks[0].text, "</details>");
+});
+
 test("a line diff keeps unchanged lines as context and puts removals before additions", () => {
   const lines = diffLines(
     "a\n}\n/// Divides.\nfn divide() -> i32 {\n",
