@@ -133,6 +133,109 @@ pub(crate) struct GhIssue {
     pub(crate) comments_count: usize,
 }
 
+/// Maximum bytes returned for a failed GitHub Actions check log so prompts stay bounded.
+const MAX_CHECK_LOG_BYTES: usize = 48 * 1024;
+
+/// A single CI check or status context on a pull request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GhCheck {
+    pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) status: String,
+    #[serde(default)]
+    pub(crate) conclusion: String,
+    #[serde(default)]
+    pub(crate) details_url: String,
+    #[serde(default)]
+    pub(crate) workflow_name: String,
+}
+
+impl GhCheck {
+    /// Whether this check failed or errored.
+    pub(crate) fn is_failing(&self) -> bool {
+        let state = if self.conclusion.is_empty() {
+            self.status.as_str()
+        } else {
+            self.conclusion.as_str()
+        };
+        matches!(
+            state,
+            "FAILURE" | "ERROR" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE"
+        )
+    }
+}
+
+/// One existing review or conversation comment on a pull request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GhPrComment {
+    pub(crate) id: String,
+    #[serde(default)]
+    pub(crate) author: String,
+    pub(crate) body: String,
+    #[serde(default)]
+    pub(crate) path: Option<String>,
+    #[serde(default)]
+    pub(crate) line: Option<u64>,
+    #[serde(default)]
+    pub(crate) created_at: String,
+    #[serde(default)]
+    pub(crate) url: String,
+    #[serde(default)]
+    pub(crate) is_review_comment: bool,
+}
+
+/// Full pull request detail for the manual PR diff viewer (`GET /api/pr/diff`).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GhPrDetail {
+    pub(crate) number: u64,
+    pub(crate) title: String,
+    pub(crate) body: String,
+    pub(crate) url: String,
+    pub(crate) state: String,
+    pub(crate) is_draft: bool,
+    pub(crate) base_ref: String,
+    pub(crate) head_ref: String,
+    pub(crate) head_oid: String,
+    pub(crate) diff: String,
+    pub(crate) checks: Vec<GhCheck>,
+    pub(crate) comments: Vec<GhPrComment>,
+}
+
+/// Merge strategy for [`pr_merge`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum MergeMethod {
+    #[default]
+    Squash,
+    Merge,
+    Rebase,
+}
+
+impl MergeMethod {
+    fn cli_flag(self) -> &'static str {
+        match self {
+            Self::Squash => "--squash",
+            Self::Merge => "--merge",
+            Self::Rebase => "--rebase",
+        }
+    }
+}
+
+/// Extracts a GitHub Actions workflow run id from a check `detailsUrl`
+/// (`.../actions/runs/<id>/...`).
+pub(crate) fn extract_actions_run_id(details_url: &str) -> Option<String> {
+    let (_, tail) = details_url.split_once("/actions/runs/")?;
+    let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+    if digits.is_empty() {
+        None
+    } else {
+        Some(digits)
+    }
+}
+
 /// An open GitHub pull request returned by `gh pr list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -162,6 +265,8 @@ pub(crate) struct GhPr {
     pub(crate) review_decision: String,
     #[serde(default)]
     pub(crate) checks_state: String,
+    #[serde(default)]
+    pub(crate) checks: Vec<GhCheck>,
     #[serde(default)]
     pub(crate) additions: u64,
     #[serde(default)]
@@ -390,6 +495,294 @@ pub(crate) fn pr_diff(
     let num = number.to_string();
     let args = ["pr", "diff", &num];
     run(program, dir, search_path, &args, None)
+}
+
+/// Marks draft pull request `url` ready for review (`gh pr ready`).
+///
+/// # Errors
+///
+/// [`Error::GitHub`] when `gh` fails.
+pub(crate) fn pr_ready(program: &Path, dir: &Path, search_path: &OsStr, url: &str) -> Result<()> {
+    let args = ["pr", "ready", url];
+    drop(run(program, dir, search_path, &args, None)?);
+    Ok(())
+}
+
+/// Merges pull request `url` using `method`, deleting its remote branch (`--delete-branch`).
+///
+/// # Errors
+///
+/// [`Error::GitHub`] when `gh` fails.
+pub(crate) fn pr_merge(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    url: &str,
+    method: MergeMethod,
+) -> Result<()> {
+    let args = ["pr", "merge", url, method.cli_flag(), "--delete-branch"];
+    drop(run(program, dir, search_path, &args, None)?);
+    Ok(())
+}
+
+/// Fetches the structured CI checks for PR `target` (number or URL).
+///
+/// # Errors
+///
+/// [`Error::GitHub`] when `gh` fails or returns unreadable JSON.
+pub(crate) fn pr_checks(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    target: &str,
+) -> Result<Vec<GhCheck>> {
+    let args = ["pr", "view", target, "--json", "statusCheckRollup"];
+    let stdout = run(program, dir, search_path, &args, None)?;
+    let val: Value = serde_json::from_str(&stdout).map_err(|error| Error::GitHub {
+        command: "gh pr view".to_owned(),
+        message: format!("invalid JSON: {error}"),
+    })?;
+    Ok(parse_checks(val.get("statusCheckRollup")))
+}
+
+/// Fetches failed job logs for GitHub Actions workflow run `run_id`, truncated from the start
+/// to keep the tail (where errors appear) within [`MAX_CHECK_LOG_BYTES`].
+///
+/// # Errors
+///
+/// [`Error::BadRequest`] when `run_id` is not numeric, or [`Error::GitHub`] when `gh` fails.
+pub(crate) fn run_failed_log(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    run_id: &str,
+) -> Result<String> {
+    let trimmed = run_id.trim();
+    if trimmed.is_empty() || !trimmed.chars().all(|c| c.is_ascii_digit()) {
+        return Err(Error::BadRequest(format!("invalid run_id {run_id:?}")));
+    }
+    let args = ["run", "view", trimmed, "--log-failed"];
+    let raw = run(program, dir, search_path, &args, None)?;
+    if raw.len() <= MAX_CHECK_LOG_BYTES {
+        return Ok(raw);
+    }
+    let start = raw.ceil_char_boundary(raw.len() - MAX_CHECK_LOG_BYTES);
+    Ok(format!("... (log truncated) ...\n{}", &raw[start..]))
+}
+
+/// Fetches both inline review comments and conversation comments on PR `number`.
+pub(crate) fn pr_comments(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    number: u64,
+) -> Vec<GhPrComment> {
+    let mut out = fetch_inline_pr_comments(program, dir, search_path, number);
+    out.extend(fetch_conversation_pr_comments(
+        program,
+        dir,
+        search_path,
+        number,
+    ));
+    out
+}
+
+fn fetch_inline_pr_comments(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    number: u64,
+) -> Vec<GhPrComment> {
+    let Ok(slug) = repo_slug(program, dir, search_path) else {
+        return Vec::new();
+    };
+    let endpoint = format!("repos/{slug}/pulls/{number}/comments?per_page=100");
+    let Ok(stdout) = run(program, dir, search_path, &["api", &endpoint], None) else {
+        return Vec::new();
+    };
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&stdout) else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let body = item.get("body")?.as_str()?.trim().to_owned();
+            if body.is_empty() {
+                return None;
+            }
+            Some(GhPrComment {
+                id: item
+                    .get("id")
+                    .and_then(Value::as_u64)
+                    .map_or_else(String::new, |n| format!("rc-{n}")),
+                author: item
+                    .get("user")
+                    .and_then(|u| u.get("login"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                body,
+                path: item.get("path").and_then(Value::as_str).map(str::to_owned),
+                line: item
+                    .get("line")
+                    .and_then(Value::as_u64)
+                    .or_else(|| item.get("original_line").and_then(Value::as_u64)),
+                created_at: item
+                    .get("created_at")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                url: item
+                    .get("html_url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                is_review_comment: true,
+            })
+        })
+        .collect()
+}
+
+fn fetch_conversation_pr_comments(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    number: u64,
+) -> Vec<GhPrComment> {
+    let num = number.to_string();
+    let args = ["pr", "view", &num, "--json", "comments,reviews"];
+    let Ok(stdout) = run(program, dir, search_path, &args, None) else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&stdout) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(items) = val.get("comments").and_then(Value::as_array) {
+        for (idx, item) in items.iter().enumerate() {
+            let body = item
+                .get("body")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            if body.is_empty() {
+                continue;
+            }
+            out.push(GhPrComment {
+                id: item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| format!("ic-{idx}"), str::to_owned),
+                author: item
+                    .get("author")
+                    .and_then(|a| a.get("login"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                body,
+                path: None,
+                line: None,
+                created_at: item
+                    .get("createdAt")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                url: item
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                is_review_comment: false,
+            });
+        }
+    }
+    if let Some(reviews) = val.get("reviews").and_then(Value::as_array) {
+        for (idx, item) in reviews.iter().enumerate() {
+            let body = item
+                .get("body")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            if body.is_empty() {
+                continue;
+            }
+            out.push(GhPrComment {
+                id: item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| format!("rv-{idx}"), str::to_owned),
+                author: item
+                    .get("author")
+                    .and_then(|a| a.get("login"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                body,
+                path: None,
+                line: None,
+                created_at: item
+                    .get("submittedAt")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                url: String::new(),
+                is_review_comment: false,
+            });
+        }
+    }
+    out
+}
+
+/// Fetches full pull request detail (metadata, unified diff, CI checks, and comments) for the
+/// manual PR diff viewer.
+///
+/// # Errors
+///
+/// [`Error::GitHub`] when `gh` fails or returns unreadable JSON.
+pub(crate) fn pr_detail(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    number: u64,
+) -> Result<GhPrDetail> {
+    let num = number.to_string();
+    let args = [
+        "pr",
+        "view",
+        &num,
+        "--json",
+        "number,title,body,url,state,isDraft,baseRefName,headRefName,headRefOid,statusCheckRollup",
+    ];
+    let stdout = run(program, dir, search_path, &args, None)?;
+    let val: Value = serde_json::from_str(&stdout).map_err(|error| Error::GitHub {
+        command: "gh pr view".to_owned(),
+        message: format!("invalid JSON: {error}"),
+    })?;
+    let str_field = |key: &str| {
+        val.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    let diff = pr_diff(program, dir, search_path, number)?;
+    let comments = pr_comments(program, dir, search_path, number);
+    let checks = parse_checks(val.get("statusCheckRollup"));
+    Ok(GhPrDetail {
+        number: val.get("number").and_then(Value::as_u64).unwrap_or(number),
+        title: str_field("title"),
+        body: str_field("body"),
+        url: str_field("url"),
+        state: str_field("state"),
+        is_draft: val.get("isDraft").and_then(Value::as_bool).unwrap_or(false),
+        base_ref: str_field("baseRefName"),
+        head_ref: str_field("headRefName"),
+        head_oid: str_field("headRefOid"),
+        diff,
+        checks,
+        comments,
+    })
 }
 
 /// Parameters for submitting a pull request review via [`submit_pr_review`].
@@ -795,6 +1188,7 @@ fn parse_prs_json(stdout: &str) -> std::result::Result<Vec<GhPr>, String> {
             .unwrap_or("")
             .to_owned();
         let checks_state = summarize_checks(item.get("statusCheckRollup"));
+        let checks = parse_checks(item.get("statusCheckRollup"));
         out.push(GhPr {
             number,
             title: str_field("title"),
@@ -813,6 +1207,7 @@ fn parse_prs_json(stdout: &str) -> std::result::Result<Vec<GhPr>, String> {
             mergeable: str_field("mergeable"),
             review_decision: str_field("reviewDecision"),
             checks_state,
+            checks,
             additions: item.get("additions").and_then(Value::as_u64).unwrap_or(0),
             deletions: item.get("deletions").and_then(Value::as_u64).unwrap_or(0),
             changed_files: item
@@ -824,6 +1219,51 @@ fn parse_prs_json(stdout: &str) -> std::result::Result<Vec<GhPr>, String> {
         });
     }
     Ok(out)
+}
+
+fn parse_checks(rollup: Option<&Value>) -> Vec<GhCheck> {
+    let Some(items) = rollup.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for entry in items {
+        let get_str = |key: &str| {
+            entry
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned()
+        };
+        let name = {
+            let n = get_str("name");
+            if n.is_empty() { get_str("context") } else { n }
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let status = {
+            let s = get_str("status");
+            if s.is_empty() { get_str("state") } else { s }
+        };
+        let conclusion = get_str("conclusion");
+        let details_url = {
+            let u = get_str("detailsUrl");
+            if u.is_empty() {
+                get_str("targetUrl")
+            } else {
+                u
+            }
+        };
+        let workflow_name = get_str("workflowName");
+        out.push(GhCheck {
+            name,
+            status,
+            conclusion,
+            details_url,
+            workflow_name,
+        });
+    }
+    out
 }
 
 fn summarize_checks(rollup: Option<&Value>) -> String {
@@ -1042,5 +1482,32 @@ diff --git a/src/lib.rs b/src/lib.rs
         assert!(body.contains("Overall LGTM"));
         assert!(body.contains("### Additional Findings"));
         assert!(body.contains("`src/lib.rs:99`"));
+    }
+
+    #[test]
+    fn parse_checks_and_extract_actions_run_id() {
+        let rollup = serde_json::json!([
+            {
+                "name": "clippy",
+                "workflowName": "CI",
+                "status": "COMPLETED",
+                "conclusion": "FAILURE",
+                "detailsUrl": "https://github.com/org/repo/actions/runs/987654321/job/123"
+            },
+            {
+                "context": "deploy/preview",
+                "state": "SUCCESS",
+                "targetUrl": "https://preview.example.com"
+            }
+        ]);
+        let checks = parse_checks(Some(&rollup));
+        assert_eq!(checks.len(), 2);
+        assert!(checks[0].is_failing());
+        assert_eq!(
+            extract_actions_run_id(&checks[0].details_url).as_deref(),
+            Some("987654321")
+        );
+        assert!(!checks[1].is_failing());
+        assert_eq!(extract_actions_run_id(&checks[1].details_url), None);
     }
 }

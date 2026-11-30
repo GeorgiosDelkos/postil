@@ -244,6 +244,40 @@ fn hard_lane_stage_fails_when_plan_output_is_unparseable() {
 }
 
 #[test]
+fn pr_draft_comments_round_trip_and_clear() {
+    let repo = TempRepo::new("pr-draft-comments");
+    repo.write("a.txt", "hello\n");
+    let (site, _nudges) = run_site(&repo, "echo");
+
+    let draft_url = "postil://localhost/api/pr/draft-comments?number=42";
+    let initial = get_json(&site, draft_url);
+    assert_eq!(initial.as_array().unwrap().len(), 0);
+
+    let save_body = serde_json::json!({
+        "number": 42,
+        "comments": [
+            { "path": "a.txt", "line": 1, "side": "RIGHT", "body": "Nit: capitalize" }
+        ]
+    })
+    .to_string();
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/pr/draft-comments",
+        &save_body,
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let loaded = get_json(&site, draft_url);
+    assert_eq!(loaded.as_array().unwrap().len(), 1);
+    assert_eq!(loaded[0]["body"], "Nit: capitalize");
+
+    let (status, _) = call(&site, Method::DELETE, draft_url, "");
+    assert_eq!(status, StatusCode::OK);
+    let after_clear = get_json(&site, draft_url);
+    assert_eq!(after_clear.as_array().unwrap().len(), 0);
+}
+
+#[test]
 fn custom_lane_applies_stage_overrides_and_rejects_mismatched_length() {
     let repo = TempRepo::new("hub-custom-lane");
     repo.write("a.txt", "initial\n");

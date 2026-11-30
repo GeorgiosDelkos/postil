@@ -1244,6 +1244,13 @@ export function hubView({
     metaLine.append(prioBadge, repoTag, kindTag);
     const age = formatAge(item.updatedAt);
     if (age) metaLine.append(el("span", "hub-insp-age", age));
+    if (item.url) {
+      const ghLink = el("a", "md-link", "Open on GitHub ↗");
+      ghLink.href = item.url;
+      ghLink.rel = "noopener noreferrer";
+      ghLink.style.marginLeft = "auto";
+      metaLine.append(ghLink);
+    }
     const titleEl = el("h2", "hub-insp-title", item.title);
 
     const signals = el("div", "hub-insp-section");
@@ -1275,6 +1282,42 @@ export function hubView({
     signals.append(evalHead, evalCard);
 
     frag.append(metaLine, titleEl, signals);
+
+    // Structured CI Checks on Pull Requests
+    if (item.kind === "pullRequest" && item.checks?.length) {
+      const ciSec = el("div", "hub-insp-section");
+      ciSec.append(el("div", "hub-subhead", `CI Checks (${item.checks.length})`));
+      const ciList = el("div", "runs-findings-list");
+      for (const chk of item.checks) {
+        const stateText = chk.conclusion || chk.status || "PENDING";
+        const upper = stateText.toUpperCase();
+        const chkTone =
+          upper === "FAILURE" ||
+          upper === "ERROR" ||
+          upper === "TIMED_OUT" ||
+          upper === "CANCELLED" ||
+          upper === "STARTUP_FAILURE"
+            ? "failed"
+            : upper === "SUCCESS" || upper === "NEUTRAL" || upper === "SKIPPED"
+              ? "done"
+              : "working";
+        const row = el("div", "hub-mem-hit");
+        row.append(
+          el("span", `run-entry-status tone-${chkTone}`, stateText.toLowerCase()),
+          el("span", "", chk.workflowName ? `${chk.workflowName} / ${chk.name}` : chk.name),
+        );
+        if (chk.detailsUrl) {
+          const link = el("a", "md-link", "Log ↗");
+          link.href = chk.detailsUrl;
+          link.rel = "noopener noreferrer";
+          link.style.marginLeft = "auto";
+          row.append(link);
+        }
+        ciList.append(row);
+      }
+      ciSec.append(ciList);
+      frag.append(ciSec);
+    }
 
     // Team memory hits
     if (item.memories?.length) {

@@ -29,10 +29,11 @@ use serde::Serialize;
 
 use crate::agents::find_program;
 use crate::error::{Error, Result, error_chain};
-use crate::github::{self, NewPullRequest};
+use crate::github::{self, GhPrComment, MergeMethod, NewPullRequest};
 use crate::notes;
 use crate::run::log::hold_thread_lock;
 use crate::run::{Runner, Slot, lock};
+use crate::settings::Settings;
 use crate::thread::{self, Mode, PullRequest, PullState, State, Thread};
 
 /// The longest title a pull request takes from a note, in characters: GitHub shows about this
@@ -53,9 +54,13 @@ const LISTED_COMMITS: usize = 10;
 pub(crate) enum PullWork {
     /// Pushing the branch and opening the pull request.
     Opening,
+    /// Pushing new commits to an existing pull request.
+    Pushing,
+    /// Updating the pull request on GitHub (marking ready or merging).
+    Updating,
     /// Reading the pull request's state.
     Checking,
-    /// The last of the two failed, saying why.
+    /// The last pull request operation failed, saying why.
     Failed { error: String },
 }
 
@@ -98,9 +103,12 @@ impl Runner {
 
     /// Whether this window is opening a pull request: the project is busy until it is done.
     pub(crate) fn opening_pull_request(&self) -> bool {
-        lock(&self.pull_work)
-            .values()
-            .any(|work| matches!(work, PullWork::Opening))
+        lock(&self.pull_work).values().any(|work| {
+            matches!(
+                work,
+                PullWork::Opening | PullWork::Pushing | PullWork::Updating
+            )
+        })
     }
 
     /// Opens a draft pull request from thread `id`'s branch into the branch `HEAD` was on at
@@ -160,6 +168,8 @@ impl Runner {
                 stored.pull_request = Some(PullRequest {
                     url: url.clone(),
                     state: PullState::Open,
+                    is_draft: Some(true),
+                    last_pushed: Some(thread.tip.clone()),
                 });
             });
             // Opened, so the next Open would find it: the engineer needs its URL now.
@@ -276,6 +286,260 @@ impl Runner {
             })
         });
         Ok(())
+    }
+
+    /// Pushes new commits from thread `id`'s branch to its existing open pull request.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoHome`], [`Error::TurnRunning`], [`Error::RunElsewhere`], [`Error::BadRequest`]
+    /// when the thread has no open PR or PR work is already in flight, or git errors.
+    pub(crate) fn push_pull_request(self: &Arc<Self>, id: &str) -> Result<()> {
+        if lock(&self.pull_work)
+            .get(id)
+            .is_some_and(|work| !matches!(work, PullWork::Failed { .. }))
+        {
+            return Err(Error::BadRequest(format!(
+                "pull request work is already under way for {id}"
+            )));
+        }
+        let home = self.home.as_deref().ok_or(Error::NoHome)?;
+        let (thread, remote, held_lock) = {
+            let slots = self.slots();
+            if slots.by_thread.get(id).is_some_and(Slot::busy) {
+                return Err(Error::TurnRunning);
+            }
+            let held = hold_thread_lock(&self.repo.runs_dir(), id)?;
+            let Some(thread) = thread::find(&self.repo, id)? else {
+                return Err(Error::BadRequest(format!("no thread {id}")));
+            };
+            if !matches!(thread.state, State::Open | State::Evicted) {
+                return Err(Error::BadRequest(format!("{id} is not open")));
+            }
+            let Some(pr) = &thread.pull_request else {
+                return Err(Error::BadRequest(format!("{id} has no pull request")));
+            };
+            if !matches!(pr.state, PullState::Open) {
+                return Err(Error::BadRequest(format!(
+                    "the pull request of {id} is not open"
+                )));
+            }
+            let remote = if let Some(base) = thread.base.as_deref()
+                && let Some(upstream) = self.repo.upstream(base)?
+            {
+                upstream.remote
+            } else {
+                self.repo.default_remote()?.ok_or_else(|| {
+                    Error::BadRequest("no git remote is configured for this repository".to_owned())
+                })?
+            };
+            if thread.state == State::Open {
+                thread::check(&self.repo, home, &thread)?;
+            }
+            (thread, remote, held)
+        };
+        if !self.start_pull_work(id, PullWork::Pushing) {
+            return Err(Error::BadRequest(format!(
+                "pull request work is already under way for {id}"
+            )));
+        }
+        let runner = Arc::clone(self);
+        let thread_id = id.to_owned();
+        self.spawn_pull_work(id, move |search_path| {
+            let _lock = held_lock;
+            runner
+                .repo
+                .push_branch(&remote, &thread.branch, search_path)?;
+            thread::update(&runner.repo, &thread_id, |stored| {
+                if let Some(pr) = &mut stored.pull_request {
+                    pr.last_pushed = Some(thread.tip.clone());
+                }
+            })
+        });
+        Ok(())
+    }
+
+    /// Marks thread `id`'s draft pull request ready for review (`gh pr ready`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] when the thread has no open PR or PR work is in flight.
+    pub(crate) fn ready_pull_request(self: &Arc<Self>, id: &str) -> Result<()> {
+        let pull = thread::find(&self.repo, id)?
+            .and_then(|thread| thread.pull_request)
+            .ok_or_else(|| Error::BadRequest(format!("{id} has no pull request")))?;
+        if !matches!(pull.state, PullState::Open) {
+            return Err(Error::BadRequest(format!(
+                "the pull request of {id} is not open"
+            )));
+        }
+        if !self.start_pull_work(id, PullWork::Updating) {
+            return Err(Error::BadRequest(format!(
+                "pull request work is already under way for {id}"
+            )));
+        }
+        let runner = Arc::clone(self);
+        let thread_id = id.to_owned();
+        self.spawn_pull_work(id, move |search_path| {
+            let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
+            github::pr_ready(&program, runner.repo.root(), search_path, &pull.url)?;
+            thread::update(&runner.repo, &thread_id, |stored| {
+                if let Some(pr) = &mut stored.pull_request {
+                    pr.is_draft = Some(false);
+                }
+            })
+        });
+        Ok(())
+    }
+
+    /// Merges thread `id`'s pull request on GitHub (`gh pr merge --delete-branch`), marks it
+    /// `Merged`, and optionally cleans up (discards) the local worktree.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] when the thread has no open PR or PR work is in flight.
+    pub(crate) fn merge_pull_request(
+        self: &Arc<Self>,
+        id: &str,
+        method: MergeMethod,
+        cleanup: bool,
+    ) -> Result<()> {
+        let pull = thread::find(&self.repo, id)?
+            .and_then(|thread| thread.pull_request)
+            .ok_or_else(|| Error::BadRequest(format!("{id} has no pull request")))?;
+        if !matches!(pull.state, PullState::Open) {
+            return Err(Error::BadRequest(format!(
+                "the pull request of {id} is not open"
+            )));
+        }
+        if !self.start_pull_work(id, PullWork::Updating) {
+            return Err(Error::BadRequest(format!(
+                "pull request work is already under way for {id}"
+            )));
+        }
+        let runner = Arc::clone(self);
+        let thread_id = id.to_owned();
+        self.spawn_pull_work(id, move |search_path| {
+            let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
+            github::pr_merge(&program, runner.repo.root(), search_path, &pull.url, method)?;
+            thread::update(&runner.repo, &thread_id, |stored| {
+                if let Some(pr) = &mut stored.pull_request {
+                    pr.state = PullState::Merged;
+                    pr.is_draft = Some(false);
+                }
+            })?;
+            if cleanup {
+                drop(runner.end_thread(&thread_id, crate::run::Ending::Discard));
+            }
+            Ok(())
+        });
+        Ok(())
+    }
+
+    /// Fetches failing CI check logs for thread `id`'s pull request and launches a follow-up turn
+    /// in the thread asking the agent to fix the failures.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoGh`], [`Error::GitHub`], or [`Error::BadRequest`] when the thread has no PR or
+    /// no failing checks.
+    pub(crate) fn fix_pull_request_ci(
+        self: &Arc<Self>,
+        thread_id: &str,
+        latest_run_id: &str,
+        settings: &Settings,
+    ) -> Result<()> {
+        let pull = thread::find(&self.repo, thread_id)?
+            .and_then(|thread| thread.pull_request)
+            .ok_or_else(|| Error::BadRequest(format!("{thread_id} has no pull request")))?;
+        let search_path = self.agents.wait();
+        let program = find_program("gh", &search_path).ok_or(Error::NoGh)?;
+        let checks = github::pr_checks(&program, self.repo.root(), &search_path, &pull.url)?;
+        let failing: Vec<_> = checks
+            .into_iter()
+            .filter(github::GhCheck::is_failing)
+            .collect();
+        if failing.is_empty() {
+            return Err(Error::BadRequest(
+                "no failing CI checks found on this pull request".to_owned(),
+            ));
+        }
+
+        let mut prompt = format!("CI checks failed on pull request {}:\n\n", pull.url);
+        let mut seen_runs = std::collections::HashSet::new();
+        for check in &failing {
+            prompt.push_str(&format!(
+                "- **{}** ({}) — {}\n",
+                check.name,
+                if check.conclusion.is_empty() {
+                    check.status.as_str()
+                } else {
+                    check.conclusion.as_str()
+                },
+                check.details_url
+            ));
+            if seen_runs.len() < 2
+                && let Some(run_id) = github::extract_actions_run_id(&check.details_url)
+                && seen_runs.insert(run_id.clone())
+                && let Ok(log) =
+                    github::run_failed_log(&program, self.repo.root(), &search_path, &run_id)
+                && !log.trim().is_empty()
+            {
+                prompt.push_str(&format!(
+                    "\nFailed log for run `{run_id}`:\n```text\n{}\n```\n\n",
+                    log.trim()
+                ));
+            }
+        }
+        prompt.push_str(
+            "\nDiagnose and fix every CI failure above, verify locally with the relevant tests/lints, \
+             and summarize what you fixed.",
+        );
+
+        let agent = settings.chosen_agent(&self.agent_of(latest_run_id)?)?;
+        self.follow_up(latest_run_id, agent, &prompt, settings.team_memory())
+    }
+
+    /// Sends selected incoming GitHub PR review comments as a follow-up turn to thread `id`'s
+    /// latest run.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] when `comments` is empty, or follow-up errors.
+    pub(crate) fn address_pr_comments(
+        self: &Arc<Self>,
+        latest_run_id: &str,
+        comments: &[GhPrComment],
+        settings: &Settings,
+    ) -> Result<()> {
+        if comments.is_empty() {
+            return Err(Error::BadRequest(
+                "select at least one PR comment to address".to_owned(),
+            ));
+        }
+        let mut prompt = String::from(
+            "Address the following GitHub pull request review comments. Make the requested fixes \
+             (or explain clearly if a comment should not be applied) and verify your changes:\n\n",
+        );
+        for (idx, c) in comments.iter().enumerate() {
+            let loc = match (&c.path, c.line) {
+                (Some(path), Some(line)) => format!(" ({path}:{line})"),
+                (Some(path), None) => format!(" ({path})"),
+                _ => String::new(),
+            };
+            let author = if c.author.is_empty() {
+                "reviewer"
+            } else {
+                c.author.as_str()
+            };
+            prompt.push_str(&format!(
+                "{}. **@{author}**{loc}:\n{}\n\n",
+                idx + 1,
+                c.body.trim()
+            ));
+        }
+        let agent = settings.chosen_agent(&self.agent_of(latest_run_id)?)?;
+        self.follow_up(latest_run_id, agent, &prompt, settings.team_memory())
     }
 
     /// The title and body of thread `id`'s pull request: the first line of its first note

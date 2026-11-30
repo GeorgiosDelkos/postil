@@ -12,7 +12,7 @@ use crate::agents::{self, Scanner};
 use crate::analysis;
 use crate::error::{Error, Result, error_chain};
 use crate::files::{Stored, load_versioned, save_json_relaxed};
-use crate::github::{self, GhIssue, GhPr};
+use crate::github::{self, GhCheck, GhIssue, GhPr};
 use crate::lane::{Lane, WorkKind};
 use crate::memory::{HubMemoryHit, HubRecallRequest, Memory};
 use crate::repo::Repo;
@@ -96,6 +96,8 @@ pub(crate) struct HubItem {
     pub(crate) review_decision: Option<String>,
     #[serde(default)]
     pub(crate) checks_state: Option<String>,
+    #[serde(default)]
+    pub(crate) checks: Vec<GhCheck>,
     #[serde(default)]
     pub(crate) additions: u64,
     #[serde(default)]
@@ -849,6 +851,7 @@ pub(crate) fn evaluate_issue(
         mergeable: None,
         review_decision: None,
         checks_state: None,
+        checks: Vec::new(),
         additions: 0,
         deletions: 0,
         changed_files: 0,
@@ -896,6 +899,7 @@ pub(crate) fn evaluate_pr(
         mergeable: (!pr.mergeable.is_empty()).then_some(pr.mergeable),
         review_decision: (!pr.review_decision.is_empty()).then_some(pr.review_decision),
         checks_state: (!pr.checks_state.is_empty()).then_some(pr.checks_state),
+        checks: pr.checks,
         additions: pr.additions,
         deletions: pr.deletions,
         changed_files: pr.changed_files,
@@ -1472,6 +1476,7 @@ mod tests {
             mergeable: "MERGEABLE".to_owned(),
             review_decision: String::new(),
             checks_state: "failing".to_owned(),
+            checks: Vec::new(),
             additions: 450,
             deletions: 120,
             changed_files: 14,
@@ -1497,6 +1502,7 @@ mod tests {
             mergeable: "MERGEABLE".to_owned(),
             review_decision: String::new(),
             checks_state: "passing".to_owned(),
+            checks: Vec::new(),
             additions: 4,
             deletions: 2,
             changed_files: 1,
@@ -1654,6 +1660,7 @@ mod tests {
             mergeable: "MERGEABLE".to_owned(),
             review_decision: String::new(),
             checks_state: "passing".to_owned(),
+            checks: Vec::new(),
             additions: 1500,
             deletions: 800,
             changed_files: 40,

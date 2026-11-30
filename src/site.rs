@@ -861,12 +861,56 @@ struct FollowRun {
     text: String,
 }
 
-/// The body of the `POST` routes under `/api/thread`: `apply`, `discard`, `pr`, `pr/state`.
+/// The body of the `POST` routes under `/api/thread`: `apply`, `discard`, `pr`, `pr/state`,
+/// `pr/push`, `pr/ready`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ThreadBody {
     /// The thread, by its first run: `R3`.
     thread: String,
+}
+
+/// The body of `POST /api/thread/pr/merge`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MergeThreadPrBody {
+    thread: String,
+    #[serde(default)]
+    method: crate::github::MergeMethod,
+    #[serde(default)]
+    cleanup: bool,
+}
+
+/// The body of `POST /api/thread/fix-ci`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FixThreadCiBody {
+    thread: String,
+    latest_run: String,
+}
+
+/// The body of `POST /api/thread/address-comments`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AddressPrCommentsBody {
+    latest_run: String,
+    comments: Vec<crate::github::GhPrComment>,
+}
+
+/// Persisted manual draft comments for a PR diff (`<git dir>/postil/pr-reviews/PR<n>.json`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PrDraftCommentsFile {
+    version: u32,
+    comments: Vec<crate::github::PrReviewComment>,
+}
+
+/// The body of `POST /api/pr/draft-comments`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SavePrDraftCommentsBody {
+    number: u64,
+    comments: Vec<crate::github::PrReviewComment>,
 }
 /// The body of `POST /api/run/question`.
 #[derive(Debug, Deserialize)]
@@ -2076,6 +2120,28 @@ impl Site {
                 Method::POST => json_or_error(self.submit_pr_review(body)),
                 _ => not_allowed("POST {\"number\": ..., \"verdict\": ..., ...}"),
             },
+            "/api/pr/diff" => match *method {
+                Method::GET => json_or_error(self.pr_diff_detail(query)),
+                _ => not_allowed("GET ?number=<n>"),
+            },
+            "/api/pr/checks" => match *method {
+                Method::GET => json_or_error(self.pr_checks(query)),
+                _ => not_allowed("GET ?target=<url-or-number>"),
+            },
+            "/api/pr/check-log" => match *method {
+                Method::GET => json_or_error(self.pr_check_log(query)),
+                _ => not_allowed("GET ?run_id=<id>"),
+            },
+            "/api/pr/comments" => match *method {
+                Method::GET => json_or_error(self.pr_comments(query)),
+                _ => not_allowed("GET ?number=<n>"),
+            },
+            "/api/pr/draft-comments" => match *method {
+                Method::GET => json_or_error(self.get_pr_draft_comments(query)),
+                Method::POST => json_or_error(self.save_pr_draft_comments(body)),
+                Method::DELETE => json_or_error(self.clear_pr_draft_comments(query)),
+                _ => not_allowed("GET ?number=<n>, POST, or DELETE ?number=<n>"),
+            },
             _ => reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..]),
         }
     }
@@ -2195,6 +2261,90 @@ impl Site {
         Ok(to_json(&outcome))
     }
 
+    fn pr_diff_detail(&self, query: &str) -> Result<Vec<u8>> {
+        let number = parse_pr_number_query(query)?;
+        let repo = self.repo()?;
+        let search_path = self.agents.wait();
+        let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
+        let detail = crate::github::pr_detail(&gh, repo.root(), &search_path, number)?;
+        Ok(to_json(&detail))
+    }
+
+    fn pr_checks(&self, query: &str) -> Result<Vec<u8>> {
+        let target = query_value(query, "target")
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| Error::BadRequest("expected ?target=<pr-url-or-number>".to_owned()))?;
+        let repo = self.repo()?;
+        let search_path = self.agents.wait();
+        let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
+        let checks = crate::github::pr_checks(&gh, repo.root(), &search_path, &target)?;
+        Ok(to_json(&checks))
+    }
+
+    fn pr_check_log(&self, query: &str) -> Result<Vec<u8>> {
+        let run_id = query_value(query, "run_id")
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| Error::BadRequest("expected ?run_id=<actions-run-id>".to_owned()))?;
+        let repo = self.repo()?;
+        let search_path = self.agents.wait();
+        let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
+        let log = crate::github::run_failed_log(&gh, repo.root(), &search_path, &run_id)?;
+        Ok(to_json(&serde_json::json!({ "log": log })))
+    }
+
+    fn pr_comments(&self, query: &str) -> Result<Vec<u8>> {
+        let number = parse_pr_number_query(query)?;
+        let repo = self.repo()?;
+        let search_path = self.agents.wait();
+        let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
+        let comments = crate::github::pr_comments(&gh, repo.root(), &search_path, number);
+        Ok(to_json(&comments))
+    }
+
+    fn get_pr_draft_comments(&self, query: &str) -> Result<Vec<u8>> {
+        let number = parse_pr_number_query(query)?;
+        let repo = self.repo()?;
+        let path = repo
+            .postil_dir()
+            .join("pr-reviews")
+            .join(format!("PR{number}.json"));
+        let comments = match crate::files::load_versioned::<PrDraftCommentsFile>(&path, 1) {
+            crate::files::Stored::Current(stored) => stored.comments,
+            crate::files::Stored::Newer | crate::files::Stored::Nothing => Vec::new(),
+        };
+        Ok(to_json(&comments))
+    }
+
+    fn save_pr_draft_comments(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: SavePrDraftCommentsBody = parse_body(body, Error::BadRequest)?;
+        let repo = self.repo()?;
+        let path = repo
+            .postil_dir()
+            .join("pr-reviews")
+            .join(format!("PR{}.json", request.number));
+        let stored = PrDraftCommentsFile {
+            version: 1,
+            comments: request.comments,
+        };
+        crate::files::save_json_relaxed(&path, &stored).map_err(|error| {
+            Error::BadRequest(format!("could not save PR draft comments: {error}"))
+        })?;
+        Ok(to_json(&stored.comments))
+    }
+
+    fn clear_pr_draft_comments(&self, query: &str) -> Result<Vec<u8>> {
+        let number = parse_pr_number_query(query)?;
+        let repo = self.repo()?;
+        let path = repo
+            .postil_dir()
+            .join("pr-reviews")
+            .join(format!("PR{number}.json"));
+        if path.exists() {
+            drop(std::fs::remove_file(&path));
+        }
+        Ok(b"[]".to_vec())
+    }
+
     /// The replies to `/api/thread` and the routes under it, as [`Site::respond`] gives them:
     /// a thread's record, and ending it.
     fn respond_thread(&self, path: &str, method: &Method, query: &str, body: &[u8]) -> Reply {
@@ -2224,6 +2374,26 @@ impl Site {
             },
             "/api/thread/pr/state" => match *method {
                 Method::POST => json_or_error(self.check_pull_request(body)),
+                _ => not_allowed("POST"),
+            },
+            "/api/thread/pr/push" => match *method {
+                Method::POST => json_or_error(self.push_pull_request(body)),
+                _ => not_allowed("POST"),
+            },
+            "/api/thread/pr/ready" => match *method {
+                Method::POST => json_or_error(self.ready_pull_request(body)),
+                _ => not_allowed("POST"),
+            },
+            "/api/thread/pr/merge" => match *method {
+                Method::POST => json_or_error(self.merge_pull_request(body)),
+                _ => not_allowed("POST"),
+            },
+            "/api/thread/fix-ci" => match *method {
+                Method::POST => json_or_error(self.fix_pull_request_ci(body)),
+                _ => not_allowed("POST"),
+            },
+            "/api/thread/address-comments" => match *method {
+                Method::POST => json_or_error(self.address_pr_comments(body)),
                 _ => not_allowed("POST"),
             },
             _ => reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..]),
@@ -2510,6 +2680,41 @@ impl Site {
     fn check_pull_request(&self, body: &[u8]) -> Result<Vec<u8>> {
         let request: ThreadBody = parse_body(body, Error::BadRequest)?;
         self.runner()?.check_pull_request(&request.thread)?;
+        Ok(b"{}".to_vec())
+    }
+
+    fn push_pull_request(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: ThreadBody = parse_body(body, Error::BadRequest)?;
+        self.runner()?.push_pull_request(&request.thread)?;
+        Ok(b"{}".to_vec())
+    }
+
+    fn ready_pull_request(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: ThreadBody = parse_body(body, Error::BadRequest)?;
+        self.runner()?.ready_pull_request(&request.thread)?;
+        Ok(b"{}".to_vec())
+    }
+
+    fn merge_pull_request(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: MergeThreadPrBody = parse_body(body, Error::BadRequest)?;
+        self.runner()?
+            .merge_pull_request(&request.thread, request.method, request.cleanup)?;
+        Ok(b"{}".to_vec())
+    }
+
+    fn fix_pull_request_ci(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: FixThreadCiBody = parse_body(body, Error::BadRequest)?;
+        let settings = self.current_settings();
+        self.runner()?
+            .fix_pull_request_ci(&request.thread, &request.latest_run, &settings)?;
+        Ok(b"{}".to_vec())
+    }
+
+    fn address_pr_comments(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: AddressPrCommentsBody = parse_body(body, Error::BadRequest)?;
+        let settings = self.current_settings();
+        self.runner()?
+            .address_pr_comments(&request.latest_run, &request.comments, &settings)?;
         Ok(b"{}".to_vec())
     }
 
@@ -3047,13 +3252,23 @@ fn after_of(query: &str) -> Result<usize> {
     })
 }
 
+fn parse_pr_number_query(query: &str) -> Result<u64> {
+    let raw = query_value(query, "number")
+        .ok_or_else(|| Error::BadRequest("expected ?number=<pull-request-number>".to_owned()))?;
+    raw.trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|&n| n >= 1)
+        .ok_or_else(|| Error::BadRequest(format!("invalid PR number {raw:?}")))
+}
+
 fn is_hub_or_lane_path(path: &str) -> bool {
     path == "/api/hub"
         || path.starts_with("/api/hub/")
         || path == "/api/pipelines"
         || path.starts_with("/api/lanes/")
         || path.starts_with("/api/lane/")
-        || path == "/api/pr/submit-review"
+        || path.starts_with("/api/pr/")
 }
 
 fn to_json<T: Serialize>(value: &T) -> Vec<u8> {
