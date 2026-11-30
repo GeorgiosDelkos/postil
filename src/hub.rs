@@ -526,9 +526,9 @@ impl HubManager {
                 self.save_locked(&inner);
             }
             let state = inner.by_path.entry(key_used.clone()).or_default();
-            state
-                .items
-                .retain(|existing| !(existing.kind == WorkKind::Issue && existing.number == item.number));
+            state.items.retain(|existing| {
+                !(existing.kind == WorkKind::Issue && existing.number == item.number)
+            });
             state.items.push(item.clone());
             if state.syncing {
                 state.pending_created.retain(|existing| {

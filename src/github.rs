@@ -230,14 +230,7 @@ pub(crate) fn create_issue(
     search_path: &OsStr,
     new: &NewIssue<'_>,
 ) -> Result<GhIssue> {
-    let mut args: Vec<&str> = vec![
-        "issue",
-        "create",
-        "--title",
-        new.title,
-        "--body-file",
-        "-",
-    ];
+    let mut args: Vec<&str> = vec!["issue", "create", "--title", new.title, "--body-file", "-"];
     for label in new.labels {
         let trimmed = label.trim();
         if !trimmed.is_empty() {

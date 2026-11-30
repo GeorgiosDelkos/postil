@@ -1962,7 +1962,9 @@ impl Site {
             },
             "/api/hub/issues" => match *method {
                 Method::POST => json_or_error(self.hub_create_issue(body)),
-                _ => not_allowed("POST {\"repo\": ..., \"title\": ..., \"body\": ..., \"labels\": [...]}"),
+                _ => not_allowed(
+                    "POST {\"repo\": ..., \"title\": ..., \"body\": ..., \"labels\": [...]}",
+                ),
             },
             _ => reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..]),
         }

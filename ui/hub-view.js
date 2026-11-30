@@ -203,8 +203,7 @@ export function hubView({
     ui.autoSyncTimer = null;
     if (!ui.shown || document.hidden) return;
     const elapsed = Date.now() - ui.lastAutoSyncMs;
-    const wait =
-      delayOverrideMs ?? Math.max(1000, AUTO_SYNC_INTERVAL_MS - elapsed);
+    const wait = delayOverrideMs ?? Math.max(1000, AUTO_SYNC_INTERVAL_MS - elapsed);
     ui.autoSyncTimer = setTimeout(() => {
       ui.autoSyncTimer = null;
       if (shouldAutoSync(autoSyncSnapshot())) {
@@ -1003,10 +1002,7 @@ export function hubView({
       countEl.textContent = String(kindTotals[value] ?? 0);
     }
     const isPrView = ui.kind === "pullRequest";
-    dom.searchInput.setAttribute(
-      "aria-label",
-      isPrView ? "Filter pull requests" : "Filter issues",
-    );
+    dom.searchInput.setAttribute("aria-label", isPrView ? "Filter pull requests" : "Filter issues");
     dom.searchInput.placeholder = isPrView
       ? "Filter pull requests by repo, #number, label, or keyword…"
       : "Filter issues by repo, #number, label, or keyword…";
