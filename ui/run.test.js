@@ -559,6 +559,17 @@ test("markdown blocks: GitHub alerts, <details>, tilde fences, and nested lists"
   assert.deepEqual(blocks[3].depths, [0, 1, 2]);
 });
 
+test("markdown blocks: <details> ignores </details> inside fenced code blocks", () => {
+  const blocks = markdownBlocks(
+    "<details>\n<summary>\nHTML sample\n</summary>\n\n```html\n</details>\n```\n\n</details>",
+  );
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].type, "details");
+  assert.deepEqual(blocks[0].summary, [{ type: "text", text: "HTML sample" }]);
+  assert.equal(blocks[0].blocks[0].type, "code");
+  assert.equal(blocks[0].blocks[0].text, "</details>");
+});
+
 test("a line diff keeps unchanged lines as context and puts removals before additions", () => {
   const lines = diffLines(
     "a\n}\n/// Divides.\nfn divide() -> i32 {\n",

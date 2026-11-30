@@ -26,7 +26,14 @@ export function loadDagre() {
     const existing = document.querySelector(`script[src="${DAGRE_SRC}"]`);
     if (existing) {
       existing.addEventListener("load", () => resolve(window.dagre ?? null), { once: true });
-      existing.addEventListener("error", () => resolve(null), { once: true });
+      existing.addEventListener(
+        "error",
+        () => {
+          dagrePromise = null;
+          resolve(null);
+        },
+        { once: true },
+      );
       return;
     }
     const script = document.createElement("script");
@@ -108,44 +115,97 @@ function parseNodeToken(token) {
   return { id, label: null, shape: null };
 }
 
-// Splits a statement containing chained edges into `{ segments, connectors }`.
-// Handles `-->`, `---`, `-.->`, `-.-`, `==>`, `===`, `<-->`, with optional `|label|`
-// or `-- label -->` / `-. label .->` / `== label ==>` labels.
+// Splits a statement containing chained edges into `{ segments, connectors }`, scanning outside
+// quotes and node brackets (`[...]`, `(...)`, `{...}`) so arrows inside node labels are kept
+// intact and spaceless edges like `A-->B` or `A-->|ok|B` are parsed cleanly.
 function splitFlowChain(line) {
-  const edgeRe =
-    /\s+(?:<-->|-->|---|-\.->|-\.-|==>|===|o--o|x--x)(?:\|([^|]*)\|)?\s+|\s+--\s+([^-][^>]*?)\s+(-->|---)\s+|\s+-\.\s+([^.]*?)\s+(\.->|\.-)\s+|\s+==\s+([^=]*?)\s+(==>|===)\s+/g;
   const segments = [];
   const connectors = [];
-  let last = 0;
-  for (const m of line.matchAll(edgeRe)) {
-    segments.push(line.slice(last, m.index).trim());
-    const raw = m[0].trim();
-    let label = "";
-    let style = "solid";
-    let arrow = "end";
-    if (m[2] !== undefined) {
-      label = cleanLabel(m[2]);
-      arrow = m[3].endsWith(">") ? "end" : "none";
-    } else if (m[4] !== undefined) {
-      label = cleanLabel(m[4]);
-      style = "dotted";
-      arrow = m[5].endsWith(">") ? "end" : "none";
-    } else if (m[6] !== undefined) {
-      label = cleanLabel(m[6]);
-      style = "thick";
-      arrow = m[7].endsWith(">") ? "end" : "none";
-    } else {
-      label = m[1] !== undefined ? cleanLabel(m[1]) : "";
-      if (raw.startsWith("-.")) style = "dotted";
-      else if (raw.startsWith("==")) style = "thick";
-      if (raw.startsWith("<") && raw.includes(">")) arrow = "both";
-      else if (raw.includes(">")) arrow = "end";
-      else arrow = "none";
+  let segStart = 0;
+  let inQuote = false;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+
+  const labeledRe =
+    /^(?:\s+--\s+([^-][^>]*?)\s+(-->|---)\s+|\s+-\.\s+([^.]*?)\s+(\.->|\.-)\s+|\s+==\s+([^=]*?)\s+(==>|===)\s+)/;
+  const plainRe = /^\s*(<-->|-->|---|-\.->|-\.-|==>|===|o--o|x--x)(?:\|([^|]*)\|)?\s*/;
+
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '"') {
+      inQuote = !inQuote;
+      continue;
     }
-    connectors.push({ label, style, arrow });
-    last = m.index + m[0].length;
+    if (inQuote) continue;
+    if (ch === "(") {
+      parenDepth += 1;
+      continue;
+    }
+    if (ch === ")" && parenDepth > 0) {
+      parenDepth -= 1;
+      continue;
+    }
+    if (ch === "[") {
+      bracketDepth += 1;
+      continue;
+    }
+    if (ch === "]" && bracketDepth > 0) {
+      bracketDepth -= 1;
+      continue;
+    }
+    if (ch === "{") {
+      braceDepth += 1;
+      continue;
+    }
+    if (ch === "}" && braceDepth > 0) {
+      braceDepth -= 1;
+      continue;
+    }
+    if (parenDepth > 0 || bracketDepth > 0 || braceDepth > 0) continue;
+
+    const rest = line.slice(i);
+    const labeled = rest.match(labeledRe);
+    if (labeled && i > segStart) {
+      segments.push(line.slice(segStart, i).trim());
+      if (labeled[1] !== undefined) {
+        connectors.push({
+          label: cleanLabel(labeled[1]),
+          style: "solid",
+          arrow: labeled[2].endsWith(">") ? "end" : "none",
+        });
+      } else if (labeled[3] !== undefined) {
+        connectors.push({
+          label: cleanLabel(labeled[3]),
+          style: "dotted",
+          arrow: labeled[4].endsWith(">") ? "end" : "none",
+        });
+      } else {
+        connectors.push({
+          label: cleanLabel(labeled[5]),
+          style: "thick",
+          arrow: labeled[6].endsWith(">") ? "end" : "none",
+        });
+      }
+      i += labeled[0].length - 1;
+      segStart = i + 1;
+      continue;
+    }
+
+    const plain = rest.match(plainRe);
+    if (plain && i > segStart) {
+      const op = plain[1];
+      const label = plain[2] !== undefined ? cleanLabel(plain[2]) : "";
+      const style = op.startsWith("-.") ? "dotted" : op.startsWith("==") ? "thick" : "solid";
+      const arrow =
+        op.startsWith("<") && op.includes(">") ? "both" : op.includes(">") ? "end" : "none";
+      segments.push(line.slice(segStart, i).trim());
+      connectors.push({ label, style, arrow });
+      i += plain[0].length - 1;
+      segStart = i + 1;
+    }
   }
-  segments.push(line.slice(last).trim());
+  segments.push(line.slice(segStart).trim());
   return { segments, connectors };
 }
 
@@ -253,7 +313,7 @@ function parseStateDiagram(lines) {
   let startCount = 0;
   let endCount = 0;
 
-  const ensureState = (rawId, isStart, isEnd) => {
+  const ensureState = (rawId, isStart) => {
     if (rawId === "[*]") {
       if (isStart) {
         const id = `__start_${(startCount += 1)}`;
@@ -286,10 +346,12 @@ function parseStateDiagram(lines) {
       });
       continue;
     }
-    const trans = line.match(/^(\[\*\]|[A-Za-z0-9_.-]+)\s*-->\s*(\[\*\]|[A-Za-z0-9_.-]+)(?:\s*:\s*(.*))?$/);
+    const trans = line.match(
+      /^(\[\*\]|[A-Za-z0-9_.-]+)\s*-->\s*(\[\*\]|[A-Za-z0-9_.-]+)(?:\s*:\s*(.*))?$/,
+    );
     if (trans) {
-      const from = ensureState(trans[1], true, false);
-      const to = ensureState(trans[2], false, true);
+      const from = ensureState(trans[1], true);
+      const to = ensureState(trans[2], false);
       edges.push({
         from,
         to,
@@ -449,12 +511,7 @@ function layoutFlowchart(parsed, dagre) {
         const labelLines = edge.label ? edge.label.split("\n") : [];
         const lw = edge.label ? Math.max(...labelLines.map((l) => l.length)) * 6.6 + 16 : 0;
         const lh = edge.label ? labelLines.length * 14 + 8 : 0;
-        g.setEdge(
-          edge.from,
-          edge.to,
-          { width: lw, height: lh, labelpos: "c" },
-          `e${i}`,
-        );
+        g.setEdge(edge.from, edge.to, { width: lw, height: lh, labelpos: "c" }, `e${i}`);
       });
       dagre.layout(g);
       for (const node of parsed.nodes.values()) {
@@ -557,6 +614,7 @@ function renderFlowchartSvg(parsed, dagre) {
   for (const r of routes) {
     for (const pt of r.points) expand(pt.x, pt.y);
   }
+  if (!Number.isFinite(minX)) return null;
 
   const sgRects = [];
   for (const sg of parsed.subgraphs) {
@@ -709,12 +767,7 @@ function renderFlowchartSvg(parsed, dagre) {
         svgEl("ellipse", { cx: b.cx, cy: topY, rx, ry, class: "md-mermaid-cyl-top" }),
       );
     } else {
-      const rx =
-        node.shape === "stadium"
-          ? b.height / 2
-          : node.shape === "round"
-            ? 10
-            : 5;
+      const rx = node.shape === "stadium" ? b.height / 2 : node.shape === "round" ? 10 : 5;
       g.append(svgEl("rect", { x: b.x, y: b.y, width: b.width, height: b.height, rx }));
       if (node.shape === "subroutine") {
         g.append(
@@ -747,11 +800,7 @@ function appendCenteredText(parent, lines, cx, cy, className, lineHeight) {
     "dominant-baseline": "central",
   });
   lines.forEach((line, i) => {
-    const tspan = svgEl(
-      "tspan",
-      { x: cx, dy: i === 0 ? 0 : lineHeight },
-      line,
-    );
+    const tspan = svgEl("tspan", { x: cx, dy: i === 0 ? 0 : lineHeight }, line);
     text.append(tspan);
   });
   parent.append(text);

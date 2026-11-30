@@ -96,9 +96,23 @@ test("parseMermaid parses stateDiagram-v2 with start/end markers", () => {
   assert.equal(ir.nodes.get("__end_1").shape, "endDot");
 });
 
+test("parseMermaid handles spaceless arrows and arrows inside quoted labels", () => {
+  const ir = parseMermaid(`
+    flowchart LR
+      A["x --> y"]-->|ok|B[End]
+      B-.->C
+  `);
+  assert.equal(ir.kind, "flowchart");
+  assert.equal(ir.nodes.get("A").label, "x --> y");
+  assert.equal(ir.nodes.get("B").label, "End");
+  assert.equal(ir.edges.length, 2);
+  assert.equal(ir.edges[0].label, "ok");
+  assert.equal(ir.edges[1].style, "dotted");
+});
+
 test("parseMermaid returns null for unsupported or empty diagrams", () => {
   assert.equal(parseMermaid(""), null);
-  assert.equal(parseMermaid("pie title Pets\n  \"Dogs\" : 386"), null);
+  assert.equal(parseMermaid('pie title Pets\n  "Dogs" : 386'), null);
 });
 
 test("renderMermaidSvg builds SVG elements for flowchart (with dagre) and sequence diagrams", () => {

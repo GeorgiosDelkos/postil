@@ -828,9 +828,20 @@ function tableCellAlign(cell) {
 function parseDetailsBlock(lines, startIndex, open) {
   let depth = 1;
   let endIndex = -1;
+  let activeFence = null;
   for (let i = startIndex + 1; i < lines.length; i += 1) {
-    if (/^\s*<details(?:\s+open)?>\s*$/i.test(lines[i])) depth += 1;
-    else if (/^\s*<\/details>\s*$/i.test(lines[i])) {
+    const line = lines[i];
+    if (activeFence) {
+      if (activeFence.test(line)) activeFence = null;
+      continue;
+    }
+    const fence = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fence) {
+      activeFence = new RegExp(`^\\s*${fence[1][0]}{${fence[1].length},}\\s*$`);
+      continue;
+    }
+    if (/^\s*<details(?:\s+open)?>\s*$/i.test(line)) depth += 1;
+    else if (/^\s*<\/details>\s*$/i.test(line)) {
       depth -= 1;
       if (depth === 0) {
         endIndex = i;
@@ -848,6 +859,18 @@ function parseDetailsBlock(lines, startIndex, open) {
     if (singleSummary) {
       summaryText = singleSummary[1].trim() || "Details";
       bodyStart += 1;
+    } else if (/^\s*<summary>\s*$/i.test(innerLines[bodyStart])) {
+      const closeIdx = innerLines.findIndex(
+        (l, idx) => idx > bodyStart && /^\s*<\/summary>\s*$/i.test(l),
+      );
+      if (closeIdx !== -1) {
+        summaryText =
+          innerLines
+            .slice(bodyStart + 1, closeIdx)
+            .join(" ")
+            .trim() || "Details";
+        bodyStart = closeIdx + 1;
+      }
     }
   }
   const innerBody = innerLines.slice(bodyStart).join("\n").trim();
