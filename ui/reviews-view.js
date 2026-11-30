@@ -1280,7 +1280,12 @@ export function reviewsView({
                   btn.type = "button";
                   btn.title = `Add PR comment on ${file.path}:${line.old} (LEFT)`;
                   btn.addEventListener("click", () => {
-                    diffState.composer = { path: file.path, line: line.old, side: "LEFT", text: "" };
+                    diffState.composer = {
+                      path: file.path,
+                      line: line.old,
+                      side: "LEFT",
+                      text: "",
+                    };
                     ui.detailDigest = null;
                     render();
                   });
@@ -1294,7 +1299,12 @@ export function reviewsView({
                   btn.type = "button";
                   btn.title = `Add PR comment on ${file.path}:${line.new} (RIGHT)`;
                   btn.addEventListener("click", () => {
-                    diffState.composer = { path: file.path, line: line.new, side: "RIGHT", text: "" };
+                    diffState.composer = {
+                      path: file.path,
+                      line: line.new,
+                      side: "RIGHT",
+                      text: "",
+                    };
                     ui.detailDigest = null;
                     render();
                   });
@@ -1302,7 +1312,12 @@ export function reviewsView({
                 })()
               : el("span", "changes-number", line.new === null ? "" : String(line.new));
           const prefix = line.kind === "add" ? "+" : line.kind === "del" ? "-" : " ";
-          row.append(oldCell, newCell, el("span", "changes-sign", prefix), el("span", "changes-text", line.text));
+          row.append(
+            oldCell,
+            newCell,
+            el("span", "changes-sign", prefix),
+            el("span", "changes-text", line.text),
+          );
           hunkEl.append(row);
 
           if (
@@ -1484,8 +1499,7 @@ export function reviewsView({
         const where = hasLine ? `${f.path}:${f.line}` : "(included in summary)";
         const info = el("div", "proposal-text");
         const currentText =
-          draft.edits.get(f.id) ??
-          (f.fix ? `${f.text}\n\nSuggested fix: ${f.fix}` : f.text);
+          draft.edits.get(f.id) ?? (f.fix ? `${f.text}\n\nSuggested fix: ${f.fix}` : f.text);
         info.append(
           el("div", "proposal-title", `${f.id} · ${where}${f.memory ? ` · ${f.memory}` : ""}`),
         );

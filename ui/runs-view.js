@@ -1597,9 +1597,7 @@ export function runsView({
       if (extras.commentsLoading) {
         cBox.append(el("p", "hub-insp-hint", "Loading PR review comments…"));
       } else if (extras.commentsError) {
-        cBox.append(
-          el("div", "hub-banner", `Could not load PR comments: ${extras.commentsError}`),
-        );
+        cBox.append(el("div", "hub-banner", `Could not load PR comments: ${extras.commentsError}`));
       } else if (!extras.comments?.length) {
         cBox.append(el("p", "hub-insp-hint", "No review comments on this PR."));
       } else {

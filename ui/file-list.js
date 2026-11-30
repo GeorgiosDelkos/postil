@@ -181,7 +181,11 @@ export function fileList({
         : changedPaths;
       if (filtered.length === 0) {
         filesEl.replaceChildren(
-          el("div", "empty", changedCount === 0 ? "Working tree is clean." : "No matching changed files."),
+          el(
+            "div",
+            "empty",
+            changedCount === 0 ? "Working tree is clean." : "No matching changed files.",
+          ),
         );
       } else {
         replaceRows(
@@ -426,7 +430,13 @@ export function fileList({
 
     const gitStatus = state.repo?.fileStatus?.[path];
     if (gitStatus) {
-      row.append(el("span", `git-badge git-badge-${gitStatus === "?" ? "u" : gitStatus.toLowerCase()}`, gitStatus));
+      row.append(
+        el(
+          "span",
+          `git-badge git-badge-${gitStatus === "?" ? "u" : gitStatus.toLowerCase()}`,
+          gitStatus,
+        ),
+      );
     }
 
     const count = state.noteCountByPath.get(path);

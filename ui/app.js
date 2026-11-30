@@ -248,8 +248,7 @@ const memoryDetail = memoryDialog($("memory-dialog"));
 const memory = memoryTab({
   panelEl: $("memory"),
   headerEl: $("memory-header"),
-  currentFile: () =>
-    state.file ? { path: state.file.path, node: map.selectedNodeLabel() } : null,
+  currentFile: () => (state.file ? { path: state.file.path, node: map.selectedNodeLabel() } : null),
   openMemory: (id) => memoryDetail.open(id),
   openSettings: () => settings.open(),
 });
@@ -1133,7 +1132,11 @@ function jumpCodeFind(delta) {
   if (codeFindCount && !codeFindInput.value.startsWith(":")) {
     codeFindCount.textContent = `${codeFindIndex + 1} / ${codeFindMatches.length}`;
   }
-  void code.showAnchor({ path: state.file.path, target: "lines", lines: { start: line, end: line } });
+  void code.showAnchor({
+    path: state.file.path,
+    target: "lines",
+    lines: { start: line, end: line },
+  });
 }
 
 function openCodeFind(initial = "") {
