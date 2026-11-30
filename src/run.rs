@@ -546,7 +546,7 @@ enum Place {
     /// `launch` once it holds the thread's lock, as ending a thread does, so another window
     /// cannot end or forget it in between. Only its mode, which never changes, is taken from
     /// this record.
-    Open(Thread),
+    Open(Box<Thread>),
 }
 
 impl Place {
@@ -1120,7 +1120,8 @@ impl Runner {
                 "{next} already follows {of}: follow up {next}"
             )));
         }
-        let first = thread[0].state().header.id.clone();
+        let raw_first = thread[0].state().header.id.clone();
+        let first = self.thread_of_pipeline_run(&raw_first).unwrap_or(raw_first);
         // Refused here, before a run log is made, when the thread is not open; `launch` reads
         // it again under the thread's lock.
         let record = self.open_thread(&first)?;
@@ -1162,7 +1163,7 @@ impl Runner {
             review_recall: None,
             stage_read_only: false,
             skill_task: None,
-            place: Place::Open(record),
+            place: Place::Open(Box::new(record)),
         };
         self.launch(slots, new, |_| Ok(Content { notes, prompt }))
     }
@@ -1293,7 +1294,7 @@ impl Runner {
             review_recall: None,
             stage_read_only: false,
             skill_task: None,
-            place: Place::Open(record),
+            place: Place::Open(Box::new(record)),
         };
         let mut id = None;
         self.launch(slots, new, |run| {
@@ -1547,7 +1548,7 @@ impl Runner {
             memory: chain.memory,
             origin: Origin::Review(chain.stage.clone()),
             conversation: Conversation::Fresh,
-            place: Place::Open(record),
+            place: Place::Open(Box::new(record)),
             review: Some(chain),
             review_recall: snapshots,
             stage_read_only: false,
@@ -1801,6 +1802,7 @@ impl Runner {
                 }
             },
             Place::Open(record) => {
+                let record = *record;
                 let id = record.id;
                 let thread = self.open_thread(&id)?;
                 let worktree = match thread.state {
@@ -2184,7 +2186,9 @@ impl Runner {
             let header = self.header_by_id(&current)?;
             match header.follow_up {
                 Some(follow_up) => current = follow_up.of,
-                None => return Ok(header.id),
+                None => {
+                    return Ok(self.thread_of_pipeline_run(&header.id).unwrap_or(header.id));
+                }
             }
         }
         Ok(current)
@@ -3095,7 +3099,9 @@ impl Runner {
     /// left uncommitted in the worktree; and of [`thread::update`], the commit then made but the
     /// record's tip left behind it.
     fn commit_worktree(&self, run: &Run, thread: &Thread, point: Point) -> Result<String> {
-        let message = commit_message(&run.state().header, point);
+        let header = run.state().header.clone();
+        let pipeline_label = self.pipeline_commit_label(&header.id);
+        let message = commit_message(&header, point, pipeline_label.as_deref());
         let home = self.home.as_deref().ok_or(Error::NoHome)?;
         let commit = thread::open(&self.repo, home, thread)?.commit_all(&message)?;
         thread::update(&self.repo, &thread.id, |stored| {
@@ -3855,7 +3861,7 @@ fn no_snapshot(run: &Run, error: &Error) {
 /// The message of the commit a snapshot at `point` makes for the run `header` describes: what
 /// was asked, so the branch reads as the thread's history. A commit before a run takes only
 /// what was left in the worktree since the last one (a commit that failed, or a hand edit).
-fn commit_message(header: &Header, point: Point) -> String {
+fn commit_message(header: &Header, point: Point, pipeline_label: Option<&str>) -> String {
     let id = &header.id;
     if point == Point::Before {
         return format!("Postil: work left in the worktree before {id}");
@@ -3870,11 +3876,17 @@ fn commit_message(header: &Header, point: Point) -> String {
             follow_up.of,
             follow_up.text.trim_end()
         ),
-        (None, None) => format!(
-            "Postil {id}: notes {}\n\n{}\n",
-            header.notes.join(", "),
-            header.prompt.trim_end()
-        ),
+        (None, None) => {
+            if let Some(label) = pipeline_label {
+                format!("Postil {id}: {label}\n")
+            } else {
+                format!(
+                    "Postil {id}: notes {}\n\n{}\n",
+                    header.notes.join(", "),
+                    header.prompt.trim_end()
+                )
+            }
+        }
     }
 }
 

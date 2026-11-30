@@ -41,6 +41,7 @@ export function changesView({
   onError,
   onClose,
   openMemory,
+  backToRuns,
 }) {
   // What is shown: `{ from, to, run, rawTitle }`, or null while the view is closed.
   let shown = null;
@@ -300,7 +301,17 @@ export function changesView({
       diffMode,
       choose((value) => (diffMode = value)),
     );
-    return [orderControl, riskControl, modeControl];
+    const items = [orderControl, riskControl, modeControl];
+    if (backToRuns) {
+      const runsBtn = el("button", "button", "Back to Runs");
+      runsBtn.type = "button";
+      runsBtn.addEventListener("click", () => {
+        close();
+        backToRuns();
+      });
+      items.push(runsBtn);
+    }
+    return items;
   }
 
   // Each file's notes and findings by line, cached per `(files, notes, findings)`.

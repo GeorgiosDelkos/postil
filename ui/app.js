@@ -297,6 +297,7 @@ const changes = changesView({
   onError: showToast,
   onClose: () => code.restoreHeader(),
   openMemory: (id) => memoryDetail.open(id),
+  backToRuns: () => showRuns(),
 });
 
 const noteDetail = noteDialog($("note-dialog"), {
@@ -543,7 +544,11 @@ const runsMain = runsView({
     showMap();
     map.showChangeMap(from, to);
   },
-  openPrReview: (pipeline) => prReview.open(pipeline),
+  openPrReview: (pipeline) => {
+    hideRuns();
+    showReviews();
+    reviewsMain.selectPr(pipeline.id);
+  },
   openHub: () => showHub(),
   openWorkspace: () => hideRuns(),
   repoRoot: () => state.repo?.root ?? null,

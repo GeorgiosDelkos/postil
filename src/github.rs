@@ -86,7 +86,7 @@ fn pull_request_url(text: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The state of the pull request at `url`, read with `gh` as [`create`] runs it.
+/// The state and draft flag of the pull request at `url`, read with `gh` as [`create`] runs it.
 ///
 /// # Errors
 ///
@@ -96,10 +96,30 @@ pub(crate) fn state(
     dir: &Path,
     search_path: &OsStr,
     url: &str,
-) -> Result<PullState> {
-    let args = ["pr", "view", url, "--json", "state", "--jq", ".state"];
+) -> Result<(PullState, Option<bool>)> {
+    let args = ["pr", "view", url, "--json", "state,isDraft"];
     let printed = run(program, dir, search_path, &args, None)?;
-    match printed.trim() {
+    let trimmed = printed.trim();
+    if trimmed.starts_with('{') {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RawState {
+            state: String,
+            #[serde(default)]
+            is_draft: Option<bool>,
+        }
+        let parsed: RawState = serde_json::from_str(trimmed).map_err(|source| Error::GitHub {
+            command: "gh pr view".to_owned(),
+            message: format!("invalid JSON: {source}"),
+        })?;
+        let pull_state = parse_pull_state(&parsed.state)?;
+        return Ok((pull_state, parsed.is_draft));
+    }
+    Ok((parse_pull_state(trimmed)?, None))
+}
+
+fn parse_pull_state(raw: &str) -> Result<PullState> {
+    match raw {
         "OPEN" => Ok(PullState::Open),
         "MERGED" => Ok(PullState::Merged),
         "CLOSED" => Ok(PullState::Closed),
