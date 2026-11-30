@@ -493,7 +493,7 @@ export function runsView({
 
     // Pipelines section
     const pipelineRunIds = new Set();
-    for (const p of pipelines) {
+    for (const p of pipelineGate.pipelines()) {
       pipelineRunIds.add(p.id);
       for (const st of p.stages ?? []) {
         if (st.runId) pipelineRunIds.add(st.runId);
@@ -775,7 +775,8 @@ export function runsView({
     const { detailHeader, detailBody, detailFooter } = ui.dom;
     const record = runs.thread(pipeline.id);
     const busyReason =
-      runs.busyThread(pipeline.id) || (pipeline.status === "running" ? "Pipeline is running…" : null);
+      runs.busyThread(pipeline.id) ||
+      (pipeline.status === "running" ? "Pipeline is running…" : null);
     const busy = Boolean(busyReason);
     const lastStageWithRun = [...(pipeline.stages ?? [])].reverse().find((s) => s.runId);
     const tailId = lastStageWithRun?.runId ?? pipeline.id;

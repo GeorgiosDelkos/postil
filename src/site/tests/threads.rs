@@ -421,12 +421,12 @@ fn an_unreadable_thread_record_fails_the_send_and_is_never_written_over() {
     assert!(!repo.root.join(".git/postil/threads/R1.lock").exists());
 
     // A newer record is refused, not read as this version, and kept.
-    let newer = r#"{"version": 6, "threads": []}"#;
+    let newer = r#"{"version": 7, "threads": []}"#;
     fs::write(&record, newer).unwrap();
     let (status, body) = send(&site, &["N1"]);
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
     assert!(
-        body.contains("version 6, and this Postil reads versions 1 to 5"),
+        body.contains("version 7, and this Postil reads versions 1 to 6"),
         "{body}"
     );
     assert_eq!(fs::read_to_string(&record).unwrap(), newer);

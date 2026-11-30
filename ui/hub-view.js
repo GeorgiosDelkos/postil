@@ -858,7 +858,11 @@ export function hubView({
       }
       const lane = ui.chosenLane ?? selected.recommendedLane;
       if (!isPipelineActive(selected.pipeline)) {
-        void fetchStagePreview(lane, selected.kind, selected.kind === "pullRequest" && ui.prMode === "fix");
+        void fetchStagePreview(
+          lane,
+          selected.kind,
+          selected.kind === "pullRequest" && ui.prMode === "fix",
+        );
       }
     }
 
@@ -1359,7 +1363,10 @@ export function hubView({
         fixCiBtn.addEventListener("click", () => {
           ui.prMode = "fix";
           const summary = failingChecks
-            .map((c) => `- ${c.workflowName ? `${c.workflowName} / ` : ""}${c.name}: ${c.conclusion || c.status}`)
+            .map(
+              (c) =>
+                `- ${c.workflowName ? `${c.workflowName} / ` : ""}${c.name}: ${c.conclusion || c.status}`,
+            )
             .join("\n");
           void startSelected(
             item,
@@ -1561,11 +1568,7 @@ export function hubView({
           pipe.threadState === "open"
         ) {
           summaryText = `${laneLabel(pipe.lane)} Lane · Completed — Ready to Open PR`;
-        } else if (
-          pipe.status === "completed" &&
-          item.kind === "pullRequest" &&
-          !pipe.writablePr
-        ) {
+        } else if (pipe.status === "completed" && item.kind === "pullRequest" && !pipe.writablePr) {
           summaryText = pipe.prReviewSubmitted
             ? `${laneLabel(pipe.lane)} Lane · Review Submitted`
             : `${laneLabel(pipe.lane)} Lane · Completed — Ready to Submit Review`;

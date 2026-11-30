@@ -31,7 +31,6 @@ import { fullPlace, noteMarks } from "./note-place.js";
 import { notesTray } from "./notes-tray.js";
 import { pathNoteDialog } from "./path-note-dialog.js";
 import { planGateView } from "./plan-gate.js";
-import { prReviewDialog } from "./pr-review.js";
 import { reviewsView } from "./reviews-view.js";
 import { runPanel } from "./run-panel.js";
 import { runsView } from "./runs-view.js";
@@ -431,14 +430,6 @@ const welcome = welcomeScreen({
 const PENDING_LANE_KEY = "postil:pendingLane";
 const PENDING_PIPELINE_KEY = "postil:pendingPipeline";
 let hubPickPending = false;
-
-const prReview = prReviewDialog($("pr-review-dialog"), {
-  notes: () => state.notes,
-  onSubmitted: (message) => {
-    showToast(message);
-    void pipelineGate.sync();
-  },
-});
 
 const pipelineGate = planGateView();
 
