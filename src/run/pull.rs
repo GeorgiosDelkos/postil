@@ -304,7 +304,7 @@ impl Runner {
             )));
         }
         let home = self.home.as_deref().ok_or(Error::NoHome)?;
-        let (thread, remote, held_lock) = {
+        let (thread, tip, remote, held_lock) = {
             let slots = self.slots();
             if slots.by_thread.get(id).is_some_and(Slot::busy) {
                 return Err(Error::TurnRunning);
@@ -324,6 +324,12 @@ impl Runner {
                     "the pull request of {id} is not open"
                 )));
             }
+            if !thread.branch.starts_with("postil/") {
+                return Err(Error::BadRequest(format!(
+                    "refusing to push non-Postil branch {:?}",
+                    thread.branch
+                )));
+            }
             let remote = if let Some(base) = thread.base.as_deref()
                 && let Some(upstream) = self.repo.upstream(base)?
             {
@@ -333,10 +339,12 @@ impl Runner {
                     Error::BadRequest("no git remote is configured for this repository".to_owned())
                 })?
             };
-            if thread.state == State::Open {
-                thread::check(&self.repo, home, &thread)?;
-            }
-            (thread, remote, held)
+            let tip = if thread.state == State::Open {
+                thread::check(&self.repo, home, &thread)?
+            } else {
+                thread.tip.clone()
+            };
+            (thread, tip, remote, held)
         };
         if !self.start_pull_work(id, PullWork::Pushing) {
             return Err(Error::BadRequest(format!(
@@ -351,8 +359,9 @@ impl Runner {
                 .repo
                 .push_branch(&remote, &thread.branch, search_path)?;
             thread::update(&runner.repo, &thread_id, |stored| {
+                stored.tip.clone_from(&tip);
                 if let Some(pr) = &mut stored.pull_request {
-                    pr.last_pushed = Some(thread.tip.clone());
+                    pr.last_pushed = Some(tip.clone());
                 }
             })
         });
@@ -404,14 +413,22 @@ impl Runner {
         method: MergeMethod,
         cleanup: bool,
     ) -> Result<()> {
-        let pull = thread::find(&self.repo, id)?
-            .and_then(|thread| thread.pull_request)
-            .ok_or_else(|| Error::BadRequest(format!("{id} has no pull request")))?;
-        if !matches!(pull.state, PullState::Open) {
-            return Err(Error::BadRequest(format!(
-                "the pull request of {id} is not open"
-            )));
-        }
+        let (pull, held_lock) = {
+            let slots = self.slots();
+            if slots.by_thread.get(id).is_some_and(Slot::busy) {
+                return Err(Error::TurnRunning);
+            }
+            let held = hold_thread_lock(&self.repo.runs_dir(), id)?;
+            let pull = thread::find(&self.repo, id)?
+                .and_then(|thread| thread.pull_request)
+                .ok_or_else(|| Error::BadRequest(format!("{id} has no pull request")))?;
+            if !matches!(pull.state, PullState::Open) {
+                return Err(Error::BadRequest(format!(
+                    "the pull request of {id} is not open"
+                )));
+            }
+            (pull, held)
+        };
         if !self.start_pull_work(id, PullWork::Updating) {
             return Err(Error::BadRequest(format!(
                 "pull request work is already under way for {id}"
@@ -428,8 +445,9 @@ impl Runner {
                     pr.is_draft = Some(false);
                 }
             })?;
+            drop(held_lock);
             if cleanup {
-                drop(runner.end_thread(&thread_id, crate::run::Ending::Discard));
+                runner.end_thread(&thread_id, crate::run::Ending::Discard)?;
             }
             Ok(())
         });

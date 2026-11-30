@@ -97,10 +97,12 @@ export function changesView({
       if (match || runChanged || viewEl.childElementCount === 0) focusOn(match);
       return;
     }
+    closeInlineComposer();
     shown = { from, to, run };
     read = null;
     focus = null;
     opened = new Set();
+    viewedFiles = new Set();
     current = 0;
     eyesFirst = false;
     order = hasSteps() ? "walkthrough" : "files";
@@ -661,9 +663,9 @@ export function changesView({
 
   function appendSplitLines(block, file, lines, marks, limit) {
     const pairs = intralinePairs(lines);
-    let used = 0;
+    let consumed = 0;
     let i = 0;
-    while (i < lines.length && used < limit) {
+    while (i < lines.length && consumed < limit) {
       if (lines[i].kind === "context") {
         const line = lines[i];
         const row = el("div", "changes-split-row");
@@ -678,7 +680,7 @@ export function changesView({
           block.append(cards);
         }
         i += 1;
-        used += 1;
+        consumed += 1;
         continue;
       }
       const dels = [];
@@ -692,7 +694,7 @@ export function changesView({
         i += 1;
       }
       const rows = Math.max(dels.length, adds.length);
-      for (let k = 0; k < rows && used < limit; k += 1) {
+      for (let k = 0; k < rows && consumed < limit; k += 1) {
         const d = dels[k] ?? null;
         const a = adds[k] ?? null;
         const row = el("div", "changes-split-row");
@@ -711,10 +713,10 @@ export function changesView({
             block.append(cards);
           }
         }
-        used += 1;
+        consumed += (d ? 1 : 0) + (a ? 1 : 0);
       }
     }
-    return used;
+    return consumed;
   }
 
   function splitCell(file, line, side, range) {
@@ -828,6 +830,7 @@ export function changesView({
 
   function close() {
     if (!shown) return;
+    closeInlineComposer();
     shown = null;
     read = null;
     focus = null;
@@ -923,6 +926,10 @@ export function changesView({
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
+      if (inlineComposer) {
+        closeInlineComposer();
+        return;
+      }
       close();
       return;
     }
@@ -973,6 +980,7 @@ export function changesView({
   // Opens a raw unified diff (such as `GET api/working-diff`) directly in Changes view.
   function showRawDiff(title, diffText) {
     closeInlineComposer();
+    request += 1;
     shown = { from: "", to: "", run: null, rawTitle: title };
     opened = new Set();
     viewedFiles = new Set();

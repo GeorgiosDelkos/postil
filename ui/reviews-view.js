@@ -1152,7 +1152,23 @@ export function reviewsView({
         generalFindings.push(`- **${finding.id}**: ${body}`);
       }
     }
-    const diffState = ui.prDiffs.get(pr.number);
+    let diffState = ui.prDiffs.get(pr.number);
+    if (!diffState) {
+      // Load any persisted manual PR diff comments from disk so they are included even when
+      // submitting without opening the PR Diff section first.
+      try {
+        const res = await fetch(`api/pr/draft-comments?number=${encodeURIComponent(pr.number)}`);
+        if (res.ok) {
+          const saved = await res.json();
+          if (Array.isArray(saved) && saved.length > 0) {
+            diffState = prDiffStateFor(pr.number);
+            diffState.draftComments = saved;
+          }
+        }
+      } catch {
+        // Ignore; proceed with in-memory comments.
+      }
+    }
     for (const c of diffState?.draftComments ?? []) {
       comments.push({
         path: c.path,
@@ -1240,33 +1256,53 @@ export function reviewsView({
 
     for (const file of files) {
       const fileBox = el("div", "changes-file");
-      const fileHead = el("div", "changes-file-header");
+      const fileHead = el("header", "changes-file-head");
       fileHead.append(
-        el("span", "changes-file-path", file.path),
-        el("span", "meta", `+${file.added} -${file.removed}`),
+        el("span", "changes-path", file.path),
+        el("span", "changes-stats", `+${file.added} -${file.removed}`),
       );
       fileBox.append(fileHead);
 
       for (const hunk of file.hunks) {
-        const hunkEl = el("div", "changes-hunk");
-        hunkEl.append(el("div", "changes-hunk-header", hunk.header));
+        const hunkEl = el("div", "changes-hunk-block");
+        const hunkHead = el("div", "changes-hunk");
+        hunkHead.append(el("span", "changes-hunk-header", hunk.header));
+        hunkEl.append(hunkHead);
         for (const line of hunk.lines) {
           const isDel = line.kind === "del";
-          const lineNum = isDel ? line.oldLine : line.newLine;
+          const lineNum = isDel ? line.old : line.new;
           const side = isDel ? "LEFT" : "RIGHT";
-          const row = el("div", `diff-line diff-${line.kind}`);
-          const numBtn = el("button", "diff-line-no", lineNum ? String(lineNum) : "");
-          numBtn.type = "button";
-          numBtn.title = lineNum ? `Add PR comment on ${file.path}:${lineNum} (${side})` : "";
-          if (lineNum) {
-            numBtn.addEventListener("click", () => {
-              diffState.composer = { path: file.path, line: lineNum, side, text: "" };
-              ui.detailDigest = null;
-              render();
-            });
-          }
+          const row = el("div", `changes-line ${line.kind}`);
+          const oldCell =
+            isDel && line.old !== null
+              ? (() => {
+                  const btn = el("button", "changes-number new", String(line.old));
+                  btn.type = "button";
+                  btn.title = `Add PR comment on ${file.path}:${line.old} (LEFT)`;
+                  btn.addEventListener("click", () => {
+                    diffState.composer = { path: file.path, line: line.old, side: "LEFT", text: "" };
+                    ui.detailDigest = null;
+                    render();
+                  });
+                  return btn;
+                })()
+              : el("span", "changes-number", line.old === null ? "" : String(line.old));
+          const newCell =
+            !isDel && line.new !== null
+              ? (() => {
+                  const btn = el("button", "changes-number new", String(line.new));
+                  btn.type = "button";
+                  btn.title = `Add PR comment on ${file.path}:${line.new} (RIGHT)`;
+                  btn.addEventListener("click", () => {
+                    diffState.composer = { path: file.path, line: line.new, side: "RIGHT", text: "" };
+                    ui.detailDigest = null;
+                    render();
+                  });
+                  return btn;
+                })()
+              : el("span", "changes-number", line.new === null ? "" : String(line.new));
           const prefix = line.kind === "add" ? "+" : line.kind === "del" ? "-" : " ";
-          row.append(numBtn, el("span", "diff-line-text", `${prefix}${line.text}`));
+          row.append(oldCell, newCell, el("span", "changes-sign", prefix), el("span", "changes-text", line.text));
           hunkEl.append(row);
 
           if (
@@ -1283,6 +1319,16 @@ export function reviewsView({
             area.addEventListener("input", () => {
               diffState.composer.text = area.value;
             });
+            area.addEventListener("keydown", (event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                diffState.composer = null;
+                ui.detailDigest = null;
+                render();
+              }
+            });
+            queueMicrotask(() => area.focus());
             const compActs = el("div", "plan-gate-actions");
             const cancelBtn = el("button", "button", "Cancel");
             cancelBtn.type = "button";
@@ -1355,7 +1401,7 @@ export function reviewsView({
       pr.prReviewSubmitted,
       lineNotes.map((n) => [n.id, n.path, n.lines?.end, n.body]),
       draft.editingFinding,
-      draft.edits.size,
+      draft.editingFinding === null ? draft.edits.size : null,
       diffState.open,
       diffState.loading,
       diffState.error,
@@ -1450,6 +1496,16 @@ export function reviewsView({
           area.addEventListener("input", () => {
             draft.edits.set(f.id, area.value);
           });
+          area.addEventListener("keydown", (event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              draft.editingFinding = null;
+              ui.detailDigest = null;
+              render();
+            }
+          });
+          queueMicrotask(() => area.focus());
           const doneBtn = el("button", "button primary", "Done");
           doneBtn.type = "button";
           doneBtn.addEventListener("click", () => {
@@ -1597,7 +1653,10 @@ export function reviewsView({
     hasDraft() {
       if (ui.editing?.draft?.trim()) return true;
       for (const draft of ui.prDrafts.values()) {
-        if (draft.summary?.trim()) return true;
+        if (draft.summary?.trim() || draft.editingFinding !== null) return true;
+      }
+      for (const diff of ui.prDiffs.values()) {
+        if (diff.composer?.text?.trim()) return true;
       }
       return false;
     },

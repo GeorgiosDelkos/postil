@@ -1053,6 +1053,20 @@ export function runsView({
       const note = noteOf(id);
       return note ? [id, note.state, note.anchor, note.body] : [id, null];
     });
+    const extras = ui.prExtras.get(root.id);
+    const extrasSig = extras
+      ? [
+          extras.checksOpen,
+          extras.checksLoading,
+          extras.checksError,
+          extras.checks?.length ?? null,
+          extras.commentsOpen,
+          extras.commentsLoading,
+          extras.commentsError,
+          extras.comments?.length ?? null,
+          extras.actionBusy,
+        ]
+      : null;
     const sig = JSON.stringify([
       "run",
       root.id,
@@ -1065,6 +1079,7 @@ export function runsView({
       busy,
       changeMapState(),
       ui.followSending.has(root.id),
+      extrasSig,
     ]);
     if (sig === ui.detailDigest) return;
     ui.detailDigest = sig;
@@ -1139,9 +1154,7 @@ export function runsView({
       if (perm) {
         sections.push(renderAttentionCard({ kind: "permission", run: live, permission: perm }));
       }
-      ui.asking = keptQuestion(ui.asking, live, (request, content) =>
-        runs.answerQuestion(live.id, request, content),
-      );
+      ui.asking = keptQuestion(ui.asking, live, runs.answerQuestion);
       if (ui.asking) {
         sections.push(ui.asking.form);
       }

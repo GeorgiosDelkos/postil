@@ -877,30 +877,40 @@ impl Repo {
         Ok(first)
     }
 
-    /// Fetches `pull/<number>/head` from `remote` without touching any local branch and returns
-    /// the resolved commit OID (`FETCH_HEAD`). Uses `search_path` so credential helpers on the
+    /// Fetches `pull/<number>/head` from `remote` into a PR-scoped ref
+    /// (`refs/postil/pr/<number>`) without writing `FETCH_HEAD` or touching any local branch,
+    /// and returns the resolved commit OID. Uses `search_path` so credential helpers on the
     /// user's `PATH` work when Postil is launched from the Dock.
     ///
     /// # Errors
     ///
-    /// The git error when the fetch fails or `FETCH_HEAD` does not resolve to a commit.
+    /// The git error when the fetch fails or the PR ref does not resolve to a commit.
     pub(crate) fn fetch_pr_head(
         &self,
         remote: &str,
         number: u64,
         search_path: &OsStr,
     ) -> Result<String> {
-        let refspec = format!("pull/{number}/head");
-        let args = ["fetch", "--no-tags", "--quiet", remote, refspec.as_str()].map(OsStr::new);
+        let local_ref = format!("refs/postil/pr/{number}");
+        let refspec = format!("+pull/{number}/head:{local_ref}");
+        let args = [
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--quiet",
+            remote,
+            refspec.as_str(),
+        ]
+        .map(OsStr::new);
         let mut command = git_command(&self.root, Search::Here);
         command
             .args(args)
             .env("PATH", search_path)
             .env("GIT_TERMINAL_PROMPT", "0");
         drop(output_of(command, &args, None)?);
-        self.ref_commit("FETCH_HEAD")?.ok_or_else(|| Error::Git {
+        self.ref_commit(&local_ref)?.ok_or_else(|| Error::Git {
             command: format!("git fetch {remote} {refspec}"),
-            stderr: "FETCH_HEAD did not resolve to a commit".to_owned(),
+            stderr: format!("{local_ref} did not resolve to a commit"),
         })
     }
 
@@ -1231,17 +1241,23 @@ impl Repo {
     }
 
     /// Applies `patch` with `--3way` fallback so overlapping local edits are merged with
-    /// standard conflict markers instead of failing outright.
+    /// standard conflict markers instead of failing outright. Returns `Ok(())` both when the
+    /// patch applies cleanly and when git writes 3-way conflict markers into the working tree;
+    /// returns `Err` only on a hard git failure where nothing was applied.
     ///
     /// # Errors
     ///
-    /// The git error when git cannot apply or merge the patch.
+    /// The git error when git cannot apply or 3-way merge the patch.
     pub(crate) fn apply_three_way(&self, patch: &[u8]) -> Result<()> {
         if patch.is_empty() {
             return Ok(());
         }
         let args = ["apply", "--3way", "--whitespace=nowarn", "-"].map(OsStr::new);
-        run_git_with(&self.root, Search::Here, None, &args, Some(patch)).map(drop)
+        match run_git_with(&self.root, Search::Here, None, &args, Some(patch)) {
+            Ok(_) => Ok(()),
+            Err(Error::Git { stderr, .. }) if stderr.contains("with conflicts") => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
     /// Searches tracked files in the repository with `git grep`, returning up to

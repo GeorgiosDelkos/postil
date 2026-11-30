@@ -174,7 +174,10 @@ const code = codeView({
   },
   // The ask's card shows its run, as a note sent alone does.
   onAsked: () => runs.sync(),
-  onFileOpened: () => memory.fileOpened(),
+  onFileOpened: () => {
+    memory.fileOpened();
+    if (codeFindBar && !codeFindBar.hidden) computeCodeFindMatches();
+  },
 });
 
 const runs = runPanel({
@@ -295,26 +298,6 @@ const changes = changesView({
   onError: showToast,
   onClose: () => code.restoreHeader(),
   openMemory: (id) => memoryDetail.open(id),
-  createIssue: async (note) => {
-    if (!state.repo?.root) return;
-    const firstLine = (note.body.split("\n")[0] ?? "").trim();
-    const title = firstLine.slice(0, 120) || `Follow up on ${note.path}`;
-    const loc =
-      note.target === "lines" && note.lines
-        ? `${note.path}:${note.lines.start}-${note.lines.end}`
-        : note.path;
-    const body = `${note.body}\n\n---\nSource: \`${loc}\` (Postil note ${note.id})`;
-    const res = await fetch("api/hub/issues", {
-      method: "POST",
-      body: JSON.stringify({ repo: state.repo.root, title, body, labels: [] }),
-    });
-    if (!res.ok) {
-      showToast(await res.text());
-      return;
-    }
-    const created = await res.json();
-    showToast(`Created GitHub issue #${created.item?.number ?? ""}`);
-  },
 });
 
 const noteDetail = noteDialog($("note-dialog"), {
@@ -355,7 +338,7 @@ const noteDetail = noteDialog($("note-dialog"), {
   },
   openMemory: (id) => memoryDetail.open(id),
   createIssue: async (note) => {
-    if (!state.repo?.root) return;
+    if (!state.repo?.root) return false;
     const firstLine = (note.body.split("\n")[0] ?? "").trim();
     const title = firstLine.slice(0, 120) || `Follow up on ${note.path}`;
     const loc =
@@ -363,16 +346,22 @@ const noteDetail = noteDialog($("note-dialog"), {
         ? `${note.path}:${note.lines.start}-${note.lines.end}`
         : note.path;
     const body = `${note.body}\n\n---\nSource: \`${loc}\` (Postil note ${note.id})`;
-    const res = await fetch("api/hub/issues", {
-      method: "POST",
-      body: JSON.stringify({ repo: state.repo.root, title, body, labels: [] }),
-    });
-    if (!res.ok) {
-      showToast(await res.text());
-      return;
+    try {
+      const res = await fetch("api/hub/issues", {
+        method: "POST",
+        body: JSON.stringify({ repo: state.repo.root, title, body, labels: [] }),
+      });
+      if (!res.ok) {
+        showToast(await res.text());
+        return false;
+      }
+      const created = await res.json();
+      showToast(`Created GitHub issue #${created.item?.number ?? ""}`);
+      return true;
+    } catch (error) {
+      showToast(String(error?.message ?? error));
+      return false;
     }
-    const created = await res.json();
-    showToast(`Created GitHub issue #${created.item?.number ?? ""}`);
   },
 });
 
@@ -1220,6 +1209,16 @@ window.addEventListener("keydown", (event) => {
     showReviews();
     return;
   }
+  if (event.metaKey && event.shiftKey && event.key.toLowerCase() === "f" && state.projectOpen) {
+    event.preventDefault();
+    hideHub();
+    hideRuns();
+    hideReviews();
+    welcome.hide();
+    showFiles();
+    files.openSearch();
+    return;
+  }
   if (hub.isShown()) {
     if (event.key === "Escape" && state.projectOpen) hideHub();
     return;
@@ -1240,21 +1239,26 @@ window.addEventListener("keydown", (event) => {
     return;
   }
 
-  if (event.metaKey && event.shiftKey && event.key.toLowerCase() === "f" && state.projectOpen) {
-    event.preventDefault();
-    hideHub();
-    hideRuns();
-    hideReviews();
-    showFiles();
-    files.openSearch();
-    return;
-  }
-  if (event.metaKey && !event.shiftKey && event.key.toLowerCase() === "f" && state.file) {
+  if (
+    event.metaKey &&
+    !event.shiftKey &&
+    event.key.toLowerCase() === "f" &&
+    state.file &&
+    !changes.isOpen() &&
+    !state.send
+  ) {
     event.preventDefault();
     openCodeFind("");
     return;
   }
-  if (event.metaKey && !event.shiftKey && event.key.toLowerCase() === "g" && state.file) {
+  if (
+    event.metaKey &&
+    !event.shiftKey &&
+    event.key.toLowerCase() === "g" &&
+    state.file &&
+    !changes.isOpen() &&
+    !state.send
+  ) {
     event.preventDefault();
     openCodeFind(":");
     return;
@@ -1279,6 +1283,11 @@ window.addEventListener("keydown", (event) => {
   const runKeys = !typing && !state.composer && state.tab === "run" && !inFocus();
   if (runKeys && runs.keydown(event)) return;
   if (event.key === "Escape") {
+    if (codeFindBar && !codeFindBar.hidden) {
+      event.preventDefault();
+      closeCodeFind();
+      return;
+    }
     // A jump still waiting for the index is not wanted any more.
     code.cancelJump();
     const action = escapeAction({

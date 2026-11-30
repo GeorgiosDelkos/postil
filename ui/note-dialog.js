@@ -499,8 +499,8 @@ export function noteDialog(
       button.disabled = true;
       button.textContent = "Creating…";
       try {
-        await createIssue(note);
-        dialogEl.close();
+        const created = await createIssue(note);
+        if (created) dialogEl.close();
       } finally {
         button.disabled = false;
         button.textContent = "Create Issue";

@@ -151,6 +151,9 @@ export function fileList({
 
     if (sidebarMode === "search") {
       filesEl.removeAttribute("role");
+      filesEl.style.paddingTop = "";
+      filesEl.style.paddingBottom = "";
+      filesEl.scrollTop = 0;
       treeData = [];
       treeIndexByPath = new Map();
       treeWindow = { first: 0, last: 0 };
@@ -166,6 +169,9 @@ export function fileList({
 
     if (sidebarMode === "changed") {
       filesEl.removeAttribute("role");
+      filesEl.style.paddingTop = "";
+      filesEl.style.paddingBottom = "";
+      filesEl.scrollTop = 0;
       treeData = [];
       treeIndexByPath = new Map();
       treeWindow = { first: 0, last: 0 };

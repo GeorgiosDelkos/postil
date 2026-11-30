@@ -508,7 +508,8 @@ pub(crate) fn pr_ready(program: &Path, dir: &Path, search_path: &OsStr, url: &st
     Ok(())
 }
 
-/// Merges pull request `url` using `method`, deleting its remote branch (`--delete-branch`).
+/// Merges pull request `url` using `method`. Local/worktree cleanup is handled separately by
+/// Postil so `gh` never fails trying to delete a branch currently checked out in a worktree.
 ///
 /// # Errors
 ///
@@ -520,23 +521,32 @@ pub(crate) fn pr_merge(
     url: &str,
     method: MergeMethod,
 ) -> Result<()> {
-    let args = ["pr", "merge", url, method.cli_flag(), "--delete-branch"];
+    let args = ["pr", "merge", url, method.cli_flag()];
     drop(run(program, dir, search_path, &args, None)?);
     Ok(())
 }
 
-/// Fetches the structured CI checks for PR `target` (number or URL).
+/// Fetches the structured CI checks for PR `target` (positive PR number or `https://` URL).
 ///
 /// # Errors
 ///
-/// [`Error::GitHub`] when `gh` fails or returns unreadable JSON.
+/// [`Error::BadRequest`] when `target` is invalid, or [`Error::GitHub`] when `gh` fails or
+/// returns unreadable JSON.
 pub(crate) fn pr_checks(
     program: &Path,
     dir: &Path,
     search_path: &OsStr,
     target: &str,
 ) -> Result<Vec<GhCheck>> {
-    let args = ["pr", "view", target, "--json", "statusCheckRollup"];
+    let trimmed = target.trim();
+    let valid_num = trimmed.parse::<u64>().is_ok_and(|n| n >= 1);
+    let valid_url = trimmed.starts_with("https://") && trimmed.contains("/pull/");
+    if trimmed.starts_with('-') || (!valid_num && !valid_url) {
+        return Err(Error::BadRequest(format!(
+            "invalid PR target {target:?}: expected a positive PR number or https://.../pull/<n> URL"
+        )));
+    }
+    let args = ["pr", "view", trimmed, "--json", "statusCheckRollup"];
     let stdout = run(program, dir, search_path, &args, None)?;
     let val: Value = serde_json::from_str(&stdout).map_err(|error| Error::GitHub {
         command: "gh pr view".to_owned(),
@@ -959,19 +969,20 @@ fn partition_comments<'a>(
     let Some(diff) = diff else {
         return (comments.iter().collect(), Vec::new());
     };
-    let index = diff_commentable_lines(diff);
+    let index = diff_commentable_hunks(diff);
     let mut inline = Vec::new();
     let mut folded = Vec::new();
     for c in comments {
         let path = normalize_diff_path(c.path.trim());
-        let in_hunk = index.get(&path).is_some_and(|(left, right)| {
-            let set = match c.side {
-                PrCommentSide::Right => right,
-                PrCommentSide::Left => left,
-            };
-            let end_ok = set.contains(&c.line);
-            let start_ok = c.start_line.is_none_or(|start| set.contains(&start));
-            end_ok && start_ok
+        let valid_start = c.start_line.filter(|&s| s >= 1 && s < c.line);
+        let in_hunk = index.get(&path).is_some_and(|hunks| {
+            hunks.iter().any(|(left, right)| {
+                let set = match c.side {
+                    PrCommentSide::Right => right,
+                    PrCommentSide::Left => left,
+                };
+                set.contains(&c.line) && valid_start.is_none_or(|start| set.contains(&start))
+            })
         });
         if in_hunk {
             inline.push(c);
@@ -1012,72 +1023,93 @@ fn normalize_diff_path(path: &str) -> String {
     stripped.trim_start_matches("./").to_owned()
 }
 
-/// Parses unified diff hunks into a map of `path -> (left_lines, right_lines)` that GitHub's
-/// pull request review API accepts for inline comments.
-fn diff_commentable_lines(diff: &str) -> HashMap<String, (HashSet<u64>, HashSet<u64>)> {
-    let mut map: HashMap<String, (HashSet<u64>, HashSet<u64>)> = HashMap::new();
+type HunkLines = (HashSet<u64>, HashSet<u64>);
+
+/// Parses unified diff hunks into a map of `path -> Vec<(left_lines, right_lines)>` per hunk.
+/// Tracking remaining hunk counts ensures deleted lines starting with `-- ` (rendered as `--- `)
+/// or added lines starting with `++ ` (`+++ `) inside a hunk are never mistaken for file headers.
+fn diff_commentable_hunks(diff: &str) -> HashMap<String, Vec<HunkLines>> {
+    let mut map: HashMap<String, Vec<HunkLines>> = HashMap::new();
     let mut current_path: Option<String> = None;
     let mut left_line: u64 = 0;
     let mut right_line: u64 = 0;
-    let mut in_hunk = false;
+    let mut left_rem: u64 = 0;
+    let mut right_rem: u64 = 0;
 
     for line in diff.lines() {
-        if let Some(rest) = line.strip_prefix("+++ ") {
+        let in_hunk = left_rem > 0 || right_rem > 0;
+        if in_hunk {
+            if let Some(path) = &current_path
+                && let Some(hunk) = map.get_mut(path).and_then(|v| v.last_mut())
+            {
+                if line.starts_with('+') {
+                    hunk.1.insert(right_line);
+                    right_line += 1;
+                    right_rem = right_rem.saturating_sub(1);
+                } else if line.starts_with('-') {
+                    hunk.0.insert(left_line);
+                    left_line += 1;
+                    left_rem = left_rem.saturating_sub(1);
+                } else if line.starts_with(' ') {
+                    hunk.0.insert(left_line);
+                    hunk.1.insert(right_line);
+                    left_line += 1;
+                    right_line += 1;
+                    left_rem = left_rem.saturating_sub(1);
+                    right_rem = right_rem.saturating_sub(1);
+                } else if line.starts_with('\\') {
+                    // "\ No newline at end of file" does not advance either counter.
+                } else {
+                    left_rem = 0;
+                    right_rem = 0;
+                }
+            }
+            continue;
+        }
+
+        if line.starts_with("diff --git ") {
+            current_path = None;
+        } else if let Some(rest) = line.strip_prefix("+++ ") {
             let raw = rest.trim();
             current_path = if raw == "/dev/null" {
                 current_path.take()
             } else {
                 Some(normalize_diff_path(raw.trim_matches('"')))
             };
-            in_hunk = false;
         } else if let Some(rest) = line.strip_prefix("--- ") {
             let raw = rest.trim();
             if raw != "/dev/null" {
                 current_path = Some(normalize_diff_path(raw.trim_matches('"')));
             }
-            in_hunk = false;
-        } else if let Some((l_start, r_start)) = parse_hunk_header(line) {
+        } else if let Some((l_start, l_count, r_start, r_count)) = parse_hunk_header(line)
+            && let Some(path) = &current_path
+        {
             left_line = l_start;
             right_line = r_start;
-            in_hunk = true;
-        } else if in_hunk && let Some(path) = &current_path {
-            let entry = map.entry(path.clone()).or_default();
-            if line.starts_with('+') && !line.starts_with("+++") {
-                entry.1.insert(right_line);
-                right_line += 1;
-            } else if line.starts_with('-') && !line.starts_with("---") {
-                entry.0.insert(left_line);
-                left_line += 1;
-            } else if line.starts_with(' ') {
-                entry.0.insert(left_line);
-                entry.1.insert(right_line);
-                left_line += 1;
-                right_line += 1;
-            } else if line.starts_with('\\') {
-                // "\ No newline at end of file" does not advance either line counter.
-            } else {
-                in_hunk = false;
-            }
+            left_rem = l_count;
+            right_rem = r_count;
+            map.entry(path.clone())
+                .or_default()
+                .push(Default::default());
         }
     }
     map
 }
 
-fn parse_hunk_header(line: &str) -> Option<(u64, u64)> {
+fn parse_hunk_header(line: &str) -> Option<(u64, u64, u64, u64)> {
     let rest = line.strip_prefix("@@ -")?;
     let (left_part, after_left) = rest.split_once(" +")?;
     let (right_part, _) = after_left.split_once(" @@")?;
-    let left_start = left_part
-        .split_once(',')
-        .map_or(left_part, |(s, _)| s)
-        .parse::<u64>()
-        .ok()?;
-    let right_start = right_part
-        .split_once(',')
-        .map_or(right_part, |(s, _)| s)
-        .parse::<u64>()
-        .ok()?;
-    Some((left_start, right_start))
+    let parse_pair = |part: &str| -> Option<(u64, u64)> {
+        if let Some((start, count)) = part.split_once(',') {
+            Some((start.parse().ok()?, count.parse().ok()?))
+        } else {
+            Some((part.parse().ok()?, 1))
+        }
+    };
+    let (l_start, l_count) = parse_pair(left_part)?;
+    let (r_start, r_count) = parse_pair(right_part)?;
+    Some((l_start, l_count, r_start, r_count))
 }
 
 fn parse_issue_value(item: &Value) -> Option<GhIssue> {
@@ -1443,8 +1475,9 @@ mod tests {
 diff --git a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -10,4 +10,5 @@ fn demo() {
+@@ -10,5 +10,5 @@ fn demo() {
  let a = 1;
+--- old sql comment
 -let b = 2;
 +let b = 3;
 +let c = 4;
@@ -1460,10 +1493,10 @@ diff --git a/src/lib.rs b/src/lib.rs
             },
             PrReviewComment {
                 path: "src/lib.rs".to_owned(),
-                line: 11,
+                line: 12,
                 start_line: None,
                 side: PrCommentSide::Left,
-                body: "Deleted line".to_owned(),
+                body: "Deleted line after -- comment".to_owned(),
             },
             PrReviewComment {
                 path: "src/lib.rs".to_owned(),

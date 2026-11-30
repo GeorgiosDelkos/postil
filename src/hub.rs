@@ -362,6 +362,7 @@ impl HubManager {
         }
         let workers = jobs.len().min(MAX_CONCURRENT_SYNCS);
         let queue = Arc::new(Mutex::new(std::collections::VecDeque::from(jobs)));
+        let mut spawned_count = 0usize;
         for _ in 0..workers {
             let manager = self.clone();
             let worker_queue = Arc::clone(&queue);
@@ -372,18 +373,21 @@ impl HubManager {
                         manager.run_sync(&path, generation, use_memory);
                     }
                 });
-            if spawned.is_err() {
-                while let Some((path, generation)) = lock(&queue).pop_front() {
-                    let mut inner = lock(&self.inner);
-                    if let Some(entry) = inner.by_path.get_mut(&path)
-                        && entry.generation == generation
-                    {
-                        entry.syncing = false;
-                        entry.error = Some("failed to spawn sync worker thread".to_owned());
-                    }
-                }
-                break;
+            if spawned.is_ok() {
+                spawned_count += 1;
             }
+        }
+        if spawned_count == 0 {
+            while let Some((path, generation)) = lock(&queue).pop_front() {
+                let mut inner = lock(&self.inner);
+                if let Some(entry) = inner.by_path.get_mut(&path)
+                    && entry.generation == generation
+                {
+                    entry.syncing = false;
+                    entry.error = Some("failed to spawn sync worker thread".to_owned());
+                }
+            }
+            (self.notify)();
         }
     }
 

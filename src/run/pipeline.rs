@@ -390,11 +390,42 @@ pub(crate) fn discard_persisted_gate(file: &Path, pipeline_id: &str) -> Result<(
     Ok(())
 }
 
+/// Reads persisted pipelines without loading externalized `.diff` files (used by `/api/inbox`).
+pub(crate) fn read_pipelines_summary(file: &Path) -> Vec<PipelineRun> {
+    if !file.exists() {
+        return Vec::new();
+    }
+    match load_versioned::<PipelinesFile>(file, PIPELINES_VERSION) {
+        Stored::Current(stored) => stored
+            .pipelines
+            .into_iter()
+            .map(|mut p| {
+                if p.status == PipelineStatus::Running
+                    && !p.owner_pid.is_some_and(other_process_alive)
+                {
+                    p.status = PipelineStatus::Stopped;
+                    for stage in &mut p.stages {
+                        if stage.status == StageStatus::Running {
+                            stage.status = StageStatus::Failed;
+                            stage.error = Some("interrupted when Postil closed".to_owned());
+                        }
+                    }
+                }
+                p
+            })
+            .collect(),
+        Stored::Newer | Stored::Nothing => Vec::new(),
+    }
+}
+
 /// Loads persisted pipelines from `<git dir>/postil/pipelines.json`.
 /// Any pipeline that was still `Running` when Postil exited or crashed is marked `Stopped` so it
 /// is never stranded permanently in `Running`, while a pipeline actively owned by another live
 /// Postil process is left untouched.
 pub(super) fn load_pipelines(file: &Path) -> HashMap<String, PipelineRun> {
+    if !file.exists() {
+        return HashMap::new();
+    }
     let _guard = files::lock(&pipelines_lock_file(file)).ok();
     match load_versioned::<PipelinesFile>(file, PIPELINES_VERSION) {
         Stored::Current(stored) => {
@@ -948,6 +979,12 @@ impl Runner {
                     request.pipeline
                 )));
             }
+            if pipeline.stages.is_empty() {
+                return Err(Error::BadRequest(format!(
+                    "pipeline {} has no stages",
+                    pipeline.id
+                )));
+            }
             let prior = pipeline.clone();
             pipeline.accepted_proposals = request.accepted_proposals;
             pipeline.extra_instructions = request.extra_instructions;
@@ -998,6 +1035,12 @@ impl Runner {
                 return Err(Error::BadRequest(format!(
                     "pipeline {} is not waiting at the Plan Gate",
                     request.pipeline
+                )));
+            }
+            if pipeline.stages.is_empty() {
+                return Err(Error::BadRequest(format!(
+                    "pipeline {} has no stages",
+                    pipeline.id
                 )));
             }
             let prior = pipeline.clone();
@@ -1057,6 +1100,12 @@ impl Runner {
                 return Err(Error::BadRequest(format!(
                     "pipeline {pipeline_id} is {:?}, not failed or stopped",
                     pipeline.status
+                )));
+            }
+            if pipeline.stages.is_empty() {
+                return Err(Error::BadRequest(format!(
+                    "pipeline {} has no stages",
+                    pipeline.id
                 )));
             }
             let prior = pipeline.clone();

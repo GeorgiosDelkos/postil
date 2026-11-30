@@ -1327,7 +1327,7 @@ impl Site {
 
     fn retire_or_background_project(&self, old: Project, live: LiveRun) {
         const MAX_BACKGROUND_PROJECTS: usize = 4;
-        if matches!(live, LiveRun::KeepBackground) {
+        if matches!(live, LiveRun::KeepBackground) && old.runner.busy() {
             let mut bg = self
                 .background_projects
                 .lock()
@@ -1587,12 +1587,16 @@ impl Site {
             }
         }
         for repo in self.hub.view().repos {
-            if !repo.exists || !seen_repos.insert(repo.path.clone()) {
+            if !repo.exists {
                 continue;
             }
             if let Ok(opened) = Repo::open(Path::new(&repo.path)) {
-                let pipes = crate::run::pipeline::read_pipelines(&opened.pipelines_file());
-                push_pipelines(&repo.path, &repo.name, pipes);
+                let canonical = opened.root().to_string_lossy().into_owned();
+                if !seen_repos.insert(canonical.clone()) {
+                    continue;
+                }
+                let pipes = crate::run::pipeline::read_pipelines_summary(&opened.pipelines_file());
+                push_pipelines(&canonical, &repo.name, pipes);
             }
         }
         items
@@ -1620,12 +1624,27 @@ impl Site {
         let request: OpenEditorBody = parse_body(body, Error::BadRequest)?;
         let repo = self.repo()?;
         let rel = request.path.trim();
-        if rel.is_empty() || rel.contains("..") || rel.starts_with('/') {
+        let rel_path = Path::new(rel);
+        let invalid_component = rel_path.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        });
+        if rel.is_empty() || invalid_component {
             return Err(Error::BadRequest(format!("invalid repo path {rel:?}")));
         }
-        let full = repo.root().join(rel);
-        if !full.exists() {
-            return Err(Error::BadRequest(format!("file not found: {rel}")));
+        let canonical_root = std::fs::canonicalize(repo.root()).map_err(|error| {
+            Error::BadRequest(format!("cannot resolve repository root: {error}"))
+        })?;
+        let full = std::fs::canonicalize(canonical_root.join(rel_path))
+            .map_err(|_| Error::BadRequest(format!("file not found: {rel}")))?;
+        if !full.starts_with(&canonical_root) || !full.is_file() {
+            return Err(Error::BadRequest(format!(
+                "path escapes repository or is not a regular file: {rel}"
+            )));
         }
         let search_path = self.agents.wait();
         let target_arg = match request.line.filter(|&l| l >= 1) {
@@ -2516,6 +2535,17 @@ impl Site {
         let Some(repo_path) = request.repo.as_deref() else {
             return Err(Error::NoProject);
         };
+        if let Ok(canonical_req) = std::fs::canonicalize(repo_path) {
+            let bg = self
+                .background_projects
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(project) = bg.get(&canonical_req) {
+                project.runner.stop_pipeline(&request.pipeline);
+                drop(bg);
+                return Ok(to_json(&self.hub_view()));
+            }
+        }
         let repo = Repo::open(Path::new(repo_path))?;
         crate::run::pipeline::discard_persisted_gate(&repo.pipelines_file(), &request.pipeline)?;
         Ok(to_json(&self.hub_view()))
@@ -2583,6 +2613,9 @@ impl Site {
 
     fn save_pr_draft_comments(&self, body: &[u8]) -> Result<Vec<u8>> {
         let request: SavePrDraftCommentsBody = parse_body(body, Error::BadRequest)?;
+        if request.number == 0 {
+            return Err(Error::BadRequest("invalid PR number 0".to_owned()));
+        }
         let repo = self.repo()?;
         let path = repo
             .postil_dir()

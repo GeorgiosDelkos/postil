@@ -9689,6 +9689,14 @@ body.reviews-mode .sidebar {
   background: var(--canvas);
 }
 
+.changes-split-cell.add {
+  background: var(--added-wash);
+}
+
+.changes-split-cell.del {
+  background: var(--removed-wash);
+}
+
 .changes-intraline {
   background: var(--selection);
   color: inherit;
