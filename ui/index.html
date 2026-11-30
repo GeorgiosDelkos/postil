@@ -27,6 +27,13 @@
           <path d="M9.75 2.75v3.75h3.75"/>
         </svg>
       </button>
+      <button type="button" class="activity-btn" id="toggle-runs" aria-pressed="false" aria-controls="runs-view" aria-label="Runs" title="Runs (⌘3)">
+        <svg class="activity-glyph" viewBox="0 0 16 16" aria-hidden="true">
+          <rect x="2" y="2.5" width="12" height="11" rx="2"/>
+          <path d="M5.25 6.25 7.5 8.25 5.25 10.25M8.75 10.25h2.25"/>
+        </svg>
+        <span class="activity-badge-dot" id="runs-badge-dot" hidden></span>
+      </button>
       <button type="button" class="activity-btn activity-btn-map" id="toggle-map" aria-pressed="false" aria-controls="map" aria-label="Map" title="Map (⇧⌘M)">
         <svg class="activity-glyph" viewBox="0 0 16 16" aria-hidden="true">
           <rect x="2" y="2.5" width="4.5" height="3.5" rx="1"/>
@@ -122,6 +129,7 @@
 <div class="divider" id="divider-tray" role="separator" aria-orientation="vertical" aria-label="Tray width" aria-controls="tray" tabindex="0" title="Drag to resize · double-click to reset"></div>
 
 <section class="hub" id="hub" aria-label="Agentic Hub" hidden></section>
+<section class="runs-view" id="runs-view" aria-label="Runs" hidden></section>
 
 <section class="welcome" id="welcome" aria-labelledby="welcome-title" hidden>
   <div class="drag-strip" data-drag></div>

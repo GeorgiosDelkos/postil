@@ -1,0 +1,242 @@
+// Pure state, filtering, summary, and pane-layout rules for the dedicated Runs main view.
+// Kept free of DOM globals so `node --test ui/runs-overview.test.js` runs them directly.
+
+import { MAX_LIVE } from "./run-store.js";
+import { foldRun, isLive, openPermission, openQuestion, statusWord } from "./run.js";
+import { latestOfThreads } from "./status.js";
+
+export const RUNS_PANE_DEFAULTS = { list: 348 };
+export const RUNS_PANE_LIMITS = { list: [260, 520] };
+export const RUNS_DETAIL_MIN = 420;
+const RUNS_DIVIDER_WIDTH = 8;
+
+// Cap eager historical fetches to stay safely below `runStore`'s `MAX_OTHERS` (40) LRU limit.
+export const MAX_OVERVIEW_RUNS = 36;
+
+const clamp = (value, [min, max]) => Math.min(Math.max(value, min), max);
+
+export function fitRunsPanes(layout, totalWidth) {
+  const raw = Number.isFinite(layout?.list) ? layout.list : RUNS_PANE_DEFAULTS.list;
+  let list = clamp(raw, RUNS_PANE_LIMITS.list);
+  const maxList = Math.max(
+    RUNS_PANE_LIMITS.list[0],
+    totalWidth - RUNS_DIVIDER_WIDTH - RUNS_DETAIL_MIN,
+  );
+  list = Math.min(list, maxList);
+  return { list: Math.round(list) };
+}
+
+export function dragRunsPane(layout, localX, totalWidth) {
+  const fitted = fitRunsPanes({ list: localX - RUNS_DIVIDER_WIDTH / 2 }, totalWidth);
+  return { ...layout, list: fitted.list };
+}
+
+export function stepRunsPane(layout, delta, totalWidth) {
+  const current = fitRunsPanes(layout, totalWidth).list;
+  return fitRunsPanes({ list: current + delta }, totalWidth);
+}
+
+export function resetRunsPane() {
+  return { ...RUNS_PANE_DEFAULTS };
+}
+
+export function isPipelineActive(pipeline) {
+  return pipeline?.status === "running" || pipeline?.status === "awaitingGate";
+}
+
+// Collects every item currently waiting for human input across live runs and active pipelines:
+// open permission requests, open agent questions, and Hard Lane Plan Gates.
+export function collectAttentionItems({ liveRuns = [], pipelines = [] }) {
+  const items = [];
+  for (const pipeline of pipelines) {
+    if (pipeline.status === "awaitingGate") {
+      items.push({
+        kind: "gate",
+        key: `gate:${pipeline.id}`,
+        pipelineId: pipeline.id,
+        pipeline,
+        title: `${pipeline.kind === "pullRequest" ? "PR" : "Issue"} #${pipeline.number}: ${pipeline.title}`,
+      });
+    }
+  }
+  for (const run of liveRuns) {
+    const folded = foldRun(run.entries).items;
+    const permission = openPermission(folded);
+    if (permission) {
+      items.push({
+        kind: "permission",
+        key: `permission:${run.id}:${permission.request}`,
+        runId: run.id,
+        run,
+        permission,
+      });
+    }
+    const question = openQuestion(folded);
+    if (question) {
+      items.push({
+        kind: "question",
+        key: `question:${run.id}:${question.request}`,
+        runId: run.id,
+        run,
+        question,
+      });
+    }
+  }
+  return items;
+}
+
+// Builds the ordered list of root run threads to display, newest first, preserving older thread
+// roots that have a live run or a recent follow-up so active work never vanishes behind newer
+// analysis or review runs.
+export function collectRunThreads({
+  ids = [],
+  run = null,
+  byId,
+  knownViews = [],
+  liveRuns = [],
+  liveThread,
+  failure,
+}) {
+  const list = ids.length ? ids : run ? [run.id] : [];
+  const candidates = list.slice(0, MAX_OVERVIEW_RUNS);
+  const seen = new Set(candidates);
+  const includeRoot = (rootId) => {
+    if (rootId && !seen.has(rootId) && list.includes(rootId)) {
+      seen.add(rootId);
+      candidates.push(rootId);
+    }
+  };
+  for (const live of liveRuns) includeRoot(liveThread?.(live.id));
+  const initialCount = candidates.length;
+  for (let i = 0; i < initialCount; i += 1) {
+    let cur = byId(candidates[i]);
+    while (cur?.followUp?.of) {
+      includeRoot(cur.followUp.of);
+      cur = byId(cur.followUp.of);
+    }
+  }
+  const latests = latestOfThreads(knownViews);
+  const threads = [];
+  for (const id of candidates) {
+    const view = byId(id);
+    if (!view) {
+      const problem = failure?.(id) ?? null;
+      if (problem) {
+        threads.push({
+          id,
+          root: null,
+          latest: null,
+          problem,
+          live: false,
+          needsAttention: false,
+          followUpCount: 0,
+        });
+      }
+      continue;
+    }
+    if (view.review || view.followUp || view.analysis || view.remember) continue;
+    const latest = latests.get(id) ?? view;
+    const live = isLive(latest) || liveRuns.some((r) => liveThread?.(r.id) === id);
+    const liveRun =
+      liveRuns.find((r) => liveThread?.(r.id) === id) ?? (isLive(latest) ? latest : null);
+    const needsAttention = Boolean(
+      liveRun &&
+      (liveRun.status === "waiting" ||
+        openPermission(foldRun(liveRun.entries).items) ||
+        openQuestion(foldRun(liveRun.entries).items)),
+    );
+    const followUpCount = knownViews.filter(
+      (v) => !v.review && v.id !== id && rootOfView(v, knownViews) === id,
+    ).length;
+    threads.push({
+      id,
+      root: view,
+      latest,
+      problem: null,
+      live,
+      needsAttention,
+      followUpCount,
+    });
+  }
+  return threads;
+}
+
+function rootOfView(view, views) {
+  const byId = new Map(views.map((v) => [v.id, v]));
+  let cur = view;
+  const visited = new Set();
+  while (cur?.followUp?.of && !visited.has(cur.id)) {
+    visited.add(cur.id);
+    const parent = byId.get(cur.followUp.of);
+    if (!parent) break;
+    cur = parent;
+  }
+  return cur?.id ?? view.id;
+}
+
+export function collectSessionSummary({ liveRuns = [], pipelines = [], threads = [] }) {
+  const attention = collectAttentionItems({ liveRuns, pipelines });
+  const activePipelineCount = pipelines.filter(isPipelineActive).length;
+  return {
+    liveCount: liveRuns.length,
+    maxLive: MAX_LIVE,
+    attentionCount: attention.length,
+    pipelineCount: pipelines.length,
+    activePipelineCount,
+    threadCount: threads.length,
+  };
+}
+
+export function filterRunsAndPipelines({
+  pipelines = [],
+  threads = [],
+  filter = "all",
+  query = "",
+}) {
+  const needle = query.trim().toLowerCase();
+
+  const matchesPipeline = (pipeline) => {
+    if (filter === "live" && pipeline.status !== "running") return false;
+    if (filter === "attention" && pipeline.status !== "awaitingGate") return false;
+    if (filter === "completed" && isPipelineActive(pipeline)) return false;
+    if (!needle) return true;
+    const haystack = [
+      pipeline.id,
+      pipeline.lane,
+      pipeline.kind,
+      `#${pipeline.number}`,
+      pipeline.title,
+      pipeline.status,
+      ...(pipeline.stages ?? []).map((s) => `${s.label} ${s.agent} ${s.model ?? ""}`),
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(needle);
+  };
+
+  const matchesThread = (entry) => {
+    if (filter === "pipelines") return false;
+    if (filter === "live" && !entry.live) return false;
+    if (filter === "attention" && !entry.needsAttention) return false;
+    if (filter === "completed" && entry.live) return false;
+    if (!needle) return true;
+    const haystack = [
+      entry.id,
+      entry.latest?.id,
+      entry.root?.agent,
+      ...(entry.root?.notes ?? []),
+      entry.latest ? statusWord(entry.latest) : "",
+      entry.problem ?? "",
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(needle);
+  };
+
+  return {
+    pipelines: pipelines.filter(matchesPipeline),
+    threads: threads.filter(matchesThread),
+  };
+}

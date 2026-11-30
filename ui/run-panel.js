@@ -39,7 +39,16 @@ export function runPanel({
   showChangeMap,
 }) {
   // `tab` is built below: the store draws only after a fetch, never while it is built.
-  const store = runStore({ render: () => tab.render(), onChange, onLoaded, onError });
+  const renderListeners = new Set();
+  const store = runStore({
+    render: () => {
+      tab.render();
+      for (const listener of renderListeners) listener();
+    },
+    onChange,
+    onLoaded,
+    onError,
+  });
   const dialog = runDialog({
     store,
     detailEl,
@@ -98,13 +107,28 @@ export function runPanel({
     threadLive: store.threadLive,
     // A memory draft started: its thread is busy from now on.
     started: store.started,
-    // Opens the dialog of run `id`'s thread.
+    // Opens the dialog of run `id`'s thread, one of its steps, or a review finding.
     openRun: (id) => dialog.open({ kind: "run", id }),
+    openStep: (id, key) => dialog.open({ kind: "step", id, key }),
+    openFinding: (id, finding) => dialog.open({ kind: "finding", id, finding }),
     // Draws the open dialog again when what it shows changed: an analysis read since changes
     // its Change map.
     drawDialog: dialog.draw,
     // An analysis run, which the map starts and shows: followed, and stopped by its id.
     track: store.track,
     stopRun: store.stop,
+    // Read-only accessors, actions, and render subscription for the full Runs & Reviews views.
+    ids: store.ids,
+    failure: store.failure,
+    liveThread: store.liveThread,
+    thread: store.thread,
+    endThread: store.endThread,
+    openPullRequest: store.openPullRequest,
+    answer: store.answer,
+    post: store.post,
+    onRender: (listener) => {
+      renderListeners.add(listener);
+      return () => renderListeners.delete(listener);
+    },
   };
 }

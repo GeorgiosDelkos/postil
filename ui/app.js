@@ -33,6 +33,7 @@ import { pathNoteDialog } from "./path-note-dialog.js";
 import { planGateView } from "./plan-gate.js";
 import { prReviewDialog } from "./pr-review.js";
 import { runPanel } from "./run-panel.js";
+import { runsView } from "./runs-view.js";
 import { escapeAction, foldRun, isAsk, isOpen, isResolved, sentIn } from "./run.js";
 import { settingsDialog } from "./settings-dialog.js";
 import { codeMetrics, formatSlot } from "./settings.js";
@@ -395,6 +396,7 @@ async function startLaneInCurrentRepo(payload) {
   if (!response.ok) throw new Error(await response.text());
   const started = await response.json();
   hideHub();
+  hideRuns();
   tray.showTab("run");
   await Promise.all([runs.sync(), pipelineGate.sync()]);
   pipelineGate.select(started.id);
@@ -403,6 +405,7 @@ async function startLaneInCurrentRepo(payload) {
 
 async function focusPipelineInCurrentRepo(pipelineId, runId) {
   hideHub();
+  hideRuns();
   tray.showTab("run");
   await Promise.all([runs.sync(), pipelineGate.sync()]);
   pipelineGate.select(pipelineId);
@@ -458,12 +461,61 @@ window.addEventListener("focus", () => {
   }, 400);
 });
 
+const runsMain = runsView({
+  viewEl: $("runs-view"),
+  runs,
+  pipelineGate,
+  noteOf: (id) => state.notes.find((note) => note.id === id) ?? null,
+  openNote: (id) => noteDetail.open(id),
+  openFile: (path) => {
+    hideRuns();
+    return code.openFile(path);
+  },
+  reviewers: () => (state.settings?.reviewers ?? []).map((slot) => formatSlot(slot)),
+  showChanges: (from, to) => {
+    hideRuns();
+    showChangesAt(from, to, null);
+  },
+  changeMapState: () => map.changeMapState(),
+  showChangeMap: (from, to) => {
+    hideRuns();
+    showMap();
+    map.showChangeMap(from, to);
+  },
+  openPrReview: (pipeline) => prReview.open(pipeline),
+  openHub: () => showHub(),
+  openWorkspace: () => hideRuns(),
+  repoRoot: () => state.repo?.root ?? null,
+  onError: showToast,
+});
+
+function updateRunsBadge() {
+  const dot = $("runs-badge-dot");
+  if (!dot) return;
+  const { liveCount, attentionCount } = runsMain.badgeState();
+  const visible = state.projectOpen && (liveCount > 0 || attentionCount > 0);
+  dot.hidden = !visible;
+  dot.classList.toggle("attention", attentionCount > 0);
+  dot.classList.toggle("live", attentionCount === 0 && liveCount > 0);
+}
+
+runs.onRender(() => {
+  runsMain.render();
+  updateRunsBadge();
+});
+pipelineGate.onChange(() => {
+  runsMain.render();
+  updateRunsBadge();
+});
+
 function showHub() {
   leaveFocus();
   welcome.hide();
+  runsMain.hide();
   hub.show();
   $("toggle-hub").setAttribute("aria-pressed", "true");
   $("toggle-files").setAttribute("aria-pressed", "false");
+  $("toggle-runs").setAttribute("aria-pressed", "false");
   $("toggle-map").setAttribute("aria-pressed", "false");
 }
 
@@ -471,7 +523,33 @@ function hideHub() {
   hubPickPending = false;
   hub.hide();
   $("toggle-hub").setAttribute("aria-pressed", "false");
-  if (state.projectOpen) {
+  if (state.projectOpen && !runsMain.isShown()) {
+    $("toggle-files").setAttribute("aria-pressed", String(filesOpen));
+    $("toggle-map").setAttribute("aria-pressed", String(mapMode.open));
+  }
+}
+
+function showRuns() {
+  if (!state.projectOpen) {
+    void openWorkspaceFromHub({ targetView: "runs" });
+    return;
+  }
+  leaveFocus();
+  welcome.hide();
+  hubPickPending = false;
+  hub.hide();
+  runsMain.show();
+  $("toggle-hub").setAttribute("aria-pressed", "false");
+  $("toggle-files").setAttribute("aria-pressed", "false");
+  $("toggle-runs").setAttribute("aria-pressed", "true");
+  $("toggle-map").setAttribute("aria-pressed", "false");
+}
+
+function hideRuns() {
+  if (!runsMain.isShown()) return;
+  runsMain.hide();
+  $("toggle-runs").setAttribute("aria-pressed", "false");
+  if (state.projectOpen && !hub.isShown()) {
     $("toggle-files").setAttribute("aria-pressed", String(filesOpen));
     $("toggle-map").setAttribute("aria-pressed", String(mapMode.open));
   }
@@ -479,16 +557,22 @@ function hideHub() {
 
 const PENDING_VIEW_KEY = "postil.hub.pendingView";
 
-async function openWorkspaceFromHub({ openMap = false } = {}) {
+async function openWorkspaceFromHub({ openMap = false, targetView = null } = {}) {
   if (state.projectOpen) {
     hideHub();
-    if (openMap) setMapOpen(true);
-    else setFilesOpen(true);
+    if (targetView === "runs") {
+      showRuns();
+    } else {
+      hideRuns();
+      if (openMap) setMapOpen(true);
+      else setFilesOpen(true);
+    }
     return;
   }
   const repoPath = hub.preferredRepoPath();
   if (repoPath) {
-    if (openMap) sessionStorage.setItem(PENDING_VIEW_KEY, "map");
+    const pending = targetView ?? (openMap ? "map" : null);
+    if (pending) sessionStorage.setItem(PENDING_VIEW_KEY, pending);
     else sessionStorage.removeItem(PENDING_VIEW_KEY);
     hideHub();
     const outcome = await welcome.requestProject("api/open", repoPath);
@@ -506,6 +590,15 @@ $("toggle-hub").addEventListener("click", () => {
     void openWorkspaceFromHub({ openMap: false });
   } else {
     showHub();
+  }
+});
+
+$("toggle-runs").addEventListener("click", () => {
+  if (welcome.isShown()) return;
+  if (runsMain.isShown()) {
+    hideRuns();
+  } else {
+    showRuns();
   }
 });
 
@@ -545,6 +638,7 @@ function redrawNotes() {
   tray.render();
   files.render();
   code.redecorate();
+  runsMain.render();
 }
 
 // Rebuilds the lookups derived from `state.notes`. Lost notes are counted but not drawn on the
@@ -781,10 +875,22 @@ window.addEventListener("keydown", (event) => {
   if (event.metaKey && event.key === "2" && state.projectOpen) {
     event.preventDefault();
     hideHub();
+    hideRuns();
+    return;
+  }
+  if (event.metaKey && event.key === "3") {
+    event.preventDefault();
+    showRuns();
     return;
   }
   if (hub.isShown()) {
     if (event.key === "Escape" && state.projectOpen) hideHub();
+    return;
+  }
+  if (runsMain.isShown()) {
+    const typing = event.target.matches("input, textarea");
+    if (!typing && runs.keydown(event)) return;
+    if (event.key === "Escape" && !typing && state.projectOpen) hideRuns();
     return;
   }
   if (welcome.isShown()) {
@@ -866,7 +972,8 @@ let voiceTranscript = "";
 let voiceHandled = false;
 
 function currentVoiceContext() {
-  const projectOpen = state.projectOpen && !welcome.isShown() && !hub.isShown();
+  const projectOpen =
+    state.projectOpen && !welcome.isShown() && !hub.isShown() && !runsMain.isShown();
   const dialogOpen = Boolean(document.querySelector("dialog[open]"));
   const latestRun = projectOpen ? runs.run() : null;
   const hasSnapshot = Boolean(
@@ -1114,6 +1221,7 @@ function guardDraft(action) {
   if (map.hasDraft()) {
     for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
     hideHub();
+    hideRuns();
     welcome.hide();
     showMap();
     map.holdDraft(action);
@@ -1123,6 +1231,7 @@ function guardDraft(action) {
   // The note must be in view to be saved or discarded: a dialog over it would make it inert.
   for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
   hideHub();
+  hideRuns();
   welcome.hide();
   const label = state.composer.node.querySelector(".composer-label");
   const draft =
@@ -1283,6 +1392,7 @@ window.postil = {
       return;
     }
     hideHub();
+    hideRuns();
     welcome.requestProject("api/open", path);
   },
   menu: (command) => {
@@ -1295,6 +1405,7 @@ window.postil = {
       welcome.chooseFolder();
     } else if (command === "switch-project") {
       hideHub();
+      hideRuns();
       welcome.show();
     } else if (command === "go-to-file") goToFile();
     else if (command === "settings") {
@@ -1350,7 +1461,7 @@ window.postil = {
 // The pill shows only in focus mode, by CSS: no code path can leave it behind. Every way out
 // goes through `leaveFocus`.
 function toggleFocus() {
-  if (welcome.isShown() || hub.isShown() || !state.projectOpen) return;
+  if (welcome.isShown() || hub.isShown() || runsMain.isShown() || !state.projectOpen) return;
   if (inFocus()) {
     leaveFocus();
     return;
@@ -1414,6 +1525,11 @@ function toggleFiles() {
     void openWorkspaceFromHub({ openMap: false });
     return;
   }
+  if (runsMain.isShown()) {
+    hideRuns();
+    setFilesOpen(true);
+    return;
+  }
   if (!state.projectOpen) {
     welcome.show();
     return;
@@ -1435,6 +1551,11 @@ function toggleMap() {
   if (welcome.isShown()) return;
   if (hub.isShown()) {
     void openWorkspaceFromHub({ openMap: true });
+    return;
+  }
+  if (runsMain.isShown()) {
+    hideRuns();
+    setMapOpen(true);
     return;
   }
   if (!state.projectOpen) {
@@ -1467,6 +1588,11 @@ $("toggle-map").addEventListener("click", () => {
   if (welcome.isShown()) return;
   if (hub.isShown()) {
     void openWorkspaceFromHub({ openMap: true });
+    return;
+  }
+  if (runsMain.isShown()) {
+    hideRuns();
+    setMapOpen(true);
     return;
   }
   if (!state.projectOpen) {
@@ -1543,6 +1669,7 @@ async function writeOnAnchor(anchor, intent) {
 function goToFile() {
   if (welcome.isShown() || !state.projectOpen) return;
   if (hub.isShown()) hideHub();
+  if (runsMain.isShown()) hideRuns();
   // The filter is in the file list, which focus mode or a collapsed drawer hides.
   showFiles();
   filterEl.focus();
@@ -1668,6 +1795,7 @@ async function start() {
   if (pendingView) {
     sessionStorage.removeItem(PENDING_VIEW_KEY);
     if (pendingView === "map") setMapOpen(true);
+    else if (pendingView === "runs") showRuns();
   }
 
   const pendingRaw = sessionStorage.getItem(PENDING_LANE_KEY);
