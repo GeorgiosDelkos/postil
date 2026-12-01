@@ -170,6 +170,7 @@ impl Runner {
                     state: PullState::Open,
                     is_draft: Some(true),
                     last_pushed: Some(thread.tip.clone()),
+                    target_ref: None,
                 });
             });
             // Opened, so the next Open would find it: the engineer needs its URL now.
@@ -278,10 +279,14 @@ impl Runner {
         let thread_id = id.to_owned();
         self.spawn_pull_work(id, move |search_path| {
             let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
-            let state = github::state(&program, runner.repo.root(), search_path, &pull.url)?;
+            let (state, is_draft) =
+                github::state(&program, runner.repo.root(), search_path, &pull.url)?;
             thread::update(&runner.repo, &thread_id, |stored| {
                 if let Some(stored) = &mut stored.pull_request {
                     stored.state = state;
+                    if let Some(draft) = is_draft {
+                        stored.is_draft = Some(draft);
+                    }
                 }
             })
         });
@@ -353,11 +358,16 @@ impl Runner {
         }
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
+        let target_ref = thread
+            .pull_request
+            .as_ref()
+            .and_then(|pr| pr.target_ref.clone())
+            .unwrap_or_else(|| thread.branch.clone());
         self.spawn_pull_work(id, move |search_path| {
             let _lock = held_lock;
             runner
                 .repo
-                .push_branch(&remote, &thread.branch, search_path)?;
+                .push_branch_to(&remote, &thread.branch, &target_ref, search_path)?;
             thread::update(&runner.repo, &thread_id, |stored| {
                 stored.tip.clone_from(&tip);
                 if let Some(pr) = &mut stored.pull_request {
@@ -401,8 +411,8 @@ impl Runner {
         Ok(())
     }
 
-    /// Merges thread `id`'s pull request on GitHub (`gh pr merge --delete-branch`), marks it
-    /// `Merged`, and optionally cleans up (discards) the local worktree.
+    /// Merges thread `id`'s pull request on GitHub (`gh pr merge`), marks it
+    /// `Merged`, and optionally cleans up the local worktree and `postil/*` branch.
     ///
     /// # Errors
     ///
@@ -413,21 +423,23 @@ impl Runner {
         method: MergeMethod,
         cleanup: bool,
     ) -> Result<()> {
-        let (pull, held_lock) = {
+        let (pull, branch, tip, held_lock) = {
             let slots = self.slots();
             if slots.by_thread.get(id).is_some_and(Slot::busy) {
                 return Err(Error::TurnRunning);
             }
             let held = hold_thread_lock(&self.repo.runs_dir(), id)?;
-            let pull = thread::find(&self.repo, id)?
-                .and_then(|thread| thread.pull_request)
+            let thread = thread::find(&self.repo, id)?
+                .ok_or_else(|| Error::BadRequest(format!("no thread {id}")))?;
+            let pull = thread
+                .pull_request
                 .ok_or_else(|| Error::BadRequest(format!("{id} has no pull request")))?;
             if !matches!(pull.state, PullState::Open) {
                 return Err(Error::BadRequest(format!(
                     "the pull request of {id} is not open"
                 )));
             }
-            (pull, held)
+            (pull, thread.branch, thread.tip, held)
         };
         if !self.start_pull_work(id, PullWork::Updating) {
             return Err(Error::BadRequest(format!(
@@ -447,7 +459,14 @@ impl Runner {
             })?;
             drop(held_lock);
             if cleanup {
-                runner.end_thread(&thread_id, crate::run::Ending::Discard)?;
+                if let Ok(Some(stored)) = thread::find(&runner.repo, &thread_id)
+                    && matches!(stored.state, State::Open | State::Evicted)
+                {
+                    runner.end_thread(&thread_id, crate::run::Ending::Discard)?;
+                }
+                if branch.starts_with("postil/") {
+                    drop(runner.repo.delete_branch_at(&branch, &tip));
+                }
             }
             Ok(())
         });

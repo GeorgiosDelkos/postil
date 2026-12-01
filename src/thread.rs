@@ -61,7 +61,8 @@ use crate::repo::{Checkout, Repo};
 /// Version of `threads.json`.
 ///
 /// Version 5 adds `isDraft` and `lastPushed` on `PullRequest`.
-const THREADS_VERSION: u32 = 5;
+/// Version 6 adds `targetRef` on `PullRequest` for pushing to an existing PR's head branch.
+const THREADS_VERSION: u32 = 6;
 
 /// The longest slug a branch name takes from a note, in characters. Arbitrary: long enough to
 /// tell threads apart in `git branch`, short enough for a pull request's head.
@@ -127,10 +128,14 @@ pub(crate) struct PullRequest {
     pub(crate) is_draft: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_pushed: Option<String>,
+    /// Remote head branch name when attached to an existing GitHub PR (e.g. `feat/my-pr`),
+    /// so pushes target `refs/heads/<local>:refs/heads/<target_ref>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) target_ref: Option<String>,
 }
 
 /// Whether a pull request is open, or how it closed.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum PullState {
     Open,
@@ -1063,7 +1068,7 @@ mod tests {
             )
         };
         let expected = format!(
-            "{{\n  \"version\": 5,\n  \"threads\": [\n{},\n{}\n  ]\n}}\n",
+            "{{\n  \"version\": 6,\n  \"threads\": [\n{},\n{}\n  ]\n}}\n",
             entry("r1", "work"),
             entry("r2", "read")
         );

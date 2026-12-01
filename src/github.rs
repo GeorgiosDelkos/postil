@@ -86,7 +86,7 @@ fn pull_request_url(text: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The state of the pull request at `url`, read with `gh` as [`create`] runs it.
+/// The state and draft flag of the pull request at `url`, read with `gh` as [`create`] runs it.
 ///
 /// # Errors
 ///
@@ -96,10 +96,30 @@ pub(crate) fn state(
     dir: &Path,
     search_path: &OsStr,
     url: &str,
-) -> Result<PullState> {
-    let args = ["pr", "view", url, "--json", "state", "--jq", ".state"];
+) -> Result<(PullState, Option<bool>)> {
+    let args = ["pr", "view", url, "--json", "state,isDraft"];
     let printed = run(program, dir, search_path, &args, None)?;
-    match printed.trim() {
+    let trimmed = printed.trim();
+    if trimmed.starts_with('{') {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RawState {
+            state: String,
+            #[serde(default)]
+            is_draft: Option<bool>,
+        }
+        let parsed: RawState = serde_json::from_str(trimmed).map_err(|source| Error::GitHub {
+            command: "gh pr view".to_owned(),
+            message: format!("invalid JSON: {source}"),
+        })?;
+        let pull_state = parse_pull_state(&parsed.state)?;
+        return Ok((pull_state, parsed.is_draft));
+    }
+    Ok((parse_pull_state(trimmed)?, None))
+}
+
+fn parse_pull_state(raw: &str) -> Result<PullState> {
+    match raw {
         "OPEN" => Ok(PullState::Open),
         "MERGED" => Ok(PullState::Merged),
         "CLOSED" => Ok(PullState::Closed),
@@ -497,13 +517,26 @@ pub(crate) fn pr_diff(
     run(program, dir, search_path, &args, None)
 }
 
+fn validate_pr_target(target: &str) -> Result<&str> {
+    let trimmed = target.trim();
+    let valid_num = trimmed.parse::<u64>().is_ok_and(|n| n >= 1);
+    let valid_url = trimmed.starts_with("https://") && trimmed.contains("/pull/");
+    if trimmed.starts_with('-') || (!valid_num && !valid_url) {
+        return Err(Error::BadRequest(format!(
+            "invalid PR target {target:?}: expected a positive PR number or https://.../pull/<n> URL"
+        )));
+    }
+    Ok(trimmed)
+}
+
 /// Marks draft pull request `url` ready for review (`gh pr ready`).
 ///
 /// # Errors
 ///
-/// [`Error::GitHub`] when `gh` fails.
+/// [`Error::BadRequest`] when `url` is not a valid PR target, or [`Error::GitHub`] when `gh` fails.
 pub(crate) fn pr_ready(program: &Path, dir: &Path, search_path: &OsStr, url: &str) -> Result<()> {
-    let args = ["pr", "ready", url];
+    let target = validate_pr_target(url)?;
+    let args = ["pr", "ready", target];
     drop(run(program, dir, search_path, &args, None)?);
     Ok(())
 }
@@ -513,7 +546,7 @@ pub(crate) fn pr_ready(program: &Path, dir: &Path, search_path: &OsStr, url: &st
 ///
 /// # Errors
 ///
-/// [`Error::GitHub`] when `gh` fails.
+/// [`Error::BadRequest`] when `url` is not a valid PR target, or [`Error::GitHub`] when `gh` fails.
 pub(crate) fn pr_merge(
     program: &Path,
     dir: &Path,
@@ -521,7 +554,8 @@ pub(crate) fn pr_merge(
     url: &str,
     method: MergeMethod,
 ) -> Result<()> {
-    let args = ["pr", "merge", url, method.cli_flag()];
+    let target = validate_pr_target(url)?;
+    let args = ["pr", "merge", target, method.cli_flag()];
     drop(run(program, dir, search_path, &args, None)?);
     Ok(())
 }
@@ -538,14 +572,7 @@ pub(crate) fn pr_checks(
     search_path: &OsStr,
     target: &str,
 ) -> Result<Vec<GhCheck>> {
-    let trimmed = target.trim();
-    let valid_num = trimmed.parse::<u64>().is_ok_and(|n| n >= 1);
-    let valid_url = trimmed.starts_with("https://") && trimmed.contains("/pull/");
-    if trimmed.starts_with('-') || (!valid_num && !valid_url) {
-        return Err(Error::BadRequest(format!(
-            "invalid PR target {target:?}: expected a positive PR number or https://.../pull/<n> URL"
-        )));
-    }
+    let trimmed = validate_pr_target(target)?;
     let args = ["pr", "view", trimmed, "--json", "statusCheckRollup"];
     let stdout = run(program, dir, search_path, &args, None)?;
     let val: Value = serde_json::from_str(&stdout).map_err(|error| Error::GitHub {

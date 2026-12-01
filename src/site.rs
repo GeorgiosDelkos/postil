@@ -1541,22 +1541,39 @@ impl Site {
         let mut items = Vec::new();
         let mut seen_repos = std::collections::HashSet::new();
         let mut push_pipelines =
-            |repo_path: &str, repo_name: &str, pipes: Vec<crate::run::pipeline::PipelineRun>| {
+            |repo: &Repo,
+             repo_path: &str,
+             repo_name: &str,
+             pipes: Vec<crate::run::pipeline::PipelineRun>| {
+                let threads: std::collections::HashMap<String, crate::thread::Thread> =
+                    crate::thread::all(repo)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|t| (t.id.clone(), t))
+                        .collect();
                 for p in pipes {
-                    if matches!(
-                        p.status,
-                        crate::run::pipeline::PipelineStatus::AwaitingGate
-                            | crate::run::pipeline::PipelineStatus::Failed
-                    ) {
+                    let kind = match p.status {
+                        crate::run::pipeline::PipelineStatus::AwaitingGate => Some("planGate"),
+                        crate::run::pipeline::PipelineStatus::Failed => Some("pipelineFailed"),
+                        crate::run::pipeline::PipelineStatus::Completed => match p.kind {
+                            crate::lane::WorkKind::Issue => {
+                                let open_without_pr = threads.get(&p.id).is_some_and(|t| {
+                                    t.state == crate::thread::State::Open
+                                        && t.pull_request.is_none()
+                                });
+                                open_without_pr.then_some("issueReadyForPr")
+                            }
+                            crate::lane::WorkKind::PullRequest => (!p.writable_pr
+                                && p.pr_review_submitted.is_none())
+                            .then_some("prReviewReady"),
+                        },
+                        _ => None,
+                    };
+                    if let Some(kind) = kind {
                         items.push(InboxItem {
                             repo_path: repo_path.to_owned(),
                             repo_name: repo_name.to_owned(),
-                            kind: if p.status == crate::run::pipeline::PipelineStatus::AwaitingGate
-                            {
-                                "planGate"
-                            } else {
-                                "pipelineFailed"
-                            },
+                            kind,
                             id: p.id,
                             title: format!("#{} {}", p.number, p.title),
                             status: format!("{:?}", p.status),
@@ -1572,7 +1589,12 @@ impl Site {
         {
             let root = project.repo.root().to_string_lossy().into_owned();
             seen_repos.insert(root.clone());
-            push_pipelines(&root, &project.repo.name(), project.runner.pipelines());
+            push_pipelines(
+                &project.repo,
+                &root,
+                &project.repo.name(),
+                project.runner.pipelines(),
+            );
         }
         {
             let bg = self
@@ -1582,7 +1604,12 @@ impl Site {
             for project in bg.values() {
                 let root = project.repo.root().to_string_lossy().into_owned();
                 if seen_repos.insert(root.clone()) {
-                    push_pipelines(&root, &project.repo.name(), project.runner.pipelines());
+                    push_pipelines(
+                        &project.repo,
+                        &root,
+                        &project.repo.name(),
+                        project.runner.pipelines(),
+                    );
                 }
             }
         }
@@ -1596,7 +1623,7 @@ impl Site {
                     continue;
                 }
                 let pipes = crate::run::pipeline::read_pipelines_summary(&opened.pipelines_file());
-                push_pipelines(&canonical, &repo.name, pipes);
+                push_pipelines(&opened, &canonical, &repo.name, pipes);
             }
         }
         items
@@ -2405,6 +2432,16 @@ impl Site {
                 Method::POST => json_or_error(self.submit_pr_review(body)),
                 _ => not_allowed("POST {\"number\": ..., \"verdict\": ..., ...}"),
             },
+            "/api/pr/ready" => match *method {
+                Method::POST => json_or_error(self.pr_mark_ready(body)),
+                _ => not_allowed("POST {\"target\": \"<pr-url-or-number>\", \"repo\"?: \"...\"}"),
+            },
+            "/api/pr/merge" => match *method {
+                Method::POST => json_or_error(self.pr_merge_direct(body)),
+                _ => not_allowed(
+                    "POST {\"target\": \"<pr-url-or-number>\", \"method\"?: \"squash\"}",
+                ),
+            },
             "/api/pr/diff" => match *method {
                 Method::GET => json_or_error(self.pr_diff_detail(query)),
                 _ => not_allowed("GET ?number=<n>"),
@@ -2451,8 +2488,17 @@ impl Site {
                 )));
             }
         };
+        let writable_pr = matches!(
+            query_value(query, "writablePr").as_deref(),
+            Some("1" | "true")
+        );
+        let stage_kind = if kind == WorkKind::PullRequest && writable_pr {
+            WorkKind::Issue
+        } else {
+            kind
+        };
         let settings = self.current_settings();
-        let stages = lane::resolve_stages(&settings, lane, kind)?;
+        let stages = lane::resolve_stages(&settings, lane, stage_kind)?;
         Ok(to_json(&serde_json::json!({
             "lane": lane,
             "kind": kind,
@@ -2487,6 +2533,12 @@ impl Site {
             }
             if request.head_branch.is_none() {
                 request.head_branch = cached.head_ref;
+            }
+            if request.head_oid.is_none() {
+                request.head_oid = cached.head_oid;
+            }
+            if request.is_draft.is_none() && request.kind == WorkKind::PullRequest {
+                request.is_draft = Some(cached.is_draft);
             }
         }
         if !use_memory {
@@ -2529,7 +2581,9 @@ impl Site {
             _ => false,
         };
         if target_is_open {
-            self.runner()?.stop_pipeline(&request.pipeline);
+            let runner = self.runner()?;
+            runner.stop_pipeline(&request.pipeline);
+            drop(runner.end_thread(&request.pipeline, Ending::Discard));
             return Ok(to_json(&self.hub_view()));
         }
         let Some(repo_path) = request.repo.as_deref() else {
@@ -2542,6 +2596,11 @@ impl Site {
                 .unwrap_or_else(PoisonError::into_inner);
             if let Some(project) = bg.get(&canonical_req) {
                 project.runner.stop_pipeline(&request.pipeline);
+                drop(
+                    project
+                        .runner
+                        .end_thread(&request.pipeline, Ending::Discard),
+                );
                 drop(bg);
                 return Ok(to_json(&self.hub_view()));
             }
@@ -2595,6 +2654,58 @@ impl Site {
         let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
         let comments = crate::github::pr_comments(&gh, repo.root(), &search_path, number);
         Ok(to_json(&comments))
+    }
+
+    fn pr_mark_ready(&self, body: &[u8]) -> Result<Vec<u8>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct PrReadyBody {
+            target: String,
+            #[serde(default)]
+            repo: Option<String>,
+        }
+        let request: PrReadyBody = parse_body(body, Error::BadRequest)?;
+        let target = request.target.trim();
+        if target.is_empty() {
+            return Err(Error::BadRequest("target must not be empty".to_owned()));
+        }
+        let repo_root = match request.repo.as_deref() {
+            Some(path) if !path.trim().is_empty() => {
+                Repo::open(Path::new(path))?.root().to_path_buf()
+            }
+            _ => self.repo()?.root().to_path_buf(),
+        };
+        let search_path = self.agents.wait();
+        let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
+        crate::github::pr_ready(&gh, &repo_root, &search_path, target)?;
+        Ok(to_json(&serde_json::json!({ "ok": true })))
+    }
+
+    fn pr_merge_direct(&self, body: &[u8]) -> Result<Vec<u8>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct PrMergeBody {
+            target: String,
+            #[serde(default)]
+            method: crate::github::MergeMethod,
+            #[serde(default)]
+            repo: Option<String>,
+        }
+        let request: PrMergeBody = parse_body(body, Error::BadRequest)?;
+        let target = request.target.trim();
+        if target.is_empty() {
+            return Err(Error::BadRequest("target must not be empty".to_owned()));
+        }
+        let repo_root = match request.repo.as_deref() {
+            Some(path) if !path.trim().is_empty() => {
+                Repo::open(Path::new(path))?.root().to_path_buf()
+            }
+            _ => self.repo()?.root().to_path_buf(),
+        };
+        let search_path = self.agents.wait();
+        let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
+        crate::github::pr_merge(&gh, &repo_root, &search_path, target, request.method)?;
+        Ok(to_json(&serde_json::json!({ "ok": true })))
     }
 
     fn get_pr_draft_comments(&self, query: &str) -> Result<Vec<u8>> {

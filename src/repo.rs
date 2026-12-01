@@ -843,7 +843,22 @@ impl Repo {
         branch: &str,
         search_path: &OsStr,
     ) -> Result<()> {
-        let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+        self.push_branch_to(remote, branch, branch, search_path)
+    }
+
+    /// Pushes local `local_branch` to `remote`'s `remote_branch` (strict fast-forward).
+    ///
+    /// # Errors
+    ///
+    /// The git error, such as a non-fast-forward rejection or missing credential.
+    pub(crate) fn push_branch_to(
+        &self,
+        remote: &str,
+        local_branch: &str,
+        remote_branch: &str,
+        search_path: &OsStr,
+    ) -> Result<()> {
+        let refspec = format!("refs/heads/{local_branch}:refs/heads/{remote_branch}");
         let args = ["push", "--quiet", remote, refspec.as_str()].map(OsStr::new);
         let mut command = git_command(&self.root, Search::Here);
         command.args(args).env("PATH", search_path);

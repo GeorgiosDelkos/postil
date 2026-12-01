@@ -492,6 +492,16 @@ export function runsView({
     }
 
     // Pipelines section
+    const pipelineRunIds = new Set();
+    for (const p of pipelineGate.pipelines()) {
+      pipelineRunIds.add(p.id);
+      for (const st of p.stages ?? []) {
+        if (st.runId) pipelineRunIds.add(st.runId);
+      }
+      for (const hid of p.historyRunIds ?? []) {
+        pipelineRunIds.add(hid);
+      }
+    }
     if (filtered.pipelines.length > 0) {
       children.push(el("div", "runs-section-head", `Pipelines · ${filtered.pipelines.length}`));
       for (const pipeline of filtered.pipelines) {
@@ -499,10 +509,11 @@ export function runsView({
       }
     }
 
-    // Run threads section
-    if (filtered.threads.length > 0) {
-      children.push(el("div", "runs-section-head", `Run Threads · ${filtered.threads.length}`));
-      for (const thread of filtered.threads) {
+    // Run threads section (exclude threads already represented in Pipelines)
+    const standaloneThreads = filtered.threads.filter((t) => !pipelineRunIds.has(t.id));
+    if (standaloneThreads.length > 0) {
+      children.push(el("div", "runs-section-head", `Run Threads · ${standaloneThreads.length}`));
+      for (const thread of standaloneThreads) {
         children.push(renderThreadCard(thread));
       }
     }
@@ -710,7 +721,7 @@ export function runsView({
     if (ui.selected.kind === "pipeline") {
       const pipeline = pipelines.find((p) => p.id === ui.selected.id);
       if (!pipeline) return;
-      renderPipelineDetail(pipeline);
+      renderPipelineDetail(pipeline, knownViews);
       return;
     }
 
@@ -760,8 +771,37 @@ export function runsView({
     }
   }
 
-  function renderPipelineDetail(pipeline) {
+  function renderPipelineDetail(pipeline, knownViews = []) {
     const { detailHeader, detailBody, detailFooter } = ui.dom;
+    const record = runs.thread(pipeline.id);
+    const busyReason =
+      runs.busyThread(pipeline.id) ||
+      (pipeline.status === "running" ? "Pipeline is running…" : null);
+    const busy = Boolean(busyReason);
+    const lastStageWithRun = [...(pipeline.stages ?? [])].reverse().find((s) => s.runId);
+    const tailId = lastStageWithRun?.runId ?? pipeline.id;
+    const tailChain = knownViews.length ? threadOf(tailId, knownViews) : [];
+    const followUpTurns = tailChain.slice(1);
+    const root = runs.byId(pipeline.id) ?? {
+      id: pipeline.id,
+      agent: pipeline.stages?.[0]?.agent ?? "agent",
+      readOnly: record?.mode === "read",
+    };
+    const latest = tailChain.at(-1) ?? runs.byId(tailId) ?? root;
+    const extras = ui.prExtras.get(pipeline.id);
+    const extrasSig = extras
+      ? [
+          extras.checksOpen,
+          extras.checksLoading,
+          extras.checksError,
+          extras.checks?.length ?? null,
+          extras.commentsOpen,
+          extras.commentsLoading,
+          extras.commentsError,
+          extras.comments?.length ?? null,
+          extras.actionBusy,
+        ]
+      : null;
     const sig = JSON.stringify([
       "pipeline",
       pipeline.id,
@@ -772,6 +812,12 @@ export function runsView({
       pipeline.findings,
       pipeline.prReviewSubmitted,
       ui.gateBusy,
+      record,
+      busyReason,
+      latest?.id ?? null,
+      followUpTurns.length ? threadKey(followUpTurns) : null,
+      extrasSig,
+      ui.followSending.has(pipeline.id),
     ]);
     if (sig === ui.detailDigest) return;
     ui.detailDigest = sig;
@@ -805,7 +851,7 @@ export function runsView({
       });
       actions.append(retryBtn);
     }
-    if (pipeline.kind === "issue" && pipeline.implementRunId) {
+    if ((pipeline.kind === "issue" || pipeline.writablePr) && pipeline.implementRunId) {
       const lastStageWithRun = [...(pipeline.stages ?? [])]
         .reverse()
         .find((s) => s.runId && !s.readOnly);
@@ -815,18 +861,34 @@ export function runsView({
       diffBtn.addEventListener("click", () => showChanges(pipeline.implementRunId, toId));
       actions.append(diffBtn);
     }
-    if (pipeline.kind === "pullRequest") {
+    if (pipeline.kind === "pullRequest" && !pipeline.writablePr) {
       const prBtn = el("button", "button primary", "PR Review & Submit");
       prBtn.type = "button";
       prBtn.addEventListener("click", () => openPrReview(pipeline));
       actions.append(prBtn);
     }
     detailHeader.replaceChildren(titleGroup, actions);
-    detailFooter.hidden = true;
-    ui.followBox = null;
-    detailFooter.replaceChildren();
+
+    const canFollowUp =
+      record &&
+      record.mode !== "read" &&
+      (record.state === "open" || record.state === "evicted") &&
+      pipeline.status === "completed";
+    if (canFollowUp) {
+      detailFooter.hidden = false;
+      renderFollowUpFooter(root, latest, busyReason);
+    } else {
+      detailFooter.hidden = true;
+      ui.followBox = null;
+      detailFooter.replaceChildren();
+    }
 
     const sections = [];
+
+    // Worktree / PR shipping bar for writable pipelines (Issue pipelines and writable PR pipelines)
+    if (record && record.mode !== "read") {
+      sections.push(renderThreadBar(root, latest, record, busy));
+    }
 
     // Stages breakdown
     const stagesSec = el("section", "runs-detail-section");
@@ -884,6 +946,11 @@ export function runsView({
       }
       findSec.append(list);
       sections.push(findSec);
+    }
+
+    // Follow-up turns (manual follow-ups, CI fixes, PR comment fixes) sent after pipeline stages
+    for (let i = 0; i < followUpTurns.length; i++) {
+      sections.push(renderTurnSection(followUpTurns[i], i + 1));
     }
 
     detailBody.replaceChildren(...sections);
@@ -1417,7 +1484,8 @@ export function runsView({
     }
 
     const btns = el("div", "runs-thread-actions");
-    if (record.state === "open") {
+    const isReadOnly = Boolean(root.readOnly || record.mode === "read");
+    if (record.state === "open" && !isReadOnly) {
       const applyBtn = el("button", "button primary", "Apply");
       applyBtn.type = "button";
       applyBtn.disabled = actionsDisabled;
@@ -1507,6 +1575,16 @@ export function runsView({
           );
           btns.append(commentsBtn);
         }
+
+        const refreshPrBtn = el("button", "button", "Refresh PR");
+        refreshPrBtn.type = "button";
+        refreshPrBtn.title = "Refresh PR state and draft status from GitHub";
+        refreshPrBtn.disabled = actionsDisabled;
+        refreshPrBtn.addEventListener(
+          "click",
+          () => void runThreadPrAction(root.id, "api/thread/pr/state", { thread: root.id }),
+        );
+        btns.append(refreshPrBtn);
       }
 
       const discardLabel =

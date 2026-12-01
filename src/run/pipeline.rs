@@ -159,6 +159,10 @@ pub(crate) struct PipelineRun {
     pub(crate) history_run_ids: Vec<String>,
     #[serde(default)]
     pub(crate) pr_review_submitted: Option<PrSubmitted>,
+    /// True when a `PullRequest` pipeline runs in writable "Fix & Ready" mode on the PR's head
+    /// branch rather than read-only review mode.
+    #[serde(default)]
+    pub(crate) writable_pr: bool,
     /// PID of the Postil process that launched/owns this pipeline, used by `read_pipelines` to
     /// distinguish a pipeline still running in another window from one stranded by a crash.
     #[serde(default)]
@@ -256,6 +260,16 @@ pub(crate) struct StartPipelineRequest {
     pub(crate) human_gate: Option<bool>,
     #[serde(default)]
     pub(crate) memories: Vec<HubMemoryHit>,
+    /// When true on `WorkKind::PullRequest`, launches a writable worktree attached to the PR's
+    /// head branch so agents can fix CI/comments and push updates to make the PR ready.
+    #[serde(default)]
+    pub(crate) writable_pr: bool,
+    /// Whether the target PR is currently a draft on GitHub (hydrated from Hub cache).
+    #[serde(default)]
+    pub(crate) is_draft: Option<bool>,
+    /// Optional focus instructions (e.g. failing CI summary or review goals) for writable PR runs.
+    #[serde(default)]
+    pub(crate) extra_instructions: Option<String>,
 }
 
 /// Request payload to approve a paused Hard Lane Plan Gate (`POST /api/lane/gate/approve`).
@@ -559,7 +573,7 @@ fn apply_stage_output(
             }
         }
         StageKind::ReviewJudge => {
-            if pipeline.kind == WorkKind::PullRequest {
+            if pipeline.kind == WorkKind::PullRequest && !pipeline.writable_pr {
                 let verdicts = lane::parse_pr_verdicts(reply_text);
                 if !verdicts.is_empty() {
                     pipeline.findings.retain(|f| {
@@ -640,6 +654,31 @@ impl Runner {
                     .any(|st| st.run_id.as_deref() == Some(run_id))
             {
                 return Some(p.id.clone());
+            }
+        }
+        None
+    }
+
+    /// Concise git commit subject for a pipeline stage run (e.g. `Issue #42 — Implement`),
+    /// avoiding dumping multi-KB agent prompts into git history.
+    pub(super) fn pipeline_commit_label(&self, run_id: &str) -> Option<String> {
+        let guard = lock(&self.pipelines);
+        for p in guard.values() {
+            if let Some(st) = p
+                .stages
+                .iter()
+                .find(|st| st.run_id.as_deref() == Some(run_id))
+            {
+                let kind = match p.kind {
+                    WorkKind::Issue => "Issue",
+                    WorkKind::PullRequest => "PR",
+                };
+                return Some(format!(
+                    "{kind} #{} — {} ({})",
+                    p.number,
+                    st.label,
+                    p.title.trim()
+                ));
             }
         }
         None
@@ -748,8 +787,13 @@ impl Runner {
             },
             other => other,
         };
+        let stage_kind = if request.kind == WorkKind::PullRequest && request.writable_pr {
+            WorkKind::Issue
+        } else {
+            request.kind
+        };
         let mut resolved: Vec<ResolvedStage> =
-            lane::resolve_stages(settings, template_lane, request.kind)?;
+            lane::resolve_stages(settings, template_lane, stage_kind)?;
         if !request.stage_overrides.is_empty() {
             if request.stage_overrides.len() != resolved.len() {
                 return Err(Error::BadRequest(format!(
@@ -799,10 +843,12 @@ impl Runner {
                         .fetch_pr_head(&remote, request.number, &search_path)
                         .ok()
                 });
-            let fork = match &resolved_pr_head {
-                Some(oid) => oid.clone(),
-                None => self.repo.head()?.ok_or(Error::NoCommit)?,
-            };
+            let fork = resolved_pr_head.clone().ok_or_else(|| {
+                Error::BadRequest(format!(
+                    "could not resolve or fetch PR #{} head commit from the git remote",
+                    request.number
+                ))
+            })?;
             let recorded_oid = resolved_pr_head.or(request.head_oid);
             (Some(diff), recorded_oid, fork)
         } else {
@@ -854,6 +900,22 @@ impl Runner {
             })
             .collect();
 
+        let writable_pr = request.kind == WorkKind::PullRequest && request.writable_pr;
+        if writable_pr
+            && request
+                .head_branch
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+        {
+            return Err(Error::BadRequest(format!(
+                "PR #{} is missing a head branch name; sync Hub before launching writable Fix & Ready mode",
+                request.number
+            )));
+        }
+        let pr_url_for_thread = request.url.clone();
+        let pr_head_branch_for_thread = request.head_branch.clone();
+        let pr_is_draft_for_thread = request.is_draft;
+        let pr_head_oid_for_thread = head_oid.clone();
         let mut draft = PipelineRun {
             id: String::new(),
             lane: request.lane,
@@ -876,12 +938,13 @@ impl Runner {
             plan_reply: None,
             plan_judge: None,
             accepted_proposals: Vec::new(),
-            extra_instructions: None,
+            extra_instructions: request.extra_instructions,
             findings: Vec::new(),
             memories,
             implement_run_id: None,
             history_run_ids: Vec::new(),
             pr_review_submitted: None,
+            writable_pr,
             owner_pid: Some(std::process::id()),
             created_at: now_secs(),
         };
@@ -893,6 +956,7 @@ impl Runner {
             .expect("pipeline always has at least one stage");
         let thread_mode = match draft.kind {
             WorkKind::Issue => Mode::Work,
+            WorkKind::PullRequest if draft.writable_pr => Mode::Work,
             WorkKind::PullRequest => Mode::Read,
         };
         let thread_title = match draft.kind {
@@ -900,8 +964,13 @@ impl Runner {
             WorkKind::PullRequest => format!("pr-{} {}", draft.number, draft.title),
         };
         let stage_read_only = first_stage.read_only;
+        let skill_kind = if draft.writable_pr {
+            WorkKind::Issue
+        } else {
+            draft.kind
+        };
         let skill_task = Some(skills::for_pipeline_stage(
-            draft.kind,
+            skill_kind,
             first_stage.kind,
             stage_read_only,
         ));
@@ -953,6 +1022,21 @@ impl Runner {
                 save_pipelines(&self.repo.pipelines_file(), &map);
             }
             return Err(error);
+        }
+
+        if writable_pr
+            && let Some(root_id) = &registered_id
+            && !pr_url_for_thread.is_empty()
+        {
+            drop(crate::thread::update(&self.repo, root_id, |stored| {
+                stored.pull_request = Some(crate::thread::PullRequest {
+                    url: pr_url_for_thread.clone(),
+                    state: crate::thread::PullState::Open,
+                    is_draft: pr_is_draft_for_thread,
+                    last_pushed: pr_head_oid_for_thread.clone(),
+                    target_ref: pr_head_branch_for_thread.clone(),
+                });
+            }));
         }
 
         (self.notify)();
@@ -1221,7 +1305,7 @@ impl Runner {
             (state.header.id.clone(), state.reply())
         };
 
-        let next_step: Option<usize> = {
+        let (next_step, cleanup_read_only): (Option<usize>, bool) = {
             let mut map = lock(&self.pipelines);
             let Some(pipeline) = map.get_mut(thread_id) else {
                 return;
@@ -1268,9 +1352,9 @@ impl Runner {
             }
 
             let mut next = current + 1;
-            // Skip write-capable Final Judge & Fixer for Issues when reviewers found zero issues.
+            // Skip write-capable Final Judge & Fixer when reviewers found zero issues.
             if next < pipeline.stages.len()
-                && pipeline.kind == WorkKind::Issue
+                && (pipeline.kind == WorkKind::Issue || pipeline.writable_pr)
                 && pipeline.stages[next].kind == StageKind::ReviewJudge
                 && pipeline.findings.is_empty()
             {
@@ -1279,15 +1363,26 @@ impl Runner {
             }
             if next >= pipeline.stages.len() {
                 pipeline.status = PipelineStatus::Completed;
+                let all_read_only = pipeline.stages.iter().all(|s| s.read_only);
                 save_pipelines(&self.repo.pipelines_file(), &map);
-                (self.notify)();
-                return;
+                (None, all_read_only)
+            } else {
+                pipeline.current_stage = next;
+                pipeline.stages[next].status = StageStatus::Running;
+                save_pipelines(&self.repo.pipelines_file(), &map);
+                (Some(next), false)
             }
-            pipeline.current_stage = next;
-            pipeline.stages[next].status = StageStatus::Running;
-            save_pipelines(&self.repo.pipelines_file(), &map);
-            Some(next)
         };
+
+        if cleanup_read_only {
+            drop(self.end_thread(thread_id, crate::run::Ending::Discard));
+            (self.notify)();
+            return;
+        }
+        if next_step.is_none() {
+            (self.notify)();
+            return;
+        }
 
         if let Some(next_index) = next_step
             && let Err(error) = self.launch_next_pipeline_stage(thread_id, next_index, None)
@@ -1329,8 +1424,13 @@ impl Runner {
             TeamMemory::Off
         };
         let stage_read_only = stage.read_only;
+        let skill_kind = if pipeline.writable_pr {
+            WorkKind::Issue
+        } else {
+            pipeline.kind
+        };
         let skill_task = Some(skills::for_pipeline_stage(
-            pipeline.kind,
+            skill_kind,
             stage.kind,
             stage_read_only,
         ));
@@ -1344,7 +1444,7 @@ impl Runner {
             review_recall: None,
             stage_read_only,
             skill_task,
-            place: Place::Open(record),
+            place: Place::Open(Box::new(record)),
         };
 
         // Record `stage.run_id` inside `launch`'s content closure (before `start()` spawns the
@@ -1399,7 +1499,12 @@ impl Runner {
         let task = pipeline.task_context();
         let mem_block = pipeline.memory_block();
         let stage = &pipeline.stages[stage_index];
-        let base = match (pipeline.kind, stage.kind) {
+        let effective_kind = if pipeline.writable_pr {
+            WorkKind::Issue
+        } else {
+            pipeline.kind
+        };
+        let base = match (effective_kind, stage.kind) {
             (WorkKind::Issue, StageKind::Plan) => {
                 lane::plan_prompt(&task, &mem_block, revision_feedback)
             }
@@ -1440,7 +1545,7 @@ impl Runner {
             ) => lane::pr_synthesis_prompt(&task, &mem_block, &pipeline.findings),
         };
         let (skill_task, access) =
-            skills::for_pipeline_stage(pipeline.kind, stage.kind, stage.read_only);
+            skills::for_pipeline_stage(effective_kind, stage.kind, stage.read_only);
         skills::apply_to_prompt(&base, &stage.agent, skill_task, access, None)
     }
 

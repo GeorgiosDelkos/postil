@@ -284,6 +284,7 @@ export function hubView({
     ui.selectedKey = itemKey(item);
     ui.chosenLane = item.recommendedLane;
     ui.baseLane = item.recommendedLane;
+    ui.prMode = "review";
     ui.customStages = null;
     ui.humanGate = settingsView?.settings?.lanes?.hardHumanGate ?? true;
     ui.stagePreviewKey = null;
@@ -292,16 +293,18 @@ export function hubView({
     render();
   }
 
-  async function fetchStagePreview(lane, kind) {
+  async function fetchStagePreview(lane, kind, writablePr = false) {
     const previewLane = lane === "custom" ? (ui.baseLane ?? "middle") : lane;
-    const key = `${previewLane}:${kind}`;
+    const modeTag = kind === "pullRequest" && writablePr ? "fix" : "review";
+    const key = `${previewLane}:${kind}:${modeTag}`;
     if (ui.stagePreviewKey === key && (ui.stagePreview || ui.stagePreviewError)) return;
     ui.stagePreviewKey = key;
     ui.stagePreview = null;
     ui.stagePreviewError = null;
     try {
+      const extra = kind === "pullRequest" && writablePr ? "&writablePr=true" : "";
       const reply = await fetchJson(
-        `api/lanes/preview?lane=${encodeURIComponent(previewLane)}&kind=${encodeURIComponent(kind)}`,
+        `api/lanes/preview?lane=${encodeURIComponent(previewLane)}&kind=${encodeURIComponent(kind)}${extra}`,
       );
       if (ui.stagePreviewKey !== key) return;
       ui.stagePreview = reply;
@@ -361,12 +364,13 @@ export function hubView({
     }
   }
 
-  async function startSelected(item, lane) {
+  async function startSelected(item, lane, extraInstructions = null) {
     if (ui.launching) return;
     ui.launching = true;
     render();
     try {
       const stages = activeStages();
+      const writablePr = item.kind === "pullRequest" && ui.prMode === "fix";
       const hasPlanJudge =
         lane === "hard" ||
         (lane === "custom" && Boolean(stages?.some((s) => s.kind === "planJudge")));
@@ -384,7 +388,12 @@ export function hubView({
         headOid: item.headOid ?? null,
         humanGate: hasPlanJudge ? ui.humanGate : false,
         memories: item.memories ?? [],
+        writablePr,
+        isDraft: item.kind === "pullRequest" ? Boolean(item.isDraft) : null,
       };
+      if (extraInstructions) {
+        payload.extraInstructions = extraInstructions;
+      }
       if (lane === "custom") {
         payload.baseLane = ui.baseLane ?? "middle";
         if (ui.customStages?.length) {
@@ -400,6 +409,27 @@ export function hubView({
     } finally {
       ui.launching = false;
       render();
+    }
+  }
+
+  async function markHubPrReady(item, button) {
+    button.disabled = true;
+    const prev = button.textContent;
+    button.textContent = "Marking ready…";
+    try {
+      await fetchJson("api/pr/ready", {
+        method: "POST",
+        body: JSON.stringify({
+          target: item.url || String(item.number),
+          repo: item.repoPath,
+        }),
+      });
+      await load({ sync: true });
+    } catch (error) {
+      onError(String(error?.message ?? error));
+    } finally {
+      button.disabled = false;
+      button.textContent = prev;
     }
   }
 
@@ -828,7 +858,11 @@ export function hubView({
       }
       const lane = ui.chosenLane ?? selected.recommendedLane;
       if (!isPipelineActive(selected.pipeline)) {
-        void fetchStagePreview(lane, selected.kind);
+        void fetchStagePreview(
+          lane,
+          selected.kind,
+          selected.kind === "pullRequest" && ui.prMode === "fix",
+        );
       }
     }
 
@@ -1119,16 +1153,33 @@ export function hubView({
             badges.append(runPill);
           } else {
             if (pipe) {
-              const histPill = el(
-                "button",
-                `hub-run-pill status-${pipe.status}`,
-                `${pipe.id} · ${pipelineStatusLabel(pipe.status)}`,
-              );
+              const pr = pipe.pullRequest;
+              const prNum = pr?.url?.match(/\/pull\/(\d+)/)?.[1] ?? null;
+              let pillLabel = `${pipe.id} · ${pipelineStatusLabel(pipe.status)}`;
+              if (pr) {
+                const draftSuffix = pr.state === "open" && pr.isDraft ? " · draft" : "";
+                pillLabel = `${prNum ? `PR #${prNum}` : "PR"} · ${pr.state}${draftSuffix}`;
+              } else if (
+                pipe.status === "completed" &&
+                item.kind === "issue" &&
+                pipe.threadState === "open"
+              ) {
+                pillLabel = `${pipe.id} · Ready for PR`;
+              } else if (
+                pipe.status === "completed" &&
+                item.kind === "pullRequest" &&
+                !pipe.writablePr
+              ) {
+                pillLabel = pipe.prReviewSubmitted
+                  ? `${pipe.id} · Reviewed`
+                  : `${pipe.id} · Ready to Submit`;
+              }
+              const histPill = el("button", `hub-run-pill status-${pipe.status}`, pillLabel);
               histPill.type = "button";
               histPill.title = `View ${pipe.id} (${pipelineStatusLabel(pipe.status)})`;
               histPill.addEventListener("click", (event) => {
                 event.stopPropagation();
-                goToPipeline(item.repoPath, pipe.id, pipe.activeRunId ?? pipe.id);
+                goToPipeline(item.repoPath, pipe.id, null);
               });
               badges.append(histPill);
             }
@@ -1284,38 +1335,86 @@ export function hubView({
     frag.append(metaLine, titleEl, signals);
 
     // Structured CI Checks on Pull Requests
-    if (item.kind === "pullRequest" && item.checks?.length) {
+    if (item.kind === "pullRequest" && (item.checks?.length || item.isDraft)) {
       const ciSec = el("div", "hub-insp-section");
-      ciSec.append(el("div", "hub-subhead", `CI Checks (${item.checks.length})`));
-      const ciList = el("div", "runs-findings-list");
-      for (const chk of item.checks) {
-        const stateText = chk.conclusion || chk.status || "PENDING";
-        const upper = stateText.toUpperCase();
-        const chkTone =
+      const ciHead = el("div", "hub-eval-head");
+      ciHead.append(
+        el(
+          "div",
+          "hub-subhead",
+          item.checks?.length ? `CI Checks (${item.checks.length})` : "Pull Request Readiness",
+        ),
+      );
+      const failingChecks = (item.checks ?? []).filter((chk) => {
+        const upper = (chk.conclusion || chk.status || "").toUpperCase();
+        return (
           upper === "FAILURE" ||
           upper === "ERROR" ||
           upper === "TIMED_OUT" ||
           upper === "CANCELLED" ||
           upper === "STARTUP_FAILURE"
-            ? "failed"
-            : upper === "SUCCESS" || upper === "NEUTRAL" || upper === "SKIPPED"
-              ? "done"
-              : "working";
-        const row = el("div", "hub-mem-hit");
-        row.append(
-          el("span", `run-entry-status tone-${chkTone}`, stateText.toLowerCase()),
-          el("span", "", chk.workflowName ? `${chk.workflowName} / ${chk.name}` : chk.name),
         );
-        if (chk.detailsUrl) {
-          const link = el("a", "md-link", "Log ↗");
-          link.href = chk.detailsUrl;
-          link.rel = "noopener noreferrer";
-          link.style.marginLeft = "auto";
-          row.append(link);
-        }
-        ciList.append(row);
+      });
+      const quickBar = el("div", "runs-thread-actions");
+      if (failingChecks.length > 0 && !activePipe) {
+        const fixCiBtn = el("button", "button primary", "Fix Failing CI with Agent");
+        fixCiBtn.type = "button";
+        fixCiBtn.disabled = ui.launching;
+        fixCiBtn.addEventListener("click", () => {
+          ui.prMode = "fix";
+          const summary = failingChecks
+            .map(
+              (c) =>
+                `- ${c.workflowName ? `${c.workflowName} / ` : ""}${c.name}: ${c.conclusion || c.status}`,
+            )
+            .join("\n");
+          void startSelected(
+            item,
+            "easy",
+            `Fix the failing CI checks on PR #${item.number}:\n${summary}\n\nVerify locally with tests/lints so the PR is ready to merge.`,
+          );
+        });
+        quickBar.append(fixCiBtn);
       }
-      ciSec.append(ciList);
+      if (item.isDraft) {
+        const readyBtn = el("button", "button", "Mark Ready for Review");
+        readyBtn.type = "button";
+        readyBtn.addEventListener("click", () => void markHubPrReady(item, readyBtn));
+        quickBar.append(readyBtn);
+      }
+      if (quickBar.childElementCount > 0) ciHead.append(quickBar);
+      ciSec.append(ciHead);
+      if (item.checks?.length) {
+        const ciList = el("div", "runs-findings-list");
+        for (const chk of item.checks) {
+          const stateText = chk.conclusion || chk.status || "PENDING";
+          const upper = stateText.toUpperCase();
+          const chkTone =
+            upper === "FAILURE" ||
+            upper === "ERROR" ||
+            upper === "TIMED_OUT" ||
+            upper === "CANCELLED" ||
+            upper === "STARTUP_FAILURE"
+              ? "failed"
+              : upper === "SUCCESS" || upper === "NEUTRAL" || upper === "SKIPPED"
+                ? "done"
+                : "working";
+          const row = el("div", "hub-mem-hit");
+          row.append(
+            el("span", `run-entry-status tone-${chkTone}`, stateText.toLowerCase()),
+            el("span", "", chk.workflowName ? `${chk.workflowName} / ${chk.name}` : chk.name),
+          );
+          if (chk.detailsUrl) {
+            const link = el("a", "md-link", "Log ↗");
+            link.href = chk.detailsUrl;
+            link.rel = "noopener noreferrer";
+            link.style.marginLeft = "auto";
+            row.append(link);
+          }
+          ciList.append(row);
+        }
+        ciSec.append(ciList);
+      }
       frag.append(ciSec);
     }
 
@@ -1457,19 +1556,82 @@ export function hubView({
         const lastSec = el("div", "hub-insp-section");
         const lastCard = el("div", `hub-last-run status-${pipe.status}`);
         const lastText = el("div", "hub-last-run-info");
-        lastText.append(
-          el("span", "hub-last-run-id", pipe.id),
-          el("span", "", `${laneLabel(pipe.lane)} Lane · ${pipelineStatusLabel(pipe.status)}`),
+        const pr = pipe.pullRequest;
+        const prNum = pr?.url?.match(/\/pull\/(\d+)/)?.[1] ?? null;
+        let summaryText = `${laneLabel(pipe.lane)} Lane · ${pipelineStatusLabel(pipe.status)}`;
+        if (pr) {
+          const draftSuffix = pr.state === "open" && pr.isDraft ? " · draft" : "";
+          summaryText = `${laneLabel(pipe.lane)} Lane · ${prNum ? `PR #${prNum}` : "PR"} (${pr.state}${draftSuffix})`;
+        } else if (
+          pipe.status === "completed" &&
+          item.kind === "issue" &&
+          pipe.threadState === "open"
+        ) {
+          summaryText = `${laneLabel(pipe.lane)} Lane · Completed — Ready to Open PR`;
+        } else if (pipe.status === "completed" && item.kind === "pullRequest" && !pipe.writablePr) {
+          summaryText = pipe.prReviewSubmitted
+            ? `${laneLabel(pipe.lane)} Lane · Review Submitted`
+            : `${laneLabel(pipe.lane)} Lane · Completed — Ready to Submit Review`;
+        }
+        lastText.append(el("span", "hub-last-run-id", pipe.id), el("span", "", summaryText));
+        if (pr?.url) {
+          const prLink = el("a", "md-link", `${prNum ? `PR #${prNum}` : "PR"} ↗`);
+          prLink.href = pr.url;
+          prLink.rel = "noopener noreferrer";
+          lastText.append(prLink);
+        }
+        const readyForAction =
+          pipe.status === "completed" &&
+          ((item.kind === "issue" && !pr && pipe.threadState === "open") ||
+            (item.kind === "pullRequest" && !pipe.writablePr && !pipe.prReviewSubmitted));
+        const viewBtn = el(
+          "button",
+          readyForAction
+            ? "button primary hub-icon-btn hub-eval-refresh"
+            : "button hub-icon-btn hub-eval-refresh",
         );
-        const viewBtn = el("button", "button hub-icon-btn hub-eval-refresh");
         viewBtn.type = "button";
-        viewBtn.append(el("span", "", "View Run"), uiIcon("arrowRight"));
+        const btnLabel =
+          readyForAction && item.kind === "issue"
+            ? "Review & Open PR"
+            : readyForAction && item.kind === "pullRequest"
+              ? "Review & Submit"
+              : "Open Pipeline";
+        viewBtn.append(el("span", "", btnLabel), uiIcon("arrowRight"));
         viewBtn.addEventListener("click", () => {
-          goToPipeline(item.repoPath, pipe.id, pipe.activeRunId ?? pipe.id);
+          goToPipeline(item.repoPath, pipe.id, null);
         });
         lastCard.append(lastText, viewBtn);
         lastSec.append(lastCard);
         frag.append(lastSec);
+      }
+
+      // PR Mode selector (Review vs Fix & Ready)
+      if (item.kind === "pullRequest") {
+        const modeSec = el("div", "hub-insp-section");
+        modeSec.append(el("div", "hub-subhead", "PR Mode"));
+        const modeGroup = el("div", "hub-lane-picker");
+        const prModes = [
+          { id: "review", label: "Review PR (Read-Only)" },
+          { id: "fix", label: "Fix & Ready PR (Writable)" },
+        ];
+        for (const m of prModes) {
+          const active = (ui.prMode ?? "review") === m.id;
+          const opt = el("button", `hub-lane-opt${active ? " active" : ""}`, m.label);
+          opt.type = "button";
+          opt.addEventListener("click", () => {
+            if (ui.prMode === m.id) return;
+            ui.prMode = m.id;
+            ui.customStages = null;
+            ui.stagePreviewKey = null;
+            ui.stagePreview = null;
+            ui.stagePreviewError = null;
+            render();
+          });
+          modeGroup.append(opt);
+        }
+        modeSec.append(modeGroup);
+        frag.append(modeSec);
       }
 
       // Lane selector
@@ -1596,7 +1758,7 @@ export function hubView({
       const hasPlanJudge =
         lane === "hard" ||
         (lane === "custom" && Boolean(stages?.some((s) => s.kind === "planJudge")));
-      if (hasPlanJudge && item.kind === "issue") {
+      if (hasPlanJudge && (item.kind === "issue" || ui.prMode === "fix")) {
         const gateRow = el("div", "hub-gate-toggle");
         const gateSwitch = toggleSwitch(
           "hub-hard-human-gate",
@@ -1644,7 +1806,12 @@ export function hubView({
       });
       dom.inspFoot.replaceChildren(openBtn, goBtn);
     } else {
-      const verb = item.kind === "pullRequest" ? "Review PR" : "Implement";
+      const verb =
+        item.kind === "pullRequest"
+          ? ui.prMode === "fix"
+            ? "Fix & Ready PR"
+            : "Review PR"
+          : "Implement";
       const startBtn = el("button", "button primary hub-icon-btn");
       startBtn.type = "button";
       startBtn.disabled = ui.launching || (Boolean(ui.stagePreviewError) && !ui.customStages);

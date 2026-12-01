@@ -138,6 +138,16 @@ pub(crate) struct HubPipelineStageSummary {
     pub(crate) run_id: Option<String>,
 }
 
+/// Compact summary of the PR attached to a pipeline's thread, if one has been opened.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HubPipelinePrSummary {
+    pub(crate) url: String,
+    pub(crate) state: crate::thread::PullState,
+    #[serde(default)]
+    pub(crate) is_draft: Option<bool>,
+}
+
 /// Compact summary of the active or latest lane pipeline for a Hub issue/PR.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -150,6 +160,14 @@ pub(crate) struct HubPipelineSummary {
     #[serde(default)]
     pub(crate) active_run_id: Option<String>,
     pub(crate) created_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pull_request: Option<HubPipelinePrSummary>,
+    #[serde(default)]
+    pub(crate) pr_review_submitted: bool,
+    #[serde(default)]
+    pub(crate) writable_pr: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) thread_state: Option<crate::thread::State>,
 }
 
 /// Summary of one monitored repository returned by `GET /api/hub`.
@@ -1327,6 +1345,7 @@ pub(crate) fn attach_pipelines(
     let open_canonical = open_repo_root.map(canonical_or_raw);
     let mut canonical_cache: HashMap<String, String> = HashMap::new();
     let mut disk_cache: HashMap<String, Vec<PipelineRun>> = HashMap::new();
+    let mut threads_cache: HashMap<String, HashMap<String, crate::thread::Thread>> = HashMap::new();
     for item in items.iter_mut() {
         let item_canonical = canonical_cache
             .entry(item.repo_path.clone())
@@ -1346,12 +1365,21 @@ pub(crate) fn attach_pipelines(
                     })
                     .as_slice()
             };
-        item.pipeline = pick_pipeline_for_item(pipelines, item.kind, item.number);
+        let threads = threads_cache
+            .entry(item_canonical.clone())
+            .or_insert_with(|| {
+                Repo::open(Path::new(&item.repo_path))
+                    .ok()
+                    .and_then(|repo| crate::thread::all(&repo).ok())
+                    .map_or_default(|list| list.into_iter().map(|t| (t.id.clone(), t)).collect())
+            });
+        item.pipeline = pick_pipeline_for_item(pipelines, threads, item.kind, item.number);
     }
 }
 
 fn pick_pipeline_for_item(
     pipelines: &[PipelineRun],
+    threads: &HashMap<String, crate::thread::Thread>,
     kind: WorkKind,
     number: u64,
 ) -> Option<HubPipelineSummary> {
@@ -1371,6 +1399,14 @@ fn pick_pipeline_for_item(
         .and_then(|s| s.run_id.clone())
         .or_else(|| best.stages.iter().rev().find_map(|s| s.run_id.clone()))
         .or_else(|| Some(best.id.clone()));
+    let thread = threads.get(&best.id);
+    let pull_request = thread.and_then(|t| {
+        t.pull_request.as_ref().map(|pr| HubPipelinePrSummary {
+            url: pr.url.clone(),
+            state: pr.state,
+            is_draft: pr.is_draft,
+        })
+    });
     Some(HubPipelineSummary {
         id: best.id.clone(),
         lane: best.lane,
@@ -1389,6 +1425,10 @@ fn pick_pipeline_for_item(
             .collect(),
         active_run_id,
         created_at: best.created_at,
+        pull_request,
+        pr_review_submitted: best.pr_review_submitted.is_some(),
+        writable_pr: best.writable_pr,
+        thread_state: thread.map(|t| t.state.clone()),
     })
 }
 
@@ -1647,6 +1687,7 @@ mod tests {
                 implement_run_id: None,
                 history_run_ids: Vec::new(),
                 pr_review_submitted: None,
+                writable_pr: false,
                 owner_pid: Some(std::process::id()),
                 created_at,
             };

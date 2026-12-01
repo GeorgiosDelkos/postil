@@ -1665,7 +1665,7 @@ export function reviewsView({
     },
     isShown: () => ui.shown,
     hasDraft() {
-      if (ui.editing?.draft?.trim()) return true;
+      if (ui.editing?.text?.trim()) return true;
       for (const draft of ui.prDrafts.values()) {
         if (draft.summary?.trim() || draft.editingFinding !== null) return true;
       }
