@@ -2652,26 +2652,45 @@ impl Site {
     }
 
     fn attach_hub_pipelines(&self, items: &mut [crate::hub::HubItem]) {
-        let (open_repo, open_root, live_pipelines) = match (self.repo(), self.runner()) {
+        let mut live_by_repo: std::collections::HashMap<
+            String,
+            Vec<crate::run::pipeline::PipelineRun>,
+        > = std::collections::HashMap::new();
+        let (open_repo, open_root) = match (self.repo(), self.runner()) {
             (Ok(repo), Ok(runner)) => {
                 let root = repo.root().to_string_lossy().into_owned();
-                (Some(repo), Some(root), runner.pipelines())
+                let canonical = std::fs::canonicalize(&root)
+                    .ok()
+                    .and_then(|p| p.to_str().map(str::to_owned))
+                    .unwrap_or_else(|| root.clone());
+                live_by_repo.insert(canonical, runner.pipelines());
+                (Some(repo), Some(root))
             }
-            _ => (None, None, Vec::new()),
+            _ => (None, None),
         };
-        crate::hub::attach_pipelines_with_repos(
-            items,
-            open_root.as_deref(),
-            &live_pipelines,
-            |path| {
-                if let Some(repo) = &open_repo
-                    && open_root.as_deref() == Some(path)
-                {
-                    return Some(Arc::clone(repo));
-                }
-                self.hub.cached_repo(path)
-            },
-        );
+        {
+            let bg = self
+                .background_projects
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for (root, proj) in bg.iter() {
+                let key = std::fs::canonicalize(root)
+                    .ok()
+                    .and_then(|p| p.to_str().map(str::to_owned))
+                    .unwrap_or_else(|| root.to_string_lossy().into_owned());
+                live_by_repo
+                    .entry(key)
+                    .or_insert_with(|| proj.runner.pipelines());
+            }
+        }
+        crate::hub::attach_pipelines_with_repos(items, &live_by_repo, |path| {
+            if let Some(repo) = &open_repo
+                && open_root.as_deref() == Some(path)
+            {
+                return Some(Arc::clone(repo));
+            }
+            self.hub.cached_repo(path)
+        });
     }
 
     fn hub_view(&self) -> crate::hub::HubView {

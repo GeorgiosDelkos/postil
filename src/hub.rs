@@ -1750,20 +1750,23 @@ pub(crate) fn attach_pipelines(
     open_repo_root: Option<&str>,
     open_pipelines: &[PipelineRun],
 ) {
-    attach_pipelines_with_repos(items, open_repo_root, open_pipelines, |path| {
+    let mut live_by_repo = HashMap::new();
+    if let Some(root) = open_repo_root {
+        live_by_repo.insert(canonical_or_raw(root), open_pipelines.to_vec());
+    }
+    attach_pipelines_with_repos(items, &live_by_repo, |path| {
         Repo::open(Path::new(path)).ok().map(Arc::new)
     });
 }
 
-/// As [`attach_pipelines`], resolving repository handles through `resolve_repo` so cached
-/// [`Repo`] instances avoid spawning `git rev-parse` per monitored repository.
+/// As [`attach_pipelines`], resolving repository handles through `resolve_repo` and using live
+/// in-memory pipelines for every repo present in `live_by_repo` (open repo + pooled background
+/// runners) before falling back to persisted `pipelines.json` summaries.
 pub(crate) fn attach_pipelines_with_repos(
     items: &mut [HubItem],
-    open_repo_root: Option<&str>,
-    open_pipelines: &[PipelineRun],
+    live_by_repo: &HashMap<String, Vec<PipelineRun>>,
     resolve_repo: impl Fn(&str) -> Option<Arc<Repo>>,
 ) {
-    let open_canonical = open_repo_root.map(canonical_or_raw);
     let mut canonical_cache: HashMap<String, String> = HashMap::new();
     let mut repo_cache: HashMap<String, Option<Arc<Repo>>> = HashMap::new();
     let mut disk_cache: HashMap<String, Vec<PipelineRun>> = HashMap::new();
@@ -1772,9 +1775,8 @@ pub(crate) fn attach_pipelines_with_repos(
         let item_canonical = canonical_cache
             .entry(item.repo_path.clone())
             .or_insert_with(|| canonical_or_raw(&item.repo_path));
-        let is_open = open_canonical.as_deref() == Some(item_canonical.as_str());
-        let pipelines: &[PipelineRun] = if is_open {
-            open_pipelines
+        let pipelines: &[PipelineRun] = if let Some(live) = live_by_repo.get(item_canonical) {
+            live.as_slice()
         } else {
             let repo = repo_cache
                 .entry(item_canonical.clone())

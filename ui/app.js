@@ -684,12 +684,14 @@ runs.onRender(() => {
   reviewsMain.render();
   updateRunsBadge();
   updateReviewsBadge();
+  void hub.syncBadge();
 });
 pipelineGate.onChange(() => {
   runsMain.render();
   reviewsMain.render();
   updateRunsBadge();
   updateReviewsBadge();
+  void hub.syncBadge();
 });
 
 function showHub() {
@@ -869,6 +871,7 @@ function redrawNotes() {
   runsMain.render();
   reviewsMain.render();
   updateReviewsBadge();
+  void hub.syncBadge();
 }
 
 // Rebuilds the lookups derived from `state.notes`. Lost notes are counted but not drawn on the
@@ -1716,6 +1719,7 @@ async function refresh() {
   tray.render();
   reviewsMain.render();
   updateReviewsBadge();
+  void hub.syncBadge();
   if (filesChanged || countsChanged) files.render();
 }
 
@@ -2214,6 +2218,7 @@ async function start() {
   files.render();
   tray.render();
   updateReviewsBadge();
+  void hub.syncBadge();
   if (analysis) {
     await map.applyAnalysis(analysis).catch((error) => showToast(String(error)));
   }

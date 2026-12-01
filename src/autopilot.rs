@@ -614,9 +614,11 @@ mod tests {
 
     #[test]
     fn auto_review_pr_skips_drafts_and_ignored_labels() {
-        let mut settings = AutopilotSettings::default();
-        settings.enabled = true;
-        settings.auto_review_prs = true;
+        let settings = AutopilotSettings {
+            enabled: true,
+            auto_review_prs: true,
+            ..Default::default()
+        };
 
         let draft = sample_pr("bob", &[], true);
         assert!(
@@ -661,9 +663,11 @@ mod tests {
 
     #[test]
     fn auto_fix_ci_only_triggers_for_current_user() {
-        let mut settings = AutopilotSettings::default();
-        settings.enabled = true;
-        settings.auto_fix_my_failing_ci = true;
+        let settings = AutopilotSettings {
+            enabled: true,
+            auto_fix_my_failing_ci: true,
+            ..Default::default()
+        };
 
         let pr = sample_pr("georgios", &[], false);
         let ev = sample_event(&pr, HubEventKind::PrCiFailed);
@@ -687,10 +691,12 @@ mod tests {
 
     #[test]
     fn auto_plan_p0_issue_and_auto_implement_easy_labeled_issue() {
-        let mut settings = AutopilotSettings::default();
-        settings.enabled = true;
-        settings.auto_plan_high_priority_issues = true;
-        settings.auto_implement_label = Some("postil:auto".to_owned());
+        let settings = AutopilotSettings {
+            enabled: true,
+            auto_plan_high_priority_issues: true,
+            auto_implement_label: Some("postil:auto".to_owned()),
+            ..Default::default()
+        };
 
         let critical = sample_issue("Crash on empty workspace", &["bug", "critical"]);
         assert!(matches!(

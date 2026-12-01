@@ -438,6 +438,24 @@ impl TryFrom<RawSettings> for Settings {
         }
         raw.check_custom_agents()?;
         raw.check_choices()?;
+        if !(30..=3600).contains(&raw.autopilot.sync_interval_secs) {
+            return Err(format!(
+                "autopilot syncIntervalSecs must be 30 to 3600, not {}",
+                raw.autopilot.sync_interval_secs
+            ));
+        }
+        if !(1..=4).contains(&raw.autopilot.max_concurrent_pipelines) {
+            return Err(format!(
+                "autopilot maxConcurrentPipelines must be 1 to 4, not {}",
+                raw.autopilot.max_concurrent_pipelines
+            ));
+        }
+        if !(10..=100).contains(&raw.autopilot.quota_pause_threshold_percent) {
+            return Err(format!(
+                "autopilot quotaPauseThresholdPercent must be 10 to 100, not {}",
+                raw.autopilot.quota_pause_threshold_percent
+            ));
+        }
         Ok(Self(raw))
     }
 }
