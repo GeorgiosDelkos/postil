@@ -631,6 +631,9 @@ impl Repo {
     ///
     /// The git errors other than an unborn `HEAD`.
     pub(crate) fn head(&self) -> Result<Option<String>> {
+        if let Some(id) = self.head_from_files() {
+            return Ok(Some(id));
+        }
         match git(
             &self.root,
             &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
@@ -640,6 +643,33 @@ impl Repo {
             // unborn `HEAD`. Any other failure prints why.
             Err(Error::Git { stderr, .. }) if stderr.trim().is_empty() => Ok(None),
             Err(error) => Err(error),
+        }
+    }
+
+    /// Fast path for [`Self::head`]: resolves a loose ref or detached commit OID directly from
+    /// `.git/HEAD` without spawning a `git` subprocess. Returns `None` for packed refs, unborn
+    /// branches, or worktree commondirs so the caller falls back to `git rev-parse`.
+    fn head_from_files(&self) -> Option<String> {
+        let head = fs::read_to_string(self.git_dir.join("HEAD")).ok()?;
+        let trimmed = head.trim();
+        let candidate = if let Some(rest) = trimmed.strip_prefix("ref:") {
+            let ref_name = rest.trim();
+            if ref_name.is_empty() || ref_name.starts_with('/') || ref_name.contains("..") {
+                return None;
+            }
+            let loose = fs::read_to_string(self.git_dir.join(ref_name)).ok()?;
+            loose.trim().to_owned()
+        } else {
+            trimmed.to_owned()
+        };
+        if matches!(candidate.len(), 40 | 64)
+            && candidate
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        {
+            Some(candidate)
+        } else {
+            None
         }
     }
 
@@ -1345,7 +1375,13 @@ impl Repo {
         let mut map = std::collections::HashMap::new();
         let Ok(raw) = git(
             &self.root,
-            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+            &[
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+            ],
         ) else {
             return map;
         };

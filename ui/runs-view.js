@@ -234,12 +234,25 @@ export function runsView({
       event.preventDefault();
       divider.classList.add("active");
       document.body.classList.add("resizing");
+      const rect = shell.getBoundingClientRect();
+      let dragRaf = 0;
+      let latestX = event.clientX;
       const onMove = (moveEvent) => {
-        const rect = shell.getBoundingClientRect();
-        ui.layout = dragRunsPane(ui.layout, moveEvent.clientX - rect.left, rect.width);
-        applyLayout();
+        latestX = moveEvent.clientX;
+        if (dragRaf) return;
+        dragRaf = requestAnimationFrame(() => {
+          dragRaf = 0;
+          ui.layout = dragRunsPane(ui.layout, latestX - rect.left, rect.width);
+          applyLayout(rect.width);
+        });
       };
       const onUp = () => {
+        if (dragRaf) {
+          cancelAnimationFrame(dragRaf);
+          dragRaf = 0;
+          ui.layout = dragRunsPane(ui.layout, latestX - rect.left, rect.width);
+          applyLayout(rect.width);
+        }
         divider.classList.remove("active");
         document.body.classList.remove("resizing");
         saveRunsLayout(ui.layout);
@@ -300,15 +313,21 @@ export function runsView({
     }
   }
 
-  function applyLayout() {
+  function applyLayout(knownWidth) {
     if (!ui.dom) return;
-    const width = ui.dom.shell.getBoundingClientRect().width || window.innerWidth - 48;
+    const width =
+      knownWidth || ui.dom.shell.getBoundingClientRect().width || window.innerWidth - 48;
     const fitted = fitRunsPanes(ui.layout, width);
     ui.dom.shell.style.setProperty("--runs-list-width", `${fitted.list}px`);
   }
 
+  let resizeRaf = 0;
   window.addEventListener("resize", () => {
-    if (ui.shown) applyLayout();
+    if (!ui.shown || resizeRaf) return;
+    resizeRaf = requestAnimationFrame(() => {
+      resizeRaf = 0;
+      if (ui.shown) applyLayout();
+    });
   });
 
   function gatherData() {

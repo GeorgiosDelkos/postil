@@ -1545,12 +1545,23 @@ impl Site {
              repo_path: &str,
              repo_name: &str,
              pipes: Vec<crate::run::pipeline::PipelineRun>| {
+                if pipes.is_empty() {
+                    return;
+                }
+                let needs_threads = pipes.iter().any(|p| {
+                    p.status == crate::run::pipeline::PipelineStatus::Completed
+                        && p.kind == crate::lane::WorkKind::Issue
+                });
                 let threads: std::collections::HashMap<String, crate::thread::Thread> =
-                    crate::thread::all(repo)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|t| (t.id.clone(), t))
-                        .collect();
+                    if needs_threads {
+                        crate::thread::all(repo)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|t| (t.id.clone(), t))
+                            .collect()
+                    } else {
+                        std::collections::HashMap::new()
+                    };
                 for p in pipes {
                     let kind = match p.status {
                         crate::run::pipeline::PipelineStatus::AwaitingGate => Some("planGate"),
@@ -1581,50 +1592,39 @@ impl Site {
                     }
                 }
             };
-        if let Some(project) = self
+        let open_entry = self
             .project
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-        {
-            let root = project.repo.root().to_string_lossy().into_owned();
+            .map(|project| (Arc::clone(&project.repo), project.runner.pipelines()));
+        if let Some((repo, pipes)) = open_entry {
+            let root = repo.root().to_string_lossy().into_owned();
             seen_repos.insert(root.clone());
-            push_pipelines(
-                &project.repo,
-                &root,
-                &project.repo.name(),
-                project.runner.pipelines(),
-            );
+            push_pipelines(&repo, &root, &repo.name(), pipes);
         }
-        {
+        let bg_entries: Vec<(Arc<Repo>, Vec<crate::run::pipeline::PipelineRun>)> = {
             let bg = self
                 .background_projects
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            for project in bg.values() {
-                let root = project.repo.root().to_string_lossy().into_owned();
-                if seen_repos.insert(root.clone()) {
-                    push_pipelines(
-                        &project.repo,
-                        &root,
-                        &project.repo.name(),
-                        project.runner.pipelines(),
-                    );
-                }
+            bg.values()
+                .map(|project| (Arc::clone(&project.repo), project.runner.pipelines()))
+                .collect()
+        };
+        for (repo, pipes) in bg_entries {
+            let root = repo.root().to_string_lossy().into_owned();
+            if seen_repos.insert(root.clone()) {
+                push_pipelines(&repo, &root, &repo.name(), pipes);
             }
         }
-        for repo in self.hub.view().repos {
-            if !repo.exists {
+        for opened in self.hub.monitored_repos() {
+            let canonical = opened.root().to_string_lossy().into_owned();
+            if !seen_repos.insert(canonical.clone()) {
                 continue;
             }
-            if let Ok(opened) = Repo::open(Path::new(&repo.path)) {
-                let canonical = opened.root().to_string_lossy().into_owned();
-                if !seen_repos.insert(canonical.clone()) {
-                    continue;
-                }
-                let pipes = crate::run::pipeline::read_pipelines_summary(&opened.pipelines_file());
-                push_pipelines(&opened, &canonical, &repo.name, pipes);
-            }
+            let pipes = crate::run::pipeline::read_pipelines_summary(&opened.pipelines_file());
+            push_pipelines(&opened, &canonical, &opened.name(), pipes);
         }
         items
     }
@@ -2261,14 +2261,26 @@ impl Site {
     }
 
     fn attach_hub_pipelines(&self, items: &mut [crate::hub::HubItem]) {
-        let (open_root, live_pipelines) = match (self.repo(), self.runner()) {
-            (Ok(repo), Ok(runner)) => (
-                Some(repo.root().to_string_lossy().into_owned()),
-                runner.pipelines(),
-            ),
-            _ => (None, Vec::new()),
+        let (open_repo, open_root, live_pipelines) = match (self.repo(), self.runner()) {
+            (Ok(repo), Ok(runner)) => {
+                let root = repo.root().to_string_lossy().into_owned();
+                (Some(repo), Some(root), runner.pipelines())
+            }
+            _ => (None, None, Vec::new()),
         };
-        crate::hub::attach_pipelines(items, open_root.as_deref(), &live_pipelines);
+        crate::hub::attach_pipelines_with_repos(
+            items,
+            open_root.as_deref(),
+            &live_pipelines,
+            |path| {
+                if let Some(repo) = &open_repo
+                    && open_root.as_deref() == Some(path)
+                {
+                    return Some(Arc::clone(repo));
+                }
+                self.hub.cached_repo(path)
+            },
+        );
     }
 
     fn hub_view(&self) -> crate::hub::HubView {
@@ -3824,13 +3836,18 @@ pub(crate) fn page_asset(path: &str) -> Option<Reply> {
     if path.starts_with("/api/") {
         return None;
     }
+    let cache_control = if path.starts_with("/fonts/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
     PAGE.iter()
         .find(|(served, ..)| *served == path)
         .map(|&(_, kind, body)| {
             Response::builder()
                 .status(StatusCode::OK)
                 .header(CONTENT_TYPE, kind)
-                .header(wry::http::header::CACHE_CONTROL, "no-cache")
+                .header(wry::http::header::CACHE_CONTROL, cache_control)
                 .body(Cow::Borrowed(body))
                 .expect("a status code and two static headers always make a valid response")
         })

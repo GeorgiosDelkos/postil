@@ -90,17 +90,55 @@ function layoutWith(diagram, dagre) {
   }
   const card = (id) => !parents.has(id);
 
-  // Returns the direct child of `container` that is `id` or contains `id`, or null if `id` is
-  // outside `container`.
-  const childAt = (id, container) => {
-    let at = id;
-    while (at != null) {
-      const parent = group.get(at) ?? null;
-      if (parent === container) return at;
-      at = parent;
-    }
-    return null;
+  // Precompute each node's ancestor path from the root (`null`) down so edges and flow steps
+  // can be bucketed directly into their lowest common ancestor container in O(E) instead of
+  // scanning every edge at every boundary (O(B * E)).
+  const chainOf = new Map();
+  const getChain = (id) => {
+    let chain = chainOf.get(id);
+    if (chain) return chain;
+    chain = [];
+    for (let at = id; at != null; at = group.get(at) ?? null) chain.push(at);
+    chain.reverse();
+    chainOf.set(id, chain);
+    return chain;
   };
+  const lcaStep = (fromId, toId) => {
+    const a = getChain(fromId);
+    const b = getChain(toId);
+    const len = Math.min(a.length, b.length);
+    let k = 0;
+    while (k < len && a[k] === b[k]) k += 1;
+    if (k >= a.length || k >= b.length) return null;
+    return { container: k === 0 ? null : a[k - 1], from: a[k], to: b[k] };
+  };
+
+  const edgesByContainer = new Map();
+  diagram.edges.forEach((edge, index) => {
+    const hit = lcaStep(edge.from, edge.to);
+    if (!hit) return;
+    let bucket = edgesByContainer.get(hit.container);
+    if (!bucket) {
+      bucket = [];
+      edgesByContainer.set(hit.container, bucket);
+    }
+    bucket.push({ edge, index, from: hit.from, to: hit.to });
+  });
+
+  const stepsByContainer = new Map();
+  if (diagram.kind === "flow") {
+    const allCards = diagram.nodes.filter((node) => card(node.id));
+    for (let index = 1; index < allCards.length; index += 1) {
+      const hit = lcaStep(allCards[index - 1].id, allCards[index].id);
+      if (!hit) continue;
+      let bucket = stepsByContainer.get(hit.container);
+      if (!bucket) {
+        bucket = [];
+        stepsByContainer.set(hit.container, bucket);
+      }
+      bucket.push(hit);
+    }
+  }
 
   // Recursively lays out `container` (null for the diagram root) and returns
   // `{ width, height, boxes, routed }`, where `boxes` maps every descendant node id to its
@@ -133,10 +171,7 @@ function layoutWith(diagram, dagre) {
 
     const laid = new Map();
     const lifted = new Set();
-    diagram.edges.forEach((edge, index) => {
-      const from = childAt(edge.from, container);
-      const to = childAt(edge.to, container);
-      if (!from || !to || from === to) return;
+    for (const { edge, index, from, to } of edgesByContainer.get(container) ?? []) {
       if (from === edge.from && to === edge.to && card(from) && card(to)) {
         laid.set(index, String(index));
         const label = edge.label ? edge.label.trim() : "";
@@ -157,18 +192,15 @@ function layoutWith(diagram, dagre) {
           graph.setEdge(from, to, {}, `lift:${key}`);
         }
       }
-    });
+    }
 
-    if (diagram.kind === "flow") {
+    const flowSteps = stepsByContainer.get(container);
+    if (flowSteps) {
       // A trace's steps are in step order: each step sits below the one before, by an edge only
       // the layout sees, so steps the agent did not join still read top to bottom — including
       // when consecutive steps sit in different boundaries.
-      const allCards = diagram.nodes.filter((node) => card(node.id));
       const stepped = new Set();
-      for (let index = 1; index < allCards.length; index += 1) {
-        const from = childAt(allCards[index - 1].id, container);
-        const to = childAt(allCards[index].id, container);
-        if (!from || !to || from === to) continue;
+      for (const { from, to } of flowSteps) {
         const key = `${from}\0${to}`;
         if (!stepped.has(key)) {
           stepped.add(key);
@@ -611,9 +643,12 @@ export function fileMarks(analysis, path, lineCount, { openDiagramId = null } = 
     return depth - 1;
   };
 
-  // The references on each line, each with its node, its diagram and the diagram's depth.
-  const byLine = new Map();
+  // Collect intervals instead of expanding every anchor into per-line arrays. Between consecutive
+  // critical points (anchor starts/ends and flow step lines), the covering anchors and winner are
+  // identical, so we compute `innermost` once per segment and share the continuation mark object.
+  const intervals = [];
   const steps = new Map();
+  const points = new Set();
   for (const diagram of analysis.diagrams) {
     const depth = depthOf(diagram);
     const open = diagram.id === openDiagramId && diagram.kind === "flow";
@@ -626,42 +661,78 @@ export function fileMarks(analysis, path, lineCount, { openDiagramId = null } = 
         if (anchor.path !== path || anchor.target !== "lines" || !placed(anchor)) continue;
         // Past the end of a file that shrank: nothing to draw, and no step to number.
         if (anchor.lines.start > lineCount) continue;
-        if (open && first && !parents.has(node.id)) steps.set(anchor.lines.start - 1, step);
-        first = false;
-        const cited = { ...anchor, depth, diagram, node };
-        const last = Math.min(anchor.lines.end, lineCount);
-        for (let line = anchor.lines.start; line <= last; line += 1) {
-          if (!byLine.has(line)) byLine.set(line, []);
-          byLine.get(line).push(cited);
+        if (open && first && !parents.has(node.id)) {
+          steps.set(anchor.lines.start - 1, step);
+          points.add(anchor.lines.start);
+          points.add(anchor.lines.start + 1);
         }
+        first = false;
+        const start = anchor.lines.start;
+        const end = Math.min(anchor.lines.end, lineCount);
+        intervals.push({ start, end, cited: { ...anchor, depth, diagram, node } });
+        points.add(start);
+        points.add(end + 1);
       }
     }
   }
+  if (intervals.length === 0) return marks;
 
   // The references that won a line already: each is chipped the first time it wins one, which
   // for an outer node whose first lines an inner one wins is below them.
   const shown = new Set();
-  const lines = [...byLine.keys()].sort((a, b) => a - b);
-  for (const line of lines) {
-    const cited = byLine.get(line);
-    const architecture = cited.filter((each) => each.diagram.kind === "architecture");
-    const winner = innermost(architecture, line) ?? innermost(cited, line);
-    const before = marks.get(line - 2);
+  const sortedPoints = [...points].sort((a, b) => a - b);
+  for (let p = 0; p < sortedPoints.length - 1; p += 1) {
+    const segStart = sortedPoints[p];
+    const segEnd = Math.min(sortedPoints[p + 1], lineCount + 1);
+    if (segStart > lineCount || segStart >= segEnd) continue;
+
+    const cited = [];
+    const architecture = [];
+    for (const iv of intervals) {
+      if (iv.start <= segStart && iv.end >= segStart) {
+        cited.push(iv.cited);
+        if (iv.cited.diagram.kind === "architecture") architecture.push(iv.cited);
+      }
+    }
+    if (cited.length === 0) continue;
+
+    const winner = innermost(architecture, segStart) ?? innermost(cited, segStart);
+    const before = marks.get(segStart - 2);
     // A node's second reference right after its first continues its stripe, unchipped.
     const opens = !shown.has(winner) && before?.nodeId !== winner.node.id;
     shown.add(winner);
-    const chip = opens ? chipOf(winner, cited, line) : null;
-    const mark = {
+    const chip = opens ? chipOf(winner, cited, segStart) : null;
+    const step = steps.get(segStart - 1) ?? null;
+    const outdated = winner.state === "outdated";
+    const others = chip?.others.map((other) => other.nodeId).join(",") ?? "";
+    const firstMark = {
       diagramId: winner.diagram.id,
       nodeId: winner.node.id,
       label: winner.node.label,
-      outdated: winner.state === "outdated",
-      step: steps.get(line - 1) ?? null,
+      outdated,
+      step,
       chip,
+      key: `${winner.node.id}\0${winner.node.label}\0${outdated ? 1 : 0}\0${step ?? ""}\0${others}`,
     };
-    const others = chip?.others.map((other) => other.nodeId).join(",") ?? "";
-    mark.key = `${mark.nodeId}\0${mark.label}\0${mark.outdated ? 1 : 0}\0${mark.step ?? ""}\0${others}`;
-    marks.set(line - 1, mark);
+    marks.set(segStart - 1, firstMark);
+
+    if (segStart + 1 < segEnd) {
+      const contMark =
+        chip === null && step === null
+          ? firstMark
+          : {
+              diagramId: winner.diagram.id,
+              nodeId: winner.node.id,
+              label: winner.node.label,
+              outdated,
+              step: null,
+              chip: null,
+              key: `${winner.node.id}\0${winner.node.label}\0${outdated ? 1 : 0}\0\0`,
+            };
+      for (let line = segStart + 1; line < segEnd; line += 1) {
+        marks.set(line - 1, contMark);
+      }
+    }
   }
   return marks;
 }

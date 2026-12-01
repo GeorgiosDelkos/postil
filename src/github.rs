@@ -614,14 +614,14 @@ pub(crate) fn pr_comments(
     search_path: &OsStr,
     number: u64,
 ) -> Vec<GhPrComment> {
-    let mut out = fetch_inline_pr_comments(program, dir, search_path, number);
-    out.extend(fetch_conversation_pr_comments(
-        program,
-        dir,
-        search_path,
-        number,
-    ));
-    out
+    std::thread::scope(|scope| {
+        let inline =
+            scope.spawn(move || fetch_inline_pr_comments(program, dir, search_path, number));
+        let conversation = fetch_conversation_pr_comments(program, dir, search_path, number);
+        let mut out = inline.join().unwrap_or_default();
+        out.extend(conversation);
+        out
+    })
 }
 
 fn fetch_inline_pr_comments(
@@ -694,6 +694,10 @@ fn fetch_conversation_pr_comments(
     let Ok(val) = serde_json::from_str::<Value>(&stdout) else {
         return Vec::new();
     };
+    parse_conversation_pr_comments(&val)
+}
+
+fn parse_conversation_pr_comments(val: &Value) -> Vec<GhPrComment> {
     let mut out = Vec::new();
     if let Some(items) = val.get("comments").and_then(Value::as_array) {
         for (idx, item) in items.iter().enumerate() {
@@ -785,14 +789,25 @@ pub(crate) fn pr_detail(
     number: u64,
 ) -> Result<GhPrDetail> {
     let num = number.to_string();
-    let args = [
-        "pr",
-        "view",
-        &num,
-        "--json",
-        "number,title,body,url,state,isDraft,baseRefName,headRefName,headRefOid,statusCheckRollup",
-    ];
-    let stdout = run(program, dir, search_path, &args, None)?;
+    let (view_res, diff_res, mut comments) = std::thread::scope(|scope| {
+        let diff_handle = scope.spawn(move || pr_diff(program, dir, search_path, number));
+        let inline_handle =
+            scope.spawn(move || fetch_inline_pr_comments(program, dir, search_path, number));
+        let args = [
+            "pr",
+            "view",
+            &num,
+            "--json",
+            "number,title,body,url,state,isDraft,baseRefName,headRefName,headRefOid,statusCheckRollup,comments,reviews",
+        ];
+        let view_res = run(program, dir, search_path, &args, None);
+        let diff_res = diff_handle
+            .join()
+            .expect("pr_diff worker thread does not panic");
+        let inline = inline_handle.join().unwrap_or_default();
+        (view_res, diff_res, inline)
+    });
+    let stdout = view_res?;
     let val: Value = serde_json::from_str(&stdout).map_err(|error| Error::GitHub {
         command: "gh pr view".to_owned(),
         message: format!("invalid JSON: {error}"),
@@ -803,8 +818,8 @@ pub(crate) fn pr_detail(
             .unwrap_or("")
             .to_owned()
     };
-    let diff = pr_diff(program, dir, search_path, number)?;
-    let comments = pr_comments(program, dir, search_path, number);
+    let diff = diff_res?;
+    comments.extend(parse_conversation_pr_comments(&val));
     let checks = parse_checks(val.get("statusCheckRollup"));
     Ok(GhPrDetail {
         number: val.get("number").and_then(Value::as_u64).unwrap_or(number),

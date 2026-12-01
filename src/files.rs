@@ -37,16 +37,54 @@ pub(crate) enum Stored<T> {
 
 /// Reads `file` as a `T` when its `version` is `version`, the one this build writes.
 pub(crate) fn load_versioned<T: DeserializeOwned>(file: &Path, version: u32) -> Stored<T> {
-    let Ok(json) = fs::read_to_string(file) else {
+    let Ok(bytes) = fs::read(file) else {
         return Stored::Nothing;
     };
-    match version_of(json.as_bytes()) {
+    // Files written by `save_json` always put `"version": <u32>` as the first key. Peeking it
+    // directly lets the matching-version fast path deserialize the file in a single pass instead
+    // of parsing the entire JSON twice.
+    if let Some(stored) = peek_leading_version(&bytes)
+        && stored == version
+    {
+        return serde_json::from_slice(&bytes).map_or(Stored::Nothing, Stored::Current);
+    }
+    match version_of(&bytes) {
         Ok(stored) if stored > version => Stored::Newer,
         Ok(stored) if stored == version => {
-            serde_json::from_str(&json).map_or(Stored::Nothing, Stored::Current)
+            serde_json::from_slice(&bytes).map_or(Stored::Nothing, Stored::Current)
         }
         Ok(_) | Err(_) => Stored::Nothing,
     }
+}
+
+/// Reads a leading `"version": <u32>` from a JSON object in O(1) bytes without scanning the rest
+/// of the file. Returns `None` if the file does not start with that key, letting the caller fall
+/// back to [`version_of`].
+fn peek_leading_version(bytes: &[u8]) -> Option<u32> {
+    let mut rest = trim_json_ws(bytes).strip_prefix(b"{")?;
+    rest = trim_json_ws(rest).strip_prefix(b"\"version\"")?;
+    rest = trim_json_ws(rest).strip_prefix(b":")?;
+    rest = trim_json_ws(rest);
+    let digit_end = rest
+        .iter()
+        .position(|b| !b.is_ascii_digit())
+        .unwrap_or(rest.len());
+    if digit_end == 0 {
+        return None;
+    }
+    let after = trim_json_ws(&rest[digit_end..]);
+    if !matches!(after.first(), Some(b',' | b'}')) {
+        return None;
+    }
+    std::str::from_utf8(&rest[..digit_end]).ok()?.parse().ok()
+}
+
+fn trim_json_ws(bytes: &[u8]) -> &[u8] {
+    let start = bytes
+        .iter()
+        .position(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+        .unwrap_or(bytes.len());
+    &bytes[start..]
 }
 
 /// The `version` field of the JSON object `json`. Every other field is ignored, so this reads

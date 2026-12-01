@@ -346,38 +346,6 @@ fn pipeline_diff_file(file: &Path, id: &str) -> PathBuf {
         .join(format!("{id}.diff"))
 }
 
-/// Reads persisted pipelines from `<git dir>/postil/pipelines.json` without mutating the file.
-/// Used by the Hub to display pipeline status for monitored repos that are not currently open.
-/// Any persisted `Running` entry whose owning Postil process is no longer alive is normalized to
-/// `Stopped` in memory so a crashed session never locks the Hub, while a pipeline actively running
-/// in another Postil window stays `Running`.
-pub(crate) fn read_pipelines(file: &Path) -> Vec<PipelineRun> {
-    match load_versioned::<PipelinesFile>(file, PIPELINES_VERSION) {
-        Stored::Current(stored) => stored
-            .pipelines
-            .into_iter()
-            .map(|mut p| {
-                if p.status == PipelineStatus::Running
-                    && !p.owner_pid.is_some_and(other_process_alive)
-                {
-                    p.status = PipelineStatus::Stopped;
-                    for stage in &mut p.stages {
-                        if stage.status == StageStatus::Running {
-                            stage.status = StageStatus::Failed;
-                            stage.error = Some("interrupted when Postil closed".to_owned());
-                        }
-                    }
-                }
-                if p.pr_diff.is_none() && p.kind == WorkKind::PullRequest {
-                    p.pr_diff = fs::read_to_string(pipeline_diff_file(file, &p.id)).ok();
-                }
-                p
-            })
-            .collect(),
-        Stored::Newer | Stored::Nothing => Vec::new(),
-    }
-}
-
 /// Marks a persisted `AwaitingGate` pipeline as `Stopped` on disk for a non-open monitored repo.
 pub(crate) fn discard_persisted_gate(file: &Path, pipeline_id: &str) -> Result<()> {
     let _guard = files::lock(&pipelines_lock_file(file)).ok();

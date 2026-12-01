@@ -102,3 +102,11 @@ test("a folder's note count is its own notes and the notes on everything below i
   assert.equal(totals.get("README.md"), 4, "a file's total is its own count");
   assert.equal(totals.get("lib"), undefined);
 });
+
+test("natural sort handles leading zeros, unequal digit runs, and >53-bit numbers", () => {
+  const names = ["a1b", "a001", "a1", "a01", "file9007199254740993a", "file9007199254740992b"];
+  const collator = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
+  const expected = [...names].sort((a, b) => collator.compare(a, b) || (a < b ? -1 : 1));
+  const actual = show(visibleRows(buildTree(names), new Set()));
+  assert.deepEqual(actual, expected);
+});
