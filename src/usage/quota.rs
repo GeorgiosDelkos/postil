@@ -3615,4 +3615,76 @@ mod tests {
             Some("Grok did not return billing data")
         );
     }
+
+    #[test]
+    fn cached_max_used_percent_prefers_primary_windows_without_probing() {
+        let poller = QuotaPoller::new(|name, _| match name {
+            "Claude" => QuotaReport {
+                status: QuotaStatus::Ok,
+                plan: None,
+                windows: vec![
+                    QuotaWindow {
+                        label: "5h".to_owned(),
+                        short_label: Some("5h".to_owned()),
+                        model: None,
+                        used_percent: 62.0,
+                        resets_at: None,
+                        detail: None,
+                    },
+                    QuotaWindow {
+                        label: "Opus".to_owned(),
+                        short_label: None,
+                        model: Some("opus".to_owned()),
+                        used_percent: 95.0,
+                        resets_at: None,
+                        detail: None,
+                    },
+                ],
+                credits: None,
+                message: None,
+                fetched_at: Some(1),
+                retry_after: None,
+            },
+            "Codex" => QuotaReport {
+                status: QuotaStatus::Ok,
+                plan: None,
+                windows: vec![QuotaWindow {
+                    label: "Weekly".to_owned(),
+                    short_label: Some("wk".to_owned()),
+                    model: None,
+                    used_percent: 84.0,
+                    resets_at: None,
+                    detail: None,
+                }],
+                credits: None,
+                message: None,
+                fetched_at: Some(1),
+                retry_after: None,
+            },
+            _ => QuotaReport::unavailable("none"),
+        });
+
+        // Before any probe, cache is empty and does not trigger probes.
+        assert!(
+            poller
+                .cached_max_used_percent(&["Claude", "Codex"])
+                .is_none()
+        );
+
+        let _ = poller.query(&["Claude", "Codex"], OsStr::new(""), QuotaFetch::Refresh);
+        poller.join_probes();
+
+        // Primary window of Claude is 62% (ignoring 95% secondary model bucket); Codex is 84%.
+        let (agent, pct) = poller
+            .cached_max_used_percent(&["Claude", "Codex"])
+            .expect("cached reports present");
+        assert_eq!(agent, "Codex");
+        assert!((pct - 84.0).abs() < 1e-6);
+
+        let (claude_agent, claude_pct) = poller
+            .cached_max_used_percent(&["Claude"])
+            .expect("claude cached");
+        assert_eq!(claude_agent, "Claude");
+        assert!((claude_pct - 62.0).abs() < 1e-6);
+    }
 }

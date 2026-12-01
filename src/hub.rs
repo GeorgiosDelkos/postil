@@ -431,16 +431,24 @@ impl HubManager {
         self.scheduler.wake_cv.notify_all();
     }
 
+    /// Returns the current unread Hub event count without cloning items or inspecting repos.
+    pub(crate) fn unread_events(&self) -> usize {
+        lock(&self.inner).events.unread_count()
+    }
+
     /// Marks one event (`Some(id)`) or all events (`None`) as read and persists the event store.
     pub(crate) fn mark_events_read(&self, id: Option<&str>) {
-        let mut inner = lock(&self.inner);
-        if inner.events.mark_read(id)
-            && let Some(file) = &self.events_file
-        {
-            inner.events.save(file);
+        let changed = {
+            let mut inner = lock(&self.inner);
+            let changed = inner.events.mark_read(id);
+            if changed && let Some(file) = &self.events_file {
+                inner.events.save(file);
+            }
+            changed
+        };
+        if changed {
+            (self.notify)();
         }
-        drop(inner);
-        (self.notify)();
     }
 
     /// Updates a PR's cached CI failure excerpt (called by proactive prep workers).
