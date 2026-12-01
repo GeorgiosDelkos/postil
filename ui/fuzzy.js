@@ -39,59 +39,93 @@ export function rank(query, paths, limit) {
 
   const top = [];
   for (const item of paths) {
-    const path = typeof item === "string" ? item : item.path;
-    const lower = typeof item === "string" ? path.toLowerCase() : item.lower;
-    const nameStart = typeof item === "string" ? path.lastIndexOf("/") + 1 : item.nameStart;
-    const match = matchPath(needle, path, lower, nameStart);
-    if (!match) continue;
-    const entry = { path, positions: match.positions, score: match.score };
+    const isStr = typeof item === "string";
+    const path = isStr ? item : item.path;
+    const lower = isStr ? path.toLowerCase() : item.lower;
+    const nameStart = isStr ? path.lastIndexOf("/") + 1 : item.nameStart;
+    // Score without allocating a `positions` array; only compute positions for the final top list.
+    const scored = scorePath(needle, path, lower, nameStart);
+    if (scored === null) continue;
+    const { score, from } = scored;
     if (top.length < limit) {
+      const entry = { path, lower, from, score };
       let at = top.length;
       while (at > 0 && beats(entry, top[at - 1])) at -= 1;
       top.splice(at, 0, entry);
-    } else if (beats(entry, top[limit - 1])) {
-      let at = limit - 1;
-      while (at > 0 && beats(entry, top[at - 1])) at -= 1;
-      top.splice(at, 0, entry);
-      top.length = limit;
+    } else {
+      const worst = top[limit - 1];
+      if (score > worst.score || (score === worst.score && path < worst.path)) {
+        const entry = { path, lower, from, score };
+        let at = limit - 1;
+        while (at > 0 && beats(entry, top[at - 1])) at -= 1;
+        top.splice(at, 0, entry);
+        top.length = limit;
+      }
     }
   }
-  return top.map(({ path, positions }) => ({ path, positions }));
+  return top.map(({ path, lower, from }) => ({
+    path,
+    positions: positionsFrom(needle, lower, from),
+  }));
 }
 
-// Tries the file name alone first, then the whole path.
-function matchPath(needle, path, lower, nameStart) {
-  const inName = matchFrom(needle, path, lower, nameStart);
-  if (inName) return { ...inName, score: inName.score + IN_FILE_NAME };
-  return nameStart > 0 ? matchFrom(needle, path, lower, 0) : null;
+// Tries the file name alone first, then the whole path. Returns `{ score, from }` without
+// allocating a `positions` array.
+function scorePath(needle, path, lower, nameStart) {
+  const inName = scoreFrom(needle, path, lower, nameStart);
+  if (inName !== null) return { score: inName + IN_FILE_NAME, from: nameStart };
+  if (nameStart > 0) {
+    const inPath = scoreFrom(needle, path, lower, 0);
+    if (inPath !== null) return { score: inPath, from: 0 };
+  }
+  return null;
 }
 
-// Matches `needle` against `path` from index `from`, taking each character at its first
+// Scores `needle` against `path` from index `from`, taking each character at its first
 // occurrence after the previous one. Returns null when a character is missing.
-function matchFrom(needle, path, lower, from) {
-  const positions = [];
+function scoreFrom(needle, path, lower, from) {
   let score = -path.length * PER_CHARACTER;
   let at = from;
+  let prev = -2;
+  const nLen = needle.length;
 
-  for (const character of needle) {
-    const found = lower.indexOf(character, at);
+  for (let i = 0; i < nLen; i += 1) {
+    const found = lower.indexOf(needle[i], at);
     if (found === -1) return null;
 
     score += MATCHED;
-    if (positions.length > 0 && positions.at(-1) === found - 1) score += ADJACENT;
+    if (found === prev + 1) score += ADJACENT;
     if (isWordStart(path, found)) score += WORD_START;
-    positions.push(found);
+    prev = found;
     at = found + 1;
   }
-  return { positions, score };
+  return score;
+}
+
+function positionsFrom(needle, lower, from) {
+  const nLen = needle.length;
+  const positions = new Array(nLen);
+  let at = from;
+  for (let i = 0; i < nLen; i += 1) {
+    const found = lower.indexOf(needle[i], at);
+    positions[i] = found;
+    at = found + 1;
+  }
+  return positions;
 }
 
 // True at the start of the path, after a separator, and at a capital after a lowercase
-// letter (the `B` of `fooBar`).
+// letter (the `B` of `fooBar`). Uses ASCII char codes on the hot path to avoid string allocations.
 function isWordStart(path, index) {
   if (index === 0) return true;
+  const prev = path.charCodeAt(index - 1);
+  // '/', '_', '-', '.', ' '
+  if (prev === 47 || prev === 95 || prev === 45 || prev === 46 || prev === 32) return true;
+  const curr = path.charCodeAt(index);
+  if (curr < 128 && prev < 128) {
+    return curr >= 65 && curr <= 90 && (prev < 65 || prev > 90);
+  }
   const previous = path[index - 1];
-  if (SEPARATORS.has(previous)) return true;
   const current = path[index];
   return current !== current.toLowerCase() && previous === previous.toLowerCase();
 }

@@ -160,14 +160,25 @@ export function walkthrough(files, steps) {
     entries: [],
     shownIn: [],
   }));
+  const byPath = new Map();
+  for (const group of groups) {
+    let list = byPath.get(group.step.path);
+    if (!list) {
+      list = [];
+      byPath.set(group.step.path, list);
+    }
+    list.push(group);
+  }
   const rest = [];
   for (const file of files) {
+    const candidates = byPath.get(file.path);
     for (const hunk of file.hunks.length > 0 ? file.hunks : [null]) {
-      const [first, ...later] = groups.filter((group) => covers(group.step, file, hunk));
-      if (!first) {
+      const matched = candidates ? candidates.filter((group) => covers(group.step, file, hunk)) : [];
+      if (matched.length === 0) {
         rest.push({ file, hunk });
         continue;
       }
+      const [first, ...later] = matched;
       first.entries.push({ file, hunk });
       for (const group of later)
         if (!group.shownIn.includes(first.number)) group.shownIn.push(first.number);

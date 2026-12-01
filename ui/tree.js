@@ -5,7 +5,56 @@
 // "file2" comes before "file10". Names equal under those rules fall back to code-unit order,
 // so the order never depends on the input order.
 const collator = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
-const byName = (a, b) => collator.compare(a.name, b.name) || (a.name < b.name ? -1 : 1);
+
+// Fast ASCII natural comparator matching `Intl.Collator("en", { numeric: true, sensitivity: "base" })`
+// for typical filenames (ASCII letters, digits, and common path punctuation). Falls back to
+// `collator.compare` on any non-ASCII code unit.
+function compareNatural(a, b) {
+  const lenA = a.length;
+  const lenB = b.length;
+  let ia = 0;
+  let ib = 0;
+  while (ia < lenA && ib < lenB) {
+    let ca = a.charCodeAt(ia);
+    let cb = b.charCodeAt(ib);
+    if (ca >= 128 || cb >= 128) return collator.compare(a, b);
+    const da = ca >= 48 && ca <= 57;
+    const db = cb >= 48 && cb <= 57;
+    if (da && db) {
+      let na = 0;
+      let nb = 0;
+      while (ia < lenA) {
+        const d = a.charCodeAt(ia);
+        if (d < 48 || d > 57) break;
+        na = na * 10 + (d - 48);
+        ia += 1;
+      }
+      while (ib < lenB) {
+        const d = b.charCodeAt(ib);
+        if (d < 48 || d > 57) break;
+        nb = nb * 10 + (d - 48);
+        ib += 1;
+      }
+      if (na !== nb) return na < nb ? -1 : 1;
+      continue;
+    }
+    if (ca >= 65 && ca <= 90) ca += 32;
+    if (cb >= 65 && cb <= 90) cb += 32;
+    if (ca !== cb) {
+      // Letters and digits sort consistently; delegate rare punctuation pairs to Intl.Collator
+      // so collation order matches `en` exactly.
+      const aAlnum = (ca >= 97 && ca <= 122) || da;
+      const bAlnum = (cb >= 97 && cb <= 122) || db;
+      if (aAlnum && bAlnum) return ca < cb ? -1 : 1;
+      return collator.compare(a, b);
+    }
+    ia += 1;
+    ib += 1;
+  }
+  return lenA - lenB;
+}
+
+const byName = (a, b) => compareNatural(a.name, b.name) || (a.name < b.name ? -1 : 1);
 
 // Builds the tree from repository paths, in any order. A folder is
 // { name, path, folders: [folder], files: [{ name, path }] }, children sorted by name; the
@@ -14,18 +63,21 @@ export function buildTree(paths) {
   const root = newFolder("", "");
   // While building, `folders` is a Map by name for lookup; `sortTree` turns it into an array.
   for (const path of paths) {
-    const parts = path.split("/");
     let folder = root;
-    for (let depth = 0; depth < parts.length - 1; depth += 1) {
-      const name = parts[depth];
+    let start = 0;
+    let slash = path.indexOf("/");
+    while (slash !== -1) {
+      const name = path.slice(start, slash);
       let child = folder.folders.get(name);
       if (!child) {
-        child = newFolder(name, parts.slice(0, depth + 1).join("/"));
+        child = newFolder(name, path.slice(0, slash));
         folder.folders.set(name, child);
       }
       folder = child;
+      start = slash + 1;
+      slash = path.indexOf("/", start);
     }
-    folder.files.push({ name: parts.at(-1), path });
+    folder.files.push({ name: start === 0 ? path : path.slice(start), path });
   }
   return sortTree(root);
 }

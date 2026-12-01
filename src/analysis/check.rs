@@ -84,15 +84,18 @@ pub(crate) enum Verdict {
 /// As [`load`] and [`claim_check`]; as [`thread::all`]; the git errors of the commands above,
 /// other than a `checked` git does not have.
 pub(crate) fn check_head(repo: &Repo) -> Result<Verdict> {
-    let Some(head) = CommitId::of_head(repo)? else {
-        return Ok(Verdict::Same);
-    };
     let Some(mut analysis) = load(&repo.analysis_file())? else {
         return Ok(Verdict::Same);
     };
     // `checked` is about the Architecture: with none, nothing is compared or written. The
     // next run that draws one sets it (`merge`).
-    if !has_architecture(&analysis) || analysis.checked.as_ref() == Some(&head) {
+    if !has_architecture(&analysis) {
+        return Ok(Verdict::Same);
+    }
+    let Some(head) = CommitId::of_head(repo)? else {
+        return Ok(Verdict::Same);
+    };
+    if analysis.checked.as_ref() == Some(&head) {
         return Ok(Verdict::Same);
     }
 

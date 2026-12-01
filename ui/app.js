@@ -2180,7 +2180,10 @@ async function start() {
   }
   state.projectOpen = true;
   showRepo(repo);
-  // Load open folders, notes, analysis, and latest run in parallel, then render `#files` once.
+  // Load open folders, notes, analysis, latest run, and pipeline gate in parallel, then render
+  // `#files` once.
+  const runsSync = runs.sync();
+  const gateSync = pipelineGate.sync();
   const [, notes, analysis] = await Promise.all([
     files.loadFolders().catch(() => {}),
     fetchNotes().catch((error) => {
@@ -2199,8 +2202,8 @@ async function start() {
   if (analysis) {
     await map.applyAnalysis(analysis).catch((error) => showToast(String(error)));
   }
-  // The latest run, this session's or one from before a restart.
-  await Promise.all([runs.sync(), pipelineGate.sync()]);
+  // Finish awaiting the latest run and pipeline gate started in parallel above.
+  await Promise.all([runsSync, gateSync]);
 
   const pendingView = sessionStorage.getItem(PENDING_VIEW_KEY);
   if (pendingView) {

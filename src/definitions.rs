@@ -703,29 +703,38 @@ impl<'a> Indexer<'a> {
         }
         let workers = std::thread::available_parallelism()
             .map_or(2, std::num::NonZeroUsize::get)
-            .min(4)
+            .min(8)
             .min(to_parse.len());
-        let chunk_size = to_parse.len().div_ceil(workers);
+        // Schedule largest files first with a shared atomic cursor so big files never pile up
+        // on one worker thread at the end of a pass.
+        let mut order: Vec<usize> = (0..to_parse.len()).collect();
+        order.sort_unstable_by(|&a, &b| to_parse[b].2.len.cmp(&to_parse[a].2.len));
+        let next = std::sync::atomic::AtomicUsize::new(0);
         let stopped = AtomicBool::new(false);
         let mut batches: Vec<_> = std::thread::scope(|scope| {
-            let handles: Vec<_> = to_parse
-                .chunks(chunk_size)
-                .map(|chunk| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    let order_ref = &order;
+                    let next_ref = &next;
                     let stopped_ref = &stopped;
                     scope.spawn(move || {
                         let mut ctx = TagsContext::new();
                         let mut buf = Vec::new();
-                        let mut out = Vec::with_capacity(chunk.len());
-                        for (path, file_path, stamp, grammar) in chunk {
+                        let mut out = Vec::new();
+                        loop {
                             if stopped_ref.load(Ordering::Relaxed) || closed() {
                                 stopped_ref.store(true, Ordering::Relaxed);
                                 return out;
                             }
+                            let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                            let Some(&item_idx) = order_ref.get(idx) else {
+                                return out;
+                            };
+                            let (path, file_path, stamp, grammar) = &to_parse[item_idx];
                             let syms =
                                 parse_symbols(&mut ctx, &mut buf, file_path, *stamp, *grammar);
                             out.push((path.clone(), *stamp, syms));
                         }
-                        out
                     })
                 })
                 .collect();

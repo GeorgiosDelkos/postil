@@ -606,7 +606,7 @@ export function changesView({
     if (diffMode === "split") {
       used = appendSplitLines(block, file, hunk.lines, marks, limit);
     } else {
-      const pairs = intralinePairs(hunk.lines);
+      const pairs = intralinePairs(hunk.lines, limit);
       for (let i = 0; i < hunk.lines.length; i += 1) {
         if (used >= limit) break;
         const line = hunk.lines[i];
@@ -625,10 +625,11 @@ export function changesView({
     return { node: block, used };
   }
 
-  function intralinePairs(lines) {
+  function intralinePairs(lines, maxLines = lines.length) {
     const map = new Map();
+    const end = Math.min(lines.length, maxLines);
     let i = 0;
-    while (i < lines.length) {
+    while (i < end) {
       if (lines[i].kind !== "del") {
         i += 1;
         continue;
@@ -639,6 +640,7 @@ export function changesView({
       while (i < lines.length && lines[i].kind === "add") i += 1;
       const pairCount = Math.min(addStart - delStart, i - addStart);
       for (let k = 0; k < pairCount; k += 1) {
+        if (delStart + k >= end && addStart + k >= end) break;
         const oldText = lines[delStart + k].text;
         const newText = lines[addStart + k].text;
         let pre = 0;
@@ -673,7 +675,7 @@ export function changesView({
   }
 
   function appendSplitLines(block, file, lines, marks, limit) {
-    const pairs = intralinePairs(lines);
+    const pairs = intralinePairs(lines, limit);
     let consumed = 0;
     let i = 0;
     while (i < lines.length && consumed < limit) {

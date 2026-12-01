@@ -5913,7 +5913,6 @@ body.focus-mode .code {
   fill: var(--raised);
   stroke: color-mix(in srgb, var(--border-strong) 75%, var(--border));
   stroke-width: 1;
-  filter: drop-shadow(0 2px 6px var(--map-shadow));
   transition:
     fill 120ms ease,
     stroke 120ms ease,

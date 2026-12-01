@@ -116,6 +116,22 @@ export function collectRunThreads({
     }
   }
   const latests = latestOfThreads(knownViews);
+  // Precompute root-thread follow-up counts and live-run lookup once in O(N) instead of
+  // rebuilding a Map per view inside the candidate loop.
+  const knownById = new Map(knownViews.map((v) => [v.id, v]));
+  const followUpCountByRoot = new Map();
+  for (const v of knownViews) {
+    if (v.review || !v.followUp) continue;
+    const rootId = rootOfView(v, knownById);
+    if (rootId !== v.id) {
+      followUpCountByRoot.set(rootId, (followUpCountByRoot.get(rootId) ?? 0) + 1);
+    }
+  }
+  const liveByThread = new Map();
+  for (const r of liveRuns) {
+    const threadId = liveThread?.(r.id);
+    if (threadId && !liveByThread.has(threadId)) liveByThread.set(threadId, r);
+  }
   const threads = [];
   for (const id of candidates) {
     const view = byId(id);
@@ -136,18 +152,19 @@ export function collectRunThreads({
     }
     if (view.review || view.followUp || view.analysis || view.remember) continue;
     const latest = latests.get(id) ?? view;
-    const live = isLive(latest) || liveRuns.some((r) => liveThread?.(r.id) === id);
-    const liveRun =
-      liveRuns.find((r) => liveThread?.(r.id) === id) ?? (isLive(latest) ? latest : null);
-    const needsAttention = Boolean(
-      liveRun &&
-      (liveRun.status === "waiting" ||
-        openPermission(foldRun(liveRun.entries).items) ||
-        openQuestion(foldRun(liveRun.entries).items)),
-    );
-    const followUpCount = knownViews.filter(
-      (v) => !v.review && v.id !== id && rootOfView(v, knownViews) === id,
-    ).length;
+    const liveFromMap = liveByThread.get(id) ?? null;
+    const live = isLive(latest) || liveFromMap !== null;
+    const liveRun = liveFromMap ?? (isLive(latest) ? latest : null);
+    let needsAttention = false;
+    if (liveRun) {
+      if (liveRun.status === "waiting") {
+        needsAttention = true;
+      } else {
+        const { items } = foldRun(liveRun.entries);
+        needsAttention = Boolean(openPermission(items) || openQuestion(items));
+      }
+    }
+    const followUpCount = followUpCountByRoot.get(id) ?? 0;
     threads.push({
       id,
       root: view,
@@ -161,8 +178,7 @@ export function collectRunThreads({
   return threads;
 }
 
-function rootOfView(view, views) {
-  const byId = new Map(views.map((v) => [v.id, v]));
+function rootOfView(view, byId) {
   let cur = view;
   const visited = new Set();
   while (cur?.followUp?.of && !visited.has(cur.id)) {

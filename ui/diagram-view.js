@@ -1698,19 +1698,22 @@ export function diagramView({
   // WebKit reports a trackpad pinch as gesture events, each with the scale since the gesture
   // began: the zoom follows the change from the last one, about the pointer.
   let pinched = 1;
+  let gestureBounds = null;
   body.addEventListener("gesturestart", (event) => {
     event.preventDefault();
     pinched = 1;
     gesturing = true;
+    gestureBounds = body.getBoundingClientRect();
   });
   body.addEventListener("gestureend", () => {
     gesturing = false;
+    gestureBounds = null;
   });
   body.addEventListener("gesturechange", (event) => {
     if (!drawn) return;
     event.preventDefault();
     stopGlide();
-    const bounds = body.getBoundingClientRect();
+    const bounds = gestureBounds ?? body.getBoundingClientRect();
     const at = { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
     setTransform(zoomAt(transform(), event.scale / pinched, at));
     pinched = event.scale;

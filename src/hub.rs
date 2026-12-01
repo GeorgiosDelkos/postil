@@ -214,6 +214,9 @@ struct RepoSyncState {
 struct Inner {
     repos: Vec<MonitoredRepo>,
     by_path: HashMap<String, RepoSyncState>,
+    /// Cached opened [`Repo`] handles keyed by monitored path so repeated `/api/hub` and
+    /// `/api/inbox` calls do not re-spawn `git rev-parse` and `git remote get-url origin`.
+    repo_cache: HashMap<String, Arc<Repo>>,
     sync_generation: u64,
     newer_file: bool,
 }
@@ -248,12 +251,40 @@ impl HubManager {
     ) -> Self {
         let (repos, newer_file) = file.as_deref().map_or((Vec::new(), false), load_monitored);
         let mut by_path = HashMap::new();
-        for entry in &repos {
-            if let Ok(repo) = Repo::open(Path::new(&entry.path))
-                && let Some(cached) = load_repo_cache(&repo)
-            {
+        let mut repo_cache = HashMap::new();
+        let hydrated: Vec<(String, Arc<Repo>, Option<RepoCacheFile>)> = if repos.len() <= 1 {
+            repos
+                .iter()
+                .filter_map(|entry| {
+                    let repo = Arc::new(Repo::open(Path::new(&entry.path)).ok()?);
+                    let cached = load_repo_cache(&repo);
+                    Some((entry.path.clone(), repo, cached))
+                })
+                .collect()
+        } else {
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = repos
+                    .iter()
+                    .map(|entry| {
+                        let path = entry.path.as_str();
+                        scope.spawn(move || {
+                            let repo = Arc::new(Repo::open(Path::new(path)).ok()?);
+                            let cached = load_repo_cache(&repo);
+                            Some((path.to_owned(), repo, cached))
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .filter_map(|handle| handle.join().ok().flatten())
+                    .collect()
+            })
+        };
+        for (path, repo, cached) in hydrated {
+            repo_cache.insert(path.clone(), repo);
+            if let Some(cached) = cached {
                 by_path.insert(
-                    entry.path.clone(),
+                    path,
                     RepoSyncState {
                         items: cached.items,
                         pending_created: Vec::new(),
@@ -273,10 +304,43 @@ impl HubManager {
             inner: Arc::new(Mutex::new(Inner {
                 repos,
                 by_path,
+                repo_cache,
                 sync_generation: 0,
                 newer_file,
             })),
         }
+    }
+
+    /// Returns a cached [`Repo`] handle for `path` when the directory still exists, opening and
+    /// caching it on first access. Avoids spawning `git rev-parse` and `git remote get-url` on
+    /// every `/api/hub` or `/api/inbox` request.
+    pub(crate) fn cached_repo(&self, path: &str) -> Option<Arc<Repo>> {
+        let folder = Path::new(path);
+        if !folder.is_dir() {
+            lock(&self.inner).repo_cache.remove(path);
+            return None;
+        }
+        if let Some(repo) = lock(&self.inner).repo_cache.get(path).cloned() {
+            return Some(repo);
+        }
+        let repo = Arc::new(Repo::open(folder).ok()?);
+        lock(&self.inner)
+            .repo_cache
+            .insert(path.to_owned(), Arc::clone(&repo));
+        Some(repo)
+    }
+
+    /// Returns cached [`Repo`] handles for all existing monitored repositories without cloning or
+    /// sorting Hub items.
+    pub(crate) fn monitored_repos(&self) -> Vec<Arc<Repo>> {
+        let paths: Vec<String> = {
+            let inner = lock(&self.inner);
+            inner.repos.iter().map(|r| r.path.clone()).collect()
+        };
+        paths
+            .iter()
+            .filter_map(|path| self.cached_repo(path))
+            .collect()
     }
 
     /// Adds a local git repository path to the monitored list (idempotent; marks it selected).
@@ -285,7 +349,7 @@ impl HubManager {
     ///
     /// [`Error::NotARepository`] / [`Error::NotAFolder`] if `path` is not a valid git repo.
     pub(crate) fn add_repo(&self, path: &Path, use_memory: bool) -> Result<()> {
-        let repo = Repo::open(path)?;
+        let repo = Arc::new(Repo::open(path)?);
         let canonical = repo.root().to_string_lossy().into_owned();
         let cached = load_repo_cache(&repo);
         {
@@ -299,6 +363,9 @@ impl HubManager {
                     added_at: now_secs(),
                 });
             }
+            inner
+                .repo_cache
+                .insert(canonical.clone(), Arc::clone(&repo));
             if let Some(cache) = cached {
                 inner
                     .by_path
@@ -327,6 +394,8 @@ impl HubManager {
             .retain(|r| r.path != path && r.path != canonical);
         inner.by_path.remove(path);
         inner.by_path.remove(&canonical);
+        inner.repo_cache.remove(path);
+        inner.repo_cache.remove(&canonical);
         self.save_locked(&inner);
     }
 
@@ -675,9 +744,9 @@ impl HubManager {
         } in snapshot
         {
             let folder = Path::new(&entry.path);
-            let exists = folder.is_dir();
-            let opened = exists.then(|| Repo::open(folder).ok()).flatten();
-            let name = opened.as_ref().map_or_else(
+            let opened = self.cached_repo(&entry.path);
+            let exists = opened.is_some() || folder.is_dir();
+            let name = opened.as_deref().map_or_else(
                 || {
                     folder
                         .file_name()
@@ -685,8 +754,8 @@ impl HubManager {
                 },
                 Repo::name,
             );
-            let branch = opened.as_ref().and_then(|r| r.branch().ok());
-            let memory_repo = opened.as_ref().and_then(Repo::memory_name);
+            let branch = opened.as_deref().and_then(|r| r.branch().ok());
+            let memory_repo = opened.as_deref().and_then(Repo::memory_name);
             any_syncing |= syncing;
             let open_issues = repo_items
                 .iter()
@@ -1336,41 +1405,63 @@ fn recommend_lane(
 
 /// Attaches the active (or most recent finished) lane pipeline summary to each Hub item.
 /// Uses live in-memory `open_pipelines` for `open_repo_root`, and reads persisted `pipelines.json`
-/// for any other monitored repositories.
+/// summaries (skipping externalized `.diff` files) for any other monitored repositories.
+#[cfg(test)]
 pub(crate) fn attach_pipelines(
     items: &mut [HubItem],
     open_repo_root: Option<&str>,
     open_pipelines: &[PipelineRun],
 ) {
+    attach_pipelines_with_repos(items, open_repo_root, open_pipelines, |path| {
+        Repo::open(Path::new(path)).ok().map(Arc::new)
+    });
+}
+
+/// As [`attach_pipelines`], resolving repository handles through `resolve_repo` so cached
+/// [`Repo`] instances avoid spawning `git rev-parse` per monitored repository.
+pub(crate) fn attach_pipelines_with_repos(
+    items: &mut [HubItem],
+    open_repo_root: Option<&str>,
+    open_pipelines: &[PipelineRun],
+    resolve_repo: impl Fn(&str) -> Option<Arc<Repo>>,
+) {
     let open_canonical = open_repo_root.map(canonical_or_raw);
     let mut canonical_cache: HashMap<String, String> = HashMap::new();
+    let mut repo_cache: HashMap<String, Option<Arc<Repo>>> = HashMap::new();
     let mut disk_cache: HashMap<String, Vec<PipelineRun>> = HashMap::new();
     let mut threads_cache: HashMap<String, HashMap<String, crate::thread::Thread>> = HashMap::new();
     for item in items.iter_mut() {
         let item_canonical = canonical_cache
             .entry(item.repo_path.clone())
             .or_insert_with(|| canonical_or_raw(&item.repo_path));
-        let pipelines: &[PipelineRun] =
-            if open_canonical.as_deref() == Some(item_canonical.as_str()) {
-                open_pipelines
-            } else {
-                disk_cache
-                    .entry(item_canonical.clone())
-                    .or_insert_with(|| {
-                        Repo::open(Path::new(&item.repo_path))
-                            .ok()
-                            .map_or_else(Vec::new, |repo| {
-                                pipeline::read_pipelines(&repo.postil_dir().join("pipelines.json"))
-                            })
+        let is_open = open_canonical.as_deref() == Some(item_canonical.as_str());
+        let pipelines: &[PipelineRun] = if is_open {
+            open_pipelines
+        } else {
+            let repo = repo_cache
+                .entry(item_canonical.clone())
+                .or_insert_with(|| resolve_repo(&item.repo_path));
+            disk_cache
+                .entry(item_canonical.clone())
+                .or_insert_with(|| {
+                    repo.as_deref().map_or_else(Vec::new, |r| {
+                        pipeline::read_pipelines_summary(&r.postil_dir().join("pipelines.json"))
                     })
-                    .as_slice()
-            };
+                })
+                .as_slice()
+        };
+        if pipelines.is_empty() {
+            item.pipeline = None;
+            continue;
+        }
         let threads = threads_cache
             .entry(item_canonical.clone())
             .or_insert_with(|| {
-                Repo::open(Path::new(&item.repo_path))
-                    .ok()
-                    .and_then(|repo| crate::thread::all(&repo).ok())
+                let repo = repo_cache
+                    .entry(item_canonical.clone())
+                    .or_insert_with(|| resolve_repo(&item.repo_path));
+                repo.as_deref()
+                    .and_then(|r| crate::thread::all(r).ok())
                     .map_or_default(|list| list.into_iter().map(|t| (t.id.clone(), t)).collect())
             });
         item.pipeline = pick_pipeline_for_item(pipelines, threads, item.kind, item.number);

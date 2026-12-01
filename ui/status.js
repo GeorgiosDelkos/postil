@@ -86,7 +86,33 @@ function endReason(run) {
 // `prompt`). Agents write that list in Markdown: `N3: …`, `- N3 — …`, `**N3**: …`, `1. [N3] …`,
 // and often put the note's place in brackets after the id, as Claude did on 2026-11-23:
 // "- **N1** (`src/acp.rs:36-37`): No change…". Null when no line does.
+// Precompiled pattern matching any note/finding id line (`N3: …`, `- **N1** (src/a.rs:1): …`,
+// `F1: accepted — …`). Parsed once per `run.entries` length and cached in `saidCache` so
+// streaming frames do O(1) lookups instead of compiling regexes and re-splitting every message.
+const SAID_LINE =
+  /^\s*(?:[-*+]|\d+[.)])?\s*(?:\*\*|__|\x60)?\[?([A-Za-z][A-Za-z0-9_-]*)\]?(?:\*\*|__|\x60)?(?:\s*\([^)]*\))?\s*(?::\*\*|:__|[:.)\-–—])\s*(?:\*\*|__)?\s*(\S.*)$/;
+const SIMPLE_ID = /^[A-Za-z][A-Za-z0-9_-]*$/;
+const saidCache = new WeakMap();
+
+function saidMapFor(entries) {
+  const cached = saidCache.get(entries);
+  if (cached && cached.len === entries.length) return cached.map;
+  const map = new Map();
+  for (const item of foldRun(entries).items) {
+    if (item.type !== "message") continue;
+    for (const text of item.text.split("\n")) {
+      const match = SAID_LINE.exec(text);
+      if (match) map.set(match[1], match[2].trim());
+    }
+  }
+  saidCache.set(entries, { len: entries.length, map });
+  return map;
+}
+
 export function agentSaid(run, id) {
+  if (SIMPLE_ID.test(id)) {
+    return saidMapFor(run.entries).get(id) ?? null;
+  }
   const line = new RegExp(
     String.raw`^\s*(?:[-*+]|\d+[.)])?\s*(?:\*\*|__|\x60)?\[?${id}\]?(?:\*\*|__|\x60)?` +
       String.raw`(?:\s*\([^)]*\))?\s*(?::\*\*|:__|[:.)\-–—])\s*(?:\*\*|__)?\s*(\S.*)$`,

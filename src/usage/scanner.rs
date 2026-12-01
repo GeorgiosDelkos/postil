@@ -168,38 +168,50 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn scan_home(home: &Path, cache: &mut HashMap<PathBuf, FileStamp>) -> Vec<LedgerRecord> {
     let postil_dir = PathBuf::from(normalize_cwd(&home.join(".postil").to_string_lossy()));
-    let mut next_cache = HashMap::with_capacity(cache.len());
-    let mut out = Vec::new();
+    let prev: &HashMap<PathBuf, FileStamp> = cache;
+    let claude_dir = home.join(".claude/projects");
+    let codex_dir = home.join(".codex/sessions");
+    let grok_dir = home.join(".grok/sessions");
+    let agy_dir = home.join(".gemini/antigravity-cli/brain");
 
-    scan_claude_projects(
-        &home.join(".claude/projects"),
-        &postil_dir,
-        cache,
-        &mut next_cache,
-        &mut out,
-    );
-    scan_codex_dir(
-        &home.join(".codex/sessions"),
-        &postil_dir,
-        cache,
-        &mut next_cache,
-        &mut out,
-    );
-    scan_grok_projects(
-        &home.join(".grok/sessions"),
-        &postil_dir,
-        cache,
-        &mut next_cache,
-        &mut out,
-    );
-    scan_antigravity_brain(
-        &home.join(".gemini/antigravity-cli/brain"),
-        &postil_dir,
-        cache,
-        &mut next_cache,
-        &mut out,
-    );
+    let (claude, codex, grok, agy) = std::thread::scope(|scope| {
+        let postil = &postil_dir;
+        let h_claude = scope.spawn(move || {
+            let mut next = HashMap::new();
+            let mut out = Vec::new();
+            scan_claude_projects(&claude_dir, postil, prev, &mut next, &mut out);
+            (next, out)
+        });
+        let h_codex = scope.spawn(move || {
+            let mut next = HashMap::new();
+            let mut out = Vec::new();
+            scan_codex_dir(&codex_dir, postil, prev, &mut next, &mut out);
+            (next, out)
+        });
+        let h_grok = scope.spawn(move || {
+            let mut next = HashMap::new();
+            let mut out = Vec::new();
+            scan_grok_projects(&grok_dir, postil, prev, &mut next, &mut out);
+            (next, out)
+        });
+        let mut agy_next = HashMap::new();
+        let mut agy_out = Vec::new();
+        scan_antigravity_brain(&agy_dir, postil, prev, &mut agy_next, &mut agy_out);
+        (
+            h_claude.join().expect("claude scanner does not panic"),
+            h_codex.join().expect("codex scanner does not panic"),
+            h_grok.join().expect("grok scanner does not panic"),
+            (agy_next, agy_out),
+        )
+    });
 
+    let mut next_cache =
+        HashMap::with_capacity(claude.0.len() + codex.0.len() + grok.0.len() + agy.0.len());
+    let mut out = Vec::with_capacity(claude.1.len() + codex.1.len() + grok.1.len() + agy.1.len());
+    for (part_cache, mut part_out) in [claude, codex, grok, agy] {
+        next_cache.extend(part_cache);
+        out.append(&mut part_out);
+    }
     *cache = next_cache;
     out
 }
@@ -207,7 +219,7 @@ fn scan_home(home: &Path, cache: &mut HashMap<PathBuf, FileStamp>) -> Vec<Ledger
 /// Checks `(modified, len)` on `stamp_file` and reuses `prev`'s parsed records when unchanged.
 fn cached_or_parse(
     stamp_file: &Path,
-    prev: &mut HashMap<PathBuf, FileStamp>,
+    prev: &HashMap<PathBuf, FileStamp>,
     next: &mut HashMap<PathBuf, FileStamp>,
     parse: impl FnOnce(u64) -> Vec<LedgerRecord>,
 ) -> Arc<[LedgerRecord]> {
@@ -219,12 +231,19 @@ fn cached_or_parse(
     }
     let modified = meta.modified().ok();
     let len = meta.len();
-    if let Some((key, hit)) = prev.remove_entry(stamp_file)
+    if let Some(hit) = prev.get(stamp_file)
         && hit.len == len
         && hit.modified == modified
     {
         let records = Arc::clone(&hit.records);
-        next.insert(key, hit);
+        next.insert(
+            stamp_file.to_owned(),
+            FileStamp {
+                modified: hit.modified,
+                len: hit.len,
+                records: Arc::clone(&records),
+            },
+        );
         return records;
     }
     let fallback_ts = modified
@@ -299,7 +318,7 @@ fn should_skip_cwd(cwd: &str, postil_dir: &Path) -> bool {
 fn scan_claude_projects(
     projects_dir: &Path,
     postil_dir: &Path,
-    prev: &mut HashMap<PathBuf, FileStamp>,
+    prev: &HashMap<PathBuf, FileStamp>,
     next: &mut HashMap<PathBuf, FileStamp>,
     out: &mut Vec<LedgerRecord>,
 ) {
@@ -546,7 +565,7 @@ fn claude_from_requests(acc: ClaudeAccum, session_id: &str, fallback_ts: u64) ->
 
 struct CodexWalk<'a> {
     postil_dir: &'a Path,
-    prev: &'a mut HashMap<PathBuf, FileStamp>,
+    prev: &'a HashMap<PathBuf, FileStamp>,
     next: &'a mut HashMap<PathBuf, FileStamp>,
     out: &'a mut Vec<LedgerRecord>,
 }
@@ -554,7 +573,7 @@ struct CodexWalk<'a> {
 fn scan_codex_dir(
     dir: &Path,
     postil_dir: &Path,
-    prev: &mut HashMap<PathBuf, FileStamp>,
+    prev: &HashMap<PathBuf, FileStamp>,
     next: &mut HashMap<PathBuf, FileStamp>,
     out: &mut Vec<LedgerRecord>,
 ) {
@@ -704,7 +723,7 @@ fn parse_codex_token_usage(obj: &Value) -> Option<PromptUsage> {
 fn scan_grok_projects(
     sessions_dir: &Path,
     postil_dir: &Path,
-    prev: &mut HashMap<PathBuf, FileStamp>,
+    prev: &HashMap<PathBuf, FileStamp>,
     next: &mut HashMap<PathBuf, FileStamp>,
     out: &mut Vec<LedgerRecord>,
 ) {
@@ -881,7 +900,7 @@ fn grok_model_record(
 fn scan_antigravity_brain(
     brain_dir: &Path,
     postil_dir: &Path,
-    prev: &mut HashMap<PathBuf, FileStamp>,
+    prev: &HashMap<PathBuf, FileStamp>,
     next: &mut HashMap<PathBuf, FileStamp>,
     out: &mut Vec<LedgerRecord>,
 ) {
@@ -915,57 +934,65 @@ fn parse_antigravity_transcript(
     let mut tool_calls = 0_u64;
     let mut by_model: BTreeMap<String, PromptUsage> = BTreeMap::new();
 
-    for_each_jsonl_line(path, |entry| {
-        let entry_type = entry.get("type").and_then(Value::as_str);
-        if cwd.is_empty()
-            && matches!(entry_type, Some("USER_INPUT" | "SYSTEM"))
-            && let Some(content) = entry.get("content").and_then(Value::as_str)
-            && let Some(found) = extract_antigravity_workspace(content)
-        {
-            cwd = normalize_cwd(&found);
-            if should_skip_cwd(&cwd, postil_dir) {
-                skipped = true;
-                return false;
+    for_each_jsonl_line_matching(
+        path,
+        |line| {
+            bytes_contain(line, b"PLANNER_RESPONSE")
+                || bytes_contain(line, b"USER_INPUT")
+                || bytes_contain(line, b"SYSTEM")
+        },
+        |entry| {
+            let entry_type = entry.get("type").and_then(Value::as_str);
+            if cwd.is_empty()
+                && matches!(entry_type, Some("USER_INPUT" | "SYSTEM"))
+                && let Some(content) = entry.get("content").and_then(Value::as_str)
+                && let Some(found) = extract_antigravity_workspace(content)
+            {
+                cwd = normalize_cwd(&found);
+                if should_skip_cwd(&cwd, postil_dir) {
+                    skipped = true;
+                    return false;
+                }
             }
-        }
-        if entry_type != Some("PLANNER_RESPONSE") {
-            return true;
-        }
-        if let Some(ts) = entry
-            .get("created_at")
-            .and_then(Value::as_str)
-            .and_then(parse_rfc3339_secs)
-        {
-            first_ts = Some(first_ts.map_or(ts, |prev| prev.min(ts)));
-            last_ts = Some(last_ts.map_or(ts, |prev| prev.max(ts)));
-        }
-        if let Some(calls) = entry.get("tool_calls").and_then(Value::as_array) {
-            tool_calls += calls.len() as u64;
-        }
-        let in_tok = u64_of(&entry, "input_tokens").unwrap_or(0);
-        let cache_r = u64_of(&entry, "cache_read_tokens").unwrap_or(0);
-        let out_tok = u64_of(&entry, "output_tokens").unwrap_or(0);
-        let total = in_tok.saturating_add(out_tok);
-        if total == 0 {
-            return true;
-        }
-        let model = entry
-            .get("model")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Default")
-            .to_owned();
-        let step_usage = PromptUsage {
-            input_tokens: Some(in_tok),
-            output_tokens: Some(out_tok),
-            cached_read_tokens: (cache_r > 0).then_some(cache_r),
-            cached_write_tokens: None,
-            thought_tokens: None,
-            total_tokens: Some(total),
-        };
-        add_prompt_usage(by_model.entry(model).or_default(), &step_usage);
-        true
-    });
+            if entry_type != Some("PLANNER_RESPONSE") {
+                return true;
+            }
+            if let Some(ts) = entry
+                .get("created_at")
+                .and_then(Value::as_str)
+                .and_then(parse_rfc3339_secs)
+            {
+                first_ts = Some(first_ts.map_or(ts, |prev| prev.min(ts)));
+                last_ts = Some(last_ts.map_or(ts, |prev| prev.max(ts)));
+            }
+            if let Some(calls) = entry.get("tool_calls").and_then(Value::as_array) {
+                tool_calls += calls.len() as u64;
+            }
+            let in_tok = u64_of(&entry, "input_tokens").unwrap_or(0);
+            let cache_r = u64_of(&entry, "cache_read_tokens").unwrap_or(0);
+            let out_tok = u64_of(&entry, "output_tokens").unwrap_or(0);
+            let total = in_tok.saturating_add(out_tok);
+            if total == 0 {
+                return true;
+            }
+            let model = entry
+                .get("model")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Default")
+                .to_owned();
+            let step_usage = PromptUsage {
+                input_tokens: Some(in_tok),
+                output_tokens: Some(out_tok),
+                cached_read_tokens: (cache_r > 0).then_some(cache_r),
+                cached_write_tokens: None,
+                thought_tokens: None,
+                total_tokens: Some(total),
+            };
+            add_prompt_usage(by_model.entry(model).or_default(), &step_usage);
+            true
+        },
+    );
 
     if skipped || should_skip_cwd(&cwd, postil_dir) || by_model.is_empty() {
         return Vec::new();
@@ -1017,7 +1044,15 @@ fn extract_antigravity_workspace(content: &str) -> Option<String> {
 
 // ---- Shared helpers -------------------------------------------------------------------------
 
-fn for_each_jsonl_line(path: &Path, mut visit: impl FnMut(Value) -> bool) {
+fn for_each_jsonl_line(path: &Path, visit: impl FnMut(Value) -> bool) {
+    for_each_jsonl_line_matching(path, |_| true, visit);
+}
+
+fn for_each_jsonl_line_matching(
+    path: &Path,
+    mut keep: impl FnMut(&[u8]) -> bool,
+    mut visit: impl FnMut(Value) -> bool,
+) {
     let Ok(file) = File::open(path) else {
         return;
     };
@@ -1044,7 +1079,8 @@ fn for_each_jsonl_line(path: &Path, mut visit: impl FnMut(Value) -> bool) {
             }
             continue;
         }
-        if let Ok(value) = serde_json::from_slice::<Value>(&line)
+        if keep(&line)
+            && let Ok(value) = serde_json::from_slice::<Value>(&line)
             && !visit(value)
         {
             break;
@@ -1054,6 +1090,29 @@ fn for_each_jsonl_line(path: &Path, mut visit: impl FnMut(Value) -> bool) {
             line.shrink_to(64 * 1024);
         }
     }
+}
+
+fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
+    let Some(&first) = needle.first() else {
+        return true;
+    };
+    if needle.len() > haystack.len() {
+        return false;
+    }
+    let last_start = haystack.len() - needle.len();
+    let mut i = 0;
+    while i <= last_start {
+        if let Some(rel) = haystack[i..=last_start].iter().position(|&b| b == first) {
+            let pos = i + rel;
+            if &haystack[pos..pos + needle.len()] == needle {
+                return true;
+            }
+            i = pos + 1;
+        } else {
+            return false;
+        }
+    }
+    false
 }
 
 fn read_small_json(path: &Path) -> Option<Value> {
