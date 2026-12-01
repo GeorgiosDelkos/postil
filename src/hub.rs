@@ -262,21 +262,36 @@ impl HubManager {
                 })
                 .collect()
         } else {
+            let workers = std::thread::available_parallelism()
+                .map_or(2, std::num::NonZeroUsize::get)
+                .min(8)
+                .min(repos.len());
+            let next = std::sync::atomic::AtomicUsize::new(0);
             std::thread::scope(|scope| {
-                let handles: Vec<_> = repos
-                    .iter()
-                    .map(|entry| {
-                        let path = entry.path.as_str();
+                let handles: Vec<_> = (0..workers)
+                    .map(|_| {
+                        let repos_ref = &repos;
+                        let next_ref = &next;
                         scope.spawn(move || {
-                            let repo = Arc::new(Repo::open(Path::new(path)).ok()?);
-                            let cached = load_repo_cache(&repo);
-                            Some((path.to_owned(), repo, cached))
+                            let mut out = Vec::new();
+                            loop {
+                                let idx =
+                                    next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let Some(entry) = repos_ref.get(idx) else {
+                                    return out;
+                                };
+                                if let Ok(repo) = Repo::open(Path::new(&entry.path)) {
+                                    let repo = Arc::new(repo);
+                                    let cached = load_repo_cache(&repo);
+                                    out.push((entry.path.clone(), repo, cached));
+                                }
+                            }
                         })
                     })
                     .collect();
                 handles
                     .into_iter()
-                    .filter_map(|handle| handle.join().ok().flatten())
+                    .flat_map(|handle| handle.join().unwrap_or_default())
                     .collect()
             })
         };
@@ -321,12 +336,16 @@ impl HubManager {
             return None;
         }
         if let Some(repo) = lock(&self.inner).repo_cache.get(path).cloned() {
-            return Some(repo);
+            if repo.postil_dir().parent().is_some_and(Path::exists) {
+                return Some(repo);
+            }
+            lock(&self.inner).repo_cache.remove(path);
         }
         let repo = Arc::new(Repo::open(folder).ok()?);
-        lock(&self.inner)
-            .repo_cache
-            .insert(path.to_owned(), Arc::clone(&repo));
+        let mut inner = lock(&self.inner);
+        if inner.repos.iter().any(|r| r.path == path) {
+            inner.repo_cache.insert(path.to_owned(), Arc::clone(&repo));
+        }
         Some(repo)
     }
 

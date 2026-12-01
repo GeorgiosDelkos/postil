@@ -173,7 +173,9 @@ export function walkthrough(files, steps) {
   for (const file of files) {
     const candidates = byPath.get(file.path);
     for (const hunk of file.hunks.length > 0 ? file.hunks : [null]) {
-      const matched = candidates ? candidates.filter((group) => covers(group.step, file, hunk)) : [];
+      const matched = candidates
+        ? candidates.filter((group) => covers(group.step, file, hunk))
+        : [];
       if (matched.length === 0) {
         rest.push({ file, hunk });
         continue;

@@ -21,21 +21,34 @@ function compareNatural(a, b) {
     const da = ca >= 48 && ca <= 57;
     const db = cb >= 48 && cb <= 57;
     if (da && db) {
-      let na = 0;
-      let nb = 0;
-      while (ia < lenA) {
-        const d = a.charCodeAt(ia);
+      // Compare arbitrarily long digit runs without float overflow: strip leading zeros,
+      // compare significant-digit length, then compare significant digits char-by-char.
+      let sa = ia;
+      while (sa < lenA && a.charCodeAt(sa) === 48) sa += 1;
+      let ea = sa;
+      while (ea < lenA) {
+        const d = a.charCodeAt(ea);
         if (d < 48 || d > 57) break;
-        na = na * 10 + (d - 48);
-        ia += 1;
+        ea += 1;
       }
-      while (ib < lenB) {
-        const d = b.charCodeAt(ib);
+      let sb = ib;
+      while (sb < lenB && b.charCodeAt(sb) === 48) sb += 1;
+      let eb = sb;
+      while (eb < lenB) {
+        const d = b.charCodeAt(eb);
         if (d < 48 || d > 57) break;
-        nb = nb * 10 + (d - 48);
-        ib += 1;
+        eb += 1;
       }
-      if (na !== nb) return na < nb ? -1 : 1;
+      const sigA = ea - sa;
+      const sigB = eb - sb;
+      if (sigA !== sigB) return sigA < sigB ? -1 : 1;
+      for (let k = 0; k < sigA; k += 1) {
+        const dA = a.charCodeAt(sa + k);
+        const dB = b.charCodeAt(sb + k);
+        if (dA !== dB) return dA < dB ? -1 : 1;
+      }
+      ia = ea;
+      ib = eb;
       continue;
     }
     if (ca >= 65 && ca <= 90) ca += 32;
@@ -51,7 +64,9 @@ function compareNatural(a, b) {
     ia += 1;
     ib += 1;
   }
-  return lenA - lenB;
+  if (ia < lenA) return 1;
+  if (ib < lenB) return -1;
+  return 0;
 }
 
 const byName = (a, b) => compareNatural(a.name, b.name) || (a.name < b.name ? -1 : 1);

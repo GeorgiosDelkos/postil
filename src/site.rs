@@ -3836,16 +3836,18 @@ pub(crate) fn page_asset(path: &str) -> Option<Reply> {
     if path.starts_with("/api/") {
         return None;
     }
+    let cache_control = if path.starts_with("/fonts/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
     PAGE.iter()
         .find(|(served, ..)| *served == path)
         .map(|&(_, kind, body)| {
             Response::builder()
                 .status(StatusCode::OK)
                 .header(CONTENT_TYPE, kind)
-                .header(
-                    wry::http::header::CACHE_CONTROL,
-                    "public, max-age=31536000, immutable",
-                )
+                .header(wry::http::header::CACHE_CONTROL, cache_control)
                 .body(Cow::Borrowed(body))
                 .expect("a status code and two static headers always make a valid response")
         })

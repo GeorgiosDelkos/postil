@@ -14,8 +14,6 @@ const IN_FILE_NAME = 10;
 // Taken off per character of path, so the shorter of two equal matches wins.
 const PER_CHARACTER = 0.01;
 
-const SEPARATORS = new Set(["/", "_", "-", ".", " "]);
-
 // Precomputes the lowercase form and file-name offset once per file list so keystrokes do
 // not re-allocate `path.toLowerCase()` for every path on every character typed.
 export function preparePaths(paths) {
@@ -104,11 +102,11 @@ function scoreFrom(needle, path, lower, from) {
 
 function positionsFrom(needle, lower, from) {
   const nLen = needle.length;
-  const positions = new Array(nLen);
+  const positions = [];
   let at = from;
   for (let i = 0; i < nLen; i += 1) {
     const found = lower.indexOf(needle[i], at);
-    positions[i] = found;
+    positions.push(found);
     at = found + 1;
   }
   return positions;

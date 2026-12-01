@@ -90,8 +90,8 @@ function endReason(run) {
 // `F1: accepted — …`). Parsed once per `run.entries` length and cached in `saidCache` so
 // streaming frames do O(1) lookups instead of compiling regexes and re-splitting every message.
 const SAID_LINE =
-  /^\s*(?:[-*+]|\d+[.)])?\s*(?:\*\*|__|\x60)?\[?([A-Za-z][A-Za-z0-9_-]*)\]?(?:\*\*|__|\x60)?(?:\s*\([^)]*\))?\s*(?::\*\*|:__|[:.)\-–—])\s*(?:\*\*|__)?\s*(\S.*)$/;
-const SIMPLE_ID = /^[A-Za-z][A-Za-z0-9_-]*$/;
+  /^\s*(?:[-*+]|\d+[.)])?\s*(?:\*\*|__|\x60)?\[?([A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*)\]?(?:\*\*|__|\x60)?(?:\s*\([^)]*\))?\s*(?::\*\*|:__|[:.)\-–—])\s*(?:\*\*|__)?\s*(\S.*)$/;
+const SIMPLE_ID = /^[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*$/;
 const saidCache = new WeakMap();
 
 function saidMapFor(entries) {

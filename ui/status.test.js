@@ -144,8 +144,14 @@ test("the agent's line about a note is read in the forms agents write", () => {
   assert.equal(line("See N3: it was hard"), null, "only at the start of a line");
   assert.equal(line("N3:"), null, "an empty line says nothing");
   assert.equal(line("N3: first\n\nSummary:\nN3: last"), "last", "the last line wins");
+  assert.equal(line("__N3__: made it return Option"), "made it return Option");
+  assert.equal(line("- __N1__ (src/a.rs:1): Fixed", "N1"), "Fixed");
   const parts = [said("Summary\n- N"), said("3: split across parts")];
   assert.equal(agentSaid(run("R1", "ended", parts), "N3"), "split across parts");
+  let growing = run("R2", "running", [said("N1: initial")]);
+  assert.equal(agentSaid(growing, "N1"), "initial");
+  growing = { ...growing, entries: [...growing.entries, said("\nN1: updated")] };
+  assert.equal(agentSaid(growing, "N1"), "updated");
 });
 
 test("plan progress counts the completed steps of the latest plan", () => {

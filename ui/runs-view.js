@@ -316,7 +316,7 @@ export function runsView({
   function applyLayout(knownWidth) {
     if (!ui.dom) return;
     const width =
-      knownWidth ?? (ui.dom.shell.getBoundingClientRect().width || window.innerWidth - 48);
+      knownWidth || ui.dom.shell.getBoundingClientRect().width || window.innerWidth - 48;
     const fitted = fitRunsPanes(ui.layout, width);
     ui.dom.shell.style.setProperty("--runs-list-width", `${fitted.list}px`);
   }
