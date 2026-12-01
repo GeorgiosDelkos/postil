@@ -315,7 +315,7 @@ export const DEFAULT_AUTOPILOT = {
 };
 
 export function autopilotOf(settings) {
-  return { ...DEFAULT_AUTOPILOT, ...(settings?.autopilot ?? {}) };
+  return { ...DEFAULT_AUTOPILOT, ...settings?.autopilot };
 }
 
 // Updates one or more proactive Hub / Autopilot settings fields.

@@ -23,6 +23,7 @@ import {
   restoreDialogFocus,
   reviewerControls,
   segmented,
+  selectBox,
   settingRow,
   settingSection,
   stateMark,
@@ -611,12 +612,13 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     );
 
     const syncSelect = selectBox(
+      "autopilot-sync-interval",
       "Background sync interval",
       [
-        { value: "60", label: "Every 1 min" },
-        { value: "120", label: "Every 2 min" },
-        { value: "300", label: "Every 5 min" },
-        { value: "600", label: "Every 10 min" },
+        ["60", "Every 1 min"],
+        ["120", "Every 2 min"],
+        ["300", "Every 5 min"],
+        ["600", "Every 10 min"],
       ],
       String(ap.syncIntervalSecs),
       (value) => patch({ syncIntervalSecs: Number(value) || 120 }),
@@ -624,11 +626,12 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     );
 
     const notifSelect = selectBox(
+      "autopilot-notifications",
       "Desktop notifications",
       [
-        { value: "off", label: "Off" },
-        { value: "highSignal", label: "High signal (P0/P1, CI fail)" },
-        { value: "all", label: "All Hub events" },
+        ["off", "Off"],
+        ["highSignal", "High signal (P0/P1, CI fail)"],
+        ["all", "All Hub events"],
       ],
       ap.notifications,
       (value) => patch({ notifications: value }),
@@ -636,16 +639,18 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     );
 
     const concSelect = selectBox(
+      "autopilot-max-concurrent",
       "Max concurrent autopilot pipelines",
-      [1, 2, 3, 4].map((n) => ({ value: String(n), label: String(n) })),
+      [1, 2, 3, 4].map((n) => [String(n), String(n)]),
       String(ap.maxConcurrentPipelines),
       (value) => patch({ maxConcurrentPipelines: Number(value) || 2 }),
       { disabled: locked() },
     );
 
     const quotaSelect = selectBox(
+      "autopilot-quota-threshold",
       "Quota pause threshold",
-      [60, 70, 80, 90, 100].map((n) => ({ value: String(n), label: `${n}%` })),
+      [60, 70, 80, 90, 100].map((n) => [String(n), `${n}%`]),
       String(ap.quotaPauseThresholdPercent),
       (value) => patch({ quotaPauseThresholdPercent: Number(value) || 80 }),
       { disabled: locked() },
@@ -688,11 +693,27 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         "Background sync runs continuously in Rust across monitored repos. Enable Autopilot rules " +
           "to automatically prepare reviews, plans, or guarded fixes with concurrency and quota limits.",
       ),
-      settingRow("Background sync interval", "How often Postil polls GitHub in the background", syncSelect),
+      settingRow(
+        "Background sync interval",
+        "How often Postil polls GitHub in the background",
+        syncSelect,
+      ),
       settingRow("Desktop notifications", "Native alerts when monitored repos change", notifSelect),
-      settingRow("Enable Autopilot", "Allow automatic pipeline launches from Hub events", masterToggle),
-      settingRow("Max concurrent pipelines", "Global cap across all repos (max 1 per repo)", concSelect),
-      settingRow("Quota pause threshold", "Defer autopilot launches when provider quota reaches this %", quotaSelect),
+      settingRow(
+        "Enable Autopilot",
+        "Allow automatic pipeline launches from Hub events",
+        masterToggle,
+      ),
+      settingRow(
+        "Max concurrent pipelines",
+        "Global cap across all repos (max 1 per repo)",
+        concSelect,
+      ),
+      settingRow(
+        "Quota pause threshold",
+        "Defer autopilot launches when provider quota reaches this %",
+        quotaSelect,
+      ),
       settingRow(
         "Auto-review ready PRs (read-only)",
         "Run PR review when a non-draft PR opens or receives new commits",

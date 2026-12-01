@@ -1133,8 +1133,7 @@ export function hubView({
         );
         row.addEventListener("click", () => {
           const match = (ui.data?.items ?? []).find(
-            (it) =>
-              it.repoPath === ev.repoPath && it.kind === ev.kind && it.number === ev.number,
+            (it) => it.repoPath === ev.repoPath && it.kind === ev.kind && it.number === ev.number,
           );
           if (match) {
             ui.kind = match.kind;
