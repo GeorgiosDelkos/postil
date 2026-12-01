@@ -19,6 +19,7 @@ use crate::settings::{AutopilotSettings, NotificationLevel};
 
 const HISTORY_VERSION: u32 = 1;
 const MAX_HISTORY_ENTRIES: usize = 200;
+const MAX_PENDING_ENTRIES: usize = 16;
 const MAX_CI_EXCERPT_LINES: usize = 40;
 const MAX_CI_EXCERPT_BYTES: usize = 2400;
 
@@ -83,7 +84,15 @@ pub(crate) struct AutopilotView {
     pub(crate) enabled: bool,
     pub(crate) paused: bool,
     pub(crate) active_count: usize,
+    pub(crate) pending_count: usize,
     pub(crate) entries: Vec<AutopilotEntry>,
+}
+
+/// Deferred Autopilot plan waiting for a concurrency slot or quota window to free up.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingAutopilot {
+    pub(crate) item: HubItem,
+    pub(crate) plan: AutopilotPlan,
 }
 
 /// Concrete pipeline launch planned by [`evaluate_event`].
@@ -133,6 +142,7 @@ pub(crate) struct AutopilotRecord {
 #[derive(Debug, Default)]
 struct HistoryState {
     entries: Vec<AutopilotEntry>,
+    pending: Vec<PendingAutopilot>,
     seq: u64,
     newer_file: bool,
     gh_user: GhUserCache,
@@ -163,6 +173,7 @@ impl AutopilotManager {
             paused: Arc::new(AtomicBool::new(false)),
             state: Arc::new(Mutex::new(HistoryState {
                 entries,
+                pending: Vec::new(),
                 seq: 0,
                 newer_file,
                 gh_user: GhUserCache::Unchecked,
@@ -225,13 +236,39 @@ impl AutopilotManager {
         }
     }
 
+    /// Enqueues a deferred Autopilot plan (deduplicated by `(repo, kind, number, revision, rule)`
+    /// and bounded to [`MAX_PENDING_ENTRIES`]) so it retries once a slot or quota frees up.
+    pub(crate) fn enqueue_pending(&self, item: HubItem, plan: AutopilotPlan) {
+        let mut state = lock(&self.state);
+        let duplicate = state.pending.iter().any(|p| {
+            p.plan.rule == plan.rule
+                && p.item.repo_path == item.repo_path
+                && p.item.kind == item.kind
+                && p.item.number == item.number
+                && p.item.revision == item.revision
+        });
+        if duplicate {
+            return;
+        }
+        if state.pending.len() >= MAX_PENDING_ENTRIES {
+            state.pending.remove(0);
+        }
+        state.pending.push(PendingAutopilot { item, plan });
+    }
+
+    /// Drains all currently queued deferred plans so the caller can attempt to launch them.
+    pub(crate) fn take_pending(&self) -> Vec<PendingAutopilot> {
+        std::mem::take(&mut lock(&self.state).pending)
+    }
+
     pub(crate) fn view(&self, enabled: bool, active_count: usize) -> AutopilotView {
-        let entries = lock(&self.state).entries.clone();
+        let state = lock(&self.state);
         AutopilotView {
             enabled,
             paused: self.is_paused(),
             active_count,
-            entries,
+            pending_count: state.pending.len(),
+            entries: state.entries.clone(),
         }
     }
 

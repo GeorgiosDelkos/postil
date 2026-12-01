@@ -568,6 +568,24 @@ fn sample_auto_issue(repo_path: &str, number: u64, title: &str) -> crate::hub::H
     )
 }
 
+fn sample_opened_event(id: &str, item: &crate::hub::HubItem) -> crate::hub::HubEvent {
+    crate::hub::HubEvent {
+        id: id.to_owned(),
+        timestamp: 100,
+        repo_path: item.repo_path.clone(),
+        repo_name: item.repo_name.clone(),
+        kind: item.kind,
+        number: item.number,
+        title: item.title.clone(),
+        url: item.url.clone(),
+        revision: item.revision.clone(),
+        priority: item.priority,
+        event_kind: crate::hub::HubEventKind::IssueOpened,
+        summary: "New issue opened".to_owned(),
+        read: false,
+    }
+}
+
 #[test]
 fn autopilot_runner_pool_launches_background_repo_pipeline_and_enforces_caps() {
     let repo_a = TempRepo::new("autopilot-open-a");
@@ -603,23 +621,10 @@ fn autopilot_runner_pool_launches_background_repo_pipeline_and_enforces_caps() {
     let bg_path = repo_b.root.to_string_lossy().into_owned();
     let item1 = sample_auto_issue(&bg_path, 101, "Fix typo in tooltip");
     let item2 = sample_auto_issue(&bg_path, 102, "Fix typo in readme");
-    let make_ev = |id: &str, item: &crate::hub::HubItem| crate::hub::HubEvent {
-        id: id.to_owned(),
-        timestamp: 100,
-        repo_path: item.repo_path.clone(),
-        repo_name: item.repo_name.clone(),
-        kind: item.kind,
-        number: item.number,
-        title: item.title.clone(),
-        url: item.url.clone(),
-        revision: item.revision.clone(),
-        priority: item.priority,
-        event_kind: crate::hub::HubEventKind::IssueOpened,
-        summary: "New issue opened".to_owned(),
-        read: false,
-    };
-
-    let events = vec![make_ev("ev-101", &item1), make_ev("ev-102", &item2)];
+    let events = vec![
+        sample_opened_event("ev-101", &item1),
+        sample_opened_event("ev-102", &item2),
+    ];
     let items = vec![item1.clone(), item2.clone()];
     site.process_autopilot_events(&events, &items);
 
@@ -644,8 +649,24 @@ fn autopilot_runner_pool_launches_background_repo_pipeline_and_enforces_caps() {
         "expected #102 deferred by concurrency cap: {ap_view}"
     );
 
+    assert_eq!(ap_view["pendingCount"], 1);
+
+    // Headless background runner for repo B must NOT eagerly initialize symbol Definitions.
+    {
+        let bg = site
+            .background_projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let canon_b = std::fs::canonicalize(&repo_b.root).unwrap();
+        let proj_b = bg.get(&canon_b).expect("repo B pooled in background");
+        assert!(
+            proj_b.definitions.get().is_none(),
+            "headless Autopilot runner should not start symbol indexing"
+        );
+    }
+
     // Re-feeding item 101's exact revision is deduplicated (no new entry).
-    site.process_autopilot_events(&[make_ev("ev-101-dup", &item1)], &[item1]);
+    site.process_autopilot_events(&[sample_opened_event("ev-101-dup", &item1)], &[item1]);
     let ap_after_dup = get_json(&site, "postil://localhost/api/autopilot");
     assert_eq!(ap_after_dup["entries"].as_array().unwrap().len(), 2);
 
@@ -667,4 +688,17 @@ fn autopilot_runner_pool_launches_background_repo_pipeline_and_enforces_caps() {
         );
         std::thread::sleep(Duration::from_millis(100));
     }
+
+    // Once #101 completes, draining pending Autopilot items automatically launches #102.
+    site.drain_pending_autopilot();
+    let ap_drained = get_json(&site, "postil://localhost/api/autopilot");
+    assert_eq!(ap_drained["pendingCount"], 0);
+    assert!(
+        ap_drained["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["number"] == 102 && e["outcome"] == "launched"),
+        "expected #102 launched after drain: {ap_drained}"
+    );
 }

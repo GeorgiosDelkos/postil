@@ -596,8 +596,9 @@ struct Project {
     repo: Arc<Repo>,
     /// The project's runs and the agent kept between them.
     runner: Arc<Runner>,
-    /// Where each name is defined, indexed on a thread of its own.
-    definitions: Definitions,
+    /// Where each name is defined, indexed lazily on a thread of its own (left uninitialized for
+    /// headless Autopilot background runners until the repo is actually opened in the UI).
+    definitions: std::sync::OnceLock<Definitions>,
     /// Why the recent projects could not be updated when this project opened, shown under
     /// the branch name. Kept with the project, so every page load of it shows the line.
     warning: Option<String>,
@@ -605,6 +606,20 @@ struct Project {
     file_cache: Arc<Mutex<FileCache>>,
     /// Cached `GET /api/notes` response keyed by `review.json` and referenced file stamps.
     notes_cache: Arc<Mutex<Option<NotesCache>>>,
+}
+
+impl Project {
+    fn definitions(&self) -> Definitions {
+        self.definitions
+            .get_or_init(|| Definitions::new(Arc::clone(&self.repo)))
+            .clone()
+    }
+
+    fn close_definitions(&self) {
+        if let Some(defs) = self.definitions.get() {
+            defs.close();
+        }
+    }
 }
 
 /// The reply to `/api/repo` when a project is open; `null` when none is.
@@ -1182,6 +1197,7 @@ impl Site {
         }));
         let weak_interval = Arc::downgrade(self);
         let weak_mem = Arc::downgrade(self);
+        let weak_tick = Arc::downgrade(self);
         self.hub.start_scheduler(
             Arc::new(move || {
                 weak_interval
@@ -1197,6 +1213,11 @@ impl Site {
                     let s = site.current_settings();
                     s.lanes().auto_triage && s.team_memory() == TeamMemory::On
                 })
+            }),
+            Arc::new(move || {
+                if let Some(site) = weak_tick.upgrade() {
+                    site.drain_pending_autopilot();
+                }
             }),
         );
     }
@@ -1240,11 +1261,10 @@ impl Site {
             self.home.clone(),
             self.usage_file.clone(),
         );
-        let definitions = Definitions::new(Arc::clone(&repo_arc));
         let proj = Project {
             repo: repo_arc,
             runner: Arc::clone(&runner),
-            definitions,
+            definitions: std::sync::OnceLock::new(),
             warning: None,
             file_cache: Arc::new(Mutex::new(FileCache::default())),
             notes_cache: Arc::new(Mutex::new(None)),
@@ -1285,7 +1305,7 @@ impl Site {
             }
         };
         if let Some(old) = to_close {
-            old.definitions.close();
+            old.close_definitions();
             old.runner.close();
         }
         Ok(chosen_runner)
@@ -1403,6 +1423,42 @@ impl Site {
         }
     }
 
+    /// Retries any previously deferred Autopilot plans (`DeferredConcurrency` / `DeferredQuota`)
+    /// now that a concurrency slot or quota window may have freed up.
+    pub(crate) fn drain_pending_autopilot(&self) {
+        let _guard = self
+            .autopilot_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let settings = self.current_settings();
+        let ap = settings.autopilot();
+        if !ap.enabled || self.autopilot.is_paused() {
+            return;
+        }
+        let pending = self.autopilot.take_pending();
+        if pending.is_empty() {
+            return;
+        }
+        let max_concurrent = usize::from(ap.max_concurrent_pipelines.clamp(1, 4));
+        let (mut total_active, mut active_repos) = self.active_pipeline_counts();
+        let mut changed = false;
+        for entry in pending {
+            if self.try_launch_autopilot(
+                &entry.item,
+                &entry.plan,
+                &settings,
+                max_concurrent,
+                &mut total_active,
+                &mut active_repos,
+            ) {
+                changed = true;
+            }
+        }
+        if changed {
+            (self.notify)();
+        }
+    }
+
     fn autopilot_quota_block(
         &self,
         item: &crate::hub::HubItem,
@@ -1469,6 +1525,7 @@ impl Site {
         let repo_root = std::fs::canonicalize(&item.repo_path)
             .unwrap_or_else(|_| PathBuf::from(&item.repo_path));
         if active_repos.contains(&repo_root) || *total_active >= max_concurrent {
+            self.autopilot.enqueue_pending(item.clone(), plan.clone());
             record_outcome(
                 AutopilotOutcome::DeferredConcurrency,
                 format!(
@@ -1479,6 +1536,9 @@ impl Site {
             return true;
         }
         if let Some((outcome, detail)) = self.autopilot_quota_block(item, plan, settings) {
+            if outcome == AutopilotOutcome::DeferredQuota {
+                self.autopilot.enqueue_pending(item.clone(), plan.clone());
+            }
             record_outcome(outcome, detail, None);
             return true;
         }
@@ -1554,7 +1614,7 @@ impl Site {
             .take();
         if let Some(open) = open {
             let repo = Repo::open(open.repo.root()).expect("the open project opens again");
-            open.definitions.close();
+            open.close_definitions();
             open.runner.close();
             self.open(repo, LiveRun::Stop)
                 .expect("no project is open, so none refuses");
@@ -1660,7 +1720,8 @@ impl Site {
             self.home.clone(),
             self.usage_file.clone(),
         );
-        let definitions = Definitions::new(Arc::clone(&repo_arc));
+        let definitions = std::sync::OnceLock::new();
+        drop(definitions.set(Definitions::new(Arc::clone(&repo_arc))));
         let next = Project {
             repo: repo_arc,
             runner,
@@ -1693,7 +1754,7 @@ impl Site {
                         .unwrap_or_else(PoisonError::into_inner);
                     bg.insert(next.repo.root().to_path_buf(), next);
                 } else {
-                    next.definitions.close();
+                    next.close_definitions();
                     next.runner.close();
                 }
                 return Err(Error::RunInOpenProject);
@@ -1730,7 +1791,7 @@ impl Site {
                     && let Some(evicted) = bg.remove(&key)
                 {
                     drop(bg);
-                    evicted.definitions.close();
+                    evicted.close_definitions();
                     evicted.runner.close();
                     let mut bg = self
                         .background_projects
@@ -1743,7 +1804,7 @@ impl Site {
             bg.insert(old.repo.root().to_path_buf(), old);
             return;
         }
-        old.definitions.close();
+        old.close_definitions();
         old.runner.close();
     }
 
@@ -2178,7 +2239,7 @@ impl Site {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            .map(|project| project.definitions.clone())
+            .map(Project::definitions)
             .ok_or(Error::NoProject)?;
         Ok(to_json(&definitions.lookup(&name, &from)))
     }
@@ -2192,7 +2253,7 @@ impl Site {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            .map(|project| project.definitions.clone())
+            .map(Project::definitions)
             .ok_or(Error::NoProject)?;
         definitions.refresh();
         Ok(b"{}".to_vec())
@@ -2681,6 +2742,9 @@ impl Site {
         }
         let req: PauseRequest = parse_body(body, Error::BadRequest)?;
         self.autopilot.set_paused(req.paused);
+        if !req.paused {
+            self.drain_pending_autopilot();
+        }
         (self.notify)();
         Ok(to_json(&self.autopilot_view()))
     }
@@ -4100,7 +4164,7 @@ impl Drop for Site {
             .take()
         {
             // The index first, as in `open`: telling it to stop waits for nothing.
-            project.definitions.close();
+            project.close_definitions();
             project.runner.close();
         }
         let bg: Vec<Project> = self
@@ -4111,7 +4175,7 @@ impl Drop for Site {
             .map(|(_, p)| p)
             .collect();
         for project in bg {
-            project.definitions.close();
+            project.close_definitions();
             project.runner.close();
         }
         // A model probe's agent would otherwise run on until its timeout.
