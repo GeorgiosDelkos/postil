@@ -448,6 +448,9 @@ pub(crate) struct Site {
     hub: HubManager,
     /// Guarded multi-repo Autopilot engine & audit trail (`autopilot.rs`).
     autopilot: AutopilotManager,
+    /// Serializes `process_autopilot_events` across concurrent Hub sync worker threads so global
+    /// and per-repo concurrency caps cannot be raced.
+    autopilot_lock: Mutex<()>,
     /// Tells the page a run changed (`run.rs`).
     notify: Notify,
 }
@@ -1150,6 +1153,7 @@ impl Site {
             memory,
             hub,
             autopilot,
+            autopilot_lock: Mutex::new(()),
             agents,
             quotas: QuotaPoller::live(),
             sessions: SessionScanner::disabled(),
@@ -1245,30 +1249,46 @@ impl Site {
             file_cache: Arc::new(Mutex::new(FileCache::default())),
             notes_cache: Arc::new(Mutex::new(None)),
         };
-        let evicted = {
+        let (chosen_runner, to_close) = {
             const MAX_POOL: usize = 8;
-            let mut bg = self
-                .background_projects
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let mut to_evict = None;
-            if bg.len() >= MAX_POOL {
-                let evict_key = bg
-                    .iter()
-                    .find(|(_, p)| !p.runner.busy())
-                    .map(|(k, _)| k.clone());
-                if let Some(key) = evict_key {
-                    to_evict = bg.remove(&key);
+            // Re-check both the open project and background pool under lock so concurrent
+            // `runner_for_repo` or `open_with_settings` calls never overwrite or leak a runner.
+            if let Some(open) = self
+                .project
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                && open.repo.root() == root
+            {
+                (Arc::clone(&open.runner), Some(proj))
+            } else {
+                let mut bg = self
+                    .background_projects
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if let Some(existing) = bg.get(&root) {
+                    (Arc::clone(&existing.runner), Some(proj))
+                } else {
+                    let mut evicted = None;
+                    if bg.len() >= MAX_POOL {
+                        let evict_key = bg
+                            .iter()
+                            .find(|(_, p)| !p.runner.busy())
+                            .map(|(k, _)| k.clone());
+                        if let Some(key) = evict_key {
+                            evicted = bg.remove(&key);
+                        }
+                    }
+                    bg.insert(root, proj);
+                    (runner, evicted)
                 }
             }
-            bg.insert(root, proj);
-            to_evict
         };
-        if let Some(old) = evicted {
+        if let Some(old) = to_close {
             old.definitions.close();
             old.runner.close();
         }
-        Ok(runner)
+        Ok(chosen_runner)
     }
 
     fn active_pipeline_counts(&self) -> (usize, std::collections::HashSet<PathBuf>) {
@@ -1310,11 +1330,15 @@ impl Site {
         (total, active_repos)
     }
 
-    fn process_autopilot_events(
+    pub(crate) fn process_autopilot_events(
         &self,
         events: &[crate::hub::HubEvent],
         items: &[crate::hub::HubItem],
     ) {
+        let _guard = self
+            .autopilot_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let settings = self.current_settings();
         let ap = settings.autopilot();
         if !ap.enabled || self.autopilot.is_paused() || events.is_empty() {
@@ -1481,7 +1505,17 @@ impl Site {
             );
             return true;
         }
-        let request = build_autopilot_request(item, plan, settings.team_memory() == TeamMemory::On);
+        let ci_excerpt = if plan.writable_pr {
+            autopilot::fetch_ci_failure_excerpt_sync(&self.agents, &self.hub, item)
+        } else {
+            item.ci_failure_excerpt.clone()
+        };
+        let request = build_autopilot_request(
+            item,
+            plan,
+            settings.team_memory() == TeamMemory::On,
+            ci_excerpt.as_deref(),
+        );
         match runner.start_pipeline(request, settings) {
             Ok(pipeline) => {
                 *total_active += 1;
@@ -2743,6 +2777,16 @@ impl Site {
             "/api/hub/events/read" => match *method {
                 Method::POST => json_or_error(self.hub_mark_events_read(body)),
                 _ => not_allowed("POST {\"id\": \"...\" | null}"),
+            },
+            "/api/hub/badge" => match *method {
+                Method::GET => reply(
+                    StatusCode::OK,
+                    "application/json",
+                    to_json(&serde_json::json!({
+                        "unreadEvents": self.hub.unread_events(),
+                    })),
+                ),
+                _ => not_allowed("GET"),
             },
             _ => reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..]),
         }
@@ -4156,6 +4200,7 @@ fn build_autopilot_request(
     item: &crate::hub::HubItem,
     plan: &AutopilotPlan,
     use_memory: bool,
+    ci_excerpt: Option<&str>,
 ) -> StartPipelineRequest {
     StartPipelineRequest {
         lane: plan.lane,
@@ -4176,9 +4221,7 @@ fn build_autopilot_request(
         },
         base_lane: None,
         stage_overrides: Vec::new(),
-        extra_instructions: item
-            .ci_failure_excerpt
-            .as_ref()
+        extra_instructions: ci_excerpt
             .filter(|_| plan.writable_pr)
             .map(|excerpt| format!("CI failure log excerpt:\n```\n{excerpt}\n```")),
         writable_pr: plan.writable_pr,

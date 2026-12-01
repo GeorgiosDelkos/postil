@@ -423,3 +423,248 @@ fn custom_lane_applies_stage_overrides_and_rejects_mismatched_length() {
     assert_eq!(stages[0]["model"], "pro");
     assert_eq!(stages[0]["status"], "completed");
 }
+
+#[test]
+fn autopilot_routes_pause_toggle_and_settings_validation() {
+    let repo = TempRepo::new("autopilot-routes");
+    let site = repo.empty_site();
+
+    let view = get_json(&site, "postil://localhost/api/autopilot");
+    assert_eq!(view["enabled"], false);
+    assert_eq!(view["paused"], false);
+    assert_eq!(view["activeCount"], 0);
+    assert_eq!(view["entries"], serde_json::json!([]));
+
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/autopilot/pause",
+        r#"{"paused": true}"#,
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let paused: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(paused["paused"], true);
+
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/autopilot/pause",
+        r#"{"paused": false}"#,
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let resumed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(resumed["paused"], false);
+
+    // Settings validation rejects out-of-range Autopilot bounds.
+    for bad in [
+        r#"{"autopilot":{"syncIntervalSecs":5}}"#,
+        r#"{"autopilot":{"maxConcurrentPipelines":9}}"#,
+        r#"{"autopilot":{"quotaPauseThresholdPercent":5}}"#,
+    ] {
+        let (status, _) = save(&site, bad);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "should reject {bad}");
+    }
+
+    let (status, body) = save(
+        &site,
+        r#"{"autopilot":{"enabled":true,"syncIntervalSecs":60,"maxConcurrentPipelines":1,"quotaPauseThresholdPercent":75,"autoReviewPrs":true}}"#,
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let after = get_json(&site, "postil://localhost/api/autopilot");
+    assert_eq!(after["enabled"], true);
+}
+
+#[test]
+fn hub_badge_and_events_mark_read_round_trip() {
+    let repo = TempRepo::new("hub-events-badge");
+    fs::create_dir_all(repo.config()).unwrap();
+    let events_json = serde_json::json!({
+        "version": 1,
+        "events": [
+            {
+                "id": "ev-1",
+                "timestamp": 100,
+                "repoPath": repo.root.to_string_lossy(),
+                "repoName": "repo",
+                "kind": "issue",
+                "number": 1,
+                "title": "First",
+                "url": "https://github.com/org/repo/issues/1",
+                "revision": "t1",
+                "priority": "P1",
+                "eventKind": "issueOpened",
+                "summary": "New issue opened",
+                "read": false
+            },
+            {
+                "id": "ev-2",
+                "timestamp": 101,
+                "repoPath": repo.root.to_string_lossy(),
+                "repoName": "repo",
+                "kind": "pullRequest",
+                "number": 2,
+                "title": "Second",
+                "url": "https://github.com/org/repo/pull/2",
+                "revision": "t2:sha",
+                "priority": "P0",
+                "eventKind": "prCiFailed",
+                "summary": "CI checks failing",
+                "read": false
+            }
+        ]
+    });
+    fs::write(
+        repo.config().join("hub-events.json"),
+        serde_json::to_vec_pretty(&events_json).unwrap(),
+    )
+    .unwrap();
+
+    let site = repo.empty_site();
+    assert_eq!(
+        get_json(&site, "postil://localhost/api/hub/badge")["unreadEvents"],
+        2
+    );
+    assert_eq!(get_json(&site, HUB)["unreadEvents"], 2);
+
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/hub/events/read",
+        r#"{"id":"ev-1"}"#,
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let after_one: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(after_one["unreadEvents"], 1);
+    assert_eq!(
+        get_json(&site, "postil://localhost/api/hub/badge")["unreadEvents"],
+        1
+    );
+
+    let (status, body) = post(&site, "postil://localhost/api/hub/events/read", "{}");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let after_all: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(after_all["unreadEvents"], 0);
+    assert_eq!(
+        get_json(&site, "postil://localhost/api/hub/badge")["unreadEvents"],
+        0
+    );
+}
+
+fn sample_auto_issue(repo_path: &str, number: u64, title: &str) -> crate::hub::HubItem {
+    crate::hub::evaluate_issue(
+        repo_path,
+        "bg-b",
+        crate::github::GhIssue {
+            number,
+            title: title.to_owned(),
+            body: "Small wording tweak.".to_owned(),
+            url: format!("https://github.com/org/bg-b/issues/{number}"),
+            labels: vec!["typo".to_owned(), "postil:auto".to_owned()],
+            assignees: Vec::new(),
+            author: "alice".to_owned(),
+            created_at: "2026-12-01T10:00:00Z".to_owned(),
+            updated_at: "2026-12-01T10:00:00Z".to_owned(),
+            comments_count: 0,
+        },
+        Vec::new(),
+        &[],
+    )
+}
+
+#[test]
+fn autopilot_runner_pool_launches_background_repo_pipeline_and_enforces_caps() {
+    let repo_a = TempRepo::new("autopilot-open-a");
+    repo_a.write("a.txt", "open repo\n");
+    let repo_b = TempRepo::new("autopilot-bg-b");
+    repo_b.write("b.txt", "background repo\n");
+    repo_b.commit();
+
+    let (site, _nudges) = run_site(&repo_a, "writes");
+    let open_before = get_json(&site, "postil://localhost/api/repo");
+    assert_eq!(
+        open_before["name"],
+        repo_a.root.file_name().unwrap().to_string_lossy().as_ref()
+    );
+
+    let current = get_json(&site, SETTINGS);
+    let mut updated_settings = current["settings"].clone();
+    updated_settings["autopilot"] = serde_json::json!({
+        "enabled": true,
+        "syncIntervalSecs": 120,
+        "notifications": "off",
+        "maxConcurrentPipelines": 1,
+        "quotaPauseThresholdPercent": 80,
+        "autoReviewPrs": false,
+        "autoPlanHighPriorityIssues": false,
+        "autoFixMyFailingCi": false,
+        "autoImplementLabel": "postil:auto",
+        "ignoreLabels": ["wip"]
+    });
+    let (status, reply) = save(&site, &updated_settings.to_string());
+    assert_eq!(status, StatusCode::OK, "{reply}");
+
+    let bg_path = repo_b.root.to_string_lossy().into_owned();
+    let item1 = sample_auto_issue(&bg_path, 101, "Fix typo in tooltip");
+    let item2 = sample_auto_issue(&bg_path, 102, "Fix typo in readme");
+    let make_ev = |id: &str, item: &crate::hub::HubItem| crate::hub::HubEvent {
+        id: id.to_owned(),
+        timestamp: 100,
+        repo_path: item.repo_path.clone(),
+        repo_name: item.repo_name.clone(),
+        kind: item.kind,
+        number: item.number,
+        title: item.title.clone(),
+        url: item.url.clone(),
+        revision: item.revision.clone(),
+        priority: item.priority,
+        event_kind: crate::hub::HubEventKind::IssueOpened,
+        summary: "New issue opened".to_owned(),
+        read: false,
+    };
+
+    let events = vec![make_ev("ev-101", &item1), make_ev("ev-102", &item2)];
+    let items = vec![item1.clone(), item2.clone()];
+    site.process_autopilot_events(&events, &items);
+
+    // Open repo A must NOT have switched.
+    let open_after = get_json(&site, "postil://localhost/api/repo");
+    assert_eq!(open_after["name"], open_before["name"]);
+
+    // Item 101 launched on pooled background runner for repo B; item 102 deferred by cap (1/1).
+    let ap_view = get_json(&site, "postil://localhost/api/autopilot");
+    let entries = ap_view["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2, "entries: {ap_view}");
+    assert!(
+        entries.iter().any(|e| e["number"] == 101
+            && e["outcome"] == "launched"
+            && e["pipelineId"].is_string()),
+        "expected #101 launched: {ap_view}"
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|e| e["number"] == 102 && e["outcome"] == "deferredConcurrency"),
+        "expected #102 deferred by concurrency cap: {ap_view}"
+    );
+
+    // Re-feeding item 101's exact revision is deduplicated (no new entry).
+    site.process_autopilot_events(&[make_ev("ev-101-dup", &item1)], &[item1]);
+    let ap_after_dup = get_json(&site, "postil://localhost/api/autopilot");
+    assert_eq!(ap_after_dup["entries"].as_array().unwrap().len(), 2);
+
+    // Wait for the pooled background pipeline on repo B to finish cleanly.
+    let runner_b = site.runner_for_repo(&repo_b.root).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if runner_b
+            .pipelines()
+            .iter()
+            .any(|p| p.number == 101 && p.status == crate::run::pipeline::PipelineStatus::Completed)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for pooled background autopilot pipeline: {:?}",
+            runner_b.pipelines()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}

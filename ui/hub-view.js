@@ -120,6 +120,8 @@ export function hubView({
     launching: false,
     pollTimer: null,
     lastAutoSyncMs: 0,
+    badgeInFlight: false,
+    lastBadgeMs: 0,
     loadSeq: 0,
     layout: loadHubLayout(),
     dragging: null,
@@ -175,12 +177,14 @@ export function hubView({
       ui.recent = recent;
       ui.autopilot = autopilot;
       onUnreadChange?.(hub.unreadEvents ?? 0);
-      if (ui.lastAutoSyncMs === 0) {
-        const latestRepoSync = (hub.repos ?? []).reduce(
-          (max, r) => Math.max(max, r.lastSynced ? r.lastSynced * 1000 : 0),
-          0,
-        );
-        ui.lastAutoSyncMs = latestRepoSync || Date.now();
+      const latestRepoSync = (hub.repos ?? []).reduce(
+        (max, r) => Math.max(max, r.lastSynced ? r.lastSynced * 1000 : 0),
+        0,
+      );
+      if (latestRepoSync > ui.lastAutoSyncMs) {
+        ui.lastAutoSyncMs = latestRepoSync;
+      } else if (ui.lastAutoSyncMs === 0) {
+        ui.lastAutoSyncMs = Date.now();
       }
       syncPoll();
       render();
@@ -205,12 +209,18 @@ export function hubView({
   }
 
   async function syncBadge() {
-    if (ui.shown) return;
+    if (ui.shown || ui.badgeInFlight) return;
+    const now = Date.now();
+    if (now - ui.lastBadgeMs < 1000) return;
+    ui.badgeInFlight = true;
+    ui.lastBadgeMs = now;
     try {
-      const hub = await fetchJson("api/hub");
-      onUnreadChange?.(hub.unreadEvents ?? 0);
+      const badge = await fetchJson("api/hub/badge");
+      onUnreadChange?.(badge.unreadEvents ?? 0);
     } catch {
       // Non-critical background badge update.
+    } finally {
+      ui.badgeInFlight = false;
     }
   }
 
@@ -1098,11 +1108,14 @@ export function hubView({
     dom.syncBtn.disabled = syncing || (ui.data?.repos?.length ?? 0) === 0;
     dom.syncIcon.classList.toggle("spinning", syncing);
     dom.syncLabel.textContent = syncing ? "Syncing…" : "Sync";
-    const intervalMins = Math.round(AUTO_SYNC_INTERVAL_MS / 60_000);
+    const syncIntervalSecs =
+      getSettingsView?.()?.settings?.autopilot?.syncIntervalSecs ?? AUTO_SYNC_INTERVAL_MS / 1000;
+    const intervalLabel =
+      syncIntervalSecs < 60 ? `${syncIntervalSecs}s` : `${Math.round(syncIntervalSecs / 60)}m`;
     const lastAge = ui.lastAutoSyncMs ? formatAge(Math.floor(ui.lastAutoSyncMs / 1000)) : "";
     dom.syncBtn.title = lastAge
-      ? `Sync now · Auto-syncs every ${intervalMins}m · Last synced ${lastAge}`
-      : `Sync now · Auto-syncs every ${intervalMins}m`;
+      ? `Sync now · Auto-syncs every ${intervalLabel} · Last synced ${lastAge}`
+      : `Sync now · Auto-syncs every ${intervalLabel}`;
 
     const unreadEvents = (ui.data?.events ?? []).filter((ev) => !ev.read);
     if (unreadEvents.length === 0) {
@@ -1964,7 +1977,10 @@ export function hubView({
     invalidateStages() {
       ui.stagePreviewKey = null;
       models.reset();
-      if (ui.shown) render();
+      if (ui.shown) {
+        render();
+        void load({ background: true });
+      }
     },
   };
 }

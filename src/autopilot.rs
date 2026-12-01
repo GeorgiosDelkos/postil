@@ -391,6 +391,42 @@ fn ignored_label_match(item: &HubItem, ignore_labels: &[String]) -> Option<Strin
         .cloned()
 }
 
+/// Synchronously fetches and caches the failed GitHub Actions log tail for `item` if one is not
+/// already cached. Used right before launching a `FixFailingCi` autopilot pipeline so the fix
+/// agent always receives the failure excerpt on the first `PrCiFailed` transition.
+pub(crate) fn fetch_ci_failure_excerpt_sync(
+    agents: &Scanner,
+    hub: &HubManager,
+    item: &HubItem,
+) -> Option<String> {
+    if let Some(existing) = &item.ci_failure_excerpt {
+        return Some(existing.clone());
+    }
+    if let Some(cached) = hub
+        .find_item(&item.repo_path, item.kind, item.number)
+        .filter(|i| i.head_oid == item.head_oid)
+        .and_then(|i| i.ci_failure_excerpt)
+    {
+        return Some(cached);
+    }
+    let head_oid = item.head_oid.as_deref()?;
+    let run_id = item
+        .checks
+        .iter()
+        .filter(|c| c.is_failing())
+        .find_map(|c| github::extract_actions_run_id(&c.details_url))?;
+    let search_path = agents.wait();
+    let gh = agents::find_program("gh", &search_path)?;
+    let raw =
+        github::run_failed_log(&gh, Path::new(&item.repo_path), &search_path, &run_id).ok()?;
+    let excerpt = compact_ci_excerpt(&raw);
+    if excerpt.is_empty() {
+        return None;
+    }
+    hub.set_ci_failure_excerpt(&item.repo_path, item.number, head_oid, excerpt.clone());
+    Some(excerpt)
+}
+
 /// Spawns a background worker to pre-fetch the failed GitHub Actions log tail for any newly
 /// failing PR that doesn't already have a cached excerpt for its current `head_oid`.
 pub(crate) fn prefetch_ci_failures(
