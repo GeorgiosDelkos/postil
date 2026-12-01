@@ -459,9 +459,23 @@ async function focusPipelineInCurrentRepo(pipelineId, runId) {
   if (runId) runs.openRun(runId);
 }
 
+const hubBadgeEl = $("hub-badge-count");
+function updateHubBadge(unreadCount) {
+  if (!hubBadgeEl) return;
+  const n = Number(unreadCount) || 0;
+  if (n <= 0) {
+    hubBadgeEl.hidden = true;
+    hubBadgeEl.textContent = "";
+    return;
+  }
+  hubBadgeEl.hidden = false;
+  hubBadgeEl.textContent = n > 99 ? "99+" : String(n);
+}
+
 const hub = hubView({
   hubEl: $("hub"),
   issueDialogEl: $("hub-issue-dialog"),
+  onUnreadChange: updateHubBadge,
   getSettingsView: () => settings.view(),
   openSettings: () => settings.open(),
   openRepo: (path) => {
@@ -670,12 +684,14 @@ runs.onRender(() => {
   reviewsMain.render();
   updateRunsBadge();
   updateReviewsBadge();
+  void hub.syncBadge();
 });
 pipelineGate.onChange(() => {
   runsMain.render();
   reviewsMain.render();
   updateRunsBadge();
   updateReviewsBadge();
+  void hub.syncBadge();
 });
 
 function showHub() {
@@ -855,6 +871,7 @@ function redrawNotes() {
   runsMain.render();
   reviewsMain.render();
   updateReviewsBadge();
+  void hub.syncBadge();
 }
 
 // Rebuilds the lookups derived from `state.notes`. Lost notes are counted but not drawn on the
@@ -1702,6 +1719,7 @@ async function refresh() {
   tray.render();
   reviewsMain.render();
   updateReviewsBadge();
+  void hub.syncBadge();
   if (filesChanged || countsChanged) files.render();
 }
 
@@ -1824,6 +1842,7 @@ window.postil = {
     void runs.sync();
     void pipelineGate.sync();
     hub.refresh();
+    void hub.syncBadge();
   },
   dictation: {
     start(options) {
@@ -2199,6 +2218,7 @@ async function start() {
   files.render();
   tray.render();
   updateReviewsBadge();
+  void hub.syncBadge();
   if (analysis) {
     await map.applyAnalysis(analysis).catch((error) => showToast(String(error)));
   }

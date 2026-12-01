@@ -18,6 +18,9 @@ use wry::http::{Method, Request, Response, StatusCode};
 
 use crate::agents::{self, BUILT_IN, Scanner};
 use crate::analysis::{self, AnalysisJob, AnalyzeRequest, UpdateRequest, Verdict};
+use crate::autopilot::{
+    self, AutopilotManager, AutopilotOutcome, AutopilotPlan, AutopilotRecord, RuleMatch,
+};
 use crate::definitions::Definitions;
 use crate::error::{Error, Result, error_chain};
 use crate::files::config_dir;
@@ -443,6 +446,8 @@ pub(crate) struct Site {
     memory: Memory,
     /// Multi-repo Agentic Developer Hub (`hub.rs`): monitored repos, GitHub sync, priority triage.
     hub: HubManager,
+    /// Guarded multi-repo Autopilot engine & audit trail (`autopilot.rs`).
+    autopilot: AutopilotManager,
     /// Tells the page a run changed (`run.rs`).
     notify: Notify,
 }
@@ -1126,6 +1131,7 @@ impl Site {
             memory.clone(),
             Arc::clone(&notify),
         );
+        let autopilot = AutopilotManager::new(config.map(|dir| dir.join("autopilot-history.json")));
         Self {
             project: RwLock::new(None),
             background_projects: Mutex::new(std::collections::HashMap::new()),
@@ -1143,6 +1149,7 @@ impl Site {
             models: ModelProber::live(agents.clone()),
             memory,
             hub,
+            autopilot,
             agents,
             quotas: QuotaPoller::live(),
             sessions: SessionScanner::disabled(),
@@ -1153,6 +1160,352 @@ impl Site {
     pub(crate) fn with_session_scanner(mut self, sessions: SessionScanner) -> Self {
         self.sessions = sessions;
         self
+    }
+
+    /// Starts backend background daemons (continuous Hub sync scheduler and proactive event
+    /// handlers: CI log pre-fetch, native notifications, and Autopilot rule evaluation).
+    /// Uses weak references to `self` so dropping `Site` on quit is never blocked.
+    pub(crate) fn start_background_services(self: &Arc<Self>) {
+        if self.bench.is_some() {
+            return;
+        }
+        let weak_events = Arc::downgrade(self);
+        self.hub.set_event_listener(Arc::new(move |events, items| {
+            let Some(site) = weak_events.upgrade() else {
+                return;
+            };
+            site.handle_hub_events(events, items);
+        }));
+        let weak_interval = Arc::downgrade(self);
+        let weak_mem = Arc::downgrade(self);
+        self.hub.start_scheduler(
+            Arc::new(move || {
+                weak_interval
+                    .upgrade()
+                    .map_or(std::time::Duration::from_secs(120), |site| {
+                        std::time::Duration::from_secs(
+                            site.current_settings().autopilot().sync_interval_secs,
+                        )
+                    })
+            }),
+            Arc::new(move || {
+                weak_mem.upgrade().is_some_and(|site| {
+                    let s = site.current_settings();
+                    s.lanes().auto_triage && s.team_memory() == TeamMemory::On
+                })
+            }),
+        );
+    }
+
+    fn handle_hub_events(&self, events: &[crate::hub::HubEvent], items: &[crate::hub::HubItem]) {
+        let settings = self.current_settings();
+        autopilot::prefetch_ci_failures(self.agents.clone(), self.hub.clone(), events, items);
+        autopilot::notify_events(events, settings.autopilot().notifications);
+        self.process_autopilot_events(events, items);
+    }
+
+    /// Returns a live [`Runner`] for `path` (reusing the open project or a background project, or
+    /// lazily constructing a pooled background project without switching the UI's open repo).
+    pub(crate) fn runner_for_repo(&self, path: &Path) -> Result<Arc<Runner>> {
+        let repo = Repo::open(path)?;
+        let root = repo.root().to_path_buf();
+        if let Some(open) = self
+            .project
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            && open.repo.root() == root
+        {
+            return Ok(Arc::clone(&open.runner));
+        }
+        {
+            let bg = self
+                .background_projects
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(existing) = bg.get(&root) {
+                return Ok(Arc::clone(&existing.runner));
+            }
+        }
+        let repo_arc = Arc::new(repo);
+        let runner = Runner::new(
+            Arc::clone(&repo_arc),
+            self.agents.clone(),
+            self.memory.clone(),
+            Arc::clone(&self.notify),
+            self.home.clone(),
+            self.usage_file.clone(),
+        );
+        let definitions = Definitions::new(Arc::clone(&repo_arc));
+        let proj = Project {
+            repo: repo_arc,
+            runner: Arc::clone(&runner),
+            definitions,
+            warning: None,
+            file_cache: Arc::new(Mutex::new(FileCache::default())),
+            notes_cache: Arc::new(Mutex::new(None)),
+        };
+        let evicted = {
+            const MAX_POOL: usize = 8;
+            let mut bg = self
+                .background_projects
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let mut to_evict = None;
+            if bg.len() >= MAX_POOL {
+                let evict_key = bg
+                    .iter()
+                    .find(|(_, p)| !p.runner.busy())
+                    .map(|(k, _)| k.clone());
+                if let Some(key) = evict_key {
+                    to_evict = bg.remove(&key);
+                }
+            }
+            bg.insert(root, proj);
+            to_evict
+        };
+        if let Some(old) = evicted {
+            old.definitions.close();
+            old.runner.close();
+        }
+        Ok(runner)
+    }
+
+    fn active_pipeline_counts(&self) -> (usize, std::collections::HashSet<PathBuf>) {
+        let mut total = 0usize;
+        let mut active_repos = std::collections::HashSet::new();
+        if let Some(open) = self
+            .project
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            let count = open
+                .runner
+                .pipelines()
+                .iter()
+                .filter(|p| p.status.is_active())
+                .count();
+            if count > 0 {
+                total += count;
+                active_repos.insert(open.repo.root().to_path_buf());
+            }
+        }
+        let bg = self
+            .background_projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for (root, proj) in bg.iter() {
+            let count = proj
+                .runner
+                .pipelines()
+                .iter()
+                .filter(|p| p.status.is_active())
+                .count();
+            if count > 0 {
+                total += count;
+                active_repos.insert(root.clone());
+            }
+        }
+        (total, active_repos)
+    }
+
+    fn process_autopilot_events(
+        &self,
+        events: &[crate::hub::HubEvent],
+        items: &[crate::hub::HubItem],
+    ) {
+        let settings = self.current_settings();
+        let ap = settings.autopilot();
+        if !ap.enabled || self.autopilot.is_paused() || events.is_empty() {
+            return;
+        }
+        let gh_user = if ap.auto_fix_my_failing_ci {
+            items.first().and_then(|it| {
+                self.autopilot
+                    .cached_gh_user(&self.agents, Path::new(&it.repo_path))
+            })
+        } else {
+            None
+        };
+        let max_concurrent = usize::from(ap.max_concurrent_pipelines.clamp(1, 4));
+        let (mut total_active, mut active_repos) = self.active_pipeline_counts();
+        let mut changed = false;
+
+        for event in events {
+            let Some(item) = items
+                .iter()
+                .find(|i| i.kind == event.kind && i.number == event.number)
+            else {
+                continue;
+            };
+            let Some(matched) = autopilot::evaluate_event(event, item, ap, gh_user.as_deref())
+            else {
+                continue;
+            };
+            match matched {
+                RuleMatch::Skip {
+                    rule,
+                    outcome,
+                    detail,
+                } => {
+                    self.autopilot.record(
+                        item,
+                        AutopilotRecord {
+                            rule,
+                            outcome,
+                            detail,
+                            pipeline_id: None,
+                        },
+                    );
+                    changed = true;
+                }
+                RuleMatch::Launch(plan) => {
+                    if self.try_launch_autopilot(
+                        item,
+                        &plan,
+                        &settings,
+                        max_concurrent,
+                        &mut total_active,
+                        &mut active_repos,
+                    ) {
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed {
+            (self.notify)();
+        }
+    }
+
+    fn autopilot_quota_block(
+        &self,
+        item: &crate::hub::HubItem,
+        plan: &AutopilotPlan,
+        settings: &Settings,
+    ) -> Option<(AutopilotOutcome, String)> {
+        let stage_kind = if item.kind == WorkKind::PullRequest && plan.writable_pr {
+            WorkKind::Issue
+        } else {
+            item.kind
+        };
+        let stages = match lane::resolve_stages(settings, plan.lane, stage_kind) {
+            Ok(stages) => stages,
+            Err(err) => {
+                return Some((
+                    AutopilotOutcome::Failed,
+                    format!("Stage resolution failed: {}", error_chain(&err)),
+                ));
+            }
+        };
+        let agents: Vec<&str> = stages.iter().map(|s| s.agent.as_str()).collect();
+        let threshold = f64::from(
+            settings
+                .autopilot()
+                .quota_pause_threshold_percent
+                .clamp(10, 100),
+        );
+        let (agent, used_pct) = self.quotas.cached_max_used_percent(&agents)?;
+        (used_pct >= threshold).then(|| {
+            (
+                AutopilotOutcome::DeferredQuota,
+                format!("Deferred: {agent} quota at {used_pct:.0}% (limit {threshold:.0}%)"),
+            )
+        })
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal helper sharing mutable concurrency counters across an event batch"
+    )]
+    fn try_launch_autopilot(
+        &self,
+        item: &crate::hub::HubItem,
+        plan: &AutopilotPlan,
+        settings: &Settings,
+        max_concurrent: usize,
+        total_active: &mut usize,
+        active_repos: &mut std::collections::HashSet<PathBuf>,
+    ) -> bool {
+        if self.autopilot.has_launched_revision(item, plan.rule) {
+            return false;
+        }
+        let record_outcome = |outcome: AutopilotOutcome, detail: String, pipeline_id| {
+            self.autopilot.record(
+                item,
+                AutopilotRecord {
+                    rule: plan.rule,
+                    outcome,
+                    detail,
+                    pipeline_id,
+                },
+            );
+        };
+        let repo_root = std::fs::canonicalize(&item.repo_path)
+            .unwrap_or_else(|_| PathBuf::from(&item.repo_path));
+        if active_repos.contains(&repo_root) || *total_active >= max_concurrent {
+            record_outcome(
+                AutopilotOutcome::DeferredConcurrency,
+                format!(
+                    "Deferred: {total_active}/{max_concurrent} active pipelines (max 1 per repo)"
+                ),
+                None,
+            );
+            return true;
+        }
+        if let Some((outcome, detail)) = self.autopilot_quota_block(item, plan, settings) {
+            record_outcome(outcome, detail, None);
+            return true;
+        }
+        let runner = match self.runner_for_repo(Path::new(&item.repo_path)) {
+            Ok(r) => r,
+            Err(err) => {
+                record_outcome(
+                    AutopilotOutcome::Failed,
+                    format!("Could not open repo runner: {}", error_chain(&err)),
+                    None,
+                );
+                return true;
+            }
+        };
+        if runner
+            .pipelines()
+            .iter()
+            .any(|p| p.kind == item.kind && p.number == item.number && p.status.is_active())
+        {
+            record_outcome(
+                AutopilotOutcome::SkippedActivePipeline,
+                "Active pipeline already running for this item".to_owned(),
+                None,
+            );
+            return true;
+        }
+        let request = build_autopilot_request(item, plan, settings.team_memory() == TeamMemory::On);
+        match runner.start_pipeline(request, settings) {
+            Ok(pipeline) => {
+                *total_active += 1;
+                active_repos.insert(repo_root);
+                record_outcome(
+                    AutopilotOutcome::Launched,
+                    format!(
+                        "{}: {} ({} lane)",
+                        plan.rule.label(),
+                        plan.reason,
+                        plan.lane.label()
+                    ),
+                    Some(pipeline.id),
+                );
+            }
+            Err(err) => {
+                record_outcome(
+                    AutopilotOutcome::Failed,
+                    format!("Pipeline start failed: {}", error_chain(&err)),
+                    None,
+                );
+            }
+        }
+        true
     }
 
     /// Replaces the memory; it runs in the open project, when one is open, which is opened
@@ -2255,32 +2608,89 @@ impl Site {
     fn respond_hub_or_lane(&self, path: &str, method: &Method, query: &str, body: &[u8]) -> Reply {
         if path == "/api/hub" || path.starts_with("/api/hub/") {
             self.respond_hub(path, method, body)
+        } else if path == "/api/autopilot" || path.starts_with("/api/autopilot/") {
+            self.respond_autopilot(path, method, body)
         } else {
             self.respond_lane(path, method, query, body)
         }
     }
 
+    fn autopilot_view(&self) -> autopilot::AutopilotView {
+        let enabled = self.current_settings().autopilot().enabled;
+        let (active_count, _) = self.active_pipeline_counts();
+        self.autopilot.view(enabled, active_count)
+    }
+
+    fn respond_autopilot(&self, path: &str, method: &Method, body: &[u8]) -> Reply {
+        match path {
+            "/api/autopilot" => match *method {
+                Method::GET => reply(
+                    StatusCode::OK,
+                    "application/json",
+                    to_json(&self.autopilot_view()),
+                ),
+                _ => not_allowed("GET"),
+            },
+            "/api/autopilot/pause" => match *method {
+                Method::POST => json_or_error(self.autopilot_set_paused(body)),
+                _ => not_allowed("POST {\"paused\": true|false}"),
+            },
+            _ => reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..]),
+        }
+    }
+
+    fn autopilot_set_paused(&self, body: &[u8]) -> Result<Vec<u8>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PauseRequest {
+            paused: bool,
+        }
+        let req: PauseRequest = parse_body(body, Error::BadRequest)?;
+        self.autopilot.set_paused(req.paused);
+        (self.notify)();
+        Ok(to_json(&self.autopilot_view()))
+    }
+
     fn attach_hub_pipelines(&self, items: &mut [crate::hub::HubItem]) {
-        let (open_repo, open_root, live_pipelines) = match (self.repo(), self.runner()) {
+        let mut live_by_repo: std::collections::HashMap<
+            String,
+            Vec<crate::run::pipeline::PipelineRun>,
+        > = std::collections::HashMap::new();
+        let (open_repo, open_root) = match (self.repo(), self.runner()) {
             (Ok(repo), Ok(runner)) => {
                 let root = repo.root().to_string_lossy().into_owned();
-                (Some(repo), Some(root), runner.pipelines())
+                let canonical = std::fs::canonicalize(&root)
+                    .ok()
+                    .and_then(|p| p.to_str().map(str::to_owned))
+                    .unwrap_or_else(|| root.clone());
+                live_by_repo.insert(canonical, runner.pipelines());
+                (Some(repo), Some(root))
             }
-            _ => (None, None, Vec::new()),
+            _ => (None, None),
         };
-        crate::hub::attach_pipelines_with_repos(
-            items,
-            open_root.as_deref(),
-            &live_pipelines,
-            |path| {
-                if let Some(repo) = &open_repo
-                    && open_root.as_deref() == Some(path)
-                {
-                    return Some(Arc::clone(repo));
-                }
-                self.hub.cached_repo(path)
-            },
-        );
+        {
+            let bg = self
+                .background_projects
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for (root, proj) in bg.iter() {
+                let key = std::fs::canonicalize(root)
+                    .ok()
+                    .and_then(|p| p.to_str().map(str::to_owned))
+                    .unwrap_or_else(|| root.to_string_lossy().into_owned());
+                live_by_repo
+                    .entry(key)
+                    .or_insert_with(|| proj.runner.pipelines());
+            }
+        }
+        crate::hub::attach_pipelines_with_repos(items, &live_by_repo, |path| {
+            if let Some(repo) = &open_repo
+                && open_root.as_deref() == Some(path)
+            {
+                return Some(Arc::clone(repo));
+            }
+            self.hub.cached_repo(path)
+        });
     }
 
     fn hub_view(&self) -> crate::hub::HubView {
@@ -2330,8 +2740,28 @@ impl Site {
                     "POST {\"repo\": ..., \"title\": ..., \"body\": ..., \"labels\": [...]}",
                 ),
             },
+            "/api/hub/events/read" => match *method {
+                Method::POST => json_or_error(self.hub_mark_events_read(body)),
+                _ => not_allowed("POST {\"id\": \"...\" | null}"),
+            },
             _ => reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..]),
         }
+    }
+
+    fn hub_mark_events_read(&self, body: &[u8]) -> Result<Vec<u8>> {
+        #[derive(Deserialize, Default)]
+        #[serde(rename_all = "camelCase")]
+        struct MarkReadRequest {
+            #[serde(default)]
+            id: Option<String>,
+        }
+        let req: MarkReadRequest = if body.is_empty() {
+            MarkReadRequest::default()
+        } else {
+            parse_body(body, Error::BadRequest)?
+        };
+        self.hub.mark_events_read(req.id.as_deref());
+        Ok(to_json(&self.hub_view()))
     }
 
     fn hub_repos(&self, body: &[u8]) -> Result<Vec<u8>> {
@@ -3277,6 +3707,7 @@ impl Site {
         }
         settings::save(file, &settings, &request.revision)?;
         self.invalidate_settings_cache();
+        self.hub.wake_scheduler();
         Ok(self.settings())
     }
 
@@ -3617,6 +4048,7 @@ impl std::fmt::Debug for Site {
 // leaves no agent behind.
 impl Drop for Site {
     fn drop(&mut self) {
+        self.hub.stop_scheduler();
         if let Some(project) = self
             .project
             .write()
@@ -3720,9 +4152,45 @@ fn parse_pr_number_query(query: &str) -> Result<u64> {
         .ok_or_else(|| Error::BadRequest(format!("invalid PR number {raw:?}")))
 }
 
+fn build_autopilot_request(
+    item: &crate::hub::HubItem,
+    plan: &AutopilotPlan,
+    use_memory: bool,
+) -> StartPipelineRequest {
+    StartPipelineRequest {
+        lane: plan.lane,
+        kind: item.kind,
+        number: item.number,
+        title: item.title.clone(),
+        body: item.body.clone(),
+        url: item.url.clone(),
+        labels: item.labels.clone(),
+        base_branch: item.base_ref.clone(),
+        head_branch: item.head_ref.clone(),
+        head_oid: item.head_oid.clone(),
+        human_gate: Some(plan.human_gate),
+        memories: if use_memory {
+            item.memories.clone()
+        } else {
+            Vec::new()
+        },
+        base_lane: None,
+        stage_overrides: Vec::new(),
+        extra_instructions: item
+            .ci_failure_excerpt
+            .as_ref()
+            .filter(|_| plan.writable_pr)
+            .map(|excerpt| format!("CI failure log excerpt:\n```\n{excerpt}\n```")),
+        writable_pr: plan.writable_pr,
+        is_draft: (item.kind == WorkKind::PullRequest).then_some(item.is_draft),
+    }
+}
+
 fn is_hub_or_lane_path(path: &str) -> bool {
     path == "/api/hub"
         || path.starts_with("/api/hub/")
+        || path == "/api/autopilot"
+        || path.starts_with("/api/autopilot/")
         || path == "/api/pipelines"
         || path.starts_with("/api/lanes/")
         || path.starts_with("/api/lane/")

@@ -9,6 +9,7 @@ mod acp;
 mod agents;
 mod analysis;
 mod anchor;
+mod autopilot;
 mod clone;
 mod definitions;
 mod dialog;

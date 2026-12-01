@@ -23,6 +23,7 @@ import {
   restoreDialogFocus,
   reviewerControls,
   segmented,
+  selectBox,
   settingRow,
   settingSection,
   stateMark,
@@ -45,7 +46,9 @@ import {
   setAnalyzer,
   setAnalyzerModel,
   setAgentMemory,
+  autopilotOf,
   setAutoTriage,
+  updateAutopilot,
   setEnabled,
   setHardHumanGate,
   setReviewerModel,
@@ -221,6 +224,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         agents(),
         capabilityTiers(),
         executionLanes(),
+        autopilotSection(),
         teamMemory(),
       );
     }
@@ -592,6 +596,143 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         "Automatic Hub priority triage",
         "Analyze monitored repositories with hippius-mem on sync (cached per revision)",
         triage,
+      ),
+    );
+  }
+
+  function autopilotSection() {
+    const ap = autopilotOf(ui.view.settings);
+    const patch = (next) => save(updateAutopilot(ui.view.settings, next));
+
+    const masterToggle = toggleSwitch(
+      "autopilot-enabled",
+      ap.enabled,
+      () => patch({ enabled: !ap.enabled }),
+      { label: "Enable Autopilot rules", disabled: locked() },
+    );
+
+    const syncSelect = selectBox(
+      "autopilot-sync-interval",
+      "Background sync interval",
+      [
+        ["60", "Every 1 min"],
+        ["120", "Every 2 min"],
+        ["300", "Every 5 min"],
+        ["600", "Every 10 min"],
+      ],
+      String(ap.syncIntervalSecs),
+      (value) => patch({ syncIntervalSecs: Number(value) || 120 }),
+      { disabled: locked() },
+    );
+
+    const notifSelect = selectBox(
+      "autopilot-notifications",
+      "Desktop notifications",
+      [
+        ["off", "Off"],
+        ["highSignal", "High signal (P0/P1, CI fail)"],
+        ["all", "All Hub events"],
+      ],
+      ap.notifications,
+      (value) => patch({ notifications: value }),
+      { disabled: locked() },
+    );
+
+    const concSelect = selectBox(
+      "autopilot-max-concurrent",
+      "Max concurrent autopilot pipelines",
+      [1, 2, 3, 4].map((n) => [String(n), String(n)]),
+      String(ap.maxConcurrentPipelines),
+      (value) => patch({ maxConcurrentPipelines: Number(value) || 2 }),
+      { disabled: locked() },
+    );
+
+    const quotaSelect = selectBox(
+      "autopilot-quota-threshold",
+      "Quota pause threshold",
+      [60, 70, 80, 90, 100].map((n) => [String(n), `${n}%`]),
+      String(ap.quotaPauseThresholdPercent),
+      (value) => patch({ quotaPauseThresholdPercent: Number(value) || 80 }),
+      { disabled: locked() },
+    );
+
+    const reviewToggle = toggleSwitch(
+      "autopilot-review-prs",
+      ap.autoReviewPrs,
+      () => patch({ autoReviewPrs: !ap.autoReviewPrs }),
+      { label: "Auto-review ready PRs", disabled: locked() || !ap.enabled },
+    );
+    const planToggle = toggleSwitch(
+      "autopilot-plan-issues",
+      ap.autoPlanHighPriorityIssues,
+      () => patch({ autoPlanHighPriorityIssues: !ap.autoPlanHighPriorityIssues }),
+      { label: "Auto-plan P0/P1 issues", disabled: locked() || !ap.enabled },
+    );
+    const fixCiToggle = toggleSwitch(
+      "autopilot-fix-ci",
+      ap.autoFixMyFailingCi,
+      () => patch({ autoFixMyFailingCi: !ap.autoFixMyFailingCi }),
+      { label: "Auto-fix failing CI on my PRs", disabled: locked() || !ap.enabled },
+    );
+
+    const implLabelInput = el("input", "field");
+    implLabelInput.type = "text";
+    implLabelInput.value = ap.autoImplementLabel ?? "";
+    implLabelInput.placeholder = "e.g. postil:auto (empty = off)";
+    implLabelInput.disabled = locked() || !ap.enabled;
+    implLabelInput.addEventListener("change", () => {
+      const trimmed = implLabelInput.value.trim();
+      patch({ autoImplementLabel: trimmed || null });
+    });
+
+    return settingSection(
+      "Proactive Hub & Autopilot",
+      el(
+        "p",
+        "settings-hint",
+        "Background sync runs continuously in Rust across monitored repos. Enable Autopilot rules " +
+          "to automatically prepare reviews, plans, or guarded fixes with concurrency and quota limits.",
+      ),
+      settingRow(
+        "Background sync interval",
+        "How often Postil polls GitHub in the background",
+        syncSelect,
+      ),
+      settingRow("Desktop notifications", "Native alerts when monitored repos change", notifSelect),
+      settingRow(
+        "Enable Autopilot",
+        "Allow automatic pipeline launches from Hub events",
+        masterToggle,
+      ),
+      settingRow(
+        "Max concurrent pipelines",
+        "Global cap across all repos (max 1 per repo)",
+        concSelect,
+      ),
+      settingRow(
+        "Quota pause threshold",
+        "Defer autopilot launches when provider quota reaches this %",
+        quotaSelect,
+      ),
+      settingRow(
+        "Auto-review ready PRs (read-only)",
+        "Run PR review when a non-draft PR opens or receives new commits",
+        reviewToggle,
+      ),
+      settingRow(
+        "Auto-plan P0/P1 issues (Plan Gate)",
+        "Run Hard-lane planning and pause at the Human Plan Gate for approval",
+        planToggle,
+      ),
+      settingRow(
+        "Auto-fix failing CI on my PRs (write)",
+        "Launch a fix pipeline in a worktree when CI fails on your PR",
+        fixCiToggle,
+      ),
+      settingRow(
+        "Auto-implement Easy issues with label (write)",
+        "Automatically implement Easy-lane issues carrying this label",
+        implLabelInput,
       ),
     );
   }

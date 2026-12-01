@@ -1,12 +1,17 @@
 //! Multi-repo Agentic Developer Hub: monitored repositories (`hub.json`), background GitHub
 //! issue/PR sync, `hippius-mem` recall enrichment, and cached priority/lane triage.
 
+pub(crate) mod events;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+
+pub(crate) use events::{EventStore, HubEvent, HubEventKind};
 
 use crate::agents::{self, Scanner};
 use crate::analysis;
@@ -120,6 +125,9 @@ pub(crate) struct HubItem {
     /// True once `hippius-mem` recall ran for this revision (even when 0 memories matched).
     #[serde(default)]
     pub(crate) memories_checked: bool,
+    /// Pre-fetched tail of failed CI job logs for failing PRs (cached per `head_oid`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ci_failure_excerpt: Option<String>,
     /// Active or most recent lane pipeline working on this item (populated dynamically on view).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pipeline: Option<HubPipelineSummary>,
@@ -197,6 +205,21 @@ pub(crate) struct HubView {
     pub(crate) gh_available: bool,
     /// True while the background login-shell PATH scan is still in flight.
     pub(crate) gh_scanning: bool,
+    /// Recent change events across monitored repos (newest first).
+    pub(crate) events: Vec<HubEvent>,
+    /// Count of unread change events for top-bar badges and inbox strips.
+    pub(crate) unread_events: usize,
+}
+
+/// Callback invoked outside internal locks whenever a sync produces new [`HubEvent`]s.
+pub(crate) type EventCallback = Arc<dyn Fn(&[HubEvent], &[HubItem]) + Send + Sync>;
+
+#[derive(Debug, Default)]
+struct SchedulerControl {
+    running: AtomicBool,
+    stop: AtomicBool,
+    wake_lock: Mutex<()>,
+    wake_cv: Condvar,
 }
 
 #[derive(Debug, Default)]
@@ -208,6 +231,11 @@ struct RepoSyncState {
     generation: u64,
     last_synced: Option<u64>,
     error: Option<String>,
+    /// True after at least one cached or live snapshot has been established; suppresses event
+    /// floods on the very first cold sync of a newly added repo.
+    has_synced_once: bool,
+    consecutive_errors: u32,
+    next_retry_at: u64,
 }
 
 #[derive(Debug, Default)]
@@ -219,16 +247,21 @@ struct Inner {
     repo_cache: HashMap<String, Arc<Repo>>,
     sync_generation: u64,
     newer_file: bool,
+    events: EventStore,
+    event_seq: u64,
 }
 
 /// Manages monitored repositories, background GitHub syncing, and `hippius-mem` priority triage.
 #[derive(Clone)]
 pub(crate) struct HubManager {
     file: Option<PathBuf>,
+    events_file: Option<PathBuf>,
     agents: Scanner,
     memory: Memory,
     notify: Notify,
     inner: Arc<Mutex<Inner>>,
+    on_events: Arc<Mutex<Option<EventCallback>>>,
+    scheduler: Arc<SchedulerControl>,
 }
 
 impl std::fmt::Debug for HubManager {
@@ -307,12 +340,23 @@ impl HubManager {
                         generation: 0,
                         last_synced: Some(cached.synced_at),
                         error: None,
+                        has_synced_once: true,
+                        consecutive_errors: 0,
+                        next_retry_at: 0,
                     },
                 );
             }
         }
+        let events_file = file
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|dir| dir.join("hub-events.json"));
+        let events = events_file
+            .as_deref()
+            .map_or_else(EventStore::default, EventStore::load);
         Self {
             file,
+            events_file,
             agents,
             memory,
             notify,
@@ -322,8 +366,157 @@ impl HubManager {
                 repo_cache,
                 sync_generation: 0,
                 newer_file,
+                events,
+                event_seq: 0,
             })),
+            on_events: Arc::new(Mutex::new(None)),
+            scheduler: Arc::new(SchedulerControl::default()),
         }
+    }
+
+    /// Registers a listener invoked outside internal locks whenever a sync emits new events.
+    pub(crate) fn set_event_listener(&self, listener: EventCallback) {
+        *lock(&self.on_events) = Some(listener);
+    }
+
+    /// Starts the backend background sync scheduler (idempotent).
+    /// Periodically calls [`Self::sync_due`] using `interval_fn` and `use_memory_fn`.
+    pub(crate) fn start_scheduler(
+        &self,
+        interval_fn: Arc<dyn Fn() -> Duration + Send + Sync>,
+        use_memory_fn: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) {
+        if self.scheduler.running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.scheduler.stop.store(false, Ordering::SeqCst);
+        let manager = self.clone();
+        let control = Arc::clone(&self.scheduler);
+        let spawned = std::thread::Builder::new()
+            .name("hub-scheduler".to_owned())
+            .spawn(move || {
+                // Brief initial grace period so app startup and login-shell PATH scan settle.
+                let mut wait = Duration::from_secs(3);
+                loop {
+                    let guard = lock(&control.wake_lock);
+                    if control.stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    drop(control.wake_cv.wait_timeout(guard, wait));
+                    if control.stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let interval =
+                        interval_fn().clamp(Duration::from_secs(30), Duration::from_secs(3600));
+                    manager.sync_due(interval.as_secs(), use_memory_fn());
+                    wait = Duration::from_secs(15).min(interval);
+                }
+                control.running.store(false, Ordering::SeqCst);
+            });
+        if spawned.is_err() {
+            self.scheduler.running.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// Wakes the background scheduler immediately (e.g., on settings change or window focus).
+    pub(crate) fn wake_scheduler(&self) {
+        let _guard = lock(&self.scheduler.wake_lock);
+        self.scheduler.wake_cv.notify_all();
+    }
+
+    /// Signals the background scheduler thread to exit cleanly.
+    pub(crate) fn stop_scheduler(&self) {
+        self.scheduler.stop.store(true, Ordering::SeqCst);
+        let _guard = lock(&self.scheduler.wake_lock);
+        self.scheduler.wake_cv.notify_all();
+    }
+
+    /// Marks one event (`Some(id)`) or all events (`None`) as read and persists the event store.
+    pub(crate) fn mark_events_read(&self, id: Option<&str>) {
+        let mut inner = lock(&self.inner);
+        if inner.events.mark_read(id)
+            && let Some(file) = &self.events_file
+        {
+            inner.events.save(file);
+        }
+        drop(inner);
+        (self.notify)();
+    }
+
+    /// Updates a PR's cached CI failure excerpt (called by proactive prep workers).
+    pub(crate) fn set_ci_failure_excerpt(
+        &self,
+        repo_path: &str,
+        number: u64,
+        head_oid: &str,
+        excerpt: String,
+    ) {
+        let canonical = canonical_or_raw(repo_path);
+        let to_save = {
+            let mut inner = lock(&self.inner);
+            let key = if inner.by_path.contains_key(&canonical) {
+                canonical
+            } else {
+                repo_path.to_owned()
+            };
+            let Some(state) = inner.by_path.get_mut(&key) else {
+                return;
+            };
+            let Some(slot) = state.items.iter_mut().find(|i| {
+                i.kind == WorkKind::PullRequest
+                    && i.number == number
+                    && i.head_oid.as_deref() == Some(head_oid)
+            }) else {
+                return;
+            };
+            slot.ci_failure_excerpt = Some(excerpt);
+            (
+                key,
+                state.last_synced.unwrap_or_else(now_secs),
+                state.items.clone(),
+            )
+        };
+        if let Ok(repo) = Repo::open(Path::new(&to_save.0)) {
+            save_repo_cache(&repo, to_save.1, &to_save.2);
+        }
+        (self.notify)();
+    }
+
+    /// Syncs monitored repositories whose cache is older than `interval_secs` and whose backoff
+    /// window has elapsed. Selected repositories are prioritized ahead of unselected ones.
+    pub(crate) fn sync_due(&self, interval_secs: u64, use_memory: bool) {
+        let now = now_secs();
+        let due_paths: Vec<String> = {
+            let inner = lock(&self.inner);
+            let mut selected_due = Vec::new();
+            let mut other_due = Vec::new();
+            for repo in &inner.repos {
+                if !Path::new(&repo.path).is_dir() {
+                    continue;
+                }
+                let state = inner.by_path.get(&repo.path);
+                if state.is_some_and(|s| s.syncing) {
+                    continue;
+                }
+                if state.is_some_and(|s| s.next_retry_at > now) {
+                    continue;
+                }
+                let stale = state
+                    .and_then(|s| s.last_synced)
+                    .is_none_or(|ts| now.saturating_sub(ts) >= interval_secs);
+                if !stale {
+                    continue;
+                }
+                if repo.selected {
+                    selected_due.push(repo.path.clone());
+                } else {
+                    other_due.push(repo.path.clone());
+                }
+            }
+            selected_due.extend(other_due);
+            selected_due
+        };
+        self.sync_paths(due_paths, use_memory);
     }
 
     /// Returns a cached [`Repo`] handle for `path` when the directory still exists, opening and
@@ -396,6 +589,9 @@ impl HubManager {
                         generation: 0,
                         last_synced: Some(cache.synced_at),
                         error: None,
+                        has_synced_once: true,
+                        consecutive_errors: 0,
+                        next_retry_at: 0,
                     });
             }
             self.save_locked(&inner);
@@ -415,6 +611,11 @@ impl HubManager {
         inner.by_path.remove(&canonical);
         inner.repo_cache.remove(path);
         inner.repo_cache.remove(&canonical);
+        if inner.events.retain_repo_removed(path, &canonical)
+            && let Some(file) = &self.events_file
+        {
+            inner.events.save(file);
+        }
         self.save_locked(&inner);
     }
 
@@ -444,10 +645,18 @@ impl HubManager {
     /// Triggers a background GitHub + `hippius-mem` sync for all monitored repositories, bounded
     /// to at most 4 concurrent worker threads so large repo lists never flood `gh` or the OS.
     pub(crate) fn sync_all(&self, use_memory: bool) {
+        let paths: Vec<String> = lock(&self.inner)
+            .repos
+            .iter()
+            .map(|r| r.path.clone())
+            .collect();
+        self.sync_paths(paths, use_memory);
+    }
+
+    fn sync_paths(&self, paths: Vec<String>, use_memory: bool) {
         const MAX_CONCURRENT_SYNCS: usize = 4;
         let jobs: Vec<(String, u64)> = {
             let mut inner = lock(&self.inner);
-            let paths: Vec<String> = inner.repos.iter().map(|r| r.path.clone()).collect();
             let mut scheduled = Vec::new();
             for path in paths {
                 if inner.by_path.get(&path).is_some_and(|e| e.syncing) {
@@ -813,18 +1022,25 @@ impl HubManager {
                 .then_with(|| b.number.cmp(&a.number))
         });
 
+        let (events, unread_events) = {
+            let inner = lock(&self.inner);
+            (inner.events.all(), inner.events.unread_count())
+        };
+
         HubView {
             repos,
             items,
             syncing: any_syncing,
             gh_available,
             gh_scanning,
+            events,
+            unread_events,
         }
     }
 
     fn run_sync(&self, path: &str, generation: u64, use_memory: bool) {
         let result = self.fetch_repo_items(path, use_memory);
-        let cache_to_write = {
+        let (cache_to_write, emitted_events, items_snapshot) = {
             let mut inner = lock(&self.inner);
             let Some(state) = inner.by_path.get_mut(path) else {
                 return;
@@ -844,15 +1060,37 @@ impl HubManager {
                         }
                     }
                     let ts = now_secs();
-                    state.items.clone_from(&items);
+                    let prev_items = std::mem::replace(&mut state.items, items.clone());
+                    let had_synced = state.has_synced_once;
+                    state.has_synced_once = true;
                     state.last_synced = Some(ts);
                     state.error = None;
-                    Some((ts, items))
+                    state.consecutive_errors = 0;
+                    state.next_retry_at = 0;
+                    let emitted = if had_synced {
+                        let mut seq = inner.event_seq;
+                        let diff = events::diff_items(&prev_items, &items, ts, &mut seq);
+                        inner.event_seq = seq;
+                        if !diff.is_empty() {
+                            inner.events.push_many(diff.clone());
+                            if let Some(file) = &self.events_file {
+                                inner.events.save(file);
+                            }
+                        }
+                        diff
+                    } else {
+                        Vec::new()
+                    };
+                    (Some((ts, items.clone())), emitted, items)
                 }
                 Err(error) => {
                     state.pending_created.clear();
                     state.error = Some(error);
-                    None
+                    state.consecutive_errors = state.consecutive_errors.saturating_add(1);
+                    let shift = state.consecutive_errors.saturating_sub(1).min(3);
+                    let backoff_secs = (120u64 << shift).min(900);
+                    state.next_retry_at = now_secs().saturating_add(backoff_secs);
+                    (None, Vec::new(), Vec::new())
                 }
             }
         };
@@ -860,6 +1098,11 @@ impl HubManager {
             && let Ok(repo) = Repo::open(Path::new(path))
         {
             save_repo_cache(&repo, ts, &items);
+        }
+        if !emitted_events.is_empty()
+            && let Some(listener) = lock(&self.on_events).clone()
+        {
+            listener(&emitted_events, &items_snapshot);
         }
         (self.notify)();
     }
@@ -898,65 +1141,120 @@ impl HubManager {
         let components = repo_components(&repo);
         let mem_ready = use_memory && self.memory.is_ready();
 
-        let mut items = Vec::with_capacity(issues.len() + prs.len());
-
-        for issue in issues {
-            let rev = issue.updated_at.clone();
-            let cached_memories = prev_by_key
-                .get(&(WorkKind::Issue, issue.number))
-                .filter(|prev| {
-                    prev.revision == rev && (prev.memories_checked || !prev.memories.is_empty())
-                })
-                .map(|prev| prev.memories.clone());
-            let (memories, checked) = match cached_memories {
-                Some(m) if use_memory => (m, true),
-                _ if use_memory => {
-                    let query = format!("{} {}", issue.title, issue.labels.join(" "));
-                    let hits = self.memory.recall_for_hub_repo(&HubRecallRequest {
-                        repo_dir: repo.root(),
-                        repo_name: memory_repo.as_deref(),
-                        query: &query,
-                        limit: 3,
-                        wait_for_check: true,
+        // Collect all items needing fresh hippius-mem recall and run those recalls in parallel
+        // (bounded to 4 workers) instead of blocking serially per issue/PR.
+        let mut recall_jobs: Vec<((WorkKind, u64), String)> = Vec::new();
+        if use_memory {
+            for issue in &issues {
+                let rev = &issue.updated_at;
+                let has_cached = prev_by_key
+                    .get(&(WorkKind::Issue, issue.number))
+                    .is_some_and(|p| {
+                        p.revision == *rev && (p.memories_checked || !p.memories.is_empty())
                     });
-                    (hits, mem_ready || self.memory.is_ready())
+                if !has_cached {
+                    recall_jobs.push((
+                        (WorkKind::Issue, issue.number),
+                        format!("{} {}", issue.title, issue.labels.join(" ")),
+                    ));
                 }
-                _ => (Vec::new(), false),
-            };
+            }
+            for pr in &prs {
+                let rev = format!("{}:{}", pr.updated_at, pr.head_oid);
+                let has_cached = prev_by_key
+                    .get(&(WorkKind::PullRequest, pr.number))
+                    .is_some_and(|p| {
+                        p.revision == rev && (p.memories_checked || !p.memories.is_empty())
+                    });
+                if !has_cached {
+                    recall_jobs.push((
+                        (WorkKind::PullRequest, pr.number),
+                        format!("{} {}", pr.title, pr.labels.join(" ")),
+                    ));
+                }
+            }
+        }
+        let fresh_memories = self.recall_batch(repo.root(), memory_repo.as_deref(), &recall_jobs);
+        let checked_now = mem_ready || self.memory.is_ready();
+
+        let mut items = Vec::with_capacity(issues.len() + prs.len());
+        for issue in issues {
+            let key = (WorkKind::Issue, issue.number);
+            let rev = &issue.updated_at;
+            let (memories, checked) = resolve_item_memories(
+                use_memory,
+                prev_by_key.get(&key),
+                rev,
+                fresh_memories.get(&key),
+                checked_now,
+            );
             let mut evaluated = evaluate_issue(path, &repo_name, issue, memories, &components);
             evaluated.memories_checked = checked;
             items.push(evaluated);
         }
 
         for pr in prs {
+            let key = (WorkKind::PullRequest, pr.number);
             let rev = format!("{}:{}", pr.updated_at, pr.head_oid);
-            let cached_memories = prev_by_key
-                .get(&(WorkKind::PullRequest, pr.number))
-                .filter(|prev| {
-                    prev.revision == rev && (prev.memories_checked || !prev.memories.is_empty())
-                })
-                .map(|prev| prev.memories.clone());
-            let (memories, checked) = match cached_memories {
-                Some(m) if use_memory => (m, true),
-                _ if use_memory => {
-                    let query = format!("{} {}", pr.title, pr.labels.join(" "));
-                    let hits = self.memory.recall_for_hub_repo(&HubRecallRequest {
-                        repo_dir: repo.root(),
-                        repo_name: memory_repo.as_deref(),
-                        query: &query,
-                        limit: 3,
-                        wait_for_check: true,
-                    });
-                    (hits, mem_ready || self.memory.is_ready())
-                }
-                _ => (Vec::new(), false),
-            };
+            let prev = prev_by_key.get(&key);
+            let cached_ci_excerpt = prev
+                .filter(|p| p.head_oid.as_deref() == Some(pr.head_oid.as_str()))
+                .and_then(|p| p.ci_failure_excerpt.clone());
+            let (memories, checked) = resolve_item_memories(
+                use_memory,
+                prev,
+                &rev,
+                fresh_memories.get(&key),
+                checked_now,
+            );
             let mut evaluated = evaluate_pr(path, &repo_name, pr, memories, &components);
             evaluated.memories_checked = checked;
+            evaluated.ci_failure_excerpt = cached_ci_excerpt;
             items.push(evaluated);
         }
 
         Ok(items)
+    }
+
+    fn recall_batch(
+        &self,
+        repo_dir: &Path,
+        memory_repo: Option<&str>,
+        jobs: &[((WorkKind, u64), String)],
+    ) -> HashMap<(WorkKind, u64), Vec<HubMemoryHit>> {
+        if jobs.is_empty() {
+            return HashMap::new();
+        }
+        let workers = jobs.len().min(4);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    let next_ref = &next;
+                    scope.spawn(move || {
+                        let mut out = Vec::new();
+                        loop {
+                            let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                            let Some((key, query)) = jobs.get(idx) else {
+                                return out;
+                            };
+                            let hits = self.memory.recall_for_hub_repo(&HubRecallRequest {
+                                repo_dir,
+                                repo_name: memory_repo,
+                                query,
+                                limit: 3,
+                                wait_for_check: true,
+                            });
+                            out.push((*key, hits));
+                        }
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap_or_default())
+                .collect()
+        })
     }
 
     fn save_locked(&self, inner: &Inner) {
@@ -970,6 +1268,25 @@ impl HubManager {
         };
         drop(save_json_relaxed(file, &stored));
     }
+}
+
+fn resolve_item_memories(
+    use_memory: bool,
+    prev: Option<&HubItem>,
+    rev: &str,
+    fresh: Option<&Vec<HubMemoryHit>>,
+    checked_now: bool,
+) -> (Vec<HubMemoryHit>, bool) {
+    if !use_memory {
+        return (Vec::new(), false);
+    }
+    if let Some(p) = prev
+        && p.revision == rev
+        && (p.memories_checked || !p.memories.is_empty())
+    {
+        return (p.memories.clone(), true);
+    }
+    (fresh.cloned().unwrap_or_default(), checked_now)
 }
 
 /// Evaluates an open GitHub Issue deterministically + with `hippius-mem` context.
@@ -1015,6 +1332,7 @@ pub(crate) fn evaluate_issue(
         affected_components: Vec::new(),
         revision: rev,
         memories_checked: false,
+        ci_failure_excerpt: None,
         pipeline: None,
     };
     re_score_item(base, memories, components)
@@ -1063,6 +1381,7 @@ pub(crate) fn evaluate_pr(
         affected_components: Vec::new(),
         revision: rev,
         memories_checked: false,
+        ci_failure_excerpt: None,
         pipeline: None,
     };
     re_score_item(base, memories, components)
@@ -1431,20 +1750,23 @@ pub(crate) fn attach_pipelines(
     open_repo_root: Option<&str>,
     open_pipelines: &[PipelineRun],
 ) {
-    attach_pipelines_with_repos(items, open_repo_root, open_pipelines, |path| {
+    let mut live_by_repo = HashMap::new();
+    if let Some(root) = open_repo_root {
+        live_by_repo.insert(canonical_or_raw(root), open_pipelines.to_vec());
+    }
+    attach_pipelines_with_repos(items, &live_by_repo, |path| {
         Repo::open(Path::new(path)).ok().map(Arc::new)
     });
 }
 
-/// As [`attach_pipelines`], resolving repository handles through `resolve_repo` so cached
-/// [`Repo`] instances avoid spawning `git rev-parse` per monitored repository.
+/// As [`attach_pipelines`], resolving repository handles through `resolve_repo` and using live
+/// in-memory pipelines for every repo present in `live_by_repo` (open repo + pooled background
+/// runners) before falling back to persisted `pipelines.json` summaries.
 pub(crate) fn attach_pipelines_with_repos(
     items: &mut [HubItem],
-    open_repo_root: Option<&str>,
-    open_pipelines: &[PipelineRun],
+    live_by_repo: &HashMap<String, Vec<PipelineRun>>,
     resolve_repo: impl Fn(&str) -> Option<Arc<Repo>>,
 ) {
-    let open_canonical = open_repo_root.map(canonical_or_raw);
     let mut canonical_cache: HashMap<String, String> = HashMap::new();
     let mut repo_cache: HashMap<String, Option<Arc<Repo>>> = HashMap::new();
     let mut disk_cache: HashMap<String, Vec<PipelineRun>> = HashMap::new();
@@ -1453,9 +1775,8 @@ pub(crate) fn attach_pipelines_with_repos(
         let item_canonical = canonical_cache
             .entry(item.repo_path.clone())
             .or_insert_with(|| canonical_or_raw(&item.repo_path));
-        let is_open = open_canonical.as_deref() == Some(item_canonical.as_str());
-        let pipelines: &[PipelineRun] = if is_open {
-            open_pipelines
+        let pipelines: &[PipelineRun] = if let Some(live) = live_by_repo.get(item_canonical) {
+            live.as_slice()
         } else {
             let repo = repo_cache
                 .entry(item_canonical.clone())

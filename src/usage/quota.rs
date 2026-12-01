@@ -262,6 +262,39 @@ impl QuotaPoller {
         }
     }
 
+    /// Returns the highest primary-window usage percentage currently cached for any of `names`,
+    /// without starting network probes. Used by Autopilot's quota gate before launching runs.
+    pub(crate) fn cached_max_used_percent(&self, names: &[&str]) -> Option<(String, f64)> {
+        let state = lock(&self.state);
+        let mut worst: Option<(String, f64)> = None;
+        for &name in names {
+            let Some(entry) = state.entries.get(name) else {
+                continue;
+            };
+            let report = if entry.report.status == QuotaStatus::Ok {
+                Some(&entry.report)
+            } else {
+                entry.last_ok.as_ref()
+            };
+            let Some(report) = report else {
+                continue;
+            };
+            let has_primary = report.windows.iter().any(|w| w.short_label.is_some());
+            for window in &report.windows {
+                if has_primary && window.short_label.is_none() {
+                    continue;
+                }
+                if worst
+                    .as_ref()
+                    .is_none_or(|(_, pct)| window.used_percent > *pct)
+                {
+                    worst = Some((name.to_owned(), window.used_percent));
+                }
+            }
+        }
+        worst
+    }
+
     /// Returns the latest quota report for each named agent, and starts background probes
     /// for the entries `fetch` asks to probe again (see [`QuotaFetch`]). Does not wait for
     /// a probe: a probe in flight reports [`QuotaStatus::Loading`].

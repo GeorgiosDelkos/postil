@@ -300,3 +300,25 @@ export function setHardHumanGate(settings, enabled) {
 export function setAutoTriage(settings, enabled) {
   return { settings: { ...settings, lanes: { ...lanesOf(settings), autoTriage: enabled } } };
 }
+
+export const DEFAULT_AUTOPILOT = {
+  enabled: false,
+  syncIntervalSecs: 120,
+  notifications: "highSignal",
+  maxConcurrentPipelines: 2,
+  quotaPauseThresholdPercent: 80,
+  autoReviewPrs: false,
+  autoPlanHighPriorityIssues: false,
+  autoFixMyFailingCi: false,
+  autoImplementLabel: null,
+  ignoreLabels: ["wip", "do-not-merge", "blocked"],
+};
+
+export function autopilotOf(settings) {
+  return { ...DEFAULT_AUTOPILOT, ...settings?.autopilot };
+}
+
+// Updates one or more proactive Hub / Autopilot settings fields.
+export function updateAutopilot(settings, patch) {
+  return { settings: { ...settings, autopilot: { ...autopilotOf(settings), ...patch } } };
+}
