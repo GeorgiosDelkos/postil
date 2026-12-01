@@ -11,7 +11,7 @@ fn wait_for_index(site: &Site) {
     project
         .as_ref()
         .expect("a project is open")
-        .definitions
+        .definitions()
         .wait();
 }
 

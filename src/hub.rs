@@ -61,6 +61,9 @@ struct RepoCacheFile {
     version: u32,
     synced_at: u64,
     items: Vec<HubItem>,
+    /// Last GitHub `repos/{owner}/{repo}/events` `ETag` for conditional `304 Not Modified` polling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    events_etag: Option<String>,
 }
 
 /// One unified Issue or Pull Request analyzed for the Hub priority queue.
@@ -236,6 +239,7 @@ struct RepoSyncState {
     has_synced_once: bool,
     consecutive_errors: u32,
     next_retry_at: u64,
+    events_etag: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -343,6 +347,7 @@ impl HubManager {
                         has_synced_once: true,
                         consecutive_errors: 0,
                         next_retry_at: 0,
+                        events_etag: cached.events_etag,
                     },
                 );
             }
@@ -380,11 +385,13 @@ impl HubManager {
     }
 
     /// Starts the backend background sync scheduler (idempotent).
-    /// Periodically calls [`Self::sync_due`] using `interval_fn` and `use_memory_fn`.
+    /// Sleeps until the exact next due repo deadline (instead of polling every 15s) and invokes
+    /// `on_tick` on each wake so deferred Autopilot items can drain as slots or quota free up.
     pub(crate) fn start_scheduler(
         &self,
         interval_fn: Arc<dyn Fn() -> Duration + Send + Sync>,
         use_memory_fn: Arc<dyn Fn() -> bool + Send + Sync>,
+        on_tick: Arc<dyn Fn() + Send + Sync>,
     ) {
         if self.scheduler.running.swap(true, Ordering::SeqCst) {
             return;
@@ -409,13 +416,46 @@ impl HubManager {
                     let interval =
                         interval_fn().clamp(Duration::from_secs(30), Duration::from_secs(3600));
                     manager.sync_due(interval.as_secs(), use_memory_fn());
-                    wait = Duration::from_secs(15).min(interval);
+                    on_tick();
+                    wait = manager.next_due_wait(interval.as_secs());
                 }
                 control.running.store(false, Ordering::SeqCst);
             });
         if spawned.is_err() {
             self.scheduler.running.store(false, Ordering::SeqCst);
         }
+    }
+
+    /// Computes the exact wait duration until the next selected repository becomes due for sync.
+    pub(crate) fn next_due_wait(&self, interval_secs: u64) -> Duration {
+        let now = now_secs();
+        let inner = lock(&self.inner);
+        let mut min_wait = interval_secs.max(30);
+        let mut any_selected = false;
+        for repo in &inner.repos {
+            if !repo.selected || !Path::new(&repo.path).is_dir() {
+                continue;
+            }
+            any_selected = true;
+            let state = inner.by_path.get(&repo.path);
+            if state.is_some_and(|s| s.syncing) {
+                min_wait = min_wait.min(5);
+                continue;
+            }
+            let due_at = match state {
+                Some(s) if s.next_retry_at > now => s.next_retry_at,
+                Some(s) => s
+                    .last_synced
+                    .map_or(now, |ts| ts.saturating_add(interval_secs)),
+                None => now,
+            };
+            let remaining = due_at.saturating_sub(now);
+            min_wait = min_wait.min(remaining.max(1));
+        }
+        if !any_selected {
+            return Duration::from_secs(interval_secs.max(30));
+        }
+        Duration::from_secs(min_wait.clamp(1, interval_secs.max(30)))
     }
 
     /// Wakes the background scheduler immediately (e.g., on settings change or window focus).
@@ -482,24 +522,25 @@ impl HubManager {
                 key,
                 state.last_synced.unwrap_or_else(now_secs),
                 state.items.clone(),
+                state.events_etag.clone(),
             )
         };
         if let Ok(repo) = Repo::open(Path::new(&to_save.0)) {
-            save_repo_cache(&repo, to_save.1, &to_save.2);
+            save_repo_cache(&repo, to_save.1, &to_save.2, to_save.3);
         }
         (self.notify)();
     }
 
-    /// Syncs monitored repositories whose cache is older than `interval_secs` and whose backoff
-    /// window has elapsed. Selected repositories are prioritized ahead of unselected ones.
+    /// Syncs selected monitored repositories whose cache is older than `interval_secs` and whose
+    /// backoff window has elapsed, using conditional `ETag` (`304 Not Modified`) checks to avoid
+    /// unnecessary full issue/PR fetches.
     pub(crate) fn sync_due(&self, interval_secs: u64, use_memory: bool) {
         let now = now_secs();
         let due_paths: Vec<String> = {
             let inner = lock(&self.inner);
             let mut selected_due = Vec::new();
-            let mut other_due = Vec::new();
             for repo in &inner.repos {
-                if !Path::new(&repo.path).is_dir() {
+                if !repo.selected || !Path::new(&repo.path).is_dir() {
                     continue;
                 }
                 let state = inner.by_path.get(&repo.path);
@@ -512,19 +553,13 @@ impl HubManager {
                 let stale = state
                     .and_then(|s| s.last_synced)
                     .is_none_or(|ts| now.saturating_sub(ts) >= interval_secs);
-                if !stale {
-                    continue;
-                }
-                if repo.selected {
+                if stale {
                     selected_due.push(repo.path.clone());
-                } else {
-                    other_due.push(repo.path.clone());
                 }
             }
-            selected_due.extend(other_due);
             selected_due
         };
-        self.sync_paths(due_paths, use_memory);
+        self.sync_paths(due_paths, use_memory, false);
     }
 
     /// Returns a cached [`Repo`] handle for `path` when the directory still exists, opening and
@@ -600,11 +635,13 @@ impl HubManager {
                         has_synced_once: true,
                         consecutive_errors: 0,
                         next_retry_at: 0,
+                        events_etag: cache.events_etag,
                     });
             }
             self.save_locked(&inner);
         }
         self.sync_repo(&canonical, use_memory);
+        self.wake_scheduler();
         Ok(())
     }
 
@@ -639,6 +676,10 @@ impl HubManager {
             repo.selected = selected;
             self.save_locked(&inner);
         }
+        drop(inner);
+        if selected {
+            self.wake_scheduler();
+        }
     }
 
     /// Selects or unselects all monitored repositories.
@@ -648,20 +689,24 @@ impl HubManager {
             repo.selected = selected;
         }
         self.save_locked(&inner);
+        drop(inner);
+        if selected {
+            self.wake_scheduler();
+        }
     }
 
-    /// Triggers a background GitHub + `hippius-mem` sync for all monitored repositories, bounded
-    /// to at most 4 concurrent worker threads so large repo lists never flood `gh` or the OS.
+    /// Triggers a forced background GitHub + `hippius-mem` sync for all monitored repositories,
+    /// bounded to at most 4 concurrent worker threads so large repo lists never flood `gh` or OS.
     pub(crate) fn sync_all(&self, use_memory: bool) {
         let paths: Vec<String> = lock(&self.inner)
             .repos
             .iter()
             .map(|r| r.path.clone())
             .collect();
-        self.sync_paths(paths, use_memory);
+        self.sync_paths(paths, use_memory, true);
     }
 
-    fn sync_paths(&self, paths: Vec<String>, use_memory: bool) {
+    fn sync_paths(&self, paths: Vec<String>, use_memory: bool, force: bool) {
         const MAX_CONCURRENT_SYNCS: usize = 4;
         let jobs: Vec<(String, u64)> = {
             let mut inner = lock(&self.inner);
@@ -693,7 +738,7 @@ impl HubManager {
                 .name("hub-sync".to_owned())
                 .spawn(move || {
                     while let Some((path, generation)) = lock(&worker_queue).pop_front() {
-                        manager.run_sync(&path, generation, use_memory);
+                        manager.run_sync(&path, generation, use_memory, force);
                     }
                 });
             if spawned.is_ok() {
@@ -734,7 +779,7 @@ impl HubManager {
         let spawned = std::thread::Builder::new()
             .name("hub-sync".to_owned())
             .spawn(move || {
-                manager.run_sync(&target, generation, use_memory);
+                manager.run_sync(&target, generation, use_memory, true);
             });
         if let Err(err) = spawned {
             let mut inner = lock(&self.inner);
@@ -810,11 +855,12 @@ impl HubManager {
                 (
                     state.last_synced.unwrap_or_else(now_secs),
                     state.items.clone(),
+                    state.events_etag.clone(),
                 )
             })
         };
-        if let Some((ts, items_snapshot)) = to_save {
-            save_repo_cache(&repo, ts, &items_snapshot);
+        if let Some((ts, items_snapshot, etag)) = to_save {
+            save_repo_cache(&repo, ts, &items_snapshot, etag);
         }
         (self.notify)();
         Ok(updated)
@@ -908,9 +954,9 @@ impl HubManager {
             }
             let ts = state.last_synced.unwrap_or_else(now_secs);
             state.last_synced = Some(ts);
-            (ts, state.items.clone())
+            (ts, state.items.clone(), state.events_etag.clone())
         };
-        save_repo_cache(&repo, to_save.0, &to_save.1);
+        save_repo_cache(&repo, to_save.0, &to_save.1, to_save.2);
         (self.notify)();
         Ok(item)
     }
@@ -1046,8 +1092,8 @@ impl HubManager {
         }
     }
 
-    fn run_sync(&self, path: &str, generation: u64, use_memory: bool) {
-        let result = self.fetch_repo_items(path, use_memory);
+    fn run_sync(&self, path: &str, generation: u64, use_memory: bool, force: bool) {
+        let result = self.fetch_repo_items(path, use_memory, force);
         let (cache_to_write, emitted_events, items_snapshot) = {
             let mut inner = lock(&self.inner);
             let Some(state) = inner.by_path.get_mut(path) else {
@@ -1058,7 +1104,14 @@ impl HubManager {
             }
             state.syncing = false;
             match result {
-                Ok(mut items) => {
+                Ok(SyncFetch::Unchanged) => {
+                    state.last_synced = Some(now_secs());
+                    state.error = None;
+                    state.consecutive_errors = 0;
+                    state.next_retry_at = 0;
+                    (None, Vec::new(), Vec::new())
+                }
+                Ok(SyncFetch::Updated { mut items, etag }) => {
                     for created in std::mem::take(&mut state.pending_created) {
                         if !items
                             .iter()
@@ -1075,6 +1128,10 @@ impl HubManager {
                     state.error = None;
                     state.consecutive_errors = 0;
                     state.next_retry_at = 0;
+                    if etag.is_some() {
+                        state.events_etag.clone_from(&etag);
+                    }
+                    let saved_etag = state.events_etag.clone();
                     let emitted = if had_synced {
                         let mut seq = inner.event_seq;
                         let diff = events::diff_items(&prev_items, &items, ts, &mut seq);
@@ -1089,7 +1146,7 @@ impl HubManager {
                     } else {
                         Vec::new()
                     };
-                    (Some((ts, items.clone())), emitted, items)
+                    (Some((ts, items.clone(), saved_etag)), emitted, items)
                 }
                 Err(error) => {
                     state.pending_created.clear();
@@ -1102,10 +1159,10 @@ impl HubManager {
                 }
             }
         };
-        if let Some((ts, items)) = cache_to_write
+        if let Some((ts, items, etag)) = cache_to_write
             && let Ok(repo) = Repo::open(Path::new(path))
         {
-            save_repo_cache(&repo, ts, &items);
+            save_repo_cache(&repo, ts, &items, etag);
         }
         if !emitted_events.is_empty()
             && let Some(listener) = lock(&self.on_events).clone()
@@ -1119,12 +1176,43 @@ impl HubManager {
         &self,
         path: &str,
         use_memory: bool,
-    ) -> std::result::Result<Vec<HubItem>, String> {
+        force: bool,
+    ) -> std::result::Result<SyncFetch, String> {
+        const MAX_COLD_SYNC_RECALLS: usize = 15;
         let repo = Repo::open(Path::new(path)).map_err(|e| error_chain(&e))?;
         let search_path = self.agents.wait();
         let Some(gh) = agents::find_program("gh", &search_path) else {
             return Err("GitHub CLI (`gh`) is not installed on PATH".to_owned());
         };
+        let (prev_by_key, prev_etag, had_synced) = {
+            let inner = lock(&self.inner);
+            let state = inner.by_path.get(path);
+            let prev_map = state.map_or_default(|s| {
+                s.items
+                    .iter()
+                    .map(|i| ((i.kind, i.number), i.clone()))
+                    .collect::<HashMap<(WorkKind, u64), HubItem>>()
+            });
+            let etag = state.and_then(|s| s.events_etag.clone());
+            let synced = state.is_some_and(|s| s.has_synced_once);
+            (prev_map, etag, synced)
+        };
+
+        let new_etag = match github::check_repo_events_etag(
+            &gh,
+            repo.root(),
+            &search_path,
+            (!force && had_synced)
+                .then_some(prev_etag.as_deref())
+                .flatten(),
+        ) {
+            github::EtagCheck::Unchanged if !force && had_synced => {
+                return Ok(SyncFetch::Unchanged);
+            }
+            github::EtagCheck::Changed(etag) => etag,
+            github::EtagCheck::Unchanged => prev_etag,
+        };
+
         let (issues, prs) = std::thread::scope(|scope| {
             let pr_handle = scope.spawn(|| github::list_prs(&gh, repo.root(), &search_path));
             let issues = github::list_issues(&gh, repo.root(), &search_path);
@@ -1134,94 +1222,63 @@ impl HubManager {
         let issues = issues.map_err(|e| error_chain(&e))?;
         let prs = prs.map_err(|e| error_chain(&e))?;
 
-        let prev_by_key: HashMap<(WorkKind, u64), HubItem> = {
-            let inner = lock(&self.inner);
-            inner.by_path.get(path).map_or_default(|s| {
-                s.items
-                    .iter()
-                    .map(|i| ((i.kind, i.number), i.clone()))
-                    .collect()
-            })
-        };
-
         let repo_name = repo.name();
         let memory_repo = repo.memory_name();
         let components = repo_components(&repo);
         let mem_ready = use_memory && self.memory.is_ready();
 
-        // Collect all items needing fresh hippius-mem recall and run those recalls in parallel
-        // (bounded to 4 workers) instead of blocking serially per issue/PR.
-        let mut recall_jobs: Vec<((WorkKind, u64), String)> = Vec::new();
-        if use_memory {
-            for issue in &issues {
-                let rev = &issue.updated_at;
-                let has_cached = prev_by_key
-                    .get(&(WorkKind::Issue, issue.number))
-                    .is_some_and(|p| {
-                        p.revision == *rev && (p.memories_checked || !p.memories.is_empty())
-                    });
-                if !has_cached {
-                    recall_jobs.push((
-                        (WorkKind::Issue, issue.number),
-                        format!("{} {}", issue.title, issue.labels.join(" ")),
-                    ));
-                }
-            }
-            for pr in &prs {
-                let rev = format!("{}:{}", pr.updated_at, pr.head_oid);
-                let has_cached = prev_by_key
-                    .get(&(WorkKind::PullRequest, pr.number))
-                    .is_some_and(|p| {
-                        p.revision == rev && (p.memories_checked || !p.memories.is_empty())
-                    });
-                if !has_cached {
-                    recall_jobs.push((
-                        (WorkKind::PullRequest, pr.number),
-                        format!("{} {}", pr.title, pr.labels.join(" ")),
-                    ));
-                }
-            }
-        }
-        let fresh_memories = self.recall_batch(repo.root(), memory_repo.as_deref(), &recall_jobs);
-        let checked_now = mem_ready || self.memory.is_ready();
-
+        // Pre-evaluate deterministically so on cold sync we can cap hippius-mem recalls to the
+        // highest-priority items instead of spawning 50+ CLI subprocesses at once.
         let mut items = Vec::with_capacity(issues.len() + prs.len());
         for issue in issues {
-            let key = (WorkKind::Issue, issue.number);
-            let rev = &issue.updated_at;
-            let (memories, checked) = resolve_item_memories(
-                use_memory,
-                prev_by_key.get(&key),
-                rev,
-                fresh_memories.get(&key),
-                checked_now,
-            );
-            let mut evaluated = evaluate_issue(path, &repo_name, issue, memories, &components);
-            evaluated.memories_checked = checked;
-            items.push(evaluated);
+            items.push(evaluate_issue(
+                path,
+                &repo_name,
+                issue,
+                Vec::new(),
+                &components,
+            ));
         }
-
         for pr in prs {
-            let key = (WorkKind::PullRequest, pr.number);
-            let rev = format!("{}:{}", pr.updated_at, pr.head_oid);
-            let prev = prev_by_key.get(&key);
+            let prev = prev_by_key.get(&(WorkKind::PullRequest, pr.number));
             let cached_ci_excerpt = prev
                 .filter(|p| p.head_oid.as_deref() == Some(pr.head_oid.as_str()))
                 .and_then(|p| p.ci_failure_excerpt.clone());
-            let (memories, checked) = resolve_item_memories(
-                use_memory,
-                prev,
-                &rev,
-                fresh_memories.get(&key),
-                checked_now,
-            );
-            let mut evaluated = evaluate_pr(path, &repo_name, pr, memories, &components);
-            evaluated.memories_checked = checked;
+            let mut evaluated = evaluate_pr(path, &repo_name, pr, Vec::new(), &components);
             evaluated.ci_failure_excerpt = cached_ci_excerpt;
             items.push(evaluated);
         }
 
-        Ok(items)
+        let recall_jobs = collect_recall_jobs(
+            &items,
+            &prev_by_key,
+            use_memory,
+            prev_by_key.is_empty().then_some(MAX_COLD_SYNC_RECALLS),
+        );
+        let fresh_memories = self.recall_batch(repo.root(), memory_repo.as_deref(), &recall_jobs);
+        let checked_now = mem_ready || self.memory.is_ready();
+
+        let items = items
+            .into_iter()
+            .map(|item| {
+                let key = (item.kind, item.number);
+                let (memories, checked) = resolve_item_memories(
+                    use_memory,
+                    prev_by_key.get(&key),
+                    &item.revision,
+                    fresh_memories.get(&key),
+                    checked_now && fresh_memories.contains_key(&key),
+                );
+                let mut scored = re_score_item(item, memories, &components);
+                scored.memories_checked = checked;
+                scored
+            })
+            .collect();
+
+        Ok(SyncFetch::Updated {
+            items,
+            etag: new_etag,
+        })
     }
 
     fn recall_batch(
@@ -1276,6 +1333,52 @@ impl HubManager {
         };
         drop(save_json_relaxed(file, &stored));
     }
+}
+
+enum SyncFetch {
+    Unchanged,
+    Updated {
+        items: Vec<HubItem>,
+        etag: Option<String>,
+    },
+}
+
+fn collect_recall_jobs(
+    items: &[HubItem],
+    prev_by_key: &HashMap<(WorkKind, u64), HubItem>,
+    use_memory: bool,
+    cold_limit: Option<usize>,
+) -> Vec<((WorkKind, u64), String)> {
+    if !use_memory {
+        return Vec::new();
+    }
+    let mut candidates: Vec<(u8, (WorkKind, u64), String)> = items
+        .iter()
+        .filter_map(|item| {
+            let key = (item.kind, item.number);
+            let has_cached = prev_by_key.get(&key).is_some_and(|p| {
+                p.revision == item.revision && (p.memories_checked || !p.memories.is_empty())
+            });
+            if has_cached {
+                return None;
+            }
+            Some((
+                item.priority_score,
+                key,
+                format!("{} {}", item.title, item.labels.join(" ")),
+            ))
+        })
+        .collect();
+    if let Some(limit) = cold_limit
+        && candidates.len() > limit
+    {
+        candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
+        candidates.truncate(limit);
+    }
+    candidates
+        .into_iter()
+        .map(|(_, key, query)| (key, query))
+        .collect()
 }
 
 fn resolve_item_memories(
@@ -1912,11 +2015,12 @@ fn load_repo_cache(repo: &Repo) -> Option<RepoCacheFile> {
     }
 }
 
-fn save_repo_cache(repo: &Repo, synced_at: u64, items: &[HubItem]) {
+fn save_repo_cache(repo: &Repo, synced_at: u64, items: &[HubItem], events_etag: Option<String>) {
     let file = RepoCacheFile {
         version: CACHE_VERSION,
         synced_at,
         items: items.to_vec(),
+        events_etag,
     };
     drop(save_json_relaxed(&cache_path(repo), &file));
 }
@@ -2194,5 +2298,28 @@ mod tests {
         };
         let eval_pr = evaluate_pr("/tmp/r", "postil", large_docs_pr, Vec::new(), &[]);
         assert_eq!(eval_pr.recommended_lane, Lane::Hard);
+    }
+
+    #[test]
+    fn collect_recall_jobs_caps_cold_sync_to_highest_priority_items() {
+        let mut items: Vec<HubItem> = (1..=20)
+            .map(|n| {
+                let mut item = evaluate_issue(
+                    "/tmp/r",
+                    "postil",
+                    sample_issue(n, &format!("Issue {n}"), &[]),
+                    Vec::new(),
+                    &[],
+                );
+                item.priority_score = u8::try_from(n * 4).unwrap();
+                item
+            })
+            .collect();
+        // Give item #1 the highest score to verify sorting by priority_score, not number.
+        items[0].priority_score = 99;
+        let jobs = collect_recall_jobs(&items, &HashMap::new(), true, Some(5));
+        assert_eq!(jobs.len(), 5);
+        let nums: Vec<u64> = jobs.iter().map(|((_, n), _)| *n).collect();
+        assert_eq!(nums, vec![1, 20, 19, 18, 17]);
     }
 }

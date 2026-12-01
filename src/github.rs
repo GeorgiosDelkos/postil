@@ -455,6 +455,65 @@ fn issue_number_from_url(url: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
+/// Result of a conditional `If-None-Match` check against `repos/{owner}/{repo}/events?per_page=1`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EtagCheck {
+    /// GitHub returned `304 Not Modified` (costs 0 API rate-limit points); skip full list calls.
+    Unchanged,
+    /// Repository events changed (or check could not confirm 304); carries the new `ETag` if present.
+    Changed(Option<String>),
+}
+
+/// Checks whether a repository's GitHub events stream changed since `prev_etag` using a conditional
+/// `If-None-Match` request (`gh api -i repos/{owner}/{repo}/events?per_page=1`).
+/// Falls back to [`EtagCheck::Changed(None)`] on any network/CLI error so sync never stalls silently.
+pub(crate) fn check_repo_events_etag(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    prev_etag: Option<&str>,
+) -> EtagCheck {
+    let header_value;
+    let mut args = vec!["api", "-i", "repos/{owner}/{repo}/events?per_page=1"];
+    if let Some(etag) = prev_etag.map(str::trim).filter(|e| !e.is_empty()) {
+        header_value = format!("If-None-Match: {etag}");
+        args.push("-H");
+        args.push(&header_value);
+    }
+    match run(program, dir, search_path, &args, None) {
+        Ok(stdout) => parse_events_etag_response(&stdout),
+        Err(Error::GitHub { message, .. }) if message.contains("304") => EtagCheck::Unchanged,
+        Err(_) => EtagCheck::Changed(None),
+    }
+}
+
+fn parse_events_etag_response(raw: &str) -> EtagCheck {
+    let mut lines = raw.lines();
+    let Some(status_line) = lines.next() else {
+        return EtagCheck::Changed(None);
+    };
+    if status_line.contains(" 304") {
+        return EtagCheck::Unchanged;
+    }
+    let mut etag = None;
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((name, val)) = trimmed.split_once(':')
+            && name.trim().eq_ignore_ascii_case("etag")
+        {
+            let cleaned = val.trim();
+            if !cleaned.is_empty() {
+                etag = Some(cleaned.to_owned());
+            }
+            break;
+        }
+    }
+    EtagCheck::Changed(etag)
+}
+
 /// Lists up to 50 open issues for the repository in `dir` via `gh issue list`.
 ///
 /// # Errors
@@ -1602,5 +1661,22 @@ diff --git a/src/lib.rs b/src/lib.rs
         );
         assert!(!checks[1].is_failing());
         assert_eq!(extract_actions_run_id(&checks[1].details_url), None);
+    }
+
+    #[test]
+    fn parse_events_etag_handles_304_and_200_headers() {
+        assert_eq!(
+            parse_events_etag_response(
+                "HTTP/2.0 304 Not Modified\r\nX-RateLimit-Remaining: 5000\r\n\r\n"
+            ),
+            EtagCheck::Unchanged
+        );
+        assert_eq!(
+            parse_events_etag_response(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: W/\"abc123\"\r\n\r\n[]"
+            ),
+            EtagCheck::Changed(Some("W/\"abc123\"".to_owned()))
+        );
+        assert_eq!(parse_events_etag_response(""), EtagCheck::Changed(None));
     }
 }
