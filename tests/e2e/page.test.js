@@ -179,6 +179,9 @@ test("a click on a line number in Changes opens the composer on that line (JS19)
 
   // The flood's edit, `two` to `2` on line 2 of src/a.rs.
   await page.locator("#changes-view").getByRole("button", { name: "2", exact: true }).click();
+  const inline = page.locator("#changes-view .changes-inline-composer");
+  await inline.locator(".composer-label").filter({ hasText: "Note on src/a.rs:2" }).waitFor();
+  await inline.getByRole("button", { name: "Open in file" }).click();
   await page.locator("#changes-view").waitFor({ state: "hidden" });
   await page.locator("#code-rows label").filter({ hasText: "Note on line 2" }).waitFor();
 });
@@ -237,6 +240,9 @@ test("a click on a line number in a walkthrough's hunk opens the composer on tha
   const { page, changes } = await openWalkthrough(t);
   const first = changes.locator(".changes-step").filter({ hasText: "Step 1 of 3" });
   await first.getByRole("button", { name: "1", exact: true }).click();
+  const inline = changes.locator(".changes-inline-composer");
+  await inline.locator(".composer-label").filter({ hasText: "Note on a.txt:1" }).waitFor();
+  await inline.getByRole("button", { name: "Open in file" }).click();
   await changes.waitFor({ state: "hidden" });
   await page.locator("#code-rows label").filter({ hasText: "Note on line 1" }).waitFor();
 });
