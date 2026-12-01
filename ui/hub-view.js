@@ -28,7 +28,6 @@ import {
   memoryBackendSummary,
   parseIssueLabels,
   resetHubPane,
-  shouldAutoSync,
   stepHubPane,
 } from "./hub.js";
 import { BIG_STEP, STEP } from "./panes.js";
@@ -98,11 +97,13 @@ export function hubView({
   openPipeline,
   chooseFolderForHub,
   launchLane,
+  onUnreadChange,
   onError,
 }) {
   const ui = {
     shown: false,
     data: null,
+    autopilot: null,
     recent: [],
     kind: "issue",
     priority: "all",
@@ -118,7 +119,6 @@ export function hubView({
     evaluating: false,
     launching: false,
     pollTimer: null,
-    autoSyncTimer: null,
     lastAutoSyncMs: 0,
     loadSeq: 0,
     layout: loadHubLayout(),
@@ -164,10 +164,17 @@ export function hubView({
         background && ui.recent.length > 0
           ? Promise.resolve(ui.recent)
           : fetchJson("api/recent").catch(() => []);
-      const [hub, recent] = await Promise.all([hubPromise, recentPromise]);
+      const autopilotPromise = fetchJson("api/autopilot").catch(() => ui.autopilot);
+      const [hub, recent, autopilot] = await Promise.all([
+        hubPromise,
+        recentPromise,
+        autopilotPromise,
+      ]);
       if (seq !== ui.loadSeq) return;
       ui.data = hub;
       ui.recent = recent;
+      ui.autopilot = autopilot;
+      onUnreadChange?.(hub.unreadEvents ?? 0);
       if (ui.lastAutoSyncMs === 0) {
         const latestRepoSync = (hub.repos ?? []).reduce(
           (max, r) => Math.max(max, r.lastSynced ? r.lastSynced * 1000 : 0),
@@ -176,55 +183,46 @@ export function hubView({
         ui.lastAutoSyncMs = latestRepoSync || Date.now();
       }
       syncPoll();
-      scheduleAutoSync();
       render();
     } catch (error) {
       if (seq !== ui.loadSeq) return;
-      scheduleAutoSync();
       if (!background) onError(String(error.message ?? error));
     }
   }
 
-  function autoSyncSnapshot(nowMs = Date.now()) {
-    return {
-      shown: ui.shown,
-      hidden: document.hidden,
-      syncing: Boolean(ui.data?.syncing),
-      repoCount: ui.data?.repos?.length ?? 0,
-      ghAvailable: Boolean(ui.data?.ghAvailable),
-      lastSyncedMs: ui.lastAutoSyncMs,
-      nowMs,
-      intervalMs: AUTO_SYNC_INTERVAL_MS,
-    };
-  }
-
-  function scheduleAutoSync(delayOverrideMs = null) {
-    clearTimeout(ui.autoSyncTimer);
-    ui.autoSyncTimer = null;
-    if (!ui.shown || document.hidden) return;
-    const elapsed = Date.now() - ui.lastAutoSyncMs;
-    const wait = delayOverrideMs ?? Math.max(1000, AUTO_SYNC_INTERVAL_MS - elapsed);
-    ui.autoSyncTimer = setTimeout(() => {
-      ui.autoSyncTimer = null;
-      if (shouldAutoSync(autoSyncSnapshot())) {
-        void load({ sync: true, background: true });
-      } else if (ui.shown && !document.hidden) {
-        scheduleAutoSync(AUTO_SYNC_INTERVAL_MS);
-      }
-    }, wait);
-  }
-
-  function maybeResumeAutoSync() {
-    if (!ui.shown || document.hidden) return;
-    if (shouldAutoSync(autoSyncSnapshot())) {
-      void load({ sync: true, background: true });
-    } else {
-      scheduleAutoSync();
+  async function markEventsRead(id = null) {
+    try {
+      const updated = await fetchJson("api/hub/events/read", {
+        method: "POST",
+        body: JSON.stringify({ id }),
+      });
+      ui.data = updated;
+      onUnreadChange?.(updated.unreadEvents ?? 0);
+      render();
+    } catch (error) {
+      onError(String(error?.message ?? error));
     }
   }
 
-  document.addEventListener("visibilitychange", maybeResumeAutoSync);
-  window.addEventListener("focus", maybeResumeAutoSync);
+  async function syncBadge() {
+    if (ui.shown) return;
+    try {
+      const hub = await fetchJson("api/hub");
+      onUnreadChange?.(hub.unreadEvents ?? 0);
+    } catch {
+      // Non-critical background badge update.
+    }
+  }
+
+  // Background sync is now owned by the Rust Hub scheduler; keep a light focus refresh so
+  // returning to the window shows any updates that landed while unfocused.
+  function maybeRefreshOnFocus() {
+    if (!ui.shown || document.hidden) return;
+    void load({ background: true });
+  }
+
+  document.addEventListener("visibilitychange", maybeRefreshOnFocus);
+  window.addEventListener("focus", maybeRefreshOnFocus);
 
   function syncPoll() {
     clearTimeout(ui.pollTimer);
@@ -557,8 +555,8 @@ export function hubView({
         ui.query = "";
         if (ui.dom) ui.dom.searchInput.value = "";
         ui.lastAutoSyncMs = Date.now();
+        onUnreadChange?.(reply.hub.unreadEvents ?? 0);
         syncPoll();
-        scheduleAutoSync();
         if (reply.item) {
           selectItem(reply.item);
         } else {
@@ -680,13 +678,33 @@ export function hubView({
       render();
     });
 
+    const autopilotBtn = el("button", "button hub-icon-btn");
+    autopilotBtn.type = "button";
+    const autopilotLabel = el("span", "", "Autopilot: Off");
+    autopilotBtn.append(autopilotLabel);
+    autopilotBtn.addEventListener("click", async () => {
+      if (!ui.autopilot?.enabled) {
+        openSettings?.();
+        return;
+      }
+      try {
+        ui.autopilot = await fetchJson("api/autopilot/pause", {
+          method: "POST",
+          body: JSON.stringify({ paused: !ui.autopilot.paused }),
+        });
+        render();
+      } catch (error) {
+        onError(String(error?.message ?? error));
+      }
+    });
+
     const syncBtn = el("button", "button hub-icon-btn");
     syncBtn.type = "button";
     const syncIcon = uiIcon("refresh");
     const syncLabel = el("span", "", "Sync");
     syncBtn.append(syncIcon, syncLabel);
     syncBtn.addEventListener("click", () => void load({ sync: true }));
-    controls.append(newIssueBtn, prioSelect, syncBtn);
+    controls.append(autopilotBtn, newIssueBtn, prioSelect, syncBtn);
     queueHeader.append(kindTabs, controls);
 
     const searchWrap = el("div", "hub-search-wrap");
@@ -702,8 +720,10 @@ export function hubView({
     });
     searchWrap.append(searchInput);
 
+    const eventsStrip = el("div", "hub-events-strip");
+    eventsStrip.hidden = true;
     const queueList = el("div", "hub-queue-list");
-    queuePane.append(queueHeader, searchWrap, queueList);
+    queuePane.append(queueHeader, searchWrap, eventsStrip, queueList);
 
     // Right pane: Evaluation & Lane Launch
     const inspPane = el("aside", "pane hub-inspector");
@@ -804,11 +824,14 @@ export function hubView({
       kindButtons,
       kindCounts,
       newIssueBtn,
+      autopilotBtn,
+      autopilotLabel,
       prioSelect,
       syncBtn,
       syncIcon,
       syncLabel,
       searchInput,
+      eventsStrip,
       queueList,
       inspLaneChip,
       inspBody,
@@ -877,6 +900,12 @@ export function hubView({
       minuteBucket,
       ui.kind,
       ui.priority,
+      ui.autopilot?.enabled ?? false,
+      ui.autopilot?.paused ?? false,
+      ui.autopilot?.activeCount ?? 0,
+      ui.autopilot?.entries?.length ?? 0,
+      ui.data?.unreadEvents ?? 0,
+      (ui.data?.events ?? []).slice(0, 6).map((e) => [e.id, e.read]),
       Boolean(ui.data?.syncing),
       Boolean(ui.data?.ghAvailable),
       Boolean(ui.data?.ghScanning),
@@ -1053,6 +1082,19 @@ export function hubView({
         ? "Install and authenticate GitHub CLI (`gh`) to create issues"
         : "Create a new GitHub issue";
 
+    const ap = ui.autopilot;
+    if (!ap?.enabled) {
+      dom.autopilotLabel.textContent = "Autopilot: Off";
+      dom.autopilotBtn.title = "Configure proactive Hub & Autopilot rules in Settings";
+    } else if (ap.paused) {
+      dom.autopilotLabel.textContent = "Autopilot: Paused";
+      dom.autopilotBtn.title = `Click to resume Autopilot (${ap.entries?.length ?? 0} logged actions)`;
+    } else {
+      dom.autopilotLabel.textContent =
+        ap.activeCount > 0 ? `Autopilot · ${ap.activeCount} active` : "Autopilot: Active";
+      dom.autopilotBtn.title = `Click to pause Autopilot (${ap.entries?.length ?? 0} logged actions)`;
+    }
+
     dom.syncBtn.disabled = syncing || (ui.data?.repos?.length ?? 0) === 0;
     dom.syncIcon.classList.toggle("spinning", syncing);
     dom.syncLabel.textContent = syncing ? "Syncing…" : "Sync";
@@ -1061,6 +1103,52 @@ export function hubView({
     dom.syncBtn.title = lastAge
       ? `Sync now · Auto-syncs every ${intervalMins}m · Last synced ${lastAge}`
       : `Sync now · Auto-syncs every ${intervalMins}m`;
+
+    const unreadEvents = (ui.data?.events ?? []).filter((ev) => !ev.read);
+    if (unreadEvents.length === 0) {
+      dom.eventsStrip.hidden = true;
+      dom.eventsStrip.replaceChildren();
+    } else {
+      dom.eventsStrip.hidden = false;
+      const head = el("div", "hub-events-head");
+      head.append(el("span", "", `What's new · ${unreadEvents.length}`));
+      const markAllBtn = el("button", "button hub-icon-btn", "Mark all read");
+      markAllBtn.type = "button";
+      markAllBtn.addEventListener("click", () => void markEventsRead(null));
+      head.append(markAllBtn);
+
+      const list = el("div", "hub-events-list");
+      for (const ev of unreadEvents.slice(0, 6)) {
+        const row = el("button", "hub-event-row");
+        row.type = "button";
+        const isAlert =
+          ev.eventKind === "prCiFailed" ||
+          ev.eventKind === "prConflicting" ||
+          ev.eventKind === "prChangesRequested" ||
+          ev.priority === "P0";
+        row.append(
+          el("span", `hub-event-tag${isAlert ? " is-alert" : ""}`, ev.summary),
+          el("span", "hub-event-title", `${ev.repoName} #${ev.number} · ${ev.title}`),
+          el("span", "hub-event-meta", formatAge(ev.timestamp)),
+        );
+        row.addEventListener("click", () => {
+          const match = (ui.data?.items ?? []).find(
+            (it) =>
+              it.repoPath === ev.repoPath && it.kind === ev.kind && it.number === ev.number,
+          );
+          if (match) {
+            ui.kind = match.kind;
+            ui.priority = "all";
+            ui.query = "";
+            if (ui.dom) ui.dom.searchInput.value = "";
+            selectItem(match);
+          }
+          void markEventsRead(ev.id);
+        });
+        list.append(row);
+      }
+      dom.eventsStrip.replaceChildren(head, list);
+    }
 
     const frag = document.createDocumentFragment();
     if (ui.data && !ui.data.ghAvailable && !ui.data.ghScanning) {
@@ -1414,6 +1502,10 @@ export function hubView({
           ciList.append(row);
         }
         ciSec.append(ciList);
+      }
+      if (item.ciFailureExcerpt) {
+        const excerptEl = el("pre", "hub-ci-excerpt", item.ciFailureExcerpt);
+        ciSec.append(excerptEl);
       }
       frag.append(ciSec);
     }
@@ -1836,8 +1928,6 @@ export function hubView({
     hide() {
       ui.shown = false;
       clearTimeout(ui.pollTimer);
-      clearTimeout(ui.autoSyncTimer);
-      ui.autoSyncTimer = null;
       if (ui.dragging) {
         ui.dragging = null;
         document.body.classList.remove("resizing");
@@ -1865,6 +1955,7 @@ export function hubView({
     refresh: () => {
       if (ui.shown) void load();
     },
+    syncBadge,
     renderMemory: () => {
       if (ui.shown && ui.dom) renderReposContent(ui.dom, getSettingsView?.() ?? null);
     },

@@ -459,9 +459,23 @@ async function focusPipelineInCurrentRepo(pipelineId, runId) {
   if (runId) runs.openRun(runId);
 }
 
+const hubBadgeEl = $("hub-badge-count");
+function updateHubBadge(unreadCount) {
+  if (!hubBadgeEl) return;
+  const n = Number(unreadCount) || 0;
+  if (n <= 0) {
+    hubBadgeEl.hidden = true;
+    hubBadgeEl.textContent = "";
+    return;
+  }
+  hubBadgeEl.hidden = false;
+  hubBadgeEl.textContent = n > 99 ? "99+" : String(n);
+}
+
 const hub = hubView({
   hubEl: $("hub"),
   issueDialogEl: $("hub-issue-dialog"),
+  onUnreadChange: updateHubBadge,
   getSettingsView: () => settings.view(),
   openSettings: () => settings.open(),
   openRepo: (path) => {
@@ -1824,6 +1838,7 @@ window.postil = {
     void runs.sync();
     void pipelineGate.sync();
     hub.refresh();
+    void hub.syncBadge();
   },
   dictation: {
     start(options) {

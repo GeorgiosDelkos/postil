@@ -430,6 +430,7 @@ impl fmt::Debug for Job {
 fn spawn_site_worker(site: Site, closed: impl Fn() + Send + 'static) -> Result<Sender<Job>> {
     const WORKER_COUNT: usize = 4;
     let site = Arc::new(site);
+    site.start_background_services();
     let (work_tx, work_rx) = mpsc::channel::<(Request<Vec<u8>>, Answer)>();
     let work_rx = Arc::new(std::sync::Mutex::new(work_rx));
     let mut workers = Vec::with_capacity(WORKER_COUNT);

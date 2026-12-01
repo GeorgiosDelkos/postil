@@ -42,8 +42,11 @@ use crate::agents::{self, AgentChoice, BUILT_IN};
 use crate::error::{Error, Result};
 use crate::files::{save_json, version_of};
 
-/// The format version this build writes. It also reads [`V4`], [`V3`], [`V2`] and [`V1`].
-const VERSION: u32 = 5;
+/// The format version this build writes. It also reads [`V5`], [`V4`], [`V3`], [`V2`] and [`V1`].
+const VERSION: u32 = 6;
+
+/// The format before proactive Hub & Autopilot settings: read as it is, with defaults.
+const V5: u32 = 5;
 
 /// The format before capability tiers and lane/hub settings: read as it is, with defaults.
 const V4: u32 = 4;
@@ -129,6 +132,67 @@ impl Default for LaneSettings {
     }
 }
 
+/// Native desktop notification verbosity for proactive Hub events.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum NotificationLevel {
+    Off,
+    #[default]
+    HighSignal,
+    All,
+}
+
+/// Preferences governing proactive background sync, notifications, and Autopilot rules.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "settings toggles map 1:1 to persisted JSON switches"
+)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub(crate) struct AutopilotSettings {
+    /// Master switch for automatic pipeline launches (background sync still runs when off).
+    pub(crate) enabled: bool,
+    /// Background GitHub sync interval in seconds (clamped to `30..=3600`).
+    pub(crate) sync_interval_secs: u64,
+    /// Native macOS notification verbosity.
+    pub(crate) notifications: NotificationLevel,
+    /// Maximum concurrent autopilot-launched pipelines globally (clamped to `1..=4`).
+    pub(crate) max_concurrent_pipelines: u8,
+    /// Defer autopilot launches when any target provider's primary quota window reaches this %.
+    pub(crate) quota_pause_threshold_percent: u8,
+    /// Automatically launch read-only PR reviews on newly opened/updated non-draft PRs.
+    pub(crate) auto_review_prs: bool,
+    /// Automatically launch Hard-lane planning (paused at Human Plan Gate) on P0/P1 issues.
+    pub(crate) auto_plan_high_priority_issues: bool,
+    /// Opt-in write rule: automatically fix failing CI on PRs authored by the current `gh` user.
+    pub(crate) auto_fix_my_failing_ci: bool,
+    /// Opt-in write rule: automatically implement Easy-lane issues carrying this label as a draft PR.
+    pub(crate) auto_implement_label: Option<String>,
+    /// Labels that always suppress autopilot (case-insensitive).
+    pub(crate) ignore_labels: Vec<String>,
+}
+
+impl Default for AutopilotSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            sync_interval_secs: 120,
+            notifications: NotificationLevel::HighSignal,
+            max_concurrent_pipelines: 2,
+            quota_pause_threshold_percent: 80,
+            auto_review_prs: false,
+            auto_plan_high_priority_issues: false,
+            auto_fix_my_failing_ci: false,
+            auto_implement_label: None,
+            ignore_labels: vec![
+                "wip".to_owned(),
+                "do-not-merge".to_owned(),
+                "blocked".to_owned(),
+            ],
+        }
+    }
+}
+
 /// The settings in effect, each rule in the module docs kept: made only from a
 /// [`RawSettings`] that passes them, so settings that break one never reach the file, the
 /// page, or a run. Serialized as the [`RawSettings`] it holds.
@@ -172,6 +236,9 @@ pub(crate) struct RawSettings {
 
     /// Execution lane and Hub triage preferences.
     lanes: LaneSettings,
+
+    /// Proactive Hub sync, notifications, and Autopilot rule preferences.
+    autopilot: AutopilotSettings,
 }
 
 /// A place in the workflow: the agent notes are sent to, or one reviewer. One type for both,
@@ -299,6 +366,11 @@ impl Settings {
     /// Execution lane and Hub triage preferences.
     pub(crate) fn lanes(&self) -> &LaneSettings {
         &self.0.lanes
+    }
+
+    /// Proactive Hub sync, notifications, and Autopilot preferences.
+    pub(crate) fn autopilot(&self) -> &AutopilotSettings {
+        &self.0.autopilot
     }
 
     /// The command of the agent called `name`, when it is a custom one.
@@ -519,6 +591,7 @@ impl Default for RawSettings {
             agent_memory: false,
             model_tiers: ModelTiers::default(),
             lanes: LaneSettings::default(),
+            autopilot: AutopilotSettings::default(),
         }
     }
 }
@@ -621,7 +694,7 @@ fn parse(file: &Path, json: &str) -> std::result::Result<Settings, String> {
                 "{shown} was written by a newer Postil (format version {version})"
             ));
         }
-        Some(version) if ![VERSION, V4, V3, V2, V1].contains(&version) => {
+        Some(version) if ![VERSION, V5, V4, V3, V2, V1].contains(&version) => {
             return Err(format!("{shown} has an unknown format version {version}"));
         }
         _ => {}
@@ -782,7 +855,7 @@ mod tests {
         save(&file, &settings, "").unwrap();
 
         let expected = r#"{
-  "version": 5,
+  "version": 6,
   "settings": {
     "theme": "dark",
     "codeFontSize": 14,
@@ -825,6 +898,22 @@ mod tests {
     "lanes": {
       "hardHumanGate": true,
       "autoTriage": true
+    },
+    "autopilot": {
+      "enabled": false,
+      "syncIntervalSecs": 120,
+      "notifications": "highSignal",
+      "maxConcurrentPipelines": 2,
+      "quotaPauseThresholdPercent": 80,
+      "autoReviewPrs": false,
+      "autoPlanHighPriorityIssues": false,
+      "autoFixMyFailingCi": false,
+      "autoImplementLabel": null,
+      "ignoreLabels": [
+        "wip",
+        "do-not-merge",
+        "blocked"
+      ]
     }
   }
 }

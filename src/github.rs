@@ -582,6 +582,24 @@ pub(crate) fn pr_checks(
     Ok(parse_checks(val.get("statusCheckRollup")))
 }
 
+/// Returns the authenticated GitHub login for `gh` (`gh api user --jq .login`), if signed in.
+pub(crate) fn current_user(program: &Path, dir: &Path, search_path: &OsStr) -> Option<String> {
+    let stdout = run(
+        program,
+        dir,
+        search_path,
+        &["api", "user", "--jq", ".login"],
+        None,
+    )
+    .ok()?;
+    let login = stdout.trim();
+    if login.is_empty() || login.contains(char::is_whitespace) {
+        None
+    } else {
+        Some(login.to_owned())
+    }
+}
+
 /// Fetches failed job logs for GitHub Actions workflow run `run_id`, truncated from the start
 /// to keep the tail (where errors appear) within [`MAX_CHECK_LOG_BYTES`].
 ///
