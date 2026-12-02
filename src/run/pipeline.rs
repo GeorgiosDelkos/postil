@@ -30,6 +30,7 @@ use crate::run::log::{Origin, Run};
 use crate::run::{Content, Conversation, NewRun, Place, Runner, lock};
 use crate::settings::{CapabilityTier, Settings, TeamMemory};
 use crate::skills;
+use crate::standards;
 use crate::thread::Mode;
 
 const PIPELINES_VERSION: u32 = 1;
@@ -1512,9 +1513,12 @@ impl Runner {
                 StageKind::ReviewJudge | StageKind::Implement | StageKind::PlanJudge,
             ) => lane::pr_synthesis_prompt(&task, &mem_block, &pipeline.findings),
         };
+        let guidance = standards::RepoGuidance::discover(self.repo.root());
+        let role = standards::for_pipeline_stage(effective_kind, stage.kind);
+        let with_standards = standards::attach_to_prompt(&base, role, &guidance);
         let (skill_task, access) =
             skills::for_pipeline_stage(effective_kind, stage.kind, stage.read_only);
-        skills::apply_to_prompt(&base, &stage.agent, skill_task, access, None)
+        skills::apply_to_prompt(&with_standards, &stage.agent, skill_task, access, None)
     }
 
     fn work_for_issue_review(&self, pipeline: &PipelineRun, memories: MemoryBlock) -> Work {

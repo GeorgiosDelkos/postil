@@ -34,6 +34,7 @@ use crate::notes;
 use crate::run::log::hold_thread_lock;
 use crate::run::{Runner, Slot, lock};
 use crate::settings::Settings;
+use crate::standards;
 use crate::thread::{self, Mode, PullRequest, PullState, State, Thread};
 
 /// The longest title a pull request takes from a note, in characters: GitHub shows about this
@@ -532,7 +533,8 @@ impl Runner {
             "\nDiagnose and fix every CI failure above, verify locally with the relevant tests/lints, \
              and summarize what you fixed.",
         );
-
+        let guidance = standards::RepoGuidance::discover(self.repo.root());
+        let prompt = standards::attach_to_prompt(&prompt, standards::Role::FixCi, &guidance);
         let agent = settings.chosen_agent(&self.agent_of(latest_run_id)?)?;
         self.follow_up(latest_run_id, agent, &prompt, settings.team_memory())
     }
@@ -575,6 +577,9 @@ impl Runner {
                 c.body.trim()
             ));
         }
+        let guidance = standards::RepoGuidance::discover(self.repo.root());
+        let prompt =
+            standards::attach_to_prompt(&prompt, standards::Role::AddressComments, &guidance);
         let agent = settings.chosen_agent(&self.agent_of(latest_run_id)?)?;
         self.follow_up(latest_run_id, agent, &prompt, settings.team_memory())
     }

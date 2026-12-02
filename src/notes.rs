@@ -75,6 +75,7 @@ use crate::memory::MemoryId;
 use crate::repo::{PathKind, Repo};
 use crate::report;
 use crate::settings::TeamMemory;
+use crate::standards;
 
 /// The format version this build writes. It reads this one and every older one; a file with
 /// a newer version is refused, not rewritten.
@@ -531,6 +532,8 @@ pub(crate) fn prompt(repo: &Repo, ids: &[String], memory: TeamMemory) -> Result<
         }
         note.quote(&mut text, &mut files);
     }
+    let guidance = standards::RepoGuidance::discover(repo.root());
+    let text = standards::attach_to_prompt(&text, standards::Role::Implement, &guidance);
     Ok(Prompt { text, files })
 }
 
