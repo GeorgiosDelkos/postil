@@ -3,14 +3,18 @@
 
 use super::*;
 
-/// How a prompt of notes starts, before the notes: the introduction, then the ask for the
-/// author's report.
+/// How a prompt of notes starts, before the notes: the introduction, the ask for the
+/// author's report, and the engineering standards block.
 fn prompt_start() -> String {
     format!(
         "These are review notes an engineer wrote while reading this repository.\n\
          Address every note. Change nothing the notes do not ask for.\n\
-         When you finish, list each note id with one line on what you did.\n{}",
-        crate::report::ASK
+         When you finish, list each note id with one line on what you did.\n{}{}\n",
+        crate::report::ASK,
+        crate::standards::render(
+            crate::standards::Role::Implement,
+            &crate::standards::RepoGuidance::default()
+        )
     )
 }
 

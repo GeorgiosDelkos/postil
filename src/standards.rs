@@ -1,0 +1,558 @@
+//! Role-tailored engineering standards and repository guidance discovery for agent prompts.
+//!
+//! Every coding agent Postil launches — regardless of vendor or built-in slash skills — receives
+//! a concise, role-specific engineering standards block covering clean code, proper data
+//! structures, invariant preservation, and thorough testing/verification, plus pointers to any
+//! repository-level engineering docs (`AGENTS.md`, `CLAUDE.md`, `docs/design.md`, etc.) and
+//! optional custom rules in `.postil/rules.md`.
+//!
+//! The block is placed right after the fixed prompt header (and any `Agent skills:` directive)
+//! so `Prompt::for_memory`, `skills::replace_directive`, `notes_asked`, `review::context`, and
+//! `thread_so_far` preserve their prefix invariants and strip it cleanly when quoting prior turns.
+
+use std::fmt::{self, Write as _};
+use std::fs::File;
+use std::io::Read as _;
+use std::path::Path;
+
+use crate::lane::{StageKind, WorkKind};
+use crate::notes;
+use crate::report;
+use crate::skills;
+
+/// Prefix of every engineering standards block inserted into prompts.
+const STANDARDS_PREFIX: &str = "Engineering standards:\n";
+
+/// Prefix of the optional fenced project rules section loaded from `.postil/rules.md`.
+const CUSTOM_RULES_HEADER: &str = "Project engineering rules (.postil/rules.md):\n";
+
+/// Relative path of the optional repository-specific Postil rules file.
+const CUSTOM_RULES_PATH: &str = ".postil/rules.md";
+
+/// Maximum bytes of `.postil/rules.md` included in a prompt (cut marker included).
+const MAX_CUSTOM_RULES_BYTES: usize = 4 * 1024;
+
+/// Well-known repository engineering documentation files discovered in priority order.
+const REPO_GUIDANCE_DOCS: &[&str] = &[
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    "CONTRIBUTING.md",
+    "docs/design.md",
+    "ARCHITECTURE.md",
+];
+
+/// Well-known repository quality-gate configuration files discovered in priority order.
+const QUALITY_CONFIG_FILES: &[&str] = &[
+    ".pre-commit-config.yaml",
+    "clippy.toml",
+    ".clippy.toml",
+    ".oxlintrc.json",
+];
+
+/// The engineering role an agent is performing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Role {
+    /// Read-only architecture / implementation planner for an issue.
+    Plan,
+    /// Read-only second Frontier model critiquing a plan and proposing improvements.
+    PlanJudge,
+    /// Read-write implementation (review notes, issues, or writable PR Fix & Ready).
+    Implement,
+    /// Read-only independent code reviewer (issue/note review or PR review).
+    ReviewPropose,
+    /// Read-write final judge applying accepted findings and verifying them.
+    ReviewJudge,
+    /// Read-only Stage 1 PR Context & Architecture Audit.
+    PrContext,
+    /// Read-only PR Synthesis Judge filtering and deduplicating proposed findings.
+    PrSynthesis,
+    /// Diagnosing and fixing failing CI checks on a pull request.
+    FixCi,
+    /// Addressing incoming GitHub pull request review comments.
+    AddressComments,
+}
+
+/// Maps a Lane pipeline stage to its engineering [`Role`].
+pub(crate) const fn for_pipeline_stage(work: WorkKind, stage: StageKind) -> Role {
+    match (work, stage) {
+        (WorkKind::Issue, StageKind::Plan) => Role::Plan,
+        (WorkKind::Issue, StageKind::PlanJudge) => Role::PlanJudge,
+        (WorkKind::Issue, StageKind::Implement) => Role::Implement,
+        (WorkKind::Issue | WorkKind::PullRequest, StageKind::ReviewPropose) => Role::ReviewPropose,
+        (WorkKind::Issue, StageKind::ReviewJudge) => Role::ReviewJudge,
+        (WorkKind::PullRequest, StageKind::Plan) => Role::PrContext,
+        (
+            WorkKind::PullRequest,
+            StageKind::ReviewJudge | StageKind::Implement | StageKind::PlanJudge,
+        ) => Role::PrSynthesis,
+    }
+}
+
+/// Repository-level engineering documentation, quality-gate configs, and optional custom rules
+/// discovered from a repository root.
+///
+/// Its `Debug` output shows file names and byte length only, never the contents of
+/// `.postil/rules.md`.
+#[derive(Default, Clone, PartialEq, Eq)]
+pub(crate) struct RepoGuidance {
+    docs: Vec<&'static str>,
+    quality_configs: Vec<&'static str>,
+    custom_rules: Option<String>,
+}
+
+impl fmt::Debug for RepoGuidance {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RepoGuidance")
+            .field("docs", &self.docs)
+            .field("quality_configs", &self.quality_configs)
+            .field(
+                "custom_rules_len",
+                &self.custom_rules.as_ref().map(String::len),
+            )
+            .finish()
+    }
+}
+
+impl RepoGuidance {
+    /// Discovers repository engineering docs, quality-gate configs, and optional
+    /// `.postil/rules.md` under `root`. Missing or unreadable files are quietly skipped.
+    pub(crate) fn discover(root: &Path) -> Self {
+        let docs = REPO_GUIDANCE_DOCS
+            .iter()
+            .copied()
+            .filter(|rel| root.join(rel).is_file())
+            .collect();
+        let quality_configs = QUALITY_CONFIG_FILES
+            .iter()
+            .copied()
+            .filter(|rel| root.join(rel).is_file())
+            .collect();
+        let custom_rules = read_custom_rules(&root.join(CUSTOM_RULES_PATH));
+        Self {
+            docs,
+            quality_configs,
+            custom_rules,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.docs.is_empty() && self.quality_configs.is_empty() && self.custom_rules.is_none()
+    }
+}
+
+/// Reads at most [`MAX_CUSTOM_RULES_BYTES`] + 1 bytes from `.postil/rules.md` and caps the
+/// content to [`MAX_CUSTOM_RULES_BYTES`] on a UTF-8 char boundary, so an oversized file is never
+/// loaded wholly into memory.
+fn read_custom_rules(path: &Path) -> Option<String> {
+    let file = File::open(path).ok()?;
+    let file_len = file.metadata().ok().map(|meta| meta.len());
+    let mut buf = Vec::with_capacity(MAX_CUSTOM_RULES_BYTES + 1);
+    file.take((MAX_CUSTOM_RULES_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .ok()?;
+    let truncated = buf.len() > MAX_CUSTOM_RULES_BYTES;
+    let text = match std::str::from_utf8(&buf) {
+        Ok(valid) => valid,
+        Err(err) if truncated && err.error_len().is_none() => {
+            std::str::from_utf8(&buf[..err.valid_up_to()]).ok()?
+        }
+        Err(_) => return None,
+    };
+    if !truncated {
+        let trimmed = text.trim();
+        return (!trimmed.is_empty()).then(|| trimmed.to_owned());
+    }
+    let trimmed = text.trim_start();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let reported_len = file_len.unwrap_or(buf.len() as u64);
+    let marker = format!("\n(rules cut from {reported_len} bytes)");
+    let keep = MAX_CUSTOM_RULES_BYTES.saturating_sub(marker.len());
+    let cut_at = trimmed.floor_char_boundary(keep.min(trimmed.len()));
+    Some(format!("{}{marker}", &trimmed[..cut_at]))
+}
+
+/// Returns the length of the longest contiguous run of backticks in `text`.
+fn longest_backtick_run(text: &str) -> usize {
+    text.split(|c| c != '`').map(str::len).max().unwrap_or(0)
+}
+
+/// Returns the core engineering rules bullets for `role`.
+const fn role_rules(role: Role) -> &'static [&'static str] {
+    match role {
+        Role::Plan => &[
+            "Data structures & design first: model the domain with types and data structures that \
+             make invalid states unrepresentable, clarify ownership and boundaries, and eliminate \
+             special cases. Prefer simple, cohesive designs over speculative abstractions.",
+            "Invariants & codebase fit: respect existing architecture, concurrency/lock ordering, \
+             error handling, and persistence/wire-format invariants. Solve root causes, not \
+             symptoms.",
+            "Test strategy: plan concrete tests covering core invariants, edge cases, error paths, \
+             and regressions — testing observable behavior rather than brittle internals.",
+        ],
+        Role::PlanJudge => &[
+            "Design & data structure scrutiny: challenge weak types, leaky abstractions, \
+             unnecessary state, or tangled control flow. Propose simpler data structures or \
+             cleaner module boundaries when they reduce complexity.",
+            "Invariants & edge cases: verify lock/concurrency ordering, failure recovery, \
+             backwards compatibility, and hidden coupling against the actual code.",
+            "Test rigor: verify the planned tests actually prove the invariants and cover failure \
+             and boundary cases, not just the happy path.",
+        ],
+        Role::Implement => &[
+            "Design & data structures: choose clean data structures and types that make invalid \
+             states unrepresentable and keep control flow simple. Keep functions and modules \
+             cohesive with clear boundaries; avoid speculative generality or band-aid patches.",
+            "Clean code: keep diffs minimal and focused, use clear names, handle errors \
+             explicitly, and never silence linters or weaken invariants to make a change pass.",
+            "Testing & verification: write thorough tests for behavior, invariants, edge cases, \
+             and error paths (including regression tests for bug fixes). Before finishing, run the \
+             repository's relevant tests, linter, and formatter and verify they pass.",
+        ],
+        Role::ReviewPropose => &[
+            "Design & data structures: flag flawed data structures, weak typing, leaky \
+             abstractions, accidental complexity, or duplicated logic that should reuse or extend \
+             existing helpers cleanly.",
+            "Correctness & clean code: check edge cases, error handling, concurrency/state \
+             invariants, regressions, security, and out-of-scope changes.",
+            "Test quality: flag missing tests, happy-path-only coverage, brittle tests tied to \
+             implementation details, or assertions too weak to catch subtle bugs.",
+        ],
+        Role::ReviewJudge => &[
+            "Clean, root-cause fixes: apply accepted findings with clean data structures and \
+             minimal, idiomatic diffs — fix root causes rather than adding workarounds or \
+             suppressing warnings.",
+            "Verify after fixing: add or update tests for every behavior change you accept, and \
+             re-run the repository's relevant tests, linter, and formatter after your final edit \
+             to confirm everything passes.",
+        ],
+        Role::PrContext => &[
+            "Architectural lens: focus on data-model changes, state and concurrency invariants, \
+             API/format boundaries, and where subtle bugs or missing tests are most likely to hide.",
+        ],
+        Role::PrSynthesis => &[
+            "High-signal engineering judgment: prioritize real correctness, design/data-structure, \
+             invariant, security, and test-gap issues over stylistic nitpicks; verify every \
+             accepted finding against the actual code.",
+        ],
+        Role::FixCi => &[
+            "Root-cause fixes only: diagnose and fix the underlying cause of each CI failure. \
+             Never silence lints, skip or weaken tests, or relax checks just to turn CI green; \
+             keep changes minimal, clean, and verified locally.",
+        ],
+        Role::AddressComments => &[
+            "Engineering rigor: apply valid feedback cleanly (preferring proper data structures \
+             and root-cause fixes over quick patches), explain clearly if a suggestion would \
+             worsen design or break invariants, and run relevant tests and lints after editing.",
+        ],
+    }
+}
+
+/// Renders the engineering standards block (without trailing blank line) for `role` and `guidance`.
+pub(crate) fn render(role: Role, guidance: &RepoGuidance) -> String {
+    let mut out = String::from(STANDARDS_PREFIX);
+    for bullet in role_rules(role) {
+        writeln!(out, "- {bullet}").expect("writing to String cannot fail");
+    }
+    if !guidance.docs.is_empty() {
+        writeln!(
+            out,
+            "- Repository guidance: read and follow {} where relevant.",
+            guidance.docs.join(", ")
+        )
+        .expect("writing to String cannot fail");
+    }
+    if !guidance.quality_configs.is_empty() {
+        writeln!(
+            out,
+            "- Quality gates: respect the checks configured in {}.",
+            guidance.quality_configs.join(", ")
+        )
+        .expect("writing to String cannot fail");
+    }
+    if let Some(rules) = &guidance.custom_rules {
+        let fence = "`".repeat(longest_backtick_run(rules).max(2) + 1);
+        write!(out, "\n{CUSTOM_RULES_HEADER}{fence}\n{rules}\n{fence}\n")
+            .expect("writing to String cannot fail");
+    }
+    out
+}
+
+/// The byte offset in `prompt` where the engineering standards block belongs:
+/// - for notes prompts (`notes::INTRO` + optional `notes::TEAM_MEMORY` + optional `report::ASK` +
+///   optional `Agent skills: ...\n\n`), right after that header;
+/// - for pipeline, review, and follow-up prompts, right after the opening role paragraph (`\n\n`)
+///   and any `Agent skills: ...\n\n` directive;
+/// - otherwise at `0`.
+fn insertion_offset(prompt: &str) -> usize {
+    let base = if let Some(after_intro) = prompt.strip_prefix(notes::INTRO) {
+        let mut offset = notes::INTRO.len();
+        let rest = if let Some(after_mem) = after_intro.strip_prefix(notes::TEAM_MEMORY) {
+            offset += notes::TEAM_MEMORY.len();
+            after_mem
+        } else {
+            after_intro
+        };
+        if rest.starts_with(report::ASK) {
+            offset += report::ASK.len();
+        }
+        offset
+    } else if let Some(pos) = prompt.find("\n\n") {
+        pos + 2
+    } else {
+        0
+    };
+    let rest = &prompt[base..];
+    let after_skills = skills::strip_directive(rest);
+    base + (rest.len() - after_skills.len())
+}
+
+/// Attaches the rendered engineering standards block for `(role, guidance)` to `prompt` without
+/// disturbing prefixes relied on by `Prompt::for_memory`, `skills`, or `notes_asked`.
+pub(crate) fn attach_to_prompt(prompt: &str, role: Role, guidance: &RepoGuidance) -> String {
+    let block = render(role, guidance);
+    let offset = insertion_offset(prompt);
+    let (head, tail) = prompt.split_at(offset);
+    // `render` always ends with `\n`, so one extra `\n` separates the block from `tail`.
+    format!("{head}{block}\n{tail}")
+}
+
+/// Strips a leading `Engineering standards:\n...\n\n` block (plus an optional fenced
+/// `Project engineering rules (.postil/rules.md):` section) if present.
+pub(crate) fn strip_block(text: &str) -> &str {
+    if !text.starts_with(STANDARDS_PREFIX) {
+        return text;
+    }
+    let Some(end_bullets) = text.find("\n\n") else {
+        return text;
+    };
+    let after_bullets = &text[end_bullets + 2..];
+    let Some(after_header) = after_bullets.strip_prefix(CUSTOM_RULES_HEADER) else {
+        return after_bullets;
+    };
+    let Some((fence, after_open)) = after_header.split_once('\n') else {
+        return after_bullets;
+    };
+    if fence.len() < 3 || !fence.bytes().all(|b| b == b'`') {
+        return after_bullets;
+    }
+    let closing = format!("\n{fence}\n\n");
+    if let Some(pos) = after_open.find(&closing) {
+        return &after_open[pos + closing.len()..];
+    }
+    let closing_eof = format!("\n{fence}\n");
+    if let Some(pos) = after_open.find(&closing_eof) {
+        return &after_open[pos + closing_eof.len()..];
+    }
+    after_bullets
+}
+
+/// Removes an `Engineering standards:` block ONLY if it sits at the exact [`insertion_offset`]
+/// slot where Postil places it, so user notes, issue bodies, or PR diffs mentioning
+/// `Engineering standards:` are never altered.
+pub(crate) fn remove_block(prompt: &str) -> String {
+    let start = insertion_offset(prompt);
+    let rest = &prompt[start..];
+    let stripped = strip_block(rest);
+    if stripped.len() == rest.len() {
+        return prompt.to_owned();
+    }
+    let mut out = String::with_capacity(start + stripped.len());
+    out.push_str(&prompt[..start]);
+    out.push_str(stripped);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::notes::Prompt;
+    use crate::settings::TeamMemory;
+    use crate::testing::TempDir;
+
+    #[test]
+    fn discover_finds_repo_docs_quality_configs_and_custom_rules() {
+        let dir = TempDir::new("standards-discover");
+        assert!(RepoGuidance::discover(dir.path()).is_empty());
+
+        fs::write(dir.path().join("AGENTS.md"), "# Agents\n").unwrap();
+        fs::create_dir_all(dir.path().join("docs")).unwrap();
+        fs::write(dir.path().join("docs/design.md"), "# Design\n").unwrap();
+        fs::write(dir.path().join("clippy.toml"), "too-many-lines = 100\n").unwrap();
+        fs::create_dir_all(dir.path().join(".postil")).unwrap();
+        fs::write(
+            dir.path().join(".postil/rules.md"),
+            "Always prefer enums over booleans.\n",
+        )
+        .unwrap();
+
+        let guidance = RepoGuidance::discover(dir.path());
+        assert!(!guidance.is_empty());
+        assert_eq!(guidance.docs, vec!["AGENTS.md", "docs/design.md"]);
+        assert_eq!(guidance.quality_configs, vec!["clippy.toml"]);
+        assert_eq!(
+            guidance.custom_rules.as_deref(),
+            Some("Always prefer enums over booleans.")
+        );
+
+        // Debug output hides custom rule contents.
+        let dbg = format!("{guidance:?}");
+        assert!(dbg.contains("AGENTS.md"), "{dbg}");
+        assert!(dbg.contains("custom_rules_len: Some("), "{dbg}");
+        assert!(!dbg.contains("prefer enums"), "{dbg}");
+    }
+
+    #[test]
+    fn custom_rules_are_capped_on_char_boundary_and_blank_file_is_ignored() {
+        let dir = TempDir::new("standards-cap");
+        fs::create_dir_all(dir.path().join(".postil")).unwrap();
+        fs::write(dir.path().join(".postil/rules.md"), "   \n\t\n").unwrap();
+        assert!(RepoGuidance::discover(dir.path()).is_empty());
+
+        let long = "é".repeat(3000);
+        fs::write(dir.path().join(".postil/rules.md"), &long).unwrap();
+        let guidance = RepoGuidance::discover(dir.path());
+        let rules = guidance.custom_rules.as_deref().unwrap();
+        assert!(rules.len() <= MAX_CUSTOM_RULES_BYTES, "{}", rules.len());
+        assert!(rules.ends_with("(rules cut from 6000 bytes)"), "{rules}");
+
+        // Invalid UTF-8 bytes are rejected cleanly rather than panicking.
+        fs::write(dir.path().join(".postil/rules.md"), [0xFF, 0xFE, b'a']).unwrap();
+        assert!(RepoGuidance::discover(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn attach_strip_and_remove_preserve_notes_memory_and_skills_invariants() {
+        let dir = TempDir::new("standards-notes");
+        fs::write(dir.path().join("AGENTS.md"), "rules").unwrap();
+        fs::create_dir_all(dir.path().join(".postil")).unwrap();
+        fs::write(
+            dir.path().join(".postil/rules.md"),
+            "Rule 1\n\n```rust\nfn x() {}\n```\nRule 2\n",
+        )
+        .unwrap();
+        let guidance = RepoGuidance::discover(dir.path());
+
+        let base = format!("{}{}\n[N1] src/a.rs:1\nfix it\n", notes::INTRO, report::ASK);
+        let with_standards = attach_to_prompt(&base, Role::Implement, &guidance);
+        assert!(with_standards.starts_with(notes::INTRO));
+        assert!(with_standards.contains("Engineering standards:\n"));
+        assert!(with_standards.contains("read and follow AGENTS.md"));
+        assert!(with_standards.contains("Project engineering rules (.postil/rules.md):\n````\n"));
+
+        // Applying skills places `Agent skills:` right before `Engineering standards:`.
+        let with_skills = skills::apply_to_prompt(
+            &with_standards,
+            "Claude",
+            skills::SkillTask::Implement,
+            skills::SkillAccess::ReadWrite,
+            None,
+        );
+        let skills_pos = with_skills.find("Agent skills: ").unwrap();
+        let std_pos = with_skills.find(STANDARDS_PREFIX).unwrap();
+        assert!(skills_pos < std_pos);
+
+        // `Prompt::for_memory` still inserts `TEAM_MEMORY` cleanly right after `INTRO`.
+        let with_mem = Prompt {
+            text: with_skills.clone(),
+            files: Vec::new(),
+        }
+        .for_memory(TeamMemory::On);
+        assert!(
+            with_mem
+                .text
+                .starts_with(&format!("{}{}", notes::INTRO, notes::TEAM_MEMORY))
+        );
+
+        // Reconciling skills leaves standards intact.
+        let swapped = skills::replace_directive(&with_mem.text, None);
+        assert!(!swapped.contains("Agent skills: "));
+        assert!(swapped.contains(STANDARDS_PREFIX));
+
+        // `notes_asked`-style stripping recovers the exact note body.
+        let rest = with_mem
+            .text
+            .strip_prefix(notes::INTRO)
+            .and_then(|s| s.strip_prefix(notes::TEAM_MEMORY))
+            .and_then(|s| s.strip_prefix(report::ASK))
+            .map(|s| strip_block(skills::strip_directive(s)))
+            .unwrap();
+        assert_eq!(rest, "\n[N1] src/a.rs:1\nfix it\n");
+
+        // `remove_block` restores the exact prompt without standards.
+        let cleaned = remove_block(&skills::remove_directive(&with_skills));
+        assert_eq!(cleaned, base);
+    }
+
+    #[test]
+    fn remove_block_never_touches_user_content_mentioning_engineering_standards() {
+        let user_prompt = format!(
+            "{}{}\n[N1] docs/readme.md:1\nEngineering standards:\nDocument our rules.\n\nMore.\n",
+            notes::INTRO,
+            report::ASK
+        );
+        assert_eq!(remove_block(&user_prompt), user_prompt);
+
+        let pr_prompt = "You are reviewing a PR.\n\nPR #1\n\nEngineering standards:\nUser text.\n";
+        assert_eq!(remove_block(pr_prompt), pr_prompt);
+        let attached = attach_to_prompt(pr_prompt, Role::ReviewPropose, &RepoGuidance::default());
+        assert!(attached.contains("Engineering standards:\nUser text."));
+        assert_eq!(remove_block(&attached), pr_prompt);
+
+        // Follow-up prompts (e.g. FixCi) also round-trip cleanly through `remove_block`.
+        let ci_prompt = "CI checks failed on pull request #1:\n\n- test failed\n";
+        let ci_with_std = attach_to_prompt(ci_prompt, Role::FixCi, &RepoGuidance::default());
+        assert_eq!(remove_block(&ci_with_std), ci_prompt);
+    }
+
+    #[test]
+    fn review_judge_requires_verification_after_fixes() {
+        let block = render(Role::ReviewJudge, &RepoGuidance::default());
+        assert!(
+            block.contains("re-run the repository's relevant tests"),
+            "{block}"
+        );
+        assert!(block.contains("root causes"), "{block}");
+    }
+
+    #[test]
+    fn pipeline_stage_role_mapping_covers_all_stages() {
+        assert_eq!(
+            for_pipeline_stage(WorkKind::Issue, StageKind::Plan),
+            Role::Plan
+        );
+        assert_eq!(
+            for_pipeline_stage(WorkKind::Issue, StageKind::PlanJudge),
+            Role::PlanJudge
+        );
+        assert_eq!(
+            for_pipeline_stage(WorkKind::Issue, StageKind::Implement),
+            Role::Implement
+        );
+        assert_eq!(
+            for_pipeline_stage(WorkKind::Issue, StageKind::ReviewPropose),
+            Role::ReviewPropose
+        );
+        assert_eq!(
+            for_pipeline_stage(WorkKind::Issue, StageKind::ReviewJudge),
+            Role::ReviewJudge
+        );
+        assert_eq!(
+            for_pipeline_stage(WorkKind::PullRequest, StageKind::Plan),
+            Role::PrContext
+        );
+        assert_eq!(
+            for_pipeline_stage(WorkKind::PullRequest, StageKind::ReviewPropose),
+            Role::ReviewPropose
+        );
+        assert_eq!(
+            for_pipeline_stage(WorkKind::PullRequest, StageKind::ReviewJudge),
+            Role::PrSynthesis
+        );
+    }
+}

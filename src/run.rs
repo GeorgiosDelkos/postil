@@ -102,6 +102,7 @@ use crate::run::log::{
 };
 use crate::settings::TeamMemory;
 use crate::skills::{self, SkillAccess, SkillTask};
+use crate::standards;
 use crate::thread::{self, Mode, State, Thread};
 use crate::usage::ledger::LedgerSink;
 
@@ -1526,16 +1527,28 @@ impl Runner {
         // lock.
         let record = self.open_thread(&chain.stage.of)?;
         let reviewer = chain.reviewers[chain.stage.reviewer - 1].clone();
-        let (base_text, access) = if chain.stage.judges() {
+        let (base_text, access, role) = if chain.stage.judges() {
             (
                 review::judge_prompt(&chain.work, &chain.findings),
                 SkillAccess::ReadWrite,
+                standards::Role::ReviewJudge,
             )
         } else {
-            (review::propose_prompt(&chain.work), SkillAccess::ReadOnly)
+            (
+                review::propose_prompt(&chain.work),
+                SkillAccess::ReadOnly,
+                standards::Role::ReviewPropose,
+            )
         };
-        let text =
-            skills::apply_to_prompt(&base_text, &reviewer.name, SkillTask::Review, access, None);
+        let guidance = standards::RepoGuidance::discover(self.repo.root());
+        let with_standards = standards::attach_to_prompt(&base_text, role, &guidance);
+        let text = skills::apply_to_prompt(
+            &with_standards,
+            &reviewer.name,
+            SkillTask::Review,
+            access,
+            None,
+        );
         let content = Content {
             notes: chain.notes.clone(),
             prompt: Prompt {
@@ -2976,8 +2989,11 @@ impl Runner {
         );
         chain.work.memories = block;
         let base = review::propose_prompt(&chain.work);
+        let guidance = standards::RepoGuidance::discover(self.repo.root());
+        let with_standards =
+            standards::attach_to_prompt(&base, standards::Role::ReviewPropose, &guidance);
         pending.prompt.text = skills::apply_to_prompt(
-            &base,
+            &with_standards,
             &pending.agent.name,
             SkillTask::Review,
             SkillAccess::ReadOnly,
@@ -3764,9 +3780,10 @@ fn thread_so_far(thread: &[Arc<Run>], mode: Mode) -> String {
         let asked = state.header.follow_up.as_ref().map_or_else(
             || {
                 let without_skills = skills::remove_directive(&state.header.prompt);
-                notes::without_team_memory(&without_skills)
+                let without_standards = standards::remove_block(&without_skills);
+                notes::without_team_memory(&without_standards)
             },
-            |follow_up| follow_up.text.clone(),
+            |follow_up| standards::remove_block(&follow_up.text),
         );
         write!(
             prompt,
@@ -3898,7 +3915,9 @@ fn notes_asked(prompt: &str) -> &str {
         .strip_prefix(notes::INTRO)
         .map(|rest| rest.strip_prefix(notes::TEAM_MEMORY).unwrap_or(rest))
         .and_then(|rest| rest.strip_prefix(report::ASK))
-        .map_or(prompt, skills::strip_directive)
+        .map_or(prompt, |rest| {
+            standards::strip_block(skills::strip_directive(rest))
+        })
 }
 
 /// The files `diffs` edit, each once, in the order first edited.

@@ -604,6 +604,10 @@ pub(crate) fn issue_implement_prompt(
             )
             .expect("writing to String cannot fail");
         }
+        if !doc.risks.is_empty() {
+            writeln!(text, "Risks to watch for: {}", doc.risks.join("; "))
+                .expect("writing to String cannot fail");
+        }
         if !doc.tests.is_empty() {
             writeln!(text, "Tests to cover: {}", doc.tests.join("; "))
                 .expect("writing to String cannot fail");
@@ -674,10 +678,37 @@ pub(crate) fn pr_review_prompt(
     if let Some(ctx) = context_plan {
         writeln!(text, "Architecture & risk context: {}", ctx.summary)
             .expect("writing to String cannot fail");
-        if !ctx.risks.is_empty() {
-            writeln!(text, "Key risks to inspect: {}\n", ctx.risks.join("; "))
+        if !ctx.approach.is_empty() {
+            writeln!(text, "Architectural impact: {}", ctx.approach)
                 .expect("writing to String cannot fail");
         }
+        if !ctx.steps.is_empty() {
+            text.push_str("Key risk hotspots:\n");
+            for (idx, step) in ctx.steps.iter().enumerate() {
+                match &step.path {
+                    Some(path) => writeln!(text, "{}. [{}] {}", idx + 1, path, step.change),
+                    None => writeln!(text, "{}. {}", idx + 1, step.change),
+                }
+                .expect("writing to String cannot fail");
+            }
+        }
+        if !ctx.invariants.is_empty() {
+            writeln!(text, "Invariants touched: {}", ctx.invariants.join("; "))
+                .expect("writing to String cannot fail");
+        }
+        if !ctx.risks.is_empty() {
+            writeln!(text, "Key risks to inspect: {}", ctx.risks.join("; "))
+                .expect("writing to String cannot fail");
+        }
+        if !ctx.tests.is_empty() {
+            writeln!(
+                text,
+                "Critical or missing test scenarios: {}",
+                ctx.tests.join("; ")
+            )
+            .expect("writing to String cannot fail");
+        }
+        text.push('\n');
     }
     write_pr_diff(&mut text, task);
     text.push_str(
@@ -1106,6 +1137,83 @@ mod tests {
         assert_eq!(
             classify_model_tier("claude-sonnet-4-5"),
             CapabilityTier::Standard
+        );
+    }
+
+    #[test]
+    fn pipeline_prompts_forward_all_structured_plan_and_pr_context_fields() {
+        let plan = PlanDocument {
+            summary: "Refactor state machine".to_owned(),
+            approach: "Replace booleans with an explicit enum".to_owned(),
+            steps: vec![PlanStep {
+                path: Some("src/run/pipeline.rs".to_owned()),
+                change: "Introduce StageState enum".to_owned(),
+            }],
+            invariants: vec!["Only one active stage per pipeline".to_owned()],
+            risks: vec!["Persisted v1 JSON compatibility".to_owned()],
+            tests: vec!["roundtrip_stage_state_v1".to_owned()],
+        };
+        let issue_task = TaskContext {
+            kind: WorkKind::Issue,
+            number: 42,
+            title: "Clean up stage state".to_owned(),
+            body: "Replace flags with enum".to_owned(),
+            url: String::new(),
+            labels: Vec::new(),
+            base_branch: None,
+            head_branch: None,
+            diff: None,
+        };
+        let impl_prompt = issue_implement_prompt(
+            &issue_task,
+            &MemoryBlock::default(),
+            &ImplementInputs {
+                plan: Some(&plan),
+                accepted_proposals: &[],
+                extra_instructions: None,
+                with_team_memory_hint: false,
+            },
+        );
+        assert!(
+            impl_prompt.contains("Risks to watch for: Persisted v1 JSON compatibility"),
+            "{impl_prompt}"
+        );
+        assert!(
+            impl_prompt.contains("Invariants to preserve: Only one active stage per pipeline"),
+            "{impl_prompt}"
+        );
+
+        let pr_task = TaskContext {
+            kind: WorkKind::PullRequest,
+            number: 99,
+            title: "Refactor state machine".to_owned(),
+            body: String::new(),
+            url: String::new(),
+            labels: Vec::new(),
+            base_branch: Some("main".to_owned()),
+            head_branch: Some("feat/state".to_owned()),
+            diff: Some("diff --git a/src/a.rs b/src/a.rs\n".to_owned()),
+        };
+        let pr_prompt = pr_review_prompt(&pr_task, &MemoryBlock::default(), Some(&plan));
+        assert!(
+            pr_prompt.contains("Architectural impact: Replace booleans with an explicit enum"),
+            "{pr_prompt}"
+        );
+        assert!(
+            pr_prompt.contains("1. [src/run/pipeline.rs] Introduce StageState enum"),
+            "{pr_prompt}"
+        );
+        assert!(
+            pr_prompt.contains("Invariants touched: Only one active stage per pipeline"),
+            "{pr_prompt}"
+        );
+        assert!(
+            pr_prompt.contains("Key risks to inspect: Persisted v1 JSON compatibility"),
+            "{pr_prompt}"
+        );
+        assert!(
+            pr_prompt.contains("Critical or missing test scenarios: roundtrip_stage_state_v1"),
+            "{pr_prompt}"
         );
     }
 }
