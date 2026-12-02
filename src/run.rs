@@ -3783,7 +3783,7 @@ fn thread_so_far(thread: &[Arc<Run>], mode: Mode) -> String {
                 let without_standards = standards::remove_block(&without_skills);
                 notes::without_team_memory(&without_standards)
             },
-            |follow_up| follow_up.text.clone(),
+            |follow_up| standards::remove_block(&follow_up.text),
         );
         write!(
             prompt,

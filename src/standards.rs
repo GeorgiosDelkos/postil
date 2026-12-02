@@ -11,7 +11,8 @@
 //! `thread_so_far` preserve their prefix invariants and strip it cleanly when quoting prior turns.
 
 use std::fmt::{self, Write as _};
-use std::fs;
+use std::fs::File;
+use std::io::Read as _;
 use std::path::Path;
 
 use crate::lane::{StageKind, WorkKind};
@@ -141,19 +142,36 @@ impl RepoGuidance {
     }
 }
 
-/// Reads and caps `.postil/rules.md` to [`MAX_CUSTOM_RULES_BYTES`] on a UTF-8 char boundary.
+/// Reads at most [`MAX_CUSTOM_RULES_BYTES`] + 1 bytes from `.postil/rules.md` and caps the
+/// content to [`MAX_CUSTOM_RULES_BYTES`] on a UTF-8 char boundary, so an oversized file is never
+/// loaded wholly into memory.
 fn read_custom_rules(path: &Path) -> Option<String> {
-    let raw = fs::read_to_string(path).ok()?;
-    let trimmed = raw.trim();
+    let file = File::open(path).ok()?;
+    let file_len = file.metadata().ok().map(|meta| meta.len());
+    let mut buf = Vec::with_capacity(MAX_CUSTOM_RULES_BYTES + 1);
+    file.take((MAX_CUSTOM_RULES_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .ok()?;
+    let truncated = buf.len() > MAX_CUSTOM_RULES_BYTES;
+    let text = match std::str::from_utf8(&buf) {
+        Ok(valid) => valid,
+        Err(err) if truncated && err.error_len().is_none() => {
+            std::str::from_utf8(&buf[..err.valid_up_to()]).ok()?
+        }
+        Err(_) => return None,
+    };
+    if !truncated {
+        let trimmed = text.trim();
+        return (!trimmed.is_empty()).then(|| trimmed.to_owned());
+    }
+    let trimmed = text.trim_start();
     if trimmed.is_empty() {
         return None;
     }
-    if trimmed.len() <= MAX_CUSTOM_RULES_BYTES {
-        return Some(trimmed.to_owned());
-    }
-    let marker = format!("\n(rules cut from {} bytes)", trimmed.len());
+    let reported_len = file_len.unwrap_or(buf.len() as u64);
+    let marker = format!("\n(rules cut from {reported_len} bytes)");
     let keep = MAX_CUSTOM_RULES_BYTES.saturating_sub(marker.len());
-    let cut_at = trimmed.floor_char_boundary(keep);
+    let cut_at = trimmed.floor_char_boundary(keep.min(trimmed.len()));
     Some(format!("{}{marker}", &trimmed[..cut_at]))
 }
 
@@ -350,6 +368,8 @@ pub(crate) fn remove_block(prompt: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::notes::Prompt;
     use crate::settings::TeamMemory;
@@ -400,6 +420,10 @@ mod tests {
         let rules = guidance.custom_rules.as_deref().unwrap();
         assert!(rules.len() <= MAX_CUSTOM_RULES_BYTES, "{}", rules.len());
         assert!(rules.ends_with("(rules cut from 6000 bytes)"), "{rules}");
+
+        // Invalid UTF-8 bytes are rejected cleanly rather than panicking.
+        fs::write(dir.path().join(".postil/rules.md"), [0xFF, 0xFE, b'a']).unwrap();
+        assert!(RepoGuidance::discover(dir.path()).is_empty());
     }
 
     #[test]
@@ -479,6 +503,11 @@ mod tests {
         let attached = attach_to_prompt(pr_prompt, Role::ReviewPropose, &RepoGuidance::default());
         assert!(attached.contains("Engineering standards:\nUser text."));
         assert_eq!(remove_block(&attached), pr_prompt);
+
+        // Follow-up prompts (e.g. FixCi) also round-trip cleanly through `remove_block`.
+        let ci_prompt = "CI checks failed on pull request #1:\n\n- test failed\n";
+        let ci_with_std = attach_to_prompt(ci_prompt, Role::FixCi, &RepoGuidance::default());
+        assert_eq!(remove_block(&ci_with_std), ci_prompt);
     }
 
     #[test]
