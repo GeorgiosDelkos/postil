@@ -900,7 +900,19 @@ test("a run's dialog shows what the team recorded about its notes and changes", 
   await section.locator(".memory-card").first().waitFor();
   assert.equal(await section.locator(".memory-weak .memory-card").count(), 1);
   await section.locator(".memory-card").filter({ hasText: "a.rs parses lazily" }).click();
-  await page.locator("#memory-dialog .run-message").filter({ hasText: "It is lazy." }).waitFor();
+  // Seen once on CI to time out: say whether the dialog opened, and what it showed.
+  await page
+    .locator("#memory-dialog .run-message")
+    .filter({ hasText: "It is lazy." })
+    .waitFor()
+    .catch(async (error) => {
+      const dialog = page.locator("#memory-dialog");
+      const open = await dialog.evaluate((d) => d.open).catch(() => "(unreadable)");
+      const shown = await dialog.innerText().catch(() => "(unreadable)");
+      throw new Error(`the memory's body did not show (dialog open: ${open}), showing:\n${shown}`, {
+        cause: error,
+      });
+    });
 });
 
 test("a finding shows the team memory it names, on its card and in the changes view", async (t) => {

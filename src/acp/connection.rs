@@ -509,7 +509,8 @@ impl Agent {
         let result = PermissionResult {
             outcome: PermissionOutcome::Selected { option_id },
         };
-        self.process.send(&response(&id, Outcome::Result(result)))
+        self.process
+            .send_reply(&response(&id, Outcome::Result(result)))
     }
 
     /// Answers the question numbered `number` with `reply`: the form's values, or a skip.
@@ -536,7 +537,8 @@ impl Agent {
                 .expect("checked to be open above")
                 .id
         };
-        self.process.send(&response(&id, Outcome::Result(reply)))
+        self.process
+            .send_reply(&response(&id, Outcome::Result(reply)))
     }
 }
 
@@ -604,10 +606,6 @@ impl std::fmt::Debug for Shared {
 /// The requests in flight in both directions. One lock: every change is a few map
 /// operations, and nothing is called while it is held.
 #[derive(Debug, Default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent flags, each set and read on its own under the one lock"
-)]
 struct State {
     /// The id of the app's next request.
     next_id: u64,
@@ -624,13 +622,19 @@ struct State {
     requests: BTreeMap<usize, Open>,
     /// What the last message written to the agent was: an error that names no request
     /// (JSON-RPC's answer to a message it could not read) is the prompt's only after the
-    /// prompt, and only a prompt written with nothing unanswered before it. After a cancel or
-    /// an answer to the agent's request, it may be theirs, even once the next prompt is out:
-    /// the agent may read that prompt before it says it could not read what came first.
+    /// prompt. After a cancel or an answer to the agent's request, it may be theirs; and after
+    /// a cancel the agent may not have read by the last turn's end, even once the next prompt
+    /// is out, as it may say it could not read the cancel only then ([`Self::read_through`]).
     last_written: Written,
-    /// Whether a message that gets no answer (a reply to the agent's request, a cancel) was
-    /// written since the last turn ended: the next prompt then does not stand alone.
-    unanswered_since_turn: bool,
+    /// Lines written so far, each numbered by its place in that count, and the number of the
+    /// last prompt, and of the last [`Line::Unanswered`] (a cancel), 0 for none.
+    written: u64,
+    prompt_line: u64,
+    unanswered_line: u64,
+    /// The lines the agent has read up to: those up to the prompt whose turn ended last, as it
+    /// reads in order. A prompt stands alone only if no cancel was written past that: one
+    /// written just before a turn ended may not have been read when it did.
+    read_through: u64,
     /// Set by [`Agent::cancel`] until the turn ends: requests that arrive meanwhile are
     /// answered `cancelled` at once.
     cancelling: bool,
@@ -643,6 +647,34 @@ struct State {
     /// Latest snapshot of slash commands / skills advertised via `available_commands_update`.
     /// `None` until the agent sends a command list for this session.
     available_commands: Option<Vec<AvailableCommand>>,
+}
+
+impl State {
+    /// Counts a line of `kind` the writer is about to write, and sets [`Self::last_written`].
+    fn wrote(&mut self, kind: Line) {
+        self.written += 1;
+        let number = self.written;
+        self.last_written = match kind {
+            Line::Prompt => {
+                self.prompt_line = number;
+                if self.unanswered_line <= self.read_through {
+                    Written::Prompt
+                } else {
+                    Written::Other
+                }
+            }
+            Line::Request | Line::Reply => Written::Other,
+            Line::Unanswered => {
+                self.unanswered_line = number;
+                Written::Other
+            }
+        };
+    }
+
+    /// Notes that the turn ended: the agent has read every line up to its prompt.
+    fn turn_ended(&mut self) {
+        self.read_through = self.prompt_line;
+    }
 }
 
 /// Where a blocked caller receives its reply.
@@ -796,10 +828,14 @@ impl Process {
         }
     }
 
-    /// Queues one message that gets no answer (a reply to the agent, a notification) for the
-    /// writer thread.
+    /// Queues a cancel, or a reply that answers a request `cancelled`, for the writer thread.
     fn send(&self, line: &str) -> Result<()> {
         self.send_line(line, Line::Unanswered)
+    }
+
+    /// Queues a reply to a request the agent waits on for the writer thread.
+    fn send_reply(&self, line: &str) -> Result<()> {
+        self.send_line(line, Line::Reply)
     }
 
     /// Queues a turn's prompt: unlike any other message, it leaves an answer that names no
@@ -869,7 +905,11 @@ enum Line {
     Prompt,
     /// One of the app's other requests, which the agent answers by its id.
     Request,
-    /// A message that gets no answer: a reply to the agent's request, or a notification.
+    /// A reply to a request the agent waits on: read, as the agent waits for it, before the
+    /// turn that asked goes on, let alone ends.
+    Reply,
+    /// A message that gets no answer and that the agent does not wait on: a cancel, or a
+    /// request answered `cancelled`, which may cross the end of a turn on the wire.
     Unanswered,
 }
 
@@ -1015,7 +1055,7 @@ impl<F: FnMut(Event)> Reader<F> {
             if state.turn == Some(id) {
                 state.turn = None;
                 state.cancelling = false;
-                state.unanswered_since_turn = false;
+                state.turn_ended();
                 Some(Addressee::Turn(std::mem::take(&mut state.requests)))
             } else {
                 state.waiters.remove(&id).map(Addressee::Caller)
@@ -1236,7 +1276,10 @@ impl<F: FnMut(Event)> Reader<F> {
         let line = response::<()>(id, Outcome::Error(error));
         // Fails only once the writer is gone, when the agent has exited and the reader is
         // about to see the end of its output.
-        drop(self.outbox.send(line.into()));
+        drop(self.outbox.send(Outgoing {
+            line,
+            kind: Line::Reply,
+        }));
     }
 
     /// Delivers an event, unless the agent was dropped.
@@ -1262,17 +1305,7 @@ impl Writer {
     fn run(self, mut stdin: ChildStdin, lines: &Receiver<Outgoing>) {
         for Outgoing { line, kind } in lines {
             // Before the write: the agent cannot answer a message it has not been sent.
-            {
-                let mut state = lock(&self.shared.state);
-                state.last_written = match kind {
-                    Line::Prompt if !state.unanswered_since_turn => Written::Prompt,
-                    Line::Prompt | Line::Request => Written::Other,
-                    Line::Unanswered => {
-                        state.unanswered_since_turn = true;
-                        Written::Other
-                    }
-                };
-            }
+            lock(&self.shared.state).wrote(kind);
             let written = stdin
                 .write_all(line.as_bytes())
                 .and_then(|()| stdin.write_all(b"\n"))
@@ -1758,6 +1791,35 @@ mod tests {
             next(&events),
             Event::TurnEnded(TurnEnd::Stopped { .. })
         ));
+    }
+
+    /// The writer's count of what the agent has read, line by line: a line that gets no answer
+    /// spoils the next prompt's standing alone unless the agent read it before a turn ended.
+    #[test]
+    fn a_prompt_stands_alone_only_once_every_unanswered_line_was_read() {
+        let mut state = State::default();
+        state.wrote(Line::Prompt);
+        assert_eq!(state.last_written, Written::Prompt, "the first prompt");
+        state.wrote(Line::Request);
+        assert_eq!(state.last_written, Written::Other);
+        // A permission answered mid-turn: read before the turn's end, which waited on it.
+        state.wrote(Line::Reply);
+        state.turn_ended();
+        state.wrote(Line::Prompt);
+        assert_eq!(state.last_written, Written::Prompt, "the answer was read");
+        // A cancel written as the turn ended, past its prompt: the agent may not have read it.
+        state.wrote(Line::Unanswered);
+        state.turn_ended();
+        state.wrote(Line::Prompt);
+        assert_eq!(
+            state.last_written,
+            Written::Other,
+            "the cancel crossed the end"
+        );
+        // Once that prompt's turn ends, the cancel before it was read.
+        state.turn_ended();
+        state.wrote(Line::Prompt);
+        assert_eq!(state.last_written, Written::Prompt);
     }
 
     #[test]

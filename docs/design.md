@@ -1197,10 +1197,13 @@ engineer turns on one by one.
   another process or another runner of this one started it. Every runner of one process shares
   one owner lock (`owners/<pid>.lock`), held while any of them lives and taken only once its
   path still names the file locked (a window that finds a lock file free removes it). A start
-  whose claim fails is refused (409) rather than run with a pid other windows would read as
-  gone, and the claim is tried again on the next start. A gate, retry, discard or review
-  submission on a pipeline the other live process runs is refused (409) and named as that
-  window's to act on: done here, that process's next save would undo it.
+  whose claim finds the lock held all the while it asks is refused (409) rather than run with a
+  pid other windows would read as gone, and the claim is tried again on the next start;
+  Autopilot queues such a launch as it does one past its limits. Where the lock cannot be had at
+  all (a file system that locks no files), the start goes on without it, as no window there can
+  tell another's pipelines apart anyway. A gate, retry, discard or review submission on a
+  pipeline the other live process runs is refused (409) and named as that window's to act on:
+  done here, that process's next save would undo it.
 - **Shutting down** waits for a launch under way, then stops the scheduler and every project's
   runner: no pipeline starts once the window is closing. Pipelines another Postil process runs
   are left to it.

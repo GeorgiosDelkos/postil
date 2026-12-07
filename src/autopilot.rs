@@ -17,7 +17,10 @@ use crate::hub::{HubEvent, HubEventKind, HubItem, HubManager, Priority};
 use crate::lane::{Lane, WorkKind};
 use crate::settings::{AutopilotSettings, NotificationLevel};
 
-const HISTORY_VERSION: u32 = 1;
+/// 2 added [`AutopilotOutcome::DroppedPending`]: a build that knows only version 1 would fail
+/// to read an entry with it, and start over with its `Launched` entries lost, launching them
+/// again. Version 1 files are read as they are, being of the same shape.
+const HISTORY_VERSION: u32 = 2;
 const MAX_HISTORY_ENTRIES: usize = 200;
 const MAX_PENDING_ENTRIES: usize = 16;
 const MAX_CI_EXCERPT_LINES: usize = 40;
@@ -690,7 +693,12 @@ fn send_native_notification(title: &str, body: &str) {
 fn send_native_notification(_title: &str, _body: &str) {}
 
 fn load_history(file: &Path) -> (Vec<AutopilotEntry>, bool) {
-    match load_versioned::<HistoryFile>(file, HISTORY_VERSION) {
+    let stored = match load_versioned::<HistoryFile>(file, HISTORY_VERSION) {
+        // Older: version 1, every entry of which version 2 reads.
+        Stored::Nothing => load_versioned::<HistoryFile>(file, 1),
+        stored => stored,
+    };
+    match stored {
         Stored::Current(mut stored) => {
             if stored.entries.len() > MAX_HISTORY_ENTRIES {
                 stored.entries.truncate(MAX_HISTORY_ENTRIES);
@@ -991,6 +999,17 @@ mod tests {
         }
         let reread = AutopilotManager::new(Some(file.clone()));
         assert_eq!(reread.view(true, 0).entries.len(), MAX_HISTORY_ENTRIES);
+
+        // A version 1 file is read as it is, and written back as version 2.
+        let entry = serde_json::to_string(&reread.view(true, 0).entries[0]).unwrap();
+        std::fs::write(&file, format!("{{\"version\": 1, \"entries\": [{entry}]}}")).unwrap();
+        let migrated = AutopilotManager::new(Some(file.clone()));
+        assert_eq!(migrated.view(true, 0).entries.len(), 1);
+        launched(&migrated, &pr, AutopilotOutcome::DroppedPending);
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(written["version"], HISTORY_VERSION);
+        assert_eq!(written["entries"].as_array().unwrap().len(), 2);
 
         // A file from a newer Postil is read as no history and left as it is.
         let newer = format!("{{\"version\": {}, \"entries\": []}}", HISTORY_VERSION + 1);
