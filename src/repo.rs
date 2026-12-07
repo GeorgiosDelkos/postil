@@ -2426,11 +2426,17 @@ mod tests {
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
 
         let found = repo.grep("hay", true, false, None);
+        let missing = repo.grep("absent", true, false, None);
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
 
         let found = found.unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].path, "z.txt");
+        // With nothing found, git's words are the error: as much of them as is kept.
+        let Err(Error::Git { stderr, .. }) = missing else {
+            panic!("{missing:?}");
+        };
+        assert_eq!(stderr.len(), 64 * 1024);
     }
 
     #[test]

@@ -1610,7 +1610,10 @@ fn read_pipe(
                             let rest = io::copy(&mut pipe, &mut io::sink());
                             (bytes, rest.is_ok_and(|rest| rest > 0))
                         }
-                        Keep::Tail => read_tail(&mut pipe),
+                        Keep::Tail => read_tail(
+                            &mut pipe,
+                            usize::try_from(MAX_GH_OUTPUT).unwrap_or(usize::MAX),
+                        ),
                     };
                     drop(tx.send((String::from_utf8_lossy(&bytes).into_owned(), more)));
                 }),
@@ -1619,10 +1622,9 @@ fn read_pipe(
     rx
 }
 
-/// The last [`MAX_GH_OUTPUT`] bytes of `pipe`, read to its end, and whether there were more.
-/// Up to twice that is held before the front is let go, so each byte is moved at most once.
-fn read_tail(pipe: &mut impl Read) -> (Vec<u8>, bool) {
-    let max = usize::try_from(MAX_GH_OUTPUT).unwrap_or(usize::MAX);
+/// The last `max` bytes of `pipe`, read to its end, and whether there were more. Up to twice
+/// that is held before the front is let go, so each byte is moved at most once.
+fn read_tail(pipe: &mut impl Read, max: usize) -> (Vec<u8>, bool) {
     let mut bytes = Vec::new();
     let mut chunk = vec![0; 64 * 1024];
     let mut more = false;
@@ -2060,18 +2062,41 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
 
     #[test]
     fn a_tail_read_keeps_the_last_bytes_and_says_whether_there_were_more() {
-        let max = usize::try_from(MAX_GH_OUTPUT).unwrap();
-        let (short, more) = read_tail(&mut &b"abc"[..]);
+        /// Answers each read with the next of its results, then the end.
+        struct Reads(Vec<io::Result<Vec<u8>>>);
+        impl Read for Reads {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.0.is_empty() {
+                    return Ok(0);
+                }
+                let bytes = self.0.remove(0)?;
+                buf[..bytes.len()].copy_from_slice(&bytes);
+                Ok(bytes.len())
+            }
+        }
+        let (short, more) = read_tail(&mut &b"abc"[..], 10);
         assert_eq!((short.as_slice(), more), (&b"abc"[..], false));
-        let exact = vec![b'x'; max];
-        let (bytes, more) = read_tail(&mut exact.as_slice());
-        assert_eq!((bytes.len(), more), (max, false));
-        let mut long = vec![b'x'; max * 2 + 5];
-        long.extend_from_slice(b"end");
-        let (bytes, more) = read_tail(&mut long.as_slice());
-        assert_eq!(bytes.len(), max);
+        let (exact, more) = read_tail(&mut &b"0123456789"[..], 10);
+        assert_eq!((exact.as_slice(), more), (&b"0123456789"[..], false));
+        let (tail, more) = read_tail(&mut &b"0123456789abc"[..], 10);
+        assert_eq!((tail.as_slice(), more), (&b"3456789abc"[..], true));
+
+        // Read seven bytes at a time, 700 in all: the front is let go as it reads, so no more
+        // than twice the tail and a read is ever held.
+        let mut sevens = Reads((0..100u8).map(|n| Ok(vec![n; 7])).collect());
+        let (tail, more) = read_tail(&mut sevens, 10);
+        assert_eq!(tail, [[98; 3].as_slice(), &[99; 7]].concat());
         assert!(more);
-        assert!(bytes.ends_with(b"xend"));
+        assert!(tail.capacity() < 100, "{}", tail.capacity());
+
+        // An interrupted read is asked again; any other error ends the output there.
+        let mut reads = Reads(vec![
+            Err(io::ErrorKind::Interrupted.into()),
+            Ok(b"ab".to_vec()),
+            Err(io::ErrorKind::BrokenPipe.into()),
+            Ok(b"cd".to_vec()),
+        ]);
+        assert_eq!(read_tail(&mut reads, 10), (b"ab".to_vec(), false));
     }
 
     #[test]
