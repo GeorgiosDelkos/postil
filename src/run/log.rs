@@ -1818,6 +1818,55 @@ fn capped(text: String) -> String {
     format!("{kept}\n… ({} bytes in all, cut here)", text.len())
 }
 
+/// Lines kept on each side of an edit [`capped_diff`] cuts down to.
+const DIFF_CONTEXT: usize = 3;
+
+/// The two sides of an edit, each at most about [`MAX_OUTPUT`] bytes. An agent may send whole
+/// files, and cutting each at the same length would keep their shared start and drop the
+/// change: so the lines both sides open and end with are left out first, but for
+/// [`DIFF_CONTEXT`] around the change, each run of them named by a line that reads the same on
+/// both sides (a diff shows it as unchanged). Only a change still too long is cut.
+fn capped_diff(old: Option<String>, new: String) -> (Option<String>, String) {
+    let Some(old) = old else {
+        return (None, capped(new));
+    };
+    if old.len() <= MAX_OUTPUT && new.len() <= MAX_OUTPUT {
+        return (Some(old), new);
+    }
+    let old_lines: Vec<&str> = old.split_inclusive('\n').collect();
+    let new_lines: Vec<&str> = new.split_inclusive('\n').collect();
+    let same_start = old_lines
+        .iter()
+        .zip(&new_lines)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let most_at_end = old_lines.len().min(new_lines.len()) - same_start;
+    let same_end = old_lines
+        .iter()
+        .rev()
+        .zip(new_lines.iter().rev())
+        .take(most_at_end)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let lead = same_start.saturating_sub(DIFF_CONTEXT);
+    let trail = same_end.saturating_sub(DIFF_CONTEXT);
+    let cut = |lines: &[&str]| {
+        let mut text = String::new();
+        if lead > 0 {
+            text.push_str(&format!("… ({lead} lines as before)\n"));
+        }
+        text.extend(lines[lead..lines.len() - trail].iter().copied());
+        if trail > 0 {
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&format!("… ({trail} lines as before)\n"));
+        }
+        capped(text)
+    };
+    (Some(cut(&old_lines)), cut(&new_lines))
+}
+
 fn outputs(content: Vec<ToolCallContent>, root: &Path) -> Vec<Output> {
     content
         .into_iter()
@@ -1829,11 +1878,14 @@ fn outputs(content: Vec<ToolCallContent>, root: &Path) -> Vec<Output> {
                 path,
                 old_text,
                 new_text,
-            } => Some(Output::Diff {
-                path: relative(&path, root),
-                old_text: old_text.map(capped),
-                new_text: capped(new_text),
-            }),
+            } => {
+                let (old_text, new_text) = capped_diff(old_text, new_text);
+                Some(Output::Diff {
+                    path: relative(&path, root),
+                    old_text,
+                    new_text,
+                })
+            }
             ToolCallContent::Content { .. } | ToolCallContent::Other => None,
         })
         .collect()
@@ -1916,6 +1968,65 @@ mod tests {
         let edit = "x".repeat(60_000);
         assert_eq!(capped(edit.clone()), edit);
         assert!(text.len() >= 60_000, "{}", text.len());
+    }
+
+    /// An agent that sends whole files: an edit far into one is kept, with the lines around
+    /// it, and what both sides share is left out the same way on each.
+    #[test]
+    fn a_whole_file_edit_past_the_cap_keeps_the_change() {
+        let lines = |changed: &str| {
+            (0..8000)
+                .map(|n| {
+                    if n == 6000 {
+                        format!("{changed}\n")
+                    } else {
+                        format!("let line_{n} = {n};\n")
+                    }
+                })
+                .collect::<String>()
+        };
+        let (old, new) = (lines("let before = 1;"), lines("let after = 2;"));
+        assert!(old.len() > MAX_OUTPUT);
+        let (old_cut, new_cut) = capped_diff(Some(old), new);
+        let old_cut = old_cut.unwrap();
+        assert!(old_cut.contains("let before = 1;"), "{old_cut}");
+        assert!(new_cut.contains("let after = 2;"), "{new_cut}");
+        let expected = |changed: &str| {
+            format!(
+                "… (5997 lines as before)\nlet line_5997 = 5997;\nlet line_5998 = 5998;\n\
+                 let line_5999 = 5999;\n{changed}\nlet line_6001 = 6001;\n\
+                 let line_6002 = 6002;\nlet line_6003 = 6003;\n… (1996 lines as before)\n"
+            )
+        };
+        assert_eq!(old_cut, expected("let before = 1;"));
+        assert_eq!(new_cut, expected("let after = 2;"));
+
+        // A change at the very start or end leaves out only the other side's run.
+        let tail = format!("{}end\n", "same\n".repeat(20_000));
+        let (old_cut, new_cut) = capped_diff(Some(tail.clone()), format!("{tail}more\n"));
+        assert_eq!(
+            old_cut.unwrap(),
+            "… (19998 lines as before)\nsame\nsame\nend\n"
+        );
+        assert_eq!(
+            new_cut,
+            "… (19998 lines as before)\nsame\nsame\nend\nmore\n"
+        );
+        let (old_cut, new_cut) = capped_diff(Some(tail.clone()), format!("first\n{tail}"));
+        assert_eq!(
+            old_cut.unwrap(),
+            "same\nsame\nsame\n… (19998 lines as before)\n"
+        );
+        assert_eq!(
+            new_cut,
+            "first\nsame\nsame\nsame\n… (19998 lines as before)\n"
+        );
+        // Sides under the cap are kept whole, and a new file is cut as any output.
+        let (old_cut, new_cut) = capped_diff(Some("a\n".to_owned()), "b\n".to_owned());
+        assert_eq!((old_cut.as_deref(), new_cut.as_str()), (Some("a\n"), "b\n"));
+        let (none, cut) = capped_diff(None, "x".repeat(MAX_OUTPUT + 1));
+        assert!(none.is_none());
+        assert!(cut.ends_with("cut here)"));
     }
 
     #[test]

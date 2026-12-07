@@ -490,8 +490,10 @@ impl HubManager {
 
     /// Computes the exact wait duration until the next selected repository becomes due for sync.
     pub(crate) fn next_due_wait(&self, interval_secs: u64) -> Duration {
-        let now = now_secs();
         let inner = lock(&self.inner);
+        // Read under the lock: a sync that landed while it was awaited stamped a later second,
+        // which would read as a clock gone back, and so as due.
+        let now = now_secs();
         let mut min_wait = interval_secs.max(30);
         let mut any_selected = false;
         for repo in &inner.repos {
@@ -607,9 +609,10 @@ impl HubManager {
     /// backoff window has elapsed, using conditional `ETag` (`304 Not Modified`) checks to avoid
     /// unnecessary full issue/PR fetches.
     pub(crate) fn sync_due(&self, interval_secs: u64, use_memory: bool) {
-        let now = now_secs();
         let due_paths: Vec<String> = {
             let inner = lock(&self.inner);
+            // Under the lock, as in `next_due_wait`.
+            let now = now_secs();
             let mut selected_due = Vec::new();
             for repo in &inner.repos {
                 if !repo.selected || !Path::new(&repo.path).is_dir() {

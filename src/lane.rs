@@ -366,11 +366,27 @@ pub(crate) fn resolve_stages(
 /// Candidate agents for `tier`, each with the tier it is in, falling back through adjacent
 /// tiers, then `default_agent`, then `reviewers` (both counted as `tier`, which they stand in
 /// for).
-fn tier_pool(
+/// The tier `choice` is listed under, looked for in the order a stage of tier `near` falls
+/// back in ([`tier_pool`]); `near` for a choice no tier lists (the default agent, or an agent
+/// named for one stage only). What a stage the engineer gave another agent says it runs at.
+pub(crate) fn tier_of(
     settings: &Settings,
-    tier: CapabilityTier,
-) -> Result<Vec<(AgentChoice, CapabilityTier)>> {
-    let order = match tier {
+    choice: &AgentChoice,
+    near: CapabilityTier,
+) -> CapabilityTier {
+    fallback_order(near)
+        .into_iter()
+        .find(|&tier| {
+            settings
+                .tier_choices(tier)
+                .is_ok_and(|listed| listed.contains(choice))
+        })
+        .unwrap_or(near)
+}
+
+/// The tiers a stage of `tier` takes its agents from, its own first ([`resolve_stages`]).
+const fn fallback_order(tier: CapabilityTier) -> [CapabilityTier; 3] {
+    match tier {
         CapabilityTier::Fast => [
             CapabilityTier::Fast,
             CapabilityTier::Standard,
@@ -386,9 +402,15 @@ fn tier_pool(
             CapabilityTier::Standard,
             CapabilityTier::Fast,
         ],
-    };
+    }
+}
+
+fn tier_pool(
+    settings: &Settings,
+    tier: CapabilityTier,
+) -> Result<Vec<(AgentChoice, CapabilityTier)>> {
     let mut pool = Vec::new();
-    for candidate_tier in order {
+    for candidate_tier in fallback_order(tier) {
         let choices = settings.tier_choices(candidate_tier)?;
         if !choices.is_empty() {
             for choice in choices {
@@ -1046,6 +1068,40 @@ mod tests {
         }))
         .unwrap();
         Settings::try_from(raw).unwrap()
+    }
+
+    #[test]
+    fn a_choice_s_tier_is_the_one_that_lists_it_or_the_stage_s_own() {
+        let settings = settings_with_tiers();
+        let choice =
+            |name: &str, model: &str| settings.choice(name, Some(model.to_owned())).unwrap();
+        let near = CapabilityTier::Standard;
+        assert_eq!(
+            tier_of(&settings, &choice("Codex", "o3-pro"), near),
+            CapabilityTier::Frontier
+        );
+        assert_eq!(
+            tier_of(&settings, &choice("Claude", "haiku-4.5"), near),
+            CapabilityTier::Fast
+        );
+        assert_eq!(
+            tier_of(
+                &settings,
+                &choice("Claude", "sonnet-4.5"),
+                CapabilityTier::Frontier
+            ),
+            CapabilityTier::Standard
+        );
+        // Listed nowhere: the stage keeps its own.
+        let unlisted = choice("Antigravity", "gemini-3");
+        assert_eq!(
+            tier_of(&settings, &unlisted, CapabilityTier::Frontier),
+            CapabilityTier::Frontier
+        );
+        assert_eq!(
+            tier_of(&settings, &unlisted, CapabilityTier::Fast),
+            CapabilityTier::Fast
+        );
     }
 
     #[test]

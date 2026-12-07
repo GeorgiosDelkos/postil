@@ -109,7 +109,8 @@ pub(crate) struct PendingAutopilot {
 /// - A review: the same commit, not turned back into a draft. A new commit plans its own.
 /// - An issue's plan or implementation: the rule still picks the issue (its label, priority).
 ///
-/// An item that gained a label from the ignore list is passed over, as a new event would be.
+/// An item that gained a label from the ignore list is passed over, as a new event would be,
+/// and so is one whose rule was turned off since.
 pub(crate) fn pending_still_applies(
     pending: &PendingAutopilot,
     now: &HubItem,
@@ -121,9 +122,11 @@ pub(crate) fn pending_still_applies(
     let same_commit = now.head_oid.is_some() && now.head_oid == pending.item.head_oid;
     match pending.plan.rule {
         AutopilotRule::FixFailingCi => {
-            same_commit && now.checks_state.as_deref() == Some("failing")
+            settings.auto_fix_my_failing_ci
+                && same_commit
+                && now.checks_state.as_deref() == Some("failing")
         }
-        AutopilotRule::ReviewPr => same_commit && !now.is_draft,
+        AutopilotRule::ReviewPr => settings.auto_review_prs && same_commit && !now.is_draft,
         AutopilotRule::PlanIssue | AutopilotRule::ImplementEasyIssue => matches!(
             evaluate_issue_opened(now, settings, None),
             Some(RuleMatch::Launch(plan)) if plan.rule == pending.plan.rule
@@ -1137,6 +1140,28 @@ mod tests {
         let mut ignored = critical.clone();
         ignored.labels.push("wontfix".to_owned());
         assert!(!applies(&plan_it, &ignored));
+
+        // A rule turned off since drops what it queued.
+        let off = AutopilotSettings {
+            auto_review_prs: false,
+            auto_fix_my_failing_ci: false,
+            auto_plan_high_priority_issues: false,
+            auto_implement_label: None,
+            ..settings.clone()
+        };
+        for (pending, now) in [
+            (&review, &pr),
+            (&fix, &pr),
+            (&implement, &easy),
+            (&plan_it, &critical),
+        ] {
+            assert!(pending_still_applies(pending, now, &settings));
+            assert!(
+                !pending_still_applies(pending, now, &off),
+                "{:?}",
+                pending.plan.rule
+            );
+        }
     }
 
     #[test]
