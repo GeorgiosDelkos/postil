@@ -1,0 +1,127 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+// The welcome screen's answers to opening a project, against a document of plain objects: the
+// elements welcome.js reaches by id, and a `fetch` that answers each request in turn.
+
+// An element with what welcome.js and dom.js touch.
+function fakeElement(tag = "div") {
+  return {
+    tagName: tag,
+    hidden: false,
+    textContent: "",
+    className: "",
+    children: [],
+    classList: { add() {}, remove() {} },
+    replaceChildren(...children) {
+      this.children = children;
+    },
+    focus() {},
+    addEventListener() {},
+  };
+}
+
+function setUp(replies) {
+  const elements = new Map();
+  globalThis.document = {
+    body: fakeElement("body"),
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, fakeElement());
+      return elements.get(id);
+    },
+    createElement: fakeElement,
+    createElementNS: (_, tag) => fakeElement(tag),
+  };
+  const sent = [];
+  globalThis.fetch = async (route, init) => {
+    if (route === "api/recent") return { ok: true, json: async () => [] };
+    sent.push({ route, body: JSON.parse(init.body) });
+    const reply = replies.shift();
+    if (reply instanceof Error) throw reply;
+    return { ok: reply.status === 200, status: reply.status, text: async () => reply.text ?? "" };
+  };
+  let reloaded = 0;
+  globalThis.location = { reload: () => (reloaded += 1) };
+  globalThis.window = { ipc: { postMessage() {} } };
+  return {
+    sent,
+    reloads: () => reloaded,
+    error: () => ({
+      shown: !elements.get("welcome-error")?.hidden,
+      text: elements.get("welcome-error-text")?.textContent,
+      actions: elements.get("welcome-error-actions")?.children ?? [],
+    }),
+  };
+}
+
+async function screen() {
+  const { welcomeScreen } = await import("./welcome.js");
+  const state = { projectOpen: true, repo: { name: "here" }, switching: false };
+  return welcomeScreen({
+    state,
+    welcomeEl: fakeElement(),
+    codeEl: fakeElement(),
+    guardDraft: () => false,
+    leaveFocus() {},
+    beforeSwitch() {},
+  });
+}
+
+test("a run in progress offers to keep it running or stop it, and sends the choice", async () => {
+  for (const [choice, sentFlags] of [
+    [0, { stop: false, keepBackground: true }],
+    [1, { stop: true, keepBackground: false }],
+  ]) {
+    const page = setUp([{ status: 409 }, { status: 200 }]);
+    const welcome = await screen();
+    assert.equal(await welcome.requestProject("api/open", "/work/other"), "conflict");
+    assert.deepEqual(page.sent[0].body, {
+      path: "/work/other",
+      stop: false,
+      keepBackground: false,
+    });
+    const { shown, text, actions } = page.error();
+    assert.ok(shown);
+    assert.equal(text, "A run is in progress. Keep it running, or stop it, and open other?");
+    assert.deepEqual(
+      actions.map((button) => [button.textContent, button.className]),
+      [
+        ["Keep it running and open", "button primary"],
+        ["Stop the run and open", "button"],
+      ],
+    );
+
+    assert.equal(await actions[choice].onclick(), true);
+    assert.deepEqual(page.sent[1], {
+      route: "api/open",
+      body: { path: "/work/other", ...sentFlags },
+    });
+    assert.equal(page.reloads(), 1);
+  }
+});
+
+test("a folder outside a repository offers to make it one; other failures offer nothing", async () => {
+  const page = setUp([
+    { status: 422, text: "not a git repository" },
+    { status: 200 },
+    { status: 400, text: "no such folder" },
+    new Error("offline"),
+  ]);
+  const welcome = await screen();
+  assert.equal(await welcome.requestProject("api/open", "/work/plain"), false);
+  const refused = page.error();
+  assert.equal(refused.text, "not a git repository");
+  assert.deepEqual(
+    refused.actions.map((button) => button.textContent),
+    ["Make it a git repository"],
+  );
+  await refused.actions[0].onclick();
+  assert.equal(page.sent[1].route, "api/init");
+  assert.equal(page.reloads(), 1);
+
+  assert.equal(await welcome.requestProject("api/open", "/work/gone"), false);
+  assert.deepEqual(page.error().actions, [], "a refusal with no next step shows no button");
+  assert.equal(await welcome.requestProject("api/open", "/work/far"), false);
+  assert.equal(page.error().text, "cannot open /work/far: Error: offline");
+  assert.deepEqual(page.error().actions, []);
+});

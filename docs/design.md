@@ -1152,13 +1152,12 @@ engineer turns on one by one.
   revision is a new event of its own. Autopilot can be paused from the Hub; the sync goes on,
   and the queue waits until it is resumed. Once the window closes, nothing more is launched.
 - **Where its pipelines run.** In the open project when the item is in it, else in a project
-  kept in the background: opened without a window of its own, with no symbol index. An open
-  with `keepBackground` (`/api/open`) puts a project with a run under way there too, instead
-  of stopping the run, and opening it again takes it back, run and all; the page does not send
-  it yet, and asks to stop the run instead. The background holds 8; past that, an idle one is
-  closed to make room, and a busy one never is, as closing it would stop its runs: the
-  background then holds more. A repository has one runner, whichever way it was opened
-  (`Site::runner_for_repo` and an open are serialized).
+  kept in the background: opened without a window of its own, with no symbol index. A project
+  the engineer switches away from during a run, choosing to keep it running, goes there too
+  (`keepBackground` on `/api/open`), and opening it again takes it back, run and all. The
+  background holds 8; past that, an idle one is closed to make room, and a busy one never is, as
+  closing it would stop its runs: the background then holds more. A repository has one runner,
+  whichever way it was opened (`Site::runner_for_repo` and an open are serialized).
 - **What Autopilot did** is kept in `<config dir>/autopilot-history.json`, newest first, at
   most 200 entries: each launch, skip, deferral or failure, with why. A deferral that repeats
   the one before it is not written again, so a queued plan retried every 30 seconds does not
@@ -1534,10 +1533,11 @@ Assumed until someone objects:
    name was free on crates.io and Homebrew that day; trademarks and domains were not checked.
 7. **Projects.** One window, switchable: opening another project replaces the current one,
    rather than a window per project, chosen 2026-11-22. One repository per process keeps the
-   notes lock and the git calls simple. Opening another during a run asks first (409), to stop
-   it. Only git repositories open; a plain folder is offered `git init`, because snapshots and
-   diffs (milestone 4) need git. Decided 2026-11-22. The recent list is the app's own
-   convenience, so an unreadable `recent.json` counts as empty and is replaced, unlike
+   notes lock and the git calls simple. Opening another during a run asks first (409): keep the
+   run going, its project kept in the background until it is opened again ("Where its pipelines
+   run"), or stop it. Only git repositories open; a plain folder is offered `git init`, because
+   snapshots and diffs (milestone 4) need git. Decided 2026-11-22. The recent list is the app's
+   own convenience, so an unreadable `recent.json` counts as empty and is replaced, unlike
    `review.json`. The same holds for every such file (the layout, the open folders, the Hub's
    files, Autopilot's history, the pipelines): one that is read but cannot be parsed is first
    copied to `<file>.unreadable` beside it, so the save that replaces it loses nothing for good.

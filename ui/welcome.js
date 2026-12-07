@@ -19,20 +19,21 @@ export function welcomeScreen({ state, welcomeEl, codeEl, guardDraft, leaveFocus
 
   // Asks the Rust process to open `path` (`api/open`), or to make it a git repository first
   // (`api/init`). On success the page reloads into the project. A draft note would be lost by
-  // the reload, so the composer keeps the focus instead. A run under way in the open project
-  // is stopped only with `{ stop: true }`, sent once the engineer agreed: without it, opening
-  // another project during a run answers 409.
-  async function requestProject(route, path, { stop = false } = {}) {
+  // the reload, so the composer keeps the focus instead. Opening another project during a run
+  // answers 409 unless the engineer chose what becomes of the run: `{ keepBackground: true }`
+  // keeps it going, with its project, in the background; `{ stop: true }` stops it.
+  async function requestProject(route, path, { stop = false, keepBackground = false } = {}) {
     if (guardDraft("opening another project")) return false;
     beforeSwitch();
     state.switching = true;
     let response;
     try {
-      response = await fetch(route, { method: "POST", body: JSON.stringify({ path, stop }) });
+      const body = JSON.stringify({ path, stop, keepBackground });
+      response = await fetch(route, { method: "POST", body });
     } catch (error) {
       state.switching = false;
       showWelcome();
-      showWelcomeError(`cannot open ${path}: ${error}`, null);
+      showWelcomeError(`cannot open ${path}: ${error}`);
       return false;
     }
     if (response.ok) {
@@ -45,27 +46,34 @@ export function welcomeScreen({ state, welcomeEl, codeEl, guardDraft, leaveFocus
     if (response.status === 409) {
       // WKWebView in wry shows no `confirm()` dialog, so the question is the welcome error.
       const name = path.split("/").filter(Boolean).pop() ?? path;
-      showWelcomeError(`A run is in progress. Stop it and open ${name}?`, {
-        label: "Stop the run and open",
-        run: () => requestProject(route, path, { stop: true }),
-      });
+      showWelcomeError(`A run is in progress. Keep it running, or stop it, and open ${name}?`, [
+        {
+          label: "Keep it running and open",
+          run: () => requestProject(route, path, { keepBackground: true }),
+        },
+        { label: "Stop the run and open", run: () => requestProject(route, path, { stop: true }) },
+      ]);
       return "conflict";
     }
     // 422: the folder is not in a repository, which `git init` can fix in place.
     const init = { label: "Make it a git repository", run: () => requestProject("api/init", path) };
-    showWelcomeError(await response.text(), response.status === 422 ? init : null);
+    showWelcomeError(await response.text(), response.status === 422 ? [init] : []);
     return false;
   }
 
-  // Shows `text` on the welcome screen, with a button for `action` (`{ label, run }`) or none.
-  function showWelcomeError(text, action) {
+  // Shows `text` on the welcome screen, with a button for each of `actions` (`{ label, run }`),
+  // the first the one most asked for.
+  function showWelcomeError(text, actions = []) {
     $("welcome-error").hidden = false;
     $("welcome-error-text").textContent = text;
-    const button = $("welcome-error-action");
-    button.hidden = action === null;
-    if (action === null) return;
-    button.textContent = action.label;
-    button.onclick = action.run;
+    $("welcome-error-actions").replaceChildren(
+      ...actions.map(({ label, run }, index) => {
+        const button = el("button", index === 0 ? "button primary" : "button", label);
+        button.type = "button";
+        button.onclick = run;
+        return button;
+      }),
+    );
   }
 
   function showWelcome() {
