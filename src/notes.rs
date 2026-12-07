@@ -645,8 +645,7 @@ pub(crate) fn mark_sent(repo: &Repo, ids: &[String], run: &str, prompt: &str) ->
     let file = repo.review_file();
     let _lock = lock(&file)?;
     let mut review = current(repo)?;
-    // As `Note::quote` heads each note: its id, then its place, which starts with its path.
-    let quoted = |note: &Note| prompt.contains(&format!("\n[{}] {}", note.id, note.path));
+    let quoted = |note: &Note| quoted_in(note, prompt);
     for note in review
         .notes
         .iter_mut()
@@ -662,6 +661,27 @@ pub(crate) fn mark_sent(repo: &Repo, ids: &[String], run: &str, prompt: &str) ->
         }
     }
     review.save(&file)
+}
+
+/// Whether `prompt` quotes `note` as [`Note::quote`] heads it: a line of its id and its place.
+/// A line note's lines may have moved since the prompt was written, so for it any lines of its
+/// path will do; the whole line must match, so `src/a` is not found in `src/a.rs:3`.
+fn quoted_in(note: &Note, prompt: &str) -> bool {
+    let head = format!("\n[{}] ", note.id);
+    prompt.match_indices(&head).any(|(at, _)| {
+        let rest = &prompt[at + head.len()..];
+        let line = rest.split('\n').next().unwrap_or_default();
+        match &note.target {
+            Target::Lines { .. } => line
+                .strip_prefix(note.path.as_str())
+                .and_then(|place| place.strip_prefix(':'))
+                .is_some_and(|lines| {
+                    let mut ends = lines.splitn(2, '-');
+                    ends.all(|end| !end.is_empty() && end.bytes().all(|b| b.is_ascii_digit()))
+                }),
+            Target::Path(_) => line == note.place(),
+        }
+    })
 }
 
 /// Reads note ids as the page sends them: at least one, none twice.
@@ -1313,6 +1333,54 @@ mod tests {
         for debug in [format!("{review:?}"), format!("{new:?}")] {
             assert!(debug.contains("Lines { lines: LineRange { start: 1, end: 1 }, .. }"));
         }
+    }
+
+    #[test]
+    fn a_prompt_quotes_a_note_only_on_a_whole_head_line_of_its_place() {
+        let note = |path: &str, target| Note {
+            id: NoteId(1),
+            path: path.to_owned(),
+            target,
+            body: "Why?".to_owned(),
+            anchor: Anchor::Found,
+            state: NoteState::Open {},
+            intent: Intent::Change,
+            memory: None,
+        };
+        let lines = note(
+            "src/a.rs",
+            Target::Lines {
+                lines: LineRange { start: 2, end: 3 },
+                snippet: "b\nc".to_owned(),
+            },
+        );
+        for (prompt, quoted) in [
+            ("\n[N1] src/a.rs:2-3\n> b", true),
+            ("\n[N1] src/a.rs:7\n", true),
+            ("\n[N1] src/a.rs:7-9", true),
+            ("\n[N2] src/a.rs:2-3\n", false),
+            ("\n[N1] src/a.rs:\n", false),
+            ("\n[N1] src/a.rs:2-\n", false),
+            ("\n[N1] src/a.rs:x\n", false),
+            ("\n[N1] src/a.rs:2-x\n", false),
+            ("\n[N1] src/a.rs.bak:2\n", false),
+            ("[N1] src/a.rs:2\n", false),
+        ] {
+            assert_eq!(quoted_in(&lines, prompt), quoted, "{prompt:?}");
+        }
+
+        let file = note("b.rs", Target::Path(PathKind::File));
+        let folder = note("src", Target::Path(PathKind::Folder));
+        assert!(quoted_in(&file, "x\n[N1] b.rs (file)\n"));
+        assert!(!quoted_in(&file, "x\n[N1] b.rs (file) more\n"));
+        assert!(!quoted_in(&file, "x\n[N1] b.rs/ (folder)\n"));
+        assert!(quoted_in(&folder, "x\n[N1] src/ (folder)"));
+        assert!(!quoted_in(&folder, "x\n[N1] src (file)"));
+        // The second head is the note's, though the first is not.
+        assert!(quoted_in(
+            &file,
+            "\n[N1] c.rs (file)\n> x\n[N1] b.rs (file)\n"
+        ));
     }
 
     #[test]

@@ -764,6 +764,18 @@ async function prompt(id, params) {
     case "null-id-error":
       // What JSON-RPC sends for a request whose id it could not read: the id is null.
       return send({ id: null, error: { code: -32700, message: "Parse error" } });
+    case "null-id-after-answer": {
+      // The app's answer to a permission request could not be read: JSON-RPC's error for it
+      // names no request, and the turn goes on to end as usual.
+      await ask("session/request_permission", {
+        sessionId: "S1",
+        toolCall: { toolCallId: "t1", title: "Edit src/a.rs", kind: "edit" },
+        options: [{ optionId: "once", name: "Allow", kind: "allow_once" }],
+      });
+      send({ id: null, error: { code: -32700, message: "Parse error" } });
+      say("still working");
+      return send({ id, result: { stopReason: "end_turn" } });
+    }
     case "exit-mid-turn":
       process.stderr.write("panicked at the model\n");
       return process.exit(1);

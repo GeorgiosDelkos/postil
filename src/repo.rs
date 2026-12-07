@@ -109,6 +109,28 @@ pub(crate) struct Repo {
 /// Maximum number of matches returned by [`Repo::grep`].
 const MAX_SEARCH_MATCHES: usize = 200;
 
+/// Whether `git grep`'s fatal error is about the query typed: a regular expression it cannot
+/// read (the system's regex library, or PCRE's "command line, '…'") or a path it refuses,
+/// rather than the repository (a corrupt or locked index, a missing object).
+fn names_the_query(stderr: &str) -> bool {
+    const ABOUT_THE_QUERY: [&str; 12] = [
+        "command line",
+        "expression",
+        "repetition",
+        "bracket",
+        "parenthes",
+        "backslash",
+        "character class",
+        "collat",
+        "pattern",
+        "regex",
+        "unmatched",
+        "pathspec",
+    ];
+    let said = stderr.to_ascii_lowercase();
+    ABOUT_THE_QUERY.iter().any(|word| said.contains(word))
+}
+
 /// One match returned by [`Repo::grep`].
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -447,12 +469,14 @@ impl Repo {
         let listed =
             git(&self.root, &["ls-tree", "-r", "-z", "--full-tree", commit]).map_err(|error| {
                 // Asked only once listing failed: a commit gone (a history rewritten, or one
-                // pruned) is the caller's to report as missing, not a git failure.
+                // pruned) is the caller's to report as missing, not a git failure. Only git's
+                // own answer says so: one that could not be asked (git did not start) keeps
+                // the listing's error.
                 let present = git(
                     &self.root,
                     &["cat-file", "-e", &format!("{commit}^{{tree}}")],
                 );
-                if present.is_err() {
+                if matches!(present, Err(Error::Git { .. })) {
                     Error::NoSuchCommit {
                         commit: commit.to_owned(),
                     }
@@ -1399,8 +1423,11 @@ impl Repo {
             // Exit 1 with nothing said means zero matches.
             Some(1) if stderr.trim().is_empty() => Ok(Vec::new()),
             // What was typed, such as a regular expression git cannot read: the engineer's to
-            // fix, so a 400 that shows git's words.
-            Some(128) => Err(Error::BadRequest(stderr.trim().to_owned())),
+            // fix, so a 400 that shows git's words. Git ends every fatal error with 128 (a
+            // corrupt or locked index too), so only one that names the query is the query's.
+            Some(128) if names_the_query(&stderr) => {
+                Err(Error::BadRequest(stderr.trim().to_owned()))
+            }
             _ => Err(Error::Git {
                 command: args.join(" "),
                 stderr,
@@ -2336,8 +2363,14 @@ mod tests {
         assert_eq!(repo.grep("absent", true, false, None).unwrap(), []);
         let bad = repo.grep("(", true, true, None).unwrap_err();
         assert!(matches!(bad, Error::BadRequest(_)), "{bad:?}");
+        let bad = repo.grep("a{99999}", true, true, None).unwrap_err();
+        assert!(matches!(bad, Error::BadRequest(_)), "{bad:?}");
         let empty = repo.grep("", true, false, None).unwrap_err();
         assert!(matches!(empty, Error::BadRequest(_)), "{empty:?}");
+        // A broken repository fails git as fatally (128), but is no fault of the query.
+        fs::write(root.join(".git/index"), "not an index").unwrap();
+        let broken = repo.grep("needle", true, false, None).unwrap_err();
+        assert!(matches!(broken, Error::Git { .. }), "{broken:?}");
     }
 
     /// A tracked file git cannot read leaves the search incomplete: with no match found, that

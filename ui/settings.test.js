@@ -334,3 +334,30 @@ test("capability tier slots validate enabled agents, block disabling, and suppor
   assert.equal(ap.autopilot.syncIntervalSecs, 60);
   assert.equal(ap.autopilot.quotaPauseThresholdPercent, 80);
 });
+
+test("a text field redrawn while typed in keeps the caret or selection where it was", async () => {
+  const { restoreDialogFocus } = await import("./settings-controls.js");
+  class FakeInput {
+    type = "text";
+    value = "postil:auto";
+    disabled = false;
+    selection = null;
+    focus() {}
+    setSelectionRange(start, end) {
+      this.selection = [start, end];
+    }
+  }
+  globalThis.HTMLInputElement = FakeInput;
+  globalThis.CSS = { escape: (text) => text };
+  const input = new FakeInput();
+  const dialog = { querySelector: () => input, focus() {} };
+
+  restoreDialogFocus(dialog, "autopilot-impl-label", { start: 6, end: 6 });
+  assert.deepEqual(input.selection, [6, 6], "typing in the middle stays in the middle");
+  restoreDialogFocus(dialog, "autopilot-impl-label", { start: 0, end: 6 });
+  assert.deepEqual(input.selection, [0, 6], "a selection stays selected");
+  restoreDialogFocus(dialog, "autopilot-impl-label");
+  assert.deepEqual(input.selection, [11, 11], "unknown: the end of what was typed");
+  restoreDialogFocus(dialog, "autopilot-impl-label", { start: 40, end: 50 });
+  assert.deepEqual(input.selection, [11, 11], "never past the text redrawn");
+});

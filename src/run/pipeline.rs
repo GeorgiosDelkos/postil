@@ -348,18 +348,31 @@ fn owner_lock_file(file: &Path, pid: u32) -> PathBuf {
 /// is dropped, which removes it. `None` when it cannot be taken: pipelines this process starts
 /// then read as interrupted to other windows, which is the safe side.
 pub(super) fn hold_owner_lock(file: &Path) -> Option<OwnerLock> {
+    use std::os::unix::fs::MetadataExt;
     let path = owner_lock_file(file, std::process::id());
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).ok()?;
     }
-    let held = fs::File::options()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(&path)
-        .ok()?;
-    held.try_lock().ok()?;
-    Some(OwnerLock { path, _held: held })
+    // Another window that finds the file unlocked takes its owner for gone and removes it
+    // ([`other_owner_alive`]): between this open and the lock, it may remove the very file
+    // opened here, and a lock on a file no longer at `path` would read as no owner at all. So
+    // the lock counts only once `path` still names the file it is on; else it is taken again.
+    for _ in 0..3 {
+        let held = fs::File::options()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&path)
+            .ok()?;
+        held.try_lock().ok()?;
+        let (Ok(locked), Ok(named)) = (held.metadata(), fs::metadata(&path)) else {
+            continue;
+        };
+        if (locked.dev(), locked.ino()) == (named.dev(), named.ino()) {
+            return Some(OwnerLock { path, _held: held });
+        }
+    }
+    None
 }
 
 /// This process's owner lock for the pipelines in `file`, shared by every runner of this
@@ -478,7 +491,7 @@ pub(crate) fn discard_persisted_gate(file: &Path, pipeline_id: &str) -> Result<(
         )));
     }
     pipeline.status = PipelineStatus::Stopped;
-    save_pipelines_unlocked(file, &map);
+    save_pipelines_unlocked(file, &mut map);
     Ok(())
 }
 
@@ -544,7 +557,7 @@ pub(super) fn load_pipelines(file: &Path) -> HashMap<String, PipelineRun> {
                 map.insert(p.id.clone(), p);
             }
             if changed {
-                save_pipelines_unlocked(file, &map);
+                save_pipelines_unlocked(file, &mut map);
             }
             map
         }
@@ -552,7 +565,7 @@ pub(super) fn load_pipelines(file: &Path) -> HashMap<String, PipelineRun> {
     }
 }
 
-fn save_pipelines(file: &Path, map: &HashMap<String, PipelineRun>) {
+fn save_pipelines(file: &Path, map: &mut HashMap<String, PipelineRun>) {
     let _guard = files::lock(&pipelines_lock_file(file)).ok();
     save_pipelines_unlocked(file, map);
 }
@@ -561,16 +574,21 @@ fn save_pipelines(file: &Path, map: &HashMap<String, PipelineRun>) {
 /// process's save neither drops nor rolls back another's pipelines. Read under the pipelines
 /// lock, as the save is.
 ///
-/// - One `map` does not hold: started by another Postil process since this one loaded the
-///   file. Not one this process owns: that one it removed itself (a start that failed), and
-///   putting it back would leave a pipeline that never ran.
+/// - One `map` does not hold: started since this map was loaded, by another Postil process or
+///   by another runner of this one (a runner closing as a new one opens the repository). Not
+///   one of `dropped`, which the save removes (a start that failed): putting it back would
+///   leave a pipeline that never ran.
 /// - One another process owns, when that process is alive: it changes them, so its copy is
 ///   newer than `map`'s.
 /// - One another process owned, when `map`'s copy is still active: a view taken before that
 ///   process moved it on (finished it, say) and then quit. One this process ended itself (a
 ///   discard, or marking it interrupted when it loaded the file) is no longer active, and is
 ///   kept as `map` has it.
-fn theirs_on_disk(file: &Path, map: &HashMap<String, PipelineRun>) -> Vec<PipelineRun> {
+fn theirs_on_disk(
+    file: &Path,
+    map: &HashMap<String, PipelineRun>,
+    dropped: &[&str],
+) -> Vec<PipelineRun> {
     let Stored::Current(stored) = load_versioned::<PipelinesFile>(file, PIPELINES_VERSION) else {
         return Vec::new();
     };
@@ -579,7 +597,7 @@ fn theirs_on_disk(file: &Path, map: &HashMap<String, PipelineRun>) -> Vec<Pipeli
         .pipelines
         .into_iter()
         .filter(|theirs| match map.get(&theirs.id) {
-            None => theirs.owner_pid != Some(ours),
+            None => !dropped.contains(&theirs.id.as_str()),
             Some(mine) => {
                 mine.owner_pid != Some(ours)
                     && (mine.status.is_active()
@@ -591,7 +609,13 @@ fn theirs_on_disk(file: &Path, map: &HashMap<String, PipelineRun>) -> Vec<Pipeli
         .collect()
 }
 
-fn save_pipelines_unlocked(file: &Path, map: &HashMap<String, PipelineRun>) {
+fn save_pipelines_unlocked(file: &Path, map: &mut HashMap<String, PipelineRun>) {
+    save_pipelines_dropping(file, map, &[]);
+}
+
+/// Saves `map`, as [`save_pipelines_unlocked`], and removes `dropped` from the file: pipelines
+/// the caller took out of `map`, which the file would otherwise keep as another runner's.
+fn save_pipelines_dropping(file: &Path, map: &mut HashMap<String, PipelineRun>, dropped: &[&str]) {
     /// [`PipelinesFile`] as written: the pipelines by reference, so a save copies none of them.
     #[derive(Serialize)]
     struct Written<'a> {
@@ -601,15 +625,7 @@ fn save_pipelines_unlocked(file: &Path, map: &HashMap<String, PipelineRun>) {
     if is_newer_version(file, PIPELINES_VERSION) {
         return;
     }
-    let on_disk = theirs_on_disk(file, map);
-    for p in map.values() {
-        if let Some(diff) = &p.pr_diff {
-            let diff_path = pipeline_diff_file(file, &p.id);
-            if !diff_path.exists() {
-                drop(write_atomically(&diff_path, diff.as_bytes()));
-            }
-        }
-    }
+    let on_disk = theirs_on_disk(file, map, dropped);
     let mut pipelines: Vec<&PipelineRun> = map
         .values()
         .filter(|p| !on_disk.iter().any(|theirs| theirs.id == p.id))
@@ -622,7 +638,7 @@ fn save_pipelines_unlocked(file: &Path, map: &HashMap<String, PipelineRun>) {
     });
     // Newest first: every active pipeline is kept, and the newest finished ones up to the cap.
     let mut finished = 0usize;
-    let mut pruned: Vec<&str> = Vec::new();
+    let mut pruned: Vec<String> = Vec::new();
     pipelines.retain(|p| {
         if p.status.is_active() {
             return true;
@@ -630,17 +646,29 @@ fn save_pipelines_unlocked(file: &Path, map: &HashMap<String, PipelineRun>) {
         finished += 1;
         let kept = finished <= MAX_FINISHED_PIPELINES;
         if !kept {
-            pruned.push(&p.id);
+            pruned.push(p.id.clone());
         }
         kept
     });
+    // Only the pipelines kept get a diff file: one pruned here would be written to be removed.
+    for p in &pipelines {
+        if let Some(diff) = &p.pr_diff {
+            let diff_path = pipeline_diff_file(file, &p.id);
+            if !diff_path.exists() {
+                drop(write_atomically(&diff_path, diff.as_bytes()));
+            }
+        }
+    }
     let stored = Written {
         version: PIPELINES_VERSION,
         pipelines,
     };
     if save_json_relaxed(file, &stored).is_ok() {
-        for id in pruned {
+        // Gone from memory as from the file, diff and all: a long day of reviews must not keep
+        // every one, nor write it again at each save.
+        for id in &pruned {
             drop(fs::remove_file(pipeline_diff_file(file, id)));
+            map.remove(id);
         }
     }
 }
@@ -892,7 +920,7 @@ impl Runner {
             }
         }
         if changed {
-            save_pipelines(&self.repo.pipelines_file(), &map);
+            save_pipelines(&self.repo.pipelines_file(), &mut map);
         }
     }
 
@@ -918,7 +946,7 @@ impl Runner {
         pipeline.status = PipelineStatus::Failed;
         pipeline.stages[current].status = StageStatus::Failed;
         pipeline.stages[current].error = Some(error);
-        save_pipelines(&self.repo.pipelines_file(), &map);
+        save_pipelines(&self.repo.pipelines_file(), &mut map);
     }
 
     /// Puts `prior` back after the launch of its stage `stage` failed, as the gate or the
@@ -933,7 +961,7 @@ impl Runner {
         };
         if awaits_launch(current, stage) && current.stages[stage].run_id.is_none() {
             *current = prior;
-            save_pipelines(&self.repo.pipelines_file(), &map);
+            save_pipelines(&self.repo.pipelines_file(), &mut map);
         }
     }
 
@@ -951,7 +979,7 @@ impl Runner {
         pipeline.status = PipelineStatus::Failed;
         pipeline.stages[stage].status = StageStatus::Failed;
         pipeline.stages[stage].error = Some(error_chain(error));
-        save_pipelines(&self.repo.pipelines_file(), &map);
+        save_pipelines(&self.repo.pipelines_file(), &mut map);
     }
 
     /// Starts a new Lane pipeline (`Easy`, `Middle`, or `Hard`) for a GitHub Issue or PR.
@@ -1225,7 +1253,7 @@ impl Runner {
             {
                 let mut map = lock(&self.pipelines);
                 map.insert(root_id.clone(), draft.clone());
-                save_pipelines(&self.repo.pipelines_file(), &map);
+                save_pipelines(&self.repo.pipelines_file(), &mut map);
             }
             registered_id = Some(root_id);
             Ok(Content {
@@ -1240,7 +1268,9 @@ impl Runner {
             if let Some(root_id) = registered_id {
                 let mut map = lock(&self.pipelines);
                 map.remove(&root_id);
-                save_pipelines(&self.repo.pipelines_file(), &map);
+                let file = self.repo.pipelines_file();
+                let _guard = files::lock(&pipelines_lock_file(&file)).ok();
+                save_pipelines_dropping(&file, &mut map, &[root_id.as_str()]);
                 // Its saved diff too: no pipeline names it now, and a later one given the same
                 // id would load it as its own.
                 drop(fs::remove_file(pipeline_diff_file(
@@ -1310,14 +1340,14 @@ impl Runner {
             if next >= pipeline.stages.len() {
                 pipeline.status = PipelineStatus::Completed;
                 let snapshot = pipeline.clone();
-                save_pipelines(&self.repo.pipelines_file(), &map);
+                save_pipelines(&self.repo.pipelines_file(), &mut map);
                 drop(map);
                 (self.notify)();
                 return Ok(snapshot);
             }
             pipeline.current_stage = next;
             pipeline.stages[next].status = StageStatus::Running;
-            save_pipelines(&self.repo.pipelines_file(), &map);
+            save_pipelines(&self.repo.pipelines_file(), &mut map);
             (prior, next)
         };
         if let Err(error) = self.launch_next_pipeline_stage(&request.pipeline, next_index, None) {
@@ -1388,7 +1418,7 @@ impl Runner {
                 };
                 stage.error = None;
             }
-            save_pipelines(&self.repo.pipelines_file(), &map);
+            save_pipelines(&self.repo.pipelines_file(), &mut map);
             prior
         };
         if let Err(error) =
@@ -1475,7 +1505,7 @@ impl Runner {
             pipeline.current_stage = stage_idx;
             pipeline.status = PipelineStatus::Running;
             pipeline.owner_pid = Some(self.claim_owner());
-            save_pipelines(&self.repo.pipelines_file(), &map);
+            save_pipelines(&self.repo.pipelines_file(), &mut map);
             (prior, stage_idx)
         };
         if let Err(error) = self.launch_next_pipeline_stage(pipeline_id, retry_index, None) {
@@ -1540,7 +1570,7 @@ impl Runner {
                     comments_count: outcome.inline_posted + outcome.folded_into_body,
                     submitted_at: now_secs(),
                 });
-                save_pipelines(&self.repo.pipelines_file(), &map);
+                save_pipelines(&self.repo.pipelines_file(), &mut map);
             }
         }
         (self.notify)();
@@ -1638,7 +1668,7 @@ impl Runner {
                 stage.status = StageStatus::Failed;
                 stage.error = Some("stopped by engineer".to_owned());
             }
-            save_pipelines(&self.repo.pipelines_file(), &map);
+            save_pipelines(&self.repo.pipelines_file(), &mut map);
             drop(map);
             (self.notify)();
         }
@@ -1679,7 +1709,7 @@ impl Runner {
                 pipeline.status = PipelineStatus::Failed;
                 pipeline.stages[current].status = StageStatus::Failed;
                 pipeline.stages[current].error = Some("stage did not complete cleanly".to_owned());
-                save_pipelines(&self.repo.pipelines_file(), &map);
+                save_pipelines(&self.repo.pipelines_file(), &mut map);
                 (self.notify)();
                 return;
             }
@@ -1688,14 +1718,14 @@ impl Runner {
                 StageOutcome::Failed => {
                     pipeline.stages[current].status = StageStatus::Failed;
                     pipeline.status = PipelineStatus::Failed;
-                    save_pipelines(&self.repo.pipelines_file(), &map);
+                    save_pipelines(&self.repo.pipelines_file(), &mut map);
                     (self.notify)();
                     return;
                 }
                 StageOutcome::PauseAtGate => {
                     pipeline.stages[current].status = StageStatus::Completed;
                     pipeline.status = PipelineStatus::AwaitingGate;
-                    save_pipelines(&self.repo.pipelines_file(), &map);
+                    save_pipelines(&self.repo.pipelines_file(), &mut map);
                     (self.notify)();
                     return;
                 }
@@ -1717,12 +1747,12 @@ impl Runner {
             if next >= pipeline.stages.len() {
                 pipeline.status = PipelineStatus::Completed;
                 let all_read_only = pipeline.stages.iter().all(|s| s.read_only);
-                save_pipelines(&self.repo.pipelines_file(), &map);
+                save_pipelines(&self.repo.pipelines_file(), &mut map);
                 (None, all_read_only)
             } else {
                 pipeline.current_stage = next;
                 pipeline.stages[next].status = StageStatus::Running;
-                save_pipelines(&self.repo.pipelines_file(), &map);
+                save_pipelines(&self.repo.pipelines_file(), &mut map);
                 (Some(next), false)
             }
         };
@@ -1818,7 +1848,7 @@ impl Runner {
                 if st.kind == StageKind::Implement {
                     stored.implement_run_id = Some(owned.clone());
                 }
-                save_pipelines(&self.repo.pipelines_file(), &map);
+                save_pipelines(&self.repo.pipelines_file(), &mut map);
             }
             recorded_run_id = Some(owned);
             Ok(Content {
@@ -1837,7 +1867,7 @@ impl Runner {
                     && st.run_id.as_deref() == Some(run_id.as_str())
                 {
                     st.run_id = None;
-                    save_pipelines(&self.repo.pipelines_file(), &map);
+                    save_pipelines(&self.repo.pipelines_file(), &mut map);
                 }
             }
             return Err(error);
@@ -2278,8 +2308,8 @@ mod tests {
             comments_count: 2,
             submitted_at: 9,
         });
-        let map = HashMap::from([(pipeline.id.clone(), pipeline.clone())]);
-        save_pipelines(&file, &map);
+        let mut map = HashMap::from([(pipeline.id.clone(), pipeline.clone())]);
+        save_pipelines(&file, &mut map);
 
         let loaded = &load_pipelines(&file)["R1"];
         assert_eq!(
@@ -2398,7 +2428,7 @@ mod tests {
         theirs_r1.current_stage = 0;
         write_file(&file, &[theirs_r1, moved_on, started]);
 
-        save_pipelines(&file, &ours);
+        save_pipelines(&file, &mut ours);
         let saved = read_pipelines_summary(&file);
         let stage = |id: &str| saved.iter().find(|p| p.id == id).unwrap().current_stage;
         assert_eq!(saved.len(), 3, "R3 is not dropped: {saved:?}");
@@ -2412,7 +2442,7 @@ mod tests {
         // Once the other process is gone, this one's view of R2 is still the stale one it
         // loaded, still active: the file's, as the owner left it, stays.
         release(held, &file, alive);
-        save_pipelines(&file, &ours);
+        save_pipelines(&file, &mut ours);
         let saved = read_pipelines_summary(&file);
         let stage = |id: &str| saved.iter().find(|p| p.id == id).unwrap().current_stage;
         assert_eq!(
@@ -2424,21 +2454,34 @@ mod tests {
 
         // One this process ended itself (a discard, say) is written as it has it.
         ours.get_mut("R2").unwrap().status = PipelineStatus::Stopped;
-        save_pipelines(&file, &ours);
+        save_pipelines(&file, &mut ours);
         let saved = read_pipelines_summary(&file);
         let r2 = saved.iter().find(|p| p.id == "R2").unwrap();
         assert_eq!((r2.status, r2.current_stage), (PipelineStatus::Stopped, 1));
 
-        // One this process owns and no longer holds, it removed (a start that failed): the
-        // save does not put it back.
+        // One this process owns that this map no longer holds may be another runner's of this
+        // process (one closing as the next opens the repository): the save keeps it.
+        let mut other_runner = ours.clone();
         ours.remove("R1");
-        save_pipelines(&file, &ours);
+        save_pipelines(&file, &mut ours);
+        assert!(read_pipelines_summary(&file).iter().any(|p| p.id == "R1"));
+        // Unless the save drops it, as a start that failed does: not put back, and another's
+        // new one stays.
+        save_pipelines_dropping(&file, &mut ours, &["R1"]);
         let saved = read_pipelines_summary(&file);
         assert!(!saved.iter().any(|p| p.id == "R1"), "{saved:?}");
         assert!(
             saved.iter().any(|p| p.id == "R3"),
             "another's new one stays"
         );
+        // And the other runner's later save keeps one this map started meanwhile.
+        let mut fresh = sample("R4", WorkKind::Issue, PipelineStatus::Running, &HARD);
+        fresh.owner_pid = Some(std::process::id());
+        ours.insert("R4".to_owned(), fresh);
+        save_pipelines(&file, &mut ours);
+        other_runner.remove("R1");
+        save_pipelines(&file, &mut other_runner);
+        assert!(read_pipelines_summary(&file).iter().any(|p| p.id == "R4"));
     }
 
     /// Two runners of one process on one repository (one closed but not yet dropped, and the
@@ -2574,7 +2617,7 @@ mod tests {
         gate.created_at = 1;
         map.insert("R999".to_owned(), gate);
 
-        save_pipelines(&file, &map);
+        save_pipelines(&file, &mut map);
         let saved = read_pipelines_summary(&file);
         assert_eq!(saved.len(), MAX_FINISHED_PIPELINES + 1);
         assert!(saved.iter().any(|p| p.id == "R999"));
@@ -2589,6 +2632,9 @@ mod tests {
             );
         }
         assert!(pipeline_diff_file(&file, "R2").exists());
+        // Dropped from memory too, so no later save writes their diffs to remove them again.
+        assert!(!map.contains_key("R0") && !map.contains_key("R1"));
+        assert_eq!(map.len(), MAX_FINISHED_PIPELINES + 1);
     }
 
     #[test]
@@ -2603,8 +2649,8 @@ mod tests {
         fs::write(&file, &newer).unwrap();
         assert!(load_pipelines(&file).is_empty());
         assert!(read_pipelines_summary(&file).is_empty());
-        let map = HashMap::from([("R1".to_owned(), gated("R1"))]);
-        save_pipelines(&file, &map);
+        let mut map = HashMap::from([("R1".to_owned(), gated("R1"))]);
+        save_pipelines(&file, &mut map);
         assert_eq!(fs::read_to_string(&file).unwrap(), newer);
         let error = discard_persisted_gate(&file, "R1").unwrap_err();
         assert!(matches!(error, Error::NoSuchPipeline { .. }), "{error}");
@@ -3206,7 +3252,7 @@ mod tests {
             created_at: 1,
         };
         map.insert(pipeline.id.clone(), pipeline);
-        save_pipelines(&file, &map);
+        save_pipelines(&file, &mut map);
 
         let written = fs::read_to_string(&file).unwrap();
         assert!(!written.contains("diff --git"), "{written}");

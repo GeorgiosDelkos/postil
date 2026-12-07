@@ -444,7 +444,8 @@ impl Agent {
             session_id: &self.session,
             prompt,
         };
-        self.process.send(&request(id, "session/prompt", &params))
+        self.process
+            .send_prompt(&request(id, "session/prompt", &params))
     }
 
     /// Asks the agent to stop the turn, and answers every open request `cancelled` (a
@@ -576,7 +577,7 @@ struct Process {
     group: Arc<Mutex<Option<u32>>>,
     /// Lines for the writer thread to send. A channel rather than a locked `ChildStdin`, so a
     /// caller on the request thread never blocks on an agent that stopped reading.
-    outbox: Sender<String>,
+    outbox: Sender<Outgoing>,
     shared: Arc<Shared>,
 }
 
@@ -617,6 +618,10 @@ struct State {
     /// answered, withdrawn, or closed with the turn. Ordered, so a cancel answers and reports
     /// them oldest first.
     requests: BTreeMap<usize, Open>,
+    /// What the last message written to the agent was: an error that names no request
+    /// (JSON-RPC's answer to a message it could not read) is the prompt's only after the
+    /// prompt. After a cancel or an answer to the agent's request, it may be theirs.
+    last_written: Written,
     /// Set by [`Agent::cancel`] until the turn ends: requests that arrive meanwhile are
     /// answered `cancelled` at once.
     cancelling: bool,
@@ -787,7 +792,26 @@ impl Process {
         if self.state().gone {
             return Err(self.exited());
         }
-        self.outbox.send(line.to_owned()).map_err(|_| self.exited())
+        self.queue(Outgoing {
+            line: line.to_owned(),
+            prompt: false,
+        })
+    }
+
+    /// Queues a turn's prompt: unlike any other message, it leaves an answer that names no
+    /// request attributable to the turn ([`State::last_written`]).
+    fn send_prompt(&self, line: &str) -> Result<()> {
+        if self.state().gone {
+            return Err(self.exited());
+        }
+        self.queue(Outgoing {
+            line: line.to_owned(),
+            prompt: true,
+        })
+    }
+
+    fn queue(&self, outgoing: Outgoing) -> Result<()> {
+        self.outbox.send(outgoing).map_err(|_| self.exited())
     }
 
     fn exited(&self) -> Error {
@@ -820,12 +844,38 @@ impl std::fmt::Debug for Process {
     }
 }
 
+/// What the writer thread wrote last ([`State::last_written`]).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Written {
+    /// A turn's prompt.
+    Prompt,
+    /// Anything else, or nothing yet.
+    #[default]
+    Other,
+}
+
+/// A message for the writer thread, and whether it is a turn's prompt.
+#[derive(Debug)]
+struct Outgoing {
+    line: String,
+    prompt: bool,
+}
+
+impl From<String> for Outgoing {
+    fn from(line: String) -> Self {
+        Self {
+            line,
+            prompt: false,
+        }
+    }
+}
+
 /// The reader thread: reads the agent's standard output line by line and routes each
 /// message.
 struct Reader<F> {
     shared: Arc<Shared>,
     /// For replies to the agent's requests.
-    outbox: Sender<String>,
+    outbox: Sender<Outgoing>,
     on_event: F,
 }
 
@@ -904,8 +954,9 @@ impl<F: FnMut(Event)> Reader<F> {
             (Some(id), Some(method)) => self.request(&id, &method, message.params.as_deref()),
             (None, Some(method)) => self.notification(&method, message.params.as_deref()),
             // An error with no id, or `"id": null`, which JSON-RPC sends when it could not read
-            // the request's id: when the prompt is the one request waiting, it is the prompt's
-            // answer. Dropped, the turn would never end.
+            // the request's id: when the prompt is the one request waiting and the last message
+            // written, it is the prompt's answer. Dropped, the turn would never end; otherwise
+            // it may answer a cancel or a reply, and the turn goes on.
             (None, None) if message.error.is_some() => match self.lone_turn() {
                 Some(turn) => {
                     let error = message.error.as_ref().map(RpcError::from_value);
@@ -924,10 +975,13 @@ impl<F: FnMut(Event)> Reader<F> {
     }
 
     /// The id of the turn's prompt when it is the only request of the app's still waiting for
-    /// a reply, so an answer that names no request can only be its.
+    /// a reply and the last message the app wrote, so an answer that names no request can
+    /// only be its.
     fn lone_turn(&self) -> Option<u64> {
         let state = lock(&self.shared.state);
-        state.turn.filter(|_| state.waiters.is_empty())
+        state
+            .turn
+            .filter(|_| state.waiters.is_empty() && state.last_written == Written::Prompt)
     }
 
     /// A reply to one of the app's requests.
@@ -963,7 +1017,7 @@ impl<F: FnMut(Event)> Reader<F> {
                 // A request still open when its turn ended is answered as a cancel, which
                 // ACP asks of a request its sender gave up on.
                 for open in open.values() {
-                    drop(self.outbox.send(cancelled(open)));
+                    drop(self.outbox.send(cancelled(open).into()));
                 }
                 let end = match (result, error) {
                     (_, Some(error)) => TurnEnd::Failed(
@@ -1086,7 +1140,7 @@ impl<F: FnMut(Event)> Reader<F> {
         let mut state = lock(&self.shared.state);
         if state.cancelling {
             drop(state);
-            self.outbox.send(cancelled(&open)).ok();
+            self.outbox.send(cancelled(&open).into()).ok();
             return None;
         }
         let number = state.next_request;
@@ -1153,7 +1207,7 @@ impl<F: FnMut(Event)> Reader<F> {
             found.and_then(|number| state.requests.remove_entry(&number))
         };
         if let Some((number, open)) = closed {
-            drop(self.outbox.send(cancelled(&open)));
+            drop(self.outbox.send(cancelled(&open).into()));
             self.emit(Event::Withdrawn { number });
         }
     }
@@ -1162,7 +1216,7 @@ impl<F: FnMut(Event)> Reader<F> {
         let line = response::<()>(id, Outcome::Error(error));
         // Fails only once the writer is gone, when the agent has exited and the reader is
         // about to see the end of its output.
-        drop(self.outbox.send(line));
+        drop(self.outbox.send(line.into()));
     }
 
     /// Delivers an event, unless the agent was dropped.
@@ -1185,8 +1239,14 @@ struct Writer {
 }
 
 impl Writer {
-    fn run(self, mut stdin: ChildStdin, lines: &Receiver<String>) {
-        for line in lines {
+    fn run(self, mut stdin: ChildStdin, lines: &Receiver<Outgoing>) {
+        for Outgoing { line, prompt } in lines {
+            // Before the write: the agent cannot answer a message it has not been sent.
+            lock(&self.shared.state).last_written = if prompt {
+                Written::Prompt
+            } else {
+                Written::Other
+            };
             let written = stdin
                 .write_all(line.as_bytes())
                 .and_then(|()| stdin.write_all(b"\n"))
@@ -1622,6 +1682,28 @@ mod tests {
         assert!(!matches!(
             agent.prompt(&[text("y")]),
             Err(Error::TurnRunning)
+        ));
+    }
+
+    #[test]
+    fn an_error_with_a_null_id_after_an_answer_leaves_the_turn_running() {
+        let (agent, events) = start("null-id-after-answer").unwrap();
+        agent.prompt(&[text("x")]).unwrap();
+        said(&events);
+        said(&events);
+        let Event::Permission(request) = next(&events) else {
+            panic!("expected a permission request");
+        };
+        agent.answer_permission(request.number, "once").unwrap();
+        // The error may answer the app's answer, not the prompt: reported, and the turn goes on.
+        let Event::Unreadable(what) = next(&events) else {
+            panic!("expected the error reported as unreadable");
+        };
+        assert!(what.starts_with("an error answering no request"), "{what}");
+        assert_eq!(said(&events), "still working");
+        assert!(matches!(
+            next(&events),
+            Event::TurnEnded(TurnEnd::Stopped { .. })
         ));
     }
 

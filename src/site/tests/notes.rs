@@ -885,3 +885,32 @@ fn a_new_note_that_took_a_deleted_note_s_id_is_not_marked_sent_by_the_old_run() 
     notes::mark_sent(&site.repo().unwrap(), &["N1".to_owned()], "R1", prompt).unwrap();
     assert_eq!(states(&site), [serde_json::json!({ "kind": "open" })]);
 }
+
+#[test]
+fn a_new_note_on_a_path_that_starts_the_deleted_note_s_path_is_not_marked_sent() {
+    let repo = TempRepo::new("notes-reused-id-prefix");
+    repo.write("a.txt", "one\n");
+    repo.write("a", "x\n");
+    let (site, _nudges) = run_site(&repo, "plain");
+    post_note(&site, "a.txt", 1, 1, "one");
+    // Sent as N1 on a.txt; deleted, and the new N1 is on `a`, which `a.txt:1` starts with.
+    let prompt = "These are review notes.\n\n[N1] a.txt:1\n> one\none";
+    let (status, body) = delete(&site, &format!("{NOTES}?id=N1"));
+    assert_eq!(status, StatusCode::OK, "{body}");
+    post_note(&site, "a", 1, 1, "x");
+
+    notes::mark_sent(&site.repo().unwrap(), &["N1".to_owned()], "R1", prompt).unwrap();
+    assert_eq!(states(&site), [serde_json::json!({ "kind": "open" })]);
+    // Quoted as it is, on lines it has since moved from, it is marked sent.
+    notes::mark_sent(
+        &site.repo().unwrap(),
+        &["N1".to_owned()],
+        "R1",
+        "\n[N1] a:7-9\n> x\n",
+    )
+    .unwrap();
+    assert_eq!(
+        states(&site),
+        [serde_json::json!({ "kind": "sent", "run": "R1" })]
+    );
+}
