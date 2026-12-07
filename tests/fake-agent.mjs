@@ -764,7 +764,9 @@ async function prompt(id, params) {
           Buffer.from('"}}}}\n'),
         ]),
       );
+      send({ id: id - 1, result: {} });
       send({ id: 999, result: {} });
+      send({ id: id + 1, result: {} });
       return send({ id: String(id), result: { stopReason: "end_turn" } });
     case "cancel-error":
       // Answers a cancelled prompt with an error, though ACP asks for `stopReason: cancelled`.
