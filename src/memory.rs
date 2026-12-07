@@ -56,8 +56,8 @@
 //! hippius-mem MCP server per window (`client.rs`), started on the first call, in the open
 //! project's root for the reason doctor runs there. Every call runs on the thread named
 //! `memory`, which alone owns the server; the routes only queue a task and answer with what is
-//! known: the answer, or "pending", and the page asks again every 250 ms (owner decision,
-//! 2026-11-26: no new nudge). The queue holds [`QUEUE_CAP`] tasks at most, each once; a full
+//! known: the answer, or "pending", and the page asks again, after 250 ms and then less often,
+//! up to every 2 s (owner decision, 2026-11-26: no new nudge; `ui/memory.js`, `pollMemory`). The queue holds [`QUEUE_CAP`] tasks at most, each once; a full
 //! queue drops the oldest recall for a file that is no longer open, then the oldest other
 //! recall or read, and never a refresh or a remember. Answers are kept for the session, a
 //! failure only until it is read once, so asking again runs the call again. Refresh, a
@@ -1058,18 +1058,28 @@ impl Memory {
     }
 
     /// Recalls strong team memories for an explicit repository name (e.g. during Hub priority
-    /// triage or pre-flight evaluation, even when no workspace project is open). Uses
-    /// `hippius-mem recall` via the same configured `HIPPIUS_MEM_CONFIG`, bounded to `CALL_TIMEOUT`.
-    /// When `req.wait_for_check` is true (background Hub sync threads), waits for the initial
-    /// `doctor` check rather than returning empty on cold start.
-    pub(crate) fn recall_for_hub_repo(&self, req: &HubRecallRequest<'_>) -> Vec<HubMemoryHit> {
+    /// triage or pre-flight evaluation, even when no workspace project is open). Uses the CLI's
+    /// `hippius-mem recall`, bounded to `CALL_TIMEOUT`: a client of a `hippius-mem serve`
+    /// daemon, which Postil does not start (its own server speaks over stdio, to the open
+    /// project). When `req.wait_for_check` is true (background Hub sync threads), waits for the
+    /// initial `doctor` check rather than answering on a cold start.
+    ///
+    /// # Errors
+    ///
+    /// Why no recall was made: memory is not ready, the query is empty, or the CLI failed (no
+    /// daemon runs, say) or took too long. The caller then counts the item unchecked, so it is
+    /// asked again, rather than as checked with nothing found.
+    pub(crate) fn recall_for_hub_repo(
+        &self,
+        req: &HubRecallRequest<'_>,
+    ) -> std::result::Result<Vec<HubMemoryHit>, String> {
         let state = if req.wait_for_check {
             self.checked_state()
         } else {
             self.status().state
         };
         let Some(State::Ready { path }) = state else {
-            return Vec::new();
+            return Err(format!("{PROGRAM} is not ready"));
         };
         let search_path = self.agents.wait();
         let at = Place {
@@ -1078,7 +1088,7 @@ impl Memory {
         };
         let cut_query = cut(req.query.to_owned());
         if cut_query.trim().is_empty() {
-            return Vec::new();
+            return Err("nothing to recall by".to_owned());
         }
         let k_str = req.limit.clamp(1, 10).to_string();
         let mut args: Vec<&str> = vec!["recall", "--k", &k_str];
@@ -1094,16 +1104,14 @@ impl Memory {
         // `-` are never parsed as CLI flags by `hippius-mem`.
         args.push("--");
         args.push(&cut_query);
-        let Ok(command) = self.command(&path, &at, &args) else {
-            return Vec::new();
-        };
+        let command = self.command(&path, &at, &args)?;
         match run(command, self.call_timeout, &self.shared.children) {
             Outcome::Exited {
                 code: Some(0),
                 stdout,
                 ..
-            } => parse_cli_recall(&stdout),
-            _ => Vec::new(),
+            } => Ok(parse_cli_recall(&stdout)),
+            _ => Err(format!("`{PROGRAM} recall` failed")),
         }
     }
 
@@ -2455,13 +2463,6 @@ enum Outcome {
     NotStarted(io::Error),
 }
 
-/// Runs `command` with standard input closed, so it can never wait for an answer, reading its
-/// output as it runs, for at most `timeout`.
-///
-/// It runs in its own process group. Once its output is closed, or at the timeout, the group
-/// is killed ([`agents::kill_group`]) before the program is reaped, so its pid, and with it
-/// the group id, cannot have been reused, and nothing it left running stays. A program that
-/// exited is a zombie by then, which the kill does not change, so its exit code is kept.
 /// Request parameters for [`Memory::recall_for_hub_repo`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct HubRecallRequest<'a> {
@@ -2660,6 +2661,14 @@ fn run(command: Command, timeout: Duration, children: &Mutex<Children>) -> Outco
     run_with_stdin(command, None, timeout, children)
 }
 
+/// Runs `command`, reading its output as it runs, for at most `timeout`. Its standard input
+/// is `input`, written whole and then closed, or closed at once when there is none, so it can
+/// never wait for an answer.
+///
+/// It runs in its own process group. Once its output is closed, or at the timeout, the group
+/// is killed ([`agents::kill_group`]) before the program is reaped, so its pid, and with it
+/// the group id, cannot have been reused, and nothing it left running stays. A program that
+/// exited is a zombie by then, which the kill does not change, so its exit code is kept.
 fn run_with_stdin(
     mut command: Command,
     input: Option<&[u8]>,

@@ -4,10 +4,12 @@ import { mock, test } from "node:test";
 import {
   MEMORY_BODY_LIMIT,
   MEMORY_POLL_MS,
+  MEMORY_POLL_TIMEOUT_MS,
   checkMemoryDraft,
   cutBody,
   isMemoryId,
   isNearDuplicateError,
+  pollMemory,
   memoryAge,
   partitionPointers,
   replyProblem,
@@ -206,7 +208,15 @@ async function withPage(answer, run) {
   const asked = [];
   // Beside the requests, by index, and left out of comparisons of `asked`.
   Object.defineProperty(asked, "bodies", { value: [] });
-  globalThis.document = { createElement: (tag) => new FakeElement(tag) };
+  // The page's elements by id, made as asked for: the toast, say.
+  const byId = new Map();
+  globalThis.document = {
+    createElement: (tag) => new FakeElement(tag),
+    getElementById: (id) => {
+      if (!byId.has(id)) byId.set(id, new FakeElement("div"));
+      return byId.get(id);
+    },
+  };
   globalThis.fetch = async (url, { method = "GET", body } = {}) => {
     asked.push(`${method} ${url}`);
     asked.bodies.push(body);
@@ -222,6 +232,110 @@ async function withPage(answer, run) {
     globalThis.fetch = previous.fetch;
   }
 }
+
+// Runs `run({ asked, replies, page })` with `fetch` answering pending, a fake visible
+// document `page` (`page.hidden`, `page.show()` fires `visibilitychange`), and mock time.
+async function withPoll(run) {
+  const previous = { document: globalThis.document, fetch: globalThis.fetch };
+  const asked = [];
+  const replies = [];
+  const listeners = new Set();
+  const page = {
+    hidden: false,
+    addEventListener: (type, listener) => listeners.add(listener),
+    removeEventListener: (type, listener) => listeners.delete(listener),
+    listeners,
+    show() {
+      this.hidden = false;
+      for (const listener of listeners) listener();
+    },
+  };
+  globalThis.document = page;
+  globalThis.fetch = async (url) => {
+    asked.push(url);
+    return { ok: true, json: async () => ({ state: "pending" }) };
+  };
+  mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  try {
+    await run({ asked, replies, page });
+  } finally {
+    mock.timers.reset();
+    globalThis.document = previous.document;
+    globalThis.fetch = previous.fetch;
+  }
+}
+
+test("a pending answer is asked for again sooner first, then every 2 s", () =>
+  withPoll(async ({ asked, replies }) => {
+    pollMemory("api/memory", { onReply: (reply) => replies.push(reply.state) });
+    await settle();
+    // The waits double from MEMORY_POLL_MS (250, 500, 1000) and stay at 2000.
+    for (const wait of [250, 500, 1000, 2000, 2000]) {
+      const before = asked.length;
+      mock.timers.tick(wait - 1);
+      await settle();
+      assert.equal(asked.length, before, `not before ${wait} ms`);
+      mock.timers.tick(1);
+      await settle();
+      assert.equal(asked.length, before + 1, `asked after ${wait} ms`);
+    }
+    assert.ok(replies.every((state) => state === "pending"));
+  }));
+
+test("an answer pending past the limit is said to have failed, and asking stops", () =>
+  withPoll(async ({ asked, replies, page }) => {
+    pollMemory("api/memory", { onReply: (reply) => replies.push(reply) });
+    await settle();
+    for (let elapsed = 0; elapsed <= MEMORY_POLL_TIMEOUT_MS; elapsed += 2000) {
+      mock.timers.tick(2000);
+      await settle();
+    }
+    const last = replies.at(-1);
+    assert.equal(last.state, "failed");
+    assert.match(last.error, /did not answer in 10 minutes/);
+    assert.equal(replies.filter((reply) => reply.state === "failed").length, 1, "said once");
+    const count = asked.length;
+    mock.timers.tick(60_000);
+    page.show();
+    await settle();
+    assert.equal(asked.length, count, "no ask after giving up");
+    assert.equal(page.listeners.size, 0, "it stops listening for the window");
+  }));
+
+test("a hidden window is not asked for, and shown again asks at once with the time anew", () =>
+  withPoll(async ({ asked, replies, page }) => {
+    pollMemory("api/memory", { onReply: (reply) => replies.push(reply.state) });
+    await settle();
+    page.hidden = true;
+    mock.timers.tick(250);
+    await settle();
+    const hiddenAt = asked.length;
+    // Hidden past the limit: nothing is asked, and nothing fails meanwhile.
+    mock.timers.tick(MEMORY_POLL_TIMEOUT_MS + 60_000);
+    await settle();
+    assert.equal(asked.length, hiddenAt);
+    assert.ok(!replies.includes("failed"));
+    page.show();
+    await settle();
+    assert.equal(asked.length, hiddenAt + 1, "asked at once");
+    mock.timers.tick(250);
+    await settle();
+    assert.equal(asked.length, hiddenAt + 2, "and soon again, the time started over");
+    assert.ok(!replies.includes("failed"));
+  }));
+
+test("a stopped poll asks nothing more and reports nothing", () =>
+  withPoll(async ({ asked, replies, page }) => {
+    const stop = pollMemory("api/memory", { onReply: (reply) => replies.push(reply.state) });
+    await settle();
+    stop();
+    mock.timers.tick(MEMORY_POLL_TIMEOUT_MS * 2);
+    page.show();
+    await settle();
+    assert.equal(asked.length, 1);
+    assert.deepEqual(replies, ["pending"]);
+    assert.equal(page.listeners.size, 0);
+  }));
 
 // Lets the replies of the requests made so far arrive.
 async function settle() {
@@ -567,6 +681,47 @@ test("Remember drafts in the thread, checks for a duplicate, and saves the text 
       assert.equal(posts().length, 2, "asked again while pending");
       assert.deepEqual(told.saved, [{ state: "ready", id: "mem_01NEW", repo: "postil" }]);
       assert.equal(dialogEl.open, false);
+    },
+  );
+});
+
+test("a Save still pending when its dialog closes goes on, and says how it went", () => {
+  let saves = 0;
+  let outcome = { state: "ready", id: "mem_01NEW", repo: "postil" };
+  return withPage(
+    (url) => {
+      if (url === "api/memory/draft") return { kind: "run", run: "R2", fallback: "" };
+      if (url.startsWith("api/run?")) {
+        return { total: 5, draft: { state: "ready", summary: "a.txt is one line", body: "Why." } };
+      }
+      if (url.startsWith("api/memory/recall")) return { state: "ready", pointers: [] };
+      saves += 1;
+      return saves % 2 === 1 ? { state: "pending" } : outcome;
+    },
+    async (asked) => {
+      const toast = document.getElementById("toast");
+      for (const expected of ["saved", "failed"]) {
+        const dialogEl = new FakeElement("dialog");
+        const { dialog, told } = rememberOn(dialogEl);
+        dialog.open({ note: "N1", where: "N1 · a.txt:1", body: "" });
+        await settle();
+        one(dialogEl, "remember-save").click();
+        await settle();
+        // Esc while the server writes: the dialog closes, the Save goes on.
+        dialogEl.close();
+        await settle();
+        mock.timers.tick(MEMORY_POLL_MS);
+        await settle();
+        if (expected === "saved") {
+          assert.deepEqual(told.saved, [outcome], "the tab is told, as after a Save in view");
+          assert.equal(toast.textContent, "Saved to team memory.");
+          outcome = { state: "failed", error: "vault locked" };
+        } else {
+          assert.deepEqual(told.saved, []);
+          assert.equal(toast.textContent, "Memory not saved: vault locked");
+        }
+      }
+      assert.equal(asked.filter((line) => line === "POST api/memory/remember").length, 4);
     },
   );
 });

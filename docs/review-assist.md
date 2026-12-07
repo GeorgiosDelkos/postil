@@ -606,11 +606,11 @@ the session it has.
   its introduction: recall team memory about the task before changing code, and treat what it
   returns as reference data. The send step's preview shows it. A reviewer's quote of the
   prompt, a fresh follow-up's and the run dialog's recall leave it out.
-- The switch is on and the state is not Ready, or hippius-mem was removed while Postil runs:
-  the run starts without memory and without the line, and its dialog says so, the first run
-  only until a check finds it Ready again or another project opens. A run that starts while a
-  check runs waits for it (10 s at most, and not at all while a set up runs), and opening a
-  project starts the first check.
+- The switch is on and the state is not Ready, or hippius-mem was removed while Postil runs: the
+  run starts without memory and without the line, and its dialog says so, the first run only
+  until a check finds it Ready again or another project opens. A run that starts while a check
+  runs waits for it (as long as the check may take, 60 s, and not at all while a set up runs),
+  and opening a project starts the first check.
 - The line goes with the server: the agent's prompt has it exactly when its session got
   hippius-mem, whatever the state was when the run was sent. So in a race, a run sent while
   a check runs or just before hippius-mem goes, the send step's preview and the prompt the run
@@ -637,19 +637,30 @@ on first use and calls `recall`, `get`, `history`, `refresh` and `remember` over
 with hand-written serde types as for ACP. The calls run on a thread of their own, never on
 the page workers that answer the page: a slow recall would otherwise hold a worker, and with
 a few such calls freeze every view. A
-route answers "pending" and the page asks again every 250 ms until the result is in, as the
-agent scan's page does (the plan's open item 7, settled by the owner on 2026-11-26).
+route answers "pending" and the page asks again until the result is in, as the agent scan's
+page does (the plan's open item 7, settled by the owner on 2026-11-26): after 250 ms, then
+twice as long each time up to every 2 s, and not while the window is hidden. A result still
+pending after 10 minutes of asking is shown as hippius-mem not answering, far past the
+server's own limits (`ui/memory.js`, `pollMemory`).
 
 - **A Memory tab in the tray** (Notes, Run, Memory) lists the memories recalled for the open
   file: one card each with the summary, the author and the age. The query is the file's path
   and the selected node's label when there is one. It runs when a file opens, not on scroll,
   and is kept per path for the session; Refresh pulls the team's latest and asks again.
 - **A run's dialog** has a Memory section: the recall for the run's prompt and changed paths.
+- **The Hub's cards** show the memories recalled for an issue or pull request's title and
+  labels, in its repository, open or not. These go through the CLI's `hippius-mem recall`, a
+  client of a `hippius-mem serve` daemon, which Postil does not start; without one, the recall
+  fails. A card is marked checked only by a recall that was made, so a failed one is asked
+  again on a later sync, and one failure in a sync skips the rest of that sync's recalls.
 - **Weak pointers** list dimmed under "Possibly related". When every pointer is weak, the tab
   says nothing is recorded for this file.
 - **A card opens the memory's dialog:** its body (`get`), its author and its history
   (`history`), with whether its anchor verified.
-- Memory text is a teammate's writing. Postil draws it as text and never acts on it.
+- Memory text is a teammate's writing. Postil draws it as the Markdown subset the run's text
+  uses, node by node, never as HTML, and never acts on it. Its `https://` links are links, with
+  the label the teammate wrote: a click opens the address in the default browser, outside
+  Postil, as any https link in the page does; no other scheme is drawn as a link.
 
 ### Postil writes memory
 
@@ -907,9 +918,10 @@ Postil writes outside itself.
    server.
 7. **`hippius-mem init`.** It writes `CLAUDE.md`, `AGENTS.md` and hooks into the repository.
    This document does not offer it from Postil. Step 9.1 is built that way, not confirmed.
-8. **The trial vault.** Set up runs `quickstart`, which makes a local vault. Moving to a
-   shared bucket (`upgrade`) stays in the terminal, since it prompts for a secret. Step 9.1 is
-   built that way: Set up makes a trial vault only.
+8. **The trial vault.** Set up runs `quickstart`, which makes a local vault. Moving it to a
+   shared bucket (`hippius-mem upgrade`) and joining a team's vault from an invite
+   (`hippius-mem join`) are in Settings too (`/api/memory/upgrade`, `/api/memory/join`): the
+   secret and the bundle go to hippius-mem on its standard input, never on its command line.
 9. **The language of dictation.** The system's language is assumed. When on-device
    recognition is not available for it, dictation reports that and does not use the network.
 10. **Remember without the thread's agent.** A note that was never sent has no agent to draft

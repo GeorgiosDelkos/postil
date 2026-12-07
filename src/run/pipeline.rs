@@ -1194,13 +1194,17 @@ impl Runner {
             } else if self.memory.is_ready() {
                 let repo_name = self.repo.memory_name();
                 let query = format!("{} {}", request.title, request.labels.join(" "));
-                self.memory.recall_for_hub_repo(&HubRecallRequest {
-                    repo_dir: self.repo.root(),
-                    repo_name: repo_name.as_deref(),
-                    query: &query,
-                    limit: 6,
-                    wait_for_check: false,
-                })
+                self.memory
+                    .recall_for_hub_repo(&HubRecallRequest {
+                        repo_dir: self.repo.root(),
+                        repo_name: repo_name.as_deref(),
+                        query: &query,
+                        limit: 6,
+                        wait_for_check: false,
+                    })
+                    // A recall that failed starts the pipeline without memories, as one
+                    // that found none would: the pipeline's work does not wait on them.
+                    .unwrap_or_default()
             } else {
                 Vec::new()
             }
