@@ -922,7 +922,8 @@ impl HubManager {
         let repo = Repo::open(Path::new(&key_used))?;
         let memory_repo = repo.memory_name();
         let components = repo_components(&repo);
-        let memories = if use_memory {
+        // Checked only by a recall that was made: one that failed leaves the item to ask again.
+        let recalled = use_memory.then(|| {
             let query = format!("{} {}", existing.title, existing.labels.join(" "));
             self.memory.recall_for_hub_repo(&HubRecallRequest {
                 repo_dir: repo.root(),
@@ -931,10 +932,11 @@ impl HubManager {
                 limit: 4,
                 wait_for_check: false,
             })
-        } else {
-            Vec::new()
-        };
-        let memories_checked = use_memory && self.memory.is_ready();
+        });
+        let memories_checked = matches!(recalled, Some(Ok(_)));
+        let memories = recalled
+            .and_then(std::result::Result::ok)
+            .unwrap_or_default();
         let mut updated = re_score_item(existing, memories, &components);
         updated.memories_checked = memories_checked;
 
@@ -1020,7 +1022,7 @@ impl HubManager {
         let repo_name = repo.name();
         let memory_repo = repo.memory_name();
         let components = repo_components(&repo);
-        let memories = if use_memory {
+        let recalled = use_memory.then(|| {
             let query = format!("{} {}", created.title, created.labels.join(" "));
             self.memory.recall_for_hub_repo(&HubRecallRequest {
                 repo_dir: repo.root(),
@@ -1029,11 +1031,13 @@ impl HubManager {
                 limit: 3,
                 wait_for_check: false,
             })
-        } else {
-            Vec::new()
-        };
+        });
+        let memories_checked = matches!(recalled, Some(Ok(_)));
+        let memories = recalled
+            .and_then(std::result::Result::ok)
+            .unwrap_or_default();
         let mut item = evaluate_issue(&key_used, &repo_name, created, memories, &components);
-        item.memories_checked = use_memory && self.memory.is_ready();
+        item.memories_checked = memories_checked;
 
         let to_save = {
             let mut inner = lock(&self.inner);
@@ -1437,25 +1441,34 @@ impl HubManager {
         }
         let workers = jobs.len().min(4);
         let next = std::sync::atomic::AtomicUsize::new(0);
+        // One recall that fails stops the rest: without the daemon the CLI asks, or with
+        // memory not ready, every one would fail alike. Those left are asked on a later sync.
+        let failed = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|scope| {
             let handles: Vec<_> = (0..workers)
                 .map(|_| {
                     let next_ref = &next;
+                    let failed_ref = &failed;
                     scope.spawn(move || {
                         let mut out = Vec::new();
                         loop {
+                            if failed_ref.load(Ordering::Relaxed) {
+                                return out;
+                            }
                             let idx = next_ref.fetch_add(1, Ordering::Relaxed);
                             let Some((key, query)) = jobs.get(idx) else {
                                 return out;
                             };
-                            let hits = self.memory.recall_for_hub_repo(&HubRecallRequest {
+                            match self.memory.recall_for_hub_repo(&HubRecallRequest {
                                 repo_dir,
                                 repo_name: memory_repo,
                                 query,
                                 limit: 3,
                                 wait_for_check: true,
-                            });
-                            out.push((*key, hits));
+                            }) {
+                                Ok(hits) => out.push((*key, hits)),
+                                Err(_) => failed_ref.store(true, Ordering::Relaxed),
+                            }
                         }
                     })
                 })

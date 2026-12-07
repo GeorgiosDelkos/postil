@@ -9,7 +9,7 @@
 
 import { fillMarkdown } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
-import { closeButton, el } from "./dom.js";
+import { closeButton, el, showToast } from "./dom.js";
 import {
   MEMORY_BODY_LIMIT,
   MEMORY_POLL_MS,
@@ -97,9 +97,10 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
   let shown = null;
 
   // Ends what `closed` had going: its timers, and a draft run still running, stopped as Stop
-  // would.
+  // would. A Save under way is left to finish: the server writes the memory all the same, and
+  // its answer still says how it went (`save`).
   function release(closed) {
-    for (const stop of closed.stops.values()) stop();
+    for (const [key, stop] of closed.stops) if (key !== "save") stop();
     if (closed.draftRun) {
       void fetch("api/run/cancel", {
         method: "POST",
@@ -344,8 +345,18 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
       method: "POST",
       body: JSON.stringify(request),
       onReply: (reply) => {
-        if (reply.state === "pending" || shown !== saving) return;
+        if (reply.state === "pending") return;
         saving.stops.delete("save");
+        // Closed, or another draft opened, since: the outcome still counts, said in a toast.
+        if (shown !== saving) {
+          if (reply.state === "ready") {
+            showToast("Saved to team memory.");
+            onSaved(reply);
+          } else {
+            showToast(`Memory not saved: ${replyProblem(reply)}`);
+          }
+          return;
+        }
         form.saving = false;
         form.saveEl.disabled = false;
         form.anywayEl.disabled = false;

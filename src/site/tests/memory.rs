@@ -3282,6 +3282,8 @@ fn a_hub_recall_asks_for_the_repository_s_memories_and_keeps_a_title_from_being_
             r#"case "$1" in
 doctor) exit 0 ;;
 recall)
+  for arg in "$@"; do last=$arg; done
+  if [ "$last" = "no daemon" ]; then echo "no daemon token" >&2; exit 1; fi
   for arg in "$@"; do printf '%s|' "$arg"; done >> {dir}/args
   echo >> {dir}/args
   echo '{{"pointers":[{{"id":"mem_01J00000000000000000000001","summary":"Retry on 429","type":"gotcha"}},{{"id":"mem_01J00000000000000000000002","summary":"weak","weak":true}}]}}' ;;
@@ -3300,14 +3302,21 @@ esac"#
         })
     };
 
-    let hits = recall(Some("postil"), "-rf the cache", 50);
+    let hits = recall(Some("postil"), "-rf the cache", 50).unwrap();
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert_eq!(hits[0].id, "mem_01J00000000000000000000001");
     assert_eq!(hits[0].summary, "Retry on 429");
     assert_eq!(hits[0].kind.as_deref(), Some("gotcha"));
     // A repository name that could be read as a flag is left out; an empty query asks nothing.
-    assert_eq!(recall(Some("--all"), "flaky", 0).len(), 1);
-    assert_eq!(recall(None, "   ", 3), Vec::new());
+    assert_eq!(recall(Some("--all"), "flaky", 0).unwrap().len(), 1);
+    assert!(recall(None, "   ", 3).is_err());
+    // A recall the CLI could not make (no `hippius-mem serve` runs, say) is an error, not a
+    // recall that found nothing: the Hub then asks again rather than call the item checked.
+    let failed = recall(None, "no daemon", 3);
+    assert!(
+        matches!(&failed, Err(why) if why.contains("recall` failed")),
+        "{failed:?}"
+    );
     assert_eq!(
         fs::read_to_string(bin.path().join("args")).unwrap(),
         "recall|--k|10|--repo|postil|--|-rf the cache|\nrecall|--k|1|--|flaky|\n",
