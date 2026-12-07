@@ -32,7 +32,7 @@ import {
   wrapLines,
   zoomAt,
 } from "./diagram.js";
-import { actOnSecondClick, backButton, closeButton, el } from "./dom.js";
+import { actOnSecondClick, backButton, closeButton, el, isComposing } from "./dom.js";
 import { parsePatch } from "./patch.js";
 import { isLive } from "./run.js";
 import { formatSlot } from "./settings.js";
@@ -189,6 +189,7 @@ export function diagramView({
     syncRings();
   });
   searchInput.addEventListener("keydown", (event) => {
+    if (isComposing(event)) return;
     if (event.key === "Enter") {
       event.preventDefault();
       const diagram = drawn?.diagram ?? current();

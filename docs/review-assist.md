@@ -267,9 +267,10 @@ because both directions of the link stay visible.
   narrow for both, the diagram takes the whole pane and `Cmd-Shift-M` switches between the
   two. The width is kept in `layout.json`.
 - **The header** holds a breadcrumb (Architecture, then each component deepened into), three
-  kinds (Architecture, User Flow, Flows), a node search on `/`, and Update when nodes are outdated
-  or files are not on the map. As built (8.5): every kind can be chosen before it has a
-  diagram, whose empty card offers to make one; Flows shows the list of flows with the box
+  kinds (Architecture, User Flow, and Traces, the `flow` kind), a node search on `/`, and Update
+  when nodes are outdated or files are not on the map. As built (8.5): every kind can be chosen
+  before it has a diagram, whose empty card offers to make one; Traces shows the list of flows
+  with the box
   that asks for one, and "Not on the map" lists 20 of the files and counts them all.
 - **A node** is a small card: its label, one line of summary, and a mark when it is outdated
   or unverified. Everything else is in its dialog, by the rule of "Cards and dialogs": the

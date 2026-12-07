@@ -6,19 +6,29 @@
 // drop focus, caret position, draft text, or scroll offsets.
 
 import { fillMarkdown, reviewSection } from "./dialog-parts.js";
-import { actOnSecondClick, agentLogoIcon, el, postilCheckbox, statusIcon, uiIcon } from "./dom.js";
+import {
+  actOnSecondClick,
+  agentLogoIcon,
+  el,
+  keepFocus,
+  postilCheckbox,
+  statusIcon,
+  uiIcon,
+} from "./dom.js";
 import { laneLabel } from "./hub.js";
 import { shortPlace } from "./note-place.js";
 import { BIG_STEP, STEP } from "./panes.js";
 import { keptQuestion } from "./question-form.js";
 import {
   RUNS_PANE_DEFAULTS,
+  checkState,
   collectAttentionItems,
   collectRunThreads,
   collectSessionSummary,
   dragRunsPane,
   filterRunsAndPipelines,
   fitRunsPanes,
+  isFailingCheck,
   isPipelineActive,
   resetRunsPane,
   stepRunsPane,
@@ -386,7 +396,7 @@ export function runsView({
     ui.selected = resolveSelection(filtered.pipelines, filtered.threads, pipelines, threads);
 
     renderListPane(summary, attention, filtered);
-    renderDetailPane(pipelines, threads, liveRuns, knownViews);
+    keepFocus(viewEl, () => renderDetailPane(pipelines, threads, liveRuns, knownViews));
     syncClock(liveRuns.length > 0);
   }
 
@@ -910,6 +920,9 @@ export function runsView({
       detailFooter.hidden = true;
       ui.followBox = null;
       detailFooter.replaceChildren();
+      // The thread was applied or discarded: a follow-up typed on it can no longer go, and
+      // must not hold a quit for a box that is gone.
+      ui.followDrafts.delete(root.id);
     }
 
     const sections = [];
@@ -1057,6 +1070,7 @@ export function runsView({
     const extraLabel = el("label", "plan-gate-field");
     extraLabel.append(el("span", "hub-subhead", "Extra instructions for Implementer (optional)"));
     const extraBox = el("textarea", "field");
+    extraBox.dataset.focusKey = `gate-extra:${pipeline.id}`;
     extraBox.rows = 2;
     extraBox.value = st.extra;
     extraBox.disabled = ui.gateBusy;
@@ -1069,6 +1083,7 @@ export function runsView({
     const revLabel = el("label", "plan-gate-field");
     revLabel.append(el("span", "hub-subhead", "Or ask Planner to revise (optional)"));
     const revBox = el("input", "field");
+    revBox.dataset.focusKey = `gate-feedback:${pipeline.id}`;
     revBox.type = "text";
     revBox.value = st.feedback;
     revBox.disabled = ui.gateBusy;
@@ -1092,8 +1107,16 @@ export function runsView({
       },
       act: () => {
         const root = repoRoot?.();
-        if (!root) return;
-        void postGate("api/lane/gate/discard", { repo: root, pipeline: pipeline.id });
+        if (!root) {
+          onError("Open the project to discard its Plan Gate.");
+          return;
+        }
+        void postGate("api/lane/gate/discard", { repo: root, pipeline: pipeline.id }).then(
+          (sent) => {
+            // The gate is gone, and what was typed at it with it: no longer a draft.
+            if (sent) ui.gateState.delete(pipeline.id);
+          },
+        );
       },
     });
 
@@ -1128,6 +1151,9 @@ export function runsView({
         pipeline: pipeline.id,
         acceptedProposals: [...st.checked],
         extraInstructions: st.extra.trim() || null,
+      }).then((sent) => {
+        // The Implementer has the instructions: no longer a draft that holds a quit.
+        if (sent) ui.gateState.delete(pipeline.id);
       });
     });
 
@@ -1403,6 +1429,29 @@ export function runsView({
    * Lets go of the checks and comments loaded for pipelines and threads no longer listed: a
    * page open all day must not keep them all. One still loading or acting is kept.
    */
+  /**
+   * What holds a draft the engineer can still see and send: a follow-up typed on a thread
+   * that is still listed, or text at a Plan Gate still waiting. `null` when nothing does. A
+   * gate passed, or a thread gone, holds none: a quit is not refused for a box that is no
+   * longer drawn.
+   */
+  function draftHolder() {
+    const pipelines = pipelineGate.pipelines();
+    for (const [id, gate] of ui.gateState) {
+      const waiting = pipelines.some((p) => p.id === id && p.status === "awaitingGate");
+      if (waiting && (gate.extra?.trim() || gate.feedback?.trim())) {
+        return { kind: "pipeline", id };
+      }
+    }
+    for (const [id, draft] of ui.followDrafts) {
+      if (!draft.trim()) continue;
+      const pipeline = pipelines.find((p) => p.id === id);
+      if (pipeline) return { kind: "pipeline", id };
+      if (runs.byId(id)) return { kind: "run", id };
+    }
+    return null;
+  }
+
   function forgetGoneExtras(pipelines, threads) {
     const live = new Set([...pipelines.map((p) => p.id), ...threads.map((t) => t.id)]);
     for (const [id, st] of ui.prExtras) {
@@ -1685,14 +1734,8 @@ export function runsView({
       } else {
         let hasFailing = false;
         for (const chk of extras.checks) {
-          const stateText = chk.conclusion || chk.status || "PENDING";
-          const upper = stateText.toUpperCase();
-          const failed =
-            upper === "FAILURE" ||
-            upper === "ERROR" ||
-            upper === "TIMED_OUT" ||
-            upper === "CANCELLED" ||
-            upper === "STARTUP_FAILURE";
+          const upper = checkState(chk);
+          const failed = isFailingCheck(chk);
           if (failed) hasFailing = true;
           const tone = failed
             ? "failed"
@@ -1701,7 +1744,7 @@ export function runsView({
               : "working";
           const row = el("div", "hub-mem-hit");
           row.append(
-            el("span", `run-entry-status tone-${tone}`, stateText.toLowerCase()),
+            el("span", `run-entry-status tone-${tone}`, upper.toLowerCase()),
             el("span", "", chk.workflowName ? `${chk.workflowName} / ${chk.name}` : chk.name),
           );
           if (chk.detailsUrl) {
@@ -1942,14 +1985,15 @@ export function runsView({
       syncClock(false);
     },
     isShown: () => ui.shown,
-    hasDraft() {
-      for (const draft of ui.followDrafts.values()) {
-        if (draft.trim()) return true;
-      }
-      for (const gate of ui.gateState.values()) {
-        if (gate.extra?.trim() || gate.feedback?.trim()) return true;
-      }
-      return false;
+    hasDraft: () => draftHolder() !== null,
+    // Selects what holds the draft `hasDraft` found, so the box it is in is on screen.
+    revealDraft() {
+      const holder = draftHolder();
+      if (!holder) return;
+      ui.selected = holder;
+      ui.listDigest = null;
+      ui.detailDigest = null;
+      if (ui.shown) render();
     },
     render,
     badgeState,
