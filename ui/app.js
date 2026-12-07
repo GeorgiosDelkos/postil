@@ -20,7 +20,15 @@ import {
   stopActiveDictation,
 } from "./dictation.js";
 import { dividers } from "./dividers.js";
-import { $, backButton, el, keepClicksAcrossRedraws, loadIcons, showToast } from "./dom.js";
+import {
+  $,
+  backButton,
+  el,
+  isComposing,
+  keepClicksAcrossRedraws,
+  loadIcons,
+  showToast,
+} from "./dom.js";
 import { fileList } from "./file-list.js";
 import { rank as rankFiles } from "./fuzzy.js";
 import { hubView } from "./hub-view.js";
@@ -162,6 +170,7 @@ const code = codeView({
   },
   onActiveLine: syncCodeToMap,
   deleteNote,
+  noteChange,
   beforeOpen: () => {
     changes.close();
     tray.closeSend();
@@ -889,6 +898,18 @@ async function loadNotes() {
   if (applyNotes(await fetchNotes())) redrawNotes();
 }
 
+// Sends a change whose reply holds every note (`send` makes the request), numbered as reads
+// are, so a read asked before it and answered after it cannot draw the notes as they were.
+// Resolves to `{ ok: true, taken }`, `taken` whether its notes were drawn, or to `{ ok:
+// false, text }` with the refusal.
+async function noteChange(send) {
+  const number = ++notesAsked;
+  const response = await send();
+  if (!response.ok) return { ok: false, text: await response.text() };
+  const { notes } = await response.json();
+  return { ok: true, taken: applyNotes({ ok: true, body: notes, number }) };
+}
+
 // Draws again everything that shows the notes, after `state.notes` changed.
 function redrawNotes() {
   indexNotes();
@@ -975,15 +996,14 @@ async function makeNote(ask) {
 // Deletes the note, and with it every run none of whose notes is left (src/run.rs,
 // `delete_runs_without_notes`): the runs read before are dropped and the latest is fetched again.
 async function deleteNote(note) {
-  const response = await fetch(`api/notes?id=${encodeURIComponent(note.id)}`, {
-    method: "DELETE",
-  });
-  if (!response.ok) {
+  const outcome = await noteChange(() =>
+    fetch(`api/notes?id=${encodeURIComponent(note.id)}`, { method: "DELETE" }),
+  );
+  if (!outcome.ok) {
     // A run log that could not be removed: the note may be gone all the same.
-    showToast(await response.text());
+    showToast(outcome.text);
     await loadNotes();
-  } else {
-    state.notes = (await response.json()).notes;
+  } else if (outcome.taken) {
     redrawNotes();
   }
   await runs.reload();
@@ -992,15 +1012,17 @@ async function deleteNote(note) {
 // Saves a note's new text, and draws the notes the reply holds. Resolves to whether it was
 // saved; a refusal is shown, and the editor stays open with the text.
 async function editNote(note, body) {
-  const response = await fetch(`api/notes?id=${encodeURIComponent(note.id)}`, {
-    method: "PATCH",
-    body: JSON.stringify({ body }),
-  });
-  if (!response.ok) {
-    showToast(await response.text());
+  const outcome = await noteChange(() =>
+    fetch(`api/notes?id=${encodeURIComponent(note.id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ body }),
+    }),
+  );
+  if (!outcome.ok) {
+    showToast(outcome.text);
     return false;
   }
-  state.notes = (await response.json()).notes;
+  if (!outcome.taken) return true;
   // Not the file list: a new text changes no count, and a rebuild would move the tree's tab
   // stop back to the open file.
   indexNotes();
@@ -1012,16 +1034,15 @@ async function editNote(note, body) {
 // Resolves or reopens a note (`action` is the route's last part, src/site.rs), and draws
 // the notes the reply holds.
 async function changeNote(action, note) {
-  const response = await fetch(`api/notes/${action}?id=${encodeURIComponent(note.id)}`, {
-    method: "POST",
-  });
-  if (!response.ok) {
-    showToast(await response.text());
+  const outcome = await noteChange(() =>
+    fetch(`api/notes/${action}?id=${encodeURIComponent(note.id)}`, { method: "POST" }),
+  );
+  if (!outcome.ok) {
+    showToast(outcome.text);
     await loadNotes();
     return;
   }
-  state.notes = (await response.json()).notes;
-  redrawNotes();
+  if (outcome.taken) redrawNotes();
   // Resolving an ask ended its thread (src/run.rs, `Runner::end_ask`): the thread the run
   // dialog holds is read again, or it would offer Discard on a thread already ended.
   if (action === "resolve" && isAsk(note)) {
@@ -1202,6 +1223,7 @@ codeFindInput?.addEventListener("input", () => {
   }
 });
 codeFindInput?.addEventListener("keydown", (event) => {
+  if (isComposing(event)) return;
   if (event.key === "Escape") {
     event.preventDefault();
     event.stopPropagation();
@@ -1225,6 +1247,9 @@ codeFindClose?.addEventListener("click", closeCodeFind);
 // ---- Input --------------------------------------------------------------------------------
 
 window.addEventListener("keydown", (event) => {
+  // A key that picks or cancels an input method's candidate (Japanese, Chinese) is the input
+  // method's: as a command, Escape would throw away the draft it was typed in.
+  if (isComposing(event)) return;
   // Cmd-Q, Cmd-W, Cmd-O, Cmd-Shift-O, Cmd-P and Cmd-\ belong to the menu bar (src/menu.rs),
   // which calls `window.postil.menu`. The page leaves them alone, so each shortcut is defined
   // once. A dialog and the welcome screen cover the panes: their keys must not act on what
@@ -1343,6 +1368,7 @@ window.addEventListener("keydown", (event) => {
       changeMap: map.showsChangeMap(),
       selection: Boolean(state.selection),
       live: runs.live(),
+      typing,
     });
     if (action === "leave-focus") leaveFocus();
     else if (action === "close-composer") code.closeComposer({ save: false });
@@ -1351,8 +1377,9 @@ window.addEventListener("keydown", (event) => {
     else if (action === "leave-change-map") map.leaveChangeMap();
     else if (action === "clear-selection") code.clearSelection();
     else if (action === "stop") runs.stop();
-  } else if (state.send) {
-    // The code is covered by the prompt: no key acts on it.
+  } else if (state.send || changes.isOpen()) {
+    // The code is covered by the prompt, or by the changes view: no key acts on it. Cmd-C
+    // copies what is selected in the view, as the page would.
   } else if (event.key === "c" && event.metaKey && !typing && state.file && state.selection) {
     if (code.copyLines()) event.preventDefault();
   } else if (event.key === "c" && !typing && !event.metaKey && !event.ctrlKey) {
@@ -1743,8 +1770,12 @@ async function refresh() {
   if (repo) showRepo(repo);
   applyNotes(notes);
   const countsChanged = !sameCounts(prevCounts, state.noteCountByPath);
-  if (file) code.showFile(path, file, { keepView: true });
-  else indexNotes();
+  if (file) {
+    code.showFile(path, file, { keepView: true });
+    // Read again, the file may have moved its lines: matches found in the old text would
+    // jump to the wrong lines, or past the end.
+    if (codeFindBar && !codeFindBar.hidden) computeCodeFindMatches();
+  } else indexNotes();
   tray.render();
   reviewsMain.render();
   updateReviewsBadge();

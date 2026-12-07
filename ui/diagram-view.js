@@ -196,7 +196,8 @@ export function diagramView({
       const [first] = searchNodes(diagram, view.search);
       if (first) select(first, { show: false });
     } else if (event.key === "Escape" && searchInput.value) {
-      // Clears the search; an empty search lets Escape act on the page as elsewhere.
+      // Clears the search. An empty search lets Escape reach the page, which closes what is
+      // open over the code but, from a text box, never stops the run (run.js, `escapeAction`).
       event.stopPropagation();
       searchInput.value = "";
       view.search = "";

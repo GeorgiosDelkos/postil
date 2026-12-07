@@ -52,6 +52,7 @@ export function codeView({
   traceFromHere,
   onActiveLine,
   deleteNote,
+  noteChange,
   beforeOpen,
   headerHeld,
   onComposerClosed,
@@ -1094,13 +1095,13 @@ export function codeView({
       snippet: linesText(composer),
       body: composer.text,
     };
-    const response =
+    const outcome = await noteChange(() =>
       composer.intent === "ask"
-        ? await fetch("api/run/ask", { method: "POST", body: JSON.stringify({ note }) })
-        : await fetch("api/notes", { method: "POST", body: JSON.stringify(note) });
-    if (!response.ok) return await response.text();
-    state.notes = (await response.json()).notes;
-    indexNotes();
+        ? fetch("api/run/ask", { method: "POST", body: JSON.stringify({ note }) })
+        : fetch("api/notes", { method: "POST", body: JSON.stringify(note) }),
+    );
+    if (!outcome.ok) return outcome.text;
+    if (outcome.taken) indexNotes();
     return null;
   }
 

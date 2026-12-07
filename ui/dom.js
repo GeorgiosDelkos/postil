@@ -4,6 +4,13 @@ import { agentLogo } from "./icons.js";
 
 export const $ = (id) => document.getElementById(id);
 
+// Whether `event`, a key event, belongs to an input method's composition (picking or
+// cancelling a Japanese or Chinese candidate): WebKit sets `isComposing`, and reports the key
+// as 229 while it does.
+export function isComposing(event) {
+  return Boolean(event.isComposing) || event.keyCode === 229;
+}
+
 export function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;

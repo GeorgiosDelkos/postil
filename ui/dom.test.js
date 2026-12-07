@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { actOnSecondClick, latestOnly } from "./dom.js";
+import { actOnSecondClick, isComposing, latestOnly } from "./dom.js";
 
 // A button and its area as plain event targets, and a log of what the helper called.
 function setUp({ withArea }) {
@@ -80,4 +80,11 @@ test("latestOnly sends one body at a time and skips those a newer one replaced",
   failing("x");
   await failing("y");
   assert.deepEqual(sent.slice(-2), ["x", "y"]);
+});
+
+test("a key of an input method's composition is told from a command", () => {
+  assert.equal(isComposing({ isComposing: true, keyCode: 27 }), true);
+  assert.equal(isComposing({ isComposing: false, keyCode: 229 }), true);
+  assert.equal(isComposing({ isComposing: false, keyCode: 27 }), false);
+  assert.equal(isComposing({ keyCode: 13 }), false);
 });
