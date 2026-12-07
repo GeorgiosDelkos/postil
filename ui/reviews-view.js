@@ -25,8 +25,10 @@ import {
   collectReviewRuns,
   collectReviewSummary,
   dragReviewsPane,
+  draftsLeftAfterPost,
   filterReviews,
   fitReviewsPanes,
+  postedButNotRecorded,
   resetReviewsPane,
   stepReviewsPane,
 } from "./reviews-overview.js";
@@ -126,6 +128,9 @@ export function reviewsView({
     prDrafts: new Map(),
     prSubmitting: new Set(),
     prErrors: new Map(),
+    // Pipelines whose review was posted but not recorded by the server: posting again would
+    // post it twice, so Post stays off for them until the page reloads.
+    prPostedUnrecorded: new Set(),
     // Loaded PR diff + manual draft comments keyed by PR number
     prDiffs: new Map(),
   };
@@ -1091,11 +1096,10 @@ export function reviewsView({
           fetch(`api/pr/draft-comments?number=${encodeURIComponent(number)}`),
         ]);
         if (!diffRes.ok) throw new Error(await diffRes.text());
+        // Not read, the saved comments would be replaced by the next one added.
+        const saved = await savedDraftComments(draftRes);
         st.detail = await diffRes.json();
-        if (draftRes.ok) {
-          const saved = await draftRes.json();
-          st.draftComments = Array.isArray(saved) ? saved : [];
-        }
+        st.draftComments = saved;
       } catch (error) {
         st.error = String(error?.message ?? error);
       } finally {
@@ -1107,6 +1111,35 @@ export function reviewsView({
       ui.detailDigest = null;
       render();
     }
+  }
+
+  /** The saved diff comments `response` holds, or an error saying they could not be read. */
+  async function savedDraftComments(response) {
+    if (!response.ok) {
+      const why = (await response.text()) || `HTTP ${response.status}`;
+      throw new Error(`The saved diff comments could not be read: ${why}`);
+    }
+    const saved = await response.json();
+    return Array.isArray(saved) ? saved : [];
+  }
+
+  /**
+   * After a review of `number` was posted: its summary cleared, and the diff comments it sent
+   * taken from the drafts. Any added while it was posted stay.
+   */
+  function clearPosted(draft, number, sent) {
+    draft.summary = "";
+    const diffState = ui.prDiffs.get(number);
+    if (!diffState || sent.length === 0) return;
+    const left = draftsLeftAfterPost(diffState.draftComments, sent);
+    if (left.length > 0) {
+      void persistPrDraftComments(number, left);
+      return;
+    }
+    diffState.draftComments = [];
+    void fetch(`api/pr/draft-comments?number=${encodeURIComponent(number)}`, {
+      method: "DELETE",
+    }).catch(() => {});
   }
 
   async function persistPrDraftComments(number, comments) {
@@ -1168,13 +1201,24 @@ export function reviewsView({
   }
 
   async function submitPrReview(pr) {
-    if (ui.prSubmitting.has(pr.id)) return;
+    if (ui.prSubmitting.has(pr.id) || ui.prPostedUnrecorded.has(pr.id)) return;
     const draft = prDraftFor(pr);
     ui.prSubmitting.add(pr.id);
     ui.prErrors.delete(pr.id);
     ui.detailDigest = null;
     render();
+    try {
+      await postPrReview(pr, draft);
+    } catch (error) {
+      ui.prErrors.set(pr.id, String(error?.message ?? error));
+    } finally {
+      ui.prSubmitting.delete(pr.id);
+      ui.detailDigest = null;
+      render();
+    }
+  }
 
+  async function postPrReview(pr, draft) {
     const comments = [];
     const generalFindings = [];
     for (const finding of pr.findings ?? []) {
@@ -1191,22 +1235,17 @@ export function reviewsView({
     }
     let diffState = ui.prDiffs.get(pr.number);
     if (!diffState) {
-      // Load any persisted manual PR diff comments from disk so they are included even when
-      // submitting without opening the PR Diff section first.
-      try {
-        const res = await fetch(`api/pr/draft-comments?number=${encodeURIComponent(pr.number)}`);
-        if (res.ok) {
-          const saved = await res.json();
-          if (Array.isArray(saved) && saved.length > 0) {
-            diffState = prDiffStateFor(pr.number);
-            diffState.draftComments = saved;
-          }
-        }
-      } catch {
-        // Ignore; proceed with in-memory comments.
+      // The saved manual diff comments go with the review though the diff was never opened.
+      // Not read, the review is not posted: it would go without them.
+      const res = await fetch(`api/pr/draft-comments?number=${encodeURIComponent(pr.number)}`);
+      const saved = await savedDraftComments(res);
+      if (saved.length > 0) {
+        diffState = prDiffStateFor(pr.number);
+        diffState.draftComments = saved;
       }
     }
-    for (const c of diffState?.draftComments ?? []) {
+    const sent = [...(diffState?.draftComments ?? [])];
+    for (const c of sent) {
       comments.push({
         path: c.path,
         line: c.line,
@@ -1224,40 +1263,34 @@ export function reviewsView({
       finalBody = finalBody ? `${finalBody}\n\n${section}` : section;
     }
 
-    try {
-      const response = await fetch("api/pr/submit-review", {
-        method: "POST",
-        body: JSON.stringify({
-          pipeline: pr.id,
-          number: pr.number,
-          verdict: draft.verdict,
-          body: finalBody,
-          comments,
-        }),
-      });
-      if (!response.ok) throw new Error(await response.text());
-      const outcome = await response.json().catch(() => null);
-      draft.summary = "";
-      if (diffState?.draftComments?.length) {
-        diffState.draftComments = [];
-        void fetch(`api/pr/draft-comments?number=${encodeURIComponent(pr.number)}`, {
-          method: "DELETE",
-        }).catch(() => {});
+    const response = await fetch("api/pr/submit-review", {
+      method: "POST",
+      body: JSON.stringify({
+        pipeline: pr.id,
+        number: pr.number,
+        verdict: draft.verdict,
+        body: finalBody,
+        comments,
+      }),
+    });
+    if (!response.ok) {
+      const message = await response.text();
+      if (postedButNotRecorded(response.status, message)) {
+        // On GitHub already: posting again would post it twice.
+        ui.prPostedUnrecorded.add(pr.id);
+        clearPosted(draft, pr.number, sent);
       }
-      const inlineCount = outcome?.inlinePosted ?? comments.length;
-      const foldedCount = outcome?.foldedIntoBody ?? 0;
-      const detail =
-        foldedCount > 0
-          ? `${inlineCount} inline, ${foldedCount} folded into body`
-          : `${inlineCount} inline comments`;
-      onPrSubmitted(`Submitted review to PR #${pr.number} (${detail}).`);
-    } catch (error) {
-      ui.prErrors.set(pr.id, String(error?.message ?? error));
-    } finally {
-      ui.prSubmitting.delete(pr.id);
-      ui.detailDigest = null;
-      render();
+      throw new Error(message || `HTTP ${response.status}`);
     }
+    const outcome = await response.json().catch(() => null);
+    clearPosted(draft, pr.number, sent);
+    const inlineCount = outcome?.inlinePosted ?? comments.length;
+    const foldedCount = outcome?.foldedIntoBody ?? 0;
+    const detail =
+      foldedCount > 0
+        ? `${inlineCount} inline, ${foldedCount} folded into body`
+        : `${inlineCount} inline comments`;
+    onPrSubmitted(`Submitted review to PR #${pr.number} (${detail}).`);
   }
 
   function renderPrDiffSection(pr, diffState) {
@@ -1661,11 +1694,12 @@ export function reviewsView({
     }
     const postBtn = el("button", "button primary hub-icon-btn");
     postBtn.type = "button";
-    postBtn.disabled = submitting;
-    postBtn.append(
-      el("span", "", submitting ? "Posting…" : `Post Review to PR #${pr.number}`),
-      uiIcon("arrowRight"),
-    );
+    const posted = ui.prPostedUnrecorded.has(pr.id);
+    postBtn.disabled = submitting || posted;
+    let postLabel = `Post Review to PR #${pr.number}`;
+    if (submitting) postLabel = "Posting…";
+    else if (posted) postLabel = `Posted to PR #${pr.number}`;
+    postBtn.append(el("span", "", postLabel), uiIcon("arrowRight"));
     postBtn.addEventListener("click", () => void submitPrReview(pr));
     foot.append(postBtn);
 

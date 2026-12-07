@@ -1429,19 +1429,25 @@ export function runsView({
     st.checksOpen = true;
     st.checksLoading = true;
     st.checksError = null;
+    // Only the latest load's answer counts: one asked before a hide and show may end later.
+    const seq = (st.checksSeq = (st.checksSeq ?? 0) + 1);
     ui.detailDigest = null;
     render();
+    let checks;
+    let checksError = null;
     try {
       const res = await fetch(`api/pr/checks?target=${encodeURIComponent(prUrl)}`);
       if (!res.ok) throw new Error(await res.text());
-      st.checks = await res.json();
+      checks = await res.json();
     } catch (error) {
-      st.checksError = String(error?.message ?? error);
-    } finally {
-      st.checksLoading = false;
-      ui.detailDigest = null;
-      render();
+      checksError = String(error?.message ?? error);
     }
+    if (seq !== st.checksSeq) return;
+    if (checksError === null) st.checks = checks;
+    st.checksError = checksError;
+    st.checksLoading = false;
+    ui.detailDigest = null;
+    render();
   }
 
   async function toggleThreadComments(threadId, prNumber) {
@@ -1455,20 +1461,29 @@ export function runsView({
     st.commentsOpen = true;
     st.commentsLoading = true;
     st.commentsError = null;
+    // As for the checks: a late answer to an earlier load must not replace the comments, nor
+    // the selection the engineer made of them.
+    const seq = (st.commentsSeq = (st.commentsSeq ?? 0) + 1);
     ui.detailDigest = null;
     render();
+    let comments;
+    let commentsError = null;
     try {
       const res = await fetch(`api/pr/comments?number=${encodeURIComponent(prNumber)}`);
       if (!res.ok) throw new Error(await res.text());
-      st.comments = await res.json();
-      st.selectedComments = new Set((st.comments ?? []).map((c) => c.id));
+      comments = await res.json();
     } catch (error) {
-      st.commentsError = String(error?.message ?? error);
-    } finally {
-      st.commentsLoading = false;
-      ui.detailDigest = null;
-      render();
+      commentsError = String(error?.message ?? error);
     }
+    if (seq !== st.commentsSeq) return;
+    if (commentsError === null) {
+      st.comments = comments;
+      st.selectedComments = new Set((comments ?? []).map((c) => c.id));
+    }
+    st.commentsError = commentsError;
+    st.commentsLoading = false;
+    ui.detailDigest = null;
+    render();
   }
 
   async function runThreadPrAction(threadId, route, payload) {

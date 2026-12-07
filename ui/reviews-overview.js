@@ -59,6 +59,22 @@ export function collectReviewRuns({ knownViews = [] }) {
   return items;
 }
 
+/**
+ * Whether a failed review post (its HTTP `status` and `message`) says the review was posted
+ * but not recorded: it is on GitHub, and posting again would post it twice.
+ */
+export function postedButNotRecorded(status, message) {
+  return status === 500 && String(message ?? "").includes("do not send it again");
+}
+
+/**
+ * The diff comments still to send after a post that sent `sent`: those added while it was
+ * posted. The same objects, so two comments alike are told apart.
+ */
+export function draftsLeftAfterPost(current = [], sent = []) {
+  return current.filter((comment) => !sent.includes(comment));
+}
+
 export function collectPrPipelines(pipelines = []) {
   return pipelines.filter((p) => p.kind === "pullRequest");
 }

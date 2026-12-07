@@ -263,11 +263,6 @@ const PAGE: &[(&str, &str, &[u8])] = &[
         include_bytes!("../ui/plan-gate.js"),
     ),
     (
-        "/pr-review.js",
-        "text/javascript",
-        include_bytes!("../ui/pr-review.js"),
-    ),
-    (
         "/runs-overview.js",
         "text/javascript",
         include_bytes!("../ui/runs-overview.js"),
