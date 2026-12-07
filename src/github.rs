@@ -693,7 +693,8 @@ pub(crate) fn run_failed_log(
         return Err(Error::BadRequest(format!("invalid run_id {run_id:?}")));
     }
     let args = ["run", "view", trimmed, "--log-failed"];
-    let raw = run(program, dir, search_path, &args, None)?;
+    // Only its end is kept, so a log past what `gh` output may hold still gives that end.
+    let raw = run_keeping(program, dir, search_path, &args, None, Keep::Tail)?;
     if raw.len() <= MAX_CHECK_LOG_BYTES {
         return Ok(raw);
     }
@@ -1485,13 +1486,38 @@ fn summarize_checks(rollup: Option<&Value>) -> String {
 }
 
 /// Runs `gh` with `args` in `dir`, writing `input` to its standard input, bounded to `GH_TIMEOUT`,
-/// and returns what it printed.
+/// and returns what it printed: an error past [`MAX_GH_OUTPUT`] ([`Keep::Head`]).
 fn run(
     program: &Path,
     dir: &Path,
     search_path: &OsStr,
     args: &[&str],
     input: Option<&str>,
+) -> Result<String> {
+    run_keeping(program, dir, search_path, args, input, Keep::Head)
+}
+
+/// What [`run_keeping`] makes of output past [`MAX_GH_OUTPUT`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    /// An error: a diff or a JSON list cut short reads as whole, or fails to parse.
+    Head,
+    /// Its last [`MAX_GH_OUTPUT`] bytes: a log, whose errors are at its end.
+    Tail,
+}
+
+/// [`run`], keeping of output past [`MAX_GH_OUTPUT`] what `keep` says.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "`run`'s five, and what to keep of a long output"
+)]
+fn run_keeping(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    args: &[&str],
+    input: Option<&str>,
+    keep: Keep,
 ) -> Result<String> {
     let command_line = format!("gh {}", args[..args.len().min(2)].join(" "));
     let failed = |message: String| Error::GitHub {
@@ -1528,8 +1554,8 @@ fn run(
     }
 
     let deadline = Instant::now() + GH_TIMEOUT;
-    let stdout_rx = read_pipe(child.stdout.take());
-    let stderr_rx = read_pipe(child.stderr.take());
+    let stdout_rx = read_pipe(child.stdout.take(), keep);
+    let stderr_rx = read_pipe(child.stderr.take(), Keep::Head);
     let stdout = recv_before(&stdout_rx, deadline);
     let stderr = stdout
         .as_ref()
@@ -1544,9 +1570,7 @@ fn run(
         )));
     };
     let status = child.wait().map_err(|error| failed(error.to_string()))?;
-    if cut {
-        // A diff or a JSON list cut short reads as whole or fails to parse, and a log cut
-        // short loses its end, where the errors are: none of them is worth returning.
+    if cut && keep == Keep::Head {
         return Err(failed(format!(
             "it printed more than {} MiB",
             MAX_GH_OUTPUT / (1024 * 1024)
@@ -1566,23 +1590,59 @@ fn run(
     Ok(stdout)
 }
 
-/// Reads `pipe` to its end on a thread of its own and sends the first [`MAX_GH_OUTPUT`] bytes,
-/// and whether there were more, which are read and dropped so `gh` is never stuck writing.
-fn read_pipe(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<(String, bool)> {
+/// Reads `pipe` to its end on a thread of its own and sends [`MAX_GH_OUTPUT`] bytes of it, the
+/// first or the last as `keep` says, and whether there were more. The rest is read and dropped
+/// so `gh` is never stuck writing.
+fn read_pipe(
+    pipe: Option<impl Read + Send + 'static>,
+    keep: Keep,
+) -> mpsc::Receiver<(String, bool)> {
     let (tx, rx) = mpsc::sync_channel(1);
     if let Some(mut pipe) = pipe {
         drop(
             std::thread::Builder::new()
                 .name("gh-output".to_owned())
                 .spawn(move || {
-                    let mut bytes = Vec::new();
-                    drop((&mut pipe).take(MAX_GH_OUTPUT).read_to_end(&mut bytes));
-                    let more = io::copy(&mut pipe, &mut io::sink()).is_ok_and(|rest| rest > 0);
+                    let (bytes, more) = match keep {
+                        Keep::Head => {
+                            let mut bytes = Vec::new();
+                            drop((&mut pipe).take(MAX_GH_OUTPUT).read_to_end(&mut bytes));
+                            let rest = io::copy(&mut pipe, &mut io::sink());
+                            (bytes, rest.is_ok_and(|rest| rest > 0))
+                        }
+                        Keep::Tail => read_tail(&mut pipe),
+                    };
                     drop(tx.send((String::from_utf8_lossy(&bytes).into_owned(), more)));
                 }),
         );
     }
     rx
+}
+
+/// The last [`MAX_GH_OUTPUT`] bytes of `pipe`, read to its end, and whether there were more.
+/// Up to twice that is held before the front is let go, so each byte is moved at most once.
+fn read_tail(pipe: &mut impl Read) -> (Vec<u8>, bool) {
+    let max = usize::try_from(MAX_GH_OUTPUT).unwrap_or(usize::MAX);
+    let mut bytes = Vec::new();
+    let mut chunk = vec![0; 64 * 1024];
+    let mut more = false;
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+        if bytes.len() > max.saturating_mul(2) {
+            bytes.drain(..bytes.len() - max);
+            more = true;
+        }
+    }
+    if bytes.len() > max {
+        bytes.drain(..bytes.len() - max);
+        more = true;
+    }
+    (bytes, more)
 }
 
 fn recv_before<T>(rx: &mpsc::Receiver<T>, deadline: Instant) -> Option<T> {
@@ -1988,6 +2048,30 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
         );
         assert!(log.ends_with("the error at the end\n"));
         assert!(log.len() <= MAX_CHECK_LOG_BYTES + 30);
+
+        // Past what any `gh` output may hold, the end is still there.
+        let size = usize::try_from(MAX_GH_OUTPUT).unwrap() * 2 + 7;
+        let huge = format!("{}the error at the end\n", "a".repeat(size));
+        gh.answer("run-view", &huge, "", 0);
+        let log = run_failed_log(&gh.program(), gh.dir(), search(), "7").unwrap();
+        assert!(log.starts_with("... (log truncated) ...\n"));
+        assert!(log.ends_with("aaathe error at the end\n"));
+    }
+
+    #[test]
+    fn a_tail_read_keeps_the_last_bytes_and_says_whether_there_were_more() {
+        let max = usize::try_from(MAX_GH_OUTPUT).unwrap();
+        let (short, more) = read_tail(&mut &b"abc"[..]);
+        assert_eq!((short.as_slice(), more), (&b"abc"[..], false));
+        let exact = vec![b'x'; max];
+        let (bytes, more) = read_tail(&mut exact.as_slice());
+        assert_eq!((bytes.len(), more), (max, false));
+        let mut long = vec![b'x'; max * 2 + 5];
+        long.extend_from_slice(b"end");
+        let (bytes, more) = read_tail(&mut long.as_slice());
+        assert_eq!(bytes.len(), max);
+        assert!(more);
+        assert!(bytes.ends_with(b"xend"));
     }
 
     #[test]

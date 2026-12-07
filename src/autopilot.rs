@@ -103,11 +103,17 @@ pub(crate) struct PendingAutopilot {
 }
 
 /// Whether a deferred plan still applies to `now`, the Hub's current copy of its item: the same
-/// revision, and for a CI fix, checks that still fail (a rerun can pass with no new commit).
+/// revision. A CI fix goes by the commit instead, with checks that still fail (a rerun can pass
+/// with no new commit): a comment or a label moves the revision on but leaves CI failing, and
+/// no new `PrCiFailed` would come to plan it again.
 pub(crate) fn pending_still_applies(pending: &PendingAutopilot, now: &HubItem) -> bool {
-    now.revision == pending.item.revision
-        && (pending.plan.rule != AutopilotRule::FixFailingCi
-            || now.checks_state.as_deref() == Some("failing"))
+    if pending.plan.rule == AutopilotRule::FixFailingCi {
+        now.head_oid.is_some()
+            && now.head_oid == pending.item.head_oid
+            && now.checks_state.as_deref() == Some("failing")
+    } else {
+        now.revision == pending.item.revision
+    }
 }
 
 /// Concrete pipeline launch planned by [`evaluate_event`].
@@ -1053,6 +1059,7 @@ mod tests {
     fn a_deferred_plan_applies_while_its_revision_stands_and_a_ci_fix_while_ci_fails() {
         let mut pr = sample_pr("alice", &[], false);
         pr.checks_state = Some("failing".to_owned());
+        pr.head_oid = Some("abc".to_owned());
         let pending = |rule| PendingAutopilot {
             item: pr.clone(),
             plan: plan(rule),
@@ -1069,10 +1076,22 @@ mod tests {
             "a review still applies"
         );
         assert!(!pending_still_applies(&fix, &passing), "a rerun passed");
-        let mut pushed = pr.clone();
-        pushed.revision = format!("{}-new", pr.revision);
+        // A comment moves the revision on, not the commit: the review is planned again, the
+        // CI fix still stands, as no new failure would plan it.
+        let mut commented = pr.clone();
+        commented.revision = format!("{}-new", pr.revision);
+        assert!(!pending_still_applies(&review, &commented));
+        assert!(pending_still_applies(&fix, &commented));
+        let mut pushed = commented.clone();
+        pushed.head_oid = Some("def".to_owned());
         assert!(!pending_still_applies(&review, &pushed));
-        assert!(!pending_still_applies(&fix, &pushed));
+        assert!(
+            !pending_still_applies(&fix, &pushed),
+            "its own failure comes"
+        );
+        let mut unknown = pr.clone();
+        unknown.head_oid = None;
+        assert!(!pending_still_applies(&fix, &unknown));
     }
 
     #[test]

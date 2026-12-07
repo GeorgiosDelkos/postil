@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -344,6 +344,11 @@ fn owner_lock_file(file: &Path, pid: u32) -> PathBuf {
         .join(format!("{pid}.lock"))
 }
 
+/// How many times [`hold_owner_lock`] asks for the lock, and how long it waits between asks
+/// found held: another window's probe ([`other_owner_alive`]) holds it only as it looks.
+const OWNER_LOCK_TRIES: usize = 10;
+const OWNER_LOCK_RETRY: Duration = Duration::from_millis(5);
+
 /// This process's owner lock for the pipelines in `file` ([`owner_lock_file`]), held until it
 /// is dropped, which removes it. `None` when it cannot be taken: pipelines this process starts
 /// then read as interrupted to other windows, which is the safe side.
@@ -357,14 +362,23 @@ pub(super) fn hold_owner_lock(file: &Path) -> Option<OwnerLock> {
     // ([`other_owner_alive`]): between this open and the lock, it may remove the very file
     // opened here, and a lock on a file no longer at `path` would read as no owner at all. So
     // the lock counts only once `path` still names the file it is on; else it is taken again.
-    for _ in 0..3 {
+    // That probe also holds the lock for a moment as it looks: found held, it is asked for
+    // again shortly, as the probe lets it go at once.
+    for _ in 0..OWNER_LOCK_TRIES {
         let held = fs::File::options()
             .create(true)
             .write(true)
             .truncate(false)
             .open(&path)
             .ok()?;
-        held.try_lock().ok()?;
+        match held.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => {
+                std::thread::sleep(OWNER_LOCK_RETRY);
+                continue;
+            }
+            Err(fs::TryLockError::Error(_)) => return None,
+        }
         let (Ok(locked), Ok(named)) = (held.metadata(), fs::metadata(&path)) else {
             continue;
         };
@@ -584,6 +598,8 @@ fn save_pipelines(file: &Path, map: &mut HashMap<String, PipelineRun>) {
 ///   process moved it on (finished it, say) and then quit. One this process ended itself (a
 ///   discard, or marking it interrupted when it loaded the file) is no longer active, and is
 ///   kept as `map` has it.
+///
+/// The save then takes the file's copies into `map` as well.
 fn theirs_on_disk(
     file: &Path,
     map: &HashMap<String, PipelineRun>,
@@ -669,6 +685,18 @@ fn save_pipelines_dropping(file: &Path, map: &mut HashMap<String, PipelineRun>, 
         for id in &pruned {
             drop(fs::remove_file(pipeline_diff_file(file, id)));
             map.remove(id);
+        }
+    }
+    // The file's copy, preferred to `map`'s, is the one to go by here too: a pipeline another
+    // window finished must not stay running in this one's checks until it reopens. The diff
+    // is not in the file, and is the same for both.
+    for theirs in on_disk {
+        if let Some(mine) = map.get_mut(&theirs.id) {
+            let diff = mine.pr_diff.take();
+            *mine = theirs;
+            if mine.pr_diff.is_none() {
+                mine.pr_diff = diff;
+            }
         }
     }
 }
@@ -1544,6 +1572,9 @@ impl Runner {
                             request.number
                         ))
                     })?;
+                // Its owner, another window still open, keeps its record: one sent from here
+                // would be dropped by that window's next save, and the review sent twice.
+                self.refuse_if_held_elsewhere(pipeline)?;
                 (pipeline.head_oid.clone(), pipeline.pr_diff.clone())
             }
         };
@@ -2420,7 +2451,7 @@ mod tests {
         let mut stale = running("R2", alive);
         stale.current_stage = 1;
         ours.insert("R1".to_owned(), mine.clone());
-        ours.insert("R2".to_owned(), stale);
+        ours.insert("R2".to_owned(), stale.clone());
         let mut moved_on = running("R2", alive);
         moved_on.current_stage = 3;
         let started = running("R3", alive);
@@ -2438,9 +2469,11 @@ mod tests {
             "this process's own copy wins"
         );
         assert_eq!(stage("R2"), 3, "the live owner's copy is not rolled back");
+        assert_eq!(ours["R2"].current_stage, 3, "and is this map's from now on");
 
-        // Once the other process is gone, this one's view of R2 is still the stale one it
-        // loaded, still active: the file's, as the owner left it, stays.
+        // Once the other process is gone, a view of R2 taken before it moved R2 on (a map
+        // not saved since), still active: the file's, as the owner left it, stays.
+        ours.insert("R2".to_owned(), stale);
         release(held, &file, alive);
         save_pipelines(&file, &mut ours);
         let saved = read_pipelines_summary(&file);
@@ -2454,10 +2487,11 @@ mod tests {
 
         // One this process ended itself (a discard, say) is written as it has it.
         ours.get_mut("R2").unwrap().status = PipelineStatus::Stopped;
+        ours.get_mut("R2").unwrap().current_stage = 2;
         save_pipelines(&file, &mut ours);
         let saved = read_pipelines_summary(&file);
         let r2 = saved.iter().find(|p| p.id == "R2").unwrap();
-        assert_eq!((r2.status, r2.current_stage), (PipelineStatus::Stopped, 1));
+        assert_eq!((r2.status, r2.current_stage), (PipelineStatus::Stopped, 2));
 
         // One this process owns that this map no longer holds may be another runner's of this
         // process (one closing as the next opens the repository): the save keeps it.
@@ -2482,6 +2516,57 @@ mod tests {
         other_runner.remove("R1");
         save_pipelines(&file, &mut other_runner);
         assert!(read_pipelines_summary(&file).iter().any(|p| p.id == "R4"));
+    }
+
+    /// A pipeline another live window runs, finished there since this map was loaded, is
+    /// taken as finished here too once a save reads the file: not left running in this map's
+    /// checks until the project reopens. Its diff, not in the file, is kept.
+    #[test]
+    fn a_save_takes_in_what_another_window_made_of_its_pipelines() {
+        let dir = TempDir::new("pipeline-adopt-theirs");
+        let file = dir.path().join("postil/pipelines.json");
+        let alive = std::process::id() + 6;
+        let lock_path = owner_lock_file(&file, alive);
+        fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+        let held = fs::File::create(&lock_path).unwrap();
+        held.try_lock().unwrap();
+        let mut running = sample("R1", WorkKind::PullRequest, PipelineStatus::Running, &HARD);
+        running.owner_pid = Some(alive);
+        let mut done = running.clone();
+        done.status = PipelineStatus::Completed;
+        write_file(&file, &[done]);
+        running.pr_diff = Some(Arc::from("diff --git a/x b/x\n"));
+        let mut map = HashMap::from([("R1".to_owned(), running)]);
+
+        save_pipelines(&file, &mut map);
+        assert_eq!(map["R1"].status, PipelineStatus::Completed);
+        assert_eq!(map["R1"].pr_diff.as_deref(), Some("diff --git a/x b/x\n"));
+        assert_eq!(
+            read_pipelines_summary(&file)[0].status,
+            PipelineStatus::Completed
+        );
+        drop(held);
+    }
+
+    /// Another window's probe holds the owner lock only as it looks: a claim made meanwhile
+    /// asks again rather than give up and own pipelines with no lock to show for it.
+    #[test]
+    fn the_owner_lock_is_asked_for_again_while_a_probe_holds_it() {
+        let dir = TempDir::new("pipeline-owner-probe");
+        let file = dir.path().join("postil").join("pipelines.json");
+        let path = owner_lock_file(&file, std::process::id());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let probe = fs::File::create(&path).unwrap();
+        probe.try_lock().unwrap();
+        let looking = std::thread::spawn(move || {
+            std::thread::sleep(OWNER_LOCK_RETRY * 2);
+            drop(probe);
+        });
+        let held = hold_owner_lock(&file);
+        looking.join().unwrap();
+        assert!(held.is_some(), "taken once the probe let it go");
+        drop(held);
+        assert!(!path.exists());
     }
 
     /// Two runners of one process on one repository (one closed but not yet dropped, and the
@@ -2545,6 +2630,14 @@ mod tests {
         let mut failed = sample("R2", WorkKind::Issue, PipelineStatus::Failed, &HARD);
         failed.owner_pid = Some(alive);
         insert(&runner, failed);
+        let mut review = sample(
+            "R3",
+            WorkKind::PullRequest,
+            PipelineStatus::Completed,
+            &HARD,
+        );
+        review.owner_pid = Some(alive);
+        insert(&runner, review);
 
         let errors = [
             runner
@@ -2562,6 +2655,16 @@ mod tests {
                 .unwrap_err(),
             runner.retry_pipeline("R2").unwrap_err(),
             runner.discard_pipeline("R1").unwrap_err(),
+            // Refused before anything goes to GitHub: that window keeps the review's record.
+            runner
+                .submit_pr_review(&SubmitPrReviewRequest {
+                    pipeline: Some("R3".to_owned()),
+                    number: 7,
+                    verdict: PrReviewVerdict::Comment,
+                    body: "Looks fine.".to_owned(),
+                    comments: Vec::new(),
+                })
+                .unwrap_err(),
         ];
         for error in errors {
             assert!(

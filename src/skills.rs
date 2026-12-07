@@ -297,10 +297,19 @@ pub(crate) fn apply_to_prompt(
     }
 }
 
+/// Whether `paragraph` is one [`directive`] wrote: one line, opening with
+/// [`DIRECTIVE_PREFIX`] and closing on the format it points to ("... below."). An engineer's
+/// own text that happens to open the same way ("Agent skills: which apply?") is not.
+fn is_directive(paragraph: &str) -> bool {
+    paragraph.starts_with(DIRECTIVE_PREFIX)
+        && paragraph.ends_with(" below.")
+        && !paragraph.contains('\n')
+}
+
 /// Strips a leading `Agent skills: ...\n\n` paragraph if present (used by `notes_asked`).
 pub(crate) fn strip_directive(text: &str) -> &str {
-    if text.starts_with(DIRECTIVE_PREFIX)
-        && let Some(pos) = text.find("\n\n")
+    if let Some(pos) = text.find("\n\n")
+        && is_directive(&text[..pos])
     {
         return &text[pos + 2..];
     }
@@ -328,8 +337,9 @@ pub(crate) fn remove_directive(prompt: &str) -> String {
         .into_iter()
         .find_map(|start| {
             let rest = &prompt[start..];
-            let end = start + rest.find("\n\n")? + 2;
-            let placed_here = rest.starts_with(DIRECTIVE_PREFIX)
+            let len = rest.find("\n\n")?;
+            let end = start + len + 2;
+            let placed_here = is_directive(&rest[..len])
                 && (start == slot || insertion_offset(&prompt[end..]) == 0);
             placed_here.then(|| format!("{}{}", &prompt[..start], &prompt[end..]))
         })
@@ -344,16 +354,51 @@ mod tests {
 
     #[test]
     fn a_directive_on_a_prompt_with_no_blank_line_is_replaced_not_doubled() {
-        let first = attach_to_prompt("Fix the typo.", "Agent skills: use /a.");
-        assert_eq!(first, "Agent skills: use /a.\n\nFix the typo.");
+        let a = "Agent skills: use /a, as asked below.";
+        let b = "Agent skills: use /b, as asked below.";
+        let first = attach_to_prompt("Fix the typo.", a);
+        assert_eq!(first, format!("{a}\n\nFix the typo."));
         assert_eq!(remove_directive(&first), "Fix the typo.");
-        let replaced = replace_directive(&first, Some("Agent skills: use /b."));
-        assert_eq!(replaced, "Agent skills: use /b.\n\nFix the typo.");
+        let replaced = replace_directive(&first, Some(b));
+        assert_eq!(replaced, format!("{b}\n\nFix the typo."));
+        assert_eq!(strip_directive(&replaced), "Fix the typo.");
 
-        // The engineer's own words that happen to start so, in a prompt with a slot after
-        // its first paragraph, stay.
+        // The engineer's own words that happen to start so stay: in a prompt with a slot after
+        // its first paragraph, and in one whose only blank line follows them.
         let own = "Agent skills: are what I mean.\n\nRole line\n\nbody";
         assert_eq!(remove_directive(own), own);
+        let asked = "Agent skills: which ones apply here?\n\nList them.";
+        assert_eq!(remove_directive(asked), asked);
+        assert_eq!(strip_directive(asked), asked);
+        // Nor is a paragraph of several lines one Postil wrote.
+        let lines = "Agent skills: first\nthen as below.\n\nList them.";
+        assert_eq!(remove_directive(lines), lines);
+    }
+
+    #[test]
+    fn every_directive_written_is_recognized_as_one() {
+        let available = [cmd("code-review"), cmd("simplify"), cmd("plan")];
+        let mut written_any = 0;
+        for agent in ["Claude", "Codex"] {
+            for task in [
+                SkillTask::IssuePlan,
+                SkillTask::IssueImplement,
+                SkillTask::Implement,
+                SkillTask::PrReview,
+                SkillTask::Review,
+            ] {
+                for access in [SkillAccess::ReadOnly, SkillAccess::ReadWrite] {
+                    if let Some(written) = directive(agent, task, access, Some(&available)) {
+                        assert!(is_directive(&written), "{written}");
+                        written_any += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            written_any >= 5,
+            "only {written_any} directives were written"
+        );
     }
 
     fn cmd(name: &str) -> AvailableCommand {
