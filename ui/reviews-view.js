@@ -29,6 +29,7 @@ import {
   filterReviews,
   fitReviewsPanes,
   postedButNotRecorded,
+  pruneStale,
   resetReviewsPane,
   stepReviewsPane,
 } from "./reviews-overview.js";
@@ -358,6 +359,7 @@ export function reviewsView({
     if (!ui.shown) return;
     ensureShell();
     const data = gatherData();
+    forgetGonePrs(data.prPipelines);
     const filtered = filterReviews({
       notes: data.notes,
       statusOf: data.statusOf,
@@ -371,6 +373,15 @@ export function reviewsView({
 
     renderListPane(data, filtered);
     renderDetailPane(data);
+  }
+
+  /** Lets go of what was kept for pull request reviews no longer listed. */
+  function forgetGonePrs(prPipelines) {
+    const ids = new Set(prPipelines.map((p) => p.id));
+    const numbers = new Set(prPipelines.map((p) => p.number));
+    pruneStale(ui.prDrafts, ids, (draft) => Boolean(draft.summary?.trim()));
+    pruneStale(ui.prDiffs, numbers, (diff) => diff.loading || Boolean(diff.composer?.text?.trim()));
+    pruneStale(ui.prErrors, ids);
   }
 
   function selectItem(kind, id) {

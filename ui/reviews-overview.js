@@ -75,6 +75,17 @@ export function draftsLeftAfterPost(current = [], sent = []) {
   return current.filter((comment) => !sent.includes(comment));
 }
 
+/**
+ * Drops from `map` each entry whose key is not in `live` (a pipeline or pull request gone)
+ * unless `keep` says it holds what the engineer wrote: a page open all day must not keep
+ * every diff it loaded.
+ */
+export function pruneStale(map, live, keep = () => false) {
+  for (const [key, value] of map) {
+    if (!live.has(key) && !keep(value)) map.delete(key);
+  }
+}
+
 export function collectPrPipelines(pipelines = []) {
   return pipelines.filter((p) => p.kind === "pullRequest");
 }
