@@ -1,4 +1,4 @@
-// Run with `node --test ui/` (Node's built-in runner: the page has no npm packages).
+// Run with `node --test 'ui/*.test.js'` (Node's built-in runner: the page has no npm packages).
 // `cargo test` runs it too, through tests/page_logic.rs.
 
 import assert from "node:assert/strict";

@@ -1,4 +1,4 @@
-//! The forced update (docs/review-assist.md, "The forced update"; docs/review-assist-plan.md,
+//! The forced update (docs/review-assist.md, "Forced update when the architecture changes"; docs/review-assist-plan.md,
 //! 8.7): on each page refresh, [`check_head`] compares `checked`, the commit the Architecture
 //! was last compared with, with `HEAD`, and says whether an Update of the Architecture must
 //! start.

@@ -24,7 +24,8 @@ pub(crate) fn available(path: &Path) -> io::Result<u64> {
     let url = NSURL::from_file_path(path)
         .ok_or_else(|| io::Error::other(format!("{} cannot be made a file URL", path.display())))?;
     // The keys' values are their names (checked with Swift on macOS 27.2): reading the
-    // framework's constants takes `unsafe`, which the crate denies outside `clone.rs`.
+    // framework's constants takes `unsafe`, which the crate denies outside `clone.rs`
+    // and `dictation.rs`.
     let keys = [
         NSString::from_str("NSURLVolumeAvailableCapacityForImportantUsageKey"),
         NSString::from_str("NSURLVolumeAvailableCapacityKey"),

@@ -157,6 +157,7 @@ pub(crate) struct ElicitationCapabilities {
 #[derive(Debug, Serialize)]
 pub(crate) struct Empty {}
 
+/// The file reads and writes the client offers the agent (`initialize`).
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FsCapabilities {
@@ -203,6 +204,7 @@ pub(crate) struct EnvVariable {
     pub(crate) value: String,
 }
 
+/// The answer to `session/new`: the session and the models it offers.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NewSessionResult {
@@ -357,6 +359,7 @@ pub(crate) struct PromptParams<'a> {
     pub(crate) prompt: &'a [ContentBlock],
 }
 
+/// The answer to `session/prompt`, when the turn ends.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PromptResult {
@@ -439,6 +442,7 @@ fn u64_lenient(val: &Value) -> Option<u64> {
     clippy::struct_field_names,
     reason = "the fields are named as the protocol names them"
 )]
+/// The token counts of a turn, in a `session/prompt` answer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PromptUsage {
@@ -590,6 +594,7 @@ pub(crate) struct AvailableCommand {
     clippy::struct_field_names,
     reason = "the fields are named as the protocol names them"
 )]
+/// A `tool_call` session update: a tool the agent started.
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 #[serde(rename_all = "camelCase")]
@@ -627,6 +632,7 @@ pub(crate) struct ToolCallUpdate {
     pub(crate) raw_output: Option<Value>,
 }
 
+/// What a tool call does, as the agent classes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ToolKind {
@@ -645,6 +651,7 @@ pub(crate) enum ToolKind {
     Other,
 }
 
+/// Where a tool call is: pending, in progress, completed or failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ToolCallStatus {
@@ -687,6 +694,7 @@ pub(crate) struct Location {
     pub(crate) line: Option<u32>,
 }
 
+/// A step of a `plan` session update.
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 pub(crate) struct PlanEntry {
@@ -694,6 +702,7 @@ pub(crate) struct PlanEntry {
     pub(crate) status: PlanEntryStatus,
 }
 
+/// Where a plan step is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PlanEntryStatus {
@@ -722,6 +731,7 @@ pub(crate) struct PermissionOption {
     pub(crate) kind: PermissionKind,
 }
 
+/// What an answer to a permission request does: allow or reject, once or always.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PermissionKind {
@@ -774,6 +784,7 @@ pub(crate) struct PermissionResult<'a> {
     pub(crate) outcome: PermissionOutcome<'a>,
 }
 
+/// The client's answer to `session/request_permission`.
 #[derive(Debug, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub(crate) enum PermissionOutcome<'a> {

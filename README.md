@@ -41,7 +41,7 @@ line directly).
 1. **Open** a repository: `postil .`, the Open Folder dialog, a recent project, or a folder
    dropped on the window. A folder that is not a repository is offered `git init`.
 2. **Read** the code: a file tree, a fuzzy finder, and a code pane with syntax colors for Rust,
-   JavaScript, TypeScript, Python, Go, JSON and TOML.
+   JavaScript, TypeScript, Python, Go, JSON, TOML and shell (Bash).
 3. **Note** a line range: select lines and press `c` (or right-click, Add note), type, and
    press `Cmd-Enter`. A note keeps the text of its lines, so it follows that text when the file
    changes. For a note on a whole file or folder, right-click it in the file tree and choose
@@ -243,7 +243,8 @@ runs CI's lints (rustfmt, clippy, rustdoc, oxlint, oxfmt) on every commit from
 
 The Rust tests run end to end: they drive the app's HTTP routes against real git repositories
 in temporary directories and a fake ACP agent (`tests/fake-agent.mjs`) over real pipes. One
-test runs a real agent when `POSTIL_REAL_AGENT` is set.
+ignored test runs a real agent:
+`POSTIL_REAL_AGENT='<command>' cargo test real_agent -- --ignored`.
 
 The window itself (the event loop, the webview, the menu bar) is built only on the main thread
 of a logged-in macOS session, which `cargo test` does not run tests on. `tests/window.rs` opens
@@ -306,7 +307,7 @@ Read it before a change of any size.
 | `src/acp.rs`, `src/acp/` | The ACP client: starting an agent, prompts, permissions, questions |
 | `src/run.rs`, `src/run/` | Runs: sending notes, the run log, follow-ups, snapshots          |
 | `src/thread.rs`        | Threads: their worktrees, branches, record, Apply and Discard      |
-| `src/clone.rs`         | Copy-on-write clones of build folders (the one `unsafe` call)      |
+| `src/clone.rs`         | Copy-on-write clones of build folders (one of two `unsafe` modules) |
 | `src/review.rs`        | Review chains: prompts and findings                                |
 | `src/notes.rs`         | Notes and `review.json`                                            |
 | `src/repo.rs`          | git: the file list, snapshots, diffs                               |

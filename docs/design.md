@@ -185,7 +185,6 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/main.rs` | Argument parsing; calls the library. |
 | `src/shell.rs` | The window, the webview, the event loop, and the four page workers that answer the page. |
 | `src/site.rs` | The API the page calls over the URL scheme (`Site`), and the page's own files. |
-| `src/app.rs` | `App` state and `App::update(Event)`. No drawing, no I/O: testable headless. |
 | `src/repo.rs` | File listing, snapshots, and diffs by running the `git` binary. |
 | `src/notes.rs` | `Note`, anchoring, and reading and writing `review.json`. |
 | `src/anchor.rs` | `LineRange`, `Target` and `locate`: placing lines that move, for notes and the analysis. |
@@ -832,7 +831,7 @@ working tree into it: `target/`, `node_modules/`, and the like.
   193,000-file `target/`: 3 s and no disk used until a block changes, where `cp -c -R` took
   34 s; cargo 1.100 then built in the clone at its new path with nothing recompiled. Symlinks
   inside a cloned folder stay links, cross-volume ones included (tested the same day). The
-  call is the crate's one `unsafe` code (`src/clone.rs`): the crate forbade `unsafe` until
+  call was the crate's first `unsafe` code (`src/clone.rs`): the crate forbade `unsafe` until
   then, and the owner allowed this one module on 2026-11-24 over the 34 s of the safe route.
   The man page discourages `clonefile` on directories and points to `copyfile(3)`, so a
   folder whose clone fails is tried once with `cp -c -R` (which copies through `copyfile`,
@@ -1548,7 +1547,7 @@ Milestones 7 to 10 (reviewer aids, the map, team memory, voice) are in
 - **Note anchoring** gets property tests: insert or delete lines above, inside, and below a note.
 - **The page's logic** that does not touch the document (fuzzy ranking, the settings' rules,
   folding a run's log, diffs, the Markdown subset) lives in its own modules
-  with tests beside it, run by Node's built-in runner: `node --test ui/`. `cargo test` runs them
+  with tests beside it, run by Node's built-in runner: `node --test 'ui/*.test.js'`. `cargo test` runs them
   too, through `tests/page_logic.rs`, so Node must be installed to run the suite.
 - **The page's clicks during a run** are tested end to end in Playwright's WebKit
   (`tests/e2e/`): the page talks to real sites over HTTP on localhost
