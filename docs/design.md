@@ -1206,9 +1206,10 @@ engineer turns on one by one.
   first, ended if it has not after 3 seconds, and the thread discarded once it has. A pull
   request review is submitted only for the pipeline that reviewed that pull request. Its inline
   comments go where the diff holds their lines, the rest into its body; one GitHub refuses
-  (422) is posted as a body alone. A post that times out (45 s) may have landed: if the
-  signed-in user's reviews hold one with the same body, at the same commit, it counts as posted,
-  so a retry does not post it twice.
+  (422) is posted as a body alone. A post that times out (45 s) may have landed: the pull
+  request's reviews are read before each post, and 3 seconds after one that timed out; a new
+  review by the signed-in user, with the same verdict and body, counts as posted, so a retry
+  does not post it twice. Reviews that cannot be read leave the timeout to the engineer.
 - **Where pipelines are kept** is `<git dir>/postil/pipelines.json`, a pull request's diff
   beside it in `pipelines/<id>.diff`. Every active pipeline is kept, and the newest 200 that
   finished; older ones are dropped, from memory too, with their diffs as the file is saved

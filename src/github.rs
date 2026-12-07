@@ -3,10 +3,10 @@
 //! knows GitHub Enterprise hosts; Postil holds no token of its own.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write as _};
 use std::os::unix::process::CommandExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -353,6 +353,15 @@ impl PrReviewVerdict {
             Self::Comment => "COMMENT",
             Self::Approve => "APPROVE",
             Self::RequestChanges => "REQUEST_CHANGES",
+        }
+    }
+
+    /// The `state` GitHub gives a review posted with this verdict.
+    fn posted_state(self) -> &'static str {
+        match self {
+            Self::Comment => "COMMENTED",
+            Self::Approve => "APPROVED",
+            Self::RequestChanges => "CHANGES_REQUESTED",
         }
     }
 
@@ -1005,7 +1014,13 @@ pub(crate) fn submit_pr_review(
     let combined_body = append_folded_comments(review.body, &folded);
 
     if inline.is_empty() {
-        submit_body_only_review(program, dir, search_path, review, &combined_body)?;
+        let landing = Landing::before(program, dir, search_path, None, review.number);
+        settle(
+            submit_body_only_review(program, dir, search_path, review, &combined_body),
+            landing.as_ref(),
+            review.verdict,
+            &combined_body,
+        )?;
         return Ok(PrReviewOutcome {
             inline_posted: 0,
             folded_into_body: folded.len(),
@@ -1013,6 +1028,7 @@ pub(crate) fn submit_pr_review(
     }
 
     let repo = resolve_repo(program, dir, search_path)?;
+    let landing = Landing::before(program, dir, search_path, Some(repo.clone()), review.number);
     let input = build_review_payload(review, &inline, combined_body.clone());
     let endpoint = format!("repos/{}/pulls/{}/reviews", repo.slug, review.number);
     let args = [
@@ -1037,7 +1053,12 @@ pub(crate) fn submit_pr_review(
             // engineer's review is still posted intact.
             let all_refs: Vec<&PrReviewComment> = review.comments.iter().collect();
             let fallback = append_folded_comments(review.body, &all_refs);
-            submit_body_only_review(program, dir, search_path, review, &fallback)?;
+            settle(
+                submit_body_only_review(program, dir, search_path, review, &fallback),
+                landing.as_ref(),
+                review.verdict,
+                &fallback,
+            )?;
             Ok(PrReviewOutcome {
                 inline_posted: 0,
                 folded_into_body: review.comments.len(),
@@ -1045,14 +1066,8 @@ pub(crate) fn submit_pr_review(
         }
         Err(error)
             if timed_out(&error)
-                && review_landed(&ReviewLookup {
-                    program,
-                    dir,
-                    search_path,
-                    repo: Some(&repo),
-                    number: review.number,
-                    body: &combined_body,
-                    commit_id: review.commit_id,
+                && landing.as_ref().is_some_and(|landing| {
+                    landing.landed(review.verdict, &combined_body, LANDING_WAIT)
                 }) =>
         {
             Ok(PrReviewOutcome {
@@ -1069,56 +1084,95 @@ fn timed_out(error: &Error) -> bool {
     matches!(error, Error::GitHub { message, .. } if message.starts_with("timed out after"))
 }
 
-/// Where to look for a review a call that timed out may have posted.
-struct ReviewLookup<'a> {
-    program: &'a Path,
-    dir: &'a Path,
-    search_path: &'a OsStr,
-    /// The repository, if it is resolved already.
-    repo: Option<&'a GhRepo>,
+/// How long after a review post timed out its pull request's reviews are read: GitHub may
+/// still be saving it. Tests have no GitHub to wait for.
+#[cfg(not(test))]
+const LANDING_WAIT: Duration = Duration::from_secs(3);
+#[cfg(test)]
+const LANDING_WAIT: Duration = Duration::ZERO;
+
+/// What a review post that times out is checked against: its pull request's reviews before it,
+/// and who posts. A post that timed out may have landed, and a retry would post it twice.
+struct Landing {
+    program: PathBuf,
+    dir: PathBuf,
+    search_path: OsString,
+    repo: GhRepo,
     number: u64,
-    body: &'a str,
-    commit_id: Option<&'a str>,
+    login: String,
+    before: HashSet<u64>,
 }
 
-/// Whether the signed-in user's reviews of the pull request hold one with the body looked for
-/// (at its commit, when one is named): what a review call that timed out may have posted, which
-/// a retry would post twice. Any failure to tell is a no, so the engineer sees the timeout.
-fn review_landed(lookup: &ReviewLookup<'_>) -> bool {
-    let ReviewLookup {
-        program,
-        dir,
-        search_path,
-        ..
-    } = *lookup;
-    let resolved;
-    let repo = if let Some(repo) = lookup.repo {
-        repo
-    } else {
-        let Ok(repo) = resolve_repo(program, dir, search_path) else {
+impl Landing {
+    /// Taken before the post; `None` when what it needs cannot be read, and a post that times
+    /// out then fails as it is.
+    fn before(
+        program: &Path,
+        dir: &Path,
+        search_path: &OsStr,
+        repo: Option<GhRepo>,
+        number: u64,
+    ) -> Option<Self> {
+        let repo = match repo {
+            Some(repo) => repo,
+            None => resolve_repo(program, dir, search_path).ok()?,
+        };
+        let login = current_user(program, dir, search_path, &repo.host)?;
+        let before = list_reviews(program, dir, search_path, &repo, number)?
+            .iter()
+            .filter_map(|posted| posted.get("id")?.as_u64())
+            .collect();
+        Some(Self {
+            program: program.to_owned(),
+            dir: dir.to_owned(),
+            search_path: search_path.to_owned(),
+            repo,
+            number,
+            login,
+            before,
+        })
+    }
+
+    /// Whether, after `wait`, the pull request holds a review it did not before, by the same
+    /// user, with `verdict` and `body`: the one the post made. Any failure to tell is a no, so
+    /// the engineer sees the timeout.
+    fn landed(&self, verdict: PrReviewVerdict, body: &str, wait: Duration) -> bool {
+        std::thread::sleep(wait);
+        let Some(reviews) = list_reviews(
+            &self.program,
+            &self.dir,
+            &self.search_path,
+            &self.repo,
+            self.number,
+        ) else {
             return false;
         };
-        resolved = repo;
-        &resolved
-    };
-    let Some(login) = current_user(program, dir, search_path, &repo.host) else {
-        return false;
-    };
-    let endpoint = format!(
-        "repos/{}/pulls/{}/reviews?per_page=100",
-        repo.slug, lookup.number
-    );
+        reviews.iter().any(|posted| {
+            let text = |key: &str| posted.get(key).and_then(Value::as_str);
+            posted
+                .get("id")
+                .and_then(Value::as_u64)
+                .is_some_and(|id| !self.before.contains(&id))
+                && posted.pointer("/user/login").and_then(Value::as_str)
+                    == Some(self.login.as_str())
+                && text("state") == Some(verdict.posted_state())
+                && text("body").map(str::trim) == Some(body.trim())
+        })
+    }
+}
+
+/// Every review of pull request `number`, or `None` when they cannot be read.
+fn list_reviews(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    repo: &GhRepo,
+    number: u64,
+) -> Option<Vec<Value>> {
+    let endpoint = format!("repos/{}/pulls/{number}/reviews?per_page=100", repo.slug);
     let args = ["api", "--paginate", &endpoint, "--hostname", &repo.host];
-    let Ok(printed) = run(program, dir, search_path, &args, None) else {
-        return false;
-    };
-    json_pages(&printed).iter().any(|posted| {
-        posted.pointer("/user/login").and_then(Value::as_str) == Some(login.as_str())
-            && posted.get("body").and_then(Value::as_str).map(str::trim) == Some(lookup.body.trim())
-            && lookup
-                .commit_id
-                .is_none_or(|id| posted.get("commit_id").and_then(Value::as_str) == Some(id))
-    })
+    let printed = run(program, dir, search_path, &args, None).ok()?;
+    Some(json_pages(&printed))
 }
 
 /// A repository as `gh` resolves it in a directory: the host it is on, and its `owner/name`.
@@ -1218,32 +1272,46 @@ fn submit_body_only_review(
         "--body-file",
         "-",
     ];
-    let fallback_body = if body.trim().is_empty() {
-        match review.verdict {
+    run(
+        program,
+        dir,
+        search_path,
+        &args,
+        Some(posted_body(review.verdict, body)),
+    )
+    .map(drop)
+}
+
+/// The body a review is posted with: `body`, or a line saying what it did when it is blank.
+fn posted_body(verdict: PrReviewVerdict, body: &str) -> &str {
+    if body.trim().is_empty() {
+        match verdict {
             PrReviewVerdict::Approve => "Approved via Postil.",
             PrReviewVerdict::RequestChanges => "Changes requested via Postil.",
             PrReviewVerdict::Comment => "Reviewed via Postil.",
         }
     } else {
         body
-    };
-    match run(program, dir, search_path, &args, Some(fallback_body)) {
+    }
+}
+
+/// `posted`, or `Ok` when it timed out and `landing` finds the review it made after all.
+fn settle(
+    posted: Result<()>,
+    landing: Option<&Landing>,
+    verdict: PrReviewVerdict,
+    body: &str,
+) -> Result<()> {
+    match posted {
         Err(error)
             if timed_out(&error)
-                && review_landed(&ReviewLookup {
-                    program,
-                    dir,
-                    search_path,
-                    repo: None,
-                    number: review.number,
-                    body: fallback_body,
-                    commit_id: None,
+                && landing.is_some_and(|landing| {
+                    landing.landed(verdict, posted_body(verdict, body), LANDING_WAIT)
                 }) =>
         {
             Ok(())
         }
-        Err(error) => Err(error),
-        Ok(_) => Ok(()),
+        posted => posted,
     }
 }
 
@@ -2529,47 +2597,65 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
     }
 
     #[test]
-    fn a_review_a_timed_out_call_left_is_found_by_its_author_body_and_commit() {
+    fn a_review_a_timed_out_post_left_is_only_a_new_one_with_its_author_verdict_and_body() {
         let gh = FakeGh::new("gh-review-landed");
         gh.answer("repo-view", "https://ghe.example.com/o/r\n", "", 0);
         gh.answer("api-user", "ann\n", "", 0);
-        gh.answer(
-            "api---paginate",
-            r#"[{"user":{"login":"bob"},"body":"Summary","commit_id":"abc"}]
-               [{"user":{"login":"ann"},"body":"Summary\n","commit_id":"abc"}]"#,
-            "",
-            0,
-        );
-        let landed = |body: &str, commit_id| {
-            review_landed(&ReviewLookup {
-                program: &gh.program(),
-                dir: gh.dir(),
-                search_path: search(),
-                repo: None,
-                number: 9,
-                body,
-                commit_id,
-            })
-        };
-        assert!(landed(" Summary ", Some("abc")));
-        assert!(landed("Summary", None));
-        assert!(!landed("Summary", Some("def")), "at another commit");
-        assert!(!landed("Other", Some("abc")));
+        let old = r#"{"id":1,"user":{"login":"ann"},"state":"APPROVED","body":"LGTM"}"#;
+        gh.answer("api---paginate", &format!("[{old}]"), "", 0);
+        let landing = Landing::before(&gh.program(), gh.dir(), search(), None, 9).unwrap();
         assert_eq!(
             gh.calls().last().unwrap(),
             "api --paginate repos/o/r/pulls/9/reviews?per_page=100 --hostname ghe.example.com"
         );
-        gh.answer("api-user", "", "", 1);
-        assert!(!landed("Summary", None), "no one signed in to tell");
-        gh.answer("api-user", "bob\n", "", 0);
-        assert!(landed("Summary", Some("abc")));
+        let landed = |verdict, body: &str| landing.landed(verdict, body, Duration::ZERO);
+        // The review that was there before is not the post's, however alike.
+        assert!(!landed(PrReviewVerdict::Approve, "LGTM"));
+        gh.answer(
+            "api---paginate",
+            &format!(
+                r#"[{old},{{"id":2,"user":{{"login":"bob"}},"state":"APPROVED","body":"LGTM"}}]
+                   [{{"id":3,"user":{{"login":"ann"}},"state":"COMMENTED","body":" LGTM\n"}}]"#
+            ),
+            "",
+            0,
+        );
+        assert!(
+            !landed(PrReviewVerdict::Approve, "LGTM"),
+            "another's, or another verdict"
+        );
+        assert!(landed(PrReviewVerdict::Comment, "LGTM"));
+        assert!(!landed(PrReviewVerdict::Comment, "Other"));
+        // A post that timed out stands as posted only once its review is found.
+        let timeout = || {
+            Err(Error::GitHub {
+                command: "gh".to_owned(),
+                message: "timed out after 45 s".to_owned(),
+            })
+        };
+        let comment = PrReviewVerdict::Comment;
+        assert!(settle(timeout(), Some(&landing), comment, "LGTM").is_ok());
+        assert!(settle(timeout(), Some(&landing), comment, "Other").is_err());
+        assert!(settle(timeout(), None, comment, "LGTM").is_err());
+        let refused = Err(Error::GitHub {
+            command: "gh".to_owned(),
+            message: "HTTP 502".to_owned(),
+        });
+        assert!(settle(refused, Some(&landing), comment, "LGTM").is_err());
         gh.answer("api---paginate", "", "gh: HTTP 502\n", 1);
         assert!(
-            !landed("Summary", Some("abc")),
+            !landed(PrReviewVerdict::Comment, "LGTM"),
             "the reviews could not be read"
         );
+
+        // What it needs, not read: no landing to check against.
+        assert!(Landing::before(&gh.program(), gh.dir(), search(), None, 9).is_none());
+        gh.answer("api---paginate", "[]", "", 0);
+        gh.answer("api-user", "", "", 1);
+        assert!(Landing::before(&gh.program(), gh.dir(), search(), None, 9).is_none());
+        gh.answer("api-user", "ann\n", "", 0);
         gh.answer("repo-view", "", "", 1);
-        assert!(!landed("Summary", Some("abc")));
+        assert!(Landing::before(&gh.program(), gh.dir(), search(), None, 9).is_none());
 
         assert!(timed_out(&Error::GitHub {
             command: "gh".to_owned(),
@@ -2595,7 +2681,14 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
         let outcome = submit_pr_review(&gh.program(), gh.dir(), search(), &review).unwrap();
         assert_eq!(outcome.inline_posted, 0);
         assert_eq!(gh.stdin("pr-review"), "Approved via Postil.");
-        assert_eq!(gh.calls(), ["pr review 3 --approve --body-file -"]);
+        // With no repository to read the reviews of first, a post that times out fails as it is.
+        assert_eq!(
+            gh.calls(),
+            [
+                "repo view --json url --jq .url",
+                "pr review 3 --approve --body-file -"
+            ]
+        );
     }
 
     #[test]
@@ -2667,6 +2760,7 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
         gh.answer("repo-view", "https://ghe.example.com/o/r\n", "", 0);
         gh.answer("api-repos_o_r_pulls_9_reviews", "{}", "", 0);
         gh.answer("api---paginate", "[]", "", 0);
+        gh.answer("api-user", "ann\n", "", 0);
         let comments = [comment("src/a.rs", 2, "inline")];
         let review = PrReviewSubmission {
             number: 9,
@@ -2689,6 +2783,8 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
         assert_eq!(
             api,
             [
+                "api user --hostname ghe.example.com --jq .login",
+                "api --paginate repos/o/r/pulls/9/reviews?per_page=100 --hostname ghe.example.com",
                 "api repos/o/r/pulls/9/reviews --hostname ghe.example.com --method POST --input -",
                 "api --paginate repos/o/r/pulls/9/comments?per_page=100 --hostname ghe.example.com",
             ]

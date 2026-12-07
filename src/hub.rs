@@ -141,8 +141,9 @@ pub(crate) struct HubItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) settled_checks: Option<SettledChecks>,
     /// An issue created here that `gh` has not listed yet ([`merge_created`]): not part of the
-    /// list `gh` gave, so it does not make that list look full ([`events::diff_items`]).
-    #[serde(skip)]
+    /// list `gh` gave, so it does not make that list look full ([`events::diff_items`]). Kept
+    /// in the cache, so a restart before `gh` lists it does not count it either.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) created_here: bool,
     /// Active or most recent lane pipeline working on this item (populated dynamically on view).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3317,6 +3318,8 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
         let state = &inner.by_path[&fake.repo];
         assert!(state.items[0].created_here && state.pending_created[0].0.created_here);
         drop(inner);
+        let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
+        assert!(cached.items[0].created_here, "kept across a restart");
 
         fake.answer("create", "done\n", "", 0);
         let no_url = fake.hub.create_issue(&fake.repo, &new("Crash"), false);
