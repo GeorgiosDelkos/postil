@@ -3268,3 +3268,28 @@ test("a note being written in Changes keeps its text when the view is drawn agai
   assert.equal(await inline.locator("textarea").inputValue(), "Keep this.");
   await inline.locator(".composer-label").filter({ hasText: "Note on a.txt:1" }).waitFor();
 });
+
+test("a note edit in Reviews outlives leaving Reviews, and another note's Edit waits for it", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  await addNote(api, "first note");
+  await addNote(api, "second note");
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  const view = page.locator("#reviews-view");
+  await page.locator("#toggle-reviews").click();
+  await view.getByText("first note").first().click();
+  await view.getByRole("button", { name: "Edit", exact: true }).click();
+  const editor = view.locator(".reviews-note-editor textarea");
+  await editor.fill("first note, reworded");
+
+  // Away to Runs and back: the edit is as it was left.
+  await page.locator("#toggle-runs").click();
+  await page.locator("#toggle-reviews").click();
+  assert.equal(await editor.inputValue(), "first note, reworded");
+
+  // Another note's Edit is refused while this one is changed, and shows it again.
+  await view.getByText("second note").first().click();
+  await view.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByText(/Save or cancel your edit of N\d+ first/).waitFor();
+  assert.equal(await editor.inputValue(), "first note, reworded");
+});

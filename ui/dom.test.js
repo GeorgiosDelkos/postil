@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { actOnSecondClick, isComposing, latestOnly } from "./dom.js";
+import { ARMED_FOR_MS, actOnSecondClick, isComposing, latestOnly } from "./dom.js";
 
 // A button and its area as plain event targets, and a log of what the helper called.
 function setUp({ withArea }) {
@@ -48,6 +48,29 @@ test("without an area, the pointer leaving the button keeps it armed", () => {
   fire(button, "mouseleave");
   fire(button, "click");
   assert.deepEqual(calls, ["arm", "act"]);
+});
+
+test("an armed button disarms on its own after a while, and acting starts over", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { button, calls, fire } = setUp({ withArea: false });
+  fire(button, "click");
+  t.mock.timers.tick(ARMED_FOR_MS - 1);
+  assert.deepEqual(calls, ["arm"]);
+  t.mock.timers.tick(1);
+  assert.deepEqual(calls, ["arm", "disarm"]);
+  fire(button, "click");
+  assert.deepEqual(calls, ["arm", "disarm", "arm"], "a click after it arms again");
+
+  // Acted on: the next click arms again, and no late timer disarms it.
+  fire(button, "click");
+  fire(button, "click");
+  assert.deepEqual(calls.slice(3), ["act", "arm"]);
+  t.mock.timers.tick(ARMED_FOR_MS - 1);
+  assert.deepEqual(calls.slice(3), ["act", "arm"]);
+  // A blur while not armed does nothing.
+  t.mock.timers.tick(1);
+  fire(button, "blur");
+  assert.deepEqual(calls.slice(3), ["act", "arm", "disarm"]);
 });
 
 test("latestOnly sends one body at a time and skips those a newer one replaced", async () => {

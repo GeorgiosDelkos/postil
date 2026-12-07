@@ -10,6 +10,9 @@ import {
   actOnSecondClick,
   agentLogoIcon,
   el,
+  focusUnlessTyping,
+  isComposing,
+  keepFocus,
   postilCheckbox,
   showToast,
   statusIcon,
@@ -372,7 +375,7 @@ export function reviewsView({
     ui.selected = resolveSelection(filtered, data);
 
     renderListPane(data, filtered);
-    renderDetailPane(data);
+    keepFocus(viewEl, () => renderDetailPane(data));
   }
 
   /** Lets go of what was kept for pull request reviews no longer listed. */
@@ -385,7 +388,10 @@ export function reviewsView({
   }
 
   function selectItem(kind, id) {
-    if (ui.editing && (kind !== "note" || ui.editing.noteId !== id)) {
+    // An edit left as the note was goes; a changed one is kept for when its note is shown
+    // again, and holds a quit meanwhile (`hasDraft`, `revealDraft`).
+    const edit = ui.editing;
+    if (edit && edit.text === edit.original && (kind !== "note" || edit.noteId !== id)) {
       ui.editing = null;
     }
     ui.selected = { kind, id };
@@ -766,7 +772,14 @@ export function reviewsView({
       const editBtn = el("button", "button", "Edit");
       editBtn.type = "button";
       editBtn.addEventListener("click", () => {
-        ui.editing = { noteId: note.id, text: note.body, saving: false };
+        // One edit at a time: a changed one of another note is saved or cancelled first.
+        const other = ui.editing;
+        if (other && other.noteId !== note.id && other.text !== other.original) {
+          showToast(`Save or cancel your edit of ${other.noteId} first.`);
+          selectItem("note", other.noteId);
+          return;
+        }
+        ui.editing = { noteId: note.id, text: note.body, original: note.body, saving: false };
         ui.detailDigest = null;
         render();
       });
@@ -809,6 +822,7 @@ export function reviewsView({
     if (isEditing) {
       const editor = el("div", "reviews-note-editor");
       const textarea = el("textarea", "field");
+      textarea.dataset.focusKey = `note-edit:${note.id}`;
       textarea.rows = 4;
       textarea.value = ui.editing.text;
       textarea.disabled = ui.editing.saving;
@@ -822,12 +836,17 @@ export function reviewsView({
         ui.detailDigest = null;
         render();
         const saved = await editNote(note, nextBody);
-        if (saved) ui.editing = null;
-        else if (ui.editing) ui.editing.saving = false;
+        // Only this note's edit: another may have been opened while the save was on its way.
+        if (ui.editing?.noteId === note.id) {
+          if (saved) ui.editing = null;
+          else ui.editing.saving = false;
+        }
         ui.detailDigest = null;
         render();
       };
       textarea.addEventListener("keydown", (event) => {
+        // A key that ends an input method's composition is the method's, not a command.
+        if (isComposing(event)) return;
         if (event.key === "Enter" && event.metaKey) {
           event.preventDefault();
           void saveEdit();
@@ -855,7 +874,7 @@ export function reviewsView({
       editActions.append(cancelBtn, saveBtn);
       editor.append(textarea, editActions);
       bodySec.append(editor);
-      queueMicrotask(() => textarea.focus());
+      queueMicrotask(() => focusUnlessTyping(textarea));
     } else {
       bodySec.append(el("div", "reviews-note-body-card", note.body));
     }
@@ -1417,6 +1436,7 @@ export function reviewsView({
               diffState.composer.text = area.value;
             });
             area.addEventListener("keydown", (event) => {
+              if (isComposing(event)) return;
               if (event.key === "Escape") {
                 event.preventDefault();
                 event.stopPropagation();
@@ -1425,7 +1445,7 @@ export function reviewsView({
                 render();
               }
             });
-            queueMicrotask(() => area.focus());
+            queueMicrotask(() => focusUnlessTyping(area));
             const compActs = el("div", "plan-gate-actions");
             const cancelBtn = el("button", "button", "Cancel");
             cancelBtn.type = "button";
@@ -1594,6 +1614,7 @@ export function reviewsView({
             draft.edits.set(f.id, area.value);
           });
           area.addEventListener("keydown", (event) => {
+            if (isComposing(event)) return;
             if (event.key === "Escape") {
               event.preventDefault();
               event.stopPropagation();
@@ -1602,7 +1623,7 @@ export function reviewsView({
               render();
             }
           });
-          queueMicrotask(() => area.focus());
+          queueMicrotask(() => focusUnlessTyping(area));
           const doneBtn = el("button", "button primary", "Done");
           doneBtn.type = "button";
           doneBtn.addEventListener("click", () => {
@@ -1692,6 +1713,7 @@ export function reviewsView({
     const sumLabel = el("label", "plan-gate-field");
     sumLabel.append(el("span", "hub-subhead", "Overall review summary"));
     const sumArea = el("textarea", "field");
+    sumArea.dataset.focusKey = `pr-summary:${pr.number}`;
     sumArea.rows = 3;
     sumArea.value = draft.summary;
     sumArea.disabled = submitting;
@@ -1743,13 +1765,16 @@ export function reviewsView({
     },
     hide() {
       ui.shown = false;
-      ui.editing = null;
+      // An inline edit is kept for when Reviews is shown again, and holds a quit meanwhile
+      // (`hasDraft`): leaving the view must not drop it without a word.
       viewEl.hidden = true;
       document.body.classList.remove("reviews-mode");
     },
     isShown: () => ui.shown,
     hasDraft() {
-      if (ui.editing?.text?.trim()) return true;
+      // An editor opened and left as the note was is no draft.
+      const edit = ui.editing;
+      if (edit?.text?.trim() && edit.text !== edit.original) return true;
       for (const draft of ui.prDrafts.values()) {
         if (draft.summary?.trim() || draft.editingFinding !== null) return true;
       }
@@ -1757,6 +1782,11 @@ export function reviewsView({
         if (diff.composer?.text?.trim()) return true;
       }
       return false;
+    },
+    // Shows the note whose edit `hasDraft` found, so its editor is on screen.
+    revealDraft() {
+      const edit = ui.editing;
+      if (edit && edit.text !== edit.original) selectItem("note", edit.noteId);
     },
     render,
     badgeState,

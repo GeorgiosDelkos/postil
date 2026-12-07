@@ -1669,6 +1669,7 @@ function guardDraft(action) {
     hideReviews();
     welcome.hide({ keepQuestion: true });
     showRuns();
+    runsMain.revealDraft();
     showToast(`Send or clear your draft in Runs before ${action}.`);
     return true;
   }
@@ -1678,6 +1679,7 @@ function guardDraft(action) {
     hideRuns();
     welcome.hide({ keepQuestion: true });
     showReviews();
+    reviewsMain.revealDraft();
     showToast(`Save or discard your draft in Reviews before ${action}.`);
     return true;
   }

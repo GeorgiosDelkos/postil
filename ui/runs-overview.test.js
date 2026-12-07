@@ -3,12 +3,14 @@ import test from "node:test";
 import {
   RUNS_PANE_DEFAULTS,
   RUNS_PANE_LIMITS,
+  checkState,
   collectAttentionItems,
   collectRunThreads,
   collectSessionSummary,
   dragRunsPane,
   filterRunsAndPipelines,
   fitRunsPanes,
+  isFailingCheck,
   resetRunsPane,
   stepRunsPane,
 } from "./runs-overview.js";
@@ -159,4 +161,24 @@ test("collectSessionSummary and filterRunsAndPipelines handle filters and search
   );
   assert.equal(filterRunsAndPipelines({ pipelines, threads, query: "codex" }).threads.length, 1);
   assert.equal(filterRunsAndPipelines({ pipelines, threads, query: "auth" }).pipelines.length, 1);
+});
+
+test("a check fails in the states the server offers the agent fix for, ACTION_REQUIRED too", () => {
+  for (const conclusion of [
+    "FAILURE",
+    "error",
+    "TIMED_OUT",
+    "CANCELLED",
+    "ACTION_REQUIRED",
+    "STARTUP_FAILURE",
+  ]) {
+    assert.equal(isFailingCheck({ conclusion, status: "COMPLETED" }), true, conclusion);
+  }
+  for (const conclusion of ["SUCCESS", "NEUTRAL", "SKIPPED"]) {
+    assert.equal(isFailingCheck({ conclusion }), false, conclusion);
+  }
+  // No conclusion yet: the status decides, and with neither it is pending.
+  assert.equal(checkState({ conclusion: "", status: "in_progress" }), "IN_PROGRESS");
+  assert.equal(checkState({}), "PENDING");
+  assert.equal(isFailingCheck({}), false);
 });

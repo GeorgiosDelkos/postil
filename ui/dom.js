@@ -11,6 +11,44 @@ export function isComposing(event) {
   return Boolean(event.isComposing) || event.keyCode === 229;
 }
 
+/**
+ * Runs `rebuild`, which may replace the elements inside `container`, and gives the focus back
+ * to the box that had it, by its `data-focus-key`, with its caret and selection: a view drawn
+ * again because something else changed must not take the box the engineer types in away from
+ * them. A focused element without a key, or whose key is not drawn again, is left as the
+ * rebuild leaves it.
+ */
+export function keepFocus(container, rebuild) {
+  const active = globalThis.document?.activeElement;
+  const key = container.contains(active) ? active?.dataset?.focusKey : undefined;
+  const caret =
+    key && typeof active.selectionStart === "number"
+      ? [active.selectionStart, active.selectionEnd, active.selectionDirection]
+      : null;
+  rebuild();
+  if (!key || active.isConnected) return;
+  const again = container.querySelector(`[data-focus-key="${CSS.escape(key)}"]`);
+  if (!again) return;
+  again.focus();
+  if (caret && typeof again.setSelectionRange === "function") {
+    const end = again.value?.length ?? 0;
+    again.setSelectionRange(Math.min(caret[0], end), Math.min(caret[1], end), caret[2]);
+  }
+}
+
+/**
+ * Focuses `box`, which was just drawn, unless the engineer is typing in another box: an
+ * editor drawn again with the view must not take the focus from the box beside it.
+ */
+export function focusUnlessTyping(box) {
+  const active = globalThis.document?.activeElement;
+  const typing =
+    active?.isConnected &&
+    active !== box &&
+    (active.tagName === "TEXTAREA" || active.tagName === "INPUT" || active.isContentEditable);
+  if (!typing) box.focus();
+}
+
 export function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -142,22 +180,36 @@ export function icon(id) {
   return svg;
 }
 
+// How long a button that acts on its second click stays armed: a Merge clicked once and left
+// must not merge at a stray click minutes later. WebKit does not focus a clicked button, so
+// it may never see the blur that would disarm it.
+export const ARMED_FOR_MS = 5000;
+
 // Makes `button` act on its second click only, as deleting what the engineer wrote does. The
-// first click calls `arm()`, which shows that the next click acts; the second calls `act()`.
-// The button losing the focus, or the pointer leaving `area` when one is given, calls
-// `disarm()` and starts over.
+// first click calls `arm()`, which shows that the next click acts; the second calls `act()`
+// and starts over. The button losing the focus, the pointer leaving `area` when one is given,
+// or [`ARMED_FOR_MS`] passing calls `disarm()` and starts over.
 export function actOnSecondClick(button, { area = null, arm, disarm, act }) {
   let armed = false;
-  const reset = () => {
+  let timer = null;
+  const stop = () => {
     armed = false;
+    clearTimeout(timer);
+    timer = null;
+  };
+  const reset = () => {
+    if (!armed) return;
+    stop();
     disarm();
   };
   button.addEventListener("click", () => {
     if (armed) {
+      stop();
       act();
       return;
     }
     armed = true;
+    timer = setTimeout(reset, ARMED_FOR_MS);
     arm();
   });
   button.addEventListener("blur", reset);

@@ -262,3 +262,26 @@ export function filterRunsAndPipelines({
     threads: threads.filter(matchesThread),
   };
 }
+
+/** States a CI check fails in: `GhCheck::is_failing` (src/github.rs) offers the agent fix for these. */
+const FAILING_CHECK_STATES = new Set([
+  "FAILURE",
+  "ERROR",
+  "TIMED_OUT",
+  "CANCELLED",
+  "ACTION_REQUIRED",
+  "STARTUP_FAILURE",
+]);
+
+/**
+ * A check's state as GitHub reports it, upper case: its conclusion once it has one, else its
+ * status, else "PENDING".
+ */
+export function checkState(check) {
+  return (check.conclusion || check.status || "PENDING").toUpperCase();
+}
+
+/** Whether a check failed, as the server counts it. */
+export function isFailingCheck(check) {
+  return FAILING_CHECK_STATES.has(checkState(check));
+}
