@@ -775,7 +775,7 @@ impl RawSettings {
     }
 }
 
-/// Rewrites a version 1 file, as parsed, into version 2's shape, which version 4 reads: the
+/// Rewrites a version 1 file, as parsed, into version 2's shape, which the current version reads: the
 /// agent and each reviewer, plain names there, become slots with no model. Anything else is
 /// left as it is, so a value of another type still fails the parse that follows, with serde's
 /// message.
