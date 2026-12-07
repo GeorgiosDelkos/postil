@@ -2821,6 +2821,7 @@ mod tests {
                 writable_pr: false,
                 owner_pid: Some(std::process::id()),
                 created_at,
+                seen: None,
             };
 
         let mut items = vec![evaluate_issue(

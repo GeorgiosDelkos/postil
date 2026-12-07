@@ -1225,9 +1225,14 @@ engineer turns on one by one.
 - **A pipeline's gate and its stops.** Approve, Revise and Retry start the next stage only
   while the pipeline is still running at that stage: one stopped or discarded meanwhile stays
   so, and a launch that fails puts the pipeline back only if nothing else changed it. Retry is
-  refused while another pipeline for the same issue or pull request is active, as a start is.
+  refused while another pipeline for the same issue or pull request is active, as a start is,
+  in this window or in the pipelines file (one another window started); two windows starting
+  one in the same instant can still both pass.
   Discard stops the pipeline and discards its thread; a stage run under way is asked to stop
-  first, ended if it has not after 3 seconds, and the thread discarded once it has. A pull
+  first, ended if it has not after 3 seconds, and the thread discarded once it has. A gate in
+  a repository this window holds no project for is only stopped in its file; its thread is
+  discarded from that project. Stopping a run of the pipeline's thread stops the pipeline, but
+  not one waiting at its gate: the run stopped then is a follow-up the engineer asked. A pull
   request review is submitted only for the pipeline that reviewed that pull request. Its inline
   comments go where the diff holds their lines, the rest into its body; one GitHub refuses
   (422) is posted as a body alone. A post that times out (45 s) may have landed: the pull
@@ -1242,11 +1247,13 @@ engineer turns on one by one.
 - **Where pipelines are kept** is `<git dir>/postil/pipelines.json`, a pull request's diff
   beside it in `pipelines/<id>.diff`. Every active pipeline is kept, and the newest 200 that
   finished; older ones are dropped, from memory too, with their diffs as the file is saved
-  (their threads and run logs stay). Two Postil processes on one repository share the file: a
+  (their threads stay; their stages' run logs, which name no notes, go at the next sweep of
+  logs without notes, as a note is deleted). Two Postil processes on one repository share the file: a
   save, under its lock, keeps the pipelines the other process started, and its copy of those it
-  runs. Of a pipeline both hold, this process's copy wins if it owns the pipeline, or if its
-  copy has finished and the file's owner has quit (a pipeline stopped here stays stopped);
-  otherwise the file's copy wins, so a stale active copy yields to the owner's. A pipeline a
+  runs. Of a pipeline both hold, this process's copy wins if it owns the pipeline, or if the
+  file's copy is as this process last read or wrote it and the file's owner has quit (a
+  pipeline stopped here stays stopped); otherwise the file's copy wins, so a stale copy yields
+  to one another window moved on since (finished, retried, its review sent). A pipeline a
   save drops (one whose start failed) is not put back; one it does not hold is kept, whether
   another process or another runner of this one started it. Every runner of one process shares
   one owner lock (`owners/<pid>.lock`), held while any of them lives and taken only once its

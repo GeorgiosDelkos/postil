@@ -1971,7 +1971,7 @@ impl Runner {
             }
         }
         drop(slots);
-        self.stop_pipeline(&cancel_thread_id);
+        self.stop_running_pipeline(&cancel_thread_id);
         // Dropping the agent kills it and waits for its process to be reaped.
         drop(released);
         // An analysis merging its reply ends the run itself, once it is done.

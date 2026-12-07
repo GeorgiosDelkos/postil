@@ -37,8 +37,9 @@ const PIPELINES_VERSION: u32 = 1;
 
 /// How many finished (completed, failed or stopped) pipelines `pipelines.json` keeps, the newest;
 /// older ones are dropped as it is saved, with their diff files, so the file every state change
-/// rewrites stays small. Active pipelines are always kept. A dropped pipeline's thread and run
-/// logs are left as they are.
+/// rewrites stays small. Active pipelines are always kept. A dropped pipeline's thread is left
+/// as it is; its stages' run logs name no notes, so the next sweep of logs without notes
+/// ([`Runner::delete_runs_without_notes`]) deletes them.
 const MAX_FINISHED_PIPELINES: usize = 200;
 
 /// Overall status of a Lane pipeline.
@@ -192,6 +193,12 @@ pub(crate) struct PipelineRun {
     pub(crate) owner_pid: Option<u32>,
     #[serde(default)]
     pub(crate) created_at: u64,
+    /// The [`fingerprint`] of the file's copy as this process last read or wrote it: a file
+    /// copy that no longer matches was changed by another process since, and a save takes it
+    /// over this one's unless this process owns the pipeline ([`theirs_on_disk`]). Never
+    /// stored.
+    #[serde(skip)]
+    pub(crate) seen: Option<u64>,
 }
 
 impl PipelineRun {
@@ -216,9 +223,10 @@ impl PipelineRun {
             .map(|hit| MemoryNote {
                 id: hit.id.clone(),
                 kind: hit.kind.clone().unwrap_or_else(|| "context".to_owned()),
-                author: "team".to_owned(),
+                // A recall pointer names neither: the block shows the summary alone.
+                author: String::new(),
                 summary: hit.summary.clone(),
-                body: hit.summary.clone(),
+                body: String::new(),
             })
             .collect();
         MemoryBlock::new(notes)
@@ -488,21 +496,34 @@ fn pipeline_diff_file(file: &Path, id: &str) -> PathBuf {
 }
 
 /// Marks a persisted `AwaitingGate` pipeline as `Stopped` on disk for a non-open monitored repo.
+/// Its thread is left: discarding it needs the project's runner, so it is discarded from that
+/// project, like any other thread.
 ///
 /// # Errors
 ///
 /// [`Error::NoSuchPipeline`] when the file has no such pipeline, and
-/// [`Error::PipelineConflict`] when it is not awaiting plan approval, or another live Postil
-/// process owns it (that process would put the gate back on its next save).
+/// [`Error::PipelineConflict`] when it is not awaiting plan approval, another live Postil
+/// process owns it (that process would put the gate back on its next save), or the file is a
+/// newer Postil's.
 pub(crate) fn discard_persisted_gate(file: &Path, pipeline_id: &str) -> Result<()> {
     let _guard = files::lock(&pipelines_lock_file(file)).ok();
     let mut map = match load_versioned::<PipelinesFile>(file, PIPELINES_VERSION) {
         Stored::Current(stored) => stored
             .pipelines
             .into_iter()
-            .map(|p| (p.id.clone(), p))
+            .map(|mut p| {
+                p.seen = Some(fingerprint(&p));
+                (p.id.clone(), p)
+            })
             .collect::<HashMap<_, _>>(),
-        Stored::Newer | Stored::Nothing => HashMap::new(),
+        // Not written over, as no save writes over it: the newer Postil's to change.
+        Stored::Newer => {
+            return Err(Error::PipelineConflict(format!(
+                "the pipelines of this repository were saved by a newer Postil: discard \
+                 pipeline {pipeline_id} there"
+            )));
+        }
+        Stored::Nothing => HashMap::new(),
     };
     let Some(pipeline) = map.get_mut(pipeline_id) else {
         return Err(Error::NoSuchPipeline {
@@ -571,6 +592,7 @@ pub(super) fn load_pipelines(file: &Path) -> HashMap<String, PipelineRun> {
             let mut changed = false;
             let mut map = HashMap::with_capacity(stored.pipelines.len());
             for mut p in stored.pipelines {
+                p.seen = Some(fingerprint(&p));
                 if p.status == PipelineStatus::Running
                     && !p.owner_pid.is_some_and(|pid| other_owner_alive(file, pid))
                 {
@@ -615,10 +637,11 @@ fn save_pipelines(file: &Path, map: &mut HashMap<String, PipelineRun>) -> bool {
 ///   leave a pipeline that never ran.
 /// - One another process owns, when that process is alive: it changes them, so its copy is
 ///   newer than `map`'s.
-/// - One another process owned, when `map`'s copy is still active: a view taken before that
-///   process moved it on (finished it, say) and then quit. One this process ended itself (a
-///   discard, or marking it interrupted when it loaded the file) is no longer active, and is
-///   kept as `map` has it.
+/// - One this process does not own whose file copy changed since this process last read or
+///   wrote it ([`PipelineRun::seen`]): another process moved it on (finished it, retried it,
+///   sent its review, say), and this process's copy is older. One whose file copy is as this
+///   process last saw it is kept as `map` has it (a stop, a discard, a review sent, or
+///   marking it interrupted at the load), unless its owner still runs.
 ///
 /// The save then takes the file's copies into `map` as well.
 fn theirs_on_disk(
@@ -637,13 +660,24 @@ fn theirs_on_disk(
             None => !dropped.contains(&theirs.id.as_str()),
             Some(mine) => {
                 mine.owner_pid != Some(ours)
-                    && (mine.status.is_active()
+                    && (mine.seen != Some(fingerprint(theirs))
                         || theirs
                             .owner_pid
                             .is_some_and(|pid| other_owner_alive(file, pid)))
             }
         })
         .collect()
+}
+
+/// A hash of `pipeline` as the file stores it, to tell whether the file's copy changed since
+/// this process read or wrote it ([`PipelineRun::seen`]). Within one process only.
+fn fingerprint(pipeline: &PipelineRun) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_vec(pipeline)
+        .unwrap_or_default()
+        .hash(&mut hasher);
+    hasher.finish()
 }
 
 fn save_pipelines_unlocked(file: &Path, map: &mut HashMap<String, PipelineRun>) -> bool {
@@ -713,13 +747,18 @@ fn save_pipelines_dropping(
             drop(fs::remove_file(pipeline_diff_file(file, id)));
             map.remove(id);
         }
+        // In the file now, as `map` holds them: a later change made elsewhere is newer.
+        for pipeline in map.values_mut() {
+            pipeline.seen = Some(fingerprint(pipeline));
+        }
     }
     // The file's copy, preferred to `map`'s, is the one to go by here too: a pipeline another
     // window finished must not stay running in this one's checks until it reopens. The diff
     // is not in the file, and is the same for both.
-    for theirs in on_disk {
+    for mut theirs in on_disk {
         if let Some(mine) = map.get_mut(&theirs.id) {
             let diff = mine.pr_diff.take();
+            theirs.seen = Some(fingerprint(&theirs));
             *mine = theirs;
             if mine.pr_diff.is_none() {
                 mine.pr_diff = diff;
@@ -922,11 +961,14 @@ impl Runner {
         lock(&self.pipelines).get(id).cloned()
     }
 
-    /// Run ids owned by any pipeline (so `delete_runs_without_notes` keeps their logs).
+    /// Run ids owned by any pipeline, this window's and those the file holds, which another
+    /// window may have started since this one read it (so `delete_runs_without_notes` keeps
+    /// their logs, a stage under way there included).
     pub(super) fn pipeline_run_ids(&self) -> HashSet<String> {
+        let on_disk = read_pipelines_summary(&self.repo.pipelines_file());
         let guard = lock(&self.pipelines);
         let mut ids = HashSet::new();
-        for p in guard.values() {
+        for p in guard.values().chain(&on_disk) {
             ids.insert(p.id.clone());
             for run_id in &p.history_run_ids {
                 ids.insert(run_id.clone());
@@ -1049,7 +1091,11 @@ impl Runner {
             return;
         };
         if awaits_launch(current, stage) && current.stages[stage].run_id.is_none() {
+            // The file holds the launch's copy, which `current` saw: the copy put back is
+            // this process's change to it, not a stale one.
+            let seen = current.seen;
             *current = prior;
+            current.seen = seen;
             save_pipelines(&self.repo.pipelines_file(), &mut map);
         }
     }
@@ -1094,6 +1140,7 @@ impl Runner {
         // Reserve `(kind, number)` before slow I/O (`gh pr diff`, memory recall, worktree setup)
         // so concurrent launches for the same issue/PR cannot race past this guard.
         let key = (request.kind, request.number);
+        self.refuse_if_active_in_file(key, None)?;
         {
             let mut starting = lock(&self.starting_pipelines);
             if starting.contains(&key) {
@@ -1291,6 +1338,7 @@ impl Runner {
             writable_pr,
             owner_pid: Some(self.claim_owner()?),
             created_at: now_secs(),
+            seen: None,
         };
 
         let first_prompt = self.build_stage_prompt(&draft, 0, None);
@@ -1538,6 +1586,12 @@ impl Runner {
     /// [`Error::PipelineConflict`] when it is not failed or stopped, or another pipeline is
     /// active for the same item.
     pub(crate) fn retry_pipeline(self: &Arc<Self>, pipeline_id: &str) -> Result<PipelineRun> {
+        let key = lock(&self.pipelines)
+            .get(pipeline_id)
+            .map(|pipeline| (pipeline.kind, pipeline.number));
+        if let Some(key) = key {
+            self.refuse_if_active_in_file(key, Some(pipeline_id))?;
+        }
         let (prior, retry_index) = {
             // In `start_pipeline`'s order, which holds both while it checks the same.
             let starting = lock(&self.starting_pipelines);
@@ -1751,6 +1805,25 @@ impl Runner {
     }
 
     /// [`held_elsewhere`] when another live Postil process owns `pipeline`.
+    /// Refuses a start or retry for `key` while the pipelines file holds another active
+    /// pipeline for it (`except` is the one retried): one another window started, which this
+    /// one's list does not hold until it reopens. Read before this window's own check, so not
+    /// under its locks; two windows starting in the same instant can still both pass.
+    fn refuse_if_active_in_file(&self, key: (WorkKind, u64), except: Option<&str>) -> Result<()> {
+        let on_disk = read_pipelines_summary(&self.repo.pipelines_file());
+        match on_disk.iter().find(|p| {
+            Some(p.id.as_str()) != except && (p.kind, p.number) == key && p.status.is_active()
+        }) {
+            Some(other) => Err(Error::PipelineConflict(format!(
+                "Pipeline {} is already {} for #{}",
+                other.id,
+                other.status.label(),
+                key.1,
+            ))),
+            None => Ok(()),
+        }
+    }
+
     fn refuse_if_held_elsewhere(&self, pipeline: &PipelineRun) -> Result<()> {
         if pipeline
             .owner_pid
@@ -1790,9 +1863,20 @@ impl Runner {
 
     /// Marks any active (`Running` or `AwaitingGate`) pipeline in thread `thread_id` as Stopped.
     pub(crate) fn stop_pipeline(&self, thread_id: &str) {
+        self.stop_pipeline_if(thread_id, PipelineStatus::is_active);
+    }
+
+    /// Marks a `Running` pipeline in thread `thread_id` as Stopped: a run of the thread was
+    /// stopped. One waiting at its Plan Gate keeps waiting, since the run stopped then was a
+    /// follow-up the engineer asked, not a stage.
+    pub(super) fn stop_running_pipeline(&self, thread_id: &str) {
+        self.stop_pipeline_if(thread_id, |status| status == PipelineStatus::Running);
+    }
+
+    fn stop_pipeline_if(&self, thread_id: &str, stops: impl Fn(PipelineStatus) -> bool) {
         let mut map = lock(&self.pipelines);
         if let Some(pipeline) = map.get_mut(thread_id)
-            && pipeline.status.is_active()
+            && stops(pipeline.status)
         {
             pipeline.status = PipelineStatus::Stopped;
             if let Some(stage) = pipeline.stages.get_mut(pipeline.current_stage)
@@ -2074,19 +2158,29 @@ impl Runner {
     }
 
     fn work_for_issue_review(&self, pipeline: &PipelineRun, memories: MemoryBlock) -> Work {
+        // The reviewers read the task, never the implementer's prompt: its instructions to
+        // edit and to recall memory are not theirs, and its memory block would come twice.
+        let accepted = pipeline.accepted_proposal_items();
+        let task = lane::issue_review_task(
+            &pipeline.task_context(),
+            &lane::ImplementInputs {
+                plan: pipeline.plan.as_ref(),
+                accepted_proposals: &accepted,
+                extra_instructions: pipeline.extra_instructions.as_deref(),
+                with_team_memory_hint: false,
+            },
+        );
         let impl_id = pipeline.implement_run_id.as_deref().unwrap_or(&pipeline.id);
         if let Ok(run) = self.run_by_id(impl_id) {
             let mut work = run.state().work();
+            work.prompt = task;
             if work.memories.is_empty() && !memories.is_empty() {
                 work.memories = memories;
             }
             return work;
         }
         Work {
-            prompt: format!(
-                "Issue #{}: {}\n\n{}",
-                pipeline.number, pipeline.title, pipeline.body
-            ),
+            prompt: task,
             reply: String::new(),
             diffs: Vec::new(),
             report: None,
@@ -2182,6 +2276,7 @@ mod tests {
             writable_pr: false,
             owner_pid: Some(std::process::id()),
             created_at: 1,
+            seen: None,
         }
     }
 
@@ -2394,8 +2489,12 @@ mod tests {
         ];
         let block = pipeline.memory_block();
         assert!(block.contains("mem_1") && block.contains("mem_2"));
-        assert!(block.as_str().contains("mem_1 (gotcha, by team): Locks"));
-        assert!(block.as_str().contains("mem_2 (context, by team): Tests"));
+        assert!(
+            block
+                .as_str()
+                .contains("mem_1 (gotcha): Locks\n\nmem_2 (context): Tests\n\n")
+        );
+        assert!(!block.as_str().contains("```"), "{}", block.as_str());
     }
 
     #[test]
@@ -2477,6 +2576,22 @@ mod tests {
         pipeline.stages[2].status = StageStatus::Running;
         pipeline.owner_pid = Some(pid);
         pipeline
+    }
+
+    #[test]
+    fn the_runs_of_a_pipeline_another_window_started_since_the_load_are_kept() {
+        let dir = TempDir::new("pipeline-run-ids");
+        let runner = runner(&dir);
+        insert(&runner, gated("R1"));
+        // Started in another window after this one loaded the file.
+        let mut theirs = running("R5", std::process::id() + 3);
+        theirs.stages[2].run_id = Some("R7".to_owned());
+        write_file(&runner.repo.pipelines_file(), &[gated("R1"), theirs]);
+
+        let ids = runner.pipeline_run_ids();
+        for id in ["R1", "R1-0", "R1-1", "R5", "R7"] {
+            assert!(ids.contains(id), "{id} in {ids:?}");
+        }
     }
 
     #[test]
@@ -2807,6 +2922,45 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_pipeline_another_window_moved_on_is_not_put_back_by_a_stale_copy() {
+        let dir = TempDir::new("pipeline-stale-finished");
+        let file = dir.path().join("postil/pipelines.json");
+        // Failed, its owner gone: both windows load it.
+        let mut failed = running("R1", std::process::id() + 5);
+        failed.status = PipelineStatus::Failed;
+        write_file(&file, &[failed.clone(), gated("R2")]);
+        let mut map = load_pipelines(&file);
+
+        // The other window retried it, finished it, sent its review, and quit.
+        let mut done = failed.clone();
+        done.status = PipelineStatus::Completed;
+        done.pr_review_submitted = Some(PrSubmitted {
+            verdict: github::PrReviewVerdict::Approve,
+            comments_count: 0,
+            submitted_at: 9,
+        });
+        write_file(&file, &[done, gated("R2")]);
+
+        // This window saves a change of its own, to another pipeline.
+        map.get_mut("R2").unwrap().status = PipelineStatus::Stopped;
+        assert!(save_pipelines(&file, &mut map));
+        let summary = read_pipelines_summary(&file);
+        let r1 = summary.iter().find(|p| p.id == "R1").unwrap();
+        assert_eq!(r1.status, PipelineStatus::Completed);
+        assert!(r1.pr_review_submitted.is_some());
+        assert_eq!(map["R1"].status, PipelineStatus::Completed);
+        let r2 = summary.iter().find(|p| p.id == "R2").unwrap();
+        assert_eq!(r2.status, PipelineStatus::Stopped, "its own change is kept");
+
+        // A change this window makes to a copy the file still holds as it saw it is kept.
+        map.get_mut("R1").unwrap().status = PipelineStatus::Stopped;
+        assert!(save_pipelines(&file, &mut map));
+        let summary = read_pipelines_summary(&file);
+        let r1 = summary.iter().find(|p| p.id == "R1").unwrap();
+        assert_eq!(r1.status, PipelineStatus::Stopped);
+    }
+
+    #[test]
     fn a_gate_another_live_process_holds_is_not_discarded_from_here() {
         let dir = TempDir::new("pipeline-discard-elsewhere");
         let file = dir.path().join("postil/pipelines.json");
@@ -2891,7 +3045,11 @@ mod tests {
         save_pipelines(&file, &mut map);
         assert_eq!(fs::read_to_string(&file).unwrap(), newer);
         let error = discard_persisted_gate(&file, "R1").unwrap_err();
-        assert!(matches!(error, Error::NoSuchPipeline { .. }), "{error}");
+        assert!(
+            matches!(&error, Error::PipelineConflict(why) if why.contains("newer Postil")),
+            "{error}"
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), newer);
     }
 
     #[test]
@@ -3123,6 +3281,30 @@ mod tests {
     }
 
     #[test]
+    fn a_pipeline_another_window_started_for_the_issue_refuses_a_retry_here() {
+        let dir = TempDir::new("pipeline-retry-file");
+        let runner = runner(&dir);
+        let mut old = running("R1", std::process::id());
+        old.status = PipelineStatus::Failed;
+        old.owner_pid = None;
+        insert(&runner, old.clone());
+        // Another window, still open, started R5 for the same issue after this one loaded.
+        let alive = std::process::id() + 6;
+        let lock_path = owner_lock_file(&runner.repo.pipelines_file(), alive);
+        fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+        let held = fs::File::create(&lock_path).unwrap();
+        held.try_lock().unwrap();
+        write_file(&runner.repo.pipelines_file(), &[old, running("R5", alive)]);
+
+        let error = runner.retry_pipeline("R1").unwrap_err();
+        assert!(
+            matches!(&error, Error::PipelineConflict(why) if why.contains("R5")),
+            "{error}"
+        );
+        release(held, &runner.repo.pipelines_file(), alive);
+    }
+
+    #[test]
     fn retry_is_not_held_up_by_a_pipeline_of_another_issue() {
         let dir = TempDir::new("pipeline-retry-other");
         let runner = runner(&dir);
@@ -3214,6 +3396,12 @@ mod tests {
         let mut done = gated("R3");
         done.status = PipelineStatus::Completed;
         insert(&runner, done);
+        // Stopping a follow-up asked at the gate leaves the gate waiting.
+        runner.stop_running_pipeline("R2");
+        assert_eq!(
+            runner.pipeline("R2").unwrap().status,
+            PipelineStatus::AwaitingGate
+        );
         for id in ["R1", "R2", "R3", "R9"] {
             runner.stop_pipeline(id);
         }
@@ -3414,10 +3602,20 @@ mod tests {
             kind: None,
         }];
         let work = runner.work_for_issue_review(&pipeline, pipeline.memory_block());
-        assert_eq!(
-            work.prompt,
-            "Issue #7: Split the slot lock\n\nRuns wait on each other."
+        assert!(
+            work.prompt
+                .starts_with("GitHub Issue #7: Split the slot lock\n")
+                && work.prompt.contains("Runs wait on each other."),
+            "{}",
+            work.prompt
         );
+        for implementer_only in [
+            "Implement the solution",
+            "Recall team memory",
+            crate::report::ASK,
+        ] {
+            assert!(!work.prompt.contains(implementer_only), "{}", work.prompt);
+        }
         assert!(work.reply.is_empty() && work.diffs.is_empty() && work.report.is_none());
         assert!(work.memories.contains("mem_1"));
     }
@@ -3504,6 +3702,7 @@ mod tests {
             writable_pr: false,
             owner_pid: None,
             created_at: 1,
+            seen: None,
         };
         map.insert(pipeline.id.clone(), pipeline);
         save_pipelines(&file, &mut map);
