@@ -309,7 +309,11 @@ enum NoteState {
   execute call also keeps its command line and, once it finished, its exit code (run log
   version 5), so a run can show what it checked: agents report a failure differently, and
   Grok ends a command that exits non-zero as `completed`, with the code only in its
-  `rawOutput`. Section "Runs" has the rest.
+  `rawOutput`. A tool call's output is kept up to 64 KiB, its end cut off and its length
+  noted. An edit's two sides are cut around the change instead: an agent may send whole
+  files, so the lines both sides share at the start and end are left out first, but for
+  three around the change, each run named the same way on both sides. Section "Runs" has the
+  rest.
 - **State on disk** is one file, `<git dir>/postil/review.json`, written atomically on every
   change. It sits inside the git directory, so it is never committed and needs no `.gitignore`
   entry. An agent or script can read and write notes by editing this file; the app reloads it on
@@ -568,6 +572,10 @@ Built in `src/run.rs` and `src/run/log.rs`, with the API the page calls (`src/si
   pending, since an agent streams its reply in many small parts.
 - Closing the project or quitting kills the agent's process group (`npx` leaves `node`
   running), a starting agent's too. A run cut short this way reads as unfinished.
+- **Close and Quit ask the page first**, which keeps a draft note from being lost. The page
+  answers as soon as its script runs; one that does not answer within 30 s (its script stuck
+  in a loop) cannot keep the window open, and the app quits. The wait is far past any work
+  the page does at once, such as laying out a large diagram, so a busy page still asks.
 
 ### Notes and their status
 

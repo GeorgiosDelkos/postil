@@ -558,10 +558,12 @@ fn waiting(quit_by: Option<Instant>) -> ControlFlow {
 const QUIT_WAIT: Duration = Duration::from_secs(10);
 
 /// How long Close or Quit waits for the page to answer that it took the command before the
-/// app quits anyway (`ask_page`). The page answers at once when its script runs at all (the
-/// command itself goes on after the answer, a draft's question included); arbitrary above
-/// that, short enough that a page stuck in a loop does not leave a window that cannot close.
-const PAGE_ANSWER_WAIT: Duration = Duration::from_secs(5);
+/// app quits anyway (`ask_page`). The page answers as soon as its script runs (the command
+/// itself goes on after the answer, a draft's question included), which waits for whatever the
+/// page is busy with: a large diagram's layout or a long file's colours take seconds. So the
+/// wait is far past any work the page does, which would otherwise lose a draft note the page
+/// never got to ask about, and still lets a page stuck in a loop close.
+const PAGE_ANSWER_WAIT: Duration = Duration::from_secs(30);
 
 /// Asks the request thread to close the site; the event loop exits once it has
 /// ([`AppEvent::SiteClosed`]), at `quit_by` (set to [`QUIT_WAIT`] from the first ask), or at

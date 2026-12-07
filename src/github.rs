@@ -1570,15 +1570,11 @@ fn run_keeping(
         )));
     };
     let status = child.wait().map_err(|error| failed(error.to_string()))?;
-    if cut && keep == Keep::Head {
-        return Err(failed(format!(
-            "it printed more than {} MiB",
-            MAX_GH_OUTPUT / (1024 * 1024)
-        )));
-    }
+    // A failure says why first, though it printed too much as well (a diff cut off by a 502):
+    // its words, then the size. Output that long is no message, and is left out of one.
     if !status.success() {
         let err = stderr.trim();
-        let out = stdout.trim();
+        let out = if cut { "" } else { stdout.trim() };
         let combined = match (err.is_empty(), out.is_empty()) {
             (false, false) => format!("{err} ({out})"),
             (false, true) => err.to_owned(),
@@ -1586,6 +1582,12 @@ fn run_keeping(
             (true, true) => format!("exited with status {status}"),
         };
         return Err(failed(combined));
+    }
+    if cut && keep == Keep::Head {
+        return Err(failed(format!(
+            "it printed more than {} MiB",
+            MAX_GH_OUTPUT / (1024 * 1024)
+        )));
     }
     Ok(stdout)
 }
@@ -2127,6 +2129,13 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
             .unwrap_err()
             .to_string();
         assert!(error.contains("more than 16 MiB"), "{error}");
+        // Failing as well, it says why, and not with all it printed.
+        gh.answer("api-user", &"a".repeat(size), "HTTP 502", 1);
+        let error = run(&gh.program(), gh.dir(), search(), &["api", "user"], None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("HTTP 502"), "{error}");
+        assert!(error.len() < 200, "{}", error.len());
 
         let missing = gh.dir().join("no-such-gh");
         assert!(run(&missing, gh.dir(), search(), &["api"], None).is_err());

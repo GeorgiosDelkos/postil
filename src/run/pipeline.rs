@@ -1087,6 +1087,8 @@ impl Runner {
                 let choice = settings.choice(&ov.agent, model)?;
                 stage.agent.clone_from(&choice.name);
                 stage.model.clone_from(&choice.model);
+                // The tier is the chosen agent's, not the one it replaced.
+                stage.tier = crate::lane::tier_of(settings, &choice, stage.tier);
                 stage.choice = choice;
             }
             for idx in 1..resolved.len() {
