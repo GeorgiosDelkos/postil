@@ -48,7 +48,23 @@ const USD_TICKS_PER_DOLLAR: f64 = 10_000_000_000.0;
 struct FileStamp {
     modified: Option<SystemTime>,
     len: u64,
+    /// The `(modified, len)` of each companion file the records were also parsed from, `None`
+    /// for one that did not exist: see [`cached_or_parse`].
+    companions: Vec<Option<(Option<SystemTime>, u64)>>,
     records: Arc<[LedgerRecord]>,
+}
+
+/// The `(modified, len)` of each of `files`, `None` for one that is not a file.
+fn companion_stamps(files: &[PathBuf]) -> Vec<Option<(Option<SystemTime>, u64)>> {
+    files
+        .iter()
+        .map(|file| {
+            fs::metadata(file)
+                .ok()
+                .filter(fs::Metadata::is_file)
+                .map(|meta| (meta.modified().ok(), meta.len()))
+        })
+        .collect()
 }
 
 struct ScanState {
@@ -216,9 +232,18 @@ fn scan_home(home: &Path, cache: &mut HashMap<PathBuf, FileStamp>) -> Vec<Ledger
     out
 }
 
-/// Checks `(modified, len)` on `stamp_file` and reuses `prev`'s parsed records when unchanged.
+thread_local! {
+    /// Whether a transcript read on this thread failed partway since [`cached_or_parse`] last
+    /// cleared it: set by [`for_each_jsonl_line_matching`], so a parse need not pass it back.
+    static READ_FAILED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Checks `(modified, len)` on `stamp_file`, and on each of `companions` (other files `parse`
+/// reads, which may appear or change on their own), and reuses `prev`'s parsed records when
+/// none changed. Records parsed from a read that failed are returned but not cached.
 fn cached_or_parse(
     stamp_file: &Path,
+    companions: &[PathBuf],
     prev: &HashMap<PathBuf, FileStamp>,
     next: &mut HashMap<PathBuf, FileStamp>,
     parse: impl FnOnce(u64) -> Vec<LedgerRecord>,
@@ -231,30 +256,32 @@ fn cached_or_parse(
     }
     let modified = meta.modified().ok();
     let len = meta.len();
+    let companions = companion_stamps(companions);
     if let Some(hit) = prev.get(stamp_file)
         && hit.len == len
         && hit.modified == modified
+        && hit.companions == companions
     {
         let records = Arc::clone(&hit.records);
-        next.insert(
-            stamp_file.to_owned(),
-            FileStamp {
-                modified: hit.modified,
-                len: hit.len,
-                records: Arc::clone(&records),
-            },
-        );
+        next.insert(stamp_file.to_owned(), hit.clone());
         return records;
     }
     let fallback_ts = modified
         .and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs());
+    READ_FAILED.set(false);
     let records: Arc<[LedgerRecord]> = Arc::from(parse(fallback_ts));
+    // Records from a read that failed partway are used this once, not kept: kept, the file's
+    // usage would stay short until it changed again, which a finished session never does.
+    if READ_FAILED.replace(false) {
+        return records;
+    }
     next.insert(
         stamp_file.to_owned(),
         FileStamp {
             modified,
             len,
+            companions,
             records: Arc::clone(&records),
         },
     );
@@ -349,7 +376,7 @@ fn scan_claude_projects(
             if !kind.is_file() || path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
                 continue;
             }
-            let records = cached_or_parse(&path, prev, next, |fallback_ts| {
+            let records = cached_or_parse(&path, &[], prev, next, |fallback_ts| {
                 parse_claude_session(&path, postil_dir, fallback_ts)
             });
             out.extend_from_slice(&records);
@@ -392,7 +419,7 @@ fn scan_claude_subagents(
         {
             continue;
         }
-        let records = cached_or_parse(&path, prev, next, |fallback_ts| {
+        let records = cached_or_parse(&path, &[], prev, next, |fallback_ts| {
             let mut records = parse_claude_transcript(&path, &session_id, postil_dir, fallback_ts);
             for record in &mut records {
                 record.secondary_model = true;
@@ -663,7 +690,7 @@ fn walk_codex(dir: &Path, depth: u8, walk: &mut CodexWalk<'_>) {
             walk_codex(&path, depth + 1, walk);
         } else if kind.is_file() && path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
             let postil_dir = walk.postil_dir;
-            let records = cached_or_parse(&path, walk.prev, walk.next, |fallback_ts| {
+            let records = cached_or_parse(&path, &[], walk.prev, walk.next, |fallback_ts| {
                 parse_codex_session(&path, postil_dir, fallback_ts)
             });
             walk.out.extend_from_slice(&records);
@@ -812,7 +839,13 @@ fn scan_grok_projects(
             }
             let session_dir = session.path();
             let usage_file = session_dir.join("usage.json");
-            let records = cached_or_parse(&usage_file, prev, next, |fallback_ts| {
+            // The summary (the session's folder) and the signals (written as it ends) come and
+            // change apart from the usage.
+            let companions = [
+                session_dir.join("summary.json"),
+                session_dir.join("signals.json"),
+            ];
+            let records = cached_or_parse(&usage_file, &companions, prev, next, |fallback_ts| {
                 parse_grok_session(&session_dir, &decoded_dir, postil_dir, fallback_ts)
             });
             out.extend_from_slice(&records);
@@ -975,7 +1008,7 @@ fn scan_antigravity_brain(
         let conv_dir = conv.path();
         let transcript = conv_dir.join(".system_generated/logs/transcript.jsonl");
         let conv_id = conv.file_name().to_string_lossy().into_owned();
-        let records = cached_or_parse(&transcript, prev, next, |fallback_ts| {
+        let records = cached_or_parse(&transcript, &[], prev, next, |fallback_ts| {
             parse_antigravity_transcript(&transcript, &conv_id, postil_dir, fallback_ts)
         });
         out.extend_from_slice(&records);
@@ -1114,8 +1147,15 @@ fn for_each_jsonl_line_matching(
     mut keep: impl FnMut(&[u8]) -> bool,
     mut visit: impl FnMut(Value) -> bool,
 ) {
-    let Ok(file) = File::open(path) else {
-        return;
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) => {
+            // Gone since it was listed is no failure: there is nothing to count.
+            if error.kind() != std::io::ErrorKind::NotFound {
+                READ_FAILED.set(true);
+            }
+            return;
+        }
     };
     let Ok(meta) = file.metadata() else {
         return;
@@ -1131,11 +1171,16 @@ fn for_each_jsonl_line_matching(
             .take(MAX_LINE_BYTES as u64)
             .read_until(b'\n', &mut line)
         {
-            Ok(0) | Err(_) => break,
+            Ok(0) => break,
             Ok(_) => {}
+            Err(_) => {
+                READ_FAILED.set(true);
+                break;
+            }
         }
         if line.len() == MAX_LINE_BYTES && line.last() != Some(&b'\n') {
             if reader.skip_until(b'\n').is_err() {
+                READ_FAILED.set(true);
                 break;
             }
             continue;
@@ -1436,5 +1481,64 @@ mod tests {
             &root.join(".postil")
         ));
         assert!(!should_skip_cwd("/Users/me/repo", &root.join(".postil")));
+    }
+
+    #[test]
+    fn a_grok_session_is_parsed_again_when_its_signals_or_summary_appear() {
+        let home = TempDir::new("cli-scanner-grok-companions");
+        let session = home
+            .path()
+            .join(".grok/sessions/%2FUsers%2Fme%2Frepo/grok-sess-2");
+        fs::create_dir_all(&session).unwrap();
+        fs::write(
+            session.join("usage.json"),
+            r#"{"session":{"primaryModelId":"grok-4","totalTokens":10}}"#,
+        )
+        .unwrap();
+        let mut cache = HashMap::new();
+        let tool_calls = |cache: &mut HashMap<PathBuf, FileStamp>| -> Vec<(u64, String)> {
+            scan_home(home.path(), cache)
+                .into_iter()
+                .map(|record| (record.tool_calls, record.repo))
+                .collect()
+        };
+        assert_eq!(tool_calls(&mut cache), [(0, "/Users/me/repo".to_owned())]);
+
+        // Written as the session ends, with usage.json unchanged: the record is read again.
+        fs::write(session.join("signals.json"), r#"{"toolCallCount":3}"#).unwrap();
+        assert_eq!(tool_calls(&mut cache), [(3, "/Users/me/repo".to_owned())]);
+        fs::write(
+            session.join("summary.json"),
+            r#"{"info":{"cwd":"/Users/me/other"}}"#,
+        )
+        .unwrap();
+        assert_eq!(tool_calls(&mut cache), [(3, "/Users/me/other".to_owned())]);
+    }
+
+    #[test]
+    fn records_from_a_read_that_failed_are_used_but_not_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new("cli-scanner-read-failed");
+        let file = dir.path().join("a.jsonl");
+        fs::write(&file, "{}\n").unwrap();
+        let prev = HashMap::new();
+        let mut next = HashMap::new();
+        let records = cached_or_parse(&file, &[], &prev, &mut next, |_| {
+            READ_FAILED.set(true);
+            Vec::new()
+        });
+        assert_eq!(records.len(), 0);
+        assert!(next.is_empty(), "a failed read was cached");
+        assert!(!READ_FAILED.get(), "the flag is left for the next file");
+
+        cached_or_parse(&file, &[], &prev, &mut next, |_| Vec::new());
+        assert!(next.contains_key(&file));
+
+        // A file that cannot be opened is a failed read; one gone since it was listed is not.
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        for_each_jsonl_line(&file, |_| true);
+        assert!(READ_FAILED.replace(false));
+        for_each_jsonl_line(&dir.path().join("gone.jsonl"), |_| true);
+        assert!(!READ_FAILED.get());
     }
 }

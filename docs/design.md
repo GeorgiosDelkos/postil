@@ -1175,8 +1175,10 @@ engineer turns on one by one.
   passed over, and so is a revision a rule has already launched for.
 - **The limits.** At most `maxConcurrentPipelines` (1 to 4, 2 by default) pipelines run at once
   across every repository, one per repository. A launch while one of its agents has used
-  `quotaPauseThresholdPercent` (10 to 100, 80 by default) of its quota window waits too. A
-  launch that waits is queued, at most 16, and tried again every 30 seconds while any waits. One
+  `quotaPauseThresholdPercent` (10 to 100, 80 by default) of its quota window waits too: by
+  the last reading the page's polls left, which counts only when under 15 minutes old and only
+  for windows that have not reset since, so a page hidden for hours neither holds Autopilot back
+  nor lets it past a limit on old numbers. A launch that waits is queued, at most 16, and tried again every 30 seconds while any waits. One
   is dropped once its repository is no longer monitored, its item is gone (closed, merged),
   carries a label from the ignore list, or no longer calls for it: a review once the PR has a
   new commit (which plans its own) or is a draft again, a CI fix once the commit changed or the
@@ -1292,7 +1294,9 @@ line per finished run, appended under `usage.lock`, with the agent, the model, t
 the token counts, the context fill and the cost the agent reported. Alongside it,
 `src/usage/scanner.rs` scans local CLI session transcripts read-only (`~/.claude/projects`,
 `~/.codex/sessions`, `~/.grok/sessions`, `~/.gemini/antigravity-cli/brain`) on a background
-thread with an in-memory `(modified, len)` stamp cache, skipping sessions started inside
+thread with an in-memory `(modified, len)` stamp cache (a Grok session's on its `summary.json`
+and `signals.json` too, which change apart from its usage; a transcript whose read failed
+partway is counted but not cached), skipping sessions started inside
 `~/.postil` so Postil runs are never counted twice. A Claude session's subagents
 (`<session>/subagents/*.jsonl`) count as more of that session, unless the session was priced
 from its `cost-state` line, whose totals already hold them. It is separate from the
@@ -1319,9 +1323,16 @@ a refresh token, Postil refreshes it with Anthropic's OAuth endpoint, as Claude 
 writes the result back where it read it (the Keychain item or the file): the server may rotate
 the refresh token, and a rotated token kept only in Postil's memory would sign Claude Code out.
 One refresh runs at a time, and each first reads the stored sign-in again, so a token someone
-else refreshed meanwhile is taken rather than the old one spent twice. The endpoint (Anthropic's
+else refreshed meanwhile is taken rather than the old one spent twice; a refresh refused as
+spent reads it once more, since Claude Code may have rotated it while Postil's request was out.
+A write-back that fails keeps the refreshed sign-in in memory, and each later probe tries the
+write again, for as long as the store still holds the token it replaced; a temporary file left
+by a failed write to the credentials file is removed. The endpoint (Anthropic's
 `api/oauth/usage`) is the one Claude Code calls and is not documented, so Anthropic may change
-it; a probe that fails shows why and leaves the rest of the dialog working. Other agents show no
+it; a probe that fails shows why and leaves the rest of the dialog working. A probe that fails
+(a Keychain that is locked or was denied, a call that went unanswered or answered an error) keeps
+the last reading and is tried again after the error's 60 s; only an answer that says there is no
+quota to read (signed out, API-key mode, a CLI too old to tell) drops it. Other agents show no
 quota.
 
 ## Dependencies
