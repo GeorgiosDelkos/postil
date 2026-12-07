@@ -3270,6 +3270,11 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
             1,
             "kept once"
         );
+        // Until `gh` lists it, it is no part of the list `gh` gave.
+        let inner = lock(&fake.hub.inner);
+        let state = &inner.by_path[&fake.repo];
+        assert!(state.items[0].created_here && state.pending_created[0].0.created_here);
+        drop(inner);
 
         fake.answer("create", "done\n", "", 0);
         let no_url = fake.hub.create_issue(&fake.repo, &new("Crash"), false);
