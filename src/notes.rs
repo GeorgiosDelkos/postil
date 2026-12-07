@@ -1397,11 +1397,11 @@ mod tests {
             ("\n[N1] src/a.rs:2-3\n> b\n> d\n", false),
             ("\n[N1] src/a.rs:7\n", false),
             ("\n[N2] src/a.rs:2-3\n> b\n> c\n", false),
-            ("\n[N1] src/a.rs:\n", false),
-            ("\n[N1] src/a.rs:2-\n", false),
-            ("\n[N1] src/a.rs:x\n", false),
-            ("\n[N1] src/a.rs:2-x\n", false),
-            ("\n[N1] src/a.rs.bak:2\n", false),
+            ("\n[N1] src/a.rs:\n> b\n> c\n", false),
+            ("\n[N1] src/a.rs:2-\n> b\n> c\n", false),
+            ("\n[N1] src/a.rs:x\n> b\n> c\n", false),
+            ("\n[N1] src/a.rs:2-x\n> b\n> c\n", false),
+            ("\n[N1] src/a.rs.bak:2\n> b\n> c\n", false),
             ("[N1] src/a.rs:2\n", false),
         ] {
             assert_eq!(quoted_in(&lines, prompt), quoted, "{prompt:?}");
