@@ -26,6 +26,8 @@ jobs:
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     name: fmt
+    # A hang ends here, not at GitHub's 6 h: it takes well under a minute.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
         with:
@@ -39,6 +41,8 @@ jobs:
     if: ${{ !github.event.pull_request.draft }}
     runs-on: macos-latest
     name: clippy
+    # A hang ends here, not at GitHub's 6 h: a few minutes, most of it the build.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
         with:
@@ -62,6 +66,8 @@ jobs:
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     name: page / lint and format
+    # A hang ends here, not at GitHub's 6 h: it takes well under a minute.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
         with:
