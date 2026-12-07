@@ -354,8 +354,12 @@ const OWNER_LOCK_RETRY: Duration = Duration::from_millis(5);
 pub(super) enum OwnerLockFailure {
     /// Held all the while it was asked for: another window's probe, or something else.
     Busy,
-    /// Not to be had here: its folder cannot be made, or the file system locks no files.
+    /// Not to be had here: the file system locks no files.
     Unavailable,
+    /// Its folder or file could not be made or opened, for now (too many files open, a full
+    /// disk, a folder another user made): the lock may be had later, so nothing goes on
+    /// without it.
+    Io,
 }
 
 /// This process's owner lock for the pipelines in `file` ([`owner_lock_file`]), held until it
@@ -366,7 +370,7 @@ pub(super) fn hold_owner_lock(file: &Path) -> std::result::Result<OwnerLock, Own
     use std::os::unix::fs::MetadataExt;
     let path = owner_lock_file(file, std::process::id());
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|_| OwnerLockFailure::Unavailable)?;
+        fs::create_dir_all(dir).map_err(|_| OwnerLockFailure::Io)?;
     }
     // Another window that finds the file unlocked takes its owner for gone and removes it
     // ([`other_owner_alive`]): between this open and the lock, it may remove the very file
@@ -380,14 +384,18 @@ pub(super) fn hold_owner_lock(file: &Path) -> std::result::Result<OwnerLock, Own
             .write(true)
             .truncate(false)
             .open(&path)
-            .map_err(|_| OwnerLockFailure::Unavailable)?;
+            .map_err(|_| OwnerLockFailure::Io)?;
         match held.try_lock() {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => {
                 std::thread::sleep(OWNER_LOCK_RETRY);
                 continue;
             }
-            Err(fs::TryLockError::Error(_)) => return Err(OwnerLockFailure::Unavailable),
+            Err(fs::TryLockError::Error(_)) => {
+                // Unlocked, the file would only say an owner is gone.
+                drop(fs::remove_file(&path));
+                return Err(OwnerLockFailure::Unavailable);
+            }
         }
         let (Ok(locked), Ok(named)) = (held.metadata(), fs::metadata(&path)) else {
             continue;
@@ -865,6 +873,13 @@ impl Runner {
             match shared_owner_lock(&self.repo.pipelines_file()) {
                 Ok(held) => *owner = Some(held),
                 Err(OwnerLockFailure::Busy) => return Err(Error::PipelineOwnerBusy),
+                Err(OwnerLockFailure::Io) => {
+                    return Err(Error::PipelineConflict(
+                        "this window could not open its lock on the repository's pipelines \
+                         (in .git/postil/owners): check that folder, and try again"
+                            .to_owned(),
+                    ));
+                }
                 Err(OwnerLockFailure::Unavailable) => {}
             }
         }
@@ -2604,12 +2619,12 @@ mod tests {
         assert!(!path.exists());
     }
 
-    /// Where no owner lock can be had at all (here its folder cannot be made), the pid is
-    /// stamped all the same: refusing would leave the repository with no pipelines, and no
-    /// window there can tell another's pipelines apart anyway.
+    /// An owner lock whose folder cannot be made (a file in its way here; too many files open,
+    /// or a full disk, elsewhere) may be had later: the start is refused, not run without it,
+    /// and the claim is asked for again next time.
     #[test]
-    fn a_claim_where_no_lock_can_be_had_goes_on_without_one() {
-        let dir = TempDir::new("pipeline-owner-unavailable");
+    fn a_claim_whose_lock_cannot_be_opened_is_refused() {
+        let dir = TempDir::new("pipeline-owner-io");
         let runner = runner(&dir);
         let owners = owner_lock_file(&runner.repo.pipelines_file(), 1);
         let owners = owners.parent().unwrap();
@@ -2617,10 +2632,16 @@ mod tests {
         fs::write(owners, "a file where the folder goes").unwrap();
         assert_eq!(
             hold_owner_lock(&runner.repo.pipelines_file()).err(),
-            Some(OwnerLockFailure::Unavailable)
+            Some(OwnerLockFailure::Io)
         );
-        assert_eq!(runner.claim_owner().unwrap(), std::process::id());
+        assert!(matches!(
+            runner.claim_owner(),
+            Err(Error::PipelineConflict(why)) if why.contains(".git/postil/owners")
+        ));
         assert!(lock(&runner.owner).is_none(), "asked for again next time");
+        fs::remove_file(owners).unwrap();
+        assert_eq!(runner.claim_owner().unwrap(), std::process::id());
+        assert!(lock(&runner.owner).is_some());
     }
 
     /// Two runners of one process on one repository (one closed but not yet dropped, and the
