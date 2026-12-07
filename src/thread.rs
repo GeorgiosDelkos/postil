@@ -980,6 +980,7 @@ fn change(repo: &Repo, update: impl FnOnce(&mut Vec<Thread>) -> Result<()>) -> R
 mod tests {
     use super::*;
     use crate::testing::TempDir;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn a_repository_on_another_volume_keeps_its_folders_at_that_volume_s_root() {
@@ -1115,5 +1116,163 @@ mod tests {
         let long = branch_name("r1", &"word ".repeat(20));
         assert!(long.len() <= "postil/r1-".len() + SLUG_LENGTH, "{long}");
         assert!(!long.ends_with('-'), "{long}");
+    }
+
+    /// Runs git in `dir` with `args`, and returns its output trimmed.
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    #[test]
+    fn a_thread_with_no_worktree_ends_at_its_branch_only_when_the_branch_follows_the_tip() {
+        let dir = TempDir::new("thread-check-gone");
+        let repo = Repo::init(dir.path()).unwrap();
+        git(
+            dir.path(),
+            &["commit", "--quiet", "--allow-empty", "-m", "tip"],
+        );
+        let tip = git(dir.path(), &["rev-parse", "HEAD"]);
+        let thread = Thread {
+            id: "r1".to_owned(),
+            path: dir.path().join("gone/r1"),
+            branch: "postil/r1".to_owned(),
+            fork: tip.clone(),
+            base: None,
+            tip: tip.clone(),
+            last_run: 1,
+            state: State::Open,
+            skipped: Vec::new(),
+            pull_request: None,
+            mode: Mode::Work,
+        };
+        // No branch: the tip.
+        assert_eq!(check(&repo, dir.path(), &thread).unwrap(), tip);
+
+        // A branch past the tip: the engineer's commit there is where the thread ends.
+        git(dir.path(), &["branch", "postil/r1"]);
+        git(dir.path(), &["checkout", "--quiet", "postil/r1"]);
+        git(
+            dir.path(),
+            &["commit", "--quiet", "--allow-empty", "-m", "theirs"],
+        );
+        let past = git(dir.path(), &["rev-parse", "HEAD"]);
+        assert_eq!(check(&repo, dir.path(), &thread).unwrap(), past);
+
+        // A branch moved off the tip, onto history of its own: the tip.
+        git(dir.path(), &["checkout", "--quiet", "--orphan", "other"]);
+        git(
+            dir.path(),
+            &["commit", "--quiet", "--allow-empty", "-m", "unrelated"],
+        );
+        git(dir.path(), &["branch", "--force", "postil/r1", "other"]);
+        assert_eq!(check(&repo, dir.path(), &thread).unwrap(), tip);
+    }
+
+    #[test]
+    fn only_a_folder_in_a_repository_s_worktrees_folder_is_postil_s_to_free() {
+        let dir = TempDir::new("thread-place");
+        let root = dir.path().join("app");
+        fs::create_dir(&root).unwrap();
+        let repo = Repo::init(&root).unwrap();
+        let home = dir.path().join("home");
+        let worktrees = base_for(repo.root(), &resolved(&home)).join("worktrees");
+        let folder = format!("{}-0a1b2c3d", repo_name(repo.root()));
+        let at = |path: PathBuf| Thread {
+            id: "r1".to_owned(),
+            path,
+            branch: "postil/r1".to_owned(),
+            fork: "f".to_owned(),
+            base: None,
+            tip: "t".to_owned(),
+            last_run: 1,
+            state: State::Open,
+            skipped: Vec::new(),
+            pull_request: None,
+            mode: Mode::Work,
+        };
+        let place = |path: PathBuf| check_place(&repo, &home, &at(path));
+
+        assert!(place(worktrees.join(&folder).join("r1")).is_ok());
+        // A folder named as Postil names them, somewhere else.
+        let error = place(dir.path().join("elsewhere").join(&folder).join("r1")).unwrap_err();
+        assert!(matches!(error, Error::NotAWorktree { .. }), "{error:?}");
+        // In the worktrees folder, but another repository's, or not eight hex digits.
+        for name in ["other-0a1b2c3d", "app-0a1b2c3", "app-0a1b2c3g"] {
+            let error = place(worktrees.join(name).join("r1")).unwrap_err();
+            assert!(
+                matches!(error, Error::NotAWorktree { .. }),
+                "{name}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_record_that_does_not_parse_says_why_and_names_its_version_only_when_unknown() {
+        let dir = TempDir::new("thread-read");
+        let file = dir.path().join("threads.json");
+        let problem = |json: &str| {
+            fs::write(&file, json).unwrap();
+            match read(&file).unwrap_err() {
+                Error::ReadThreads { problem, .. } => problem,
+                other => panic!("{other:?}"),
+            }
+        };
+        // A version this Postil reads: the parse error, not the version.
+        let known = problem(r#"{"version":1,"threads":"none"}"#);
+        assert!(known.contains("invalid type"), "{known}");
+        // A newer one whose new fields fail the parse: the version.
+        let newer = problem(r#"{"version":99,"threads":"none"}"#);
+        assert!(
+            newer.starts_with("version 99, and this Postil reads"),
+            "{newer}"
+        );
+        let zero = problem(r#"{"version":0,"threads":[]}"#);
+        assert!(
+            zero.starts_with("version 0, and this Postil reads"),
+            "{zero}"
+        );
+        // No file: no threads.
+        fs::remove_file(&file).unwrap();
+        assert_eq!(read(&file).unwrap().threads.len(), 0);
+    }
+
+    #[test]
+    fn the_worktrees_volume_s_free_space_is_measured_before_its_folders_are_made() {
+        let dir = TempDir::new("thread-space");
+        let repo = Repo::init(dir.path()).unwrap();
+        let free = available_space(&repo, &dir.path().join("home/not/made")).unwrap();
+        assert!(free > 0);
+    }
+
+    #[test]
+    fn a_folder_deleted_later_goes_with_the_whole_trash_on_a_thread_of_its_own() {
+        let dir = TempDir::new("thread-trash-later");
+        let trash = dir.path().join("trash");
+        for name in ["r1-1-0/target", "r2-1-1"] {
+            fs::create_dir_all(trash.join(name)).unwrap();
+        }
+        fs::write(trash.join("r1-1-0/target/app"), "built\n").unwrap();
+        Trashed(trash.join("r1-1-0")).delete_later();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while fs::read_dir(&trash).unwrap().count() > 0 {
+            assert!(Instant::now() < deadline, "the trash was not emptied");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(trash.is_dir(), "the trash folder itself stays");
     }
 }
