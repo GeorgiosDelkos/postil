@@ -4,9 +4,9 @@
 //! the main thread of a logged-in session only, and the test harness runs tests on threads of
 //! its own.
 //!
-//! It opens a window on the screen for a few seconds, so it runs only when
-//! `POSTIL_WINDOW_TESTS` is set, in a logged-in macOS session (a terminal, or a CI runner with
-//! a desktop): `POSTIL_WINDOW_TESTS=1 cargo test --test window`.
+//! It opens a window on the screen for a few seconds, so it is ignored unless asked for, in a
+//! logged-in macOS session (a terminal, or a CI runner with a desktop):
+//! `cargo test --test window -- --ignored`.
 
 use std::fs;
 use std::io::Read;
@@ -28,10 +28,8 @@ fn temp_dir(name: &str) -> PathBuf {
 }
 
 #[test]
+#[ignore = "opens the app's window: needs a logged-in macOS session, see the README, Development"]
 fn the_window_opens_on_a_repository_shows_a_file_and_closes_by_itself() {
-    if std::env::var_os("POSTIL_WINDOW_TESTS").is_none() {
-        return;
-    }
     let repo = temp_dir("repo");
     let git = |args: &[&str]| {
         let status = Command::new("git")

@@ -80,7 +80,8 @@ Every view uses small cards; a card opens a dialog with everything about its not
 - [Rust](https://rustup.rs). The toolchain is pinned in `rust-toolchain.toml` (1.100.0);
   rustup installs it on the first build.
 - git, on the `PATH`.
-- [Node.js](https://nodejs.org), for the page's tests and for the agents started with `npx`.
+- [Node.js](https://nodejs.org) 21 or later (CI pins 26.13.0), for the page's tests and for the
+  agents started with `npx`.
 - At least one ACP agent (see [Agents](#agents)).
 - Optional: the [GitHub CLI](https://cli.github.com) (`gh`), signed in, for pull requests,
   the Hub and Autopilot; and `hippius-mem` for team memory. Postil works without either and
@@ -246,11 +247,11 @@ test runs a real agent when `POSTIL_REAL_AGENT` is set.
 
 The window itself (the event loop, the webview, the menu bar) is built only on the main thread
 of a logged-in macOS session, which `cargo test` does not run tests on. `tests/window.rs` opens
-it for real through `postil --bench`, for a few seconds, when `POSTIL_WINDOW_TESTS` is set. The
+it for real through `postil --bench`, for a few seconds; it is ignored unless asked for. The
 screen must not be locked: macOS draws nothing then, and the page never paints.
 
 ```sh
-POSTIL_WINDOW_TESTS=1 cargo test --locked --test window
+cargo test --locked --test window -- --ignored
 ```
 
 CI runs it on the macOS runner's desktop session, in the same job as the page's end-to-end
@@ -268,9 +269,10 @@ cargo test --locked page_end_to_end -- --ignored
 ```
 
 Before a pull request is marked ready, run mutation testing over its changes and kill or
-explain each surviving mutant:
+explain each surviving mutant, with the cargo-mutants CI pins:
 
 ```sh
+cargo install --locked cargo-mutants@27.1.0
 git diff origin/main...HEAD -- src > /tmp/pr.diff
 cargo mutants --in-diff /tmp/pr.diff
 ```
@@ -278,9 +280,16 @@ cargo mutants --in-diff /tmp/pr.diff
 `.cargo/mutants.toml` leaves out the mutants no such run can catch, each with its reason: the
 window's own code, which only `tests/window.rs` reaches, and one equivalent mutant.
 
-CI runs formatting, clippy and the tests on macOS for every pull request that is ready for
-review, and `cargo deny` (advisories, licenses, sources) when the dependencies change and every
-night. Every day it also runs the tests on the nightly toolchain, and after `cargo update` with
+CI runs formatting (on Linux), clippy and the tests (on macOS) for every pull request that is
+ready for review, and `cargo deny` (advisories, licenses, sources) when the dependencies change
+and every night. To run that one here, with the version CI pins:
+
+```sh
+cargo install --locked cargo-deny@0.19.0
+cargo deny --locked check
+```
+
+Every day CI also runs the tests on the nightly toolchain, and after `cargo update` with
 deprecations denied (`.github/workflows/scheduled.yml`).
 
 [`docs/design.md`](docs/design.md) is the design: the loop, the data structures, the ACP
