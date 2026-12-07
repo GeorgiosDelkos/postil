@@ -1541,6 +1541,51 @@ fn a_reply_s_edges_citations_and_diagrams_are_capped() {
     );
 }
 
+/// A citation by an absolute path through a symbolic link (macOS's `/tmp` for
+/// `/private/tmp`) is resolved into the worktree and checked; one outside it stays as written,
+/// unverified.
+#[test]
+fn an_absolute_citation_through_a_link_is_checked_and_one_outside_is_not() {
+    let dir = TempDir::new("analysis-merge-absolute");
+    let worktree = Repo::init(dir.path()).unwrap();
+    fs::create_dir_all(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join("src/a.rs"), "fn a() {}\n").unwrap();
+    let links = TempDir::new("analysis-merge-absolute-link");
+    let link = links.path().join("checkout");
+    std::os::unix::fs::symlink(worktree.root(), &link).unwrap();
+    let through = link.join("src/a.rs").display().to_string();
+    let mut node = plain_node("a", None);
+    node["anchors"] = json!([
+        {"path": through, "lines": [1, 1], "first": "fn a() {}"},
+        {"path": "/etc/hosts", "lines": [1, 1], "first": "x"},
+        {"path": "relative/../../escape.rs"},
+    ]);
+    let mut analysis = empty();
+    merge::merge_into(
+        &mut analysis,
+        &replied(&json!({"diagrams": [{"kind": "architecture", "nodes": [node]}]})),
+        &worktree,
+        1,
+        &asked(AnalysisKind::Analyze, None, &[]),
+    )
+    .unwrap();
+    let anchors = &analysis.diagrams[0].nodes[0].anchors;
+    assert_eq!(anchors[0].path, "src/a.rs");
+    assert!(
+        matches!(anchors[0].detail, RefDetail::Verified { .. }),
+        "{anchors:?}"
+    );
+    assert_eq!(anchors[1].path, "/etc/hosts");
+    assert!(matches!(
+        anchors[1].detail,
+        RefDetail::Unverified { reason: None }
+    ));
+    assert!(matches!(
+        anchors[2].detail,
+        RefDetail::Unverified { reason: None }
+    ));
+}
+
 /// A Deeper of a path no node covers draws at the top level, and again replaces that one
 /// rather than stack another beside it; one of another path is kept.
 #[test]
