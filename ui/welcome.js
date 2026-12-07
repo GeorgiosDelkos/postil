@@ -12,6 +12,9 @@ import { folderIcon } from "./icons.js";
 // saved first (app.js); `leaveFocus()` ends focus mode; `beforeSwitch()` runs as a project
 // starts to open, and the open waits for what it returns; `codeEl` takes the focus when the
 // screen hides.
+// How long an open waits for what must be saved first (`beforeSwitch`).
+const SAVE_WAIT_MS = 2000;
+
 export function welcomeScreen({ state, welcomeEl, codeEl, guardDraft, leaveFocus, beforeSwitch }) {
   // Checked before the dialog opens too, so a folder is never chosen only to be refused.
   function chooseFolder() {
@@ -24,7 +27,7 @@ export function welcomeScreen({ state, welcomeEl, codeEl, guardDraft, leaveFocus
   // answers 409 unless the engineer chose what becomes of the run: `{ keepBackground: true }`
   // keeps it going, with its project, in the background; `{ stop: true }` stops it. Resolves
   // to true (reloading), "conflict" (the run question is showing), "busy" (another open is
-  // under way, see `busy`) or false (refused, or it failed).
+  // under way, see `refuseWhileOpening`) or false (refused, or it failed).
   async function requestProject(route, path, { stop = false, keepBackground = false } = {}) {
     // One open at a time: a second click (Keep, then Stop) must not race the first.
     if (refuseWhileOpening()) return "busy";
@@ -32,7 +35,7 @@ export function welcomeScreen({ state, welcomeEl, codeEl, guardDraft, leaveFocus
     state.switching = true;
     let response;
     try {
-      await beforeSwitch();
+      await settledOrLate(beforeSwitch());
       const body = JSON.stringify({ path, stop, keepBackground });
       response = await fetch(route, { method: "POST", body });
     } catch (error) {
@@ -65,6 +68,19 @@ export function welcomeScreen({ state, welcomeEl, codeEl, guardDraft, leaveFocus
     const why = await response.text().catch((error) => `cannot open ${path}: ${error}`);
     showWelcomeError(why, response.status === 422 ? [init] : []);
     return false;
+  }
+
+  // Waits for `work`, but at most `SAVE_WAIT_MS`: a save the server is slow to answer (its
+  // workers busy) must not hold every open behind it. One that lands late is a lost save of the
+  // open folders, which is better than a window that can no longer change project.
+  async function settledOrLate(work) {
+    let timer;
+    const late = new Promise((resolve) => (timer = setTimeout(resolve, SAVE_WAIT_MS)));
+    try {
+      await Promise.race([work, late]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   // True, with a word to the engineer, while a project is opening: another open then would
@@ -151,7 +167,11 @@ export function welcomeScreen({ state, welcomeEl, codeEl, guardDraft, leaveFocus
   }
 
   $("open-folder").addEventListener("click", chooseFolder);
-  $("welcome-back").addEventListener("click", hideWelcome);
+  // Going back answers the run question with neither choice: it is not asked again.
+  $("welcome-back").addEventListener("click", () => {
+    asking = false;
+    hideWelcome();
+  });
   $("repo-name").addEventListener("click", showWelcome);
 
   return {

@@ -3031,12 +3031,14 @@ test("a folder toggled while another project opens is saved only once the open i
   await page.waitForTimeout(900);
   assert.equal(saves.length, 0, "no save while the open is under way");
 
+  // Waited for from before the answer: the save may go out before the question is drawn.
+  const saved = page.waitForRequest(
+    (request) => request.method() === "PUT" && request.url().endsWith("/api/folders"),
+  );
   answer();
   await page
     .locator("#welcome-error-text")
     .filter({ hasText: /run is in progress/ })
     .waitFor();
-  await page.waitForRequest(
-    (request) => request.method() === "PUT" && request.url().endsWith("/api/folders"),
-  );
+  await saved;
 });

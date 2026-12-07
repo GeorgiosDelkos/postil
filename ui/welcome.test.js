@@ -17,7 +17,10 @@ function fakeElement(tag = "div") {
       this.children = children;
     },
     focus() {},
-    addEventListener() {},
+    listeners: {},
+    addEventListener(type, listener) {
+      this.listeners[type] = listener;
+    },
   };
 }
 
@@ -53,6 +56,8 @@ function setUp(replies) {
     }),
     toast: () =>
       elements.get("toast")?.hidden === false ? elements.get("toast").textContent : null,
+    // Clicks the element with `id` as the engineer would.
+    click: (id) => elements.get(id).listeners.click(),
   };
 }
 
@@ -218,4 +223,25 @@ test("a refusal whose reason cannot be read still says why, in place of the ques
   assert.equal(await keep.onclick(), false);
   assert.equal(page.error().text, "cannot open /work/other: Error: stream cut");
   assert.ok(stop.disabled, "replaced by the error, not left to answer");
+});
+
+test("going back to the open project drops the run question for good", async () => {
+  const page = setUp([{ status: 409 }]);
+  const welcome = await screen();
+  await welcome.requestProject("api/open", "/work/other");
+  page.click("welcome-back");
+  welcome.show();
+  assert.equal(page.error().shown, false, "the question is not asked again later");
+});
+
+test("a save that never settles holds an open back only so long", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const page = setUp([{ status: 200 }]);
+  const welcome = await screen({ beforeSwitch: () => new Promise(() => {}) });
+  const opening = welcome.requestProject("api/open", "/work/other");
+  await Promise.resolve();
+  assert.deepEqual(page.sent, [], "it waits for the save first");
+  t.mock.timers.tick(2000);
+  assert.equal(await opening, true);
+  assert.equal(page.reloads(), 1);
 });
