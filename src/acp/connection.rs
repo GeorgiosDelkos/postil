@@ -684,8 +684,9 @@ type Caller = SyncSender<std::result::Result<Value, RpcError>>;
 enum Addressee {
     /// A caller blocked in [`Process::call`].
     Caller(Caller),
-    /// The turn, which the reply ends, with the requests that were still open.
-    Turn(BTreeMap<usize, Open>),
+    /// The turn, which the reply ends, with the requests that were still open and whether
+    /// the app had asked to cancel it.
+    Turn(BTreeMap<usize, Open>, bool),
 }
 
 impl State {
@@ -938,6 +939,85 @@ struct Reader<F> {
     on_event: F,
 }
 
+/// `line` with each escaped lone UTF-16 surrogate (`\\ud83d` with no low half after it, or a
+/// low half alone) written as `\\uFFFD`. JavaScript's `JSON.stringify` writes one when an
+/// agent cuts a string in the middle of an emoji, and `serde_json` refuses the whole message for
+/// it: an error reply that ends a turn, a permission request or an update would be lost.
+fn mend_lone_surrogates(line: &str) -> std::borrow::Cow<'_, str> {
+    if !line.contains("\\u") {
+        return std::borrow::Cow::Borrowed(line);
+    }
+    let bytes = line.as_bytes();
+    let unit = |at: usize| {
+        line.get(at..at + 4)
+            .filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|hex| u16::from_str_radix(hex, 16).ok())
+    };
+    let escape_at = |at: usize| bytes.get(at) == Some(&b'\\') && bytes.get(at + 1) == Some(&b'u');
+    let mut mended: Option<String> = None;
+    let mut copied = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] != b'\\' {
+            at += 1;
+            continue;
+        }
+        // Any escape other than `\u` is two bytes: `\\` among them, so a `u` after an escaped
+        // backslash is text, not an escape.
+        let Some(code) = escape_at(at).then(|| unit(at + 2)).flatten() else {
+            at += 2;
+            continue;
+        };
+        let high = (0xD800..0xDC00).contains(&code);
+        let low = (0xDC00..0xE000).contains(&code);
+        if high && escape_at(at + 6) && unit(at + 8).is_some_and(|c| (0xDC00..0xE000).contains(&c))
+        {
+            at += 12;
+            continue;
+        }
+        if high || low {
+            let out = mended.get_or_insert_with(|| String::with_capacity(line.len()));
+            out.push_str(&line[copied..at]);
+            out.push_str("\\uFFFD");
+            copied = at + 6;
+        }
+        at += 6;
+    }
+    match mended {
+        None => std::borrow::Cow::Borrowed(line),
+        Some(mut out) => {
+            out.push_str(&line[copied..]);
+            std::borrow::Cow::Owned(out)
+        }
+    }
+}
+
+/// The number of the app's request that `id`, a reply's, names: the app writes ids as
+/// unsigned integers, and an agent may echo one back as a string of digits or as a float
+/// with no fraction (`"3"`, `3.0`), which JSON-RPC allows.
+fn request_number(id: &Value) -> Option<u64> {
+    match id {
+        Value::Number(number) => number.as_u64().or_else(|| {
+            number
+                .as_f64()
+                .filter(|float| float.fract() == 0.0 && *float >= 0.0 && *float < 2f64.powi(53))
+                .map(|float| {
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "a whole number in 0..2^53, which u64 holds exactly"
+                    )]
+                    let whole = float as u64;
+                    whole
+                })
+        }),
+        Value::String(text) if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) => {
+            text.parse().ok()
+        }
+        _ => None,
+    }
+}
+
 impl<F: FnMut(Event)> Reader<F> {
     fn run(mut self, stdout: impl Read, stderr_closed: &Receiver<()>) {
         let mut stdout = BufReader::new(stdout);
@@ -966,8 +1046,15 @@ impl<F: FnMut(Event)> Reader<F> {
                 )));
                 continue;
             }
-            // Invalid UTF-8 cannot be JSON; the lossy text still names the line in the error.
+            // Bytes that are not UTF-8 (a file's Latin-1 text in a diff) are read as U+FFFD, so
+            // the rest of the message still counts, and the run says its text was changed.
             let text = String::from_utf8_lossy(&line);
+            if let std::borrow::Cow::Owned(_) = text {
+                self.emit(Event::Unreadable(format!(
+                    "bytes that are not UTF-8, shown as \u{FFFD}: {}",
+                    excerpt(&text)
+                )));
+            }
             if !text.trim().is_empty() {
                 self.handle(&text);
             }
@@ -1001,6 +1088,7 @@ impl<F: FnMut(Event)> Reader<F> {
     }
 
     fn handle(&mut self, line: &str) {
+        let line = &*mend_lone_surrogates(line);
         let message: Incoming = match serde_json::from_str(line) {
             Ok(message) => message,
             Err(error) => return self.emit(Event::Unreadable(unreadable(line, &error))),
@@ -1050,13 +1138,19 @@ impl<F: FnMut(Event)> Reader<F> {
         result: Option<Box<serde_json::value::RawValue>>,
         error: Option<RpcError>,
     ) {
-        let addressee = id.as_u64().and_then(|id| {
+        let number = request_number(id);
+        let mut issued = false;
+        let addressee = number.and_then(|id| {
             let mut state = lock(&self.shared.state);
+            issued = id < state.next_id;
             if state.turn == Some(id) {
                 state.turn = None;
-                state.cancelling = false;
+                let cancelling = std::mem::take(&mut state.cancelling);
                 state.turn_ended();
-                Some(Addressee::Turn(std::mem::take(&mut state.requests)))
+                Some(Addressee::Turn(
+                    std::mem::take(&mut state.requests),
+                    cancelling,
+                ))
             } else {
                 state.waiters.remove(&id).map(Addressee::Caller)
             }
@@ -1073,13 +1167,21 @@ impl<F: FnMut(Event)> Reader<F> {
                 };
                 drop(sender.send(outcome));
             }
-            Some(Addressee::Turn(open)) => {
+            Some(Addressee::Turn(open, cancelling)) => {
                 // A request still open when its turn ended is answered as a cancel, which
                 // ACP asks of a request its sender gave up on.
                 for open in open.values() {
                     drop(self.outbox.send(cancelled(open).into()));
                 }
                 let end = match (result, error) {
+                    // Cancelled as asked, though ACP wants `stopReason: cancelled` and some
+                    // agents answer a cancelled prompt with an error ("Request cancelled"):
+                    // a stop, not a failure that would drop the kept agent.
+                    (_, Some(_)) if cancelling => TurnEnd::Stopped {
+                        reason: StopReason::Cancelled,
+                        usage: None,
+                        cost: None,
+                    },
                     (_, Some(error)) => TurnEnd::Failed(
                         Error::AgentRefused {
                             step: "session/prompt",
@@ -1106,8 +1208,13 @@ impl<F: FnMut(Event)> Reader<F> {
                 };
                 self.emit(Event::TurnEnded(end));
             }
-            // A reply to a request that timed out, or to no request at all.
-            None => {}
+            // A reply to a request whose caller timed out and left: nobody wants it.
+            None if issued => {}
+            // To no request the app made: had it meant one, the turn or a caller would wait
+            // on it for ever, so it is said.
+            None => self.emit(Event::Unreadable(format!(
+                "a reply to no request of Postil's (id {id})"
+            ))),
         }
     }
 
@@ -1194,11 +1301,13 @@ impl<F: FnMut(Event)> Reader<F> {
         }));
     }
 
-    /// Numbers `open` and keeps it until it is answered; `None`, and answered at once, while
-    /// the turn is being cancelled: the request crossed the cancel on the wire.
+    /// Numbers `open` and keeps it until it is answered; `None`, and answered at once as
+    /// cancelled, while the turn is being cancelled (the request crossed the cancel on the
+    /// wire) or when there is no turn: a kept agent's request between turns belongs to no run,
+    /// so no run would show it, and the next turn would wait on an answer nobody can give.
     fn open(&mut self, open: Open) -> Option<usize> {
         let mut state = lock(&self.shared.state);
-        if state.cancelling {
+        if state.cancelling || state.turn.is_none() {
             drop(state);
             self.outbox.send(cancelled(&open).into()).ok();
             return None;
@@ -1709,6 +1818,110 @@ mod tests {
                 cost: None,
             })
         );
+    }
+
+    #[test]
+    fn odd_text_and_ids_on_the_wire_are_read_as_far_as_they_can_be_and_said() {
+        let (agent, events) = start("wire-oddities").unwrap();
+        agent.prompt(&[text("x")]).unwrap();
+        said(&events);
+        said(&events);
+        // Cut in the middle of an emoji: the half is replaced, and the message kept.
+        assert_eq!(said(&events), "cut \u{FFFD}");
+        // Not UTF-8: replaced too, and the run says so.
+        match next(&events) {
+            Event::Unreadable(problem) => {
+                assert!(problem.starts_with("bytes that are not UTF-8"), "{problem}");
+            }
+            other => panic!("expected the bytes said, got {other:?}"),
+        }
+        assert_eq!(said(&events), "caf\u{FFFD}");
+        match next(&events) {
+            Event::Unreadable(problem) => {
+                assert_eq!(problem, "a reply to no request of Postil's (id 999)");
+            }
+            other => panic!("expected the reply said, got {other:?}"),
+        }
+        // The prompt's id echoed as a string still ends its turn.
+        assert_eq!(
+            next(&events),
+            Event::TurnEnded(TurnEnd::Stopped {
+                reason: StopReason::EndTurn,
+                usage: None,
+                cost: None,
+            })
+        );
+    }
+
+    #[test]
+    fn a_reply_id_is_the_app_s_request_number_however_it_is_written() {
+        for (id, number) in [
+            (serde_json::json!(3), Some(3)),
+            (serde_json::json!(3.0), Some(3)),
+            (serde_json::json!("3"), Some(3)),
+            (serde_json::json!(3.5), None),
+            (serde_json::json!(-1), None),
+            (serde_json::json!(-1.0), None),
+            (serde_json::json!(""), None),
+            (serde_json::json!("3a"), None),
+            (serde_json::json!(null), None),
+            (serde_json::json!([3]), None),
+        ] {
+            assert_eq!(request_number(&id), number, "{id}");
+        }
+    }
+
+    #[test]
+    fn lone_surrogate_escapes_are_mended_and_everything_else_is_left_alone() {
+        for (line, mended) in [
+            (r#""a\ud83d""#, r#""a\uFFFD""#),
+            (r#""\udc00b""#, r#""\uFFFDb""#),
+            (r#""\ud83d\ude00""#, r#""\ud83d\ude00""#),
+            (r#""\ud83d\u0041""#, r#""\uFFFD\u0041""#),
+            (r#""\\ud83d""#, r#""\\ud83d""#),
+            (r#""\\\ud83d""#, r#""\\\uFFFD""#),
+            (r#""é\ud83dé""#, r#""é\uFFFDé""#),
+            (r#""\u00e9\ud8""#, r#""\u00e9\ud8""#),
+            ("plain", "plain"),
+        ] {
+            assert_eq!(mend_lone_surrogates(line), mended, "{line}");
+        }
+        let parsed: String =
+            serde_json::from_str(&mend_lone_surrogates(r#""cut \ud83d""#)).unwrap();
+        assert_eq!(parsed, "cut \u{FFFD}");
+    }
+
+    #[test]
+    fn an_error_answering_a_cancelled_prompt_ends_the_turn_cancelled() {
+        let (agent, events) = start("cancel-error").unwrap();
+        agent.prompt(&[text("x")]).unwrap();
+        said(&events);
+        said(&events);
+        assert_eq!(agent.cancel().unwrap(), Vec::<usize>::new());
+        assert_eq!(
+            next(&events),
+            Event::TurnEnded(TurnEnd::Stopped {
+                reason: StopReason::Cancelled,
+                usage: None,
+                cost: None,
+            })
+        );
+    }
+
+    #[test]
+    fn a_request_between_turns_is_answered_cancelled_and_never_shown() {
+        let (agent, events) = start("between-turns").unwrap();
+        agent.prompt(&[text("x")]).unwrap();
+        said(&events);
+        said(&events);
+        assert!(matches!(next(&events), Event::TurnEnded(_)));
+        // The request came before this, and no event of it.
+        assert_eq!(said(&events), "after the turn");
+        agent.prompt(&[text("y")]).unwrap();
+        said(&events);
+        said(&events);
+        assert_eq!(said(&events), "between turns: cancelled");
+        assert!(matches!(next(&events), Event::TurnEnded(_)));
     }
 
     #[test]

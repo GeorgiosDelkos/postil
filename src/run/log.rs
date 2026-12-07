@@ -226,6 +226,9 @@ pub(super) struct RunState {
     /// kind (Claude's adapter names it only on the call, Grok only on an update), and only an
     /// execute call's command is kept ([`entry_of`]).
     kinds: HashMap<String, ToolKind>,
+    /// A digest of each tool call's output as last recorded, by call id: see
+    /// [`RunState::without_repeated_output`]. Only of this process's own run.
+    outputs: HashMap<String, u64>,
     /// Why the log is incomplete, the notes were not marked sent, or a review stopped here.
     pub(super) problem: Option<String>,
     /// Why the agent started without team memory, when the run was the one to say so
@@ -468,7 +471,7 @@ pub(crate) struct Place {
 }
 
 /// What a tool call produced that the run panel shows.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -897,7 +900,10 @@ impl Run {
                     state.usage.record_update(used, size, cost);
                     return None;
                 }
-                Event::Update(update) => entry_of(update, root, &state.kinds)?,
+                Event::Update(update) => {
+                    let entry = entry_of(update, root, &state.kinds)?;
+                    state.without_repeated_output(entry)
+                }
                 Event::Permission(request) => Entry::Permission {
                     request: request.number,
                     tool_call: request.tool_call.tool_call_id,
@@ -1117,9 +1123,40 @@ impl RunState {
             requested: BTreeSet::new(),
             answered: BTreeSet::new(),
             kinds: HashMap::new(),
+            outputs: HashMap::new(),
             problem: None,
             memory_notice: None,
         }
+    }
+
+    /// `entry` with a tool update's output left out when it repeats what the call last
+    /// showed: an update without one leaves the call's as it is, here and on the page. Agents
+    /// may send a call's whole output with every update, and kept, an execute call that
+    /// streams would hold each copy in memory, in the log and in the page's view.
+    fn without_repeated_output(&mut self, mut entry: Entry) -> Entry {
+        let digest = |output: &[Output]| {
+            use std::hash::{Hash as _, Hasher as _};
+            let mut hasher = std::hash::DefaultHasher::new();
+            output.hash(&mut hasher);
+            hasher.finish()
+        };
+        match &mut entry {
+            Entry::Tool { id, output, .. } => {
+                self.outputs.insert(id.clone(), digest(output));
+            }
+            Entry::ToolUpdate {
+                id,
+                output: output @ Some(_),
+                ..
+            } => {
+                let new = digest(output.as_deref().unwrap_or_default());
+                if self.outputs.insert(id.clone(), new) == Some(new) {
+                    *output = None;
+                }
+            }
+            _ => {}
+        }
+        entry
     }
 
     /// The agent's reply: its message parts joined, a blank line between messages.
@@ -2396,5 +2433,51 @@ mod tests {
             "{problem}"
         );
         drop(fs::remove_dir_all(dir.parent().unwrap()));
+    }
+
+    #[test]
+    fn a_tool_update_that_repeats_its_call_s_output_is_kept_without_it() {
+        let temp = crate::testing::TempDir::new("run-repeated-output");
+        let run = create(temp.path(), "p");
+        let root = temp.path();
+        let update = |json: serde_json::Value| {
+            let update: SessionUpdate = serde_json::from_value(json).unwrap();
+            run.record_event(Event::Update(update), None, None, root);
+        };
+        let text = |text: &str| serde_json::json!([{ "type": "content", "content": { "type": "text", "text": text } }]);
+        update(serde_json::json!({
+            "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run", "kind": "execute",
+            "content": text("a"),
+        }));
+        // The whole output again, then more of it, then that again with the status.
+        for (content, status) in [("a", None), ("a\nb", None), ("a\nb", Some("completed"))] {
+            update(serde_json::json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "t1", "content": text(content),
+                "status": status,
+            }));
+        }
+        let outputs: Vec<Option<usize>> = run
+            .state()
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::ToolUpdate { output, status, .. } => {
+                    Some(output.as_ref().map(|_| usize::from(status.is_some())))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(outputs, [None, Some(0), None]);
+        // What the call shows is its last output, and it ended.
+        let state = run.state();
+        let calls = state.tool_calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            [Output::Text {
+                text: "a\nb".to_owned()
+            }]
+        );
+        assert!(calls[0].2);
     }
 }
