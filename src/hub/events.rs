@@ -252,7 +252,7 @@ fn list_cut(items: &[HubItem]) -> ListCut<'_> {
     [WorkKind::Issue, WorkKind::PullRequest].map(|kind| {
         let listed: Vec<&str> = items
             .iter()
-            .filter(|i| i.kind == kind)
+            .filter(|i| i.kind == kind && !i.created_here)
             .map(|i| i.created_at.as_str())
             .collect();
         let oldest = (listed.len() >= crate::github::LIST_LIMIT)
@@ -462,6 +462,13 @@ mod tests {
         // A list that is not full is whole: what is missing from it is closed.
         let short = list(&mut (3..=10));
         assert!(kinds(&short, &list(&mut (4..=10))).contains(&(3, HubEventKind::IssueClosed)));
+        // Nor is one only an issue created here, and not listed yet, makes as long as a full one.
+        let mut padded = list(&mut (2..limit + 1));
+        padded.push(HubItem {
+            created_here: true,
+            ..issue(limit + 1)
+        });
+        assert!(kinds(&full, &padded).contains(&(1, HubEventKind::IssueClosed)));
     }
 
     /// CI's events compare the checks as they last settled: a run between two snapshots is
