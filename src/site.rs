@@ -1467,13 +1467,13 @@ impl Site {
         let mut changed = false;
         for entry in pending {
             // The queue holds the item as it was when deferred. Launch on what the Hub holds
-            // now, and drop a plan whose item is gone (closed, merged) or has moved on: a new
-            // revision is a new event, evaluated afresh.
+            // now, and drop a plan whose item is gone (closed, merged) or no longer calls for
+            // it ([`autopilot::pending_still_applies`]).
             let item = if self.hub.has_snapshot(&entry.item.repo_path) {
                 let current = self
                     .hub
                     .find_item(&entry.item.repo_path, entry.item.kind, entry.item.number)
-                    .filter(|now| autopilot::pending_still_applies(&entry, now));
+                    .filter(|now| autopilot::pending_still_applies(&entry, now, ap));
                 let Some(current) = current else {
                     changed = true;
                     continue;

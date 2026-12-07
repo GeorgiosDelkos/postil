@@ -111,6 +111,8 @@ export function runDialog({
   });
 
   function openDetail(what) {
+    // Opened by the engineer: a run the cache let go is read again.
+    store.want(what.id);
     detail = what;
     detailDrawn = null;
     drawDetail();

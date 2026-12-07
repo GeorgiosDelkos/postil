@@ -191,6 +191,12 @@ fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>>
         }
     });
     let (site, settings) = start_site(dir, bench, notify)?;
+    // tao unwraps the main screen when it makes the window: without one it would panic. Asked
+    // only now, so a folder or a file that cannot be opened is named first, and before the
+    // site's worker starts, so nothing runs for a window that will not open.
+    if !has_screen() {
+        return Err(Error::NoScreen);
+    }
     // A failure before the event loop runs returns without waiting for the request thread to
     // drop the site: no page has started a run yet, so there is no agent to stop.
     let closed = event_loop.create_proxy();
@@ -198,12 +204,6 @@ fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>>
         // Fails only once the event loop is gone, when nobody waits for it.
         drop(closed.send_event(AppEvent::SiteClosed));
     })?;
-
-    // tao unwraps the main screen when it makes the window: without one it would panic. Asked
-    // only now, so a folder or a file that cannot be opened is named first.
-    if !has_screen() {
-        return Err(Error::NoScreen);
-    }
     let window = build_window(&event_loop, settings.theme(), bench.is_none())?;
     if bench.is_some() {
         // Started from a terminal, the app is not made active, and its window can open behind

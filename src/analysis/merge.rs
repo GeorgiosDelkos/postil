@@ -60,6 +60,11 @@ const MAX_DETAIL: usize = 4_000;
 /// What the run says when its reply gave nothing to store.
 const EMPTY: &str = "the analysis was empty";
 
+/// A forced update's reply that redrew only diagrams other than the Architecture it asked
+/// about: not empty, but nothing it may change here.
+const OUTSIDE_ARCHITECTURE: &str = "the update redrew only Flow or User Flow diagrams, which wait \
+     for an Update of their own; the Architecture was not changed";
+
 /// Merges the reply `reply` of analysis run `run`, which worked in `worktree` and asked what
 /// `asked` says, into `repo`'s analysis file (module docs). Nothing is written unless the reply
 /// gives at least one node, or for an update one change. Takes [`lock`] once the citations are
@@ -662,10 +667,12 @@ fn break_group_loops(nodes: &mut [Node]) -> usize {
 ///
 /// # Errors
 ///
-/// [`EMPTY`] when no diagram changed.
+/// [`EMPTY`] when no diagram changed; [`OUTSIDE_ARCHITECTURE`] when a forced update's reply
+/// changed only diagrams it may not.
 fn update(analysis: &mut Analysis, checked: Checked, asked: &AnalysisRun) -> Result<(), String> {
     let scope = asked.of.as_deref().and_then(DiagramId::parse);
     let mut changed = false;
+    let mut passed_over = false;
     for raw in checked.diagrams {
         let Some(id) = raw.id.as_deref().and_then(DiagramId::parse) else {
             continue;
@@ -683,12 +690,18 @@ fn update(analysis: &mut Analysis, checked: Checked, asked: &AnalysisRun) -> Res
         // A forced update asked about the Architecture alone; a reply that also redraws a
         // Flow or User Flow diagram is passed over there, which waits for the engineer's Update.
         if asked.architecture_only && diagram.kind != DiagramKind::Architecture {
+            passed_over = true;
             continue;
         }
         changed |= update_one(diagram, raw, &asked.nodes);
     }
     if !changed {
-        return Err(EMPTY.to_owned());
+        let why = if passed_over {
+            OUTSIDE_ARCHITECTURE
+        } else {
+            EMPTY
+        };
+        return Err(why.to_owned());
     }
     Ok(())
 }

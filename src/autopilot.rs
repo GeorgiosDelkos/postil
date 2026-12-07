@@ -102,17 +102,32 @@ pub(crate) struct PendingAutopilot {
     pub(crate) plan: AutopilotPlan,
 }
 
-/// Whether a deferred plan still applies to `now`, the Hub's current copy of its item: the same
-/// revision. A CI fix goes by the commit instead, with checks that still fail (a rerun can pass
-/// with no new commit): a comment or a label moves the revision on but leaves CI failing, and
-/// no new `PrCiFailed` would come to plan it again.
-pub(crate) fn pending_still_applies(pending: &PendingAutopilot, now: &HubItem) -> bool {
-    if pending.plan.rule == AutopilotRule::FixFailingCi {
-        now.head_oid.is_some()
-            && now.head_oid == pending.item.head_oid
-            && now.checks_state.as_deref() == Some("failing")
-    } else {
-        now.revision == pending.item.revision
+/// Whether a deferred plan still applies to `now`, the Hub's current copy of its item, under
+/// `settings`. Each rule goes by what planned it, not by the item's revision: a comment, a
+/// label or a reaction moves the revision on, and no new event would plan the work again.
+/// - A CI fix: the same commit, with checks that still fail (a rerun can pass with none).
+/// - A review: the same commit, not turned back into a draft. A new commit plans its own.
+/// - An issue's plan or implementation: the rule still picks the issue (its label, priority).
+///
+/// An item that gained a label from the ignore list is passed over, as a new event would be.
+pub(crate) fn pending_still_applies(
+    pending: &PendingAutopilot,
+    now: &HubItem,
+    settings: &AutopilotSettings,
+) -> bool {
+    if ignored_label_match(now, &settings.ignore_labels).is_some() {
+        return false;
+    }
+    let same_commit = now.head_oid.is_some() && now.head_oid == pending.item.head_oid;
+    match pending.plan.rule {
+        AutopilotRule::FixFailingCi => {
+            same_commit && now.checks_state.as_deref() == Some("failing")
+        }
+        AutopilotRule::ReviewPr => same_commit && !now.is_draft,
+        AutopilotRule::PlanIssue | AutopilotRule::ImplementEasyIssue => matches!(
+            evaluate_issue_opened(now, settings, None),
+            Some(RuleMatch::Launch(plan)) if plan.rule == pending.plan.rule
+        ),
     }
 }
 
@@ -1056,42 +1071,72 @@ mod tests {
     }
 
     #[test]
-    fn a_deferred_plan_applies_while_its_revision_stands_and_a_ci_fix_while_ci_fails() {
+    fn a_deferred_plan_applies_while_what_planned_it_stands() {
+        let settings = AutopilotSettings {
+            enabled: true,
+            auto_review_prs: true,
+            auto_fix_my_failing_ci: true,
+            auto_plan_high_priority_issues: true,
+            auto_implement_label: Some("postil:auto".to_owned()),
+            ignore_labels: vec!["wontfix".to_owned()],
+            ..Default::default()
+        };
+        let applies = |pending: &PendingAutopilot, now: &HubItem| {
+            pending_still_applies(pending, now, &settings)
+        };
         let mut pr = sample_pr("alice", &[], false);
         pr.checks_state = Some("failing".to_owned());
         pr.head_oid = Some("abc".to_owned());
-        let pending = |rule| PendingAutopilot {
-            item: pr.clone(),
+        let pending = |item: &HubItem, rule| PendingAutopilot {
+            item: item.clone(),
             plan: plan(rule),
         };
-        let review = pending(AutopilotRule::ReviewPr);
-        let fix = pending(AutopilotRule::FixFailingCi);
+        let review = pending(&pr, AutopilotRule::ReviewPr);
+        let fix = pending(&pr, AutopilotRule::FixFailingCi);
+        assert!(applies(&review, &pr));
+        assert!(applies(&fix, &pr));
 
-        assert!(pending_still_applies(&review, &pr));
-        assert!(pending_still_applies(&fix, &pr));
         let mut passing = pr.clone();
         passing.checks_state = Some("passing".to_owned());
-        assert!(
-            pending_still_applies(&review, &passing),
-            "a review still applies"
-        );
-        assert!(!pending_still_applies(&fix, &passing), "a rerun passed");
-        // A comment moves the revision on, not the commit: the review is planned again, the
-        // CI fix still stands, as no new failure would plan it.
+        assert!(applies(&review, &passing), "a review still applies");
+        assert!(!applies(&fix, &passing), "a rerun passed");
+        // A comment moves the revision on, not the commit: no new event would plan either.
         let mut commented = pr.clone();
         commented.revision = format!("{}-new", pr.revision);
-        assert!(!pending_still_applies(&review, &commented));
-        assert!(pending_still_applies(&fix, &commented));
+        assert!(applies(&review, &commented));
+        assert!(applies(&fix, &commented));
         let mut pushed = commented.clone();
         pushed.head_oid = Some("def".to_owned());
-        assert!(!pending_still_applies(&review, &pushed));
-        assert!(
-            !pending_still_applies(&fix, &pushed),
-            "its own failure comes"
-        );
+        assert!(!applies(&review, &pushed), "the new commit plans its own");
+        assert!(!applies(&fix, &pushed), "its own failure comes");
         let mut unknown = pr.clone();
         unknown.head_oid = None;
-        assert!(!pending_still_applies(&fix, &unknown));
+        assert!(!applies(&review, &unknown));
+        assert!(!applies(&fix, &unknown));
+        let mut drafted = pr.clone();
+        drafted.is_draft = true;
+        assert!(!applies(&review, &drafted));
+        let mut ignored = commented.clone();
+        ignored.labels.push("wontfix".to_owned());
+        assert!(!applies(&review, &ignored));
+        assert!(!applies(&fix, &ignored));
+
+        // An issue's plan stands while the rule still picks the issue, whatever else changed.
+        let easy = sample_issue("Fix typo in tooltip", &["typo", "postil:auto"]);
+        let implement = pending(&easy, AutopilotRule::ImplementEasyIssue);
+        let mut edited = easy.clone();
+        edited.revision = format!("{}-new", easy.revision);
+        assert!(applies(&implement, &edited));
+        let mut unlabeled = edited.clone();
+        unlabeled.labels.retain(|label| label != "postil:auto");
+        assert!(!applies(&implement, &unlabeled));
+        let critical = sample_issue("Crash on empty workspace", &["bug", "critical"]);
+        let plan_it = pending(&critical, AutopilotRule::PlanIssue);
+        assert!(applies(&plan_it, &critical));
+        assert!(!applies(&plan_it, &easy), "the rule no longer picks it");
+        let mut ignored = critical.clone();
+        ignored.labels.push("wontfix".to_owned());
+        assert!(!applies(&plan_it, &ignored));
     }
 
     #[test]
