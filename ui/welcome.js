@@ -11,7 +11,8 @@ import { folderIcon } from "./icons.js";
 // `switching` while a project opens. `guardDraft(action)` returns true when a draft must be
 // saved first (app.js); `leaveFocus()` ends focus mode; `beforeSwitch()` runs as a project
 // starts to open, and the open waits for what it returns; `codeEl` takes the focus when the
-// screen hides; `onQuestionDropped()` runs when the run question is left unanswered.
+// screen hides; `onQuestionDropped(path)` runs when the run question about opening `path` is
+// left unanswered.
 // How long an open waits for what must be saved first (`beforeSwitch`).
 const SAVE_WAIT_MS = 2000;
 
@@ -49,7 +50,7 @@ export function welcomeScreen({
     } catch (error) {
       state.switching = false;
       showWelcome();
-      showWelcomeError(`cannot open ${path}: ${error}`);
+      showWelcomeError(path, `cannot open ${path}: ${error}`);
       return false;
     }
     if (response.ok) {
@@ -62,7 +63,8 @@ export function welcomeScreen({
     if (response.status === 409) {
       // WKWebView in wry shows no `confirm()` dialog, so the question is the welcome error.
       const name = path.split("/").filter(Boolean).pop() ?? path;
-      showWelcomeError(`A run is in progress. Keep it running, or stop it, and open ${name}?`, [
+      const question = `A run is in progress. Keep it running, or stop it, and open ${name}?`;
+      showWelcomeError(path, question, [
         {
           label: "Keep it running and open",
           run: () => requestProject(route, path, { keepBackground: true }),
@@ -74,7 +76,7 @@ export function welcomeScreen({
     // 422: the folder is not in a repository, which `git init` can fix in place.
     const init = { label: "Make it a git repository", run: () => requestProject("api/init", path) };
     const why = await response.text().catch((error) => `cannot open ${path}: ${error}`);
-    showWelcomeError(why, response.status === 422 ? [init] : []);
+    showWelcomeError(path, why, response.status === 422 ? [init] : []);
     return false;
   }
 
@@ -101,18 +103,20 @@ export function welcomeScreen({
   }
 
   // Counts the messages drawn, so an answer knows whether its question is still the one shown;
-  // `asking` is whether the message drawn last is a question, still to answer.
+  // `asking` is the project the message drawn last asks about, still to answer, or null.
   let drawn = 0;
-  let asking = false;
+  let asking = null;
 
   // Shows `text` on the welcome screen, with a button for each of `actions` (`{ label, run }`),
   // the first the one most asked for. Pressing one disables them all: they are answers to one
   // question, and the next message draws its own. An answer refused before it was sent (a
   // draft to save first) draws none, so the buttons come back, as they do when it fails.
-  function showWelcomeError(text, actions = []) {
+  // `path` is the project the message is about: a question about another replaces the one
+  // standing, which is dropped; one about the same project (a 422 after a 409) goes on from it.
+  function showWelcomeError(path, text, actions = []) {
     const shown = ++drawn;
-    if (actions.length === 0) dropQuestion();
-    asking = actions.length > 0;
+    if (actions.length === 0 || asking !== path) dropQuestion();
+    asking = actions.length > 0 ? path : null;
     $("welcome-error").hidden = false;
     $("welcome-error-text").textContent = text;
     const buttons = actions.map(({ label, run }, index) => {
@@ -139,7 +143,7 @@ export function welcomeScreen({
     document.body.classList.add("welcome-mode");
     welcomeEl.hidden = false;
     // A question hidden with the screen (a draft to save first) still stands.
-    if (asking) $("welcome-error").hidden = false;
+    if (asking !== null) $("welcome-error").hidden = false;
     const back = $("welcome-back");
     back.hidden = !state.projectOpen;
     if (state.projectOpen) back.textContent = `Back to ${state.repo.name}`;
@@ -147,18 +151,20 @@ export function welcomeScreen({
     $("open-folder").focus();
   }
 
-  // Leaves the question standing, if one is, unanswered: hiding the screen answers it with
-  // neither choice, so it is not asked again, and what waited on it is dropped.
+  // Leaves the question standing, if one is, unanswered: it is not asked again, and what
+  // waited on it is dropped.
   function dropQuestion() {
-    if (!asking) return;
-    asking = false;
-    onQuestionDropped();
+    if (asking === null) return;
+    const path = asking;
+    asking = null;
+    onQuestionDropped(path);
   }
 
-  // `keepQuestion` hides the screen only for a moment (a draft to save before the open), and
-  // keeps the question to show with it again.
+  // Leaving the screen (Escape, Back, the Hub) answers the question with neither choice. Not
+  // so a hide while the screen is already hidden (a view shown for a draft to save first, which
+  // `keepQuestion` hid it for), nor while an answer is on its way: its outcome decides.
   function hideWelcome({ keepQuestion = false } = {}) {
-    if (!keepQuestion) dropQuestion();
+    if (!keepQuestion && !welcomeEl.hidden && !state.switching) dropQuestion();
     document.body.classList.remove("welcome-mode");
     welcomeEl.hidden = true;
     $("welcome-error").hidden = true;

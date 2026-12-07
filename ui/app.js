@@ -425,10 +425,16 @@ const welcome = welcomeScreen({
     liveQuotas.closePopover();
     return files.flushPendingSave();
   },
-  // What the Hub asked to do once the project opens waits on the run question; dropped with it.
-  onQuestionDropped: () => {
+  // What the Hub asked to do once `path` opens waits on the run question; dropped with it.
+  onQuestionDropped: (path) => {
     for (const key of [PENDING_LANE_KEY, PENDING_PIPELINE_KEY, PENDING_VIEW_KEY]) {
-      sessionStorage.removeItem(key);
+      let pending = null;
+      try {
+        pending = JSON.parse(sessionStorage.getItem(key));
+      } catch {
+        // Written by an older page: kept, and checked against the project as it opens.
+      }
+      if (pending?.repoPath === path) sessionStorage.removeItem(key);
     }
   },
 });
@@ -784,7 +790,6 @@ function hideReviews() {
     $("toggle-map").setAttribute("aria-pressed", String(mapMode.open));
   }
 }
-
 
 async function openWorkspaceFromHub({ openMap = false, targetView = null } = {}) {
   if (state.projectOpen) {

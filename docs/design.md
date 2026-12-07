@@ -1552,16 +1552,16 @@ Assumed until someone objects:
    saved before it is sent (waited for at most 2 s, so a slow server cannot hold every open
    behind it); a folder opened or closed meanwhile is saved once the open is refused. A save
    names its project and is refused (409) once another is open, so a late one is lost rather
-   than written into the next project. The Hub's own requests wait for an open too, even for the
-   project still open. The run question stays until it is answered, even when the screen hides
-   for a draft; leaving the screen any other way drops it, and with it what the Hub was to do
-   once the project opened. Only git repositories open; a plain folder is offered `git init`,
-   because snapshots and diffs (milestone 4) need git. Decided 2026-11-22. The recent list is
-   the app's own convenience, so an unreadable `recent.json` counts as empty and is replaced,
-   unlike `review.json`. The same holds for every such file (the layout, the open folders, the
-   Hub's files, Autopilot's history, the pipelines): one that is read but cannot be parsed is
-   first copied to `<file>.unreadable` beside it, so the save that replaces it loses nothing for
-   good.
+   than written into the next project. The Hub's own requests are refused while one is under
+   way, even for the project still open. The run question stays until it is answered, even when
+   the screen hides for a draft, or while an answer is on its way; leaving the screen otherwise,
+   or a question about another project, drops it, and with it what the Hub was to do once that
+   project opened. Only git repositories open; a plain folder is offered `git init`, because
+   snapshots and diffs (milestone 4) need git. Decided 2026-11-22. The recent list is the app's
+   own convenience, so an unreadable `recent.json` counts as empty and is replaced, unlike
+   `review.json`. The same holds for every such file (the layout, the open folders, the Hub's
+   files, Autopilot's history, the pipelines): one that is read but cannot be parsed is first
+   copied to `<file>.unreadable` beside it, so the save that replaces it loses nothing for good.
 8. **Threads in worktrees.** Each thread runs in a worktree on a branch of its own, with an
    agent of its own. Apply, Discard, or a merged or closed pull request ends it, and its
    worktree is freed at once; its branch goes with its last note (section "Worktrees").

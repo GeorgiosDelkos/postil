@@ -203,6 +203,8 @@ test("a question hidden for a draft comes back with the screen, and a failed ans
   await welcome.requestProject("api/open", "/work/other");
   welcome.hide({ keepQuestion: true });
   assert.equal(page.error().shown, false);
+  // The view with the draft is shown, which hides the screen again: already hidden, it stays.
+  welcome.hide();
   welcome.show();
   assert.equal(page.error().shown, true, "the run question still stands");
   assert.equal(dropped, 0);
@@ -253,6 +255,46 @@ test("leaving the screen any way but for a draft drops the run question for good
   welcome.show();
   assert.equal(page.error().shown, false);
   assert.equal(dropped, 2);
+});
+
+test("leaving the screen while an answer is on its way leaves it to the answer", async () => {
+  const page = setUp([{ status: 409 }, { status: 200 }]);
+  const dropped = [];
+  let saved;
+  const welcome = await screen({
+    beforeSwitch: () => new Promise((resolve) => (saved = resolve)),
+    onQuestionDropped: (path) => dropped.push(path),
+  });
+  const asked = welcome.requestProject("api/open", "/work/other");
+  saved();
+  await asked;
+  const [keep] = page.error().actions;
+  const kept = keep.onclick();
+  welcome.hide();
+  assert.deepEqual(dropped, [], "the Hub's task waits on the answer");
+  saved();
+  assert.equal(await kept, true);
+  assert.equal(page.reloads(), 1);
+  assert.deepEqual(dropped, []);
+});
+
+test("a question about another project drops the one standing, and one about the same goes on", async () => {
+  const page = setUp([
+    { status: 409 },
+    { status: 409 },
+    { status: 422, text: "/work/c is not in a git repository" },
+  ]);
+  const dropped = [];
+  const welcome = await screen({ onQuestionDropped: (path) => dropped.push(path) });
+  await welcome.requestProject("api/open", "/work/b");
+  await welcome.requestProject("api/open", "/work/c");
+  assert.deepEqual(dropped, ["/work/b"]);
+  const [keep] = page.error().actions;
+  assert.equal(await keep.onclick(), false);
+  assert.equal(page.error().actions[0].textContent, "Make it a git repository");
+  assert.deepEqual(dropped, ["/work/b"], "the question goes on about /work/c");
+  welcome.hide();
+  assert.deepEqual(dropped, ["/work/b", "/work/c"]);
 });
 
 test("a save that never settles holds an open back only so long", async (t) => {
