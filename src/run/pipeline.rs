@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -362,6 +362,27 @@ pub(super) fn hold_owner_lock(file: &Path) -> Option<OwnerLock> {
     Some(OwnerLock { path, _held: held })
 }
 
+/// This process's owner lock for the pipelines in `file`, shared by every runner of this
+/// process on that repository: a lock is held per open file, so a second runner taking its own
+/// would find the first's in the way (a runner closed but not yet dropped, say) and fail. The
+/// lock goes, and its file with it, once the last runner holding it is dropped.
+pub(super) fn shared_owner_lock(file: &Path) -> Option<Arc<OwnerLock>> {
+    static HELD: Mutex<Vec<(PathBuf, std::sync::Weak<OwnerLock>)>> = Mutex::new(Vec::new());
+    let path = owner_lock_file(file, std::process::id());
+    let mut held = lock(&HELD);
+    held.retain(|(_, weak)| weak.strong_count() > 0);
+    if let Some(shared) = held
+        .iter()
+        .find(|(at, _)| *at == path)
+        .and_then(|(_, weak)| weak.upgrade())
+    {
+        return Some(shared);
+    }
+    let shared = Arc::new(hold_owner_lock(file)?);
+    held.push((path, Arc::downgrade(&shared)));
+    Some(shared)
+}
+
 /// A held owner lock ([`hold_owner_lock`]).
 #[derive(Debug)]
 pub(crate) struct OwnerLock {
@@ -530,11 +551,19 @@ fn save_pipelines(file: &Path, map: &HashMap<String, PipelineRun>) {
     save_pipelines_unlocked(file, map);
 }
 
-/// The pipelines in `file` that a save of `map` must keep as the file has them: those `map`
-/// does not hold (started by another Postil process on this repository since this one loaded
-/// the file), and those another live process owns (it changes them, so its copy is newer than
-/// `map`'s). Without them, each process's save would drop or roll back the other's pipelines.
-/// Read under the pipelines lock, as the save is.
+/// The pipelines in `file` that a save of `map` must keep as the file has them, so that each
+/// process's save neither drops nor rolls back another's pipelines. Read under the pipelines
+/// lock, as the save is.
+///
+/// - One `map` does not hold: started by another Postil process since this one loaded the
+///   file. Not one this process owns: that one it removed itself (a start that failed), and
+///   putting it back would leave a pipeline that never ran.
+/// - One another process owns, when that process is alive: it changes them, so its copy is
+///   newer than `map`'s.
+/// - One another process owned, when `map`'s copy is still active: a view taken before that
+///   process moved it on (finished it, say) and then quit. One this process ended itself (a
+///   discard, or marking it interrupted when it loaded the file) is no longer active, and is
+///   kept as `map` has it.
 fn theirs_on_disk(file: &Path, map: &HashMap<String, PipelineRun>) -> Vec<PipelineRun> {
     let Stored::Current(stored) = load_versioned::<PipelinesFile>(file, PIPELINES_VERSION) else {
         return Vec::new();
@@ -544,12 +573,13 @@ fn theirs_on_disk(file: &Path, map: &HashMap<String, PipelineRun>) -> Vec<Pipeli
         .pipelines
         .into_iter()
         .filter(|theirs| match map.get(&theirs.id) {
-            None => true,
+            None => theirs.owner_pid != Some(ours),
             Some(mine) => {
                 mine.owner_pid != Some(ours)
-                    && theirs
-                        .owner_pid
-                        .is_some_and(|pid| other_owner_alive(file, pid))
+                    && (mine.status.is_active()
+                        || theirs
+                            .owner_pid
+                            .is_some_and(|pid| other_owner_alive(file, pid)))
             }
         })
         .collect()
@@ -743,10 +773,13 @@ impl Drop for StartReservation<'_> {
 
 impl Runner {
     /// This process's pid as the owner of a pipeline it runs, taking its owner lock first
-    /// when it holds none yet ([`hold_owner_lock`]).
+    /// when it holds none yet ([`shared_owner_lock`]). A lock that could not be taken is asked
+    /// for again next time, not given up on for the runner's life.
     fn claim_owner(&self) -> u32 {
-        self.owner
-            .get_or_init(|| hold_owner_lock(&self.repo.pipelines_file()));
+        let mut owner = lock(&self.owner);
+        if owner.is_none() {
+            *owner = shared_owner_lock(&self.repo.pipelines_file());
+        }
         std::process::id()
     }
 
@@ -2370,15 +2403,73 @@ mod tests {
         );
         assert_eq!(stage("R2"), 3, "the live owner's copy is not rolled back");
 
-        // Once the other process is gone, this one's copy is the one written.
+        // Once the other process is gone, this one's view of R2 is still the stale one it
+        // loaded, still active: the file's, as the owner left it, stays.
         release(held, &file, alive);
         save_pipelines(&file, &ours);
         let saved = read_pipelines_summary(&file);
+        let stage = |id: &str| saved.iter().find(|p| p.id == id).unwrap().current_stage;
         assert_eq!(
-            saved.iter().find(|p| p.id == "R2").unwrap().current_stage,
-            1
+            stage("R2"),
+            3,
+            "a stale view does not undo what its owner did"
         );
         assert_eq!(saved.len(), 3);
+
+        // One this process ended itself (a discard, say) is written as it has it.
+        ours.get_mut("R2").unwrap().status = PipelineStatus::Stopped;
+        save_pipelines(&file, &ours);
+        let saved = read_pipelines_summary(&file);
+        let r2 = saved.iter().find(|p| p.id == "R2").unwrap();
+        assert_eq!((r2.status, r2.current_stage), (PipelineStatus::Stopped, 1));
+
+        // One this process owns and no longer holds, it removed (a start that failed): the
+        // save does not put it back.
+        ours.remove("R1");
+        save_pipelines(&file, &ours);
+        let saved = read_pipelines_summary(&file);
+        assert!(!saved.iter().any(|p| p.id == "R1"), "{saved:?}");
+        assert!(
+            saved.iter().any(|p| p.id == "R3"),
+            "another's new one stays"
+        );
+    }
+
+    /// Two runners of one process on one repository (one closed but not yet dropped, and the
+    /// one opened after it) share the owner lock rather than find each other's in the way; a
+    /// lock that could not be taken is asked for again; and the lock goes with its last holder.
+    #[test]
+    fn runners_of_one_process_share_the_owner_lock_and_a_failed_claim_is_retried() {
+        let dir = TempDir::new("pipeline-owner-shared");
+        let first = runner(&dir);
+        let file = first.repo.pipelines_file();
+        let path = owner_lock_file(&file, std::process::id());
+        let held = |runner: &Runner| lock(&runner.owner).clone();
+
+        // Something else holds the lock file: the claim fails, and is not given up on.
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let blocker = fs::File::create(&path).unwrap();
+        blocker.try_lock().unwrap();
+        first.claim_owner();
+        assert!(held(&first).is_none());
+        drop(blocker);
+        first.claim_owner();
+        assert!(held(&first).is_some(), "asked for again once free");
+
+        let second = Runner::new(
+            Arc::clone(&first.repo),
+            Scanner::new(OsString::new),
+            Memory::new(Scanner::new(OsString::new)),
+            Arc::new(|| {}),
+            None,
+            None,
+        );
+        second.claim_owner();
+        assert!(Arc::ptr_eq(&held(&first).unwrap(), &held(&second).unwrap()));
+        drop(first);
+        assert!(path.exists(), "the second runner still holds it");
+        drop(second);
+        assert!(!path.exists(), "gone with its last holder");
     }
 
     #[test]
