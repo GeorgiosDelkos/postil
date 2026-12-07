@@ -239,3 +239,55 @@ export function latestOnly(send) {
     return running;
   };
 }
+
+// How far, in CSS pixels, a release may land from its press and still be the same click.
+const CLICK_SLOP = 4;
+
+// Gives a click lost to a redraw to what the redraw put under the pointer. WebKit fires no
+// click when the node pressed is gone by the release, and a dialog drawn again while it is
+// pressed (a run's, as the run streams) replaces every node in it: the click would reach
+// nothing. A press and release at one point whose pressed node left the page is clicked again
+// on the node now there. A pressed node still on the page gets its own click, so nothing is
+// clicked twice; a drag, released elsewhere, is left alone.
+export function keepClicksAcrossRedraws(root = document) {
+  let press = null;
+  root.addEventListener(
+    "pointerdown",
+    (event) => {
+      press =
+        event.button === 0 ? { x: event.clientX, y: event.clientY, node: event.target } : null;
+    },
+    true,
+  );
+  root.addEventListener(
+    "pointerup",
+    (event) => {
+      const pressed = press;
+      press = null;
+      if (!pressed || pressed.node.isConnected || event.button !== 0) return;
+      const moved = Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y);
+      if (moved > CLICK_SLOP) return;
+      // A disabled control takes no click, as it would take none from the pointer.
+      const at = document.elementFromPoint(event.clientX, event.clientY);
+      if (!at || at.closest(":disabled")) return;
+      const { clientX, clientY, screenX, screenY, metaKey, shiftKey, altKey, ctrlKey } = event;
+      at.dispatchEvent(
+        new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          view: window,
+          detail: 1,
+          clientX,
+          clientY,
+          screenX,
+          screenY,
+          metaKey,
+          shiftKey,
+          altKey,
+          ctrlKey,
+        }),
+      );
+    },
+    true,
+  );
+}

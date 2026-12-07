@@ -3044,3 +3044,48 @@ test("activity bar toggles the collapsible Files drawer and Go to File reopens i
     "filter is focused after reopening",
   );
 });
+
+test("a click whose button a redraw replaced between press and release still lands", async (t) => {
+  const { page } = await openProject(t);
+  // A button the page draws again while it is pressed, as a streaming run's dialog does.
+  await page.evaluate(() => {
+    window.clicks = [];
+    const draw = (name, disabled = false) => {
+      const button = document.createElement("button");
+      button.id = "redrawn";
+      button.textContent = name;
+      button.disabled = disabled;
+      button.style.cssText = "position:fixed;left:40px;top:40px;width:160px;height:40px;z-index:9";
+      button.addEventListener("click", () => window.clicks.push(name));
+      document.querySelector("#redrawn")?.remove();
+      document.body.append(button);
+    };
+    window.redraw = draw;
+    draw("first");
+  });
+  const press = async (redraw) => {
+    await page.mouse.move(60, 60);
+    await page.mouse.down();
+    await page.evaluate(redraw);
+    await page.mouse.up();
+  };
+  const clicks = () => page.evaluate(() => window.clicks.splice(0));
+
+  // Replaced while pressed: the node now there takes the click, once.
+  await press(() => window.redraw("second"));
+  assert.deepEqual(await clicks(), ["second"]);
+  // Not replaced: its own click, not a second one.
+  await press(() => {});
+  assert.deepEqual(await clicks(), ["second"]);
+  // Replaced by a disabled one: no click, as the pointer would give none.
+  await press(() => window.redraw("off", true));
+  assert.deepEqual(await clicks(), []);
+  // Released away from the press (a drag): left alone.
+  await page.evaluate(() => window.redraw("third"));
+  await page.mouse.move(60, 60);
+  await page.mouse.down();
+  await page.evaluate(() => window.redraw("fourth"));
+  await page.mouse.move(150, 70);
+  await page.mouse.up();
+  assert.deepEqual(await clicks(), []);
+});

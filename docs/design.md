@@ -1071,7 +1071,10 @@ status comes from whichever of them carries it, and the send step leaves out the
 under way carries but has not marked sent yet. Older runs are read once each by
 id and kept, which the notes' statuses read too (`byId`): a finished run does not change.
 The dialog is drawn again only when what it shows changes, so it keeps its scroll while the
-run streams.
+run streams. Drawn again, it replaces every node in it; a click pressed on one and released
+after it was replaced would reach nothing, as WebKit fires none once the pressed node is gone.
+The page gives such a click, pressed and released at one point, to the node now under the
+pointer (`keepClicksAcrossRedraws`, `ui/dom.js`); a drag, or a disabled control, gets none.
 
 ### Agents
 
