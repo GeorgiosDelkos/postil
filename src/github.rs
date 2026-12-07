@@ -1793,6 +1793,31 @@ mod tests {
     }
 
     #[test]
+    fn a_range_s_start_must_be_in_the_hunk_and_one_that_is_no_start_is_left_out() {
+        let diff = "--- a/x.rs\n+++ b/x.rs\n@@ -10,2 +10,3 @@\n a\n+b\n c\n";
+        let at = |start| PrReviewComment {
+            path: "x.rs".to_owned(),
+            line: 12,
+            start_line: start,
+            side: PrCommentSide::Right,
+            body: "c".to_owned(),
+        };
+        let comments = [
+            at(Some(10)),
+            at(Some(5)),
+            at(Some(0)),
+            at(Some(12)),
+            at(Some(20)),
+        ];
+        let (inline, folded) = partition_comments(&comments, Some(diff));
+        let starts =
+            |list: &[&PrReviewComment]| list.iter().map(|c| c.start_line).collect::<Vec<_>>();
+        // From 5, the range reaches past the hunk; 0, 12 and 20 do not start a range at all.
+        assert_eq!(starts(&folded), [Some(5)]);
+        assert_eq!(starts(&inline), [Some(10), Some(0), Some(12), Some(20)]);
+    }
+
+    #[test]
     fn a_diff_s_paths_are_read_from_its_headers_whatever_folder_or_characters_they_hold() {
         let diff = "\
 diff --git a/a/x.rs b/a/x.rs
