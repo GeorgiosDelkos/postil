@@ -2180,7 +2180,13 @@ fn write_keychain_secret(service: &str, account: Option<&str>, secret: &str) -> 
         Some(cmd.as_bytes()),
         PROBE_TIMEOUT,
     )?;
-    // `security -i` exits 0 when a command in it failed: what it printed to stderr says so.
+    keychain_written(&output)
+}
+
+/// Whether `security -i`, as `output` says, wrote the item. It exits 0 when a command in it
+/// failed: what it printed to stderr says so.
+#[cfg(target_os = "macos")]
+fn keychain_written(output: &Output) -> Result<(), String> {
     let why = String::from_utf8_lossy(&output.stderr);
     if output.status.success() && why.trim().is_empty() {
         Ok(())
@@ -3508,6 +3514,12 @@ mod tests {
             keychain_secret(&bytes),
             Err("the Keychain item is not UTF-8".to_owned())
         );
+
+        // A write: only a clean exit with nothing said is one that took.
+        assert_eq!(keychain_written(&output(0, "", "\n")), Ok(()));
+        let said = keychain_written(&output(0, "", "SecKeychainItemModify: denied\n")).unwrap_err();
+        assert!(said.ends_with("): SecKeychainItemModify: denied"), "{said}");
+        assert!(keychain_written(&output(1, "", "")).is_err());
     }
 
     #[test]
@@ -4118,5 +4130,28 @@ mod tests {
                 .is_some()
         );
         assert_eq!(poller.max_used_percent_at(&["Claude"], 901 + limit), None);
+
+        // The gate reads as of now: a reading just fetched counts.
+        let fresh = QuotaPoller::new(|_, _| QuotaReport {
+            status: QuotaStatus::Ok,
+            plan: None,
+            windows: vec![QuotaWindow {
+                label: "wk".to_owned(),
+                short_label: Some("wk".to_owned()),
+                model: None,
+                used_percent: 70.0,
+                resets_at: None,
+                detail: None,
+            }],
+            credits: None,
+            message: None,
+            fetched_at: Some(now_secs()),
+            retry_after: None,
+        });
+        let _ = fresh.query(&["Codex"], OsStr::new(""), QuotaFetch::Refresh);
+        fresh.join_probes();
+        let (agent, pct) = fresh.cached_max_used_percent(&["Codex"]).unwrap();
+        assert_eq!(agent, "Codex");
+        assert!((pct - 70.0).abs() < 1e-6, "{pct}");
     }
 }
