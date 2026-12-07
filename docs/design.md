@@ -236,7 +236,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/testing.rs` | Test helpers: temporary folders and named pipes. |
 | `ui/hub.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), and the repositories, the ranked queue and the inspector with its lane picker. |
 | `ui/runs-overview.js`, `ui/runs-view.js`, `ui/plan-gate.js` | The Runs view: its rules (tested with `node --test`), its two panes, and the pipelines store it and the Reviews view share. |
-| `ui/reviews-overview.js`, `ui/reviews-view.js`, `ui/pr-review.js` | The Reviews view: its rules (tested with `node --test`), its two panes, and the dialog that submits a pull request review. |
+| `ui/reviews-overview.js`, `ui/reviews-view.js` | The Reviews view: its rules (tested with `node --test`), and its two panes, the second of which submits a pull request review. |
 | `ui/run-store.js`, `ui/run-tab.js`, `ui/run-dialog.js` | Reading the runs and following the live ones; the tray's Run tab; a run's dialog. |
 | `ui/changes-view.js`, `ui/patch.js` | The changes view ("The changes view") and the unified diff it reads, with the intraline pairs (tested with `node --test`). |
 | `ui/tree.js`, `ui/icons.js`, `ui/fuzzy.js` | The file tree's rows, the icon a row shows, and the fuzzy finder's ranking (tested with `node --test`). |

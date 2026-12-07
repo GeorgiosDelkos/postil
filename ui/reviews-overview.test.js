@@ -7,8 +7,10 @@ import {
   collectReviewRuns,
   collectReviewSummary,
   dragReviewsPane,
+  draftsLeftAfterPost,
   filterReviews,
   fitReviewsPanes,
+  postedButNotRecorded,
   resetReviewsPane,
   stepReviewsPane,
 } from "./reviews-overview.js";
@@ -127,4 +129,24 @@ test("collectPrPipelines, collectReviewSummary, and filterReviews filter accurat
   });
   assert.equal(prsOnly.prPipelines.length, 1);
   assert.equal(prsOnly.notes.length, 0);
+});
+
+test("a post that landed but was not recorded is told apart from one that failed", () => {
+  const unrecorded =
+    "the review was posted to PR #7, but Postil could not record it in " +
+    ".git/postil/pipelines.json: it is on GitHub, so do not send it again";
+  assert.equal(postedButNotRecorded(500, unrecorded), true);
+  assert.equal(postedButNotRecorded(502, unrecorded), false, "only the server's own error");
+  assert.equal(postedButNotRecorded(500, "cannot write the run"), false);
+  assert.equal(postedButNotRecorded(500, undefined), false);
+});
+
+test("the diff comments added while a review was posted are kept, and only those", () => {
+  const a = { path: "a.rs", line: 1, body: "x" };
+  const alike = { path: "a.rs", line: 1, body: "x" };
+  const added = { path: "b.rs", line: 2, body: "y" };
+  assert.deepEqual(draftsLeftAfterPost([a, alike, added], [a, alike]), [added]);
+  assert.deepEqual(draftsLeftAfterPost([a, added], [a, alike]), [added]);
+  assert.deepEqual(draftsLeftAfterPost([alike], [a]), [alike], "alike, but not the one sent");
+  assert.deepEqual(draftsLeftAfterPost(), []);
 });
