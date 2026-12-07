@@ -1387,10 +1387,13 @@ impl Repo {
         let stderr = child.stderr.take().expect("stderr is piped");
         let (matches, stderr, capped) = std::thread::scope(|scope| {
             // git's message, read beside the matches so neither pipe fills while the other is
-            // read; bounded, since only its first lines are shown.
+            // read; bounded, since only its first lines are shown. The rest is read and let go:
+            // a pipe closed early would kill git with SIGPIPE at its next warning.
             let message = scope.spawn(move || {
+                let mut stderr = stderr;
                 let mut text = Vec::new();
-                drop(stderr.take(64 * 1024).read_to_end(&mut text));
+                drop((&mut stderr).take(64 * 1024).read_to_end(&mut text));
+                drop(io::copy(&mut stderr, &mut io::sink()));
                 String::from_utf8_lossy(&text).into_owned()
             });
             let mut matches = Vec::new();
@@ -2400,6 +2403,34 @@ mod tests {
         let found = found.unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].path, "a.txt");
+    }
+
+    /// More of git's warnings than the message keeps (64 KiB) are still read to the end: a
+    /// pipe closed early would kill git at its next warning, and lose what it found.
+    #[test]
+    fn a_search_past_a_flood_of_warnings_still_finds_its_matches() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = TempDir::new("repo-grep-flood");
+        let root = dir.path();
+        git(root, &["init", "--quiet"]).unwrap();
+        fs::create_dir(root.join("locked")).unwrap();
+        // Each unreadable file is a warning of about 200 bytes: 600 of them pass 64 KiB.
+        let long = "x".repeat(160);
+        for n in 0..600 {
+            fs::write(root.join(format!("locked/{long}{n}.txt")), "hay\n").unwrap();
+        }
+        fs::write(root.join("z.txt"), "hay\n").unwrap();
+        git(root, &["add", "--all"]).unwrap();
+        let repo = Repo::open(root).unwrap();
+        let locked = root.join("locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let found = repo.grep("hay", true, false, None);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let found = found.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, "z.txt");
     }
 
     #[test]

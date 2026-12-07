@@ -1149,8 +1149,10 @@ engineer turns on one by one.
   `quotaPauseThresholdPercent` (10 to 100, 80 by default) of its quota window waits too. A
   launch that waits is queued, at most 16, and tried again every 30 seconds while any waits;
   one whose item is gone (closed, merged) or has a new revision by then is dropped, since a new
-  revision is a new event of its own. Autopilot can be paused from the Hub; the sync goes on,
-  and the queue waits until it is resumed. Once the window closes, nothing more is launched.
+  revision is a new event of its own. A CI fix goes by the commit instead, and while the checks
+  still fail: a comment moves the revision on but brings no new failure to plan it again.
+  Autopilot can be paused from the Hub; the sync goes on, and the queue waits until it is
+  resumed. Once the window closes, nothing more is launched.
 - **Where its pipelines run.** In the open project when the item is in it, else in a project
   kept in the background: opened without a window of its own, with no symbol index. A project
   the engineer switches away from during a run, choosing to keep it running, goes there too
