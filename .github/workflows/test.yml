@@ -62,11 +62,19 @@ jobs:
       - name: Install WebKit
         run: npx --no-install playwright-core install webkit
         working-directory: tests/e2e
+      # Each ignored test is named exactly, and the step fails unless it ran: a test renamed
+      # would otherwise match nothing, and `cargo test` passes when no test runs.
       - name: cargo test page_end_to_end
-        run: cargo test --locked page_end_to_end -- --ignored
+        shell: bash
+        run: |
+          cargo test --locked --lib site::tests::page_e2e::page_end_to_end -- --ignored --exact \
+            | tee e2e.log
+          grep -q "test result: ok. 1 passed" e2e.log
       # The app's own window (tests/window.rs): `postil --bench` opens the window, the webview
       # and the menu bar on the runner's desktop session, which unit tests cannot reach.
       - name: cargo test --test window
-        run: cargo test --locked --test window
-        env:
-          POSTIL_WINDOW_TESTS: "1"
+        shell: bash
+        run: |
+          cargo test --locked --test window -- --ignored --exact \
+            the_window_opens_on_a_repository_shows_a_file_and_closes_by_itself | tee window.log
+          grep -q "test result: ok. 1 passed" window.log
