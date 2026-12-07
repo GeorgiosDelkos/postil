@@ -1037,10 +1037,14 @@ impl HubManager {
 
         let to_save = {
             let mut inner = lock(&self.inner);
-            // Ensure the target repo is selected so the newly created issue is visible immediately.
-            if let Some(entry) = inner.repos.iter_mut().find(|r| r.path == key_used)
-                && !entry.selected
-            {
+            // Removed from the Hub while GitHub made the issue: it is made, and kept nowhere
+            // here, as a state put back would outlive the repository's removal and stand in
+            // for its cache if it were added again.
+            let Some(entry) = inner.repos.iter_mut().find(|r| r.path == key_used) else {
+                return Ok(item);
+            };
+            // Selected, so the newly created issue is visible immediately.
+            if !entry.selected {
                 entry.selected = true;
                 self.save_locked(&inner);
             }
@@ -1049,9 +1053,10 @@ impl HubManager {
                 !(existing.kind == WorkKind::Issue && existing.number == item.number)
             });
             state.items.push(item.clone());
-            state.pending_created.retain(|(existing, _)| {
-                !(existing.kind == WorkKind::Issue && existing.number == item.number)
-            });
+            // Only issues are created here, so the number alone names one.
+            state
+                .pending_created
+                .retain(|(existing, _)| existing.number != item.number);
             state.pending_created.push((item.clone(), now_secs()));
             let ts = state.last_synced.unwrap_or_else(now_secs);
             state.last_synced = Some(ts);
@@ -2237,10 +2242,13 @@ mod tests {
             |number| evaluate_issue("/r", "o/r", sample_issue(number, "t", &[]), vec![], &[]);
         let numbers = |items: &[HubItem]| items.iter().map(|i| i.number).collect::<Vec<_>>();
         let mut pending = vec![(item(7), 1_000), (item(8), 1_000), (item(9), 500)];
-        // A fetch that lags behind: #7 and #8 are added and kept; #9 is past its grace.
-        let mut items = vec![item(1)];
+        // A fetch that lags behind: #7 and #8 are added and kept; #9 is past its grace. A
+        // pull request numbered 7 is not the issue.
+        let mut pull = item(7);
+        pull.kind = WorkKind::PullRequest;
+        let mut items = vec![item(1), pull];
         merge_created(&mut pending, &mut items, 1_000 + CREATED_GRACE_SECS - 1);
-        assert_eq!(numbers(&items), [1, 7, 8]);
+        assert_eq!(numbers(&items), [1, 7, 7, 8]);
         assert_eq!(
             numbers(&pending.iter().map(|(i, _)| i.clone()).collect::<Vec<_>>()),
             [7, 8]
@@ -2715,7 +2723,8 @@ mod tests {
 mod sync_tests {
     //! A sync against a fake `gh`: a shell script first on the search path, which answers
     //! `gh api` (the events check) and the issue and pull request lists from files beside it
-    //! and logs every call.
+    //! and logs every call. While `<key>.hold` is there, it says it started (`<key>.started`)
+    //! and waits before it answers.
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
     use std::sync::mpsc;
@@ -2735,6 +2744,10 @@ case "$1 $2" in
 "run view") key=runlog ;;
 *) exit 0 ;;
 esac
+if [ -f "$dir/$key.hold" ]; then
+  : > "$dir/$key.started"
+  while [ -f "$dir/$key.hold" ]; do sleep 0.01; done
+fi
 cat "$dir/$key.out" 2>/dev/null
 cat "$dir/$key.err" >&2 2>/dev/null
 exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
@@ -2955,6 +2968,46 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
     }
 
     #[test]
+    fn an_issue_made_while_its_repository_was_removed_is_kept_nowhere() {
+        let fake = Fake::new("hub-create-removed");
+        monitor(&fake);
+        fake.answer(
+            "create",
+            "Creating issue\nhttps://github.com/o/r/issues/9\n",
+            "",
+            0,
+        );
+        fake.answer("view", "", "gh: HTTP 502\n", 1);
+        let bin = fake.dir.path().join("bin");
+        fs::write(bin.join("create.hold"), "").unwrap();
+        std::thread::scope(|scope| {
+            let made = scope.spawn(|| {
+                fake.hub.create_issue(
+                    &fake.repo,
+                    &github::NewIssue {
+                        title: "Crash",
+                        body: "",
+                        labels: &[],
+                    },
+                    false,
+                )
+            });
+            while !bin.join("create.started").exists() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            fake.hub.remove_repo(&fake.repo);
+            fs::remove_file(bin.join("create.hold")).unwrap();
+            assert_eq!(made.join().unwrap().unwrap().number, 9, "it was made");
+        });
+        let inner = lock(&fake.hub.inner);
+        assert_eq!(inner.repos, []);
+        assert!(
+            !inner.by_path.contains_key(&fake.repo),
+            "no state outlives the removal"
+        );
+    }
+
+    #[test]
     fn creating_an_issue_selects_its_repository_and_queues_and_caches_the_issue() {
         let fake = Fake::new("hub-create-issue");
         let new = |title| github::NewIssue {
@@ -3025,6 +3078,13 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
             .create_issue(&fake.repo, &new("Crash"), false)
             .unwrap();
         assert_eq!(lock(&fake.hub.inner).by_path[&fake.repo].items.len(), 1);
+        assert_eq!(
+            lock(&fake.hub.inner).by_path[&fake.repo]
+                .pending_created
+                .len(),
+            1,
+            "kept once"
+        );
 
         fake.answer("create", "done\n", "", 0);
         let no_url = fake.hub.create_issue(&fake.repo, &new("Crash"), false);

@@ -308,6 +308,9 @@ pub enum Error {
     /// running, another pipeline active for the same item, or stopped meanwhile. The text says
     /// which.
     PipelineConflict(String),
+    /// This window could not take its owner lock on the repository's pipelines for now:
+    /// another window was looking at it. A pipeline it started would read as gone to others.
+    PipelineOwnerBusy,
     /// A pipeline was named that this project's runner does not have.
     NoSuchPipeline {
         /// The id as asked for.
@@ -676,6 +679,9 @@ impl fmt::Display for Error {
             ),
             Self::NoSuchPipeline { id } => write!(f, "there is no pipeline {id:?}"),
             Self::PipelineConflict(text) => f.write_str(text),
+            Self::PipelineOwnerBusy => f.write_str(
+                "another Postil window was checking this repository's pipelines: try again",
+            ),
             Self::NoSuchCommit { commit } => write!(
                 f,
                 "the repository has no commit {commit} (it may be gone since a history was \
@@ -888,6 +894,7 @@ impl std::error::Error for Error {
             | Self::NoSuchCommit { .. }
             | Self::NoSuchPipeline { .. }
             | Self::PipelineConflict(_)
+            | Self::PipelineOwnerBusy
             | Self::ColonInPath { .. }
             | Self::ReadThreads { .. }
             | Self::ThreadChanged { .. }

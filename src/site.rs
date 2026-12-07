@@ -1582,15 +1582,14 @@ impl Site {
         };
         let repo_root = std::fs::canonicalize(&item.repo_path)
             .unwrap_or_else(|_| PathBuf::from(&item.repo_path));
-        if active_repos.contains(&repo_root) || *total_active >= max_concurrent {
+        let defer = |detail: String| {
             self.autopilot.enqueue_pending(item.clone(), plan.clone());
-            record_outcome(
-                AutopilotOutcome::DeferredConcurrency,
-                format!(
-                    "Deferred: {total_active}/{max_concurrent} active pipelines (max 1 per repo)"
-                ),
-                None,
-            );
+            record_outcome(AutopilotOutcome::DeferredConcurrency, detail, None);
+        };
+        if active_repos.contains(&repo_root) || *total_active >= max_concurrent {
+            defer(format!(
+                "Deferred: {total_active}/{max_concurrent} active pipelines (max 1 per repo)"
+            ));
             return true;
         }
         if let Some((outcome, detail)) = self.autopilot_quota_block(item, plan, settings) {
@@ -1649,6 +1648,11 @@ impl Site {
                     Some(pipeline.id),
                 );
             }
+            // Another window was checking the pipelines: a moment's wait, not a failure.
+            Err(Error::PipelineOwnerBusy) => defer(
+                "Deferred: another Postil window was checking this repository's pipelines"
+                    .to_owned(),
+            ),
             Err(err) => {
                 record_outcome(
                     AutopilotOutcome::Failed,
@@ -4442,7 +4446,8 @@ fn json_or_error(body: Result<Vec<u8>>) -> Reply {
                 | Error::ThreadChanged { .. }
                 | Error::NotAWorktree { .. }
                 | Error::ApplyConflict { .. }
-                | Error::PipelineConflict(_) => StatusCode::CONFLICT,
+                | Error::PipelineConflict(_)
+                | Error::PipelineOwnerBusy => StatusCode::CONFLICT,
                 Error::NoSuchNote { .. }
                 | Error::NoSuchRequest
                 | Error::NoSuchRun { .. }

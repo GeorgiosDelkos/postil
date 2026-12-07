@@ -772,6 +772,54 @@ fn autopilot_runner_pool_launches_background_repo_pipeline_and_enforces_caps() {
 }
 
 #[test]
+fn a_launch_that_finds_the_owner_lock_busy_waits_in_the_queue() {
+    let repo_a = TempRepo::new("autopilot-owner-open");
+    repo_a.write("a.txt", "open repo\n");
+    let repo_b = TempRepo::new("autopilot-owner-bg");
+    repo_b.write("b.txt", "background repo\n");
+    repo_b.commit();
+    let (site, _nudges) = run_site(&repo_a, "writes");
+    enable_autopilot(&site, &[]);
+
+    // Something holds this process's owner lock on repository B, as another window's look
+    // at it would for a moment.
+    let owners = repo_b.root.join(".git/postil/owners");
+    std::fs::create_dir_all(&owners).unwrap();
+    let blocker =
+        std::fs::File::create(owners.join(format!("{}.lock", std::process::id()))).unwrap();
+    blocker.try_lock().unwrap();
+
+    let bg_path = repo_b.root.to_string_lossy().into_owned();
+    let item = sample_auto_issue(&bg_path, 301, "Fix typo in tooltip");
+    site.hub.seed_snapshot(&bg_path, vec![item.clone()]);
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-301", &item)],
+        std::slice::from_ref(&item),
+    );
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pendingCount"], 1, "{view}");
+    assert_eq!(
+        view["entries"][0]["outcome"], "deferredConcurrency",
+        "{view}"
+    );
+
+    // Let go of, the plan launches on a drain: the next, unless a child another test forks
+    // meanwhile holds the dropped lock until it execs.
+    drop(blocker);
+    for _ in 0..100 {
+        site.drain_pending_autopilot();
+        if get_json(&site, AUTOPILOT)["pendingCount"] == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pendingCount"], 0, "{view}");
+    assert_eq!(view["entries"][0]["outcome"], "launched", "{view}");
+    wait_until_completed(&site.runner_for_repo(&repo_b.root).unwrap(), 301);
+}
+
+#[test]
 fn draining_drops_a_deferred_item_that_is_gone_or_has_moved_on() {
     let repo_a = TempRepo::new("autopilot-drain-open");
     repo_a.write("a.txt", "open repo\n");
