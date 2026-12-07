@@ -3113,6 +3113,33 @@ test("a click whose button a redraw replaced between press and release still lan
   // Replaced by a disabled one: no click, as the pointer would give none.
   await press(() => window.redraw("off", true));
   assert.deepEqual(await clicks(), []);
+  // Replaced by something else (another kind of control): it is not the one pressed.
+  await page.evaluate(() => window.redraw("fifth"));
+  await press(() => {
+    window.redraw("sixth");
+    document.querySelector("#redrawn").className = "other";
+  });
+  assert.deepEqual(await clicks(), []);
+  // A dialog the redraw closed takes the click with it: a button that looks the same behind it,
+  // on the page, is not clicked.
+  await page.evaluate(() => {
+    window.redraw("behind");
+    const dialog = document.createElement("dialog");
+    dialog.id = "redrawn-dialog";
+    dialog.style.cssText = "position:fixed;left:0;top:0;margin:0;padding:0;border:0";
+    document.body.append(dialog);
+    const button = document.querySelector("#redrawn").cloneNode(true);
+    button.addEventListener("click", () => window.clicks.push("in the dialog"));
+    dialog.append(button);
+    dialog.showModal();
+  });
+  await press(() => {
+    const dialog = document.querySelector("#redrawn-dialog");
+    dialog.close();
+    dialog.remove();
+  });
+  assert.deepEqual(await clicks(), []);
+
   // Released away from the press (a drag): left alone.
   await page.evaluate(() => window.redraw("third"));
   await page.mouse.move(60, 60);

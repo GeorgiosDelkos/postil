@@ -1074,7 +1074,9 @@ The dialog is drawn again only when what it shows changes, so it keeps its scrol
 run streams. Drawn again, it replaces every node in it; a click pressed on one and released
 after it was replaced would reach nothing, as WebKit fires none once the pressed node is gone.
 The page gives such a click, pressed and released at one point, to the node now under the
-pointer (`keepClicksAcrossRedraws`, `ui/dom.js`); a drag, or a disabled control, gets none.
+pointer, if it looks the same (tag, classes, row key) and is in the same dialog, still open
+(`keepClicksAcrossRedraws`, `ui/dom.js`): a redraw that closed the dialog must not hand the
+click to what lay behind it. A drag, or a disabled control, gets none.
 
 ### Agents
 
