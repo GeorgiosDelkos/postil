@@ -1013,33 +1013,73 @@ pub(crate) fn parse_plan_judge(reply: &str) -> std::result::Result<PlanJudgeResu
     Ok(PlanJudgeResult {
         verdict,
         critique: raw.critique.trim().to_owned(),
-        proposals,
+        proposals: unique_ids(proposals),
     })
+}
+
+/// `proposals` with each id told apart: a later one that repeats an earlier id (the model's,
+/// or the `P<n>` given one it left without) is numbered `P<n>` past the highest such number
+/// in use. Selection and the implementer go by id, so two that shared one would be ticked
+/// and sent together, though only one was chosen.
+fn unique_ids(mut proposals: Vec<PlanProposal>) -> Vec<PlanProposal> {
+    let numbered = |id: &str| id.strip_prefix('P').and_then(|n| n.parse::<usize>().ok());
+    let mut next = proposals
+        .iter()
+        .filter_map(|p| numbered(&p.id))
+        .max()
+        .unwrap_or(0);
+    let mut seen = std::collections::HashSet::new();
+    for proposal in &mut proposals {
+        if !seen.insert(proposal.id.clone()) {
+            next += 1;
+            proposal.id = format!("P{next}");
+            seen.insert(proposal.id.clone());
+        }
+    }
+    proposals
 }
 
 /// Parses per-finding verdicts (`F1: accepted ...` / `F2: rejected ...`) emitted by a PR
 /// Synthesis Judge. Returns a map of uppercase finding id -> `accepted`.
+///
+/// The markdown a judge may wrap a verdict in is read through: a list marker, bold or code
+/// around the id or the whole line (`**F1:** rejected`, `` `F2: rejected` ``), and text between
+/// the id and the colon that leads to the verdict (`F5 (a.rs:3): rejected`). A finding left
+/// without a verdict is kept, so a verdict missed here keeps a finding the judge rejected.
 pub(crate) fn parse_pr_verdicts(reply: &str) -> std::collections::HashMap<String, bool> {
+    let markup = |c: char| matches!(c, '*' | '`' | '_') || c.is_whitespace();
     let mut verdicts = std::collections::HashMap::new();
     for line in reply.lines() {
-        let trimmed = line
+        let line = line
             .trim()
             .trim_start_matches(['-', '*', '•'])
-            .trim()
-            .trim_start_matches("**")
-            .trim();
-        let Some((left, right)) = trimmed.split_once(':') else {
-            continue;
-        };
-        let id = left.trim().trim_matches('*').trim().to_ascii_uppercase();
-        if !id.starts_with('F') || id.len() < 2 || !id[1..].chars().all(|c| c.is_ascii_digit()) {
+            .trim_matches(markup);
+        let digits = line.strip_prefix(['F', 'f']).map_or(0, |rest| {
+            rest.bytes().take_while(u8::is_ascii_digit).count()
+        });
+        if digits == 0 {
             continue;
         }
-        let rest = right.trim().trim_matches('*').to_ascii_lowercase();
-        if rest.starts_with("accepted") {
-            verdicts.insert(id, true);
-        } else if rest.starts_with("rejected") {
-            verdicts.insert(id, false);
+        let (id, rest) = line.split_at(1 + digits);
+        // The id ends there: `F12x` is no finding's.
+        if rest.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+            continue;
+        }
+        // The verdict follows a colon: the first one after which it reads as one.
+        let verdict = rest.match_indices(':').find_map(|(at, _)| {
+            let after = rest[at + 1..]
+                .trim_start_matches(markup)
+                .to_ascii_lowercase();
+            if after.starts_with("accepted") {
+                Some(true)
+            } else if after.starts_with("rejected") {
+                Some(false)
+            } else {
+                None
+            }
+        });
+        if let Some(accepted) = verdict {
+            verdicts.insert(id.to_ascii_uppercase(), accepted);
         }
     }
     verdicts
@@ -1199,11 +1239,42 @@ mod tests {
         // Invalid verdict JSON must fail rather than silently defaulting to revise.
         assert!(parse_plan_judge("```json\n{\"unrelated\": 42}\n```").is_err());
 
+        // A proposal left without an id takes `P<n>`, which another may name too: each is
+        // told apart, so choosing one does not send both.
+        let judged = parse_plan_judge(concat!(
+            "```json\n",
+            r#"{"verdict":"revise","critique":"c","proposals":["#,
+            r#"{"title":"A","priority":"must"},"#,
+            r#"{"id":"P1","title":"B","priority":"optional"},"#,
+            r#"{"id":"X","title":"C"},{"id":"X","title":"D"}]}"#,
+            "\n```",
+        ))
+        .unwrap();
+        let ids: Vec<&str> = judged.proposals.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["P1", "P2", "X", "P3"]);
+
         // PR synthesis verdict parser & dynamic diff backtick fence.
         let verdicts =
             parse_pr_verdicts("- **F1**: accepted — real bug\n- F2: rejected — false positive\n");
         assert_eq!(verdicts.get("F1"), Some(&true));
         assert_eq!(verdicts.get("F2"), Some(&false));
+        // The markdown a judge wraps a verdict in, the prompt's own backticks included.
+        let verdicts = parse_pr_verdicts(concat!(
+            "**F3:** rejected - fp\n",
+            "`F4: rejected - fp`\n",
+            "F5 (a.rs:3): rejected\n",
+            "* f6: **Accepted**\n",
+            "F7x: rejected\n",
+            "F: rejected\n",
+            "F8 is accepted: maybe\n",
+            "Fix: rejected\n",
+        ));
+        let expected: std::collections::HashMap<String, bool> =
+            [("F3", false), ("F4", false), ("F5", false), ("F6", true)]
+                .into_iter()
+                .map(|(id, accepted)| (id.to_owned(), accepted))
+                .collect();
+        assert_eq!(verdicts, expected);
         assert_eq!(backtick_fence("normal diff"), "```");
         assert_eq!(backtick_fence("contains ``` fence"), "````");
     }

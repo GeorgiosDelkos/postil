@@ -230,10 +230,21 @@ pub(crate) fn add(repo: &Repo, new: NewNote) -> Result<Review> {
 /// that does not span its lines, or a path that is not a file or a folder as the note says;
 /// [`Error::OutsideRepository`] for a path that leaves the root; [`Error::NoteTextChanged`]
 /// when the shown text cannot be placed in the file any more.
-pub(crate) fn check_new(repo: &Repo, new: NewNote) -> Result<CheckedNote> {
+pub(crate) fn check_new(repo: &Repo, mut new: NewNote) -> Result<CheckedNote> {
     let body = new.body.trim();
     if body.is_empty() {
         return Err(Error::InvalidNote("the note has no text".to_owned()));
+    }
+    if let Target::Lines { snippet, .. } = &mut new.target {
+        // A file with CRLF endings: a snippet taken from a diff keeps each line's `\r`, which
+        // the file's lines, read as `str::lines` reads them, do not.
+        if snippet.contains('\r') {
+            *snippet = snippet
+                .split('\n')
+                .map(|line| line.strip_suffix('\r').unwrap_or(line))
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
     }
     if let Target::Lines { lines, snippet } = &new.target {
         let count = lines.end - lines.start + 1;
@@ -665,22 +676,42 @@ pub(crate) fn mark_sent(repo: &Repo, ids: &[String], run: &str, prompt: &str) ->
 
 /// Whether `prompt` quotes `note` as [`Note::quote`] heads it: a line of its id and its place.
 /// A line note's lines may have moved since the prompt was written, so for it any lines of its
-/// path will do; the whole line must match, so `src/a` is not found in `src/a.rs:3`.
+/// path will do, followed by its snippet as quoted: a note that took the id of a deleted one
+/// on the same file is not the one the prompt quotes. The whole line must match, so `src/a`
+/// is not found in `src/a.rs:3`.
 fn quoted_in(note: &Note, prompt: &str) -> bool {
     let head = format!("\n[{}] ", note.id);
     prompt.match_indices(&head).any(|(at, _)| {
         let rest = &prompt[at + head.len()..];
-        let line = rest.split('\n').next().unwrap_or_default();
+        let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
         match &note.target {
-            Target::Lines { .. } => line
-                .strip_prefix(note.path.as_str())
-                .and_then(|place| place.strip_prefix(':'))
-                .is_some_and(|lines| {
-                    let mut ends = lines.splitn(2, '-');
-                    ends.all(|end| !end.is_empty() && end.bytes().all(|b| b.is_ascii_digit()))
-                }),
+            Target::Lines { snippet, .. } => {
+                let placed = line
+                    .strip_prefix(note.path.as_str())
+                    .and_then(|place| place.strip_prefix(':'))
+                    .is_some_and(|lines| {
+                        let mut ends = lines.splitn(2, '-');
+                        ends.all(|end| !end.is_empty() && end.bytes().all(|b| b.is_ascii_digit()))
+                    });
+                placed && quotes_snippet(after, snippet)
+            }
             Target::Path(_) => line == note.place(),
         }
+    })
+}
+
+/// Whether `text`, what follows a line note's heading in a prompt, starts with `snippet`
+/// quoted as [`Note::quote`] quotes it, after the line it adds for lost lines.
+fn quotes_snippet(text: &str, snippet: &str) -> bool {
+    let mut text = text
+        .strip_prefix("(These lines are no longer in the file; they were:)\n")
+        .unwrap_or(text);
+    snippet.split('\n').all(|line| {
+        let quoted = text
+            .strip_prefix("> ")
+            .and_then(|rest| rest.strip_prefix(line))
+            .and_then(|rest| rest.strip_prefix('\n'));
+        quoted.inspect(|rest| text = rest).is_some()
     })
 }
 
@@ -1355,10 +1386,17 @@ mod tests {
             },
         );
         for (prompt, quoted) in [
-            ("\n[N1] src/a.rs:2-3\n> b", true),
-            ("\n[N1] src/a.rs:7\n", true),
-            ("\n[N1] src/a.rs:7-9", true),
-            ("\n[N2] src/a.rs:2-3\n", false),
+            ("\n[N1] src/a.rs:2-3\n> b\n> c\nWhy?", true),
+            ("\n[N1] src/a.rs:7\n> b\n> c\n", true),
+            (
+                "\n[N1] src/a.rs:7-9\n(These lines are no longer in the file; they were:)\n> b\n> c\n",
+                true,
+            ),
+            // Not its snippet: another note that took its id, on the same file.
+            ("\n[N1] src/a.rs:2-3\n> b", false),
+            ("\n[N1] src/a.rs:2-3\n> b\n> d\n", false),
+            ("\n[N1] src/a.rs:7\n", false),
+            ("\n[N2] src/a.rs:2-3\n> b\n> c\n", false),
             ("\n[N1] src/a.rs:\n", false),
             ("\n[N1] src/a.rs:2-\n", false),
             ("\n[N1] src/a.rs:x\n", false),

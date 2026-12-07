@@ -359,8 +359,12 @@ As built in milestone 2 (`src/notes.rs`):
 - **Adding a note:** the page sends the text it showed with the line numbers. When the file
   changed meanwhile, the note goes where that text is now (same rule), or the request fails
   with 409 and the draft stays in the composer.
-- The Rust process keeps no copy. Every `api/notes` request reads the file and places every
-  note. Only a change (add, delete, resolve, reopen, marking sent) writes the file, with every
+- The Rust process keeps only the last reply to `GET /api/notes`, served again while
+  `review.json` and every file a note is on keep their time, length and inode (the inode
+  tells a same-length edit apart within a volume's 1 or 2 s times: the review file is
+  replaced by a rename). Otherwise each request reads the file and places every note. A
+  snippet taken from the diff of a file with CRLF endings is stored without its `\r`s, as
+  the file's lines are read. Only a change (add, delete, resolve, reopen, marking sent) writes the file, with every
   note at its current place; reading never writes, so the refresh on focus cannot overwrite a
   hand edit. A file that does not parse, has another version, or repeats an id is reported
   with its path and never overwritten.
@@ -555,7 +559,9 @@ Built in `src/run.rs` and `src/run/log.rs`, with the API the page calls (`src/si
   memory"), and absent otherwise. Older logs read as findings that name no memory.
 - **Notes** are marked sent, with the run's id, once the agent shows it took the turn: its
   first update, a permission request, or a stop. A run that fails to start, or whose prompt
-  the agent refuses, leaves them open. `review.json` is version 2 for this field, `state`,
+  the agent refuses, leaves them open. Only a note the prompt quotes is marked: its id and
+  place on a heading line, and for a line note its snippet quoted under it, so a note
+  written meanwhile with the id of one deleted, on the same file, is not taken for it. `review.json` is version 2 for this field, `state`,
   always an object: `{"kind": "open"}` or `{"kind": "sent", "run": "R3"}`. Version 1 files
   read with every note open.
 - **A run goes with its last note.** Deleting a note deletes the log of every run none of
@@ -614,8 +620,10 @@ owner on 2026-11-23:
   numbered `F1`, `F2`, ... across the chain. The prompt gives the format in words, not as an
   example block, which an agent quoting it would make read as findings.
 - **The last of two or more judges.** It gets every finding, accepts or rejects each, makes the
-  accepted changes, and ends with one line per finding (`F1: accepted - ...`). A single
-  reviewer only proposes.
+  accepted changes, and ends with one line per finding (`F1: accepted - ...`). The line is
+  read through markdown (`**F1:** rejected`, `` `F1: rejected` ``) and through text between
+  the id and the colon (`F1 (a.rs:3): rejected`); a finding with no verdict read is kept. A
+  single reviewer only proposes.
 - **Each stage is a run,** marked in its header with the run it reviews and its place in the
   chain, started with a fresh agent when the one before ends well: a reviewer never inherits
   the reviewed agent's conversation. That replaces the agent kept for follow-ups, and a send
