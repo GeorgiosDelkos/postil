@@ -376,6 +376,7 @@ export function runsView({
     if (!ui.shown) return;
     ensureShell();
     const { pipelines, liveRuns, knownViews, threads, attention, summary } = gatherData();
+    forgetGoneExtras(pipelines, threads);
     const filtered = filterRunsAndPipelines({
       pipelines,
       threads,
@@ -1395,6 +1396,18 @@ export function runsView({
       detailFooter.hidden = true;
       ui.followBox = null;
       detailFooter.replaceChildren();
+    }
+  }
+
+  /**
+   * Lets go of the checks and comments loaded for pipelines and threads no longer listed: a
+   * page open all day must not keep them all. One still loading or acting is kept.
+   */
+  function forgetGoneExtras(pipelines, threads) {
+    const live = new Set([...pipelines.map((p) => p.id), ...threads.map((t) => t.id)]);
+    for (const [id, st] of ui.prExtras) {
+      const busy = st.checksLoading || st.commentsLoading || st.actionBusy;
+      if (!live.has(id) && !busy && !runs.byId(id)) ui.prExtras.delete(id);
     }
   }
 

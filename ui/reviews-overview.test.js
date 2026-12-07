@@ -11,6 +11,7 @@ import {
   filterReviews,
   fitReviewsPanes,
   postedButNotRecorded,
+  pruneStale,
   resetReviewsPane,
   stepReviewsPane,
 } from "./reviews-overview.js";
@@ -149,4 +150,16 @@ test("the diff comments added while a review was posted are kept, and only those
   assert.deepEqual(draftsLeftAfterPost([a, added], [a, alike]), [added]);
   assert.deepEqual(draftsLeftAfterPost([alike], [a]), [alike], "alike, but not the one sent");
   assert.deepEqual(draftsLeftAfterPost(), []);
+});
+
+test("what was kept for reviews no longer listed goes, but not what the engineer wrote", () => {
+  const map = new Map([
+    ["R1", { text: "" }],
+    ["R2", { text: "" }],
+    ["R3", { text: "half a summary" }],
+  ]);
+  pruneStale(map, new Set(["R1"]), (v) => Boolean(v.text));
+  assert.deepEqual([...map.keys()], ["R1", "R3"]);
+  pruneStale(map, new Set());
+  assert.deepEqual([...map.keys()], []);
 });
