@@ -732,19 +732,25 @@ pub(crate) fn run_failed_log(
 }
 
 /// Fetches both inline review comments and conversation comments on PR `number`.
+///
+/// # Errors
+///
+/// [`Error::GitHub`] when either cannot be read: a list missing some would read as all.
 pub(crate) fn pr_comments(
     program: &Path,
     dir: &Path,
     search_path: &OsStr,
     number: u64,
-) -> Vec<GhPrComment> {
+) -> Result<Vec<GhPrComment>> {
     std::thread::scope(|scope| {
         let inline =
             scope.spawn(move || fetch_inline_pr_comments(program, dir, search_path, number));
         let conversation = fetch_conversation_pr_comments(program, dir, search_path, number);
-        let mut out = inline.join().unwrap_or_default();
-        out.extend(conversation);
-        out
+        let mut out = inline
+            .join()
+            .expect("the inline comments thread does not panic")?;
+        out.extend(conversation?);
+        Ok(out)
     })
 }
 
@@ -753,16 +759,12 @@ fn fetch_inline_pr_comments(
     dir: &Path,
     search_path: &OsStr,
     number: u64,
-) -> Vec<GhPrComment> {
-    let Ok(repo) = resolve_repo(program, dir, search_path) else {
-        return Vec::new();
-    };
+) -> Result<Vec<GhPrComment>> {
+    let repo = resolve_repo(program, dir, search_path)?;
     let endpoint = format!("repos/{}/pulls/{number}/comments?per_page=100", repo.slug);
     let args = ["api", "--paginate", &endpoint, "--hostname", &repo.host];
-    let Ok(stdout) = run(program, dir, search_path, &args, None) else {
-        return Vec::new();
-    };
-    json_pages(&stdout)
+    let stdout = run(program, dir, search_path, &args, None)?;
+    Ok(json_pages(&stdout)
         .into_iter()
         .filter_map(|item| {
             let body = item.get("body")?.as_str()?.trim().to_owned();
@@ -799,7 +801,7 @@ fn fetch_inline_pr_comments(
                 is_review_comment: true,
             })
         })
-        .collect()
+        .collect())
 }
 
 /// The items of every page `gh api --paginate` printed: one JSON array per page, back to back
@@ -820,16 +822,15 @@ fn fetch_conversation_pr_comments(
     dir: &Path,
     search_path: &OsStr,
     number: u64,
-) -> Vec<GhPrComment> {
+) -> Result<Vec<GhPrComment>> {
     let num = number.to_string();
     let args = ["pr", "view", &num, "--json", "comments,reviews"];
-    let Ok(stdout) = run(program, dir, search_path, &args, None) else {
-        return Vec::new();
-    };
-    let Ok(val) = serde_json::from_str::<Value>(&stdout) else {
-        return Vec::new();
-    };
-    parse_conversation_pr_comments(&val)
+    let stdout = run(program, dir, search_path, &args, None)?;
+    let val: Value = serde_json::from_str(&stdout).map_err(|error| Error::GitHub {
+        command: "gh pr view".to_owned(),
+        message: format!("invalid JSON: {error}"),
+    })?;
+    Ok(parse_conversation_pr_comments(&val))
 }
 
 fn parse_conversation_pr_comments(val: &Value) -> Vec<GhPrComment> {
@@ -924,7 +925,7 @@ pub(crate) fn pr_detail(
     number: u64,
 ) -> Result<GhPrDetail> {
     let num = number.to_string();
-    let (view_res, diff_res, mut comments) = std::thread::scope(|scope| {
+    let (view_res, diff_res, comments) = std::thread::scope(|scope| {
         let diff_handle = scope.spawn(move || pr_diff(program, dir, search_path, number));
         let inline_handle =
             scope.spawn(move || fetch_inline_pr_comments(program, dir, search_path, number));
@@ -939,7 +940,9 @@ pub(crate) fn pr_detail(
         let diff_res = diff_handle
             .join()
             .expect("pr_diff worker thread does not panic");
-        let inline = inline_handle.join().unwrap_or_default();
+        let inline = inline_handle
+            .join()
+            .expect("the inline comments thread does not panic");
         (view_res, diff_res, inline)
     });
     let stdout = view_res?;
@@ -954,6 +957,7 @@ pub(crate) fn pr_detail(
             .to_owned()
     };
     let diff = diff_res?;
+    let mut comments = comments?;
     comments.extend(parse_conversation_pr_comments(&val));
     let checks = parse_checks(val.get("statusCheckRollup"));
     Ok(GhPrDetail {
@@ -2713,6 +2717,26 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
         assert_eq!(ids, ["rc-1", "rc-2", "ic-0", "R1"]);
         assert_eq!(detail.comments[1].line, Some(5));
 
+        // The inline comments not read: an error, not a detail that reads as having none.
+        gh.answer("api---paginate", "", "gh: HTTP 502\n", 1);
+        assert!(pr_detail(&gh.program(), gh.dir(), search(), 9).is_err());
+        assert!(pr_comments(&gh.program(), gh.dir(), search(), 9).is_err());
+        gh.answer("api---paginate", "[]", "", 0);
+        gh.answer("pr-view", "not json", "", 0);
+        assert!(pr_comments(&gh.program(), gh.dir(), search(), 9).is_err());
+        gh.answer(
+            "pr-view",
+            r#"{"comments":[{"body":"talk"}],"reviews":[]}"#,
+            "",
+            0,
+        );
+        assert_eq!(
+            pr_comments(&gh.program(), gh.dir(), search(), 9)
+                .unwrap()
+                .len(),
+            1
+        );
+
         gh.answer("pr-diff", "", "gh: HTTP 404\n", 1);
         assert!(pr_detail(&gh.program(), gh.dir(), search(), 9).is_err());
     }
@@ -2766,7 +2790,7 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
         };
         submit_pr_review(&gh.program(), gh.dir(), search(), &review).unwrap();
         assert_eq!(
-            fetch_inline_pr_comments(&gh.program(), gh.dir(), search(), 9),
+            fetch_inline_pr_comments(&gh.program(), gh.dir(), search(), 9).unwrap(),
             []
         );
         let api: Vec<String> = gh

@@ -3263,7 +3263,7 @@ impl Site {
         let repo = self.repo()?;
         let search_path = self.agents.wait();
         let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
-        let comments = crate::github::pr_comments(&gh, repo.root(), &search_path, number);
+        let comments = crate::github::pr_comments(&gh, repo.root(), &search_path, number)?;
         Ok(to_json(&comments))
     }
 
