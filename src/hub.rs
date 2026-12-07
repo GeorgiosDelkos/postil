@@ -237,11 +237,36 @@ const MAX_BACKOFF_SECS: u64 = 900;
 /// events `ETag` says: GitHub's events feed carries no check run or status events and can lag.
 const FULL_REFRESH_SECS: u64 = 15 * 60;
 
+/// How long an issue created here is kept in the list though a full fetch leaves it out:
+/// a sync already under way fetched before it existed, and GitHub's list can lag behind its
+/// creation. Past it, an issue a fetch leaves out is taken as gone (closed since, say).
+const CREATED_GRACE_SECS: u64 = 5 * 60;
+
+/// Merges into `items`, a full fetch, the issues created here that it leaves out, and keeps in
+/// `pending` those still owed a fetch of their own: not listed yet, and created less than
+/// [`CREATED_GRACE_SECS`] before `now`.
+fn merge_created(pending: &mut Vec<(HubItem, u64)>, items: &mut Vec<HubItem>, now: u64) {
+    pending.retain(|(created, at)| {
+        if items
+            .iter()
+            .any(|i| i.kind == created.kind && i.number == created.number)
+        {
+            return false;
+        }
+        if now.saturating_sub(*at) >= CREATED_GRACE_SECS {
+            return false;
+        }
+        items.push(created.clone());
+        true
+    });
+}
+
 #[derive(Debug, Default)]
 struct RepoSyncState {
     items: Vec<HubItem>,
-    /// Issues created locally while a background sync was already in flight, merged when it lands.
-    pending_created: Vec<HubItem>,
+    /// Issues created here, with when: merged into what a full fetch returns until it lists
+    /// them itself, or [`CREATED_GRACE_SECS`] passes ([`merge_created`]).
+    pending_created: Vec<(HubItem, u64)>,
     syncing: bool,
     generation: u64,
     last_synced: Option<u64>,
@@ -1024,12 +1049,10 @@ impl HubManager {
                 !(existing.kind == WorkKind::Issue && existing.number == item.number)
             });
             state.items.push(item.clone());
-            if state.syncing {
-                state.pending_created.retain(|existing| {
-                    !(existing.kind == WorkKind::Issue && existing.number == item.number)
-                });
-                state.pending_created.push(item.clone());
-            }
+            state.pending_created.retain(|(existing, _)| {
+                !(existing.kind == WorkKind::Issue && existing.number == item.number)
+            });
+            state.pending_created.push((item.clone(), now_secs()));
             let ts = state.last_synced.unwrap_or_else(now_secs);
             state.last_synced = Some(ts);
             (ts, state.items.clone(), state.events_etag.clone())
@@ -1037,6 +1060,15 @@ impl HubManager {
         save_repo_cache(&repo, to_save.0, &to_save.1, to_save.2);
         (self.notify)();
         Ok(item)
+    }
+
+    /// Whether `repo_path` is one of the repositories the Hub monitors.
+    pub(crate) fn is_monitored(&self, repo_path: &str) -> bool {
+        let canonical = canonical_or_raw(repo_path);
+        lock(&self.inner)
+            .repos
+            .iter()
+            .any(|r| r.path == repo_path || r.path == canonical)
     }
 
     /// Whether the Hub holds a snapshot of `repo_path`'s issues and pull requests, so an item
@@ -1215,9 +1247,7 @@ impl HubManager {
             match result {
                 Ok(SyncFetch::Unchanged) => {
                     // Issues created during this sync are in `items` already, and nothing
-                    // replaces `items` here; kept, they would come back on the next full fetch
-                    // even if closed by then.
-                    state.pending_created.clear();
+                    // replaces `items` here: they stay pending until a full fetch lists them.
                     state.last_synced = Some(now_secs());
                     state.error = None;
                     state.consecutive_errors = 0;
@@ -1225,14 +1255,7 @@ impl HubManager {
                     (None, Vec::new(), Vec::new())
                 }
                 Ok(SyncFetch::Updated { mut items, etag }) => {
-                    for created in std::mem::take(&mut state.pending_created) {
-                        if !items
-                            .iter()
-                            .any(|i| i.kind == created.kind && i.number == created.number)
-                        {
-                            items.push(created);
-                        }
-                    }
+                    merge_created(&mut state.pending_created, &mut items, now_secs());
                     // An excerpt stored while this sync fetched was not in the items it
                     // started from: keep it for a pull request at the same head.
                     carry_ci_excerpts(&state.items, &mut items);
@@ -1266,7 +1289,6 @@ impl HubManager {
                     (Some((ts, items.clone(), saved_etag)), emitted, items)
                 }
                 Err(error) => {
-                    state.pending_created.clear();
                     state.error = Some(error);
                     state.consecutive_errors = state.consecutive_errors.saturating_add(1);
                     let shift = state.consecutive_errors.saturating_sub(1).min(3);
@@ -2210,6 +2232,30 @@ mod tests {
     }
 
     #[test]
+    fn an_issue_created_here_stays_until_a_fetch_lists_it_or_its_grace_passes() {
+        let item =
+            |number| evaluate_issue("/r", "o/r", sample_issue(number, "t", &[]), vec![], &[]);
+        let numbers = |items: &[HubItem]| items.iter().map(|i| i.number).collect::<Vec<_>>();
+        let mut pending = vec![(item(7), 1_000), (item(8), 1_000), (item(9), 500)];
+        // A fetch that lags behind: #7 and #8 are added and kept; #9 is past its grace.
+        let mut items = vec![item(1)];
+        merge_created(&mut pending, &mut items, 1_000 + CREATED_GRACE_SECS - 1);
+        assert_eq!(numbers(&items), [1, 7, 8]);
+        assert_eq!(
+            numbers(&pending.iter().map(|(i, _)| i.clone()).collect::<Vec<_>>()),
+            [7, 8]
+        );
+        // A fetch that lists #7 takes over from it; #8, past its grace now, is taken as gone.
+        let mut fresh = item(7);
+        fresh.title = "as fetched".to_owned();
+        let mut items = vec![item(1), fresh];
+        merge_created(&mut pending, &mut items, 1_000 + CREATED_GRACE_SECS);
+        assert_eq!(numbers(&items), [1, 7]);
+        assert_eq!(items[1].title, "as fetched");
+        assert_eq!(pending, []);
+    }
+
+    #[test]
     fn a_repo_is_due_after_the_interval_and_never_while_in_flight() {
         let state = synced_state(1_000);
         assert!(!state.is_due(1_059, 60));
@@ -2967,7 +3013,7 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
             assert_eq!(
                 state.pending_created.len(),
                 1,
-                "a sync under way keeps it, so its older list does not drop it"
+                "kept until a full fetch lists it, so a sync's older list does not drop it"
             );
         }
         assert!(fake.hub.find_item(&fake.repo, WorkKind::Issue, 7).is_some());

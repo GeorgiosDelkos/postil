@@ -134,7 +134,6 @@ const DISK_RUN_CACHE_CAP: usize = 8;
 /// Maximum number of changed file paths included in a review's memory recall queries.
 const MAX_REVIEW_QUERY_PATHS: usize = 16;
 
-/// A run log read from disk, cached by `(id, modified, len)` so repeated views skip re-parsing.
 /// The newest log on disk as [`Runner::view`] last read it, and the stamps of every log from
 /// the newest down to it, which say whether a read now would find the same.
 struct LatestOnDisk {
@@ -166,6 +165,7 @@ fn log_stamps(dir: &Path, floor: u64) -> Option<Vec<LogStamp>> {
     )
 }
 
+/// A run log read from disk, cached by `(id, modified, len)` so repeated views skip re-parsing.
 struct CachedDiskRun {
     id: String,
     modified: Option<std::time::SystemTime>,
