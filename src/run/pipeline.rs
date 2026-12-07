@@ -370,13 +370,19 @@ pub(super) fn shared_owner_lock(file: &Path) -> Option<Arc<OwnerLock>> {
     static HELD: Mutex<Vec<(PathBuf, std::sync::Weak<OwnerLock>)>> = Mutex::new(Vec::new());
     let path = owner_lock_file(file, std::process::id());
     let mut held = lock(&HELD);
-    held.retain(|(_, weak)| weak.strong_count() > 0);
-    if let Some(shared) = held
-        .iter()
-        .find(|(at, _)| *at == path)
-        .and_then(|(_, weak)| weak.upgrade())
-    {
-        return Some(shared);
+    // One pass finds this repository's lock and forgets the ones every runner let go of.
+    let mut found = None;
+    held.retain(|(at, weak)| {
+        let Some(live) = weak.upgrade() else {
+            return false;
+        };
+        if *at == path {
+            found = Some(live);
+        }
+        true
+    });
+    if found.is_some() {
+        return found;
     }
     let shared = Arc::new(hold_owner_lock(file)?);
     held.push((path, Arc::downgrade(&shared)));
