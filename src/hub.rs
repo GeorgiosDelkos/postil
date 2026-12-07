@@ -2616,6 +2616,12 @@ mod tests {
             head_oid: Some("a".to_owned()),
         };
         assert_eq!(failed.settled_checks.as_ref(), Some(&settled));
+        // What `gh` leaves empty is none; what it names is kept.
+        assert_eq!(
+            (failed.head_ref.as_deref(), failed.base_ref.as_deref()),
+            (Some("fix"), Some("main"))
+        );
+        assert_eq!((&failed.mergeable, &failed.review_decision), (&None, &None));
         let issue = evaluate_issue("/r", "o/r", sample_issue(1, "t", &[]), vec![], &[]);
         // Running again at a new head: kept. Passing: its own. Another number's: not given.
         let mut items = vec![pr(1, "b", "pending"), pr(2, "c", "passing"), pr(3, "d", "")];
