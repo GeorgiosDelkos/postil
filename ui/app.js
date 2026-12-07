@@ -20,7 +20,7 @@ import {
   stopActiveDictation,
 } from "./dictation.js";
 import { dividers } from "./dividers.js";
-import { $, backButton, el, loadIcons, showToast } from "./dom.js";
+import { $, backButton, el, keepClicksAcrossRedraws, loadIcons, showToast } from "./dom.js";
 import { fileList } from "./file-list.js";
 import { rank as rankFiles } from "./fuzzy.js";
 import { hubView } from "./hub-view.js";
@@ -1771,6 +1771,9 @@ window.addEventListener("focus", () => {
   liveQuotas.refresh();
   refresh().catch((error) => notesEl.replaceChildren(el("div", "empty", String(error))));
 });
+
+// A click that a redraw took the pressed node from still lands (dom.js).
+keepClicksAcrossRedraws();
 
 // The window has no title bar, so the page says where it can be dragged from.
 window.addEventListener("mousedown", (event) => {
