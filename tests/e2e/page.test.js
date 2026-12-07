@@ -617,8 +617,16 @@ test("two threads run side by side, and each stops from its own dialog", async (
   await page.locator("#run .run-entry").filter({ hasText: "R1" }).click();
   const detail = page.locator("#run-detail");
   await detail.getByRole("button", { name: "Stop", exact: true }).click();
-  // Its Stop goes once the run ended: the dialog is drawn again without it.
-  await page.waitForFunction(() => !document.querySelector("#run-detail button.stop"));
+  // Its Stop goes once the run ended: the dialog is drawn again without it. Seen to time out
+  // on CI now and then: the run's state and the dialog's text then say which side lagged.
+  await page
+    .waitForFunction(() => !document.querySelector("#run-detail button.stop"))
+    .catch(async (error) => {
+      const r1 = await api("api/run?id=R1").catch((e) => ({ status: String(e) }));
+      const shown = await detail.innerText().catch(() => "(unreadable)");
+      const message = `Stop stayed: R1 is ${r1.status} on the server; the dialog shows:\n${shown}`;
+      throw new Error(message, { cause: error });
+    });
   assert.equal((await api("api/run?id=R1")).status, "ended");
   assert.deepEqual(
     (await api("api/runs")).live.map((run) => run.id),
@@ -1238,6 +1246,15 @@ test("the workflow slots ring a picker only after a key, and Tab reaches every b
   assert.deepEqual(keys, ["unreview-0", "reviewer-model-1", "up-1", "unreview-1", "reviewer-add"]);
 });
 
+// Waits for the wizard to close after Finish. It was seen to stay open on CI now and then:
+// what it shows then (an error, "Saving…") is the why, so the failure says it.
+async function closedAfterFinish(wizard) {
+  await wizard.waitFor({ state: "hidden" }).catch(async (error) => {
+    const shown = await wizard.innerText().catch(() => "(unreadable)");
+    throw new Error(`the wizard stayed open after Finish, showing:\n${shown}`, { cause: error });
+  });
+}
+
 test("the startup wizard opens on first launch, saves settings, and stays closed on reload", async (t) => {
   const created = await fetch(new URL("new-fresh", bridge), { method: "POST" });
   const site = new URL((await created.json()).base, bridge);
@@ -1268,7 +1285,7 @@ test("the startup wizard opens on first launch, saves settings, and stays closed
 
   await wizard.getByRole("heading", { name: "Ready to review" }).waitFor();
   await wizard.getByRole("button", { name: "Finish", exact: true }).click();
-  await wizard.waitFor({ state: "hidden" });
+  await closedAfterFinish(wizard);
 
   const reply = await fetch(new URL("api/settings", site));
   const saved = await reply.json();
@@ -1368,7 +1385,7 @@ test("a wizard whose save is refused starts over from the file another window wr
   await wizard.getByRole("button", { name: "Finish", exact: true }).click();
   await wizard.getByRole("alert").filter({ hasText: "the file changed" }).waitFor();
   await wizard.getByRole("button", { name: "Finish", exact: true }).click();
-  await wizard.waitFor({ state: "hidden" });
+  await closedAfterFinish(wizard);
 
   const saved = await (await fetch(new URL("api/settings", site))).json();
   assert.equal(saved.settings.theme, "light");
