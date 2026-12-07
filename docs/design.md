@@ -412,6 +412,21 @@ The app advertises no file or terminal capability on purpose. It has no unsaved 
 agent's own file tools see the same bytes the app does. That removes five client methods, and
 version 2 removes them from the protocol anyway.
 
+How the app reads what an agent writes, beyond the schema:
+
+- A reply's `id` is matched as a number, a string of digits or a whole float (`3`, `"3"`,
+  `3.0`). A reply to no request the app made is reported in the run; one to a request whose
+  caller gave up waiting is dropped.
+- An error answering a prompt the app had asked to cancel ends the turn as cancelled, not
+  failed: ACP wants `stopReason: cancelled`, and some agents answer "Request cancelled".
+- A permission request or question that comes when no turn is running (a kept agent between
+  prompts) is answered cancelled at once: no run would show it.
+- An escaped lone UTF-16 surrogate (`\ud83d`, as `JSON.stringify` writes half an emoji) reads
+  as U+FFFD instead of failing the whole message, and bytes that are not UTF-8 read as U+FFFD
+  too, which the run reports.
+- A tool update that repeats its call's output is logged without it, so a call streaming its
+  whole output with every update keeps one copy.
+
 The app does not set a mode (`session/set_mode`): the agent's default applies. Requests the
 app does not serve (`fs/*`, `terminal/*`, anything newer) are answered "method not found",
 and notifications it does not know (Grok's `_x.ai/...`, Claude's `_auth/...`) are ignored.

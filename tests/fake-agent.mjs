@@ -30,6 +30,9 @@ const say = (text) => {
   update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text }, messageId: `m${messages}` });
 };
 
+// The answer to a request the "between-turns" scenario sends after its first turn.
+let lateAnswer = null;
+
 // Replies from the app to the agent's own requests, by id.
 const answers = new Map();
 const answered = (id) => new Promise((resolve) => answers.set(id, resolve));
@@ -748,6 +751,35 @@ async function prompt(id, params) {
       say(`bad permission answered ${fs.error?.code}`);
       return send({ id, result: { stopReason: "end_turn" } });
     }
+    case "wire-oddities":
+      // Text cut in the middle of an emoji, which `JSON.stringify` writes as a lone escaped
+      // surrogate; bytes that are not UTF-8; a reply to no request of the app's; and the
+      // prompt's reply with its id echoed as a string.
+      say("cut \ud83d");
+      process.stdout.write(
+        Buffer.concat([
+          Buffer.from('{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S1","update":'),
+          Buffer.from('{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"caf'),
+          Buffer.from([0xe9]),
+          Buffer.from('"}}}}\n'),
+        ]),
+      );
+      send({ id: 999, result: {} });
+      return send({ id: String(id), result: { stopReason: "end_turn" } });
+    case "cancel-error":
+      // Answers a cancelled prompt with an error, though ACP asks for `stopReason: cancelled`.
+      await onCancel;
+      return send({ id, error: { code: -32800, message: "Request cancelled" } });
+    case "between-turns":
+      // A request sent after the turn ended, before the next prompt: it belongs to no run.
+      if (prompts === 1) {
+        send({ id, result: { stopReason: "end_turn" } });
+        lateAnswer = permission("t9");
+        // Read after the request, so a test that waits for it prompts again only then.
+        return say("after the turn");
+      }
+      say(`between turns: ${(await lateAnswer).result.outcome.outcome}`);
+      return send({ id, result: { stopReason: "end_turn" } });
     case "long-line":
       // A line of exactly the line limit the tests build with (`LINE_LIMIT` in
       // src/acp/connection.rs, 1 MiB), newline included, which is read whole; then 1.5 MiB
