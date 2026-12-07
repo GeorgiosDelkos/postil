@@ -1015,6 +1015,60 @@ mod tests {
         definitions.close();
     }
 
+    /// A refresh of eight or more changed files parses them on several threads, and each
+    /// one's old definitions go while every unchanged file's stay: a branch switch.
+    #[test]
+    fn a_refresh_of_many_changed_files_parses_them_in_parallel_and_keeps_the_rest() {
+        let files: Vec<(String, String)> = (0..12)
+            .map(|n| {
+                (
+                    format!("m{n}.rs"),
+                    format!("fn new() {{}}\nfn old{n}() {{}}\n"),
+                )
+            })
+            .chain(std::iter::once((
+                "kept.rs".to_owned(),
+                "fn new() {}\n".to_owned(),
+            )))
+            .collect();
+        let named: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str()))
+            .collect();
+        let (dir, repo) = repo_with("definitions-many", &named);
+        let definitions = Definitions::new(repo);
+        definitions.wait();
+        assert_eq!(places(&definitions, "new", "").1, 13);
+
+        // Ten rewritten (different sizes, so their stamps change), one deleted.
+        for n in 0..10 {
+            write(
+                dir.path(),
+                &format!("m{n}.rs"),
+                &format!("\n\nfn renamed{n}() {{}}\n"),
+            );
+        }
+        fs::remove_file(dir.path().join("m10.rs")).unwrap();
+        definitions.refresh();
+        definitions.wait();
+
+        assert_eq!(
+            places(&definitions, "new", "").1,
+            2,
+            "m11.rs and kept.rs, which did not change"
+        );
+        for n in 0..10 {
+            assert_eq!(places(&definitions, &format!("old{n}"), "").1, 0, "old{n}");
+            assert_eq!(
+                places(&definitions, &format!("renamed{n}"), "").0,
+                [format!("m{n}.rs:3 Function")]
+            );
+        }
+        assert_eq!(places(&definitions, "old10", "").1, 0);
+        assert_eq!(places(&definitions, "old11", "").1, 1);
+        definitions.close();
+    }
+
     #[test]
     fn large_files_and_files_not_utf8_are_skipped_and_one_at_the_limit_is_read() {
         let line = "fn big() {}\n";
