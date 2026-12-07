@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::agents::AgentChoice;
 use crate::error::{Error, Result};
 use crate::report;
-use crate::review::{Finding, MemoryBlock};
+use crate::review::{self, Finding, MemoryBlock};
 use crate::settings::{CapabilityTier, Settings};
 
 /// Execution lane chosen for an issue or pull request.
@@ -650,10 +650,32 @@ pub(crate) fn issue_implement_prompt(
     if !memories.is_empty() {
         text.push_str(memories.as_str());
     }
+    write_implement_inputs(&mut text, inputs);
+    text.push_str(
+        "Implement the solution, run the relevant checks and tests, and summarize what you did.\n\n",
+    );
+    text.push_str(report::ASK);
+    text
+}
+
+/// The work an issue pipeline's reviewers check the implementation against: the issue, the
+/// approved plan and proposals, and the engineer's instructions, without the implementer's
+/// own instructions (to edit, to recall team memory, to report), which a reviewer told to
+/// change nothing could take as its own, or its memory block, which the review sends once.
+pub(crate) fn issue_review_task(task: &TaskContext, inputs: &ImplementInputs<'_>) -> String {
+    let mut text = String::new();
+    write_task_header(&mut text, task);
+    write_implement_inputs(&mut text, inputs);
+    text.truncate(text.trim_end().len());
+    text
+}
+
+/// The approved plan, the accepted proposals and the engineer's extra instructions.
+fn write_implement_inputs(text: &mut String, inputs: &ImplementInputs<'_>) {
     if let Some(doc) = inputs.plan {
         text.push_str("Approved implementation plan:\n\n");
         write_plan(
-            &mut text,
+            text,
             doc,
             &PlanLabels {
                 summary: "Summary",
@@ -683,11 +705,6 @@ pub(crate) fn issue_implement_prompt(
         )
         .expect("writing to String cannot fail");
     }
-    text.push_str(
-        "Implement the solution, run the relevant checks and tests, and summarize what you did.\n\n",
-    );
-    text.push_str(report::ASK);
-    text
 }
 
 /// Builds the read-only Context/Architecture Audit prompt for Hard Lane PR review.
@@ -788,16 +805,21 @@ pub(crate) fn pr_synthesis_prompt(
             }
             match (&finding.path, finding.line) {
                 (Some(path), Some(line)) => {
-                    write!(text, " {path}:{line}").expect("writing to String cannot fail");
+                    write!(text, " {}:{line}", review::one_line(path))
+                        .expect("writing to String cannot fail");
                 }
                 (Some(path), None) => {
-                    write!(text, " {path}").expect("writing to String cannot fail");
+                    write!(text, " {}", review::one_line(path))
+                        .expect("writing to String cannot fail");
                 }
                 (None, _) => {}
             }
-            write!(text, ": {}", finding.text).expect("writing to String cannot fail");
+            // One line each, as in the issue judge's prompt (`review::judge_prompt`).
+            write!(text, ": {}", review::one_line(&finding.text))
+                .expect("writing to String cannot fail");
             if let Some(fix) = &finding.fix {
-                write!(text, " Proposed fix: {fix}").expect("writing to String cannot fail");
+                write!(text, " Proposed fix: {}", review::one_line(fix))
+                    .expect("writing to String cannot fail");
             }
             text.push('\n');
         }
