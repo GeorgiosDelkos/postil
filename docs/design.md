@@ -1151,10 +1151,11 @@ engineer turns on one by one.
   15 minutes, and its review waits until then. The check goes to the host the repository's
   items were found on (`--hostname`, which `gh api` needs for GitHub Enterprise, and so does
   the signed-in user that the CI-fix rule asks for), the newest item's should they name two; a
-  repository with no item yet has no check, only full fetches. A check waiting on a deployment's
-  approval counts as pending, so while one waits, every sync is a full fetch. Each list holds the newest 100 open issues and the newest 100 open
-  pull requests; an older one past the end of a full list is neither closed nor opened by it.
-  An issue created here and not listed yet does not count toward a list's length.
+  repository with no item yet has no check, only full fetches. Checks that wait only on a
+  deployment's approval, which can take days, are left to the next full fetch as drafts are.
+  Each list holds the newest 100 open issues and the newest 100 open pull requests; an older one
+  past the end of a full list is neither closed nor opened by it. An issue created here and not
+  listed yet does not count toward a list's length.
   A failed sync keeps the last snapshot, says why, and waits 2, 4, 8, then 15 minutes before
   the next try. A clock moved back counts the repository as due rather than stalling it. An
   issue created from the Hub shows at once, and is kept in the list until a full fetch lists
@@ -1203,7 +1204,11 @@ engineer turns on one by one.
   refused while another pipeline for the same issue or pull request is active, as a start is.
   Discard stops the pipeline and discards its thread; a stage run under way is asked to stop
   first, ended if it has not after 3 seconds, and the thread discarded once it has. A pull
-  request review is submitted only for the pipeline that reviewed that pull request.
+  request review is submitted only for the pipeline that reviewed that pull request. Its inline
+  comments go where the diff holds their lines, the rest into its body; one GitHub refuses
+  (422) is posted as a body alone. A post that times out (45 s) may have landed: if the
+  signed-in user's reviews hold one with the same body, at the same commit, it counts as posted,
+  so a retry does not post it twice.
 - **Where pipelines are kept** is `<git dir>/postil/pipelines.json`, a pull request's diff
   beside it in `pipelines/<id>.diff`. Every active pipeline is kept, and the newest 200 that
   finished; older ones are dropped, from memory too, with their diffs as the file is saved

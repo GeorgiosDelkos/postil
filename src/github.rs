@@ -1013,7 +1013,7 @@ pub(crate) fn submit_pr_review(
     }
 
     let repo = resolve_repo(program, dir, search_path)?;
-    let input = build_review_payload(review, &inline, combined_body);
+    let input = build_review_payload(review, &inline, combined_body.clone());
     let endpoint = format!("repos/{}/pulls/{}/reviews", repo.slug, review.number);
     let args = [
         "api",
@@ -1043,8 +1043,82 @@ pub(crate) fn submit_pr_review(
                 folded_into_body: review.comments.len(),
             })
         }
+        Err(error)
+            if timed_out(&error)
+                && review_landed(&ReviewLookup {
+                    program,
+                    dir,
+                    search_path,
+                    repo: Some(&repo),
+                    number: review.number,
+                    body: &combined_body,
+                    commit_id: review.commit_id,
+                }) =>
+        {
+            Ok(PrReviewOutcome {
+                inline_posted: inline.len(),
+                folded_into_body: folded.len(),
+            })
+        }
         Err(error) => Err(error),
     }
+}
+
+/// Whether `gh` gave up waiting on a call ([`GH_TIMEOUT`]): GitHub may have done it anyway.
+fn timed_out(error: &Error) -> bool {
+    matches!(error, Error::GitHub { message, .. } if message.starts_with("timed out after"))
+}
+
+/// Where to look for a review a call that timed out may have posted.
+struct ReviewLookup<'a> {
+    program: &'a Path,
+    dir: &'a Path,
+    search_path: &'a OsStr,
+    /// The repository, if it is resolved already.
+    repo: Option<&'a GhRepo>,
+    number: u64,
+    body: &'a str,
+    commit_id: Option<&'a str>,
+}
+
+/// Whether the signed-in user's reviews of the pull request hold one with the body looked for
+/// (at its commit, when one is named): what a review call that timed out may have posted, which
+/// a retry would post twice. Any failure to tell is a no, so the engineer sees the timeout.
+fn review_landed(lookup: &ReviewLookup<'_>) -> bool {
+    let ReviewLookup {
+        program,
+        dir,
+        search_path,
+        ..
+    } = *lookup;
+    let resolved;
+    let repo = if let Some(repo) = lookup.repo {
+        repo
+    } else {
+        let Ok(repo) = resolve_repo(program, dir, search_path) else {
+            return false;
+        };
+        resolved = repo;
+        &resolved
+    };
+    let Some(login) = current_user(program, dir, search_path, &repo.host) else {
+        return false;
+    };
+    let endpoint = format!(
+        "repos/{}/pulls/{}/reviews?per_page=100",
+        repo.slug, lookup.number
+    );
+    let args = ["api", "--paginate", &endpoint, "--hostname", &repo.host];
+    let Ok(printed) = run(program, dir, search_path, &args, None) else {
+        return false;
+    };
+    json_pages(&printed).iter().any(|posted| {
+        posted.pointer("/user/login").and_then(Value::as_str) == Some(login.as_str())
+            && posted.get("body").and_then(Value::as_str).map(str::trim) == Some(lookup.body.trim())
+            && lookup
+                .commit_id
+                .is_none_or(|id| posted.get("commit_id").and_then(Value::as_str) == Some(id))
+    })
 }
 
 /// A repository as `gh` resolves it in a directory: the host it is on, and its `owner/name`.
@@ -1153,8 +1227,24 @@ fn submit_body_only_review(
     } else {
         body
     };
-    drop(run(program, dir, search_path, &args, Some(fallback_body))?);
-    Ok(())
+    match run(program, dir, search_path, &args, Some(fallback_body)) {
+        Err(error)
+            if timed_out(&error)
+                && review_landed(&ReviewLookup {
+                    program,
+                    dir,
+                    search_path,
+                    repo: None,
+                    number: review.number,
+                    body: fallback_body,
+                    commit_id: None,
+                }) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
+        Ok(_) => Ok(()),
+    }
 }
 
 fn partition_comments<'a>(
@@ -2436,6 +2526,59 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
             submit_pr_review(&gh.program(), gh.dir(), search(), &review),
             Err(Error::BadRequest(_))
         ));
+    }
+
+    #[test]
+    fn a_review_a_timed_out_call_left_is_found_by_its_author_body_and_commit() {
+        let gh = FakeGh::new("gh-review-landed");
+        gh.answer("repo-view", "https://ghe.example.com/o/r\n", "", 0);
+        gh.answer("api-user", "ann\n", "", 0);
+        gh.answer(
+            "api---paginate",
+            r#"[{"user":{"login":"bob"},"body":"Summary","commit_id":"abc"}]
+               [{"user":{"login":"ann"},"body":"Summary\n","commit_id":"abc"}]"#,
+            "",
+            0,
+        );
+        let landed = |body: &str, commit_id| {
+            review_landed(&ReviewLookup {
+                program: &gh.program(),
+                dir: gh.dir(),
+                search_path: search(),
+                repo: None,
+                number: 9,
+                body,
+                commit_id,
+            })
+        };
+        assert!(landed(" Summary ", Some("abc")));
+        assert!(landed("Summary", None));
+        assert!(!landed("Summary", Some("def")), "at another commit");
+        assert!(!landed("Other", Some("abc")));
+        assert_eq!(
+            gh.calls().last().unwrap(),
+            "api --paginate repos/o/r/pulls/9/reviews?per_page=100 --hostname ghe.example.com"
+        );
+        gh.answer("api-user", "", "", 1);
+        assert!(!landed("Summary", None), "no one signed in to tell");
+        gh.answer("api-user", "bob\n", "", 0);
+        assert!(landed("Summary", Some("abc")));
+        gh.answer("api---paginate", "", "gh: HTTP 502\n", 1);
+        assert!(
+            !landed("Summary", Some("abc")),
+            "the reviews could not be read"
+        );
+        gh.answer("repo-view", "", "", 1);
+        assert!(!landed("Summary", Some("abc")));
+
+        assert!(timed_out(&Error::GitHub {
+            command: "gh".to_owned(),
+            message: format!("timed out after {} s", GH_TIMEOUT.as_secs()),
+        }));
+        assert!(!timed_out(&Error::GitHub {
+            command: "gh".to_owned(),
+            message: "HTTP 502: timed out after 10 s upstream".to_owned(),
+        }));
     }
 
     #[test]

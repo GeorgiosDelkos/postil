@@ -362,7 +362,8 @@ impl RepoSyncState {
     /// [`FULL_REFRESH_SECS`], and no pull request waits on something the events feed does not
     /// report (checks still running, mergeability GitHub has not computed yet). A draft marked
     /// ready is not reported either, and is left to the next full fetch: drafts can stay drafts
-    /// for weeks, and holding the shortcut off for them would hold it off for good.
+    /// for weeks, and holding the shortcut off for them would hold it off for good. So, for the
+    /// same reason, are checks that wait only on a deployment's approval.
     fn etag_shortcut_allowed(&self, now: u64) -> bool {
         let fresh = self
             .last_full_fetch
@@ -370,10 +371,26 @@ impl RepoSyncState {
         fresh
             && !self.items.iter().any(|item| {
                 item.kind == WorkKind::PullRequest
-                    && (item.checks_state.as_deref() == Some("pending")
+                    && ((item.checks_state.as_deref() == Some("pending")
+                        && !awaits_only_approval(item))
                         || item.mergeable.as_deref() == Some("UNKNOWN"))
             })
     }
+}
+
+/// Whether every check of `item` that has not finished waits on someone's approval
+/// (`WAITING`, a deployment's protection rule), and one does: nothing runs that could end
+/// on its own. A commit status's state stands for its status.
+fn awaits_only_approval(item: &HubItem) -> bool {
+    let mut waiting = false;
+    for check in &item.checks {
+        match check.status.as_str() {
+            "COMPLETED" | "SUCCESS" | "FAILURE" | "ERROR" => {}
+            "WAITING" => waiting = true,
+            _ => return false,
+        }
+    }
+    waiting
 }
 
 #[derive(Debug, Default)]
@@ -2537,6 +2554,31 @@ mod tests {
         assert!(!state.etag_shortcut_allowed(now));
         state.items = vec![pr("passing", "UNKNOWN")];
         assert!(!state.etag_shortcut_allowed(now));
+        // Checks that wait only on a deployment's approval may wait for days: left to the next
+        // full fetch, as a draft is. One still running beside them is not.
+        let check = |status: &str| github::GhCheck {
+            name: status.to_owned(),
+            status: status.to_owned(),
+            conclusion: String::new(),
+            details_url: String::new(),
+            workflow_name: String::new(),
+        };
+        let mut waiting = pr("pending", "MERGEABLE");
+        waiting.checks = vec![check("COMPLETED"), check("SUCCESS"), check("WAITING")];
+        state.items = vec![waiting.clone()];
+        assert!(state.etag_shortcut_allowed(now));
+        for running in ["IN_PROGRESS", "PENDING", "QUEUED"] {
+            waiting.checks.push(check(running));
+            state.items = vec![waiting.clone()];
+            assert!(!state.etag_shortcut_allowed(now), "{running}");
+            waiting.checks.pop();
+        }
+        waiting.checks = vec![check("COMPLETED")];
+        state.items = vec![waiting];
+        assert!(
+            !state.etag_shortcut_allowed(now),
+            "pending, with nothing waiting"
+        );
     }
 
     #[test]
