@@ -202,6 +202,9 @@ pub(crate) struct Runner {
     /// `(kind, number)` keys currently in-flight inside `start_pipeline` so concurrent launches
     /// for the same issue/PR cannot race past the duplicate-active check.
     starting_pipelines: Mutex<HashSet<(crate::lane::WorkKind, u64)>>,
+    /// Pull requests a review is being posted to from this window: a second post meanwhile,
+    /// from another dialog, would post it twice ([`Runner::submit_pr_review`]).
+    submitting_reviews: Mutex<HashSet<u64>>,
     /// Holds a review's next stage, once, until a test lets it start
     /// ([`Runner::hold_next_stage`]): between a stage's end and the next stage's start is a
     /// window no request can otherwise be timed into.
@@ -669,6 +672,7 @@ impl Runner {
             pipelines: Mutex::new(pipelines),
             owner: Mutex::new(None),
             starting_pipelines: Mutex::new(HashSet::new()),
+            submitting_reviews: Mutex::new(HashSet::new()),
             #[cfg(test)]
             next_stage_gate: Mutex::new(None),
             #[cfg(test)]

@@ -26,6 +26,7 @@ case "$1 $2" in
 "pr create") cat > "$dir/body"; echo "https://github.com/owner/repo/pull/7"; echo "https://docs.github.com/drafts" ;;
 "pr view") cat "$dir/state" 2>/dev/null || echo OPEN ;;
 "run view") cat "$dir/log" 2>/dev/null ;;
+"repo view") echo "https://github.com/owner/repo" ;;
 esac
 "#;
 
@@ -469,10 +470,7 @@ fn ready_takes_the_pull_request_out_of_draft() {
     let record = settled(&site, &nudges, "R1");
     assert_eq!(record["pullRequest"]["isDraft"], false, "{record}");
     let calls = fs::read_to_string(gh.join("calls")).unwrap();
-    assert!(
-        calls.contains("pr ready https://github.com/owner/repo/pull/7"),
-        "{calls}"
-    );
+    assert!(calls.contains("pr ready 7"), "{calls}");
 }
 
 #[test]
@@ -500,10 +498,7 @@ fn merge_records_the_merge_and_with_cleanup_ends_the_thread_and_its_branch() {
         "cleanup ended the thread: {record}"
     );
     let calls = fs::read_to_string(gh.join("calls")).unwrap();
-    assert!(
-        calls.contains("pr merge https://github.com/owner/repo/pull/7 --rebase"),
-        "{calls}"
-    );
+    assert!(calls.contains("pr merge 7 --rebase"), "{calls}");
     assert!(
         git_out(&repo.root, &["branch", "--list", &branch]).is_empty(),
         "the local branch is gone"
