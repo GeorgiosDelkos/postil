@@ -491,17 +491,21 @@ export function dialogMenu(dialogEl) {
   };
 }
 
-// Restores focus inside `dialogEl` after a full redraw, using each control's `data-key`.
-export function restoreDialogFocus(dialogEl, focusedKey) {
+// Restores focus inside `dialogEl` after a full redraw, using each control's `data-key`;
+// a text field gets back `selection` (`{ start, end }`, as it was before the redraw), else the
+// caret at the end.
+export function restoreDialogFocus(dialogEl, focusedKey, selection = null) {
   if (!focusedKey) return;
   const target = dialogEl.querySelector(`[data-key="${CSS.escape(focusedKey)}"]`);
   const enabled = "button:not(:disabled), select:not(:disabled), input:not(:disabled)";
   if (target && !target.disabled) {
     target.focus();
-    // A text field redrawn while typed in keeps the caret at the end of what was typed.
+    // A text field redrawn while typed in keeps the caret where it was, or at the end of
+    // what was typed when that is unknown.
     if (target instanceof HTMLInputElement && target.type === "text") {
-      const end = target.value.length;
-      target.setSelectionRange(end, end);
+      const length = target.value.length;
+      const start = Math.min(selection?.start ?? length, length);
+      target.setSelectionRange(start, Math.min(selection?.end ?? length, length));
     }
   } else (target?.parentElement?.querySelector(enabled) ?? dialogEl).focus();
 }

@@ -1172,16 +1172,19 @@ engineer turns on one by one.
   request review is submitted only for the pipeline that reviewed that pull request.
 - **Where pipelines are kept** is `<git dir>/postil/pipelines.json`, a pull request's diff
   beside it in `pipelines/<id>.diff`. Every active pipeline is kept, and the newest 200 that
-  finished; older ones are dropped with their diffs as the file is saved (their threads and run
-  logs stay). Two Postil processes on one repository share the file: a save, under its lock,
-  keeps the pipelines the other process started, and its copy of those it runs. Of a pipeline
-  both hold, this process's copy wins if it owns the pipeline, or if its copy has finished and
-  the file's owner has quit (a pipeline stopped here stays stopped); otherwise the file's copy
-  wins, so a stale active copy yields to the owner's. A pipeline this process owned and removed
-  is not put back. Every runner of one process shares one owner lock (`owners/<pid>.lock`), held
-  while any of them lives; a claim that fails is tried again on the next start. A gate, retry or
-  discard on a pipeline the other live process runs is refused (409) and named as that window's
-  to act on: done here, that process's next save would undo it.
+  finished; older ones are dropped, from memory too, with their diffs as the file is saved
+  (their threads and run logs stay). Two Postil processes on one repository share the file: a
+  save, under its lock, keeps the pipelines the other process started, and its copy of those it
+  runs. Of a pipeline both hold, this process's copy wins if it owns the pipeline, or if its
+  copy has finished and the file's owner has quit (a pipeline stopped here stays stopped);
+  otherwise the file's copy wins, so a stale active copy yields to the owner's. A pipeline a
+  save drops (one whose start failed) is not put back; one it does not hold is kept, whether
+  another process or another runner of this one started it. Every runner of one process shares
+  one owner lock (`owners/<pid>.lock`), held while any of them lives and taken only once its
+  path still names the file locked (a window that finds a lock file free removes it); a claim
+  that fails is tried again on the next start. A gate, retry or discard on a pipeline the other
+  live process runs is refused (409) and named as that window's to act on: done here, that
+  process's next save would undo it.
 - **Shutting down** waits for a launch under way, then stops the scheduler and every project's
   runner: no pipeline starts once the window is closing. Pipelines another Postil process runs
   are left to it.
@@ -1242,7 +1245,9 @@ the token counts, the context fill and the cost the agent reported. Alongside it
 `src/usage/scanner.rs` scans local CLI session transcripts read-only (`~/.claude/projects`,
 `~/.codex/sessions`, `~/.grok/sessions`, `~/.gemini/antigravity-cli/brain`) on a background
 thread with an in-memory `(modified, len)` stamp cache, skipping sessions started inside
-`~/.postil` so Postil runs are never counted twice. It is separate from the
+`~/.postil` so Postil runs are never counted twice. A Claude session's subagents
+(`<session>/subagents/*.jsonl`) count as more of that session, unless the session was priced
+from its `cost-state` line, whose totals already hold them. It is separate from the
 run logs, so deleting notes keeps the history, and it spans projects. Each line carries
 `version` 1; a reader skips lines of another version and lines that do not parse, and an
 append after a torn last line starts on a new line, so a crash loses at most that line. The

@@ -11,7 +11,7 @@
 //! from an in-memory `(modified, len)` stamp cache so refreshes only parse new or updated
 //! transcripts.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
@@ -335,13 +335,15 @@ fn scan_claude_projects(
         let Ok(entries) = fs::read_dir(project.path()) else {
             continue;
         };
+        let first = out.len();
+        let mut sessions_with_subagents = Vec::new();
         for entry in entries.flatten() {
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
             let path = entry.path();
             if kind.is_dir() {
-                scan_claude_subagents(&path, postil_dir, prev, next, out);
+                sessions_with_subagents.push(path);
                 continue;
             }
             if !kind.is_file() || path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
@@ -351,6 +353,19 @@ fn scan_claude_projects(
                 parse_claude_session(&path, postil_dir, fallback_ts)
             });
             out.extend_from_slice(&records);
+        }
+        // A session priced from its `cost-state` (the only records with a cost) already
+        // counts every request of its process, its subagents' too: theirs would count twice.
+        let priced: HashSet<String> = out[first..]
+            .iter()
+            .filter(|record| record.cost.is_some())
+            .map(|record| record.run_id.clone())
+            .collect();
+        for session_dir in sessions_with_subagents {
+            let run_id = format!("cli:{}", file_stem_id(&session_dir, "claude"));
+            if !priced.contains(&run_id) {
+                scan_claude_subagents(&session_dir, postil_dir, prev, next, out);
+            }
         }
     }
 }
@@ -1296,6 +1311,10 @@ mod tests {
         );
         fs::write(subagents.join("agent-a1.meta.json"), decoy).unwrap();
         fs::write(claude_dir.join("sess-stream.json"), decoy).unwrap();
+        // A subagent of `sess-cost`, whose cost-state already counts it: not read again.
+        let priced_subagents = claude_dir.join("sess-cost/subagents");
+        fs::create_dir_all(&priced_subagents).unwrap();
+        fs::write(priced_subagents.join("agent-b1.jsonl"), decoy).unwrap();
         let postil_cwd = root.join(".postil/worktrees/R1");
         fs::write(
             claude_dir.join("sess-postil.jsonl"),

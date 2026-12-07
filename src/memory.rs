@@ -1116,17 +1116,15 @@ impl Memory {
         inner.calls.kill_server();
         self.shared.work.notify_all();
         drop(inner);
-        let groups = {
-            let mut children = self
-                .shared
-                .children
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            children.closed = true;
-            std::mem::take(&mut children.groups)
-        };
-        // Each is still a child not yet waited for, so its id is not reused meanwhile.
-        for group in groups {
+        let mut children = self
+            .shared
+            .children
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        children.closed = true;
+        // Killed with the lock held: a command leaves the set, under it, before it is waited
+        // for ([`run_with_stdin`]), so each id here is a child not yet reaped and not reused.
+        for group in std::mem::take(&mut children.groups) {
             agents::kill_group(group);
         }
     }
@@ -2710,12 +2708,14 @@ fn run_with_stdin(
     agents::kill_group(child.id());
     // Fails when the group's kill already took it, or it had exited: both fine.
     drop(child.kill());
-    let code = child.wait().ok().and_then(|status| status.code());
+    // Out of the set before the wait reaps it: once reaped its id may be reused, and the
+    // window's close must not signal whoever has it then ([`Memory::close`]).
     children
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .groups
         .remove(&child.id());
+    let code = child.wait().ok().and_then(|status| status.code());
     match (stdout, stderr) {
         (Some(stdout), Some(stderr)) => Outcome::Exited {
             code,

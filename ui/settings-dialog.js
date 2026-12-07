@@ -200,13 +200,18 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     const active = document.activeElement;
     const focused = ui.focusNext ?? (dialogEl.contains(active) ? active.dataset.key : undefined);
     ui.focusNext = null;
+    // Where the caret was in a text field typed in: a poll's redraw must not move it.
+    const selection =
+      active instanceof HTMLInputElement && active.type === "text" && active.dataset.key === focused
+        ? { start: active.selectionStart, end: active.selectionEnd }
+        : null;
     const scrolled = dialogEl.querySelector(".settings-body")?.scrollTop ?? 0;
     // The panel is replaced and the menu after it kept, so an open menu keeps the focus.
     const next = panel();
     if (dialogEl.contains(agentMenu.element)) dialogEl.firstElementChild.replaceWith(next);
     else dialogEl.replaceChildren(next, agentMenu.element);
     dialogEl.querySelector(".settings-body").scrollTop = scrolled;
-    restoreDialogFocus(dialogEl, focused);
+    restoreDialogFocus(dialogEl, focused, selection);
   }
 
   function panel() {
