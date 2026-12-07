@@ -103,7 +103,7 @@ step named.
   `flood` scenario and three files (`src/site/tests/page_e2e.rs:143`); step 7.3 makes
   `POST /new` take a scenario and files, and later steps use that.
 - **Before `gh pr ready`:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
-  `cargo test`, `node --test ui/`, the e2e run, `cargo mutants --in-diff` once, the
+  `cargo test`, `node --test 'ui/*.test.js'`, the e2e run, `cargo mutants --in-diff` once, the
   `rust-style-reviewer`, and the review of the step's tier. Steps that change a persisted
   format, concurrency or `unsafe` are tier 2; the rest are tier 1.
 - **Docs.** Each step moves its part of `docs/review-assist.md` from "designed" to "built" and

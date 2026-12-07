@@ -1,8 +1,8 @@
 // Team memory on the page (docs/review-assist.md, "Postil shows memory"): the rules the
 // Memory tab (memory-tab.js), the run dialog's Memory section and a memory's dialog
 // (memory-dialog.js) share, and how they ask src/memory.rs. A route answers `{state:
-// "pending"}` until the answer is in, and the page asks again every 250 ms while it is: the
-// owner chose that over a new nudge on 2026-11-26.
+// "pending"}` until the answer is in, and the page asks again while it is, each wait
+// doubling up to MEMORY_POLL_MAX_MS: the owner chose asking over a new nudge on 2026-11-26.
 
 // How often a pending answer is asked for again, in ms: the settings dialog's rescan poll's.
 export const MEMORY_POLL_MS = 250;

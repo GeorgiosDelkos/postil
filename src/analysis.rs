@@ -406,7 +406,7 @@ fn check_cached(cited: Cited, cached: &CachedFileLines) -> CodeRef {
     )
 }
 
-/// Zero-allocation version of [`cited_range`] operating directly on pre-split line ranges.
+/// The lines a finding cites, found in `cached`'s pre-split line ranges, without allocating.
 fn cited_range_cached(
     cached: &CachedFileLines,
     cited: CitedLines,

@@ -104,6 +104,7 @@ pub(crate) struct Check {
     pub(crate) result: Claimed,
 }
 
+/// What the agent says came of a check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Claimed {

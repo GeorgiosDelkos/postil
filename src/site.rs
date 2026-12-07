@@ -1156,6 +1156,7 @@ struct FileView<'a> {
     lines: HighlightedLines<'a>,
 }
 
+/// A response to the page.
 pub(crate) type Reply = Response<Cow<'static, [u8]>>;
 
 impl Site {
@@ -4531,6 +4532,7 @@ pub(crate) fn page_asset(path: &str) -> Option<Reply> {
         })
 }
 
+/// A reply with `status`, `content_type` and `body`.
 pub(crate) fn reply(
     status: StatusCode,
     content_type: &'static str,

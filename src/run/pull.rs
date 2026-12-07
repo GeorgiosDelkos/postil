@@ -6,7 +6,7 @@
 //! with the reason: a thread with no base branch, a base branch not on the remote, commits of
 //! the base branch the remote lacks (the pull request would show them), work Postil did not
 //! commit. The push and `gh` run on a thread of their own: a push runs the engineer's
-//! `pre-push` hook, which can take minutes, and the one request thread answers the page's Stop
+//! `pre-push` hook, which can take minutes, and the page's workers stay free to answer its Stop
 //! and questions meanwhile. What that thread is doing, or why it failed, is kept in this
 //! window only ([`PullWork`]): it is not the thread's state, and a crash must not leave a
 //! thread marked as opening for good. The pull request's URL and state go in the record.

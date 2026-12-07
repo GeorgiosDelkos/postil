@@ -485,6 +485,7 @@ pub(crate) enum Output {
     },
 }
 
+/// A step of the agent's plan, as the run panel shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Step {
     content: String,

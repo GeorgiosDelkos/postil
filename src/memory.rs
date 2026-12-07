@@ -1896,6 +1896,8 @@ pub(crate) enum Reply<T> {
     },
 }
 
+/// Why the memory server cannot be asked, for the page to say what to do:
+/// `Missing` when it is not installed on PATH, `Unconfigured` when it is but is not set up.
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum UnavailableReason {
