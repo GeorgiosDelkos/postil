@@ -2502,7 +2502,15 @@ mod tests {
         first.claim_owner();
         assert!(held(&first).is_none());
         drop(blocker);
-        first.claim_owner();
+        // A child another test forks meanwhile may hold the dropped lock until it execs, so
+        // the claim is asked for again, as the runner itself does, until it is free.
+        for _ in 0..100 {
+            first.claim_owner();
+            if held(&first).is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert!(held(&first).is_some(), "asked for again once free");
 
         let second = Runner::new(
