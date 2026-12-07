@@ -132,6 +132,8 @@ export function hubView({
     reposDigest: null,
     queueDigest: null,
     inspDigest: null,
+    // The minute the inspector's ages were drawn in: see `render`.
+    inspMinute: null,
   };
 
   const models = modelReports({
@@ -956,7 +958,6 @@ export function hubView({
       items.map(itemDigest),
     ]);
     const inspDigest = JSON.stringify([
-      minuteBucket,
       selected ? itemDigest(selected) : null,
       ui.chosenLane,
       ui.baseLane,
@@ -981,11 +982,27 @@ export function hubView({
     if (queueDigest !== ui.queueDigest) {
       ui.queueDigest = queueDigest;
       const queueScroll = dom.queueList.scrollTop;
+      // A card chosen with the keyboard is drawn anew (its selection is in the digest): focus
+      // goes to the new card of the same item, not to the page.
+      const focusedKey = dom.queueList.contains(document.activeElement)
+        ? document.activeElement.closest(".hub-card")?.dataset.key
+        : undefined;
       renderQueueContent(dom, items, selected);
       dom.queueList.scrollTop = queueScroll;
+      if (focusedKey !== undefined) {
+        const card = [...dom.queueList.querySelectorAll(".hub-card")].find(
+          (each) => each.dataset.key === focusedKey,
+        );
+        card?.focus();
+      }
     }
-    if (inspDigest !== ui.inspDigest) {
+    // The ages it shows ("5m ago") move each minute, but redrawn for that alone, a picker
+    // open or a field in use there would close: the ages wait while focus is inside.
+    const inspFocused = dom.inspBody.contains(document.activeElement);
+    const ageMoved = minuteBucket !== ui.inspMinute && !inspFocused;
+    if (inspDigest !== ui.inspDigest || ageMoved) {
       ui.inspDigest = inspDigest;
+      ui.inspMinute = minuteBucket;
       const inspScroll = dom.inspBody.scrollTop;
       renderInspectorContent(dom, selected, settingsView);
       dom.inspBody.scrollTop = inspScroll;
@@ -1239,6 +1256,7 @@ export function hubView({
           );
           card.setAttribute("role", "button");
           card.tabIndex = 0;
+          card.dataset.key = itemKey(item);
           card.addEventListener("click", () => selectItem(item));
           card.addEventListener("keydown", (event) => {
             if (event.target !== card) return;

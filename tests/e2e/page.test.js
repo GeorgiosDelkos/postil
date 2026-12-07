@@ -3200,3 +3200,38 @@ test("saved diff comments that cannot be read stop the review from being posted 
   // Post is offered again: nothing went to GitHub.
   await page.locator("#reviews-view button", { hasText: "Post Review to PR #7" }).waitFor();
 });
+
+test("Escape in the map's search box leaves the run going", async (t) => {
+  const { page, api } = await openMapped(t);
+  await page.locator("#toggle-map").click();
+  await node(page, "Parser").waitFor();
+  await startRun(page, api, [await addNote(api, "Rename two.")]);
+
+  // The first Escape clears the search; the second, in the empty box, reaches the page.
+  const search = page.locator(".map-search");
+  await search.fill("Parser");
+  await page.keyboard.press("Escape");
+  assert.equal(await search.inputValue(), "");
+  await page.keyboard.press("Escape");
+
+  // A stop would show within a few draws: the Rust process records the request at once.
+  await draws(page, 5);
+  const run = await api("api/run");
+  assert.ok(isLive(run), `the run goes on: ${run.status}`);
+  assert.ok(!run.entries.some((entry) => entry.kind === "cancelRequested"), "no stop was asked");
+});
+
+test("a note being written in Changes keeps its text when the view is drawn again", async (t) => {
+  const { page, changes } = await openWalkthrough(t);
+  const first = changes.locator(".changes-step").filter({ hasText: "Step 1 of 3" });
+  await first.getByRole("button", { name: "1", exact: true }).click();
+  const inline = changes.locator(".changes-inline-composer");
+  await inline.locator("textarea").fill("Keep this.");
+
+  // Files order draws every file anew.
+  await page.locator("#file-meta").getByRole("radio", { name: "Files" }).click();
+  await changes.locator(".changes-step").first().waitFor({ state: "detached" });
+  assert.equal(await inline.count(), 1, "the draft is still there");
+  assert.equal(await inline.locator("textarea").inputValue(), "Keep this.");
+  await inline.locator(".composer-label").filter({ hasText: "Note on a.txt:1" }).waitFor();
+});

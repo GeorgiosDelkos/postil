@@ -10,7 +10,7 @@
 // then the hunks no step names. Each hunk shows its rating, `mechanical` hunks start folded,
 // and a review's findings show beside their lines. Files order is the diff's own.
 
-import { el } from "./dom.js";
+import { el, isComposing } from "./dom.js";
 import { findingMemories, findingMemoryLink } from "./memory-tab.js";
 import {
   findingsByLine,
@@ -262,7 +262,24 @@ export function changesView({
         if (!focused && budget > 0) budget = Math.max(0, budget - Math.min(total, limit));
       }
     }
+    const draft = inlineComposer;
+    const typing = draft?.node.contains(document.activeElement) ?? false;
     viewEl.replaceChildren(...parts);
+    // A note being written stays under its line through a redraw (a file ticked Viewed, the
+    // order or the layout changed), with what was typed in it; it goes only with its line.
+    if (draft) {
+      const number = [...viewEl.querySelectorAll("[data-path][data-line]")].find(
+        (button) =>
+          button.dataset.path === draft.path && Number(button.dataset.line) === draft.line,
+      );
+      const row = number?.closest(".changes-line, .changes-split-row");
+      if (row) {
+        row.after(draft.node);
+        if (typing) draft.node.querySelector("textarea")?.focus();
+      } else {
+        inlineComposer = null;
+      }
+    }
     markCurrent();
   }
 
@@ -889,6 +906,8 @@ export function changesView({
     }
     saveBtn.addEventListener("click", () => void save());
     area.addEventListener("keydown", (e) => {
+      // Escape cancelling an input method's candidate is not Escape closing the draft.
+      if (isComposing(e)) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
