@@ -1836,11 +1836,17 @@ mod tests {
             other => panic!("expected the bytes said, got {other:?}"),
         }
         assert_eq!(said(&events), "caf\u{FFFD}");
-        match next(&events) {
-            Event::Unreadable(problem) => {
-                assert_eq!(problem, "a reply to no request of Postil's (id 999)");
+        // A reply to a request already answered is dropped; one to an id never used, or
+        // the next one not used yet, is said.
+        for expected in ["999", "the next id"] {
+            match next(&events) {
+                Event::Unreadable(problem) => assert!(
+                    problem.starts_with("a reply to no request of Postil's (id ")
+                        && (expected != "999" || problem.ends_with("(id 999)")),
+                    "{expected}: {problem}"
+                ),
+                other => panic!("expected the reply said, got {other:?}"),
             }
-            other => panic!("expected the reply said, got {other:?}"),
         }
         // The prompt's id echoed as a string still ends its turn.
         assert_eq!(
@@ -1864,6 +1870,12 @@ mod tests {
             (serde_json::json!(-1.0), None),
             (serde_json::json!(""), None),
             (serde_json::json!("3a"), None),
+            (serde_json::json!("+3"), None),
+            (
+                serde_json::json!(9_007_199_254_740_991.0),
+                Some(9_007_199_254_740_991),
+            ),
+            (serde_json::json!(9_007_199_254_740_992.0), None),
             (serde_json::json!(null), None),
             (serde_json::json!([3]), None),
         ] {
@@ -1878,6 +1890,11 @@ mod tests {
             (r#""\udc00b""#, r#""\uFFFDb""#),
             (r#""\ud83d\ude00""#, r#""\ud83d\ude00""#),
             (r#""\ud83d\u0041""#, r#""\uFFFD\u0041""#),
+            // Past a pair, or a lone half, further in: each is read where it is.
+            (r#""ab\ud83d\ude00\ud83d""#, r#""ab\ud83d\ude00\uFFFD""#),
+            (r#""ab\ud83dc\udc00""#, r#""ab\uFFFDc\uFFFD""#),
+            // A low half's digits after a `u` that is text, not an escape: no pair.
+            (r#""\ud83dxudc00""#, r#""\uFFFDxudc00""#),
             (r#""\\ud83d""#, r#""\\ud83d""#),
             (r#""\\\ud83d""#, r#""\\\uFFFD""#),
             (r#""é\ud83dé""#, r#""é\uFFFDé""#),
