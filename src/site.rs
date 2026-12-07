@@ -25,7 +25,7 @@ use crate::autopilot::{
 use crate::definitions::Definitions;
 use crate::error::{Error, Result, error_chain};
 use crate::files::config_dir;
-use crate::folders::{self, Folders};
+use crate::folders::{self, SaveFolders};
 use crate::highlight::{self, HighlightedLines, Highlighter};
 use crate::hub::HubManager;
 use crate::lane::{self, Lane, WorkKind};
@@ -2451,11 +2451,16 @@ impl Site {
         Ok(to_json(&review))
     }
 
-    /// The reply to `PUT /api/folders` `{"open": ["src"]}`: saves the folders open in the file
-    /// list, and answers `{}`.
+    /// The reply to `PUT /api/folders` `{"root": "/r", "open": ["src"]}`: saves the folders open
+    /// in the file list, and answers `{}`; [`Error::ProjectChanged`] once `root` is no longer
+    /// the open project's, as `GET /api/repo` names it.
     fn save_folders(&self, body: &[u8]) -> Result<Vec<u8>> {
-        let open: Folders = parse_body(body, Error::BadRequest)?;
-        folders::save(&self.repo()?.folders_file(), open)?;
+        let save: SaveFolders = parse_body(body, Error::BadRequest)?;
+        let repo = self.repo()?;
+        if save.root != repo.root().to_string_lossy() {
+            return Err(Error::ProjectChanged);
+        }
+        folders::save(&repo.folders_file(), save.folders())?;
         Ok(b"{}".to_vec())
     }
 
@@ -4407,6 +4412,7 @@ fn json_or_error(body: Result<Vec<u8>>) -> Reply {
                 | Error::InvalidSettings(_) => StatusCode::BAD_REQUEST,
                 Error::NoteTextChanged { .. }
                 | Error::NoProject
+                | Error::ProjectChanged
                 | Error::RecordLocked { .. }
                 | Error::AnalysisLocked { .. }
                 | Error::AnalysisRefused(_)

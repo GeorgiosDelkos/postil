@@ -1426,12 +1426,12 @@ retired; the measured numbers above are the baseline to not regress.
    folder shows the count of notes inside it. Keys follow the ARIA tree pattern: up and down
    move, right opens or enters a folder, left closes it or goes to the parent, Enter opens.
    Which folders are open is kept per working tree in `<git dir>/postil/folders.json`
-   (`GET`/`PUT /api/folders`), so the tree opens as it was left; like `layout.json`, a file
-   that cannot be read counts as none open. Rows carry file-type and folder
-   icons from Material Icon Theme (MIT, `ui/icons.LICENSE`), the set VS Code users know,
-   chosen 2026-11-22 over monochrome glyphs. They are one SVG sprite, `ui/icons.svg`, taken
-   at a pinned upstream commit (the sprite's header comment says how), with colours toned
-   down by a CSS filter; `ui/icons.js` maps names and extensions to symbols.
+   (`GET`/`PUT /api/folders`, a `PUT` naming its project's root), so the tree opens as it was
+   left; like `layout.json`, a file that cannot be read counts as none open. Rows carry
+   file-type and folder icons from Material Icon Theme (MIT, `ui/icons.LICENSE`), the set VS
+   Code users know, chosen 2026-11-22 over monochrome glyphs. They are one SVG sprite,
+   `ui/icons.svg`, taken at a pinned upstream commit (the sprite's header comment says how),
+   with colours toned down by a CSS filter; `ui/icons.js` maps names and extensions to symbols.
 2. **Note.** Line selection, the composer, the tray, `review.json`, anchoring across file changes.
    Built: the page saves through `POST api/notes` and reads the file and the notes again when
    the window regains focus; lost notes stay in the tray, dashed and marked outdated, and are
@@ -1548,15 +1548,18 @@ Assumed until someone objects:
    run"), or stop it. One open goes at a time: another asked for while one is under way is
    refused with a word why, and the Hub keeps where the first should land. The open folders are
    saved before it is sent (waited for at most 2 s, so a slow server cannot hold every open
-   behind it); a folder opened or closed meanwhile is saved once the open is refused, never into
-   the next project. The run question stays until it is answered, even when the screen hides for
-   a draft; going back to the open project drops it. Only git repositories open; a plain folder
-   is offered `git init`, because snapshots and diffs (milestone 4) need git. Decided
-   2026-11-22. The recent list is the app's own convenience, so an unreadable `recent.json`
-   counts as empty and is replaced, unlike `review.json`. The same holds for every such file
-   (the layout, the open folders, the Hub's files, Autopilot's history, the pipelines): one that
-   is read but cannot be parsed is first copied to `<file>.unreadable` beside it, so the save
-   that replaces it loses nothing for good.
+   behind it); a folder opened or closed meanwhile is saved once the open is refused. A save
+   names its project and is refused (409) once another is open, so a late one is lost rather
+   than written into the next project. The Hub's own requests wait for an open too, even for the
+   project still open. The run question stays until it is answered, even when the screen hides
+   for a draft; leaving the screen any other way drops it, and with it what the Hub was to do
+   once the project opened. Only git repositories open; a plain folder is offered `git init`,
+   because snapshots and diffs (milestone 4) need git. Decided 2026-11-22. The recent list is
+   the app's own convenience, so an unreadable `recent.json` counts as empty and is replaced,
+   unlike `review.json`. The same holds for every such file (the layout, the open folders, the
+   Hub's files, Autopilot's history, the pipelines): one that is read but cannot be parsed is
+   first copied to `<file>.unreadable` beside it, so the save that replaces it loses nothing for
+   good.
 8. **Threads in worktrees.** Each thread runs in a worktree on a branch of its own, with an
    agent of its own. Apply, Discard, or a merged or closed pull request ends it, and its
    worktree is freed at once; its branch goes with its last note (section "Worktrees").

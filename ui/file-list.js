@@ -473,11 +473,13 @@ export function fileList({
   // Saves the open folders a moment after the last change: a key held on a folder, or opening
   // a file deep in the tree, changes several at once.
   // Saves go one at a time, the latest last, so a slow save is never written after a newer one.
+  // Each names its project: one the server reads once another is open is refused (409), and
+  // is dropped without a word, as the folders it would keep are of a project no longer shown.
   let foldersTimer = null;
   const putFolders = latestOnly(async (body) => {
     try {
       const response = await fetch("api/folders", { method: "PUT", body });
-      if (!response.ok) showToast(await response.text());
+      if (!response.ok && response.status !== 409) showToast(await response.text());
     } catch (error) {
       showToast(String(error));
     }
@@ -486,7 +488,8 @@ export function fileList({
   let foldersSaved = Promise.resolve();
   function sendFolders() {
     foldersTimer = null;
-    foldersSaved = putFolders(JSON.stringify({ open: [...state.expanded].sort() }));
+    const open = [...state.expanded].sort();
+    foldersSaved = putFolders(JSON.stringify({ root: state.repo.root, open }));
   }
   // A change made while another project opens could land in that project: it waits. A refused
   // open lets it go; one that opens reloads the page, which drops this project's timers.

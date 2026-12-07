@@ -425,10 +425,17 @@ const welcome = welcomeScreen({
     liveQuotas.closePopover();
     return files.flushPendingSave();
   },
+  // What the Hub asked to do once the project opens waits on the run question; dropped with it.
+  onQuestionDropped: () => {
+    for (const key of [PENDING_LANE_KEY, PENDING_PIPELINE_KEY, PENDING_VIEW_KEY]) {
+      sessionStorage.removeItem(key);
+    }
+  },
 });
 
 const PENDING_LANE_KEY = "postil:pendingLane";
 const PENDING_PIPELINE_KEY = "postil:pendingPipeline";
+const PENDING_VIEW_KEY = "postil.hub.pendingView";
 let hubPickPending = false;
 
 const pipelineGate = planGateView();
@@ -483,12 +490,14 @@ const hub = hubView({
     hideHub();
     void welcome.requestProject("api/open", path);
   },
+  // Refused while a project opens, even for the open one: the server may have opened the
+  // next by the time it reads the request.
   openPipeline: async ({ repoPath, pipelineId, runId }) => {
+    if (welcome.refuseWhileOpening()) return;
     if (state.projectOpen && state.repo?.root === repoPath) {
       await focusPipelineInCurrentRepo(pipelineId, runId);
       return;
     }
-    if (welcome.refuseWhileOpening()) return;
     sessionStorage.setItem(PENDING_PIPELINE_KEY, JSON.stringify({ repoPath, pipelineId, runId }));
     hideHub();
     const outcome = await welcome.requestProject("api/open", repoPath);
@@ -502,11 +511,11 @@ const hub = hubView({
   },
   launchLane: async (payload) => {
     const { repoPath, ...lanePayload } = payload;
+    if (welcome.refuseWhileOpening()) return;
     if (state.projectOpen && state.repo?.root === repoPath) {
       await startLaneInCurrentRepo(lanePayload);
       return;
     }
-    if (welcome.refuseWhileOpening()) return;
     sessionStorage.setItem(PENDING_LANE_KEY, JSON.stringify({ repoPath, lanePayload }));
     hideHub();
     const outcome = await welcome.requestProject("api/open", repoPath);
@@ -776,7 +785,6 @@ function hideReviews() {
   }
 }
 
-const PENDING_VIEW_KEY = "postil.hub.pendingView";
 
 async function openWorkspaceFromHub({ openMap = false, targetView = null } = {}) {
   if (state.projectOpen) {
@@ -1618,7 +1626,7 @@ function guardDraft(action) {
     for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
     hideHub();
     hideReviews();
-    welcome.hide();
+    welcome.hide({ keepQuestion: true });
     showRuns();
     showToast(`Send or clear your draft in Runs before ${action}.`);
     return true;
@@ -1627,7 +1635,7 @@ function guardDraft(action) {
     for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
     hideHub();
     hideRuns();
-    welcome.hide();
+    welcome.hide({ keepQuestion: true });
     showReviews();
     showToast(`Save or discard your draft in Reviews before ${action}.`);
     return true;
@@ -1639,7 +1647,7 @@ function guardDraft(action) {
     hideHub();
     hideRuns();
     hideReviews();
-    welcome.hide();
+    welcome.hide({ keepQuestion: true });
     showMap();
     map.holdDraft(action);
     return true;
@@ -1650,7 +1658,7 @@ function guardDraft(action) {
   hideHub();
   hideRuns();
   hideReviews();
-  welcome.hide();
+  welcome.hide({ keepQuestion: true });
   const label = state.composer.node.querySelector(".composer-label");
   const draft =
     state.composer.intent === "ask" ? "Ask or discard this question" : "Save or discard this note";

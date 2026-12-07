@@ -11,11 +11,19 @@ import { folderIcon } from "./icons.js";
 // `switching` while a project opens. `guardDraft(action)` returns true when a draft must be
 // saved first (app.js); `leaveFocus()` ends focus mode; `beforeSwitch()` runs as a project
 // starts to open, and the open waits for what it returns; `codeEl` takes the focus when the
-// screen hides.
+// screen hides; `onQuestionDropped()` runs when the run question is left unanswered.
 // How long an open waits for what must be saved first (`beforeSwitch`).
 const SAVE_WAIT_MS = 2000;
 
-export function welcomeScreen({ state, welcomeEl, codeEl, guardDraft, leaveFocus, beforeSwitch }) {
+export function welcomeScreen({
+  state,
+  welcomeEl,
+  codeEl,
+  guardDraft,
+  leaveFocus,
+  beforeSwitch,
+  onQuestionDropped = () => {},
+}) {
   // Checked before the dialog opens too, so a folder is never chosen only to be refused.
   function chooseFolder() {
     if (!guardDraft("opening another project")) window.ipc.postMessage("choose-folder");
@@ -71,8 +79,9 @@ export function welcomeScreen({ state, welcomeEl, codeEl, guardDraft, leaveFocus
   }
 
   // Waits for `work`, but at most `SAVE_WAIT_MS`: a save the server is slow to answer (its
-  // workers busy) must not hold every open behind it. One that lands late is a lost save of the
-  // open folders, which is better than a window that can no longer change project.
+  // workers busy) must not hold every open behind it. One that lands once the next project is
+  // open is refused there (it names its project), a lost save of the open folders, which is
+  // better than a window that can no longer change project.
   async function settledOrLate(work) {
     let timer;
     const late = new Promise((resolve) => (timer = setTimeout(resolve, SAVE_WAIT_MS)));
@@ -102,6 +111,7 @@ export function welcomeScreen({ state, welcomeEl, codeEl, guardDraft, leaveFocus
   // draft to save first) draws none, so the buttons come back, as they do when it fails.
   function showWelcomeError(text, actions = []) {
     const shown = ++drawn;
+    if (actions.length === 0) dropQuestion();
     asking = actions.length > 0;
     $("welcome-error").hidden = false;
     $("welcome-error-text").textContent = text;
@@ -137,7 +147,18 @@ export function welcomeScreen({ state, welcomeEl, codeEl, guardDraft, leaveFocus
     $("open-folder").focus();
   }
 
-  function hideWelcome() {
+  // Leaves the question standing, if one is, unanswered: hiding the screen answers it with
+  // neither choice, so it is not asked again, and what waited on it is dropped.
+  function dropQuestion() {
+    if (!asking) return;
+    asking = false;
+    onQuestionDropped();
+  }
+
+  // `keepQuestion` hides the screen only for a moment (a draft to save before the open), and
+  // keeps the question to show with it again.
+  function hideWelcome({ keepQuestion = false } = {}) {
+    if (!keepQuestion) dropQuestion();
     document.body.classList.remove("welcome-mode");
     welcomeEl.hidden = true;
     $("welcome-error").hidden = true;
@@ -167,11 +188,7 @@ export function welcomeScreen({ state, welcomeEl, codeEl, guardDraft, leaveFocus
   }
 
   $("open-folder").addEventListener("click", chooseFolder);
-  // Going back answers the run question with neither choice: it is not asked again.
-  $("welcome-back").addEventListener("click", () => {
-    asking = false;
-    hideWelcome();
-  });
+  $("welcome-back").addEventListener("click", () => hideWelcome());
   $("repo-name").addEventListener("click", showWelcome);
 
   return {

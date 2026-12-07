@@ -80,6 +80,9 @@ pub enum Error {
     },
     /// The page asked for something that needs an open project, and none is open.
     NoProject,
+    /// The page asked for something in a project that is no longer the open one: another
+    /// opened since it asked (a save sent late, as a project changes).
+    ProjectChanged,
     /// The path given to open is not a directory.
     NotAFolder {
         /// The path as given.
@@ -485,6 +488,7 @@ impl fmt::Display for Error {
             Self::BadRequest(problem) => write!(f, "{problem}"),
             Self::NoSuchNote { id } => write!(f, "there is no note {id}"),
             Self::NoProject => write!(f, "no project is open (open a folder first)"),
+            Self::ProjectChanged => write!(f, "another project opened since this was asked"),
             Self::NotAFolder { path } => write!(f, "{} is not a folder", path.display()),
             Self::NotARepository { path } => {
                 write!(f, "{} is not in a git repository", path.display())
@@ -848,6 +852,7 @@ impl std::error::Error for Error {
             | Self::BadRequest(_)
             | Self::NoSuchNote { .. }
             | Self::NoProject
+            | Self::ProjectChanged
             | Self::NotAFolder { .. }
             | Self::NotARepository { .. }
             | Self::TooBroad { .. }

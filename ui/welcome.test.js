@@ -61,7 +61,11 @@ function setUp(replies) {
   };
 }
 
-async function screen({ beforeSwitch = () => {}, guardDraft = () => false } = {}) {
+async function screen({
+  beforeSwitch = () => {},
+  guardDraft = () => false,
+  onQuestionDropped = () => {},
+} = {}) {
   const { welcomeScreen } = await import("./welcome.js");
   const state = { projectOpen: true, repo: { name: "here" }, switching: false };
   return welcomeScreen({
@@ -71,6 +75,7 @@ async function screen({ beforeSwitch = () => {}, guardDraft = () => false } = {}
     guardDraft,
     leaveFocus() {},
     beforeSwitch,
+    onQuestionDropped,
   });
 }
 
@@ -135,7 +140,9 @@ test("a folder outside a repository offers to make it one; other failures offer 
   assert.deepEqual(page.error().actions, []);
 });
 
-test("the two answers to a run in progress go out once, whichever is pressed first", async () => {
+test("the two answers to a run in progress go out once, whichever is pressed first", async (t) => {
+  // The toast's own timer would keep the test process alive five seconds.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const page = setUp([{ status: 409 }, { status: 200 }, { status: 200 }]);
   const welcome = await screen();
   await welcome.requestProject("api/open", "/work/other");
@@ -189,19 +196,22 @@ test("an answer held back by a draft to save first gives the buttons back", asyn
   assert.deepEqual(page.sent[1].body, { path: "/work/other", stop: true, keepBackground: false });
 });
 
-test("a question hidden with the screen comes back with it, and a failed answer gives the buttons back", async () => {
+test("a question hidden for a draft comes back with the screen, and a failed answer drops it", async () => {
   const page = setUp([{ status: 409 }, new Error("offline")]);
-  const welcome = await screen();
+  let dropped = 0;
+  const welcome = await screen({ onQuestionDropped: () => (dropped += 1) });
   await welcome.requestProject("api/open", "/work/other");
-  welcome.hide();
+  welcome.hide({ keepQuestion: true });
   assert.equal(page.error().shown, false);
   welcome.show();
   assert.equal(page.error().shown, true, "the run question still stands");
+  assert.equal(dropped, 0);
 
   const [keep, stop] = page.error().actions;
   assert.equal(await keep.onclick(), false);
   assert.equal(page.error().text, "cannot open /work/other: Error: offline");
   assert.deepEqual(page.error().actions, [], "a plain error replaces the question");
+  assert.equal(dropped, 1, "what waited on the question goes with it");
   welcome.hide();
   welcome.show();
   assert.equal(page.error().shown, false, "and is not shown again");
@@ -225,13 +235,24 @@ test("a refusal whose reason cannot be read still says why, in place of the ques
   assert.ok(stop.disabled, "replaced by the error, not left to answer");
 });
 
-test("going back to the open project drops the run question for good", async () => {
-  const page = setUp([{ status: 409 }]);
-  const welcome = await screen();
+test("leaving the screen any way but for a draft drops the run question for good", async () => {
+  const page = setUp([{ status: 409 }, { status: 409 }]);
+  let dropped = 0;
+  const welcome = await screen({ onQuestionDropped: () => (dropped += 1) });
   await welcome.requestProject("api/open", "/work/other");
   page.click("welcome-back");
   welcome.show();
   assert.equal(page.error().shown, false, "the question is not asked again later");
+  assert.equal(dropped, 1, "what waited on it is dropped");
+  welcome.hide();
+  assert.equal(dropped, 1, "only once");
+
+  // Escape, the Hub, a shortcut to the files: each hides the screen plainly.
+  await welcome.requestProject("api/open", "/work/other");
+  welcome.hide();
+  welcome.show();
+  assert.equal(page.error().shown, false);
+  assert.equal(dropped, 2);
 });
 
 test("a save that never settles holds an open back only so long", async (t) => {

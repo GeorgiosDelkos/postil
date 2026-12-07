@@ -9,6 +9,9 @@
 //!
 //! Windows on one working tree do not share open folders live: each `PUT` replaces the whole
 //! list, and the last window to save decides what the next one opens with.
+//!
+//! A `PUT` names the project its folders are of, and is refused once another is open: a save
+//! sent as the window changes project must not land in the next one.
 
 use std::path::Path;
 
@@ -27,6 +30,22 @@ const VERSION: u32 = 1;
 #[serde(deny_unknown_fields)]
 pub(crate) struct Folders {
     open: Vec<String>,
+}
+
+/// `PUT /api/folders`'s body: the open folders, and the root of the project they are of, as
+/// `GET /api/repo` gave it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SaveFolders {
+    pub(crate) root: String,
+    open: Vec<String>,
+}
+
+impl SaveFolders {
+    /// The folders to save.
+    pub(crate) fn folders(self) -> Folders {
+        Folders { open: self.open }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
