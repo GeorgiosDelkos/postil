@@ -1172,11 +1172,16 @@ engineer turns on one by one.
   request review is submitted only for the pipeline that reviewed that pull request.
 - **Where pipelines are kept** is `<git dir>/postil/pipelines.json`, a pull request's diff
   beside it in `pipelines/<id>.diff`. Every active pipeline is kept, and the newest 200 that
-  finished; older ones are dropped with their diffs as the file is saved (their threads and
-  run logs stay). Two Postil processes on one repository share the file: a save, under its
-  lock, keeps the pipelines the other process started, and its copy of those it runs. A
-  gate, retry or discard on a pipeline the other live process runs is refused (409) and
-  named as that window's to act on: done here, that process's next save would undo it.
+  finished; older ones are dropped with their diffs as the file is saved (their threads and run
+  logs stay). Two Postil processes on one repository share the file: a save, under its lock,
+  keeps the pipelines the other process started, and its copy of those it runs. Of a pipeline
+  both hold, this process's copy wins if it owns the pipeline, or if its copy has finished and
+  the file's owner has quit (a pipeline stopped here stays stopped); otherwise the file's copy
+  wins, so a stale active copy yields to the owner's. A pipeline this process owned and removed
+  is not put back. Every runner of one process shares one owner lock (`owners/<pid>.lock`), held
+  while any of them lives; a claim that fails is tried again on the next start. A gate, retry or
+  discard on a pipeline the other live process runs is refused (409) and named as that window's
+  to act on: done here, that process's next save would undo it.
 - **Shutting down** waits for a launch under way, then stops the scheduler and every project's
   runner: no pipeline starts once the window is closing. Pipelines another Postil process runs
   are left to it.

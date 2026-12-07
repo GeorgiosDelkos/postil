@@ -197,8 +197,8 @@ pub(crate) struct Runner {
     /// Persisted Lane pipelines (`Easy`, `Middle`, `Hard`), keyed by root thread id.
     pipelines: Mutex<HashMap<String, pipeline::PipelineRun>>,
     /// Taken when this process first runs a pipeline here and held while this runner lives,
-    /// so other windows read the pipelines it runs as running ([`pipeline::hold_owner_lock`]).
-    owner: std::sync::OnceLock<Option<pipeline::OwnerLock>>,
+    /// so other windows read the pipelines it runs as running ([`pipeline::shared_owner_lock`]).
+    owner: Mutex<Option<Arc<pipeline::OwnerLock>>>,
     /// `(kind, number)` keys currently in-flight inside `start_pipeline` so concurrent launches
     /// for the same issue/PR cannot race past the duplicate-active check.
     starting_pipelines: Mutex<HashSet<(crate::lane::WorkKind, u64)>>,
@@ -667,7 +667,7 @@ impl Runner {
             latest_on_disk: Mutex::new(None),
             pull_work: Mutex::default(),
             pipelines: Mutex::new(pipelines),
-            owner: std::sync::OnceLock::new(),
+            owner: Mutex::new(None),
             starting_pipelines: Mutex::new(HashSet::new()),
             #[cfg(test)]
             next_stage_gate: Mutex::new(None),
