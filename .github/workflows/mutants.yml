@@ -30,6 +30,10 @@ jobs:
       cancel-in-progress: true
     runs-on: macos-latest
     name: cargo mutants (PR diff)
+    # A hang ends here, not at GitHub's 6 h. A PR's diff of 50 mutants takes about half an
+    # hour (each mutant a build and the suite); the bound leaves room for a diff several times
+    # that, past which the PR is better split.
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
         with:
