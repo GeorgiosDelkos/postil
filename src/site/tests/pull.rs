@@ -27,6 +27,7 @@ case "$1 $2" in
 "pr view") cat "$dir/state" 2>/dev/null || echo OPEN ;;
 "run view") cat "$dir/log" 2>/dev/null ;;
 "repo view") echo "https://github.com/owner/repo" ;;
+"api --paginate") echo '[{"id":1,"body":"inline","path":"a.txt","line":1}]' ;;
 esac
 "#;
 
@@ -454,6 +455,32 @@ fn push_sends_the_thread_s_new_commits_to_its_open_pull_request() {
         new_tip,
         "the remote branch moved to the new tip"
     );
+}
+
+#[test]
+fn a_pull_request_s_comments_are_listed_or_their_failure_said() {
+    let (repo, site, _nudges, gh, _bare) = published("pull-pr-comments-route");
+    fs::write(
+        gh.join("state"),
+        r#"{"comments":[{"body":"talk","author":{"login":"ann"}}],"reviews":[]}"#,
+    )
+    .unwrap();
+    let comments = "postil://localhost/api/pr/comments?number=7";
+    let (status, body) = get(&site, comments);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let listed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let bodies: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["body"].as_str().unwrap())
+        .collect();
+    assert_eq!(bodies, ["inline", "talk"]);
+    // Not read: an error, not a pull request with no comments.
+    fs::write(gh.join("fail"), "").unwrap();
+    let (status, body) = get(&site, comments);
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    drop(repo);
 }
 
 #[test]
