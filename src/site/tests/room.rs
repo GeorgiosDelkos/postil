@@ -401,7 +401,8 @@ fn a_thread_another_window_is_running_in_is_kept_and_a_send_past_the_cap_is_refu
     let lock = repo.root.join(".git/postil/threads/R1.lock");
     fs::create_dir_all(lock.parent().unwrap()).unwrap();
     let held = fs::File::create(&lock).unwrap();
-    held.try_lock().unwrap();
+    // The first run let go of it, though a child another test forked may hold it a moment.
+    crate::testing::lock_when_free(&held);
     post_note(&site, "a.txt", 1, 1, "two");
 
     send(&site, &["N2"]);
