@@ -1019,7 +1019,7 @@ pub(crate) fn submit_pr_review(
             submit_body_only_review(program, dir, search_path, review, &combined_body),
             landing.as_ref(),
             review.verdict,
-            &combined_body,
+            posted_body(review.verdict, &combined_body),
         )?;
         return Ok(PrReviewOutcome {
             inline_posted: 0,
@@ -1057,25 +1057,20 @@ pub(crate) fn submit_pr_review(
                 submit_body_only_review(program, dir, search_path, review, &fallback),
                 landing.as_ref(),
                 review.verdict,
-                &fallback,
+                posted_body(review.verdict, &fallback),
             )?;
             Ok(PrReviewOutcome {
                 inline_posted: 0,
                 folded_into_body: review.comments.len(),
             })
         }
-        Err(error)
-            if timed_out(&error)
-                && landing.as_ref().is_some_and(|landing| {
-                    landing.landed(review.verdict, &combined_body, LANDING_WAIT)
-                }) =>
-        {
+        Err(error) => {
+            settle(Err(error), landing.as_ref(), review.verdict, &combined_body)?;
             Ok(PrReviewOutcome {
                 inline_posted: inline.len(),
                 folded_into_body: folded.len(),
             })
         }
-        Err(error) => Err(error),
     }
 }
 
@@ -1295,7 +1290,8 @@ fn posted_body(verdict: PrReviewVerdict, body: &str) -> &str {
     }
 }
 
-/// `posted`, or `Ok` when it timed out and `landing` finds the review it made after all.
+/// `posted`, or `Ok` when it timed out and `landing` finds the review it made, with `body`,
+/// after all.
 fn settle(
     posted: Result<()>,
     landing: Option<&Landing>,
@@ -1305,9 +1301,7 @@ fn settle(
     match posted {
         Err(error)
             if timed_out(&error)
-                && landing.is_some_and(|landing| {
-                    landing.landed(verdict, posted_body(verdict, body), LANDING_WAIT)
-                }) =>
+                && landing.is_some_and(|landing| landing.landed(verdict, body, LANDING_WAIT)) =>
         {
             Ok(())
         }
