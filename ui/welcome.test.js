@@ -51,17 +51,19 @@ function setUp(replies) {
       text: elements.get("welcome-error-text")?.textContent,
       actions: elements.get("welcome-error-actions")?.children ?? [],
     }),
+    toast: () =>
+      elements.get("toast")?.hidden === false ? elements.get("toast").textContent : null,
   };
 }
 
-async function screen({ beforeSwitch = () => {} } = {}) {
+async function screen({ beforeSwitch = () => {}, guardDraft = () => false } = {}) {
   const { welcomeScreen } = await import("./welcome.js");
   const state = { projectOpen: true, repo: { name: "here" }, switching: false };
   return welcomeScreen({
     state,
     welcomeEl: fakeElement(),
     codeEl: fakeElement(),
-    guardDraft: () => false,
+    guardDraft,
     leaveFocus() {},
     beforeSwitch,
   });
@@ -136,9 +138,13 @@ test("the two answers to a run in progress go out once, whichever is pressed fir
 
   const kept = keep.onclick();
   assert.ok(keep.disabled && stop.disabled, "both are answers to one question");
-  // A second press while the first is on its way, through the button or a fresh open.
-  assert.equal(await stop.onclick(), false);
-  assert.equal(await welcome.requestProject("api/open", "/work/third"), false);
+  // A second press while the first is on its way, through the button or a fresh open: refused
+  // as busy, with a word why, and the buttons stay off while the first is still going.
+  assert.equal(await stop.onclick(), "busy");
+  assert.ok(keep.disabled && stop.disabled);
+  assert.equal(welcome.busy(), true);
+  assert.equal(await welcome.requestProject("api/open", "/work/third"), "busy");
+  assert.equal(page.toast(), "Another project is opening.");
   assert.equal(await kept, true);
   assert.equal(page.sent.length, 2, "the question, then one answer");
   assert.deepEqual(page.sent[1].body, { path: "/work/other", stop: false, keepBackground: true });
@@ -162,4 +168,19 @@ test("an open waits for what must be saved first, and a refused one keeps it", a
   assert.equal(await opening, "conflict");
   assert.deepEqual(order, ["save", "saved"]);
   assert.equal(page.sent.length, 1);
+});
+
+test("an answer held back by a draft to save first gives the buttons back", async () => {
+  let draft = false;
+  const page = setUp([{ status: 409 }, { status: 200 }]);
+  const welcome = await screen({ guardDraft: () => draft });
+  await welcome.requestProject("api/open", "/work/other");
+  const [keep, stop] = page.error().actions;
+  draft = true;
+  assert.equal(await keep.onclick(), false);
+  assert.ok(!keep.disabled && !stop.disabled, "the question still stands");
+  assert.equal(page.sent.length, 1, "nothing went out");
+  draft = false;
+  assert.equal(await stop.onclick(), true);
+  assert.deepEqual(page.sent[1].body, { path: "/work/other", stop: true, keepBackground: false });
 });

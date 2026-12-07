@@ -4,7 +4,7 @@
 // recent projects, and dropping a folder on the window. Opening another project replaces the
 // current one in the Rust process; the page then reloads, which resets everything it drew.
 
-import { $, el, icon } from "./dom.js";
+import { $, el, icon, showToast } from "./dom.js";
 import { folderIcon } from "./icons.js";
 
 // `state` is the page's state: the screen reads `projectOpen` and `repo`, and sets
@@ -22,10 +22,13 @@ export function welcomeScreen({ state, welcomeEl, codeEl, guardDraft, leaveFocus
   // (`api/init`). On success the page reloads into the project. A draft note would be lost by
   // the reload, so the composer keeps the focus instead. Opening another project during a run
   // answers 409 unless the engineer chose what becomes of the run: `{ keepBackground: true }`
-  // keeps it going, with its project, in the background; `{ stop: true }` stops it.
+  // keeps it going, with its project, in the background; `{ stop: true }` stops it. Resolves
+  // to true (reloading), "conflict" (the run question is showing), "busy" (another open is
+  // under way, see `busy`) or false (refused, or it failed).
   async function requestProject(route, path, { stop = false, keepBackground = false } = {}) {
     // One open at a time: a second click (Keep, then Stop) must not race the first.
-    if (state.switching || guardDraft("opening another project")) return false;
+    if (busy()) return "busy";
+    if (guardDraft("opening another project")) return false;
     state.switching = true;
     let response;
     try {
@@ -63,18 +66,32 @@ export function welcomeScreen({ state, welcomeEl, codeEl, guardDraft, leaveFocus
     return false;
   }
 
+  // True, with a word to the engineer, while a project is opening: another open then would
+  // race it, and a caller that keeps where to land (the Hub) must not overwrite that first.
+  function busy() {
+    if (state.switching) showToast("Another project is opening.");
+    return state.switching;
+  }
+
+  // Counts the messages drawn, so an answer knows whether its question is still the one shown.
+  let drawn = 0;
+
   // Shows `text` on the welcome screen, with a button for each of `actions` (`{ label, run }`),
   // the first the one most asked for. Pressing one disables them all: they are answers to one
-  // question, and the next message draws its own.
+  // question, and the next message draws its own. An answer refused before it was sent (a
+  // draft to save first) draws none, so the buttons come back.
   function showWelcomeError(text, actions = []) {
+    const shown = ++drawn;
     $("welcome-error").hidden = false;
     $("welcome-error-text").textContent = text;
     const buttons = actions.map(({ label, run }, index) => {
       const button = el("button", index === 0 ? "button primary" : "button", label);
       button.type = "button";
-      button.onclick = () => {
+      button.onclick = async () => {
         for (const each of buttons) each.disabled = true;
-        return run();
+        const outcome = await run();
+        if (outcome === false && shown === drawn) for (const each of buttons) each.disabled = false;
+        return outcome;
       };
       return button;
     });
@@ -132,5 +149,6 @@ export function welcomeScreen({ state, welcomeEl, codeEl, guardDraft, leaveFocus
     loadRecent,
     chooseFolder,
     requestProject,
+    busy,
   };
 }

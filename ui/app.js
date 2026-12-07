@@ -487,6 +487,7 @@ const hub = hubView({
       await focusPipelineInCurrentRepo(pipelineId, runId);
       return;
     }
+    if (welcome.busy()) return;
     sessionStorage.setItem(PENDING_PIPELINE_KEY, JSON.stringify({ repoPath, pipelineId, runId }));
     hideHub();
     const outcome = await welcome.requestProject("api/open", repoPath);
@@ -504,6 +505,7 @@ const hub = hubView({
       await startLaneInCurrentRepo(lanePayload);
       return;
     }
+    if (welcome.busy()) return;
     sessionStorage.setItem(PENDING_LANE_KEY, JSON.stringify({ repoPath, lanePayload }));
     hideHub();
     const outcome = await welcome.requestProject("api/open", repoPath);
@@ -792,6 +794,7 @@ async function openWorkspaceFromHub({ openMap = false, targetView = null } = {})
   }
   const repoPath = hub.preferredRepoPath();
   if (repoPath) {
+    if (welcome.busy()) return;
     const pending = targetView ?? (openMap ? "map" : null);
     if (pending) sessionStorage.setItem(PENDING_VIEW_KEY, pending);
     else sessionStorage.removeItem(PENDING_VIEW_KEY);
