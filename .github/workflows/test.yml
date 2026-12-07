@@ -34,6 +34,12 @@ jobs:
           node-version: "26.13.0"
       - name: Install the pinned toolchain
         run: rustup toolchain install
+      # The dependencies' build, kept between runs: three macOS jobs build the whole tree on
+      # every pull request. Only main writes the cache, so a pull request cannot poison what
+      # main and the other pull requests read back.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # tag=v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo test --locked
         run: cargo test --locked --all-features
   # The page's end-to-end tests (tests/e2e/, src/site/tests/page_e2e.rs): the page in
@@ -56,6 +62,12 @@ jobs:
           node-version: "26.13.0"
       - name: Install the pinned toolchain
         run: rustup toolchain install
+      # The dependencies' build, kept between runs: three macOS jobs build the whole tree on
+      # every pull request. Only main writes the cache, so a pull request cannot poison what
+      # main and the other pull requests read back.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # tag=v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: npm ci
         run: npm ci --ignore-scripts
         working-directory: tests/e2e
