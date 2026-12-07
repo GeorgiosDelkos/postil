@@ -628,14 +628,44 @@ fn validate_pr_target(target: &str) -> Result<&str> {
     Ok(trimmed)
 }
 
+/// `target` as a pull request number of the repository `gh` works on in `dir`. A URL is
+/// taken only when it names that repository: `gh` follows a URL to whatever repository it
+/// names, and a request for one project must not merge another's pull request.
+fn pr_target_here(program: &Path, dir: &Path, search_path: &OsStr, target: &str) -> Result<String> {
+    let trimmed = validate_pr_target(target)?;
+    if trimmed.parse::<u64>().is_ok() {
+        return Ok(trimmed.to_owned());
+    }
+    let named = url_host(trimmed).and_then(|host| {
+        let mut parts = trimmed.split('/').skip(3);
+        let (owner, name, pull, number) =
+            (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+        let number = number.split(['?', '#']).next()?.parse::<u64>().ok()?;
+        (pull == "pull" && number >= 1).then(|| (host, format!("{owner}/{name}"), number))
+    });
+    let Some((host, slug, number)) = named else {
+        return Err(Error::BadRequest(format!(
+            "invalid PR target {target:?}: expected https://<host>/<owner>/<repo>/pull/<n>"
+        )));
+    };
+    let here = resolve_repo(program, dir, search_path)?;
+    if !here.host.eq_ignore_ascii_case(host) || !here.slug.eq_ignore_ascii_case(&slug) {
+        return Err(Error::BadRequest(format!(
+            "PR {trimmed} is not one of this repository's ({}/{})",
+            here.host, here.slug
+        )));
+    }
+    Ok(number.to_string())
+}
+
 /// Marks draft pull request `url` ready for review (`gh pr ready`).
 ///
 /// # Errors
 ///
 /// [`Error::BadRequest`] when `url` is not a valid PR target, or [`Error::GitHub`] when `gh` fails.
 pub(crate) fn pr_ready(program: &Path, dir: &Path, search_path: &OsStr, url: &str) -> Result<()> {
-    let target = validate_pr_target(url)?;
-    let args = ["pr", "ready", target];
+    let target = pr_target_here(program, dir, search_path, url)?;
+    let args = ["pr", "ready", &target];
     drop(run(program, dir, search_path, &args, None)?);
     Ok(())
 }
@@ -653,8 +683,8 @@ pub(crate) fn pr_merge(
     url: &str,
     method: MergeMethod,
 ) -> Result<()> {
-    let target = validate_pr_target(url)?;
-    let args = ["pr", "merge", target, method.cli_flag()];
+    let target = pr_target_here(program, dir, search_path, url)?;
+    let args = ["pr", "merge", &target, method.cli_flag()];
     drop(run(program, dir, search_path, &args, None)?);
     Ok(())
 }
@@ -671,8 +701,8 @@ pub(crate) fn pr_checks(
     search_path: &OsStr,
     target: &str,
 ) -> Result<Vec<GhCheck>> {
-    let trimmed = validate_pr_target(target)?;
-    let args = ["pr", "view", trimmed, "--json", "statusCheckRollup"];
+    let target = pr_target_here(program, dir, search_path, target)?;
+    let args = ["pr", "view", &target, "--json", "statusCheckRollup"];
     let stdout = run(program, dir, search_path, &args, None)?;
     let val: Value = serde_json::from_str(&stdout).map_err(|error| Error::GitHub {
         command: "gh pr view".to_owned(),
@@ -2352,7 +2382,27 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
         }
         assert!(gh.calls().is_empty(), "nothing reached gh");
         pr_ready(&gh.program(), gh.dir(), search(), " 12 ").unwrap();
-        let url = "https://github.com/o/r/pull/12";
+        gh.answer("repo-view", "https://github.com/o/r\n", "", 0);
+        // Another repository's pull request, or a URL that names none, is refused.
+        for other in [
+            "https://github.com/o/other/pull/12",
+            "https://ghe.example.com/o/r/pull/12",
+            "https://github.com/o/r/pull/x",
+            "https://github.com/o/r/pull/0",
+        ] {
+            let refused = pr_merge(
+                &gh.program(),
+                gh.dir(),
+                search(),
+                other,
+                MergeMethod::Rebase,
+            );
+            assert!(
+                matches!(refused, Err(Error::BadRequest(_))),
+                "{other}: {refused:?}"
+            );
+        }
+        let url = "https://github.com/O/R/pull/12/files";
         pr_merge(&gh.program(), gh.dir(), search(), url, MergeMethod::Rebase).unwrap();
         gh.answer(
             "pr-view",
@@ -2371,7 +2421,11 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
             gh.calls(),
             [
                 "pr ready 12",
-                "pr merge https://github.com/o/r/pull/12 --rebase",
+                // Asked of the two that name a repository, and of the one taken.
+                "repo view --json url --jq .url",
+                "repo view --json url --jq .url",
+                "repo view --json url --jq .url",
+                "pr merge 12 --rebase",
                 "pr view 12 --json statusCheckRollup",
             ]
         );

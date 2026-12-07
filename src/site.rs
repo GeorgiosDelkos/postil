@@ -4501,6 +4501,7 @@ fn json_or_error(body: Result<Vec<u8>>) -> Reply {
                 | Error::WriteAnalysis { .. }
                 | Error::TrashAnalysis { .. }
                 | Error::WriteRecent { .. }
+                | Error::ReviewNotRecorded { .. }
                 | Error::WriteSettings { .. }
                 | Error::WriteRun { .. }
                 | Error::CopyIndex { .. }

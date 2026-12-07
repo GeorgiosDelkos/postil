@@ -599,9 +599,10 @@ pub(super) fn load_pipelines(file: &Path) -> HashMap<String, PipelineRun> {
     }
 }
 
-fn save_pipelines(file: &Path, map: &mut HashMap<String, PipelineRun>) {
+/// Saves `map` to `file`, under its lock ([`save_pipelines_dropping`]); whether it was saved.
+fn save_pipelines(file: &Path, map: &mut HashMap<String, PipelineRun>) -> bool {
     let _guard = files::lock(&pipelines_lock_file(file)).ok();
-    save_pipelines_unlocked(file, map);
+    save_pipelines_unlocked(file, map)
 }
 
 /// The pipelines in `file` that a save of `map` must keep as the file has them, so that each
@@ -645,13 +646,18 @@ fn theirs_on_disk(
         .collect()
 }
 
-fn save_pipelines_unlocked(file: &Path, map: &mut HashMap<String, PipelineRun>) {
-    save_pipelines_dropping(file, map, &[]);
+fn save_pipelines_unlocked(file: &Path, map: &mut HashMap<String, PipelineRun>) -> bool {
+    save_pipelines_dropping(file, map, &[])
 }
 
 /// Saves `map`, as [`save_pipelines_unlocked`], and removes `dropped` from the file: pipelines
 /// the caller took out of `map`, which the file would otherwise keep as another runner's.
-fn save_pipelines_dropping(file: &Path, map: &mut HashMap<String, PipelineRun>, dropped: &[&str]) {
+/// Whether the file was written: not when a newer Postil's is there, nor when writing failed.
+fn save_pipelines_dropping(
+    file: &Path,
+    map: &mut HashMap<String, PipelineRun>,
+    dropped: &[&str],
+) -> bool {
     /// [`PipelinesFile`] as written: the pipelines by reference, so a save copies none of them.
     #[derive(Serialize)]
     struct Written<'a> {
@@ -659,7 +665,7 @@ fn save_pipelines_dropping(file: &Path, map: &mut HashMap<String, PipelineRun>, 
         pipelines: Vec<&'a PipelineRun>,
     }
     if is_newer_version(file, PIPELINES_VERSION) {
-        return;
+        return false;
     }
     let on_disk = theirs_on_disk(file, map, dropped);
     let mut pipelines: Vec<&PipelineRun> = map
@@ -699,7 +705,8 @@ fn save_pipelines_dropping(file: &Path, map: &mut HashMap<String, PipelineRun>, 
         version: PIPELINES_VERSION,
         pipelines,
     };
-    if save_json_relaxed(file, &stored).is_ok() {
+    let saved = save_json_relaxed(file, &stored).is_ok();
+    if saved {
         // Gone from memory as from the file, diff and all: a long day of reviews must not keep
         // every one, nor write it again at each save.
         for id in &pruned {
@@ -719,6 +726,7 @@ fn save_pipelines_dropping(file: &Path, map: &mut HashMap<String, PipelineRun>, 
             }
         }
     }
+    saved
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -850,6 +858,18 @@ struct StartReservation<'a> {
 impl Drop for StartReservation<'_> {
     fn drop(&mut self) {
         lock(&self.runner.starting_pipelines).remove(&self.key);
+    }
+}
+
+/// A pull request's place in `Runner::submitting_reviews`, given up when its post ends.
+struct SubmitReservation<'a> {
+    runner: &'a Runner,
+    number: u64,
+}
+
+impl Drop for SubmitReservation<'_> {
+    fn drop(&mut self) {
+        lock(&self.runner.submitting_reviews).remove(&self.number);
     }
 }
 
@@ -1600,13 +1620,28 @@ impl Runner {
     ///
     /// # Errors
     ///
-    /// [`Error::BadRequest`] when `request` names a pipeline that is not this repository's
-    /// review of PR `number`; [`Error::NoGh`] or [`Error::GitHub`] when `gh` is missing or
-    /// fails.
+    /// [`Error::BadRequest`] when `request` names no pull request, or a pipeline that is not
+    /// this repository's review of PR `number`; [`Error::PipelineConflict`] while a review of
+    /// it is being posted from this window already; [`Error::NoGh`] or [`Error::GitHub`] when
+    /// `gh` is missing or fails; [`Error::ReviewNotRecorded`] when the review was posted but
+    /// its pipeline could not be saved as having sent it.
     pub(crate) fn submit_pr_review(
         &self,
         request: &SubmitPrReviewRequest,
     ) -> Result<github::PrReviewOutcome> {
+        if request.number == 0 {
+            return Err(Error::BadRequest("there is no PR #0".to_owned()));
+        }
+        if !lock(&self.submitting_reviews).insert(request.number) {
+            return Err(Error::PipelineConflict(format!(
+                "a review of PR #{} is being posted already: wait for it",
+                request.number
+            )));
+        }
+        let _posting = SubmitReservation {
+            runner: self,
+            number: request.number,
+        };
         // The pipeline's head commit and diff place the inline comments: another PR's would
         // pin the review to a commit that is not this PR's, or fold comments wrongly.
         let (commit_id, pr_diff) = match request.pipeline.as_deref() {
@@ -1649,13 +1684,26 @@ impl Runner {
         )?;
         if let Some(pid) = &request.pipeline {
             let mut map = lock(&self.pipelines);
-            if let Some(pipeline) = map.get_mut(pid) {
+            let recorded = map.get_mut(pid).is_some_and(|pipeline| {
                 pipeline.pr_review_submitted = Some(PrSubmitted {
                     verdict: request.verdict,
                     comments_count: outcome.inline_posted + outcome.folded_into_body,
                     submitted_at: now_secs(),
                 });
-                save_pipelines(&self.repo.pipelines_file(), &mut map);
+                true
+            });
+            // Kept only in memory, it would be forgotten at the next start, and the review
+            // offered to be sent again.
+            let saved = save_pipelines(&self.repo.pipelines_file(), &mut map);
+            let kept = map
+                .get(pid)
+                .is_some_and(|pipeline| pipeline.pr_review_submitted.is_some());
+            drop(map);
+            if !(recorded && saved && kept) {
+                (self.notify)();
+                return Err(Error::ReviewNotRecorded {
+                    number: request.number,
+                });
             }
         }
         (self.notify)();
@@ -3288,6 +3336,17 @@ mod tests {
         assert!(matches!(submit(Some("R2"), 7), Err(Error::NoGh)));
         assert!(matches!(submit(None, 8), Err(Error::NoGh)));
         assert!(runner.pipeline("R2").unwrap().pr_review_submitted.is_none());
+        assert!(matches!(submit(None, 0), Err(Error::BadRequest(_))));
+        // A post of a review of PR #7 under way: a second one waits for it, of whatever
+        // pipeline. The one that ended (above, with no `gh`) holds nothing.
+        lock(&runner.submitting_reviews).insert(7);
+        let error = submit(Some("R2"), 7).unwrap_err();
+        assert!(
+            matches!(&error, Error::PipelineConflict(m) if m.contains("being posted already")),
+            "{error}"
+        );
+        assert!(matches!(submit(None, 8), Err(Error::NoGh)));
+        assert_eq!(*lock(&runner.submitting_reviews), HashSet::from([7]));
     }
 
     #[test]

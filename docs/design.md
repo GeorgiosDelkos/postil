@@ -1208,7 +1208,12 @@ engineer turns on one by one.
   (422) is posted as a body alone. A post that times out (45 s) may have landed: the pull
   request's reviews are read before each post, and 3 seconds after one that timed out; a new
   review by the signed-in user, with the same verdict and body, counts as posted, so a retry
-  does not post it twice. Reviews that cannot be read leave the timeout to the engineer.
+  does not post it twice. Reviews that cannot be read leave the timeout to the engineer. One
+  window posts one review of a pull request at a time: a second, from another dialog, is
+  refused (409) until the first ends. A review posted whose pipeline could not be saved as
+  having sent it says so (500, "do not send it again"), as it would be offered again after a
+  restart. A pull request named by URL, to merge, mark ready or read the checks of, must be
+  one of the repository's own: `gh` follows a URL to whatever repository it names.
 - **Where pipelines are kept** is `<git dir>/postil/pipelines.json`, a pull request's diff
   beside it in `pipelines/<id>.diff`. Every active pipeline is kept, and the newest 200 that
   finished; older ones are dropped, from memory too, with their diffs as the file is saved
