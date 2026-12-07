@@ -725,6 +725,9 @@ The owner chose a reviewer stage that judges over listing raw recall hits beside
   the block, and the first stage's memory notice says why ("team memory could not be
   checked: ..."), shown in its dialog and in the review's part of the reviewed run's dialog.
   The recall goes on after 30 s, and its answers are kept for the next review.
+- Memory follows the open project. A review in another repository (a project kept running in
+  the background while another is open, or a pipeline Autopilot runs in a repository not
+  open) reads none, and its notice says so, rather than cite the open project's notes.
 
 ## Milestone 10: voice
 

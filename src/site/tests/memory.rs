@@ -3188,6 +3188,48 @@ fn two_reviews_at_once_each_get_their_memories() {
     }
 }
 
+/// Team memory follows the open project: a review in another repository (one kept running in
+/// the background, or one Autopilot runs in a repository not open) reads none, and says why,
+/// rather than cite the open project's notes as its own.
+#[test]
+fn a_review_outside_the_open_project_reads_no_memory_and_says_why() {
+    let repo = TempRepo::new("memory-review-elsewhere");
+    let elsewhere = TempRepo::new("memory-review-elsewhere-other");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges, agents) = memory_runs(&repo, "review-memory", TeamMemory::On);
+    let arms = format!(
+        r#"  *'"name":"recall"'*) text "$id" '{found}' ;;"#,
+        found = recalled(&[("mem_01A", false)]),
+    );
+    agents.write(&server_script(
+        agents.log.path(),
+        "hippius-mem 0.7.1",
+        &arms,
+    ));
+    let open = site.repo().unwrap().root().to_owned();
+    let other = site_root(&elsewhere.root);
+
+    let refused = site
+        .memory
+        .recall_review(Path::new(&other), vec!["query".to_owned()])
+        .unwrap_err();
+    assert_eq!(
+        refused,
+        "team memory follows the open project, and this review is in another"
+    );
+    assert!(
+        !calls(&agents.log).contains(r#""name":"recall""#),
+        "nothing was asked"
+    );
+
+    // The open project's own review is asked as before.
+    let found = site
+        .memory
+        .recall_review(&open, vec!["query".to_owned()])
+        .unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+}
+
 /// A review's recall queued when the window closes is answered at once, not after the wait,
 /// and one asked after it is refused.
 #[test]
@@ -3203,7 +3245,8 @@ fn closing_the_window_answers_a_review_s_recall_at_once() {
     let ask = |query: &str| {
         let memory = site.memory.clone();
         let query = query.to_owned();
-        std::thread::spawn(move || memory.recall_review(vec![query]))
+        let root = site.repo().unwrap().root().to_owned();
+        std::thread::spawn(move || memory.recall_review(&root, vec![query]))
     };
     let running = ask("first");
     while !calls(&agents.log).contains(r#""name":"recall""#) {
@@ -3222,7 +3265,7 @@ fn closing_the_window_answers_a_review_s_recall_at_once() {
     );
     assert_eq!(
         site.memory
-            .recall_review(vec!["after".to_owned()])
+            .recall_review(&repo.root, vec!["after".to_owned()])
             .unwrap_err(),
         "the window closed"
     );
@@ -3290,7 +3333,8 @@ fn a_review_that_gives_up_leaves_the_other_queued_recalls_to_run() {
     let review = |query: &str| {
         let memory = site.memory.clone();
         let query = query.to_owned();
-        std::thread::spawn(move || memory.recall_review(vec![query]))
+        let root = site.repo().unwrap().root().to_owned();
+        std::thread::spawn(move || memory.recall_review(&root, vec![query]))
     };
     let running = review("first");
     while !calls(&agents.log).contains(r#""name":"recall""#) {
