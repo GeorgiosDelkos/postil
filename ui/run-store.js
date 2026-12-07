@@ -287,6 +287,12 @@ export function runStore({ render, onChange, onLoaded, onError }) {
     return null;
   }
 
+  // Lets run `id` be read again if the cache let it go: the engineer opened it, once, so no
+  // draw can turn this into a loop. A run still held, or still being read, is left as it is.
+  function want(id) {
+    if (evicted.delete(id)) asked.delete(id);
+  }
+
   // Drops the older runs that may still change, and reads the list again: the page's
   // refresh, when another window may have moved on. Only an ended or failed run is final; a
   // run another window is running reads from its log as unfinished.
@@ -451,6 +457,7 @@ export function runStore({ render, onChange, onLoaded, onError }) {
   return {
     sync,
     byId,
+    want,
     forget,
     reload,
     post,

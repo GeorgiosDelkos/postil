@@ -392,6 +392,16 @@ test("a draw that needs more runs than the cache holds reads each once, not in a
   draw();
   await settle();
   assert.equal(fetched.length, 50, "evicted runs wait for the next refresh");
+  // Unless the engineer opens one: that one is read again, once.
+  store.want("R1");
+  store.want("R1");
+  store.want("R50");
+  store.byId("R1");
+  store.byId("R50");
+  await settle();
+  assert.equal(fetched.length, 51, "R50 is still held, R1 read again");
+  assert.equal(store.byId("R1")?.id, "R1");
+  fetched.length = 50;
   // The page's refresh lets them be read once more.
   store.forget();
   draw();

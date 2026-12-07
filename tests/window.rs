@@ -9,6 +9,7 @@
 //! a desktop): `POSTIL_WINDOW_TESTS=1 cargo test --test window`.
 
 use std::fs;
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -57,31 +58,53 @@ fn the_window_opens_on_a_repository_shows_a_file_and_closes_by_itself() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    // Both streams are read as the app runs: one that filled its pipe would block the app on
+    // its next write, and the bench would never finish.
+    let read = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(mut pipe) = pipe {
+                drop(pipe.read_to_string(&mut text));
+            }
+            text
+        })
+    };
+    let stdout = read(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let stderr = read(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
     // A bench that never finishes (a window that never paints, as one that opens hidden
     // behind others may) fails the test rather than hanging the suite.
     let deadline = Instant::now() + LIMIT;
     while child.try_wait().unwrap().is_none() {
         if Instant::now() > deadline {
             drop(child.kill());
-            let output = child.wait_with_output().unwrap();
+            drop(child.wait());
             panic!(
                 "the bench did not finish within {LIMIT:?}\n{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
+                stdout.join().unwrap(),
+                stderr.join().unwrap()
             );
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let output = child.wait_with_output().unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let status = child.wait().unwrap();
+    let stdout = stdout.join().unwrap();
+    let stderr = stderr.join().unwrap();
     // A debug build may miss the map's layout budget, which the bench reports and fails on;
     // the window opening, painting and closing is what this test is about.
     let missed_budget = stderr.contains("postil: bench: ");
     assert!(
-        output.status.success() || missed_budget,
-        "{}\n{stdout}\n{stderr}",
-        output.status
+        status.success() || missed_budget,
+        "{status}\n{stdout}\n{stderr}"
     );
     assert!(stdout.contains("launch_to_paint_ms "), "{stdout}");
     let page = stdout

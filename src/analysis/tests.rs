@@ -1278,6 +1278,11 @@ fn a_forced_update_changes_no_diagram_but_the_architecture() {
         &forced,
     )
     .unwrap_err();
+    assert!(error.contains("only Flow or User Flow"), "{error}");
+    // A reply naming no diagram it holds is still empty.
+    let unknown = json!({"diagrams": [{"id": "D9", "nodes": [plain_node("x", None)]}]});
+    let error =
+        merge::merge_into(&mut analysis, &replied(&unknown), &worktree, 2, &forced).unwrap_err();
     assert_eq!(error, "the analysis was empty");
 
     let mixed = json!({"diagrams": [

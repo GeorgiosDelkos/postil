@@ -2683,7 +2683,9 @@ fn run_with_stdin(
     {
         let mut children = children.lock().unwrap_or_else(PoisonError::into_inner);
         if children.closed {
-            // The window closed while this started: it ends now, and reads as timed out.
+            // The window closed while this started: it ends now. Killed, it closes its output
+            // at once, and reads as exited by a signal (no `code`), which no caller takes for
+            // an answer.
             agents::kill_group(child.id());
         } else {
             children.groups.insert(child.id());

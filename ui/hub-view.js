@@ -204,9 +204,10 @@ export function hubView({
       syncPoll();
       render();
     } catch (error) {
+      // A sync the engineer asked for says why it failed, even once newer state is drawn.
+      if (!background) onError(String(error.message ?? error));
       // A newer load replaced this one: its own end schedules the next poll.
       if (seq !== ui.loadSeq) return;
-      if (!background) onError(String(error.message ?? error));
       // Polling goes on while the last state read says there is something to wait for, less
       // often each time it fails, or one failure would leave "Syncing…" up for good.
       ui.pollFailures += 1;

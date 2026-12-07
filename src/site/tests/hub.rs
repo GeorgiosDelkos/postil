@@ -797,10 +797,11 @@ fn draining_drops_a_deferred_item_that_is_gone_or_has_moved_on() {
     let runner_b = site.runner_for_repo(&repo_b.root).unwrap();
     wait_until_completed(&runner_b, 201);
 
-    // The Hub has synced since: #202 was edited (a new revision, a new event of its own) and
-    // #203 was closed. Neither launches, though the cap has room again.
+    // The Hub has synced since: #202 lost the label that planned it (edited, a new revision)
+    // and #203 was closed. Neither launches, though the cap has room again.
     let mut edited_now = edited;
     edited_now.revision = format!("{}-edited", edited_now.revision);
+    edited_now.labels.retain(|label| label != "postil:auto");
     site.hub.seed_snapshot(&bg_path, vec![running, edited_now]);
     assert!(!site.drain_pending_autopilot(), "nothing is left to retry");
 
