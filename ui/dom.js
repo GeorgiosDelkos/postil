@@ -243,19 +243,37 @@ export function latestOnly(send) {
 // How far, in CSS pixels, a release may land from its press and still be the same click.
 const CLICK_SLOP = 4;
 
+// What a redraw puts back in a node's place looks the same: its tag, its classes, and the key
+// of the row it is in.
+function looks(node) {
+  const key = node.closest("[data-key]")?.dataset.key ?? "";
+  return `${node.tagName}|${node.getAttribute("class") ?? ""}|${key}`;
+}
+
 // Gives a click lost to a redraw to what the redraw put under the pointer. WebKit fires no
 // click when the node pressed is gone by the release, and a dialog drawn again while it is
 // pressed (a run's, as the run streams) replaces every node in it: the click would reach
 // nothing. A press and release at one point whose pressed node left the page is clicked again
-// on the node now there. A pressed node still on the page gets its own click, so nothing is
-// clicked twice; a drag, released elsewhere, is left alone.
+// on the node now there, if it looks the same (`looks`) and is in the same dialog, still open:
+// a redraw that closed the dialog, or drew something else there, takes the click with it, as
+// it must not land on what lay behind. A pressed node still on the page gets its own click, so
+// nothing is clicked twice; a drag, released elsewhere, or a disabled control gets none.
 export function keepClicksAcrossRedraws(root = document) {
   let press = null;
   root.addEventListener(
     "pointerdown",
     (event) => {
+      const node = event.target;
       press =
-        event.button === 0 ? { x: event.clientX, y: event.clientY, node: event.target } : null;
+        event.button === 0 && node instanceof Element
+          ? {
+              x: event.clientX,
+              y: event.clientY,
+              node,
+              looks: looks(node),
+              dialog: node.closest("dialog"),
+            }
+          : null;
     },
     true,
   );
@@ -267,9 +285,11 @@ export function keepClicksAcrossRedraws(root = document) {
       if (!pressed || pressed.node.isConnected || event.button !== 0) return;
       const moved = Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y);
       if (moved > CLICK_SLOP) return;
-      // A disabled control takes no click, as it would take none from the pointer.
       const at = document.elementFromPoint(event.clientX, event.clientY);
-      if (!at || at.closest(":disabled")) return;
+      if (!at || at.closest(":disabled") || looks(at) !== pressed.looks) return;
+      const { dialog } = pressed;
+      if (dialog && !(dialog.isConnected && dialog.open && dialog.contains(at))) return;
+      if (!dialog && at.closest("dialog")) return;
       const { clientX, clientY, screenX, screenY, metaKey, shiftKey, altKey, ctrlKey } = event;
       at.dispatchEvent(
         new MouseEvent("click", {
