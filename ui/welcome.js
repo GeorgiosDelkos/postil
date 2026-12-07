@@ -36,11 +36,17 @@ export function welcomeScreen({
   // answers 409 unless the engineer chose what becomes of the run: `{ keepBackground: true }`
   // keeps it going, with its project, in the background; `{ stop: true }` stops it. Resolves
   // to true (reloading), "conflict" (the run question is showing), "busy" (another open is
-  // under way, see `refuseWhileOpening`) or false (refused, or it failed).
-  async function requestProject(route, path, { stop = false, keepBackground = false } = {}) {
+  // under way, see `refuseWhileOpening`) or false (refused, or it failed). `answer` marks the
+  // question's own buttons: any other open leaves the question standing unanswered, dropped.
+  async function requestProject(
+    route,
+    path,
+    { stop = false, keepBackground = false, answer = false } = {},
+  ) {
     // One open at a time: a second click (Keep, then Stop) must not race the first.
     if (refuseWhileOpening()) return "busy";
     if (guardDraft("opening another project")) return false;
+    if (!answer) dropQuestion();
     state.switching = true;
     let response;
     try {
@@ -67,14 +73,20 @@ export function welcomeScreen({
       showWelcomeError(path, question, [
         {
           label: "Keep it running and open",
-          run: () => requestProject(route, path, { keepBackground: true }),
+          run: () => requestProject(route, path, { keepBackground: true, answer: true }),
         },
-        { label: "Stop the run and open", run: () => requestProject(route, path, { stop: true }) },
+        {
+          label: "Stop the run and open",
+          run: () => requestProject(route, path, { stop: true, answer: true }),
+        },
       ]);
       return "conflict";
     }
     // 422: the folder is not in a repository, which `git init` can fix in place.
-    const init = { label: "Make it a git repository", run: () => requestProject("api/init", path) };
+    const init = {
+      label: "Make it a git repository",
+      run: () => requestProject("api/init", path, { answer: true }),
+    };
     const why = await response.text().catch((error) => `cannot open ${path}: ${error}`);
     showWelcomeError(path, why, response.status === 422 ? [init] : []);
     return false;
@@ -205,5 +217,8 @@ export function welcomeScreen({
     chooseFolder,
     requestProject,
     refuseWhileOpening,
+    // Drops the question standing, if any: called by a caller that keeps what to do once a
+    // project opens (the Hub) before it writes its own, which the drop would clear.
+    dropQuestion,
   };
 }

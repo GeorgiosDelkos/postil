@@ -297,6 +297,32 @@ test("a question about another project drops the one standing, and one about the
   assert.deepEqual(dropped, ["/work/b", "/work/c"]);
 });
 
+test("an open the question did not ask for drops it first, and its answers do not", async () => {
+  const page = setUp([{ status: 409 }, { status: 400, text: "no such folder" }]);
+  const dropped = [];
+  let saved = () => {};
+  const welcome = await screen({
+    beforeSwitch: () => new Promise((resolve) => (saved = resolve)),
+    onQuestionDropped: (path) => dropped.push(path),
+  });
+  const asked = welcome.requestProject("api/open", "/work/a");
+  saved();
+  await asked;
+  // Another folder, chosen from the recent list: the question about /work/a goes as it
+  // starts, not once it fails, so the question is never back meanwhile to be answered.
+  const other = welcome.requestProject("api/open", "/work/b");
+  assert.deepEqual(dropped, ["/work/a"]);
+  welcome.hide();
+  saved();
+  assert.equal(await other, false);
+  assert.deepEqual(dropped, ["/work/a"]);
+  assert.equal(page.error().text, "no such folder");
+  assert.deepEqual(page.error().actions, [], "the old question's buttons are not back");
+  // And the Hub drops it before it keeps what to do: nothing is left to drop.
+  welcome.dropQuestion();
+  assert.deepEqual(dropped, ["/work/a"]);
+});
+
 test("a save that never settles holds an open back only so long", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const page = setUp([{ status: 200 }]);

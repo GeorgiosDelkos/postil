@@ -488,6 +488,7 @@ impl fmt::Display for Error {
             Self::BadRequest(problem) => write!(f, "{problem}"),
             Self::NoSuchNote { id } => write!(f, "there is no note {id}"),
             Self::NoProject => write!(f, "no project is open (open a folder first)"),
+            // The page knows this refusal by its first words (ui/file-list.js).
             Self::ProjectChanged => write!(f, "another project opened since this was asked"),
             Self::NotAFolder { path } => write!(f, "{} is not a folder", path.display()),
             Self::NotARepository { path } => {

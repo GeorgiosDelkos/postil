@@ -1556,7 +1556,7 @@ Assumed until someone objects:
    than written into the next project. The Hub's own requests are refused while one is under
    way, even for the project still open. The run question stays until it is answered, even when
    the screen hides for a draft, or while an answer is on its way; leaving the screen otherwise,
-   or a question about another project, drops it, and with it what the Hub was to do once that
+   or opening a project any other way, drops it, and with it what the Hub was to do once that
    project opened. Only git repositories open; a plain folder is offered `git init`, because
    snapshots and diffs (milestone 4) need git. Decided 2026-11-22. The recent list is the app's
    own convenience, so an unreadable `recent.json` counts as empty and is replaced, unlike

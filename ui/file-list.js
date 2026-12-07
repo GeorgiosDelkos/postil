@@ -20,6 +20,9 @@ const ROW_HEIGHT = 26;
 const TREE_OVERSCAN = 20;
 const TREE_PADDING_BOTTOM = 8;
 
+// How the server begins a refused save of another project's folders (`Error::ProjectChanged`).
+const PROJECT_CHANGED = "another project opened";
+
 const rowSelector = (path) => `[data-path="${CSS.escape(path)}"]`;
 
 // What a note on a row's whole path is on: "folder" for a folder's row, "file" otherwise.
@@ -473,13 +476,16 @@ export function fileList({
   // Saves the open folders a moment after the last change: a key held on a folder, or opening
   // a file deep in the tree, changes several at once.
   // Saves go one at a time, the latest last, so a slow save is never written after a newer one.
-  // Each names its project: one the server reads once another is open is refused (409), and
-  // is dropped without a word, as the folders it would keep are of a project no longer shown.
+  // Each names its project: one the server reads once another is open is refused (409, with
+  // `PROJECT_CHANGED`'s words), and is dropped without a word, as the folders it would keep
+  // are of a project no longer shown. Any other refusal says why.
   let foldersTimer = null;
   const putFolders = latestOnly(async (body) => {
     try {
       const response = await fetch("api/folders", { method: "PUT", body });
-      if (!response.ok && response.status !== 409) showToast(await response.text());
+      if (response.ok) return;
+      const why = await response.text();
+      if (response.status !== 409 || !why.startsWith(PROJECT_CHANGED)) showToast(why);
     } catch (error) {
       showToast(String(error));
     }
