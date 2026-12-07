@@ -49,6 +49,12 @@ jobs:
           persist-credentials: false
       - name: Install the pinned toolchain
         run: rustup toolchain install
+      # The dependencies' build, kept between runs: three macOS jobs build the whole tree on
+      # every pull request. Only main writes the cache, so a pull request cannot poison what
+      # main and the other pull requests read back.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # tag=v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo clippy
         run: cargo clippy --locked --all-targets --all-features
         env:
