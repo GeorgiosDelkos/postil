@@ -2,7 +2,7 @@
 //! the guarded multi-repo Autopilot rule engine with revision deduplication, concurrency limits,
 //! provider quota gating, and a persisted audit trail (`<config dir>/autopilot-history.json`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -168,10 +168,8 @@ struct HistoryFile {
     entries: Vec<AutopilotEntry>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 enum GhUserCache {
-    #[default]
-    Unchecked,
     Found(String),
     /// The lookup failed at this instant (offline, not signed in yet); retried after
     /// [`GH_USER_RETRY`].
@@ -196,7 +194,8 @@ struct HistoryState {
     pending: Vec<PendingAutopilot>,
     seq: u64,
     newer_file: bool,
-    gh_user: GhUserCache,
+    /// The login `gh` is signed in as, by host.
+    gh_users: HashMap<String, GhUserCache>,
 }
 
 /// Manages Autopilot runtime pause state, deduplication ledger, and persisted audit trail.
@@ -227,7 +226,7 @@ impl AutopilotManager {
                 pending: Vec::new(),
                 seq: 0,
                 newer_file,
-                gh_user: GhUserCache::Unchecked,
+                gh_users: HashMap::new(),
             })),
         }
     }
@@ -347,20 +346,28 @@ impl AutopilotManager {
         }
     }
 
-    /// Returns the cached authenticated `gh` username, querying `gh api user --jq .login` at most once.
-    pub(crate) fn cached_gh_user(&self, agents: &Scanner, repo_dir: &Path) -> Option<String> {
-        match &lock(&self.state).gh_user {
-            GhUserCache::Found(login) => return Some(login.clone()),
-            GhUserCache::Unavailable(at) if at.elapsed() < GH_USER_RETRY => return None,
-            GhUserCache::Unavailable(_) | GhUserCache::Unchecked => {}
+    /// Returns the login `gh` is signed in as on `host` (`gh api user`), asked once a host, and
+    /// again after [`GH_USER_RETRY`] if it could not be found: a GitHub Enterprise host has its
+    /// own sign-in.
+    pub(crate) fn cached_gh_user(
+        &self,
+        agents: &Scanner,
+        repo_dir: &Path,
+        host: &str,
+    ) -> Option<String> {
+        match lock(&self.state).gh_users.get(host) {
+            Some(GhUserCache::Found(login)) => return Some(login.clone()),
+            Some(GhUserCache::Unavailable(at)) if at.elapsed() < GH_USER_RETRY => return None,
+            Some(GhUserCache::Unavailable(_)) | None => {}
         }
         let search_path = agents.wait();
         let login = agents::find_program("gh", &search_path)
-            .and_then(|gh| github::current_user(&gh, repo_dir, &search_path));
-        lock(&self.state).gh_user = match &login {
+            .and_then(|gh| github::current_user(&gh, repo_dir, &search_path, host));
+        let cache = match &login {
             Some(name) => GhUserCache::Found(name.clone()),
             None => GhUserCache::Unavailable(std::time::Instant::now()),
         };
+        lock(&self.state).gh_users.insert(host.to_owned(), cache);
         login
     }
 }
@@ -1064,22 +1071,31 @@ mod tests {
                 .count()
         };
 
-        assert_eq!(mgr.cached_gh_user(&agents, dir.path()), None, "signed out");
-        assert_eq!(mgr.cached_gh_user(&agents, dir.path()), None);
+        assert_eq!(
+            mgr.cached_gh_user(&agents, dir.path(), "github.com"),
+            None,
+            "signed out"
+        );
+        assert_eq!(mgr.cached_gh_user(&agents, dir.path(), "github.com"), None);
         assert_eq!(count(), 1, "a failure stands for a while");
 
         std::fs::write(dir.path().join("out"), "").unwrap();
-        lock(&mgr.state).gh_user = GhUserCache::Unavailable(
-            std::time::Instant::now()
-                .checked_sub(GH_USER_RETRY)
-                .unwrap(),
+        lock(&mgr.state).gh_users.insert(
+            "github.com".to_owned(),
+            GhUserCache::Unavailable(
+                std::time::Instant::now()
+                    .checked_sub(GH_USER_RETRY)
+                    .unwrap(),
+            ),
         );
         assert_eq!(
-            mgr.cached_gh_user(&agents, dir.path()).as_deref(),
+            mgr.cached_gh_user(&agents, dir.path(), "github.com")
+                .as_deref(),
             Some("octocat")
         );
         assert_eq!(
-            mgr.cached_gh_user(&agents, dir.path()).as_deref(),
+            mgr.cached_gh_user(&agents, dir.path(), "github.com")
+                .as_deref(),
             Some("octocat")
         );
         assert_eq!(count(), 2, "a name found is kept");

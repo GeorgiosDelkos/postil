@@ -131,9 +131,35 @@ pub(crate) struct HubItem {
     /// Pre-fetched tail of failed CI job logs for failing PRs (cached per `head_oid`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ci_failure_excerpt: Option<String>,
+    /// A pull request's checks as they last settled (`passing` or `failing`) and the head they
+    /// settled at: kept from the snapshot before while they run again, so a fix pushed, then
+    /// pending, then passing reads as recovered, and a new head that fails as a new failure
+    /// ([`events::diff_items`]). `None` until they settle once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) settled_checks: Option<SettledChecks>,
     /// Active or most recent lane pipeline working on this item (populated dynamically on view).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pipeline: Option<HubPipelineSummary>,
+}
+
+/// A pull request's checks as they last settled ([`HubItem::settled_checks`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SettledChecks {
+    /// `passing` or `failing`.
+    pub(crate) state: String,
+    /// The head commit they ran on.
+    pub(crate) head_oid: Option<String>,
+}
+
+impl SettledChecks {
+    /// The checks of a pull request at `head_oid` that are `state` now, if that is settled.
+    pub(crate) fn of(state: Option<&str>, head_oid: Option<&String>) -> Option<Self> {
+        matches!(state, Some("passing" | "failing")).then(|| Self {
+            state: state.unwrap_or_default().to_owned(),
+            head_oid: head_oid.cloned(),
+        })
+    }
 }
 
 /// Compact per-stage snapshot surfaced in the Hub for an active or recent pipeline.
@@ -212,6 +238,28 @@ pub(crate) struct HubView {
     pub(crate) events: Vec<HubEvent>,
     /// Count of unread change events for top-bar badges and inbox strips.
     pub(crate) unread_events: usize,
+}
+
+/// The repository's events check ([`github::check_repo_events_etag`]), sending `etag`. `gh api`
+/// goes to github.com unless told a host, and the one the items were found on is the
+/// repository's: with no item to tell it, there is no check (`None`), and a full fetch.
+fn check_events(
+    gh: &Path,
+    dir: &Path,
+    search_path: &std::ffi::OsStr,
+    items: &HashMap<(WorkKind, u64), HubItem>,
+    etag: Option<&str>,
+) -> Option<github::EtagCheck> {
+    let host = items
+        .values()
+        .find_map(|item| github::url_host(&item.url))?;
+    Some(github::check_repo_events_etag(
+        gh,
+        dir,
+        search_path,
+        host,
+        etag,
+    ))
 }
 
 /// Callback invoked outside internal locks whenever a sync produces new [`HubEvent`]s.
@@ -302,7 +350,9 @@ impl RepoSyncState {
 
     /// Whether the events `ETag` may stand in for a full fetch: a full fetch landed within
     /// [`FULL_REFRESH_SECS`], and no pull request waits on something the events feed does not
-    /// report (checks still running, mergeability GitHub has not computed yet).
+    /// report (checks still running, mergeability GitHub has not computed yet). A draft marked
+    /// ready is not reported either, and is left to the next full fetch: drafts can stay drafts
+    /// for weeks, and holding the shortcut off for them would hold it off for good.
     fn etag_shortcut_allowed(&self, now: u64) -> bool {
         let fresh = self
             .last_full_fetch
@@ -1268,6 +1318,7 @@ impl HubManager {
                     // An excerpt stored while this sync fetched was not in the items it
                     // started from: keep it for a pull request at the same head.
                     carry_ci_excerpts(&state.items, &mut items);
+                    carry_settled_checks(&state.items, &mut items);
                     let ts = now_secs();
                     let prev_items = std::mem::replace(&mut state.items, items.clone());
                     let had_synced = state.has_synced_once;
@@ -1347,19 +1398,22 @@ impl HubManager {
             (prev_map, etag, shortcut)
         };
 
-        let new_etag = match github::check_repo_events_etag(
+        let check = check_events(
             &gh,
             repo.root(),
             &search_path,
+            &prev_by_key,
             (!force && shortcut)
                 .then_some(prev_etag.as_deref())
                 .flatten(),
-        ) {
-            github::EtagCheck::Unchanged if !force && shortcut => {
+        );
+        let new_etag = match check {
+            Some(github::EtagCheck::Unchanged) if !force && shortcut => {
                 return Ok(SyncFetch::Unchanged);
             }
-            github::EtagCheck::Changed(etag) => etag,
-            github::EtagCheck::Unchanged => prev_etag,
+            Some(github::EtagCheck::Changed(etag)) => etag,
+            Some(github::EtagCheck::Unchanged) => prev_etag,
+            None => None,
         };
 
         let (issues, prs) = std::thread::scope(|scope| {
@@ -1602,6 +1656,7 @@ pub(crate) fn evaluate_issue(
         revision: rev,
         memories_checked: false,
         ci_failure_excerpt: None,
+        settled_checks: None,
         pipeline: None,
     };
     re_score_item(base, memories, components)
@@ -1616,6 +1671,9 @@ pub(crate) fn evaluate_pr(
     components: &[String],
 ) -> HubItem {
     let rev = format!("{}:{}", pr.updated_at, pr.head_oid);
+    let head_oid = (!pr.head_oid.is_empty()).then_some(pr.head_oid);
+    let checks_state = (!pr.checks_state.is_empty()).then_some(pr.checks_state);
+    let settled_checks = SettledChecks::of(checks_state.as_deref(), head_oid.as_ref());
     let base = HubItem {
         repo_path: repo_path.to_owned(),
         repo_name: repo_name.to_owned(),
@@ -1631,12 +1689,12 @@ pub(crate) fn evaluate_pr(
         updated_at: pr.updated_at,
         comments_count: 0,
         head_ref: (!pr.head_ref.is_empty()).then_some(pr.head_ref),
-        head_oid: (!pr.head_oid.is_empty()).then_some(pr.head_oid),
+        head_oid,
         base_ref: (!pr.base_ref.is_empty()).then_some(pr.base_ref),
         is_draft: pr.is_draft,
         mergeable: (!pr.mergeable.is_empty()).then_some(pr.mergeable),
         review_decision: (!pr.review_decision.is_empty()).then_some(pr.review_decision),
-        checks_state: (!pr.checks_state.is_empty()).then_some(pr.checks_state),
+        checks_state,
         checks: pr.checks,
         additions: pr.additions,
         deletions: pr.deletions,
@@ -1651,9 +1709,24 @@ pub(crate) fn evaluate_pr(
         revision: rev,
         memories_checked: false,
         ci_failure_excerpt: None,
+        settled_checks,
         pipeline: None,
     };
     re_score_item(base, memories, components)
+}
+
+/// Gives each pull request of `items` whose checks have not settled since (running, or none)
+/// what `prev` holds of how they last settled ([`HubItem::settled_checks`]).
+fn carry_settled_checks(prev: &[HubItem], items: &mut [HubItem]) {
+    for item in items
+        .iter_mut()
+        .filter(|item| item.kind == WorkKind::PullRequest && item.settled_checks.is_none())
+    {
+        item.settled_checks = prev
+            .iter()
+            .find(|old| old.kind == WorkKind::PullRequest && old.number == item.number)
+            .and_then(|old| old.settled_checks.clone());
+    }
 }
 
 /// Gives each pull request of `items` without a CI failure excerpt the one `prev` holds for it
@@ -2495,6 +2568,48 @@ mod tests {
     }
 
     #[test]
+    fn a_pull_request_s_settled_checks_are_kept_while_they_run_again() {
+        let pr = |number, head: &str, checks: &str| {
+            let pr = GhPr {
+                number,
+                title: "Fix".to_owned(),
+                body: String::new(),
+                url: String::new(),
+                labels: Vec::new(),
+                assignees: Vec::new(),
+                author: "bob".to_owned(),
+                head_ref: "fix".to_owned(),
+                head_oid: head.to_owned(),
+                base_ref: "main".to_owned(),
+                is_draft: false,
+                mergeable: String::new(),
+                review_decision: String::new(),
+                checks_state: checks.to_owned(),
+                checks: Vec::new(),
+                additions: 1,
+                deletions: 1,
+                changed_files: 1,
+                created_at: String::new(),
+                updated_at: String::new(),
+            };
+            evaluate_pr("/r", "o/r", pr, Vec::new(), &[])
+        };
+        let failed = pr(1, "a", "failing");
+        let settled = SettledChecks {
+            state: "failing".to_owned(),
+            head_oid: Some("a".to_owned()),
+        };
+        assert_eq!(failed.settled_checks.as_ref(), Some(&settled));
+        let issue = evaluate_issue("/r", "o/r", sample_issue(1, "t", &[]), vec![], &[]);
+        // Running again at a new head: kept. Passing: its own. Another number's: not given.
+        let mut items = vec![pr(1, "b", "pending"), pr(2, "c", "passing"), pr(3, "d", "")];
+        carry_settled_checks(&[failed, issue], &mut items);
+        assert_eq!(items[0].settled_checks.as_ref(), Some(&settled));
+        assert_eq!(items[1].settled_checks.as_ref().unwrap().state, "passing");
+        assert_eq!(items[2].settled_checks, None);
+    }
+
+    #[test]
     fn large_pr_recommends_hard_lane_and_small_pr_recommends_easy_lane() {
         let big = GhPr {
             number: 12,
@@ -2777,11 +2892,24 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
 
     impl Fake {
         fn new(name: &str) -> Self {
+            Self::with_memory(name, None)
+        }
+
+        /// A fake whose search path also holds a `hippius-mem` running `memory`, a shell
+        /// script's body, when one is given.
+        fn with_memory(name: &str, memory: Option<&str>) -> Self {
             let dir = TempDir::new(name);
             let bin = dir.path().join("bin");
             fs::create_dir(&bin).unwrap();
             fs::write(bin.join("gh"), FAKE_GH).unwrap();
             fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+            if let Some(body) = memory {
+                let program = bin.join(crate::memory::PROGRAM);
+                fs::write(&program, format!("#!/bin/sh\n{body}\n")).unwrap();
+                fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let home = dir.path().join("home");
+            fs::create_dir(&home).unwrap();
             let root = dir.path().join("repo");
             fs::create_dir(&root).unwrap();
             let repo = Repo::init(&root).unwrap();
@@ -2800,7 +2928,7 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
             let hub = HubManager::new(
                 None,
                 scanner(),
-                crate::memory::Memory::new(scanner()),
+                crate::memory::Memory::new(scanner()).with_home(&home, None),
                 Arc::new(|| {}),
             );
             let (sender, events) = mpsc::channel();
@@ -2834,6 +2962,11 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
 
         /// Runs one sync as the scheduler would, and returns the repository's state after it.
         fn sync(&self, force: bool) -> RepoSyncState {
+            self.sync_using(force, false)
+        }
+
+        /// [`Fake::sync`], with team memory asked for when `use_memory`.
+        fn sync_using(&self, force: bool, use_memory: bool) -> RepoSyncState {
             let generation = {
                 let mut inner = lock(&self.hub.inner);
                 let state = inner.by_path.entry(self.repo.clone()).or_default();
@@ -2841,7 +2974,7 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
                 state.generation += 1;
                 state.generation
             };
-            self.hub.run_sync(&self.repo, generation, false, force);
+            self.hub.run_sync(&self.repo, generation, use_memory, force);
             let inner = lock(&self.hub.inner);
             let state = &inner.by_path[&self.repo];
             RepoSyncState {
@@ -2881,7 +3014,13 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
         assert_eq!(first.error, None);
         assert_eq!(first.items.len(), 1);
         assert!(first.has_synced_once && first.last_full_fetch.is_some());
-        assert_eq!(first.events_etag.as_deref(), Some("W/\"1\""));
+        // No item yet tells the repository's host, which `gh api` needs: no check, no etag.
+        assert_eq!(first.events_etag, None);
+        assert!(
+            !fake.calls().iter().any(|call| call.starts_with("api")),
+            "{:?}",
+            fake.calls()
+        );
         assert!(
             fake.events.try_recv().is_err(),
             "a first sync reports no events"
@@ -2889,18 +3028,29 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
         let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
         assert_eq!(cached.items.len(), 1, "the snapshot is cached on disk");
 
-        // A new issue: the check sends the etag it has, and the diff becomes an event.
-        fake.answer("api", "HTTP/2.0 200 OK\nEtag: W/\"2\"\n\n[]", "", 0);
+        // A new issue: the check asks the items' host, and the diff becomes an event.
         fake.answer("issues", &issues(&[1, 2]), "", 0);
         let second = fake.sync(false);
         assert_eq!(second.items.len(), 2);
-        assert_eq!(second.events_etag.as_deref(), Some("W/\"2\""));
+        assert_eq!(second.events_etag.as_deref(), Some("W/\"1\""));
         let events = fake.events.try_recv().unwrap();
         assert_eq!(events.len(), 1, "{events:?}");
         assert_eq!(
             (events[0].number, events[0].event_kind),
             (2, HubEventKind::IssueOpened)
         );
+        assert_eq!(
+            fake.calls()
+                .iter()
+                .filter(|call| call.starts_with("api"))
+                .collect::<Vec<_>>(),
+            ["api -i repos/{owner}/{repo}/events?per_page=1 --hostname github.com"]
+        );
+
+        // The next check sends the etag it has.
+        fake.answer("api", "HTTP/2.0 200 OK\nEtag: W/\"2\"\n\n[]", "", 0);
+        let changed = fake.sync(false);
+        assert_eq!(changed.events_etag.as_deref(), Some("W/\"2\""));
         assert!(
             fake.calls()
                 .iter()
@@ -3154,6 +3304,70 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
         );
         let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
         assert_eq!(cached.items[0].priority_score, fresh_score);
+    }
+
+    #[test]
+    fn a_sync_keeps_each_item_s_memories_and_a_failed_recall_leaves_them_unchecked() {
+        // `hippius-mem` is ready; each recall logs its query and answers one pointer, unless
+        // `fail` is there.
+        let fake = Fake::with_memory(
+            "hub-sync-memory",
+            Some(
+                r#"dir=$(dirname "$0")
+case "$1" in
+doctor) exit 0 ;;
+recall)
+  for arg in "$@"; do last=$arg; done
+  echo "$last" >> "$dir/recalls"
+  [ -f "$dir/fail" ] && exit 1
+  echo '{"pointers":[{"id":"mem_01J00000000000000000000001","summary":"Retry on 429","type":"gotcha"}]}' ;;
+*) exit 9 ;;
+esac"#,
+            ),
+        );
+        let bin = fake.dir.path().join("bin");
+        let recalls = || {
+            fs::read_to_string(bin.join("recalls"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        fake.answer("issues", &issues(&[1, 2]), "", 0);
+        fake.answer("prs", "[]", "", 0);
+
+        fs::write(bin.join("fail"), "").unwrap();
+        let state = fake.sync_using(true, true);
+        assert_eq!(state.error, None);
+        assert_eq!(state.items.len(), 2);
+        assert!(
+            state
+                .items
+                .iter()
+                .all(|item| !item.memories_checked && item.memories.is_empty()),
+            "{:?}",
+            state.items
+        );
+        assert!(recalls() >= 1, "a recall was made");
+
+        fs::remove_file(bin.join("fail")).unwrap();
+        let before = recalls();
+        let state = fake.sync_using(true, true);
+        assert_eq!(
+            recalls() - before,
+            2,
+            "each unchecked item is asked about again"
+        );
+        for item in &state.items {
+            assert!(item.memories_checked, "{item:?}");
+            assert_eq!(item.memories.len(), 1, "{item:?}");
+            assert_eq!(item.memories[0].summary, "Retry on 429");
+        }
+
+        // Checked and unchanged: not asked again.
+        let before = recalls();
+        let state = fake.sync_using(true, true);
+        assert_eq!(recalls(), before);
+        assert!(state.items.iter().all(|item| item.memories.len() == 1));
     }
 
     #[test]
