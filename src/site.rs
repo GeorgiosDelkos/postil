@@ -1385,8 +1385,9 @@ impl Site {
         }
         let gh_user = if ap.auto_fix_my_failing_ci {
             items.first().and_then(|it| {
+                let host = crate::github::url_host(&it.url)?;
                 self.autopilot
-                    .cached_gh_user(&self.agents, Path::new(&it.repo_path))
+                    .cached_gh_user(&self.agents, Path::new(&it.repo_path), host)
             })
         } else {
             None

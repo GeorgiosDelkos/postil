@@ -465,16 +465,23 @@ pub(crate) enum EtagCheck {
 }
 
 /// Checks whether a repository's GitHub events stream changed since `prev_etag` using a conditional
-/// `If-None-Match` request (`gh api -i repos/{owner}/{repo}/events?per_page=1`).
+/// `If-None-Match` request (`gh api -i repos/{owner}/{repo}/events?per_page=1`) to `host`.
 /// Falls back to [`EtagCheck::Changed(None)`] on any network/CLI error so sync never stalls silently.
 pub(crate) fn check_repo_events_etag(
     program: &Path,
     dir: &Path,
     search_path: &OsStr,
+    host: &str,
     prev_etag: Option<&str>,
 ) -> EtagCheck {
     let header_value;
-    let mut args = vec!["api", "-i", "repos/{owner}/{repo}/events?per_page=1"];
+    let mut args = vec![
+        "api",
+        "-i",
+        "repos/{owner}/{repo}/events?per_page=1",
+        "--hostname",
+        host,
+    ];
     if let Some(etag) = prev_etag.map(str::trim).filter(|e| !e.is_empty()) {
         header_value = format!("If-None-Match: {etag}");
         args.push("-H");
@@ -531,19 +538,25 @@ fn parse_events_etag_response(raw: &str) -> EtagCheck {
     EtagCheck::Changed(etag)
 }
 
-/// Lists up to 50 open issues for the repository in `dir` via `gh issue list`.
+/// How many open issues, and how many open pull requests, a sync lists: the newest, as `gh`
+/// lists them newest first. A repository with more has its oldest left out, which the Hub's
+/// events take into account ([`crate::hub::events::diff_items`]).
+pub(crate) const LIST_LIMIT: usize = 100;
+
+/// Lists up to [`LIST_LIMIT`] open issues for the repository in `dir` via `gh issue list`.
 ///
 /// # Errors
 ///
 /// [`Error::GitHub`] when `gh` fails or returns unreadable JSON.
 pub(crate) fn list_issues(program: &Path, dir: &Path, search_path: &OsStr) -> Result<Vec<GhIssue>> {
+    let limit = LIST_LIMIT.to_string();
     let args = [
         "issue",
         "list",
         "--state",
         "open",
         "--limit",
-        "50",
+        &limit,
         "--json",
         "number,title,body,url,labels,assignees,author,createdAt,updatedAt,comments",
     ];
@@ -554,19 +567,20 @@ pub(crate) fn list_issues(program: &Path, dir: &Path, search_path: &OsStr) -> Re
     })
 }
 
-/// Lists up to 50 open pull requests for the repository in `dir` via `gh pr list`.
+/// Lists up to [`LIST_LIMIT`] open pull requests for the repository in `dir` via `gh pr list`.
 ///
 /// # Errors
 ///
 /// [`Error::GitHub`] when `gh` fails or returns unreadable JSON.
 pub(crate) fn list_prs(program: &Path, dir: &Path, search_path: &OsStr) -> Result<Vec<GhPr>> {
+    let limit = LIST_LIMIT.to_string();
     let args = [
         "pr",
         "list",
         "--state",
         "open",
         "--limit",
-        "50",
+        &limit,
         "--json",
         "number,title,body,url,labels,assignees,author,headRefName,headRefOid,baseRefName,isDraft,mergeable,reviewDecision,statusCheckRollup,additions,deletions,changedFiles,createdAt,updatedAt",
     ];
@@ -658,13 +672,19 @@ pub(crate) fn pr_checks(
     Ok(parse_checks(val.get("statusCheckRollup")))
 }
 
-/// Returns the authenticated GitHub login for `gh` (`gh api user --jq .login`), if signed in.
-pub(crate) fn current_user(program: &Path, dir: &Path, search_path: &OsStr) -> Option<String> {
+/// Returns the GitHub login `gh` is signed in as on `host` (`gh api user --hostname <host> --jq
+/// .login`), if it is.
+pub(crate) fn current_user(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    host: &str,
+) -> Option<String> {
     let stdout = run(
         program,
         dir,
         search_path,
-        &["api", "user", "--jq", ".login"],
+        &["api", "user", "--hostname", host, "--jq", ".login"],
         None,
     )
     .ok()?;
@@ -725,11 +745,11 @@ fn fetch_inline_pr_comments(
     search_path: &OsStr,
     number: u64,
 ) -> Vec<GhPrComment> {
-    let Ok(slug) = repo_slug(program, dir, search_path) else {
+    let Ok(repo) = resolve_repo(program, dir, search_path) else {
         return Vec::new();
     };
-    let endpoint = format!("repos/{slug}/pulls/{number}/comments?per_page=100");
-    let args = ["api", "--paginate", &endpoint];
+    let endpoint = format!("repos/{}/pulls/{number}/comments?per_page=100", repo.slug);
+    let args = ["api", "--paginate", &endpoint, "--hostname", &repo.host];
     let Ok(stdout) = run(program, dir, search_path, &args, None) else {
         return Vec::new();
     };
@@ -992,10 +1012,19 @@ pub(crate) fn submit_pr_review(
         });
     }
 
-    let slug = repo_slug(program, dir, search_path)?;
+    let repo = resolve_repo(program, dir, search_path)?;
     let input = build_review_payload(review, &inline, combined_body);
-    let endpoint = format!("repos/{slug}/pulls/{}/reviews", review.number);
-    let args = ["api", &endpoint, "--method", "POST", "--input", "-"];
+    let endpoint = format!("repos/{}/pulls/{}/reviews", repo.slug, review.number);
+    let args = [
+        "api",
+        &endpoint,
+        "--hostname",
+        &repo.host,
+        "--method",
+        "POST",
+        "--input",
+        "-",
+    ];
     match run(program, dir, search_path, &args, Some(&input)) {
         Ok(_) => Ok(PrReviewOutcome {
             inline_posted: inline.len(),
@@ -1018,29 +1047,47 @@ pub(crate) fn submit_pr_review(
     }
 }
 
-fn repo_slug(program: &Path, dir: &Path, search_path: &OsStr) -> Result<String> {
-    let slug = run(
+/// A repository as `gh` resolves it in a directory: the host it is on, and its `owner/name`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GhRepo {
+    host: String,
+    slug: String,
+}
+
+/// The repository `gh` works on in `dir`, read from its web address (`gh repo view --json
+/// url`), so a call to `gh api`, which goes to github.com unless told a host, can name both.
+fn resolve_repo(program: &Path, dir: &Path, search_path: &OsStr) -> Result<GhRepo> {
+    let url = run(
         program,
         dir,
         search_path,
-        &[
-            "repo",
-            "view",
-            "--json",
-            "nameWithOwner",
-            "--jq",
-            ".nameWithOwner",
-        ],
+        &["repo", "view", "--json", "url", "--jq", ".url"],
         None,
     )?;
-    let slug = slug.trim();
-    if slug.is_empty() || !slug.contains('/') {
-        return Err(Error::GitHub {
-            command: "gh repo view".to_owned(),
-            message: format!("could not determine owner/repo slug: {slug:?}"),
-        });
-    }
-    Ok(slug.to_owned())
+    let url = url.trim();
+    let repo = url_host(url).and_then(|host| {
+        let mut parts = url.split('/').skip(3);
+        let (owner, name) = (parts.next()?, parts.next()?);
+        let whole = !owner.is_empty() && !name.is_empty() && parts.next().is_none();
+        whole.then(|| GhRepo {
+            host: host.to_owned(),
+            slug: format!("{owner}/{name}"),
+        })
+    });
+    repo.ok_or_else(|| Error::GitHub {
+        command: "gh repo view".to_owned(),
+        message: format!("could not read the repository from its address: {url:?}"),
+    })
+}
+
+/// The host of a GitHub web address (`https://<host>/...`), as `gh api --hostname` takes it.
+pub(crate) fn url_host(url: &str) -> Option<&str> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let host = rest.split('/').next()?;
+    (!host.is_empty() && !host.starts_with('-') && !host.contains(char::is_whitespace))
+        .then_some(host)
 }
 
 fn build_review_payload(
@@ -1121,9 +1168,10 @@ fn partition_comments<'a>(
     let mut inline = Vec::new();
     let mut folded = Vec::new();
     for c in comments {
-        let path = normalize_diff_path(c.path.trim());
+        let path = c.path.trim();
+        let path = path.strip_prefix("./").unwrap_or(path);
         let valid_start = c.start_line.filter(|&s| s >= 1 && s < c.line);
-        let in_hunk = index.get(&path).is_some_and(|hunks| {
+        let in_hunk = index.get(path).is_some_and(|hunks| {
             hunks.iter().any(|(left, right)| {
                 let set = match c.side {
                     PrCommentSide::Right => right,
@@ -1163,12 +1211,46 @@ fn append_folded_comments(body: &str, folded: &[&PrReviewComment]) -> String {
     }
 }
 
-fn normalize_diff_path(path: &str) -> String {
-    let stripped = path
-        .strip_prefix("a/")
-        .or_else(|| path.strip_prefix("b/"))
-        .unwrap_or(path);
-    stripped.trim_start_matches("./").to_owned()
+/// The repository path a diff's `--- ` or `+++ ` header names, `prefix` (`a/` or `b/`) taken
+/// off: Git quotes a name with unusual characters in C style, `"b/sp\303\251c.rs"`. A name
+/// without the prefix (a diff made with `--no-prefix`) is taken as it is.
+fn diff_header_path(raw: &str, prefix: &str) -> String {
+    let name = unquote_c_style(raw).unwrap_or_else(|| raw.to_owned());
+    name.strip_prefix(prefix)
+        .map_or(name.clone(), str::to_owned)
+}
+
+/// A name Git quoted in C style, its escapes undone; `None` for a name not quoted.
+fn unquote_c_style(raw: &str) -> Option<String> {
+    let inner = raw.strip_prefix('"')?.strip_suffix('"')?;
+    let mut bytes = Vec::with_capacity(inner.len());
+    let mut chars = inner.bytes().peekable();
+    while let Some(byte) = chars.next() {
+        if byte != b'\\' {
+            bytes.push(byte);
+            continue;
+        }
+        let escaped = chars.next()?;
+        bytes.push(match escaped {
+            b'0'..=b'7' => {
+                let mut value = u32::from(escaped - b'0');
+                for _ in 0..2 {
+                    let digit = chars.next_if(|d| (b'0'..=b'7').contains(d))?;
+                    value = value * 8 + u32::from(digit - b'0');
+                }
+                u8::try_from(value).ok()?
+            }
+            b'a' => 0x07,
+            b'b' => 0x08,
+            b't' => b'\t',
+            b'n' => b'\n',
+            b'v' => 0x0b,
+            b'f' => 0x0c,
+            b'r' => b'\r',
+            other => other,
+        });
+    }
+    String::from_utf8(bytes).ok()
 }
 
 type HunkLines = (HashSet<u64>, HashSet<u64>);
@@ -1222,12 +1304,12 @@ fn diff_commentable_hunks(diff: &str) -> HashMap<String, Vec<HunkLines>> {
             current_path = if raw == "/dev/null" {
                 current_path.take()
             } else {
-                Some(normalize_diff_path(raw.trim_matches('"')))
+                Some(diff_header_path(raw, "b/"))
             };
         } else if let Some(rest) = line.strip_prefix("--- ") {
             let raw = rest.trim();
             if raw != "/dev/null" {
-                current_path = Some(normalize_diff_path(raw.trim_matches('"')));
+                current_path = Some(diff_header_path(raw, "a/"));
             }
         } else if let Some((l_start, l_count, r_start, r_count)) = parse_hunk_header(line)
             && let Some(path) = &current_path
@@ -1462,9 +1544,15 @@ fn summarize_checks(rollup: Option<&Value>) -> String {
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
         };
+        // A check run that has not completed is pending, whatever its status says (`QUEUED`,
+        // `IN_PROGRESS`, `WAITING` on a deployment's approval, `REQUESTED`, or one GitHub adds):
+        // counted as passed, it would let the Hub skip the fetch that sees it fail.
+        if non_empty("status").is_some_and(|status| status != "COMPLETED") {
+            saw_pending = true;
+            continue;
+        }
         let state = non_empty("conclusion")
             .or_else(|| non_empty("state"))
-            .or_else(|| non_empty("status"))
             .unwrap_or("");
         match state {
             "FAILURE" | "ERROR" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED"
@@ -1675,6 +1763,20 @@ mod tests {
             { "conclusion": "STARTUP_FAILURE", "status": "COMPLETED" }
         ]);
         assert_eq!(summarize_checks(Some(&startup_fail)), "failing");
+
+        // A deployment waiting for approval, or a run only requested, has not passed.
+        for status in ["WAITING", "REQUESTED", "SOMETHING_NEW"] {
+            let waiting = serde_json::json!([
+                { "conclusion": "SUCCESS", "status": "COMPLETED" },
+                { "conclusion": "", "status": status }
+            ]);
+            assert_eq!(summarize_checks(Some(&waiting)), "pending", "{status}");
+        }
+        // A commit status (no `status` key) goes by its `state`.
+        let statuses = serde_json::json!([{ "state": "PENDING" }, { "state": "SUCCESS" }]);
+        assert_eq!(summarize_checks(Some(&statuses)), "pending");
+        let passed = serde_json::json!([{ "state": "SUCCESS" }]);
+        assert_eq!(summarize_checks(Some(&passed)), "passing");
     }
 
     #[test]
@@ -1688,6 +1790,68 @@ mod tests {
             Some(107)
         );
         assert_eq!(issue_url("no url here"), None);
+    }
+
+    #[test]
+    fn a_diff_s_paths_are_read_from_its_headers_whatever_folder_or_characters_they_hold() {
+        let diff = "\
+diff --git a/a/x.rs b/a/x.rs
+--- a/a/x.rs
++++ b/a/x.rs
+@@ -1 +1 @@
+-x
++y
+diff --git \"a/sp\\303\\251c \\\"q\\\".rs\" \"b/sp\\303\\251c \\\"q\\\".rs\"
+--- \"a/sp\\303\\251c \\\"q\\\".rs\"
++++ \"b/sp\\303\\251c \\\"q\\\".rs\"
+@@ -1 +1 @@
+-x
++y
+diff --git a/gone.rs b/gone.rs
+--- a/b/gone.rs
++++ /dev/null
+@@ -1 +0,0 @@
+-x
+";
+        let index = diff_commentable_hunks(diff);
+        let mut paths: Vec<&str> = index.keys().map(String::as_str).collect();
+        paths.sort_unstable();
+        assert_eq!(paths, ["a/x.rs", "b/gone.rs", "spéc \"q\".rs"]);
+        let on = |path: &str, line, side| PrReviewComment {
+            path: path.to_owned(),
+            line,
+            start_line: None,
+            side,
+            body: "c".to_owned(),
+        };
+        let comments = [
+            on("a/x.rs", 1, PrCommentSide::Right),
+            on("./a/x.rs", 1, PrCommentSide::Right),
+            on("x.rs", 1, PrCommentSide::Right),
+            on("b/gone.rs", 1, PrCommentSide::Left),
+        ];
+        let (inline, folded) = partition_comments(&comments, Some(diff));
+        assert_eq!(inline.len(), 3, "{inline:?}");
+        assert_eq!(folded[0].path, "x.rs");
+
+        assert_eq!(
+            unquote_c_style(r#""\a\b\t\n\v\f\r\\\"""#).unwrap(),
+            "\x07\x08\t\n\x0b\x0c\r\\\""
+        );
+        assert_eq!(unquote_c_style("plain"), None);
+        assert_eq!(
+            unquote_c_style(r#""cut\""#),
+            None,
+            "an escape with nothing after"
+        );
+        assert_eq!(
+            unquote_c_style(r#""\40""#),
+            None,
+            "an octal escape takes three digits"
+        );
+        assert_eq!(unquote_c_style(r#""\777""#), None, "past a byte");
+        assert_eq!(unquote_c_style(r#""\377""#), None, "not UTF-8");
+        assert_eq!(diff_header_path("x.rs", "b/"), "x.rs", "--no-prefix");
     }
 
     #[test]
@@ -2114,13 +2278,23 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
             .unwrap_err()
             .to_string();
         assert!(error.contains("err words (out words)"), "{error}");
-        assert_eq!(current_user(&gh.program(), gh.dir(), search()), None);
+        assert_eq!(
+            current_user(&gh.program(), gh.dir(), search(), "h.io"),
+            None
+        );
         gh.answer("api-user", "two words\n", "", 0);
-        assert_eq!(current_user(&gh.program(), gh.dir(), search()), None);
+        assert_eq!(
+            current_user(&gh.program(), gh.dir(), search(), "h.io"),
+            None
+        );
         gh.answer("api-user", "octocat\n", "", 0);
         assert_eq!(
-            current_user(&gh.program(), gh.dir(), search()).as_deref(),
+            current_user(&gh.program(), gh.dir(), search(), "h.io").as_deref(),
             Some("octocat")
+        );
+        assert_eq!(
+            gh.calls().last().unwrap(),
+            "api user --hostname h.io --jq .login"
         );
 
         let size = usize::try_from(MAX_GH_OUTPUT).unwrap() + 1;
@@ -2146,20 +2320,19 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
         let gh = FakeGh::new("gh-etag");
         let key = "api--i";
         gh.answer(key, "HTTP/2.0 200 OK\nEtag: W/\"2\"\n\n[]", "", 0);
-        let check = check_repo_events_etag(&gh.program(), gh.dir(), search(), None);
-        assert_eq!(check, EtagCheck::Changed(Some("W/\"2\"".to_owned())));
+        let check = |etag| check_repo_events_etag(&gh.program(), gh.dir(), search(), "h.io", etag);
+        assert_eq!(check(None), EtagCheck::Changed(Some("W/\"2\"".to_owned())));
         gh.answer(key, "HTTP/2.0 304 Not Modified\n\n", "gh: HTTP 304\n", 1);
-        let check = check_repo_events_etag(&gh.program(), gh.dir(), search(), Some("W/\"2\""));
-        assert_eq!(check, EtagCheck::Unchanged);
+        assert_eq!(check(Some("W/\"2\"")), EtagCheck::Unchanged);
         gh.answer(key, "", "gh: HTTP 502 (id 304)\n", 1);
-        let check = check_repo_events_etag(&gh.program(), gh.dir(), search(), Some(" "));
-        assert_eq!(check, EtagCheck::Changed(None));
+        assert_eq!(check(Some(" ")), EtagCheck::Changed(None));
+        let call = "api -i repos/{owner}/{repo}/events?per_page=1 --hostname h.io";
         assert_eq!(
             gh.calls(),
             [
-                "api -i repos/{owner}/{repo}/events?per_page=1",
-                "api -i repos/{owner}/{repo}/events?per_page=1 -H If-None-Match: W/\"2\"",
-                "api -i repos/{owner}/{repo}/events?per_page=1",
+                call.to_owned(),
+                format!("{call} -H If-None-Match: W/\"2\""),
+                call.to_owned(),
             ]
         );
     }
@@ -2179,7 +2352,7 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
     #[test]
     fn a_review_posts_inline_what_the_diff_holds_and_folds_the_rest() {
         let gh = FakeGh::new("gh-review");
-        gh.answer("repo-view", "o/r\n", "", 0);
+        gh.answer("repo-view", "https://github.com/o/r\n", "", 0);
         gh.answer("api-repos_o_r_pulls_9_reviews", "{}", "", 0);
         let comments = [
             comment("src/a.rs", 2, "inline"),
@@ -2270,7 +2443,7 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
             0,
         );
         gh.answer("pr-diff", ONE_HUNK, "", 0);
-        gh.answer("repo-view", "o/r\n", "", 0);
+        gh.answer("repo-view", "https://github.com/o/r\n", "", 0);
         gh.answer(
             "api---paginate",
             r#"[{"id":1,"body":"one","path":"src/a.rs","line":2,"user":{"login":"x"}}]
@@ -2287,6 +2460,71 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
 
         gh.answer("pr-diff", "", "gh: HTTP 404\n", 1);
         assert!(pr_detail(&gh.program(), gh.dir(), search(), 9).is_err());
+    }
+
+    #[test]
+    fn a_repository_is_resolved_with_its_host_and_only_from_a_whole_address() {
+        let gh = FakeGh::new("gh-resolve");
+        for (url, want) in [
+            ("https://github.com/o/r\n", Some(("github.com", "o/r"))),
+            (
+                "https://ghe.example.com/team/tool",
+                Some(("ghe.example.com", "team/tool")),
+            ),
+            ("http://ghe.local:8080/o/r", Some(("ghe.local:8080", "o/r"))),
+            ("o/r", None),
+            ("https://github.com/o", None),
+            ("https://github.com/o/r/extra", None),
+            ("https://github.com//r", None),
+            ("https:///o/r", None),
+            ("https://-x/o/r", None),
+            ("", None),
+        ] {
+            gh.answer("repo-view", url, "", 0);
+            let got = resolve_repo(&gh.program(), gh.dir(), search()).ok();
+            let want = want.map(|(host, slug)| GhRepo {
+                host: host.to_owned(),
+                slug: slug.to_owned(),
+            });
+            assert_eq!(got, want, "{url:?}");
+        }
+        gh.answer("repo-view", "", "no repo", 1);
+        assert!(resolve_repo(&gh.program(), gh.dir(), search()).is_err());
+        assert_eq!(gh.calls().last().unwrap(), "repo view --json url --jq .url");
+    }
+
+    #[test]
+    fn an_enterprise_repository_s_review_and_comments_go_to_its_host() {
+        let gh = FakeGh::new("gh-review-host");
+        gh.answer("repo-view", "https://ghe.example.com/o/r\n", "", 0);
+        gh.answer("api-repos_o_r_pulls_9_reviews", "{}", "", 0);
+        gh.answer("api---paginate", "[]", "", 0);
+        let comments = [comment("src/a.rs", 2, "inline")];
+        let review = PrReviewSubmission {
+            number: 9,
+            verdict: PrReviewVerdict::Comment,
+            body: "Summary",
+            comments: &comments,
+            commit_id: None,
+            diff: Some(ONE_HUNK),
+        };
+        submit_pr_review(&gh.program(), gh.dir(), search(), &review).unwrap();
+        assert_eq!(
+            fetch_inline_pr_comments(&gh.program(), gh.dir(), search(), 9),
+            []
+        );
+        let api: Vec<String> = gh
+            .calls()
+            .into_iter()
+            .filter(|call| call.starts_with("api"))
+            .collect();
+        assert_eq!(
+            api,
+            [
+                "api repos/o/r/pulls/9/reviews --hostname ghe.example.com --method POST --input -",
+                "api --paginate repos/o/r/pulls/9/comments?per_page=100 --hostname ghe.example.com",
+            ]
+        );
     }
 
     #[test]

@@ -84,7 +84,9 @@ Every view uses small cards; a card opens a dialog with everything about its not
 - At least one ACP agent (see [Agents](#agents)).
 - Optional: the [GitHub CLI](https://cli.github.com) (`gh`), signed in, for pull requests,
   the Hub and Autopilot; and `hippius-mem` for team memory. Postil works without either and
-  says what is missing where it would use it.
+  says what is missing where it would use it. The Hub's cards recall memories through
+  `hippius-mem recall`, which needs a `hippius-mem serve` daemon running; without one, the
+  cards show none (docs/review-assist.md, "Postil shows memory").
 
 ## Build and run
 

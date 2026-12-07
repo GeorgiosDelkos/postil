@@ -1145,13 +1145,23 @@ engineer turns on one by one.
   `ETag` it has (`gh api -i`); a `304 Not Modified` skips the issue and pull request lists.
   That shortcut is taken only within 15 minutes of the last full fetch, and never while a pull
   request's checks are pending or its mergeability is unknown, which change without an event.
+  A draft marked ready for review is not in the events feed either, but drafts can stay drafts
+  for weeks, which would end the shortcut for good: it is seen at the next full fetch, within
+  15 minutes, and its review waits until then. The check goes to the host the repository's
+  items were found on (`--hostname`, which `gh api` needs for GitHub Enterprise, and so does
+  the signed-in user that the CI-fix rule asks for); a repository with no item yet has no
+  check, only full fetches. Each list holds the newest 100 open issues and the newest 100 open
+  pull requests; an older one past the end of a full list is neither closed nor opened by it.
   A failed sync keeps the last snapshot, says why, and waits 2, 4, 8, then 15 minutes before
   the next try. A clock moved back counts the repository as due rather than stalling it. An
   issue created from the Hub shows at once, and is kept in the list until a full fetch lists
   it, or for 5 minutes: a sync already under way, or GitHub's list lagging behind, would drop
   it otherwise. Left out past that, it is taken as closed.
 - **A new snapshot** is compared with the last one, item by item, and the differences become
-  events. The first sync of a repository makes none: everything would be new. A pull request
+  events. The first sync of a repository makes none: everything would be new. A pull
+  request's checks fail or recover when they settle: a run under way keeps the state they last
+  settled on, so a push that runs them again is no recovery, and a failure at a new commit is
+  a failure again. A check still waiting, queued or requested counts as running. A pull request
   whose checks failed has its failed Actions log fetched in the background, its last 40
   non-blank lines (at most 2400 bytes) kept with the item for the agent that fixes it.
 - **The rules** (Settings, "Proactive Hub & Autopilot"), all off by default: review a pull

@@ -196,6 +196,13 @@ fn make_event(item: &HubItem, event_kind: HubEventKind, now: u64, seq: &mut u64)
     }
 }
 
+/// How `item`'s checks last settled, and at which head ([`HubItem::settled_checks`]).
+fn settled(item: &HubItem) -> Option<(&str, Option<&str>)> {
+    item.settled_checks
+        .as_ref()
+        .map(|checks| (checks.state.as_str(), checks.head_oid.as_deref()))
+}
+
 fn diff_pr_transition(
     prev: &HubItem,
     next: &HubItem,
@@ -206,13 +213,17 @@ fn diff_pr_transition(
     if prev.is_draft && !next.is_draft {
         out.push(make_event(next, HubEventKind::PrReadyForReview, now, seq));
     }
-    let was_failing = prev.checks_state.as_deref() == Some("failing");
-    let now_failing = next.checks_state.as_deref() == Some("failing");
-    let now_passing = next.checks_state.as_deref() == Some("passing");
-    if !was_failing && now_failing {
-        out.push(make_event(next, HubEventKind::PrCiFailed, now, seq));
-    } else if was_failing && now_passing {
-        out.push(make_event(next, HubEventKind::PrCiRecovered, now, seq));
+    // Compared as the checks last settled: a run under way between two snapshots (a fix
+    // pushed, pending, then passing) is not a state of its own. A head that fails after
+    // another failed is a new failure, which a fix of the new head answers.
+    match (settled(prev), settled(next)) {
+        (before, Some(("failing", head))) if before != Some(("failing", head)) => {
+            out.push(make_event(next, HubEventKind::PrCiFailed, now, seq));
+        }
+        (Some(("failing", _)), Some(("passing", _))) => {
+            out.push(make_event(next, HubEventKind::PrCiRecovered, now, seq));
+        }
+        _ => {}
     }
     if prev.mergeable.as_deref() != Some("CONFLICTING")
         && next.mergeable.as_deref() == Some("CONFLICTING")
@@ -233,6 +244,31 @@ fn diff_pr_transition(
     }
 }
 
+/// Per kind, the creation time of the oldest item of a list that `gh` cut at
+/// [`crate::github::LIST_LIMIT`], or `None` for a list it gave whole.
+type ListCut<'a> = [(WorkKind, Option<&'a str>); 2];
+
+fn list_cut(items: &[HubItem]) -> ListCut<'_> {
+    [WorkKind::Issue, WorkKind::PullRequest].map(|kind| {
+        let listed: Vec<&str> = items
+            .iter()
+            .filter(|i| i.kind == kind)
+            .map(|i| i.created_at.as_str())
+            .collect();
+        let oldest = (listed.len() >= crate::github::LIST_LIMIT)
+            .then(|| listed.into_iter().min())
+            .flatten();
+        (kind, oldest)
+    })
+}
+
+/// Whether `item` may be open past the end of a list `cut` describes: no newer than its oldest.
+fn past_the_end(cut: &ListCut<'_>, item: &HubItem) -> bool {
+    cut.iter().any(|(kind, oldest)| {
+        *kind == item.kind && oldest.is_some_and(|oldest| item.created_at.as_str() <= oldest)
+    })
+}
+
 /// Computes typed [`HubEvent`] transitions between a repository's previous snapshot and its new
 /// snapshot. Callers should skip diffing on the very first cold sync of a newly added repository
 /// so pre-existing issues and PRs do not trigger a burst of notifications.
@@ -246,10 +282,15 @@ pub(crate) fn diff_items(
         prev.iter().map(|i| ((i.kind, i.number), i)).collect();
     let next_map: HashMap<(WorkKind, u64), &HubItem> =
         next.iter().map(|i| ((i.kind, i.number), i)).collect();
+    // A list as long as `gh` gives holds the newest only (`github::LIST_LIMIT`): an item older
+    // than its oldest may be open past the end. One missing from such a list is not closed, and
+    // one back in the next is not newly opened, unless it is newer than what that list held.
+    let (prev_cut, next_cut) = (list_cut(prev), list_cut(next));
     let mut out = Vec::new();
 
     for item in next {
         match prev_map.get(&(item.kind, item.number)) {
+            None if past_the_end(&prev_cut, item) => {}
             None => {
                 let kind = match item.kind {
                     WorkKind::Issue => HubEventKind::IssueOpened,
@@ -269,7 +310,7 @@ pub(crate) fn diff_items(
     }
 
     for old in prev {
-        if !next_map.contains_key(&(old.kind, old.number)) {
+        if !next_map.contains_key(&(old.kind, old.number)) && !past_the_end(&next_cut, old) {
             let kind = match old.kind {
                 WorkKind::Issue => HubEventKind::IssueClosed,
                 WorkKind::PullRequest => HubEventKind::PrClosedOrMerged,
@@ -339,6 +380,15 @@ mod tests {
         )
     }
 
+    /// `item` with its checks `state` now, settled as a sync would record them: carried from
+    /// `before` while they run.
+    fn checks(mut item: HubItem, state: &str, before: Option<&HubItem>) -> HubItem {
+        item.checks_state = Some(state.to_owned());
+        item.settled_checks = crate::hub::SettledChecks::of(Some(state), item.head_oid.as_ref())
+            .or_else(|| before.and_then(|b| b.settled_checks.clone()));
+        item
+    }
+
     #[test]
     fn diff_detects_issue_open_update_and_close() {
         let mut seq = 0;
@@ -363,7 +413,7 @@ mod tests {
         let prev = vec![make_pr(10, "sha1")];
         let mut updated = make_pr(10, "sha2");
         updated.is_draft = false;
-        updated.checks_state = Some("failing".to_owned());
+        let mut updated = checks(updated, "failing", None);
         updated.mergeable = Some("CONFLICTING".to_owned());
         updated.review_decision = Some("CHANGES_REQUESTED".to_owned());
 
@@ -379,6 +429,76 @@ mod tests {
                 HubEventKind::PrUpdated,
             ]
         );
+    }
+
+    /// A list cut at `LIST_LIMIT` holds the newest: the oldest falling off it is not closed,
+    /// and back on it is not opened; one newer than the list's oldest still is either.
+    #[test]
+    fn items_past_the_end_of_a_full_list_are_neither_closed_nor_opened() {
+        let issue = |number: u64| {
+            let mut item = make_issue(number, "t", "t1");
+            item.created_at = format!("2026-11-28T{:02}:{:02}:00Z", number / 60, number % 60);
+            item
+        };
+        let limit = crate::github::LIST_LIMIT as u64;
+        let list = |numbers: &mut dyn Iterator<Item = u64>| numbers.map(issue).collect::<Vec<_>>();
+        let kinds = |prev: &[HubItem], next: &[HubItem]| {
+            let mut seq = 0;
+            diff_items(prev, next, 1, &mut seq)
+                .iter()
+                .map(|e| (e.number, e.event_kind))
+                .collect::<Vec<_>>()
+        };
+        let full = list(&mut (1..=limit));
+        // #101 opened: #1, the oldest, falls past the end.
+        let pushed = list(&mut (2..=limit + 1));
+        assert_eq!(
+            kinds(&full, &pushed),
+            [(limit + 1, HubEventKind::IssueOpened)]
+        );
+        // #50 closed: #1 is back on the list, not opened; #50, newer than the oldest, closed.
+        let closed = list(&mut (1..=limit + 1).filter(|n| *n != 50));
+        assert_eq!(kinds(&pushed, &closed), [(50, HubEventKind::IssueClosed)]);
+        // A list that is not full is whole: what is missing from it is closed.
+        let short = list(&mut (3..=10));
+        assert!(kinds(&short, &list(&mut (4..=10))).contains(&(3, HubEventKind::IssueClosed)));
+    }
+
+    /// CI's events compare the checks as they last settled: a run between two snapshots is
+    /// not a state of its own, and a new head that fails is a new failure.
+    #[test]
+    fn ci_events_skip_a_run_under_way_and_count_a_new_head_s_failure() {
+        let kinds = |prev: &HubItem, next: &HubItem| {
+            let mut seq = 0;
+            diff_items(
+                std::slice::from_ref(prev),
+                std::slice::from_ref(next),
+                1,
+                &mut seq,
+            )
+            .iter()
+            .map(|e| e.event_kind)
+            .filter(|k| matches!(k, HubEventKind::PrCiFailed | HubEventKind::PrCiRecovered))
+            .collect::<Vec<_>>()
+        };
+        let failing = checks(make_pr(10, "sha1"), "failing", None);
+        // A fix pushed: its checks run, then pass. Recovered, though no snapshot went from
+        // failing straight to passing.
+        let running = checks(make_pr(10, "sha2"), "pending", Some(&failing));
+        assert_eq!(kinds(&failing, &running), []);
+        let passed = checks(make_pr(10, "sha2"), "passing", Some(&running));
+        assert_eq!(kinds(&running, &passed), [HubEventKind::PrCiRecovered]);
+        // Pending, then failing again at the head that passed: a failure, once.
+        let rerun = checks(make_pr(10, "sha2"), "pending", Some(&passed));
+        let failed = checks(make_pr(10, "sha2"), "failing", Some(&rerun));
+        assert_eq!(kinds(&rerun, &failed), [HubEventKind::PrCiFailed]);
+        assert_eq!(kinds(&failed, &failed), []);
+        // A new head that fails after the last one failed, its run unseen: a new failure.
+        let next_head = checks(make_pr(10, "sha3"), "failing", Some(&failed));
+        assert_eq!(kinds(&failed, &next_head), [HubEventKind::PrCiFailed]);
+        // Checks never settled: nothing.
+        let fresh = checks(make_pr(11, "sha1"), "pending", None);
+        assert_eq!(kinds(&fresh, &fresh), []);
     }
 
     #[test]
