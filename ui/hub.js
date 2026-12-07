@@ -10,8 +10,9 @@ export const PRIORITY_META = {
 
 export const LANES = ["easy", "middle", "hard", "custom"];
 
-// Background auto-sync interval for the Hub view (2 minutes): responsive for active issue/PR
-// triage while staying well within GitHub API rate limits across multiple repositories.
+// The backend's default sync interval (2 minutes, `syncIntervalSecs` in settings). The Rust
+// scheduler syncs; the page only names the interval in the Sync button's tooltip, and uses this
+// until the settings have loaded.
 export const AUTO_SYNC_INTERVAL_MS = 120_000;
 
 // Parses a comma-separated labels input into a deduplicated list of trimmed label names.
@@ -39,21 +40,6 @@ export function countItemsByKind(items) {
     else if (item.kind === "issue") issue += 1;
   }
   return { issue, pullRequest };
-}
-
-// Returns true when the Hub should trigger a background auto-sync now.
-export function shouldAutoSync({
-  shown,
-  hidden = false,
-  syncing = false,
-  repoCount = 0,
-  ghAvailable = false,
-  lastSyncedMs = 0,
-  nowMs = Date.now(),
-  intervalMs = AUTO_SYNC_INTERVAL_MS,
-}) {
-  if (!shown || hidden || syncing || repoCount <= 0 || !ghAvailable) return false;
-  return nowMs - lastSyncedMs >= intervalMs;
 }
 
 // Filters Hub items by kind ("all" | "issue" | "pullRequest"), priority ("all" | "P0".."P3"),

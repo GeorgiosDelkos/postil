@@ -1,7 +1,7 @@
 // The file list in the sidebar: the repository's files as a tree, or, while the filter has
 // text, the best fuzzy matches. ui/tree.js and ui/fuzzy.js have the rules.
 
-import { el, icon, showToast } from "./dom.js";
+import { el, icon, latestOnly, showToast } from "./dom.js";
 import { preparePaths, rank } from "./fuzzy.js";
 import { fileIcon, folderIcon } from "./icons.js";
 import { ancestors, folderCounts, visibleRows } from "./tree.js";
@@ -472,16 +472,20 @@ export function fileList({
 
   // Saves the open folders a moment after the last change: a key held on a folder, or opening
   // a file deep in the tree, changes several at once.
+  // Saves go one at a time, the latest last, so a slow save is never written after a newer one.
   let foldersTimer = null;
+  const putFolders = latestOnly(async (body) => {
+    try {
+      const response = await fetch("api/folders", { method: "PUT", body });
+      if (!response.ok) showToast(await response.text());
+    } catch (error) {
+      showToast(String(error));
+    }
+  });
   function saveFolders() {
     clearTimeout(foldersTimer);
     foldersTimer = setTimeout(() => {
-      const body = JSON.stringify({ open: [...state.expanded].sort() });
-      fetch("api/folders", { method: "PUT", body })
-        .then(async (response) => {
-          if (!response.ok) showToast(await response.text());
-        })
-        .catch((error) => showToast(String(error)));
+      putFolders(JSON.stringify({ open: [...state.expanded].sort() }));
     }, 300);
   }
 

@@ -56,12 +56,10 @@ use crate::files::{save_json, version_of};
 use crate::repo::{Checkout, Repo};
 
 /// The format version of `threads.json`. Version 2 added `lastRun` and the evicted state,
-/// version 3 `pullRequest`, version 4 `mode`; every older version is still read, version 1 as
-/// threads with no time of a last run, and versions 1 to 3 as threads that work.
-/// Version of `threads.json`.
-///
-/// Version 5 adds `isDraft` and `lastPushed` on `PullRequest`.
-/// Version 6 adds `targetRef` on `PullRequest` for pushing to an existing PR's head branch.
+/// version 3 `pullRequest`, version 4 `mode`, version 5 `isDraft` and `lastPushed` on a pull
+/// request, and version 6 its `targetRef`, the head branch a push to an existing pull request
+/// goes to. Every older version is still read, version 1 as threads with no time of a last
+/// run, and versions 1 to 3 as threads that work.
 const THREADS_VERSION: u32 = 6;
 
 /// The longest slug a branch name takes from a note, in characters. Arbitrary: long enough to
@@ -962,14 +960,15 @@ fn change(repo: &Repo, update: impl FnOnce(&mut Vec<Thread>) -> Result<()>) -> R
     let file = threads_file(repo);
     let lock_path = file.with_extension("lock");
     // Bounded wait matches `notes::lock` so a stalled process never wedges a page worker.
-    let _lock = crate::files::lock(&lock_path).map_err(|error| Error::WriteThreads {
-        path: lock_path.clone(),
-        source: match error {
-            TryLockError::WouldBlock => io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "another window is changing the threads record",
-            ),
-            TryLockError::Error(source) => source,
+    // A lock held too long is a conflict to try again (409), as for the review file.
+    let _lock = crate::files::lock(&lock_path).map_err(|error| match error {
+        TryLockError::WouldBlock => Error::RecordLocked {
+            path: lock_path.clone(),
+            seconds: crate::files::LOCK_WAIT.as_secs(),
+        },
+        TryLockError::Error(source) => Error::WriteThreads {
+            path: lock_path.clone(),
+            source,
         },
     })?;
     let mut threads = read(&file)?;
@@ -1073,6 +1072,24 @@ mod tests {
             entry("r2", "read")
         );
         assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_change_while_another_writer_holds_the_lock_is_a_conflict_and_writes_nothing() {
+        let dir = TempDir::new("thread-locked");
+        let repo = Repo::init(dir.path()).unwrap();
+        let file = threads_file(&repo);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let held = fs::File::create(file.with_extension("lock")).unwrap();
+        held.lock().unwrap();
+
+        let error = change(&repo, |_| Ok(())).unwrap_err();
+        assert!(matches!(error, Error::RecordLocked { .. }), "{error:?}");
+        assert!(!file.exists(), "nothing was written");
+
+        drop(held);
+        change(&repo, |_| Ok(())).unwrap();
+        assert!(file.exists());
     }
 
     #[test]

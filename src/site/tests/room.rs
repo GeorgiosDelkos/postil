@@ -240,6 +240,39 @@ fn short_of_space_an_idle_thread_loses_its_build_folders_then_its_worktree() {
 }
 
 #[test]
+fn short_of_space_a_thread_with_work_not_committed_keeps_its_build_folders_and_is_named() {
+    let (_repo, site, nudges, first) = written("room-floor-kept");
+    fs::create_dir_all(first.join("target")).unwrap();
+    fs::write(first.join("target/app"), "built\n").unwrap();
+    fs::write(first.join("mine.txt"), "mine\n").unwrap();
+    site.runner().unwrap().set_test_disk(TestDisk {
+        free_space: Some(Box::new(|| FLOOR - 1)),
+        ..TestDisk::default()
+    });
+    post_note(&site, "a.txt", 1, 1, "two");
+
+    send(&site, &["N2"]);
+    let failed = wait_for(&site, &nudges, "failed");
+
+    let error = failure(&failed);
+    assert!(
+        error.contains("under the 20 GB")
+            && error.contains("kept: R1 (")
+            && error.contains("mine.txt"),
+        "{error}"
+    );
+    assert_eq!(
+        fs::read_to_string(first.join("mine.txt")).unwrap(),
+        "mine\n"
+    );
+    assert!(
+        first.join("target/app").is_file(),
+        "nothing of a thread that is kept is deleted"
+    );
+    assert_eq!(thread(&site, "R1")["state"], "open");
+}
+
+#[test]
 fn a_run_in_a_worktree_on_disk_evicts_nothing_under_the_floor() {
     let (_repo, site, nudges, first) = written("room-made-floor");
     send_ended(&site, &nudges, "two", "R2");
@@ -355,4 +388,29 @@ fn opening_a_project_frees_a_clean_worktree_no_thread_names_and_keeps_one_with_w
         branch,
         "the branch is not freed with the folder"
     );
+}
+
+#[test]
+fn a_thread_another_window_is_running_in_is_kept_and_a_send_past_the_cap_is_refused() {
+    let (repo, site, nudges, first) = written("room-elsewhere");
+    site.runner().unwrap().set_test_disk(TestDisk {
+        max_worktrees: Some(1),
+        ..TestDisk::default()
+    });
+    // Another window's run holds R1's lock.
+    let lock = repo.root.join(".git/postil/threads/R1.lock");
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let held = fs::File::create(&lock).unwrap();
+    held.try_lock().unwrap();
+    post_note(&site, "a.txt", 1, 1, "two");
+
+    send(&site, &["N2"]);
+    let failed = wait_for(&site, &nudges, "failed");
+    let error = failure(&failed);
+    assert!(
+        error.contains("kept: R1 (at work in another run)"),
+        "{error}"
+    );
+    assert!(first.is_dir(), "its worktree is left as it is");
+    drop(held);
 }

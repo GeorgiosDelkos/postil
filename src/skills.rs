@@ -320,21 +320,20 @@ pub(crate) fn replace_directive(prompt: &str, new_directive: Option<&str>) -> St
 
 /// Removes an `Agent skills: ...\n\n` paragraph ONLY if it sits at the exact [`insertion_offset`]
 /// slot where Postil places it, so user notes, issue bodies, or PR diffs mentioning
-/// `Agent skills: ` are never altered.
+/// `Agent skills: ` are never altered. A prompt with no blank line had its directive put at its
+/// very start, which is checked too, when the text left after it again has no slot of its own.
 pub(crate) fn remove_directive(prompt: &str) -> String {
-    let start = insertion_offset(prompt);
-    let rest = &prompt[start..];
-    if !rest.starts_with(DIRECTIVE_PREFIX) {
-        return prompt.to_owned();
-    }
-    let Some(end_rel) = rest.find("\n\n") else {
-        return prompt.to_owned();
-    };
-    let end = start + end_rel + 2;
-    let mut out = String::with_capacity(prompt.len() - (end - start));
-    out.push_str(&prompt[..start]);
-    out.push_str(&prompt[end..]);
-    out
+    let slot = insertion_offset(prompt);
+    [slot, 0]
+        .into_iter()
+        .find_map(|start| {
+            let rest = &prompt[start..];
+            let end = start + rest.find("\n\n")? + 2;
+            let placed_here = rest.starts_with(DIRECTIVE_PREFIX)
+                && (start == slot || insertion_offset(&prompt[end..]) == 0);
+            placed_here.then(|| format!("{}{}", &prompt[..start], &prompt[end..]))
+        })
+        .unwrap_or_else(|| prompt.to_owned())
 }
 
 #[cfg(test)]
@@ -342,6 +341,20 @@ mod tests {
     use super::*;
     use crate::notes::Prompt;
     use crate::settings::TeamMemory;
+
+    #[test]
+    fn a_directive_on_a_prompt_with_no_blank_line_is_replaced_not_doubled() {
+        let first = attach_to_prompt("Fix the typo.", "Agent skills: use /a.");
+        assert_eq!(first, "Agent skills: use /a.\n\nFix the typo.");
+        assert_eq!(remove_directive(&first), "Fix the typo.");
+        let replaced = replace_directive(&first, Some("Agent skills: use /b."));
+        assert_eq!(replaced, "Agent skills: use /b.\n\nFix the typo.");
+
+        // The engineer's own words that happen to start so, in a prompt with a slot after
+        // its first paragraph, stay.
+        let own = "Agent skills: are what I mean.\n\nRole line\n\nbody";
+        assert_eq!(remove_directive(own), own);
+    }
 
     fn cmd(name: &str) -> AvailableCommand {
         AvailableCommand {

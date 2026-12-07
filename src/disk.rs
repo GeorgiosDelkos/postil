@@ -87,4 +87,12 @@ mod tests {
         assert!(free + 1_000_000_000 >= free_now, "{free} < {free_now}");
         assert!(free <= size, "{free} > {size}");
     }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_path_that_cannot_be_measured_is_an_error_not_zero_bytes_free() {
+        // No such folder: Foundation's error, never a count of 0 bytes.
+        let missing = std::env::temp_dir().join("postil-no-such-folder/inside");
+        assert!(available(&missing).is_err());
+    }
 }

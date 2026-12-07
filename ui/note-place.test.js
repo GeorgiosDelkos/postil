@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { covers, fullPlace, noteMarks, shortPlace } from "./note-place.js";
+import { covers, fullPlace, lineText, noteMarks, shortPlace } from "./note-place.js";
 
 const lines = (path, start, end) => ({ path, target: "lines", lines: { start, end } });
 const file = (path) => ({ path, target: "file" });
@@ -103,4 +103,19 @@ test("noteMarks tracks resolved state and changes its key when body or state cha
   assert.equal(resolved.resolved, true);
   assert.notEqual(open.key, edited.key);
   assert.notEqual(edited.key, resolved.key);
+});
+
+test("a line's text joins the text of its [class, text] tokens", () => {
+  assert.equal(
+    lineText([
+      ["kw", "let"],
+      ["", " x = "],
+      ["num", "1"],
+      ["", ";"],
+    ]),
+    "let x = 1;",
+  );
+  assert.equal(lineText([]), "");
+  assert.equal(lineText(undefined), "");
+  assert.equal(lineText("plain"), "");
 });

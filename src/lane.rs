@@ -176,6 +176,11 @@ fn default_priority() -> String {
 /// - `Standard` -> `Frontier` -> `Fast` -> `default_agent`
 /// - `Frontier` -> `Standard` -> `Fast` -> `default_agent`
 ///
+/// A tier with a single entry also takes the next tiers' entries, after its own: a stage that
+/// checks another prefers a different agent, even from another tier, to the same one again.
+/// The stage's `tier` is then the tier its choice came from, so a Frontier stage judged by a
+/// Standard model says Standard.
+///
 /// # Errors
 ///
 /// [`Error::BadRequest`] when no enabled agent is available in any tier or as the default agent.
@@ -188,9 +193,13 @@ pub(crate) fn resolve_stages(
     lane: Lane,
     kind: WorkKind,
 ) -> Result<Vec<ResolvedStage>> {
-    let pick = |tier: CapabilityTier, avoid: Option<&AgentChoice>| -> Result<(AgentChoice, bool)> {
+    let pick = |tier: CapabilityTier,
+                avoid: Option<&AgentChoice>|
+     -> Result<(AgentChoice, CapabilityTier, bool)> {
         let pool = tier_pool(settings, tier)?;
-        Ok(pick_from_pool(&pool, avoid))
+        let (index, diverse) = pick_from_pool(&pool, avoid);
+        let (choice, from) = pool[index].clone();
+        Ok((choice, from, diverse))
     };
 
     let make = |stage_kind: StageKind,
@@ -199,7 +208,7 @@ pub(crate) fn resolve_stages(
                 reviewer_index: usize,
                 avoid: Option<&AgentChoice>|
      -> Result<ResolvedStage> {
-        let (choice, diverse) = pick(tier, avoid)?;
+        let (choice, tier, diverse) = pick(tier, avoid)?;
         Ok(ResolvedStage {
             kind: stage_kind,
             label: stage_kind.label(kind, reviewer_index),
@@ -354,9 +363,13 @@ pub(crate) fn resolve_stages(
     }
 }
 
-/// Candidate agents for `tier`, falling back through adjacent tiers, then `reviewers`, then
-/// `default_agent`.
-fn tier_pool(settings: &Settings, tier: CapabilityTier) -> Result<Vec<AgentChoice>> {
+/// Candidate agents for `tier`, each with the tier it is in, falling back through adjacent
+/// tiers, then `default_agent`, then `reviewers` (both counted as `tier`, which they stand in
+/// for).
+fn tier_pool(
+    settings: &Settings,
+    tier: CapabilityTier,
+) -> Result<Vec<(AgentChoice, CapabilityTier)>> {
     let order = match tier {
         CapabilityTier::Fast => [
             CapabilityTier::Fast,
@@ -379,8 +392,8 @@ fn tier_pool(settings: &Settings, tier: CapabilityTier) -> Result<Vec<AgentChoic
         let choices = settings.tier_choices(candidate_tier)?;
         if !choices.is_empty() {
             for choice in choices {
-                if !pool.contains(&choice) {
-                    pool.push(choice);
+                if !pool.iter().any(|(kept, _)| *kept == choice) {
+                    pool.push((choice, candidate_tier));
                 }
             }
             // Prefer keeping primary tier choices at the front, plus add distinct fallbacks if
@@ -392,12 +405,12 @@ fn tier_pool(settings: &Settings, tier: CapabilityTier) -> Result<Vec<AgentChoic
     }
     if pool.is_empty() {
         if let Ok(default) = settings.default_agent() {
-            pool.push(default);
+            pool.push((default, tier));
         }
         if let Ok(reviewers) = settings.reviewer_choices() {
             for reviewer in reviewers {
-                if !pool.contains(&reviewer) {
-                    pool.push(reviewer);
+                if !pool.iter().any(|(kept, _)| *kept == reviewer) {
+                    pool.push((reviewer, tier));
                 }
             }
         }
@@ -410,19 +423,23 @@ fn tier_pool(settings: &Settings, tier: CapabilityTier) -> Result<Vec<AgentChoic
     Ok(pool)
 }
 
-/// Picks from `pool`, preferring a different agent name than `avoid`, then a different model,
-/// then the first entry.
-fn pick_from_pool(pool: &[AgentChoice], avoid: Option<&AgentChoice>) -> (AgentChoice, bool) {
+/// Picks from `pool`, which is never empty, preferring a different agent name than `avoid`,
+/// then a different model, then the first entry. Returns the entry's index, and whether it
+/// differs from `avoid`.
+fn pick_from_pool(
+    pool: &[(AgentChoice, CapabilityTier)],
+    avoid: Option<&AgentChoice>,
+) -> (usize, bool) {
     let Some(avoid) = avoid else {
-        return (pool[0].clone(), false);
+        return (0, false);
     };
-    if let Some(other_agent) = pool.iter().find(|c| c.name != avoid.name) {
-        return (other_agent.clone(), true);
+    if let Some(other_agent) = pool.iter().position(|(c, _)| c.name != avoid.name) {
+        return (other_agent, true);
     }
-    if let Some(other_model) = pool.iter().find(|c| c.model != avoid.model) {
-        return (other_model.clone(), true);
+    if let Some(other_model) = pool.iter().position(|(c, _)| c.model != avoid.model) {
+        return (other_model, true);
     }
-    (pool[0].clone(), false)
+    (0, false)
 }
 
 /// Heuristically classifies a model ID string into a [`CapabilityTier`] for UI suggestions.
@@ -495,6 +512,49 @@ pub(crate) fn plan_prompt(
     text
 }
 
+/// What a prompt calls each part of a [`PlanDocument`]: the same plan is the judge's to
+/// question, the implementer's to follow, and the reviewer's context.
+struct PlanLabels {
+    summary: &'static str,
+    approach: &'static str,
+    /// The line above the numbered steps; `None` for none.
+    steps: Option<&'static str>,
+    invariants: &'static str,
+    risks: &'static str,
+    tests: &'static str,
+}
+
+/// Writes `doc` under `labels`, leaving out its empty parts, then a blank line.
+fn write_plan(text: &mut String, doc: &PlanDocument, labels: &PlanLabels) {
+    writeln!(text, "{}: {}", labels.summary, doc.summary).expect("writing to String cannot fail");
+    if !doc.approach.is_empty() {
+        writeln!(text, "{}: {}", labels.approach, doc.approach)
+            .expect("writing to String cannot fail");
+    }
+    if !doc.steps.is_empty()
+        && let Some(header) = labels.steps
+    {
+        writeln!(text, "{header}").expect("writing to String cannot fail");
+    }
+    for (idx, step) in doc.steps.iter().enumerate() {
+        match &step.path {
+            Some(path) => writeln!(text, "{}. [{}] {}", idx + 1, path, step.change),
+            None => writeln!(text, "{}. {}", idx + 1, step.change),
+        }
+        .expect("writing to String cannot fail");
+    }
+    for (label, items) in [
+        (labels.invariants, &doc.invariants),
+        (labels.risks, &doc.risks),
+        (labels.tests, &doc.tests),
+    ] {
+        if !items.is_empty() {
+            writeln!(text, "{label}: {}", items.join("; ")).expect("writing to String cannot fail");
+        }
+    }
+    text.push('\n');
+}
+
 /// Builds the Stage 2 (`PlanJudge`) prompt for Hard Lane (read-only second Frontier model).
 pub(crate) fn plan_judge_prompt(
     task: &TaskContext,
@@ -512,33 +572,18 @@ pub(crate) fn plan_judge_prompt(
     }
     text.push_str("Proposed implementation plan:\n\n");
     if let Some(doc) = plan_doc {
-        writeln!(text, "Summary: {}", doc.summary).expect("writing to String cannot fail");
-        if !doc.approach.is_empty() {
-            writeln!(text, "Approach: {}", doc.approach).expect("writing to String cannot fail");
-        }
-        if !doc.steps.is_empty() {
-            text.push_str("Steps:\n");
-            for (idx, step) in doc.steps.iter().enumerate() {
-                match &step.path {
-                    Some(path) => writeln!(text, "{}. [{}] {}", idx + 1, path, step.change),
-                    None => writeln!(text, "{}. {}", idx + 1, step.change),
-                }
-                .expect("writing to String cannot fail");
-            }
-        }
-        if !doc.invariants.is_empty() {
-            writeln!(text, "Invariants: {}", doc.invariants.join("; "))
-                .expect("writing to String cannot fail");
-        }
-        if !doc.risks.is_empty() {
-            writeln!(text, "Risks: {}", doc.risks.join("; "))
-                .expect("writing to String cannot fail");
-        }
-        if !doc.tests.is_empty() {
-            writeln!(text, "Tests: {}", doc.tests.join("; "))
-                .expect("writing to String cannot fail");
-        }
-        text.push('\n');
+        write_plan(
+            &mut text,
+            doc,
+            &PlanLabels {
+                summary: "Summary",
+                approach: "Approach",
+                steps: Some("Steps:"),
+                invariants: "Invariants",
+                risks: "Risks",
+                tests: "Tests",
+            },
+        );
     } else {
         writeln!(text, "{}\n", plan_text.trim()).expect("writing to String cannot fail");
     }
@@ -585,34 +630,18 @@ pub(crate) fn issue_implement_prompt(
     }
     if let Some(doc) = inputs.plan {
         text.push_str("Approved implementation plan:\n\n");
-        writeln!(text, "Summary: {}", doc.summary).expect("writing to String cannot fail");
-        if !doc.approach.is_empty() {
-            writeln!(text, "Approach: {}", doc.approach).expect("writing to String cannot fail");
-        }
-        for (idx, step) in doc.steps.iter().enumerate() {
-            match &step.path {
-                Some(path) => writeln!(text, "{}. [{}] {}", idx + 1, path, step.change),
-                None => writeln!(text, "{}. {}", idx + 1, step.change),
-            }
-            .expect("writing to String cannot fail");
-        }
-        if !doc.invariants.is_empty() {
-            writeln!(
-                text,
-                "\nInvariants to preserve: {}",
-                doc.invariants.join("; ")
-            )
-            .expect("writing to String cannot fail");
-        }
-        if !doc.risks.is_empty() {
-            writeln!(text, "Risks to watch for: {}", doc.risks.join("; "))
-                .expect("writing to String cannot fail");
-        }
-        if !doc.tests.is_empty() {
-            writeln!(text, "Tests to cover: {}", doc.tests.join("; "))
-                .expect("writing to String cannot fail");
-        }
-        text.push('\n');
+        write_plan(
+            &mut text,
+            doc,
+            &PlanLabels {
+                summary: "Summary",
+                approach: "Approach",
+                steps: None,
+                invariants: "\nInvariants to preserve",
+                risks: "Risks to watch for",
+                tests: "Tests to cover",
+            },
+        );
     }
     if !inputs.accepted_proposals.is_empty() {
         text.push_str("Additional approved proposals from the Plan Judge to incorporate:\n\n");
@@ -676,39 +705,18 @@ pub(crate) fn pr_review_prompt(
         text.push_str(memories.as_str());
     }
     if let Some(ctx) = context_plan {
-        writeln!(text, "Architecture & risk context: {}", ctx.summary)
-            .expect("writing to String cannot fail");
-        if !ctx.approach.is_empty() {
-            writeln!(text, "Architectural impact: {}", ctx.approach)
-                .expect("writing to String cannot fail");
-        }
-        if !ctx.steps.is_empty() {
-            text.push_str("Key risk hotspots:\n");
-            for (idx, step) in ctx.steps.iter().enumerate() {
-                match &step.path {
-                    Some(path) => writeln!(text, "{}. [{}] {}", idx + 1, path, step.change),
-                    None => writeln!(text, "{}. {}", idx + 1, step.change),
-                }
-                .expect("writing to String cannot fail");
-            }
-        }
-        if !ctx.invariants.is_empty() {
-            writeln!(text, "Invariants touched: {}", ctx.invariants.join("; "))
-                .expect("writing to String cannot fail");
-        }
-        if !ctx.risks.is_empty() {
-            writeln!(text, "Key risks to inspect: {}", ctx.risks.join("; "))
-                .expect("writing to String cannot fail");
-        }
-        if !ctx.tests.is_empty() {
-            writeln!(
-                text,
-                "Critical or missing test scenarios: {}",
-                ctx.tests.join("; ")
-            )
-            .expect("writing to String cannot fail");
-        }
-        text.push('\n');
+        write_plan(
+            &mut text,
+            ctx,
+            &PlanLabels {
+                summary: "Architecture & risk context",
+                approach: "Architectural impact",
+                steps: Some("Key risk hotspots:"),
+                invariants: "Invariants touched",
+                risks: "Key risks to inspect",
+                tests: "Critical or missing test scenarios",
+            },
+        );
     }
     write_pr_diff(&mut text, task);
     text.push_str(
@@ -1041,6 +1049,31 @@ mod tests {
     }
 
     #[test]
+    fn a_stage_that_takes_another_tier_s_model_for_diversity_says_which_tier() {
+        let raw: RawSettings = serde_json::from_value(serde_json::json!({
+            "enabledAgents": ["Claude", "Codex"],
+            "agent": { "name": "Claude", "model": "opus-4.5" },
+            "modelTiers": {
+                "standard": [
+                    { "name": "Claude", "model": "sonnet-4.5" },
+                    { "name": "Codex", "model": "gpt-5-codex" }
+                ],
+                "frontier": [{ "name": "Claude", "model": "opus-4.5" }]
+            }
+        }))
+        .unwrap();
+        let settings = Settings::try_from(raw).unwrap();
+        let stages = resolve_stages(&settings, Lane::Hard, WorkKind::Issue).unwrap();
+        assert_eq!(stages[0].model.as_deref(), Some("opus-4.5"));
+        assert_eq!(stages[0].tier, CapabilityTier::Frontier);
+        // The judge prefers another agent to the same one again, and says where it came from.
+        assert_eq!(stages[1].kind, StageKind::PlanJudge);
+        assert_eq!(stages[1].agent, "Codex");
+        assert!(stages[1].diverse);
+        assert_eq!(stages[1].tier, CapabilityTier::Standard);
+    }
+
+    #[test]
     fn hard_lane_uses_distinct_frontier_models_for_plan_and_judge_and_two_reviews() {
         let settings = settings_with_tiers();
         let stages = resolve_stages(&settings, Lane::Hard, WorkKind::Issue).unwrap();
@@ -1214,6 +1247,143 @@ mod tests {
         assert!(
             pr_prompt.contains("Critical or missing test scenarios: roundtrip_stage_state_v1"),
             "{pr_prompt}"
+        );
+    }
+
+    #[test]
+    fn a_reviewer_differs_by_agent_first_then_by_model_then_takes_the_first() {
+        let choice = |name: &str, model: Option<&str>| AgentChoice {
+            name: name.to_owned(),
+            command: format!("{name} acp"),
+            model: model.map(str::to_owned),
+        };
+        let pool = |choices: &[AgentChoice]| -> Vec<(AgentChoice, CapabilityTier)> {
+            choices
+                .iter()
+                .map(|c| (c.clone(), CapabilityTier::Standard))
+                .collect()
+        };
+        let claude_a = choice("Claude", Some("a"));
+        let claude_b = choice("Claude", Some("b"));
+        let codex = choice("Codex", None);
+
+        assert_eq!(
+            pick_from_pool(&pool(std::slice::from_ref(&claude_a)), None),
+            (0, false)
+        );
+        assert_eq!(
+            pick_from_pool(
+                &pool(&[claude_a.clone(), claude_b.clone(), codex]),
+                Some(&claude_a)
+            ),
+            (2, true),
+            "another agent beats another model of the same agent"
+        );
+        assert_eq!(
+            pick_from_pool(&pool(&[claude_a.clone(), claude_b]), Some(&claude_a)),
+            (1, true)
+        );
+        assert_eq!(
+            pick_from_pool(&pool(std::slice::from_ref(&claude_a)), Some(&claude_a)),
+            (0, false),
+            "no other: the same one, said so"
+        );
+    }
+
+    #[test]
+    fn a_plan_is_written_in_full_with_its_pathless_steps_and_its_empty_parts_left_out() {
+        let full = PlanDocument {
+            summary: "S".to_owned(),
+            approach: "A".to_owned(),
+            steps: vec![
+                PlanStep {
+                    path: Some("p.rs".to_owned()),
+                    change: "one".to_owned(),
+                },
+                PlanStep {
+                    path: None,
+                    change: "two".to_owned(),
+                },
+            ],
+            invariants: vec!["i1".to_owned(), "i2".to_owned()],
+            risks: vec!["r".to_owned()],
+            tests: vec!["t".to_owned()],
+        };
+        let bare = PlanDocument {
+            summary: "S".to_owned(),
+            approach: String::new(),
+            steps: Vec::new(),
+            invariants: Vec::new(),
+            risks: Vec::new(),
+            tests: Vec::new(),
+        };
+        let task = TaskContext {
+            kind: WorkKind::Issue,
+            number: 1,
+            title: "T".to_owned(),
+            body: String::new(),
+            url: String::new(),
+            labels: Vec::new(),
+            base_branch: None,
+            head_branch: None,
+            diff: None,
+        };
+        let judge = |doc| plan_judge_prompt(&task, "x", Some(doc), &MemoryBlock::default());
+
+        assert!(
+            judge(&full).contains(
+                "Summary: S\nApproach: A\nSteps:\n1. [p.rs] one\n2. two\nInvariants: i1; i2\n\
+                 Risks: r\nTests: t\n\n"
+            ),
+            "{}",
+            judge(&full)
+        );
+        let bare_judge = judge(&bare);
+        assert!(bare_judge.contains("Summary: S\n\n"), "{bare_judge}");
+        for part in ["Approach:", "Steps:", "Invariants:", "Risks:", "Tests:"] {
+            assert!(!bare_judge.contains(part), "{part} in {bare_judge}");
+        }
+        let implement = issue_implement_prompt(
+            &task,
+            &MemoryBlock::default(),
+            &ImplementInputs {
+                plan: Some(&full),
+                accepted_proposals: &[],
+                extra_instructions: None,
+                with_team_memory_hint: false,
+            },
+        );
+        assert!(
+            implement.contains("Approach: A\n1. [p.rs] one\n2. two\n\nInvariants to preserve:"),
+            "{implement}"
+        );
+    }
+
+    #[test]
+    fn with_no_tiers_the_pool_is_the_agent_then_each_other_reviewer_once() {
+        let raw: RawSettings = serde_json::from_value(serde_json::json!({
+            "enabledAgents": ["Claude", "Codex"],
+            "agent": { "name": "Claude", "model": "opus-4.5" },
+            "reviewers": [
+                { "name": "Claude", "model": "opus-4.5" },
+                { "name": "Codex", "model": "gpt-5-codex" },
+                { "name": "Codex", "model": "gpt-5-codex" }
+            ]
+        }))
+        .unwrap();
+        let settings = Settings::try_from(raw).unwrap();
+
+        let pool = tier_pool(&settings, CapabilityTier::Frontier).unwrap();
+        let names: Vec<(&str, Option<&str>, CapabilityTier)> = pool
+            .iter()
+            .map(|(c, tier)| (c.name.as_str(), c.model.as_deref(), *tier))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("Claude", Some("opus-4.5"), CapabilityTier::Frontier),
+                ("Codex", Some("gpt-5-codex"), CapabilityTier::Frontier),
+            ]
         );
     }
 }

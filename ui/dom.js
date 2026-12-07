@@ -212,3 +212,30 @@ export function showToast(text) {
     toast.hidden = true;
   }, 5000);
 }
+
+// Wraps `send(body)` so its calls go out one at a time, in the order made, and a body that a
+// newer one replaced while it waited is never sent. Four workers answer the page
+// (docs/design.md, "Why threads"), so two saves sent together could be written in either
+// order, the older one last. `send` reports its own failures; one that throws does not stop
+// the next. The promise returned settles once every body made so far is sent.
+export function latestOnly(send) {
+  let running = null;
+  let queued = null;
+  async function drain() {
+    while (queued) {
+      const { body } = queued;
+      queued = null;
+      try {
+        await send(body);
+      } catch {
+        // `send` shows its own failure; the next body still goes.
+      }
+    }
+    running = null;
+  }
+  return (body) => {
+    queued = { body };
+    running ??= drain();
+    return running;
+  };
+}

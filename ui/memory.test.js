@@ -138,21 +138,31 @@ class FakeElement extends EventTarget {
     this.attributes.set(name, String(value));
   }
 
+  // As the DOM's: text nodes are among them here too.
+  get childNodes() {
+    return this.children;
+  }
+
   append(...items) {
     for (const item of items) {
-      if (typeof item === "string") {
-        const text = new FakeElement("#text");
-        text.textContent = item;
-        this.children.push(text);
-      } else {
-        this.children.push(item);
-      }
+      const node = typeof item === "string" ? new FakeElement("#text") : item;
+      if (typeof item === "string") node.textContent = item;
+      node.remove?.();
+      node.parentNode = this;
+      this.children.push(node);
     }
   }
 
   replaceChildren(...items) {
+    for (const child of this.children) child.parentNode = null;
     this.children = [];
     this.append(...items);
+  }
+
+  remove() {
+    if (!this.parentNode) return;
+    this.parentNode.children = this.parentNode.children.filter((child) => child !== this);
+    this.parentNode = null;
   }
 
   showModal() {
@@ -683,3 +693,38 @@ test("closing before the draft's start is answered stops the run it started", ()
       assert.ok(!asked.some((line) => line.startsWith("GET api/run?")), "nothing follows it");
     },
   ));
+
+test("fillMarkdown keeps the nodes of the blocks that did not change and redraws the rest", async () => {
+  const { fillMarkdown } = await import("./dialog-parts.js");
+  const previous = globalThis.document;
+  globalThis.document = { createElement: (tag) => new FakeElement(tag) };
+  try {
+    const view = new FakeElement("div");
+    fillMarkdown(view, "First paragraph.\n\n```rust\nfn a() {}\n```\n\nStreaming");
+    const [first, code] = view.children;
+    assert.equal(view.children.length, 3);
+
+    // The reply streams on: only its last block changes.
+    fillMarkdown(view, "First paragraph.\n\n```rust\nfn a() {}\n```\n\nStreaming more");
+    assert.equal(view.children.length, 3);
+    assert.equal(view.children[0], first, "an unchanged block keeps its node");
+    assert.equal(view.children[1], code);
+    assert.match(
+      view.children[2].textContent +
+        [...view.children[2].nodes()].map((n) => n.textContent).join(""),
+      /Streaming more/,
+    );
+
+    // An earlier block changed: it and every block after it are drawn again.
+    fillMarkdown(view, "Changed.\n\n```rust\nfn a() {}\n```");
+    assert.equal(view.children.length, 2);
+    assert.notEqual(view.children[0], first);
+
+    // Nodes moved away by someone else: the view starts over rather than reuse them.
+    view.replaceChildren();
+    fillMarkdown(view, "Changed.\n\n```rust\nfn a() {}\n```");
+    assert.equal(view.children.length, 2);
+  } finally {
+    globalThis.document = previous;
+  }
+});

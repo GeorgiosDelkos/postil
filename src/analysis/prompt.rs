@@ -56,6 +56,11 @@ pub(crate) struct AnalysisRun {
     /// or delete, so an update cannot rewrite the whole diagram. Empty for the other kinds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) nodes: Vec<NodeId>,
+    /// For an update, whether only the Architecture diagrams were asked about: a forced update
+    /// ([`plan_architecture_update`]), whose reply may not touch a Flow or User Flow diagram.
+    /// Missing (false) in a log written before it, where every update was the engineer's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) architecture_only: bool,
 }
 
 /// `POST /api/analysis`, as the page sends it.
@@ -184,6 +189,7 @@ fn record(kind: AnalysisKind, of: Option<String>) -> AnalysisRun {
         kind,
         of,
         nodes: Vec::new(),
+        architecture_only: false,
     }
 }
 
@@ -275,6 +281,7 @@ fn plan_update(repo: &Repo, request: UpdateRequest) -> Result<Plan> {
                 kind: AnalysisKind::Update,
                 of: scope.map(|id| id.to_string()),
                 nodes: outdated,
+                architecture_only: false,
             },
             title: "update analysis".to_owned(),
             prompt,
@@ -307,6 +314,7 @@ pub(super) fn plan_architecture_update(
             kind: AnalysisKind::Update,
             of: None,
             nodes: outdated,
+            architecture_only: true,
         },
         title: "update analysis".to_owned(),
     })
@@ -356,8 +364,9 @@ const DIAGRAMS: &str = "End your reply with one JSON object in a code block fenc
      responsibilities and entry points, at most 4000 characters), group (the key of the boundary \
      node drawn around it, or null) and anchors, a list of citations of the primary code entry \
      points it stands for. A citation is an object with path (relative to the repository root), \
-     lines (the first and last line, as an array of two numbers) and first (the first cited line, \
-     exactly as the file has it); for a whole file or folder give only path. Every node cites \
+     lines (the first and last line, as an array of two numbers, at most 400 lines in all) and \
+     first (the first cited line, exactly as the file has it); for a whole file or folder, or \
+     more than 400 lines, give only path. Every node cites \
      code so a reviewer can click it to dig deeper: a subsystem or user stage cites its main \
      entry point or handler, a store the code that reads and writes it, an external system the \
      code that calls it. Each edge is an object with from and to (node keys), label (the \
@@ -503,8 +512,9 @@ fn update_prompt(
          the ids of outdated nodes whose code is gone. Each edge in edges is added, with from \
          and to (node ids or new keys), label and anchor. A citation is an object with path \
          (relative to the repository root), lines (the first and last line, as an array of \
-         two numbers) and first (the first cited line, exactly as the file has it); for a \
-         whole file or folder give only path.\n\n",
+         two numbers, at most 400 lines in all) and first (the first cited line, exactly as \
+         the file has it); for a whole file or folder, or more than 400 lines, give only \
+         path.\n\n",
     );
     text.push_str(ASK_RULES);
     text

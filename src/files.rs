@@ -5,7 +5,8 @@
 //! [`save_json`]. [`version_of`] reads that field alone, so a file in a newer format is told
 //! apart before its new fields fail the parse. The recent projects, the layout and the open
 //! folders are the app's own conveniences and read through [`load_versioned`], which never
-//! fails; the settings and the notes are the engineer's and say why a file cannot be used.
+//! fails, and keeps a copy of a file it cannot parse before the next save replaces it; the
+//! settings and the notes are the engineer's and say why a file cannot be used.
 //! The review file is changed under [`lock`], on a lock file beside it, from its read to its
 //! write, so two windows cannot drop each other's changes.
 
@@ -31,8 +32,29 @@ pub(crate) enum Stored<T> {
     /// A file a newer build wrote: not read, and not to be replaced.
     Newer,
     /// No file, or one that cannot be read or parsed, or of an older version: the next save
-    /// replaces it.
+    /// replaces it. One that was read but cannot be parsed is first copied beside it
+    /// ([`unreadable_copy`]), so what it held is not lost to that save.
     Nothing,
+}
+
+/// Where [`load_versioned`] keeps a copy of `file` it could read but not parse:
+/// `<file>.unreadable`, beside it. One copy, the latest.
+pub(crate) fn unreadable_copy(file: &Path) -> PathBuf {
+    let mut name = file.as_os_str().to_owned();
+    name.push(".unreadable");
+    PathBuf::from(name)
+}
+
+/// Copies `bytes`, a file's contents that could not be parsed, to [`unreadable_copy`] and
+/// returns nothing: the copy is best effort, and its failure changes nothing for the caller.
+/// A copy that already holds these bytes is not written again, so a broken file read on every
+/// request costs one comparison.
+fn keep_unreadable(file: &Path, bytes: &[u8]) {
+    let copy = unreadable_copy(file);
+    if fs::read(&copy).is_ok_and(|kept| kept == bytes) {
+        return;
+    }
+    drop(write_atomically(&copy, bytes));
 }
 
 /// Reads `file` as a `T` when its `version` is `version`, the one this build writes.
@@ -43,17 +65,28 @@ pub(crate) fn load_versioned<T: DeserializeOwned>(file: &Path, version: u32) -> 
     // Files written by `save_json` always put `"version": <u32>` as the first key. Peeking it
     // directly lets the matching-version fast path deserialize the file in a single pass instead
     // of parsing the entire JSON twice.
+    let parse = |bytes: &[u8]| {
+        if let Ok(stored) = serde_json::from_slice(bytes) {
+            Stored::Current(stored)
+        } else {
+            keep_unreadable(file, bytes);
+            Stored::Nothing
+        }
+    };
     if let Some(stored) = peek_leading_version(&bytes)
         && stored == version
     {
-        return serde_json::from_slice(&bytes).map_or(Stored::Nothing, Stored::Current);
+        return parse(&bytes);
     }
     match version_of(&bytes) {
         Ok(stored) if stored > version => Stored::Newer,
-        Ok(stored) if stored == version => {
-            serde_json::from_slice(&bytes).map_or(Stored::Nothing, Stored::Current)
+        Ok(stored) if stored == version => parse(&bytes),
+        // An older version is replaced as intended: what it held is migrated or let go.
+        Ok(_) => Stored::Nothing,
+        Err(_) => {
+            keep_unreadable(file, &bytes);
+            Stored::Nothing
         }
-        Ok(_) | Err(_) => Stored::Nothing,
     }
 }
 
@@ -548,6 +581,29 @@ mod tests {
         ] {
             assert!(matches!(loaded(name, contents), Stored::Nothing), "{name}");
         }
+
+        // What was read but not parsed is kept beside the file; a missing or older one is not.
+        let dir = TempDir::new("files-kept");
+        let file = dir.path().join("probe.json");
+        for (contents, kept) in [
+            ("{ not json", true),
+            (r#"{"version": 2, "value": 7, "x": 1}"#, true),
+            (r#"{"version": 1, "value": 7}"#, false),
+        ] {
+            drop(fs::remove_file(unreadable_copy(&file)));
+            fs::write(&file, contents).unwrap();
+            assert!(matches!(load_versioned::<Probe>(&file, 2), Stored::Nothing));
+            let copy = fs::read_to_string(unreadable_copy(&file)).ok();
+            assert_eq!(copy.as_deref(), kept.then_some(contents), "{contents}");
+        }
+
+        // The copy is the latest broken contents: a file broken another way replaces it.
+        fs::write(&file, "{ broken again").unwrap();
+        assert!(matches!(load_versioned::<Probe>(&file, 2), Stored::Nothing));
+        assert_eq!(
+            fs::read_to_string(unreadable_copy(&file)).unwrap(),
+            "{ broken again"
+        );
 
         // A directory where the file should be: it exists, and reading it fails.
         let dir = TempDir::new("files-unreadable");

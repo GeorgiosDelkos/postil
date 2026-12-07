@@ -1446,7 +1446,8 @@ fn an_analysis_is_placed_at_a_commit() {
         assert_eq!(get(&site, &at(bad)).0, StatusCode::BAD_REQUEST, "at={bad}");
     }
     let (status, body) = get(&site, &at("0123456789abcdef0123456789abcdef01234567"));
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(body.contains("has no commit 0123456789abcdef"), "{body}");
 
     let file = site.repo().unwrap().analysis_file();
     fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -1590,7 +1591,7 @@ fn a_commit_that_changes_cited_lines_starts_an_update() {
     assert_eq!(run["agent"], "Analyst", "the Analyzer of now: {run}");
     assert_eq!(
         run["analysis"],
-        serde_json::json!({ "kind": "update", "nodes": ["D1.1"] }),
+        serde_json::json!({ "kind": "update", "nodes": ["D1.1"], "architectureOnly": true }),
         "{run}"
     );
     let prompt = prompt_of(&run);
@@ -1653,7 +1654,7 @@ fn a_new_file_starts_an_update() {
 
     assert_eq!(
         run["analysis"],
-        serde_json::json!({ "kind": "update" }),
+        serde_json::json!({ "kind": "update", "architectureOnly": true }),
         "{run}"
     );
     let prompt = prompt_of(&run);
@@ -2110,4 +2111,26 @@ fn an_update_of_one_diagram_leaves_the_forced_update_of_the_others() {
     let forced = updated(&check(&site), &head(&repo));
     let run = analyzed(&site, &nudges, &forced);
     assert!(prompt_of(&run).contains("Outdated node D1.1"), "{run}");
+}
+
+#[test]
+fn a_file_not_committed_yet_is_on_the_map_but_no_update_asks_to_place_it_until_it_is() {
+    let repo = analyzed_repo("analysis-uncommitted");
+    let (site, nudges) = run_site(&repo, "analysis");
+    let first = analyze(&site, &serde_json::json!({ "kind": "analyze" }));
+    analyzed(&site, &nudges, &first);
+    let listed = serde_json::json!({ "D1": { "files": ["tools/draft.rs"], "total": 1 } });
+
+    // The map lists a file only on the disk, but a run reads a worktree at HEAD, so it is
+    // nothing an update could place.
+    repo.write("tools/draft.rs", "fn draft() {}\n");
+    assert_eq!(get_json(&site, ANALYSIS)["unmapped"], listed);
+    let (status, body) = post(&site, UPDATE, "");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "nothing to update: {body}");
+
+    // Committed, an update asks to place it.
+    repo.commit();
+    assert_eq!(get_json(&site, ANALYSIS)["unmapped"], listed);
+    let id = analyze_update(&site, "");
+    analyzed(&site, &nudges, &id);
 }

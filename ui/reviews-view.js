@@ -6,7 +6,15 @@
 // caret position, inline note edits, PR review drafts, or scroll offsets.
 
 import { fillMarkdown } from "./dialog-parts.js";
-import { actOnSecondClick, agentLogoIcon, el, postilCheckbox, statusIcon, uiIcon } from "./dom.js";
+import {
+  actOnSecondClick,
+  agentLogoIcon,
+  el,
+  postilCheckbox,
+  showToast,
+  statusIcon,
+  uiIcon,
+} from "./dom.js";
 import { laneLabel } from "./hub.js";
 import { fullPlace } from "./note-place.js";
 import { BIG_STEP, STEP } from "./panes.js";
@@ -225,9 +233,16 @@ export function reviewsView({
         saveReviewsLayout(ui.layout);
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        window.removeEventListener("blur", onUp);
       };
       window.addEventListener("pointermove", onMove);
+      // A drag also ends when the system takes the pointer or the window loses focus
+      // (Cmd-Tab mid-drag), where no pointerup comes: otherwise the listeners and the
+      // "resizing" state would stay, and the divider follow the mouse.
       window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+      window.addEventListener("blur", onUp);
     });
     divider.addEventListener("dblclick", () => {
       ui.layout = resetReviewsPane();
@@ -1099,13 +1114,16 @@ export function reviewsView({
     st.draftComments = comments;
     ui.detailDigest = null;
     render();
+    // The comments stay in memory either way, and Submit sends them; what a failed save
+    // loses is the draft across a restart, so the engineer hears of it.
     try {
-      await fetch("api/pr/draft-comments", {
+      const response = await fetch("api/pr/draft-comments", {
         method: "POST",
         body: JSON.stringify({ number, comments }),
       });
-    } catch {
-      // Best-effort persistence; comments stay in memory.
+      if (!response.ok) throw new Error((await response.text()) || `HTTP ${response.status}`);
+    } catch (error) {
+      showToast(`The draft comments on PR #${number} were not saved: ${error?.message ?? error}`);
     }
   }
 

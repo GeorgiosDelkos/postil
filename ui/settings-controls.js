@@ -496,6 +496,12 @@ export function restoreDialogFocus(dialogEl, focusedKey) {
   if (!focusedKey) return;
   const target = dialogEl.querySelector(`[data-key="${CSS.escape(focusedKey)}"]`);
   const enabled = "button:not(:disabled), select:not(:disabled), input:not(:disabled)";
-  if (target && !target.disabled) target.focus();
-  else (target?.parentElement?.querySelector(enabled) ?? dialogEl).focus();
+  if (target && !target.disabled) {
+    target.focus();
+    // A text field redrawn while typed in keeps the caret at the end of what was typed.
+    if (target instanceof HTMLInputElement && target.type === "text") {
+      const end = target.value.length;
+      target.setSelectionRange(end, end);
+    }
+  } else (target?.parentElement?.querySelector(enabled) ?? dialogEl).focus();
 }

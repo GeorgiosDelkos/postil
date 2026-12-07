@@ -90,9 +90,24 @@ const VERSION: u32 = 6;
 /// file exists but cannot be read or accepted. A note whose own file cannot be read is not
 /// an error: its anchor is lost.
 pub(crate) fn current(repo: &Repo) -> Result<Review> {
+    Ok(current_with(repo, |_| ())?.0)
+}
+
+/// [`current`], calling `before_placing` with the notes as the review file holds them, before
+/// any source file is read to place them: what it notes of those files (a cache's stamps) is
+/// then never newer than what the placing read.
+///
+/// # Errors
+///
+/// As [`current`].
+pub(crate) fn current_with<T>(
+    repo: &Repo,
+    before_placing: impl FnOnce(&Review) -> T,
+) -> Result<(Review, T)> {
     let mut review = Review::load(&repo.review_file())?;
+    let noted = before_placing(&review);
     review.relocate(repo, HashMap::new());
-    Ok(review)
+    Ok((review, noted))
 }
 
 /// The ids of the notes, written `N1`, read from the review file as it is: no note is placed
@@ -263,7 +278,7 @@ pub(crate) fn check_new(repo: &Repo, new: NewNote) -> Result<CheckedNote> {
 /// # Errors
 ///
 /// As [`current`]; [`Error::InvalidReview`] when no note id is left; [`Error::WriteReview`]
-/// when the lock or the file cannot be written; [`Error::ReviewLocked`] when another process
+/// when the lock or the file cannot be written; [`Error::RecordLocked`] when another process
 /// holds the lock.
 pub(crate) fn save(repo: &Repo, checked: CheckedNote) -> Result<Review> {
     save_note(repo, checked, Intent::Change, NoteState::Open {})
@@ -383,7 +398,7 @@ impl CheckedNote {
 ///
 /// [`Error::BadRequest`] when `id` is not a note id, [`Error::NoSuchNote`] when no note has
 /// it, as [`current`] for reading the file, [`Error::WriteReview`] when the lock or the file
-/// cannot be written, and [`Error::ReviewLocked`] when another process holds the lock.
+/// cannot be written, and [`Error::RecordLocked`] when another process holds the lock.
 pub(crate) fn delete(repo: &Repo, id: &str) -> Result<Review> {
     change_notes(repo, id, |notes, index| drop(notes.remove(index)))
 }
@@ -612,9 +627,11 @@ impl Prompt {
     }
 }
 
-/// Marks the notes `ids` sent in `run` and saves. The mark comes when the agent takes the
-/// turn, which can be seconds after the send. A note deleted meanwhile is skipped: the run it
-/// went to is under way, and the engineer removed it. A note resolved meanwhile stays
+/// Marks the notes `ids` sent in `run`, whose prompt is `prompt`, and saves. The mark comes
+/// when the agent takes the turn, which can be seconds after the send. A note deleted
+/// meanwhile is skipped: the run it went to is under way, and the engineer removed it. So is
+/// a note the prompt does not quote by its id and path: a new note that took a deleted one's
+/// id (ids follow the highest one there is) was never sent. A note resolved meanwhile stays
 /// resolved, the engineer's word being later than the send, and records `run`: the agent did
 /// get it, so its dialog shows this run and a reopen makes it sent in this run.
 ///
@@ -622,16 +639,18 @@ impl Prompt {
 ///
 /// As [`current`]; [`Error::BadRequest`] when `ids` is empty, repeats an id, or holds
 /// something that is not a note id; [`Error::WriteReview`] when the lock or the file
-/// cannot be written; [`Error::ReviewLocked`] when another process holds the lock.
-pub(crate) fn mark_sent(repo: &Repo, ids: &[String], run: &str) -> Result<()> {
+/// cannot be written; [`Error::RecordLocked`] when another process holds the lock.
+pub(crate) fn mark_sent(repo: &Repo, ids: &[String], run: &str, prompt: &str) -> Result<()> {
     let wanted = parse_ids(ids)?;
     let file = repo.review_file();
     let _lock = lock(&file)?;
     let mut review = current(repo)?;
+    // As `Note::quote` heads each note: its id, then its place, which starts with its path.
+    let quoted = |note: &Note| prompt.contains(&format!("\n[{}] {}", note.id, note.path));
     for note in review
         .notes
         .iter_mut()
-        .filter(|note| wanted.contains(&note.id))
+        .filter(|note| wanted.contains(&note.id) && quoted(note))
     {
         match &mut note.state {
             NoteState::Resolved { run: last } => *last = Some(run.to_owned()),
@@ -1051,7 +1070,7 @@ fn matches_at_range(text: &str, snippet: &str, range: LineRange) -> bool {
 fn lock(review_file: &Path) -> Result<File> {
     let path = review_file.with_extension("lock");
     files::lock(&path).map_err(|error| match error {
-        TryLockError::WouldBlock => Error::ReviewLocked {
+        TryLockError::WouldBlock => Error::RecordLocked {
             path,
             seconds: files::LOCK_WAIT.as_secs(),
         },

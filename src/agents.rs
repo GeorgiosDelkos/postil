@@ -84,15 +84,6 @@ pub(crate) struct AgentChoice {
 /// come, and the settings must not hang on it.
 const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The search path, found on a background thread. Asking the login shell takes up to a
-/// second (more with a slow start-up file), and the thread that serves the settings answers
-/// every page request one at a time, so none should wait behind it.
-///
-/// The first scan starts when the path is first asked for, so a launch that never opens the
-/// settings never runs the engineer's start-up files; another starts on every
-/// [`Scanner::rescan`]. While the latest scan runs, [`Scanner::path`] is `None` and the page
-/// asks again shortly. An older scan that finishes after a newer one started is dropped, so
-/// a rescan always shows its own result.
 /// Result of looking up a program on [`Scanner`]'s cached search path.
 #[derive(Debug, Clone)]
 pub(crate) enum ProgramLookup {
@@ -112,6 +103,15 @@ struct ScanState {
     programs: HashMap<String, Option<PathBuf>>,
 }
 
+/// The search path, found on a background thread. Asking the login shell takes up to a
+/// second (more with a slow start-up file), and the thread that serves the settings answers
+/// every page request one at a time, so none should wait behind it.
+///
+/// The first scan starts when the path is first asked for, so a launch that never opens the
+/// settings never runs the engineer's start-up files; another starts on every
+/// [`Scanner::rescan`]. While the latest scan runs, [`Scanner::path`] is `None` and the page
+/// asks again shortly. An older scan that finishes after a newer one started is dropped, so
+/// a rescan always shows its own result.
 #[derive(Clone)]
 pub(crate) struct Scanner {
     find: Arc<dyn Fn() -> OsString + Send + Sync>,

@@ -87,6 +87,9 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     settingUp: false,
     // Inline hippius-mem paid S3 upgrade or invite-bundle form: null | { kind: "s3", ... } | { kind: "join", bundle }
     memoryForm: null,
+    // The Autopilot label being typed, until its change saves it; null when none is. Kept
+    // here so a redraw meanwhile (a model report, a poll) does not drop it.
+    implLabelDraft: null,
     pollTimer: null,
   };
 
@@ -677,11 +680,16 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
 
     const implLabelInput = el("input", "field");
     implLabelInput.type = "text";
-    implLabelInput.value = ap.autoImplementLabel ?? "";
+    implLabelInput.dataset.key = "autopilot-impl-label";
+    implLabelInput.value = ui.implLabelDraft ?? ap.autoImplementLabel ?? "";
     implLabelInput.placeholder = "e.g. postil:auto (empty = off)";
     implLabelInput.disabled = locked() || !ap.enabled;
+    implLabelInput.addEventListener("input", () => {
+      ui.implLabelDraft = implLabelInput.value;
+    });
     implLabelInput.addEventListener("change", () => {
       const trimmed = implLabelInput.value.trim();
+      ui.implLabelDraft = null;
       patch({ autoImplementLabel: trimmed || null });
     });
 
@@ -1024,6 +1032,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     models.reset();
     ui.form = null;
     ui.memoryForm = null;
+    ui.implLabelDraft = null;
     ui.confirmReset = false;
   });
   // A click on the backdrop lands on the dialog element itself, outside its panel.

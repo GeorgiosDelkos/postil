@@ -13,6 +13,10 @@ const RUNS_DIVIDER_WIDTH = 8;
 // Cap eager historical fetches to stay safely below `runStore`'s `MAX_OTHERS` (40) LRU limit.
 export const MAX_OVERVIEW_RUNS = 36;
 
+// How far back the overview follows one thread's follow-ups to find its first run.
+// Arbitrary: past any thread an engineer follows by hand.
+const MAX_CHAIN_STEPS = 64;
+
 const clamp = (value, [min, max]) => Math.min(Math.max(value, min), max);
 
 export function fitRunsPanes(layout, totalWidth) {
@@ -108,9 +112,11 @@ export function collectRunThreads({
   };
   for (const live of liveRuns) includeRoot(liveThread?.(live.id));
   const initialCount = candidates.length;
+  // Each chain is walked back to its first run, a bounded number of steps: a thread of
+  // hundreds of follow-ups reads no more than that many runs for one draw.
   for (let i = 0; i < initialCount; i += 1) {
     let cur = byId(candidates[i]);
-    while (cur?.followUp?.of) {
+    for (let steps = 0; cur?.followUp?.of && steps < MAX_CHAIN_STEPS; steps += 1) {
       includeRoot(cur.followUp.of);
       cur = byId(cur.followUp.of);
     }

@@ -87,6 +87,21 @@ struct Opening {
     lock: File,
 }
 
+/// How a Fix CI follow-up's text starts; the pull request's URL follows.
+const FIX_CI_OPENER: &str = "CI checks failed on pull request ";
+
+/// How an Address comments follow-up's text starts; the comments follow.
+const ADDRESS_COMMENTS_OPENER: &str = "Address the following GitHub pull request review comments. \
+     Make the requested fixes (or explain clearly if a comment should not be applied) and verify \
+     your changes:\n\n";
+
+/// Whether a follow-up's `text` is one Postil wrote (Fix CI, Address comments), and so carries
+/// an engineering standards block of Postil's, rather than the engineer's own words, which are
+/// never altered.
+pub(super) fn written_by_postil(text: &str) -> bool {
+    text.starts_with(FIX_CI_OPENER) || text.starts_with(ADDRESS_COMMENTS_OPENER)
+}
+
 impl Runner {
     /// Thread `id`'s record, with what this window is doing about its pull request; `None` for
     /// a run from before threads had worktrees.
@@ -503,7 +518,7 @@ impl Runner {
             ));
         }
 
-        let mut prompt = format!("CI checks failed on pull request {}:\n\n", pull.url);
+        let mut prompt = format!("{FIX_CI_OPENER}{}:\n\n", pull.url);
         let mut seen_runs = std::collections::HashSet::new();
         for check in &failing {
             prompt.push_str(&format!(
@@ -523,9 +538,12 @@ impl Runner {
                     github::run_failed_log(&program, self.repo.root(), &search_path, &run_id)
                 && !log.trim().is_empty()
             {
+                // A log can hold a fence of its own (a test printing Markdown): one longer than
+                // any in it keeps the rest of the prompt out of the quote.
+                let log = log.trim();
+                let fence = standards::fence_for(log);
                 prompt.push_str(&format!(
-                    "\nFailed log for run `{run_id}`:\n```text\n{}\n```\n\n",
-                    log.trim()
+                    "\nFailed log for run `{run_id}`:\n{fence}text\n{log}\n{fence}\n\n"
                 ));
             }
         }
@@ -556,10 +574,7 @@ impl Runner {
                 "select at least one PR comment to address".to_owned(),
             ));
         }
-        let mut prompt = String::from(
-            "Address the following GitHub pull request review comments. Make the requested fixes \
-             (or explain clearly if a comment should not be applied) and verify your changes:\n\n",
-        );
+        let mut prompt = String::from(ADDRESS_COMMENTS_OPENER);
         for (idx, c) in comments.iter().enumerate() {
             let loc = match (&c.path, c.line) {
                 (Some(path), Some(line)) => format!(" ({path}:{line})"),
@@ -672,5 +687,29 @@ impl Runner {
             }
         }
         (self.notify)();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::standards::{RepoGuidance, Role, attach_to_prompt, remove_block};
+
+    #[test]
+    fn only_postil_s_own_follow_ups_lose_their_standards_block_in_the_thread_so_far() {
+        let guidance = RepoGuidance::discover(std::path::Path::new("/nonexistent"));
+        let fix_ci = attach_to_prompt(
+            &format!("{FIX_CI_OPENER}https://github.com/o/r/pull/1:\n\n- build\n"),
+            Role::FixCi,
+            &guidance,
+        );
+        assert!(written_by_postil(&fix_ci));
+        assert!(!remove_block(&fix_ci).contains("Engineering standards:"));
+        let address = format!("{ADDRESS_COMMENTS_OPENER}1. **@ann**:\nrename it\n\n");
+        assert!(written_by_postil(&address));
+
+        // The engineer's own follow-up, whatever it says, is theirs.
+        let own = "Fix X.\n\nEngineering standards:\n- keep Y\n\nThanks";
+        assert!(!written_by_postil(own));
     }
 }

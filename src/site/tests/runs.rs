@@ -452,6 +452,22 @@ fn any_run_can_be_read_by_its_id_in_this_window_and_from_disk_in_another() {
     // Another window has run nothing: it reads the logs.
     let (other, _) = run_site(&repo, "plain");
     assert_eq!(get_json(&other, &format!("{RUN}?id=R1")), first);
+    // Its latest run is read once and kept while no log changed: a log that cannot be read
+    // now, but has the same length and time (`chmod` changes neither), is not read again.
+    assert_eq!(get_json(&other, RUN), second);
+    let latest = repo.root.join(".git/postil/runs/R2.jsonl");
+    let mode = |mode| {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&latest, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o000);
+    let (status, body) = get(&other, RUN);
+    mode(0o644);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+        second
+    );
 
     let (status, body) = get(&site, &format!("{RUN}?id=R3"));
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
@@ -2678,6 +2694,52 @@ fn opening_during_a_run_keeps_it_for_the_same_project_and_asks_first_for_another
 }
 
 #[test]
+fn opening_another_project_can_keep_a_run_going_in_the_background_and_come_back_to_it() {
+    let repo = TempRepo::new("run-open-keep");
+    let other = TempRepo::new("run-open-keep-other");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "ask");
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    let waiting = wait_for(&site, &nudges, "waiting");
+    let runner = site.runner().unwrap();
+
+    let keep = serde_json::json!({ "path": other.root, "keepBackground": true }).to_string();
+    let (status, body) = post(&site, "postil://localhost/api/open", &keep);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        get_json(&site, "postil://localhost/api/repo")["root"],
+        site_root(&other.root)
+    );
+    assert_eq!(get(&site, RUN).1, "null", "the new project has no run");
+    assert!(
+        runner.busy(),
+        "the run goes on, its agent still waiting for an answer"
+    );
+
+    // Back to the first project: the same runner, and the run where it was.
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/open",
+        &open_request(&repo.root),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(Arc::ptr_eq(&site.runner().unwrap(), &runner));
+    assert_eq!(get_json(&site, RUN)["status"], "waiting");
+    let request = first_of_kind(&waiting, "question")["request"].clone();
+    let content = serde_json::json!({ "question_0": "Yes" });
+    let body = serde_json::json!({ "run": waiting["id"], "request": request, "content": content })
+        .to_string();
+    let (status, body) = post(&site, &format!("{RUN}/question"), &body);
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the agent that asked is still there: {body}"
+    );
+    wait_for(&site, &nudges, "ended");
+}
+
+#[test]
 fn a_review_between_stages_holds_the_project_and_one_that_failed_to_start_does_not() {
     let repo = TempRepo::new("run-open-review");
     let other = TempRepo::new("run-open-review-other");
@@ -3416,4 +3478,31 @@ fn a_model_the_agent_does_not_offer_fails_the_run_before_any_prompt() {
          (configured: \"pro\")"
     );
     assert_eq!(states(&site), [serde_json::json!({ "kind": "open" })]);
+}
+
+#[test]
+fn the_newest_log_is_read_again_when_it_grows_or_a_newer_one_comes() {
+    let repo = TempRepo::new("run-latest-cache");
+    let runs = repo.root.join(".git/postil/runs");
+    fs::create_dir_all(&runs).unwrap();
+    fs::write(runs.join("R2.jsonl"), format!("{}\n", header("R2"))).unwrap();
+    let site = repo.site();
+
+    let first = get_json(&site, RUN);
+    assert_eq!(
+        (first["id"].as_str(), first["total"].as_u64()),
+        (Some("R2"), Some(0))
+    );
+    assert_eq!(get_json(&site, RUN), first, "unchanged: the same answer");
+
+    // Another window's run writes on.
+    let mut log = fs::OpenOptions::new()
+        .append(true)
+        .open(runs.join("R2.jsonl"))
+        .unwrap();
+    std::io::Write::write_all(&mut log, b"{\"kind\":\"started\"}\n").unwrap();
+    assert_eq!(get_json(&site, RUN)["total"], 1);
+
+    fs::write(runs.join("R4.jsonl"), format!("{}\n", header("R4"))).unwrap();
+    assert_eq!(get_json(&site, RUN)["id"], "R4");
 }

@@ -1,10 +1,12 @@
 //! Role-tailored engineering standards and repository guidance discovery for agent prompts.
 //!
-//! Every coding agent Postil launches — regardless of vendor or built-in slash skills — receives
-//! a concise, role-specific engineering standards block covering clean code, proper data
-//! structures, invariant preservation, and thorough testing/verification, plus pointers to any
-//! repository-level engineering docs (`AGENTS.md`, `CLAUDE.md`, `docs/design.md`, etc.) and
-//! optional custom rules in `.postil/rules.md`.
+//! Every agent run that writes or judges code (a run of notes, a pipeline stage, a review's
+//! proposals and judge, a CI fix, a pass over review comments), whatever the agent's vendor or
+//! built-in slash skills, receives a concise, role-specific engineering standards block
+//! covering clean code, proper data structures, invariant preservation, and thorough
+//! testing/verification, plus pointers to any repository-level engineering docs (`AGENTS.md`,
+//! `CLAUDE.md`, `docs/design.md`, etc.) and optional custom rules in `.postil/rules.md`.
+//! Analysis runs, which only read the code and draw diagrams, get no block.
 //!
 //! The block is placed right after the fixed prompt header (and any `Agent skills:` directive)
 //! so `Prompt::for_memory`, `skills::replace_directive`, `notes_asked`, `review::context`, and
@@ -128,7 +130,7 @@ impl RepoGuidance {
             .copied()
             .filter(|rel| root.join(rel).is_file())
             .collect();
-        let custom_rules = read_custom_rules(&root.join(CUSTOM_RULES_PATH));
+        let custom_rules = rules_file(root).and_then(|path| read_custom_rules(&path));
         Self {
             docs,
             quality_configs,
@@ -140,6 +142,16 @@ impl RepoGuidance {
     pub(crate) fn is_empty(&self) -> bool {
         self.docs.is_empty() && self.quality_configs.is_empty() && self.custom_rules.is_none()
     }
+}
+
+/// The real path of `.postil/rules.md` under `root`, when it is a regular file inside the
+/// repository. Not a FIFO or a device, whose `open` can block for good (and discovery runs
+/// with the runner's slots held); not a link out of the repository, which would put a file
+/// from elsewhere on the disk, `~/.aws/credentials` say, into the prompt.
+fn rules_file(root: &Path) -> Option<std::path::PathBuf> {
+    let real = std::fs::canonicalize(root.join(CUSTOM_RULES_PATH)).ok()?;
+    let inside = std::fs::canonicalize(root).is_ok_and(|root| real.starts_with(root));
+    (inside && std::fs::metadata(&real).is_ok_and(|meta| meta.is_file())).then_some(real)
 }
 
 /// Reads at most [`MAX_CUSTOM_RULES_BYTES`] + 1 bytes from `.postil/rules.md` and caps the
@@ -178,6 +190,12 @@ fn read_custom_rules(path: &Path) -> Option<String> {
 /// Returns the length of the longest contiguous run of backticks in `text`.
 fn longest_backtick_run(text: &str) -> usize {
     text.split(|c| c != '`').map(str::len).max().unwrap_or(0)
+}
+
+/// A Markdown code fence that `text` cannot close: one backtick longer than its longest run,
+/// and at least three.
+pub(crate) fn fence_for(text: &str) -> String {
+    "`".repeat(longest_backtick_run(text).max(2) + 1)
 }
 
 /// Returns the core engineering rules bullets for `role`.
@@ -274,7 +292,7 @@ pub(crate) fn render(role: Role, guidance: &RepoGuidance) -> String {
         .expect("writing to String cannot fail");
     }
     if let Some(rules) = &guidance.custom_rules {
-        let fence = "`".repeat(longest_backtick_run(rules).max(2) + 1);
+        let fence = fence_for(rules);
         write!(out, "\n{CUSTOM_RULES_HEADER}{fence}\n{rules}\n{fence}\n")
             .expect("writing to String cannot fail");
     }
@@ -424,6 +442,40 @@ mod tests {
         // Invalid UTF-8 bytes are rejected cleanly rather than panicking.
         fs::write(dir.path().join(".postil/rules.md"), [0xFF, 0xFE, b'a']).unwrap();
         assert!(RepoGuidance::discover(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn rules_that_are_a_fifo_a_folder_or_a_link_out_of_the_repository_are_skipped() {
+        let dir = TempDir::new("standards-rules-kinds");
+        let repo = dir.path().join("repo");
+        fs::create_dir_all(repo.join(".postil")).unwrap();
+        let rules = repo.join(".postil/rules.md");
+
+        // Opened, a FIFO with no writer would block discovery for good.
+        crate::testing::make_fifo(&rules);
+        assert!(RepoGuidance::discover(&repo).is_empty());
+        fs::remove_file(&rules).unwrap();
+
+        fs::create_dir(&rules).unwrap();
+        assert!(RepoGuidance::discover(&repo).is_empty());
+        fs::remove_dir(&rules).unwrap();
+
+        let secret = dir.path().join("secret.txt");
+        fs::write(&secret, "token=hunter2\n").unwrap();
+        std::os::unix::fs::symlink(&secret, &rules).unwrap();
+        assert!(
+            RepoGuidance::discover(&repo).is_empty(),
+            "a link out is not read"
+        );
+        fs::remove_file(&rules).unwrap();
+
+        // A link that stays inside the repository is fine.
+        fs::write(repo.join("RULES.md"), "Shared rule.\n").unwrap();
+        std::os::unix::fs::symlink("../RULES.md", &rules).unwrap();
+        assert_eq!(
+            RepoGuidance::discover(&repo).custom_rules.as_deref(),
+            Some("Shared rule.")
+        );
     }
 
     #[test]

@@ -97,6 +97,11 @@ export function runDialog({
     following = null;
     streamed = [];
   });
+  // Escape and the close button keep a follow-up being written, as quitting does: the box
+  // says why, and Clear or Send lets the dialog go.
+  detailEl.addEventListener("cancel", (event) => {
+    if (holdDraft("closing")) event.preventDefault();
+  });
   detailEl.addEventListener("keydown", (event) => {
     if (detail?.kind !== "step" || event.metaKey || event.altKey || event.ctrlKey) return;
     if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
@@ -235,7 +240,9 @@ export function runDialog({
     const head = el("header", "note-dialog-header");
     const heading = el("h2", "note-dialog-title", title);
     heading.id = "run-detail-title";
-    const close = closeButton(() => detailEl.close());
+    const close = closeButton(() => {
+      if (!holdDraft("closing")) detailEl.close();
+    });
     const right = el("span", "note-dialog-actions");
     right.append(...actions, close);
     head.append(...(icon ? [icon] : []), heading, el("span", "note-dialog-where", extra), right);

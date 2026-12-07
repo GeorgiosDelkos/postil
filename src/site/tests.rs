@@ -11,6 +11,7 @@ mod hub;
 mod memory;
 mod notes;
 mod page_e2e;
+mod pipeline;
 mod projects;
 mod pull;
 mod room;

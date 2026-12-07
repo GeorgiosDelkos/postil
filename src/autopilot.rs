@@ -58,6 +58,13 @@ pub(crate) enum AutopilotOutcome {
     Failed,
 }
 
+impl AutopilotOutcome {
+    /// Whether the plan waits in the pending queue for a slot or quota window.
+    pub(crate) fn is_deferral(self) -> bool {
+        matches!(self, Self::DeferredQuota | Self::DeferredConcurrency)
+    }
+}
+
 /// One persisted entry in the Autopilot activity & deduplication ledger.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -95,6 +102,14 @@ pub(crate) struct PendingAutopilot {
     pub(crate) plan: AutopilotPlan,
 }
 
+/// Whether a deferred plan still applies to `now`, the Hub's current copy of its item: the same
+/// revision, and for a CI fix, checks that still fail (a rerun can pass with no new commit).
+pub(crate) fn pending_still_applies(pending: &PendingAutopilot, now: &HubItem) -> bool {
+    now.revision == pending.item.revision
+        && (pending.plan.rule != AutopilotRule::FixFailingCi
+            || now.checks_state.as_deref() == Some("failing"))
+}
+
 /// Concrete pipeline launch planned by [`evaluate_event`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AutopilotPlan {
@@ -128,8 +143,14 @@ enum GhUserCache {
     #[default]
     Unchecked,
     Found(String),
-    Unavailable,
+    /// The lookup failed at this instant (offline, not signed in yet); retried after
+    /// [`GH_USER_RETRY`].
+    Unavailable(std::time::Instant),
 }
+
+/// How long a failed `gh` user lookup stands before it is tried again, so starting offline or
+/// before `gh auth login` does not skip "my failing CI" until the app restarts.
+const GH_USER_RETRY: std::time::Duration = std::time::Duration::from_mins(5);
 
 /// Details recorded for one Autopilot evaluation in [`AutopilotManager::record`].
 pub(crate) struct AutopilotRecord {
@@ -203,9 +224,28 @@ impl AutopilotManager {
     }
 
     /// Appends an entry (newest first), caps to [`MAX_HISTORY_ENTRIES`], and persists to disk.
+    /// A deferral that repeats the latest entry for the same item, revision and rule is not
+    /// recorded again: a plan retried on every scheduler tick would otherwise fill the capped
+    /// history with copies and evict the `Launched` entries [`Self::has_launched_revision`]
+    /// reads.
     pub(crate) fn record(&self, item: &HubItem, rec: AutopilotRecord) {
         let now = now_secs();
         let mut state = lock(&self.state);
+        if rec.outcome.is_deferral()
+            && state
+                .entries
+                .iter()
+                .find(|e| {
+                    e.rule == rec.rule
+                        && e.repo_path == item.repo_path
+                        && e.kind == item.kind
+                        && e.number == item.number
+                        && e.revision == item.revision
+                })
+                .is_some_and(|latest| latest.outcome == rec.outcome)
+        {
+            return;
+        }
         state.seq = state.seq.saturating_add(1);
         let entry = AutopilotEntry {
             id: format!("ap-{now}-{}", state.seq),
@@ -256,6 +296,11 @@ impl AutopilotManager {
         state.pending.push(PendingAutopilot { item, plan });
     }
 
+    /// Whether any deferred plan waits in the queue.
+    pub(crate) fn has_pending(&self) -> bool {
+        !lock(&self.state).pending.is_empty()
+    }
+
     /// Drains all currently queued deferred plans so the caller can attempt to launch them.
     pub(crate) fn take_pending(&self) -> Vec<PendingAutopilot> {
         std::mem::take(&mut lock(&self.state).pending)
@@ -276,15 +321,15 @@ impl AutopilotManager {
     pub(crate) fn cached_gh_user(&self, agents: &Scanner, repo_dir: &Path) -> Option<String> {
         match &lock(&self.state).gh_user {
             GhUserCache::Found(login) => return Some(login.clone()),
-            GhUserCache::Unavailable => return None,
-            GhUserCache::Unchecked => {}
+            GhUserCache::Unavailable(at) if at.elapsed() < GH_USER_RETRY => return None,
+            GhUserCache::Unavailable(_) | GhUserCache::Unchecked => {}
         }
         let search_path = agents.wait();
         let login = agents::find_program("gh", &search_path)
             .and_then(|gh| github::current_user(&gh, repo_dir, &search_path));
         lock(&self.state).gh_user = match &login {
             Some(name) => GhUserCache::Found(name.clone()),
-            None => GhUserCache::Unavailable,
+            None => GhUserCache::Unavailable(std::time::Instant::now()),
         };
         login
     }
@@ -446,22 +491,10 @@ pub(crate) fn fetch_ci_failure_excerpt_sync(
     {
         return Some(cached);
     }
-    let head_oid = item.head_oid.as_deref()?;
-    let run_id = item
-        .checks
-        .iter()
-        .filter(|c| c.is_failing())
-        .find_map(|c| github::extract_actions_run_id(&c.details_url))?;
+    let target = CiTarget::of(item)?;
     let search_path = agents.wait();
     let gh = agents::find_program("gh", &search_path)?;
-    let raw =
-        github::run_failed_log(&gh, Path::new(&item.repo_path), &search_path, &run_id).ok()?;
-    let excerpt = compact_ci_excerpt(&raw);
-    if excerpt.is_empty() {
-        return None;
-    }
-    hub.set_ci_failure_excerpt(&item.repo_path, item.number, head_oid, excerpt.clone());
-    Some(excerpt)
+    target.fetch_and_cache(&gh, &search_path, hub)
 }
 
 /// Spawns a background worker to pre-fetch the failed GitHub Actions log tail for any newly
@@ -472,23 +505,19 @@ pub(crate) fn prefetch_ci_failures(
     events: &[HubEvent],
     items: &[HubItem],
 ) {
-    let targets: Vec<(String, u64, String, String)> = events
+    let targets: Vec<CiTarget> = events
         .iter()
         .filter(|ev| ev.event_kind == HubEventKind::PrCiFailed)
         .filter_map(|ev| {
-            let item = items
-                .iter()
-                .find(|i| i.kind == WorkKind::PullRequest && i.number == ev.number)?;
+            let item = items.iter().find(|i| {
+                i.kind == WorkKind::PullRequest
+                    && i.number == ev.number
+                    && i.repo_path == ev.repo_path
+            })?;
             if item.ci_failure_excerpt.is_some() {
                 return None;
             }
-            let head_oid = item.head_oid.as_deref()?.to_owned();
-            let run_id = item
-                .checks
-                .iter()
-                .filter(|c| c.is_failing())
-                .find_map(|c| github::extract_actions_run_id(&c.details_url))?;
-            Some((item.repo_path.clone(), item.number, head_oid, run_id))
+            CiTarget::of(item)
         })
         .collect();
 
@@ -504,18 +533,60 @@ pub(crate) fn prefetch_ci_failures(
                 let Some(gh) = agents::find_program("gh", &search_path) else {
                     return;
                 };
-                for (repo_path, number, head_oid, run_id) in targets {
-                    if let Ok(raw) =
-                        github::run_failed_log(&gh, Path::new(&repo_path), &search_path, &run_id)
-                    {
-                        let excerpt = compact_ci_excerpt(&raw);
-                        if !excerpt.is_empty() {
-                            hub.set_ci_failure_excerpt(&repo_path, number, &head_oid, excerpt);
-                        }
-                    }
+                for target in targets {
+                    target.fetch_and_cache(&gh, &search_path, &hub);
                 }
             }),
     );
+}
+
+/// A failing pull request's CI run whose log explains the failure, at the head it ran on.
+struct CiTarget {
+    repo_path: String,
+    number: u64,
+    head_oid: String,
+    run_id: String,
+}
+
+impl CiTarget {
+    /// `item`'s first failing check that links to a GitHub Actions run. `None` when `item` has
+    /// no head, or no failing check is an Actions run (a third-party status, for one).
+    fn of(item: &HubItem) -> Option<Self> {
+        let run_id = item
+            .checks
+            .iter()
+            .filter(|c| c.is_failing())
+            .find_map(|c| github::extract_actions_run_id(&c.details_url))?;
+        Some(Self {
+            repo_path: item.repo_path.clone(),
+            number: item.number,
+            head_oid: item.head_oid.clone()?,
+            run_id,
+        })
+    }
+
+    /// Fetches the failed jobs' log, keeps its tail, and stores it on the pull request while
+    /// that is still at the same head. `None` when `gh` fails or the log has no lines.
+    fn fetch_and_cache(
+        &self,
+        gh: &Path,
+        search_path: &std::ffi::OsStr,
+        hub: &HubManager,
+    ) -> Option<String> {
+        let raw = github::run_failed_log(gh, Path::new(&self.repo_path), search_path, &self.run_id)
+            .ok()?;
+        let excerpt = compact_ci_excerpt(&raw);
+        if excerpt.is_empty() {
+            return None;
+        }
+        hub.set_ci_failure_excerpt(
+            &self.repo_path,
+            self.number,
+            &self.head_oid,
+            excerpt.clone(),
+        );
+        Some(excerpt)
+    }
 }
 
 fn compact_ci_excerpt(raw: &str) -> String {
@@ -531,8 +602,16 @@ fn compact_ci_excerpt(raw: &str) -> String {
 
 /// Sends a single batched native macOS desktop notification for `events` matching `level`.
 pub(crate) fn notify_events(events: &[HubEvent], level: NotificationLevel) {
+    if let Some((title, body)) = notification_for(events, level) {
+        send_native_notification(&title, &body);
+    }
+}
+
+/// The title and body of the one notification `events` make at `level`, if any: the first
+/// matching event's words, and a count in the title when more than one matches.
+fn notification_for(events: &[HubEvent], level: NotificationLevel) -> Option<(String, String)> {
     if level == NotificationLevel::Off || events.is_empty() {
-        return;
+        return None;
     }
     let matching: Vec<&HubEvent> = events
         .iter()
@@ -542,17 +621,14 @@ pub(crate) fn notify_events(events: &[HubEvent], level: NotificationLevel) {
             NotificationLevel::All => true,
         })
         .collect();
-    if matching.is_empty() {
-        return;
-    }
-    let first = matching[0];
+    let first = *matching.first()?;
     let title = if matching.len() == 1 {
         format!("Postil · {}", first.repo_name)
     } else {
         format!("Postil · {} updates", matching.len())
     };
     let body = format!("{} (#{} {})", first.summary, first.number, first.title);
-    send_native_notification(&title, &body);
+    Some((title, body))
 }
 
 #[cfg(all(target_os = "macos", not(test)))]
@@ -803,6 +879,148 @@ mod tests {
         ));
     }
 
+    fn launched(mgr: &AutopilotManager, item: &HubItem, outcome: AutopilotOutcome) {
+        mgr.record(
+            item,
+            AutopilotRecord {
+                rule: AutopilotRule::ReviewPr,
+                outcome,
+                detail: String::new(),
+                pipeline_id: None,
+            },
+        );
+    }
+
+    #[test]
+    fn a_ci_excerpt_keeps_the_last_lines_and_bytes_on_a_character_boundary() {
+        let raw = (1..=60).fold(String::new(), |mut raw, n| {
+            raw.push_str(&format!("line {n}\n\n"));
+            raw
+        });
+        let excerpt = compact_ci_excerpt(&raw);
+        assert!(excerpt.starts_with("line 21\n"), "{excerpt}");
+        assert!(excerpt.ends_with("line 60"), "{excerpt}");
+        assert_eq!(
+            excerpt.lines().count(),
+            MAX_CI_EXCERPT_LINES,
+            "no blank lines"
+        );
+
+        let wide = "é".repeat(MAX_CI_EXCERPT_BYTES);
+        let cut = compact_ci_excerpt(&wide);
+        assert!(cut.starts_with("…\n"), "{cut}");
+        assert!(cut.len() <= MAX_CI_EXCERPT_BYTES + "…\n".len() + 1);
+        assert!(cut[4..].chars().all(|c| c == 'é'));
+        assert_eq!(compact_ci_excerpt("\n  \n"), "");
+    }
+
+    #[test]
+    fn notifications_follow_the_level_and_batch_into_one() {
+        let pr = sample_pr("bob", &[], false);
+        let failed = sample_event(&pr, HubEventKind::PrCiFailed);
+        let updated = sample_event(&pr, HubEventKind::PrUpdated);
+        assert_eq!(
+            notification_for(std::slice::from_ref(&failed), NotificationLevel::Off),
+            None
+        );
+        assert_eq!(notification_for(&[], NotificationLevel::All), None);
+        assert_eq!(
+            notification_for(
+                std::slice::from_ref(&updated),
+                NotificationLevel::HighSignal
+            ),
+            None,
+            "an update is not high signal"
+        );
+        let (title, body) = notification_for(
+            &[updated.clone(), failed.clone()],
+            NotificationLevel::HighSignal,
+        )
+        .unwrap();
+        assert_eq!(title, "Postil · postil");
+        assert!(body.contains("#42 Fix worker"), "{body}");
+        let (title, _) = notification_for(&[updated, failed], NotificationLevel::All).unwrap();
+        assert_eq!(title, "Postil · 2 updates");
+    }
+
+    #[test]
+    fn the_history_is_kept_on_disk_capped_and_never_written_over_a_newer_file() {
+        let dir = crate::testing::TempDir::new("autopilot-history");
+        let file = dir.path().join("autopilot.json");
+        let mgr = AutopilotManager::new(Some(file.clone()));
+        let pr = sample_pr("bob", &[], false);
+        launched(&mgr, &pr, AutopilotOutcome::Launched);
+        let again = AutopilotManager::new(Some(file.clone()));
+        assert!(again.has_launched_revision(&pr, AutopilotRule::ReviewPr));
+
+        // A repeated deferral is recorded once; the history keeps the newest entries only.
+        launched(&mgr, &pr, AutopilotOutcome::DeferredConcurrency);
+        launched(&mgr, &pr, AutopilotOutcome::DeferredConcurrency);
+        assert_eq!(mgr.view(true, 0).entries.len(), 2);
+        let mut other = pr.clone();
+        for revision in 0..MAX_HISTORY_ENTRIES + 5 {
+            other.revision = format!("r{revision}");
+            launched(&mgr, &other, AutopilotOutcome::Launched);
+        }
+        let reread = AutopilotManager::new(Some(file.clone()));
+        assert_eq!(reread.view(true, 0).entries.len(), MAX_HISTORY_ENTRIES);
+
+        // A file from a newer Postil is read as no history and left as it is.
+        let newer = format!("{{\"version\": {}, \"entries\": []}}", HISTORY_VERSION + 1);
+        std::fs::write(&file, &newer).unwrap();
+        let guarded = AutopilotManager::new(Some(file.clone()));
+        assert_eq!(guarded.view(true, 0).entries.len(), 0);
+        launched(&guarded, &pr, AutopilotOutcome::Launched);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
+    }
+
+    #[test]
+    fn the_gh_user_is_asked_once_and_a_failure_is_retried_later() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = crate::testing::TempDir::new("autopilot-gh-user");
+        let gh = dir.path().join("gh");
+        let calls = dir.path().join("calls");
+        std::fs::write(
+            &gh,
+            format!(
+                "#!/bin/sh\necho x >> '{}'\n[ -f '{}/out' ] || exit 1\necho octocat\n",
+                calls.display(),
+                dir.path().display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = dir.path().as_os_str().to_owned();
+        let agents = crate::agents::Scanner::new(move || path.clone());
+        let mgr = AutopilotManager::new(None);
+        let count = || {
+            std::fs::read_to_string(&calls)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+
+        assert_eq!(mgr.cached_gh_user(&agents, dir.path()), None, "signed out");
+        assert_eq!(mgr.cached_gh_user(&agents, dir.path()), None);
+        assert_eq!(count(), 1, "a failure stands for a while");
+
+        std::fs::write(dir.path().join("out"), "").unwrap();
+        lock(&mgr.state).gh_user = GhUserCache::Unavailable(
+            std::time::Instant::now()
+                .checked_sub(GH_USER_RETRY)
+                .unwrap(),
+        );
+        assert_eq!(
+            mgr.cached_gh_user(&agents, dir.path()).as_deref(),
+            Some("octocat")
+        );
+        assert_eq!(
+            mgr.cached_gh_user(&agents, dir.path()).as_deref(),
+            Some("octocat")
+        );
+        assert_eq!(count(), 2, "a name found is kept");
+    }
+
     #[test]
     fn deduplication_ledger_blocks_repeat_launch_for_same_revision() {
         let mgr = AutopilotManager::new(None);
@@ -819,5 +1037,114 @@ mod tests {
         );
         assert!(mgr.has_launched_revision(&pr, AutopilotRule::ReviewPr));
         assert!(!mgr.has_launched_revision(&pr, AutopilotRule::FixFailingCi));
+    }
+
+    fn plan(rule: AutopilotRule) -> AutopilotPlan {
+        AutopilotPlan {
+            rule,
+            lane: Lane::Easy,
+            writable_pr: false,
+            human_gate: false,
+            reason: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_deferred_plan_applies_while_its_revision_stands_and_a_ci_fix_while_ci_fails() {
+        let mut pr = sample_pr("alice", &[], false);
+        pr.checks_state = Some("failing".to_owned());
+        let pending = |rule| PendingAutopilot {
+            item: pr.clone(),
+            plan: plan(rule),
+        };
+        let review = pending(AutopilotRule::ReviewPr);
+        let fix = pending(AutopilotRule::FixFailingCi);
+
+        assert!(pending_still_applies(&review, &pr));
+        assert!(pending_still_applies(&fix, &pr));
+        let mut passing = pr.clone();
+        passing.checks_state = Some("passing".to_owned());
+        assert!(
+            pending_still_applies(&review, &passing),
+            "a review still applies"
+        );
+        assert!(!pending_still_applies(&fix, &passing), "a rerun passed");
+        let mut pushed = pr.clone();
+        pushed.revision = format!("{}-new", pr.revision);
+        assert!(!pending_still_applies(&review, &pushed));
+        assert!(!pending_still_applies(&fix, &pushed));
+    }
+
+    #[test]
+    fn only_quota_and_concurrency_defer_a_plan() {
+        assert!(AutopilotOutcome::DeferredQuota.is_deferral());
+        assert!(AutopilotOutcome::DeferredConcurrency.is_deferral());
+        for outcome in [
+            AutopilotOutcome::Launched,
+            AutopilotOutcome::Failed,
+            AutopilotOutcome::SkippedIgnoredLabel,
+        ] {
+            assert!(!outcome.is_deferral(), "{outcome:?}");
+        }
+    }
+
+    #[test]
+    fn a_repeated_deferral_is_recorded_once_per_item_revision_and_rule() {
+        let mgr = AutopilotManager::new(None);
+        let pr = sample_pr("alice", &[], false);
+        let defer = |item: &HubItem, rule| {
+            mgr.record(
+                item,
+                AutopilotRecord {
+                    rule,
+                    outcome: AutopilotOutcome::DeferredQuota,
+                    detail: String::new(),
+                    pipeline_id: None,
+                },
+            );
+        };
+        let count = || mgr.view(true, 0).entries.len();
+
+        defer(&pr, AutopilotRule::ReviewPr);
+        defer(&pr, AutopilotRule::ReviewPr);
+        assert_eq!(count(), 1, "the same deferral again");
+
+        // Each differing part makes it another item's or another rule's deferral.
+        defer(&pr, AutopilotRule::FixFailingCi);
+        assert_eq!(count(), 2);
+        let mut other = pr.clone();
+        other.number += 1;
+        defer(&other, AutopilotRule::ReviewPr);
+        assert_eq!(count(), 3);
+        let mut elsewhere = pr.clone();
+        elsewhere.repo_path = "/tmp/other".to_owned();
+        defer(&elsewhere, AutopilotRule::ReviewPr);
+        assert_eq!(count(), 4);
+        let mut pushed = pr.clone();
+        pushed.revision = format!("{}-new", pr.revision);
+        defer(&pushed, AutopilotRule::ReviewPr);
+        assert_eq!(count(), 5);
+        let mut issue = pr.clone();
+        issue.kind = WorkKind::Issue;
+        defer(&issue, AutopilotRule::ReviewPr);
+        assert_eq!(count(), 6);
+
+        // After another outcome for the same plan, the deferral is news again.
+        launched(&mgr, &pr, AutopilotOutcome::Failed);
+        defer(&pr, AutopilotRule::ReviewPr);
+        assert_eq!(count(), 8);
+    }
+
+    #[test]
+    fn the_pending_queue_says_whether_anything_waits_until_it_is_taken() {
+        let mgr = AutopilotManager::new(None);
+        assert!(!mgr.has_pending());
+        mgr.enqueue_pending(
+            sample_pr("alice", &[], false),
+            plan(AutopilotRule::ReviewPr),
+        );
+        assert!(mgr.has_pending());
+        assert_eq!(mgr.take_pending().len(), 1);
+        assert!(!mgr.has_pending());
     }
 }

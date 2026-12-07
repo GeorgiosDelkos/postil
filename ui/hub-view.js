@@ -119,6 +119,8 @@ export function hubView({
     evaluating: false,
     launching: false,
     pollTimer: null,
+    // Background loads failed in a row: the poll waits longer after each.
+    pollFailures: 0,
     lastAutoSyncMs: 0,
     badgeInFlight: false,
     lastBadgeMs: 0,
@@ -147,6 +149,18 @@ export function hubView({
     );
   }
 
+  // An item's text for the draw's digest, kept per item object: a keystroke in the search
+  // box draws the same objects again, and would otherwise serialize every body and check.
+  const itemDigests = new WeakMap();
+  function itemDigest(item) {
+    let digest = itemDigests.get(item);
+    if (digest === undefined) {
+      digest = JSON.stringify(item);
+      itemDigests.set(item, digest);
+    }
+    return digest;
+  }
+
   async function fetchJson(route, init) {
     const response = await fetch(route, init);
     const text = await response.text();
@@ -173,6 +187,7 @@ export function hubView({
         autopilotPromise,
       ]);
       if (seq !== ui.loadSeq) return;
+      ui.pollFailures = 0;
       ui.data = hub;
       ui.recent = recent;
       ui.autopilot = autopilot;
@@ -189,8 +204,13 @@ export function hubView({
       syncPoll();
       render();
     } catch (error) {
+      // A newer load replaced this one: its own end schedules the next poll.
       if (seq !== ui.loadSeq) return;
       if (!background) onError(String(error.message ?? error));
+      // Polling goes on while the last state read says there is something to wait for, less
+      // often each time it fails, or one failure would leave "Syncing…" up for good.
+      ui.pollFailures += 1;
+      syncPoll();
     }
   }
 
@@ -200,8 +220,12 @@ export function hubView({
         method: "POST",
         body: JSON.stringify({ id }),
       });
+      // Newer than any load under way: one landing after would put the old state back. That
+      // load's end would have polled again, so this does.
+      ++ui.loadSeq;
       ui.data = updated;
       onUnreadChange?.(updated.unreadEvents ?? 0);
+      syncPoll();
       render();
     } catch (error) {
       onError(String(error?.message ?? error));
@@ -239,7 +263,8 @@ export function hubView({
     const hasRunning = Boolean(ui.data?.items?.some((item) => item.pipeline?.status === "running"));
     const scanning = Boolean(ui.data?.ghScanning);
     if (ui.shown && (ui.data?.syncing || hasRunning || scanning)) {
-      const delay = scanning ? 400 : ui.data?.syncing ? POLL_SYNC_MS : 1500;
+      const base = scanning ? 400 : ui.data?.syncing ? POLL_SYNC_MS : 1500;
+      const delay = Math.min(base * 2 ** Math.min(ui.pollFailures, 5), 15000);
       ui.pollTimer = setTimeout(() => {
         void load({ background: true });
       }, delay);
@@ -252,6 +277,7 @@ export function hubView({
         method: "POST",
         body: JSON.stringify({ repo: item.repoPath, pipeline: pipe.id }),
       });
+      ++ui.loadSeq;
       ui.data = updatedHub;
       syncPoll();
       render();
@@ -305,7 +331,9 @@ export function hubView({
     const previewLane = lane === "custom" ? (ui.baseLane ?? "middle") : lane;
     const modeTag = kind === "pullRequest" && writablePr ? "fix" : "review";
     const key = `${previewLane}:${kind}:${modeTag}`;
-    if (ui.stagePreviewKey === key && (ui.stagePreview || ui.stagePreviewError)) return;
+    // Asked already, answered or not: a draw while the answer is on its way asks nothing more.
+    // Choosing another item or lane clears the key, which asks again.
+    if (ui.stagePreviewKey === key) return;
     ui.stagePreviewKey = key;
     ui.stagePreview = null;
     ui.stagePreviewError = null;
@@ -559,6 +587,7 @@ export function hubView({
             labels: parseIssueLabels(labelsInput.value),
           }),
         });
+        ++ui.loadSeq;
         ui.data = reply.hub;
         ui.kind = "issue";
         ui.priority = "all";
@@ -923,11 +952,11 @@ export function hubView({
       (ui.data?.repos ?? []).some((r) => r.exists),
       kindTotals,
       selected ? itemKey(selected) : null,
-      items,
+      items.map(itemDigest),
     ]);
     const inspDigest = JSON.stringify([
       minuteBucket,
-      selected,
+      selected ? itemDigest(selected) : null,
       ui.chosenLane,
       ui.baseLane,
       ui.customStages,

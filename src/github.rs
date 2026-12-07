@@ -482,9 +482,26 @@ pub(crate) fn check_repo_events_etag(
     }
     match run(program, dir, search_path, &args, None) {
         Ok(stdout) => parse_events_etag_response(&stdout),
-        Err(Error::GitHub { message, .. }) if message.contains("304") => EtagCheck::Unchanged,
+        // `gh api` exits non-zero for any status above 299, 304 included.
+        Err(Error::GitHub { message, .. }) if says_not_modified(&message) => EtagCheck::Unchanged,
         Err(_) => EtagCheck::Changed(None),
     }
+}
+
+/// Whether `gh`'s failure text reports HTTP status 304: its own `gh: HTTP 304` line, or the
+/// response's status line (`HTTP/2.0 304 Not Modified`) that `-i` printed. Only the status
+/// counts: a 304 anywhere else (an id, a time) is some other failure.
+fn says_not_modified(message: &str) -> bool {
+    message.contains("HTTP 304")
+        || message
+            .split(['\n', '('])
+            .any(|line| is_not_modified_status(line.trim()))
+}
+
+/// Whether `line` is an HTTP status line with status 304 (`HTTP/1.1 304 Not Modified`).
+fn is_not_modified_status(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    words.next().is_some_and(|proto| proto.starts_with("HTTP/")) && words.next() == Some("304")
 }
 
 fn parse_events_etag_response(raw: &str) -> EtagCheck {
@@ -492,7 +509,7 @@ fn parse_events_etag_response(raw: &str) -> EtagCheck {
     let Some(status_line) = lines.next() else {
         return EtagCheck::Changed(None);
     };
-    if status_line.contains(" 304") {
+    if is_not_modified_status(status_line.trim()) {
         return EtagCheck::Unchanged;
     }
     let mut etag = None;
@@ -711,13 +728,11 @@ fn fetch_inline_pr_comments(
         return Vec::new();
     };
     let endpoint = format!("repos/{slug}/pulls/{number}/comments?per_page=100");
-    let Ok(stdout) = run(program, dir, search_path, &["api", &endpoint], None) else {
+    let args = ["api", "--paginate", &endpoint];
+    let Ok(stdout) = run(program, dir, search_path, &args, None) else {
         return Vec::new();
     };
-    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&stdout) else {
-        return Vec::new();
-    };
-    items
+    json_pages(&stdout)
         .into_iter()
         .filter_map(|item| {
             let body = item.get("body")?.as_str()?.trim().to_owned();
@@ -754,6 +769,19 @@ fn fetch_inline_pr_comments(
                 is_review_comment: true,
             })
         })
+        .collect()
+}
+
+/// The items of every page `gh api --paginate` printed: one JSON array per page, back to back
+/// (`[...][...]`), which is not one JSON value. Stops at the first page that is not an array.
+fn json_pages(printed: &str) -> Vec<Value> {
+    serde_json::Deserializer::from_str(printed)
+        .into_iter::<Value>()
+        .map_while(|page| match page {
+            Ok(Value::Array(items)) => Some(items),
+            _ => None,
+        })
+        .flatten()
         .collect()
 }
 
@@ -973,7 +1001,7 @@ pub(crate) fn submit_pr_review(
             folded_into_body: folded.len(),
         }),
         Err(Error::GitHub { message, .. })
-            if message.contains("422") || message.contains("Unprocessable") =>
+            if message.contains("HTTP 422") || message.contains("Unprocessable Entity") =>
         {
             // PR head moved or GitHub rejected an inline line; fall back to body-only so the
             // engineer's review is still posted intact.
@@ -1506,7 +1534,7 @@ fn run(
     let stderr = stdout
         .as_ref()
         .and_then(|_| recv_before(&stderr_rx, deadline));
-    let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
+    let (Some((stdout, cut)), Some((stderr, _))) = (stdout, stderr) else {
         agents::kill_group(child.id());
         drop(child.kill());
         drop(child.wait());
@@ -1516,6 +1544,14 @@ fn run(
         )));
     };
     let status = child.wait().map_err(|error| failed(error.to_string()))?;
+    if cut {
+        // A diff or a JSON list cut short reads as whole or fails to parse, and a log cut
+        // short loses its end, where the errors are: none of them is worth returning.
+        return Err(failed(format!(
+            "it printed more than {} MiB",
+            MAX_GH_OUTPUT / (1024 * 1024)
+        )));
+    }
     if !status.success() {
         let err = stderr.trim();
         let out = stdout.trim();
@@ -1530,7 +1566,9 @@ fn run(
     Ok(stdout)
 }
 
-fn read_pipe(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<String> {
+/// Reads `pipe` to its end on a thread of its own and sends the first [`MAX_GH_OUTPUT`] bytes,
+/// and whether there were more, which are read and dropped so `gh` is never stuck writing.
+fn read_pipe(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<(String, bool)> {
     let (tx, rx) = mpsc::sync_channel(1);
     if let Some(mut pipe) = pipe {
         drop(
@@ -1539,15 +1577,15 @@ fn read_pipe(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<String>
                 .spawn(move || {
                     let mut bytes = Vec::new();
                     drop((&mut pipe).take(MAX_GH_OUTPUT).read_to_end(&mut bytes));
-                    drop(io::copy(&mut pipe, &mut io::sink()));
-                    drop(tx.send(String::from_utf8_lossy(&bytes).into_owned()));
+                    let more = io::copy(&mut pipe, &mut io::sink()).is_ok_and(|rest| rest > 0);
+                    drop(tx.send((String::from_utf8_lossy(&bytes).into_owned(), more)));
                 }),
         );
     }
     rx
 }
 
-fn recv_before(rx: &mpsc::Receiver<String>, deadline: Instant) -> Option<String> {
+fn recv_before<T>(rx: &mpsc::Receiver<T>, deadline: Instant) -> Option<T> {
     let left = deadline.saturating_duration_since(Instant::now());
     rx.recv_timeout(left).ok()
 }
@@ -1678,5 +1716,466 @@ diff --git a/src/lib.rs b/src/lib.rs
             EtagCheck::Changed(Some("W/\"abc123\"".to_owned()))
         );
         assert_eq!(parse_events_etag_response(""), EtagCheck::Changed(None));
+    }
+
+    #[test]
+    fn only_an_http_304_status_counts_as_not_modified() {
+        assert!(says_not_modified("gh: HTTP 304"));
+        assert!(says_not_modified(
+            "gh: HTTP 304 (HTTP/2.0 304 Not Modified\nEtag: W/\"1\")"
+        ));
+        assert!(says_not_modified("HTTP/1.1 304 Not Modified"));
+        assert!(!says_not_modified("gh: HTTP 502 (request id 3049A:12304)"));
+        assert!(!says_not_modified("error connecting to api.github.com:304"));
+        assert!(!says_not_modified("HTTP/2.0 200 OK (run 304)"));
+    }
+
+    /// `gh`'s side of these tests: a script that appends its arguments to `calls`, saves its
+    /// standard input to `stdin-<key>`, and answers from `out-<key>`, `err-<key>` and
+    /// `code-<key>`, where the key is its first two arguments with `/?=&` made `_`.
+    struct FakeGh(crate::testing::TempDir);
+
+    /// The search path the fake runs with: what its script calls.
+    fn search() -> &'static OsStr {
+        OsStr::new("/usr/bin:/bin")
+    }
+
+    const FAKE_GH: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+printf '%s\n' "$*" >> "$dir/calls"
+key=$(printf '%s-%s' "$1" "$2" | tr '/?=&' '____')
+cat > "$dir/stdin-$key"
+if [ -f "$dir/err-$key" ]; then cat "$dir/err-$key" >&2; fi
+if [ -f "$dir/out-$key" ]; then cat "$dir/out-$key"; fi
+exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
+"#;
+
+    impl FakeGh {
+        fn new(name: &str) -> Self {
+            use std::os::unix::fs::PermissionsExt as _;
+            let dir = crate::testing::TempDir::new(name);
+            let program = dir.path().join("gh");
+            std::fs::write(&program, FAKE_GH).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            Self(dir)
+        }
+
+        fn program(&self) -> std::path::PathBuf {
+            self.0.path().join("gh")
+        }
+
+        fn dir(&self) -> &Path {
+            self.0.path()
+        }
+
+        /// Answers the call keyed `key` with `out` on stdout, `err` on stderr, and `code`.
+        fn answer(&self, key: &str, out: &str, err: &str, code: i32) {
+            let file = |kind: &str| self.0.path().join(format!("{kind}-{key}"));
+            std::fs::write(file("out"), out).unwrap();
+            std::fs::write(file("err"), err).unwrap();
+            std::fs::write(file("code"), code.to_string()).unwrap();
+        }
+
+        fn calls(&self) -> Vec<String> {
+            std::fs::read_to_string(self.0.path().join("calls"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
+
+        fn stdin(&self, key: &str) -> String {
+            std::fs::read_to_string(self.0.path().join(format!("stdin-{key}"))).unwrap()
+        }
+    }
+
+    #[test]
+    fn create_opens_a_draft_and_returns_the_pull_request_url() {
+        let gh = FakeGh::new("gh-create");
+        gh.answer(
+            "pr-create",
+            "Creating pull request\nhttps://github.com/o/r/pull/7\nhttps://docs.github.com/x\n",
+            "",
+            0,
+        );
+        let new = NewPullRequest {
+            base: "trunk",
+            head: "-feature",
+            title: "--title-like",
+            body: "the body\n",
+        };
+        let url = create(&gh.program(), gh.dir(), search(), &new).unwrap();
+        assert_eq!(url, "https://github.com/o/r/pull/7");
+        assert_eq!(
+            gh.calls(),
+            ["pr create --draft --base trunk --head -feature --title --title-like --body-file -"]
+        );
+        assert_eq!(gh.stdin("pr-create"), "the body\n");
+
+        // One that exists already is the one: gh names it on stderr.
+        gh.answer(
+            "pr-create",
+            "",
+            "a pull request for branch \"x\" already exists:\nhttps://github.com/o/r/pull/3\n",
+            1,
+        );
+        let url = create(&gh.program(), gh.dir(), search(), &new).unwrap();
+        assert_eq!(url, "https://github.com/o/r/pull/3");
+
+        gh.answer("pr-create", "done, no link\n", "", 0);
+        let error = create(&gh.program(), gh.dir(), search(), &new).unwrap_err();
+        assert!(error.to_string().contains("no pull request URL"), "{error}");
+        gh.answer("pr-create", "", "gh: not logged in\n", 1);
+        let error = create(&gh.program(), gh.dir(), search(), &new).unwrap_err();
+        assert!(error.to_string().contains("not logged in"), "{error}");
+    }
+
+    #[test]
+    fn state_reads_json_or_a_bare_word_and_refuses_one_it_does_not_know() {
+        let gh = FakeGh::new("gh-state");
+        let url = "https://github.com/o/r/pull/7";
+        gh.answer("pr-view", r#"{"state":"MERGED","isDraft":false}"#, "", 0);
+        let read = state(&gh.program(), gh.dir(), search(), url).unwrap();
+        assert_eq!(read, (PullState::Merged, Some(false)));
+        gh.answer("pr-view", "CLOSED\n", "", 0);
+        let read = state(&gh.program(), gh.dir(), search(), url).unwrap();
+        assert_eq!(read, (PullState::Closed, None));
+        gh.answer("pr-view", "REOPENED\n", "", 0);
+        assert!(state(&gh.program(), gh.dir(), search(), url).is_err());
+        gh.answer("pr-view", "{not json", "", 0);
+        assert!(state(&gh.program(), gh.dir(), search(), url).is_err());
+    }
+
+    #[test]
+    fn create_issue_hydrates_from_view_and_falls_back_to_what_was_sent() {
+        let gh = FakeGh::new("gh-issue");
+        gh.answer("issue-create", "https://github.com/o/r/issues/42\n", "", 0);
+        gh.answer(
+            "issue-view",
+            r#"{"number":42,"title":"T","body":"B","url":"https://github.com/o/r/issues/42",
+                "labels":[{"name":"bug"}],"assignees":[{"login":"ann"}],
+                "author":{"login":"bo"},"createdAt":"c","updatedAt":"u","comments":[{},{}]}"#,
+            "",
+            0,
+        );
+        let labels = vec![" bug ".to_owned(), "  ".to_owned()];
+        let new = NewIssue {
+            title: "T",
+            body: "B",
+            labels: &labels,
+        };
+        let issue = create_issue(&gh.program(), gh.dir(), search(), &new).unwrap();
+        assert_eq!(
+            (issue.number, issue.author.as_str(), issue.comments_count),
+            (42, "bo", 2)
+        );
+        assert_eq!(issue.assignees, ["ann"]);
+        assert_eq!(
+            gh.calls()[0],
+            "issue create --title T --body-file - --label bug"
+        );
+
+        gh.answer("issue-view", "", "gh: HTTP 502\n", 1);
+        let issue = create_issue(&gh.program(), gh.dir(), search(), &new).unwrap();
+        assert_eq!(
+            (issue.number, issue.labels.as_slice()),
+            (42, ["bug".to_owned()].as_slice())
+        );
+        assert_eq!(issue.author, "");
+
+        gh.answer("issue-create", "https://github.com/o/r/issues/x\n", "", 0);
+        assert!(create_issue(&gh.program(), gh.dir(), search(), &new).is_err());
+    }
+
+    #[test]
+    fn list_prs_reads_checks_and_list_issues_refuses_what_is_not_json() {
+        let gh = FakeGh::new("gh-lists");
+        gh.answer(
+            "pr-list",
+            r#"[{"number":5,"title":"P","url":"u","headRefName":"h","headRefOid":"abc",
+                 "isDraft":true,"additions":3,
+                 "statusCheckRollup":[
+                   {"name":"build","status":"COMPLETED","conclusion":"SUCCESS"},
+                   {"context":"lint","state":"PENDING","targetUrl":"t"}]},
+                {"title":"no number"}]"#,
+            "",
+            0,
+        );
+        let prs = list_prs(&gh.program(), gh.dir(), search()).unwrap();
+        assert_eq!(prs.len(), 1);
+        assert_eq!(
+            (
+                prs[0].checks_state.as_str(),
+                prs[0].is_draft,
+                prs[0].additions
+            ),
+            ("pending", true, 3)
+        );
+        assert_eq!(prs[0].checks[1].name, "lint");
+        assert_eq!(prs[0].checks[1].details_url, "t");
+
+        gh.answer("issue-list", "<html>", "", 0);
+        let error = list_issues(&gh.program(), gh.dir(), search()).unwrap_err();
+        assert!(error.to_string().contains("invalid JSON"), "{error}");
+        gh.answer("issue-list", "[]", "", 0);
+        let none = list_issues(&gh.program(), gh.dir(), search()).unwrap();
+        assert_eq!(none, []);
+    }
+
+    #[test]
+    fn ready_merge_and_checks_take_only_a_number_or_a_pull_request_url() {
+        let gh = FakeGh::new("gh-targets");
+        for bad in [
+            "-R",
+            "--admin",
+            "0",
+            "abc",
+            "https://github.com/o/r/issues/1",
+            "",
+        ] {
+            assert!(
+                matches!(
+                    pr_ready(&gh.program(), gh.dir(), search(), bad),
+                    Err(Error::BadRequest(_))
+                ),
+                "{bad:?}"
+            );
+        }
+        assert!(gh.calls().is_empty(), "nothing reached gh");
+        pr_ready(&gh.program(), gh.dir(), search(), " 12 ").unwrap();
+        let url = "https://github.com/o/r/pull/12";
+        pr_merge(&gh.program(), gh.dir(), search(), url, MergeMethod::Rebase).unwrap();
+        gh.answer(
+            "pr-view",
+            r#"{"statusCheckRollup":[{"name":"ci","conclusion":"FAILURE",
+                "detailsUrl":"https://github.com/o/r/actions/runs/99/job/1"}]}"#,
+            "",
+            0,
+        );
+        let checks = pr_checks(&gh.program(), gh.dir(), search(), "12").unwrap();
+        assert!(checks[0].is_failing());
+        assert_eq!(
+            extract_actions_run_id(&checks[0].details_url).as_deref(),
+            Some("99")
+        );
+        assert_eq!(
+            gh.calls(),
+            [
+                "pr ready 12",
+                "pr merge https://github.com/o/r/pull/12 --rebase",
+                "pr view 12 --json statusCheckRollup",
+            ]
+        );
+    }
+
+    #[test]
+    fn run_failed_log_keeps_the_tail_on_a_character_boundary() {
+        let gh = FakeGh::new("gh-log");
+        assert!(matches!(
+            run_failed_log(&gh.program(), gh.dir(), search(), "12a"),
+            Err(Error::BadRequest(_))
+        ));
+        gh.answer("run-view", "short log\n", "", 0);
+        let log = run_failed_log(&gh.program(), gh.dir(), search(), "7").unwrap();
+        assert_eq!(log, "short log\n");
+        let long = format!("{}the error at the end\n", "é".repeat(MAX_CHECK_LOG_BYTES));
+        gh.answer("run-view", &long, "", 0);
+        let log = run_failed_log(&gh.program(), gh.dir(), search(), "7").unwrap();
+        assert!(
+            log.starts_with("... (log truncated) ...\n"),
+            "{}",
+            &log[..40]
+        );
+        assert!(log.ends_with("the error at the end\n"));
+        assert!(log.len() <= MAX_CHECK_LOG_BYTES + 30);
+    }
+
+    #[test]
+    fn run_reports_gh_s_words_and_refuses_output_past_its_limit() {
+        let gh = FakeGh::new("gh-run");
+        gh.answer("api-user", "", "", 3);
+        let error = run(&gh.program(), gh.dir(), search(), &["api", "user"], None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("exited with status"), "{error}");
+        gh.answer("api-user", "out words", "err words", 1);
+        let error = run(&gh.program(), gh.dir(), search(), &["api", "user"], None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("err words (out words)"), "{error}");
+        assert_eq!(current_user(&gh.program(), gh.dir(), search()), None);
+        gh.answer("api-user", "two words\n", "", 0);
+        assert_eq!(current_user(&gh.program(), gh.dir(), search()), None);
+        gh.answer("api-user", "octocat\n", "", 0);
+        assert_eq!(
+            current_user(&gh.program(), gh.dir(), search()).as_deref(),
+            Some("octocat")
+        );
+
+        let size = usize::try_from(MAX_GH_OUTPUT).unwrap() + 1;
+        gh.answer("api-user", &"a".repeat(size), "", 0);
+        let error = run(&gh.program(), gh.dir(), search(), &["api", "user"], None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("more than 16 MiB"), "{error}");
+
+        let missing = gh.dir().join("no-such-gh");
+        assert!(run(&missing, gh.dir(), search(), &["api"], None).is_err());
+    }
+
+    #[test]
+    fn the_events_check_sends_the_etag_and_reads_a_304_from_either_stream() {
+        let gh = FakeGh::new("gh-etag");
+        let key = "api--i";
+        gh.answer(key, "HTTP/2.0 200 OK\nEtag: W/\"2\"\n\n[]", "", 0);
+        let check = check_repo_events_etag(&gh.program(), gh.dir(), search(), None);
+        assert_eq!(check, EtagCheck::Changed(Some("W/\"2\"".to_owned())));
+        gh.answer(key, "HTTP/2.0 304 Not Modified\n\n", "gh: HTTP 304\n", 1);
+        let check = check_repo_events_etag(&gh.program(), gh.dir(), search(), Some("W/\"2\""));
+        assert_eq!(check, EtagCheck::Unchanged);
+        gh.answer(key, "", "gh: HTTP 502 (id 304)\n", 1);
+        let check = check_repo_events_etag(&gh.program(), gh.dir(), search(), Some(" "));
+        assert_eq!(check, EtagCheck::Changed(None));
+        assert_eq!(
+            gh.calls(),
+            [
+                "api -i repos/{owner}/{repo}/events?per_page=1",
+                "api -i repos/{owner}/{repo}/events?per_page=1 -H If-None-Match: W/\"2\"",
+                "api -i repos/{owner}/{repo}/events?per_page=1",
+            ]
+        );
+    }
+
+    fn comment(path: &str, line: u64, body: &str) -> PrReviewComment {
+        PrReviewComment {
+            path: path.to_owned(),
+            line,
+            start_line: None,
+            side: PrCommentSide::Right,
+            body: body.to_owned(),
+        }
+    }
+
+    const ONE_HUNK: &str = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,3 @@\n a\n+b\n c\n";
+
+    #[test]
+    fn a_review_posts_inline_what_the_diff_holds_and_folds_the_rest() {
+        let gh = FakeGh::new("gh-review");
+        gh.answer("repo-view", "o/r\n", "", 0);
+        gh.answer("api-repos_o_r_pulls_9_reviews", "{}", "", 0);
+        let comments = [
+            comment("src/a.rs", 2, "inline"),
+            comment("src/a.rs", 40, "far"),
+        ];
+        let review = PrReviewSubmission {
+            number: 9,
+            verdict: PrReviewVerdict::RequestChanges,
+            body: "Summary",
+            comments: &comments,
+            commit_id: Some("abc"),
+            diff: Some(ONE_HUNK),
+        };
+        let outcome = submit_pr_review(&gh.program(), gh.dir(), search(), &review).unwrap();
+        assert_eq!(
+            outcome,
+            PrReviewOutcome {
+                inline_posted: 1,
+                folded_into_body: 1
+            }
+        );
+        let sent: Value = serde_json::from_str(&gh.stdin("api-repos_o_r_pulls_9_reviews")).unwrap();
+        assert_eq!(sent["event"], "REQUEST_CHANGES");
+        assert_eq!(sent["commit_id"], "abc");
+        assert_eq!(sent["comments"].as_array().unwrap().len(), 1);
+        assert!(sent["body"].as_str().unwrap().contains("far"));
+
+        // GitHub refuses an inline line: everything goes into the body instead.
+        gh.answer(
+            "api-repos_o_r_pulls_9_reviews",
+            "",
+            "gh: Unprocessable Entity (HTTP 422)\n",
+            1,
+        );
+        let outcome = submit_pr_review(&gh.program(), gh.dir(), search(), &review).unwrap();
+        assert_eq!(outcome.folded_into_body, 2);
+        let body = gh.stdin("pr-review");
+        assert!(body.contains("inline") && body.contains("far"), "{body}");
+        assert!(
+            gh.calls()
+                .last()
+                .unwrap()
+                .starts_with("pr review 9 --request-changes")
+        );
+
+        // Any other failure is the engineer's to see.
+        gh.answer("api-repos_o_r_pulls_9_reviews", "", "gh: HTTP 500\n", 1);
+        assert!(submit_pr_review(&gh.program(), gh.dir(), search(), &review).is_err());
+
+        let bad = [comment("src/a.rs", 0, "x")];
+        let review = PrReviewSubmission {
+            comments: &bad,
+            ..review
+        };
+        assert!(matches!(
+            submit_pr_review(&gh.program(), gh.dir(), search(), &review),
+            Err(Error::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn a_review_with_no_inline_comment_and_no_body_says_what_it_did() {
+        let gh = FakeGh::new("gh-review-body");
+        let review = PrReviewSubmission {
+            number: 3,
+            verdict: PrReviewVerdict::Approve,
+            body: "  ",
+            comments: &[],
+            commit_id: None,
+            diff: None,
+        };
+        let outcome = submit_pr_review(&gh.program(), gh.dir(), search(), &review).unwrap();
+        assert_eq!(outcome.inline_posted, 0);
+        assert_eq!(gh.stdin("pr-review"), "Approved via Postil.");
+        assert_eq!(gh.calls(), ["pr review 3 --approve --body-file -"]);
+    }
+
+    #[test]
+    fn pr_detail_gathers_the_view_the_diff_and_every_page_of_comments() {
+        let gh = FakeGh::new("gh-detail");
+        gh.answer(
+            "pr-view",
+            r#"{"number":9,"title":"T","state":"OPEN","isDraft":true,"headRefOid":"abc",
+                "comments":[{"body":"talk","author":{"login":"ann"}},{"body":"  "}],
+                "reviews":[{"id":"R1","body":"looks off","submittedAt":"s"}],
+                "statusCheckRollup":[]}"#,
+            "",
+            0,
+        );
+        gh.answer("pr-diff", ONE_HUNK, "", 0);
+        gh.answer("repo-view", "o/r\n", "", 0);
+        gh.answer(
+            "api---paginate",
+            r#"[{"id":1,"body":"one","path":"src/a.rs","line":2,"user":{"login":"x"}}]
+               [{"id":2,"body":"two","original_line":5},{"id":3,"body":""}]"#,
+            "",
+            0,
+        );
+        let detail = pr_detail(&gh.program(), gh.dir(), search(), 9).unwrap();
+        assert_eq!((detail.title.as_str(), detail.is_draft), ("T", true));
+        assert_eq!(detail.diff, ONE_HUNK);
+        let ids: Vec<&str> = detail.comments.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["rc-1", "rc-2", "ic-0", "R1"]);
+        assert_eq!(detail.comments[1].line, Some(5));
+
+        gh.answer("pr-diff", "", "gh: HTTP 404\n", 1);
+        assert!(pr_detail(&gh.program(), gh.dir(), search(), 9).is_err());
+    }
+
+    #[test]
+    fn json_pages_joins_pages_and_stops_at_one_that_is_not_an_array() {
+        assert_eq!(json_pages("[1,2]\n[3]").len(), 3);
+        assert_eq!(json_pages("[1] {\"message\":\"x\"} [2]").len(), 1);
+        assert_eq!(json_pages(""), Vec::<Value>::new());
+        assert_eq!(json_pages("not json"), Vec::<Value>::new());
     }
 }

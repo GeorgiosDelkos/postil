@@ -364,13 +364,29 @@ impl fmt::Debug for ReadFiles {
     }
 }
 
+/// The most lines one citation may span. Its snippet is stored in the analysis and quoted back
+/// in an update's prompt when outdated, so a citation of a whole large file by its lines would
+/// grow both without bound; the prompt asks for a path alone past this.
+const MAX_CITED_LINES: usize = 400;
+
 /// [`check_in`] for a citation of lines in a pre-split file: found at the stated lines or the
-/// shifted ones, or unverified. With no `lines`, a whole-file target.
+/// shifted ones, or unverified. With no `lines`, a whole-file target. A citation of more than
+/// [`MAX_CITED_LINES`] is unverified, and says so.
 fn check_cached(cited: Cited, cached: &CachedFileLines) -> CodeRef {
     let Cited { path, lines, first } = cited;
     let Some(lines) = lines else {
         return CodeRef::found(path, Target::Path(PathKind::File));
     };
+    let span = lines.end.saturating_sub(lines.start).saturating_add(1);
+    if span > MAX_CITED_LINES {
+        return CodeRef::unverified(
+            path,
+            Some(format!(
+                "cites {span} lines, more than the {MAX_CITED_LINES} a citation may: cite the \
+                 file by its path"
+            )),
+        );
+    }
     let Some(range) = first.and_then(|first| cited_range_cached(cached, lines, &first)) else {
         return CodeRef::unverified(path, None);
     };
@@ -698,7 +714,9 @@ fn unmapped(repo: &Repo, analysis: &Analysis) -> Result<BTreeMap<DiagramId, Unma
     if seen.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let uncovered = uncovered(repo, analysis)?;
+    // The file list, files not committed yet included: they are what the map is missing,
+    // though an update can place only those it can see (`off_the_map`).
+    let uncovered = uncovered(analysis, repo.files()?);
     Ok(seen
         .into_iter()
         .filter_map(|Seen { diagram, files }| {
@@ -712,20 +730,19 @@ fn unmapped(repo: &Repo, analysis: &Analysis) -> Result<BTreeMap<DiagramId, Unma
         .collect())
 }
 
-/// The files in the file list that no verified reference of the analysis covers and that
-/// were added since the run of a top-level Architecture diagram in scope (every diagram for
-/// `None`): what an update asks to place. A diagram whose run has no thread in the record (an
-/// analysis written by hand) adds nothing: every file would read as new. Sorted, as
-/// [`Repo::files`] lists them.
+/// The files of `HEAD` ([`head_files`]) that no verified reference of the analysis covers and
+/// that were added since the run of a top-level Architecture diagram in scope (every diagram
+/// for `None`): what an update asks to place. A diagram whose run has no thread in the record (an
+/// analysis written by hand) adds nothing: every file would read as new. Sorted.
 ///
 /// # Errors
 ///
-/// As [`thread::all`] and [`Repo::files`].
+/// As [`thread::all`] and [`head_files`].
 fn off_the_map(repo: &Repo, analysis: &Analysis, scope: Option<DiagramId>) -> Result<Vec<String>> {
     let Some(known) = known_files(repo, analysis, scope)? else {
         return Ok(Vec::new());
     };
-    Ok(uncovered(repo, analysis)?
+    Ok(uncovered(analysis, head_files(repo)?)
         .into_iter()
         .filter(|file| !known.contains(file))
         .collect())
@@ -827,21 +844,31 @@ fn has_architecture(analysis: &Analysis) -> bool {
         .any(|diagram| diagram.kind == DiagramKind::Architecture)
 }
 
-/// The files in the file list that no verified reference of `analysis` covers, one to the file
-/// or to a folder above it. Sorted, as [`Repo::files`] lists them. Looks each file and the
-/// folders above it up in a set of the cited paths, so it costs the files times their depth,
-/// not the files times the references.
+/// Which of `files` no verified reference of `analysis` covers, one to the file or to a folder
+/// above it, in their order. Looks each file and the folders above it up in a set of the
+/// cited paths, so it costs the files times their depth, not the files times the references.
+fn uncovered(analysis: &Analysis, files: Vec<String>) -> Vec<String> {
+    let cited = cited_paths(analysis);
+    files
+        .into_iter()
+        .filter(|file| !covered(&cited, file))
+        .collect()
+}
+
+/// The files of `HEAD`, sorted: what an update's run can see. A run reads a worktree at
+/// `HEAD`, so a file not committed yet is one it could neither see nor cite, and asking it to
+/// place one would only fail. None for a repository with no commit yet.
 ///
 /// # Errors
 ///
-/// As [`Repo::files`].
-fn uncovered(repo: &Repo, analysis: &Analysis) -> Result<Vec<String>> {
-    let cited = cited_paths(analysis);
-    Ok(repo
-        .files()?
-        .into_iter()
-        .filter(|file| !covered(&cited, file))
-        .collect())
+/// As [`Repo::head`] and [`Repo::files_at`].
+fn head_files(repo: &Repo) -> Result<Vec<String>> {
+    let Some(head) = CommitId::of_head(repo)? else {
+        return Ok(Vec::new());
+    };
+    let mut files: Vec<String> = repo.files_at(head.as_str())?.iter().cloned().collect();
+    files.sort_unstable();
+    Ok(files)
 }
 
 /// The paths the verified references of `analysis` cite, in every diagram.

@@ -243,3 +243,56 @@ function shownLines(file) {
   }
   return lines;
 }
+
+// The changed part of each line that a run of removed lines and the run of added lines after it
+// pair up: index in `lines` to `{ start, end }`, in UTF-16 code units of the line's text, after
+// the common start and before the common end. Lines past `maxLines` are left out. A cut never
+// falls inside a surrogate pair, so an emoji is never shown as two broken halves.
+export function intralinePairs(lines, maxLines = lines.length) {
+  const map = new Map();
+  const end = Math.min(lines.length, maxLines);
+  let i = 0;
+  while (i < end) {
+    if (lines[i].kind !== "del") {
+      i += 1;
+      continue;
+    }
+    const delStart = i;
+    while (i < lines.length && lines[i].kind === "del") i += 1;
+    const addStart = i;
+    while (i < lines.length && lines[i].kind === "add") i += 1;
+    const pairCount = Math.min(addStart - delStart, i - addStart);
+    for (let k = 0; k < pairCount; k += 1) {
+      // The removed line comes first, so past it every pair is out of sight too.
+      if (delStart + k >= end) break;
+      const oldText = lines[delStart + k].text;
+      const newText = lines[addStart + k].text;
+      let pre = 0;
+      const minLen = Math.min(oldText.length, newText.length);
+      while (pre < minLen && oldText[pre] === newText[pre]) pre += 1;
+      // Never cut a surrogate pair: "😀" and "😁" share their first code unit.
+      if (pre > 0 && isHighSurrogate(oldText.charCodeAt(pre - 1))) pre -= 1;
+      let suf = 0;
+      while (
+        suf < minLen - pre &&
+        oldText[oldText.length - 1 - suf] === newText[newText.length - 1 - suf]
+      ) {
+        suf += 1;
+      }
+      if (suf > 0 && isLowSurrogate(oldText.charCodeAt(oldText.length - suf))) suf -= 1;
+      const oldEnd = oldText.length - suf;
+      const newEnd = newText.length - suf;
+      if (pre < oldEnd) map.set(delStart + k, { start: pre, end: oldEnd });
+      if (pre < newEnd && addStart + k < end) map.set(addStart + k, { start: pre, end: newEnd });
+    }
+  }
+  return map;
+}
+
+function isHighSurrogate(unit) {
+  return unit >= 0xd800 && unit <= 0xdbff;
+}
+
+function isLowSurrogate(unit) {
+  return unit >= 0xdc00 && unit <= 0xdfff;
+}

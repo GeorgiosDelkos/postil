@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use serde::ser::SerializeSeq;
 use serde::{Serialize, Serializer};
@@ -27,9 +28,19 @@ thread_local! {
 
 /// The largest text [`Highlighter::lines`] colors, in bytes: 2 MB, the owner's choice
 /// (2026-11-23). A larger file comes back as plain lines: tree-sitter parses the whole text
-/// with no way to stop it, and the file is not worth seconds of a busy request thread. The
+/// before the first color, and the file is not worth seconds of a busy request thread. The
 /// definitions index (`definitions.rs`) skips larger files for the same reason.
 pub(crate) const MAX_HIGHLIGHTED: usize = 2_000_000;
+
+/// How long coloring a file may take before it gives up and the file comes back as plain
+/// lines. A grammar with a locals query (JavaScript, TypeScript) resolves each name against
+/// every definition in scope, which grows with the square of a minified file's names: 6.7 s
+/// was measured on a 2 MB file with 20,000 names in one scope. Arbitrary above the second a
+/// large ordinary file takes.
+const HIGHLIGHT_BUDGET: Duration = Duration::from_millis(1500);
+
+/// How many highlight events pass between two looks at the clock.
+const EVENTS_PER_CHECK: u32 = 4096;
 
 /// A run of text and the CSS class the page gives it. The class is empty for plain text.
 pub(crate) type Token<'a> = (&'static str, &'a str);
@@ -354,18 +365,28 @@ impl Highlighter {
     }
 
     /// Splits `text` into lines of tokens. `path` picks the grammar by extension; a file with
-    /// no known grammar, or over [`MAX_HIGHLIGHTED`] bytes, comes back as plain lines.
+    /// no known grammar, over [`MAX_HIGHLIGHTED`] bytes, or that takes longer than
+    /// [`HIGHLIGHT_BUDGET`] to color, comes back as plain lines.
     ///
     /// # Errors
     ///
     /// [`Error::Highlight`], naming `path`, when tree-sitter fails on the text.
     pub(crate) fn lines<'a>(&self, path: &str, text: &'a str) -> Result<HighlightedLines<'a>> {
-        let mut lines = Lines::new(text);
+        self.lines_within(path, text, HIGHLIGHT_BUDGET)
+    }
 
+    /// [`Self::lines`], giving up on color after `budget`.
+    fn lines_within<'a>(
+        &self,
+        path: &str,
+        text: &'a str,
+        budget: Duration,
+    ) -> Result<HighlightedLines<'a>> {
         // Check size before compiling the grammar's highlight query.
         let grammar = (text.len() <= MAX_HIGHLIGHTED)
             .then(|| self.configuration(path))
             .flatten();
+        let mut lines = Lines::new(text, grammar.is_some());
         if let Some(configuration) = grammar {
             let failed = |source| Error::Highlight {
                 path: path.to_owned(),
@@ -379,7 +400,18 @@ impl Highlighter {
 
                 // Captures nest (a string inside a macro call); the innermost one colors the text.
                 let mut open: Vec<&'static str> = Vec::new();
+                let started = Instant::now();
+                let mut until_check = EVENTS_PER_CHECK;
                 for event in events {
+                    until_check -= 1;
+                    if until_check == 0 {
+                        until_check = EVENTS_PER_CHECK;
+                        if started.elapsed() > budget {
+                            lines = Lines::new(text, false);
+                            lines.push("", 0..text.len());
+                            return Ok(());
+                        }
+                    }
                     match event.map_err(failed)? {
                         HighlightEvent::HighlightStart(highlight) => {
                             open.push(STYLES[highlight.0].1);
@@ -484,8 +516,11 @@ struct Lines<'a> {
 }
 
 impl<'a> Lines<'a> {
-    fn new(text: &'a str) -> Self {
-        let estimated_lines = text.len() / 40 + 1;
+    /// Lines for `text`, with room for the tokens a colored file of its size has when
+    /// `colored`; a plain file is one token a line, and reserves nothing by its size, which can
+    /// be far more than a long-lined file has lines.
+    fn new(text: &'a str, colored: bool) -> Self {
+        let estimated_lines = if colored { text.len() / 40 + 1 } else { 16 };
         Self {
             text,
             tokens: Vec::with_capacity(estimated_lines.saturating_mul(2)),
@@ -678,12 +713,32 @@ mod tests {
         text.push_str(&"/".repeat(MAX_HIGHLIGHTED - text.len()));
         assert_eq!(text.len(), MAX_HIGHLIGHTED);
 
-        let at = highlighter.lines("big.rs", &text).unwrap();
+        // With time enough: a debug build takes longer than the budget on 2 MB.
+        let at = highlighter
+            .lines_within("big.rs", &text, Duration::from_secs(600))
+            .unwrap();
         assert_eq!(at[0][0], ("k", "fn"), "at the limit the file is colored");
 
         text.push('/');
         let over = highlighter.lines("big.rs", &text).unwrap();
         assert_eq!(over[0], [("", "fn a() {}")], "over it, plain");
+    }
+
+    #[test]
+    fn a_file_that_takes_too_long_to_color_comes_back_plain_with_its_text() {
+        let highlighter = Highlighter::new();
+        let text = "var a = 1;\n".repeat(5_000);
+        let colored = highlighter
+            .lines_within("big.js", &text, Duration::from_secs(60))
+            .unwrap();
+        assert_eq!(colored[0][0], ("k", "var"));
+
+        let plain = highlighter
+            .lines_within("big.js", &text, Duration::ZERO)
+            .unwrap();
+        assert_eq!(plain.len(), colored.len());
+        assert_eq!(plain[0], [("", "var a = 1;")]);
+        assert_eq!(plain[4_999], [("", "var a = 1;")]);
     }
 
     #[test]

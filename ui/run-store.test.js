@@ -362,3 +362,202 @@ test("sync flushes status and run-ID transitions synchronously and cancels pendi
     },
   ]);
 });
+
+test("a draw that needs more runs than the cache holds reads each once, not in a loop", async (t) => {
+  const fetched = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    fetched.push(url);
+    const id = new URL(url, "postil://localhost/").searchParams.get("id");
+    return new Response(
+      JSON.stringify({ id, notes: [], prompt: "", status: "ended", total: 0, entries: [] }),
+    );
+  });
+  let draws = 0;
+  const store = runStore({
+    render() {
+      draws += 1;
+    },
+    onChange() {},
+    onLoaded() {},
+    onError: (text) => assert.fail(text),
+  });
+  const wanted = Array.from({ length: 50 }, (_, i) => `R${i + 1}`);
+  const draw = () => wanted.forEach((id) => store.byId(id));
+  draw();
+  await settle();
+  await settle();
+  assert.equal(fetched.length, 50);
+  // Drawn again, as each reply asks: the evicted ten are not read again.
+  draw();
+  draw();
+  await settle();
+  assert.equal(fetched.length, 50, "evicted runs wait for the next refresh");
+  // The page's refresh lets them be read once more.
+  store.forget();
+  draw();
+  await settle();
+  assert.equal(fetched.length, 60);
+  assert.ok(draws > 0);
+});
+
+test("a sync that fails after reading the run reports its change on the retry", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let listFails = false;
+  const replies = {
+    "api/run?after=0": {
+      id: "R1",
+      notes: [],
+      prompt: "p",
+      status: "running",
+      total: 1,
+      entries: ["a"],
+    },
+    "api/run?after=1": { id: "R1", status: "ended", total: 2, entries: ["b"] },
+  };
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url === "api/runs") {
+      if (listFails) return new Response("busy", { status: 503 });
+      return new Response(JSON.stringify({ runs: ["R1"], live: [] }));
+    }
+    return new Response(JSON.stringify(replies[url]));
+  });
+  const changes = [];
+  const store = runStore({
+    render() {},
+    onChange: (run, previous) => changes.push([previous?.status, run?.status]),
+    onLoaded() {},
+    onError() {},
+  });
+  await store.sync();
+  assert.deepEqual(changes.at(-1), [undefined, "running"]);
+
+  // The run ended, and reading the list after it failed: nothing is reported yet.
+  listFails = true;
+  await store.sync();
+  assert.deepEqual(changes.at(-1), [undefined, "running"]);
+  assert.equal(store.run().status, "running", "the run read is put back");
+
+  // The retry reports the end.
+  listFails = false;
+  t.mock.timers.tick(1000);
+  await settle();
+  await settle();
+  assert.deepEqual(changes.at(-1), ["running", "ended"]);
+});
+
+// A fetch that answers the store's reads with an empty history, a thread record by id from
+// `threads`, and every POST with `{}` unless its route is in `failing`; it logs each POST.
+function fakeServer(t, { threads = {}, failing = new Set() } = {}) {
+  const posts = [];
+  const reads = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (init?.method === "POST") {
+      posts.push({ url, body: JSON.parse(init.body) });
+      if (failing.has(url)) return new Response("refused", { status: 409 });
+      return new Response("{}");
+    }
+    reads.push(url);
+    if (url.startsWith("api/thread?id=")) {
+      const id = decodeURIComponent(url.slice("api/thread?id=".length));
+      if (!(id in threads)) return new Response("no such thread", { status: 404 });
+      return new Response(JSON.stringify(threads[id]));
+    }
+    if (url.startsWith("api/runs")) return new Response(JSON.stringify({ runs: [] }));
+    return new Response("null");
+  });
+  return { posts, reads };
+}
+
+function quietStore(errors = []) {
+  let renders = 0;
+  const store = runStore({
+    render: () => (renders += 1),
+    onChange() {},
+    onLoaded() {},
+    onError: (text) => errors.push(text),
+  });
+  return { store, errors, renders: () => renders };
+}
+
+test("a thread is read once, drawn when it arrives, and asked again after a failure", async (t) => {
+  const { reads } = fakeServer(t, { threads: { R1: { id: "R1", state: "open" } } });
+  const { store, errors, renders } = quietStore();
+
+  assert.equal(store.thread("R1"), undefined, "not read yet");
+  assert.equal(store.thread("R1"), undefined);
+  await settle();
+  assert.deepEqual(store.thread("R1"), { id: "R1", state: "open" });
+  assert.equal(reads.filter((url) => url === "api/thread?id=R1").length, 1);
+  assert.ok(renders() >= 1, "drawn once it arrived");
+
+  assert.equal(store.thread("R 2"), undefined);
+  await settle();
+  assert.deepEqual(errors, ["no such thread"]);
+  store.thread("R 2");
+  await settle();
+  assert.equal(
+    reads.filter((url) => url === "api/thread?id=R%202").length,
+    2,
+    "asked again at the next draw that needs it, its id escaped",
+  );
+});
+
+test("ending a thread or opening its pull request says whether it was taken", async (t) => {
+  const { posts } = fakeServer(t, { failing: new Set(["api/thread/discard"]) });
+  const { store, errors } = quietStore();
+
+  assert.equal(await store.endThread("R1", "apply"), true);
+  assert.equal(await store.endThread("R1", "discard"), false);
+  assert.equal(await store.openPullRequest("R1"), true);
+  assert.deepEqual(
+    posts.map(({ url, body }) => [url, body]),
+    [
+      ["api/thread/apply", { thread: "R1" }],
+      ["api/thread/discard", { thread: "R1" }],
+      ["api/thread/pr", { thread: "R1" }],
+    ],
+  );
+  assert.deepEqual(errors, ["refused"]);
+});
+
+test("regaining focus asks again only for pull requests that are not merged", async (t) => {
+  const { posts } = fakeServer(t, {
+    threads: {
+      R1: { pullRequest: { state: "open" } },
+      R2: { pullRequest: { state: "merged" } },
+      R3: { pullRequest: null },
+      R4: { pullRequest: { state: "closed" } },
+    },
+  });
+  const { store } = quietStore();
+  for (const id of ["R1", "R2", "R3", "R4"]) store.thread(id);
+  await settle();
+
+  store.checkPullRequests();
+  await settle();
+  assert.deepEqual(
+    posts.map(({ url, body }) => [url, body.thread]),
+    [
+      ["api/thread/pr/state", "R1"],
+      ["api/thread/pr/state", "R4"],
+    ],
+  );
+});
+
+test("answers and stops are posted for their run, and a refusal is reported", async (t) => {
+  const { posts } = fakeServer(t, { failing: new Set(["api/run/question"]) });
+  const { store, errors } = quietStore();
+
+  assert.equal(await store.answerQuestion("R1", 2, { a: 1 }), false);
+  await store.answer("R1", 3, "allow");
+  await store.stop("R1");
+  assert.deepEqual(
+    posts.map(({ url, body }) => [url, body]),
+    [
+      ["api/run/question", { run: "R1", request: 2, content: { a: 1 } }],
+      ["api/run/permission", { run: "R1", request: 3, option: "allow" }],
+      ["api/run/cancel", { run: "R1" }],
+    ],
+  );
+  assert.deepEqual(errors, ["refused"]);
+});

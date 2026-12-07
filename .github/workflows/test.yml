@@ -35,9 +35,10 @@ jobs:
       - name: cargo test --locked
         run: cargo test --locked --all-features
   # The page's end-to-end tests (tests/e2e/, src/site/tests/page_e2e.rs): the page in
-  # Playwright's WebKit against real sites and the fake agent. A job of its own, because it
-  # downloads a browser that the other tests do not need. Playwright's version comes from
-  # tests/e2e/package-lock.json, and `install` fetches the WebKit build that version pins.
+  # Playwright's WebKit against real sites and the fake agent; then the app's real window
+  # (tests/window.rs). A job of its own, because it downloads a browser that the other tests do
+  # not need. Playwright's version comes from tests/e2e/package-lock.json, and `install`
+  # fetches the WebKit build that version pins.
   page-e2e:
     if: ${{ !github.event.pull_request.draft }}
     runs-on: macos-latest
@@ -61,3 +62,9 @@ jobs:
         working-directory: tests/e2e
       - name: cargo test page_end_to_end
         run: cargo test --locked page_end_to_end -- --ignored
+      # The app's own window (tests/window.rs): `postil --bench` opens the window, the webview
+      # and the menu bar on the runner's desktop session, which unit tests cannot reach.
+      - name: cargo test --test window
+        run: cargo test --locked --test window
+        env:
+          POSTIL_WINDOW_TESTS: "1"

@@ -4,6 +4,7 @@
 use super::*;
 
 const HUB: &str = "postil://localhost/api/hub";
+const AUTOPILOT: &str = "postil://localhost/api/autopilot";
 const HUB_REPOS: &str = "postil://localhost/api/hub/repos";
 const HUB_ISSUES: &str = "postil://localhost/api/hub/issues";
 const LANES_PREVIEW: &str = "postil://localhost/api/lanes/preview";
@@ -275,6 +276,26 @@ fn pr_draft_comments_round_trip_and_clear() {
     assert_eq!(status, StatusCode::OK);
     let after_clear = get_json(&site, draft_url);
     assert_eq!(after_clear.as_array().unwrap().len(), 0);
+    // Clearing what is already gone is no error.
+    let (status, body) = call(&site, Method::DELETE, draft_url, "");
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "[]"));
+
+    // A store that cannot be written is the app's failure, not the request's: 500 both ways.
+    let store = site.repo().unwrap().postil_dir().join("pr-reviews");
+    std::fs::remove_dir_all(&store).unwrap();
+    std::fs::write(&store, "not a folder").unwrap();
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/pr/draft-comments",
+        &save_body,
+    );
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert!(
+        body.contains("cannot save the pull request's draft comments"),
+        "{body}"
+    );
+    let (status, body) = call(&site, Method::DELETE, draft_url, "");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
 }
 
 #[test]
@@ -429,7 +450,7 @@ fn autopilot_routes_pause_toggle_and_settings_validation() {
     let repo = TempRepo::new("autopilot-routes");
     let site = repo.empty_site();
 
-    let view = get_json(&site, "postil://localhost/api/autopilot");
+    let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["enabled"], false);
     assert_eq!(view["paused"], false);
     assert_eq!(view["activeCount"], 0);
@@ -468,7 +489,7 @@ fn autopilot_routes_pause_toggle_and_settings_validation() {
         r#"{"autopilot":{"enabled":true,"syncIntervalSecs":60,"maxConcurrentPipelines":1,"quotaPauseThresholdPercent":75,"autoReviewPrs":true}}"#,
     );
     assert_eq!(status, StatusCode::OK, "{body}");
-    let after = get_json(&site, "postil://localhost/api/autopilot");
+    let after = get_json(&site, AUTOPILOT);
     assert_eq!(after["enabled"], true);
 }
 
@@ -586,6 +607,49 @@ fn sample_opened_event(id: &str, item: &crate::hub::HubItem) -> crate::hub::HubE
     }
 }
 
+/// Turns Autopilot on with one pipeline at a time and no automatic rule but the label
+/// `postil:auto`, ignoring items labelled `ignore_labels`.
+fn enable_autopilot(site: &Site, ignore_labels: &[&str]) {
+    let mut settings = get_json(site, SETTINGS)["settings"].clone();
+    settings["autopilot"] = serde_json::json!({
+        "enabled": true,
+        "syncIntervalSecs": 120,
+        "notifications": "off",
+        "maxConcurrentPipelines": 1,
+        "quotaPauseThresholdPercent": 80,
+        "autoReviewPrs": false,
+        "autoPlanHighPriorityIssues": false,
+        "autoFixMyFailingCi": false,
+        "autoImplementLabel": "postil:auto",
+        "ignoreLabels": ignore_labels,
+    });
+    let (status, reply) = save(site, &settings.to_string());
+    assert_eq!(status, StatusCode::OK, "{reply}");
+}
+
+/// Pauses Autopilot, or resumes it (which retries what waits).
+fn pause_autopilot(site: &Site, paused: bool) {
+    let body = serde_json::json!({ "paused": paused }).to_string();
+    let (status, reply) = post(site, "postil://localhost/api/autopilot/pause", &body);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+}
+
+/// Waits until `runner`'s pipeline for item `number` has completed.
+fn wait_until_completed(runner: &crate::run::Runner, number: u64) {
+    let deadline = Instant::now() + WAIT;
+    while !runner.pipelines().iter().any(|pipeline| {
+        pipeline.number == number
+            && pipeline.status == crate::run::pipeline::PipelineStatus::Completed
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "#{number} never completed: {:?}",
+            runner.pipelines()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 #[test]
 fn autopilot_runner_pool_launches_background_repo_pipeline_and_enforces_caps() {
     let repo_a = TempRepo::new("autopilot-open-a");
@@ -601,22 +665,7 @@ fn autopilot_runner_pool_launches_background_repo_pipeline_and_enforces_caps() {
         repo_a.root.file_name().unwrap().to_string_lossy().as_ref()
     );
 
-    let current = get_json(&site, SETTINGS);
-    let mut updated_settings = current["settings"].clone();
-    updated_settings["autopilot"] = serde_json::json!({
-        "enabled": true,
-        "syncIntervalSecs": 120,
-        "notifications": "off",
-        "maxConcurrentPipelines": 1,
-        "quotaPauseThresholdPercent": 80,
-        "autoReviewPrs": false,
-        "autoPlanHighPriorityIssues": false,
-        "autoFixMyFailingCi": false,
-        "autoImplementLabel": "postil:auto",
-        "ignoreLabels": ["wip"]
-    });
-    let (status, reply) = save(&site, &updated_settings.to_string());
-    assert_eq!(status, StatusCode::OK, "{reply}");
+    enable_autopilot(&site, &["wip"]);
 
     let bg_path = repo_b.root.to_string_lossy().into_owned();
     let item1 = sample_auto_issue(&bg_path, 101, "Fix typo in tooltip");
@@ -633,7 +682,7 @@ fn autopilot_runner_pool_launches_background_repo_pipeline_and_enforces_caps() {
     assert_eq!(open_after["name"], open_before["name"]);
 
     // Item 101 launched on pooled background runner for repo B; item 102 deferred by cap (1/1).
-    let ap_view = get_json(&site, "postil://localhost/api/autopilot");
+    let ap_view = get_json(&site, AUTOPILOT);
     let entries = ap_view["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 2, "entries: {ap_view}");
     assert!(
@@ -666,32 +715,41 @@ fn autopilot_runner_pool_launches_background_repo_pipeline_and_enforces_caps() {
     }
 
     // Re-feeding item 101's exact revision is deduplicated (no new entry).
-    site.process_autopilot_events(&[sample_opened_event("ev-101-dup", &item1)], &[item1]);
-    let ap_after_dup = get_json(&site, "postil://localhost/api/autopilot");
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-101-dup", &item1)],
+        std::slice::from_ref(&item1),
+    );
+    let ap_after_dup = get_json(&site, AUTOPILOT);
     assert_eq!(ap_after_dup["entries"].as_array().unwrap().len(), 2);
 
     // Wait for the pooled background pipeline on repo B to finish cleanly.
     let runner_b = site.runner_for_repo(&repo_b.root).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        if runner_b
-            .pipelines()
-            .iter()
-            .any(|p| p.number == 101 && p.status == crate::run::pipeline::PipelineStatus::Completed)
-        {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for pooled background autopilot pipeline: {:?}",
-            runner_b.pipelines()
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    wait_until_completed(&runner_b, 101);
 
-    // Once #101 completes, draining pending Autopilot items automatically launches #102.
+    // The Hub shows #101 with the pipeline Autopilot ran for it, in a repository not open.
+    site.hub
+        .seed_snapshot(&bg_path, vec![item1.clone(), item2.clone()]);
+    let hub = get_json(&site, "postil://localhost/api/hub");
+    let shown = hub["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["number"] == 101)
+        .unwrap_or_else(|| panic!("#101 in the Hub: {hub}"));
+    assert_eq!(shown["pipeline"]["status"], "completed", "{shown}");
+
+    // Paused, Autopilot launches nothing and keeps #102 waiting, though the cap has room.
+    pause_autopilot(&site, true);
+    assert!(
+        !site.drain_pending_autopilot(),
+        "paused: nothing to retry now"
+    );
+    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 1);
+
+    // Once #101 completes, resuming drains the pending items and launches #102.
+    pause_autopilot(&site, false);
     site.drain_pending_autopilot();
-    let ap_drained = get_json(&site, "postil://localhost/api/autopilot");
+    let ap_drained = get_json(&site, AUTOPILOT);
     assert_eq!(ap_drained["pendingCount"], 0);
     assert!(
         ap_drained["entries"]
@@ -701,4 +759,199 @@ fn autopilot_runner_pool_launches_background_repo_pipeline_and_enforces_caps() {
             .any(|e| e["number"] == 102 && e["outcome"] == "launched"),
         "expected #102 launched after drain: {ap_drained}"
     );
+
+    // Once the site is closing, a new event starts nothing: its projects are being closed.
+    site.shutdown();
+    let late = sample_auto_issue(&bg_path, 103, "Fix typo in footer");
+    site.process_autopilot_events(&[sample_opened_event("ev-103", &late)], &[late]);
+    let entries = get_json(&site, AUTOPILOT)["entries"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(entries, ap_drained["entries"].as_array().unwrap().len());
+}
+
+#[test]
+fn draining_drops_a_deferred_item_that_is_gone_or_has_moved_on() {
+    let repo_a = TempRepo::new("autopilot-drain-open");
+    repo_a.write("a.txt", "open repo\n");
+    let repo_b = TempRepo::new("autopilot-drain-bg");
+    repo_b.write("b.txt", "background repo\n");
+    repo_b.commit();
+
+    let (site, _nudges) = run_site(&repo_a, "writes");
+    enable_autopilot(&site, &[]);
+
+    let bg_path = repo_b.root.to_string_lossy().into_owned();
+    let running = sample_auto_issue(&bg_path, 201, "Fix typo in tooltip");
+    let edited = sample_auto_issue(&bg_path, 202, "Fix typo in readme");
+    let closed = sample_auto_issue(&bg_path, 203, "Fix typo in changelog");
+    let events = vec![
+        sample_opened_event("ev-201", &running),
+        sample_opened_event("ev-202", &edited),
+        sample_opened_event("ev-203", &closed),
+    ];
+    site.process_autopilot_events(&events, &[running.clone(), edited.clone(), closed]);
+    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 2);
+
+    let runner_b = site.runner_for_repo(&repo_b.root).unwrap();
+    wait_until_completed(&runner_b, 201);
+
+    // The Hub has synced since: #202 was edited (a new revision, a new event of its own) and
+    // #203 was closed. Neither launches, though the cap has room again.
+    let mut edited_now = edited;
+    edited_now.revision = format!("{}-edited", edited_now.revision);
+    site.hub.seed_snapshot(&bg_path, vec![running, edited_now]);
+    assert!(!site.drain_pending_autopilot(), "nothing is left to retry");
+
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pendingCount"], 0, "{view}");
+    assert!(
+        !view["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["outcome"] == "launched" && e["number"] != 201),
+        "only #201 launched: {view}"
+    );
+    assert_eq!(runner_b.pipelines().len(), 1);
+}
+
+#[test]
+fn revising_at_the_plan_gate_plans_again_with_the_feedback() {
+    let repo = TempRepo::new("hub-revise-gate");
+    repo.write("a.txt", "initial\n");
+    let (site, nudges) = run_site(&repo, "pipeline");
+    let start = serde_json::json!({
+        "lane": "hard",
+        "kind": "issue",
+        "number": 7,
+        "title": "Split the runner",
+        "body": "It is too big.",
+        "humanGate": true,
+    })
+    .to_string();
+    let (status, body) = post(&site, LANE_START, &start);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let revise = "postil://localhost/api/lane/gate/revise";
+
+    // Not at the gate yet, or with nothing to say: refused, and nothing changes.
+    let blank = serde_json::json!({ "pipeline": id, "feedback": "  " }).to_string();
+    let (status, body) = post(&site, revise, &blank);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("provide revision feedback"), "{body}");
+    let gated = wait_for_pipeline_status(&site, &nudges, &id, "awaitingGate");
+    let first_runs: Vec<String> = gated["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|stage| stage["runId"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(first_runs.len(), 2, "plan and its judge ran: {gated}");
+
+    let feedback = serde_json::json!({
+        "pipeline": id,
+        "feedback": "Keep the public API as it is.",
+    })
+    .to_string();
+    let (status, body) = post(&site, revise, &feedback);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let revised: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(revised["status"], "running", "{revised}");
+    assert_eq!(revised["currentStage"], 0, "{revised}");
+
+    let again = wait_for_pipeline_status(&site, &nudges, &id, "awaitingGate");
+    let history = again["historyRunIds"].as_array().unwrap();
+    for run in &first_runs {
+        assert!(
+            history.iter().any(|kept| kept == run.as_str()),
+            "the first plan's run {run} is kept in the history: {again}"
+        );
+    }
+    let plan_run = again["stages"][0]["runId"].as_str().unwrap();
+    assert!(!first_runs.iter().any(|run| run == plan_run), "{again}");
+    let run = get_json(&site, &format!("{RUN}?id={plan_run}"));
+    let prompt = run["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("Revision feedback from the engineer on your previous plan:\nKeep the public API as it is.\n"),
+        "{prompt}"
+    );
+
+    // Once running again past the gate, a second revise is refused.
+    let approve = serde_json::json!({ "pipeline": id, "acceptedProposals": [] }).to_string();
+    let (status, body) = post(&site, LANE_APPROVE, &approve);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = post(&site, revise, &feedback);
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("is not waiting at the Plan Gate"), "{body}");
+    wait_for_pipeline_status(&site, &nudges, &id, "completed");
+}
+
+#[test]
+fn a_repository_autopilot_pooled_keeps_its_one_runner_when_it_is_opened() {
+    let repo_a = TempRepo::new("pool-one-runner-a");
+    repo_a.write("a.txt", "open repo\n");
+    let repo_b = TempRepo::new("pool-one-runner-b");
+    repo_b.write("b.txt", "background repo\n");
+    repo_b.commit();
+    let (site, _nudges) = run_site(&repo_a, "writes");
+
+    let pooled = site.runner_for_repo(&repo_b.root).unwrap();
+    let again = site.runner_for_repo(&repo_b.root).unwrap();
+    assert!(
+        Arc::ptr_eq(&pooled, &again),
+        "a second ask reuses the pooled runner"
+    );
+
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/open",
+        &open_request(&repo_b.root),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let open = site.runner().unwrap();
+    assert!(
+        Arc::ptr_eq(&pooled, &open),
+        "opening the repository takes the pooled runner rather than making a second"
+    );
+    let canonical = std::fs::canonicalize(&repo_b.root).unwrap();
+    assert!(
+        !site
+            .background_projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&canonical),
+        "the opened repository left the pool"
+    );
+    let open_again = site.runner_for_repo(&repo_b.root).unwrap();
+    assert!(
+        Arc::ptr_eq(&open, &open_again),
+        "Autopilot now uses the open runner"
+    );
+}
+
+/// The window starts the site's background services: the Hub's events reach Autopilot and
+/// its scheduler syncs; closing the window stops the scheduler.
+#[test]
+fn background_services_listen_to_the_hub_and_its_scheduler_stops_at_shutdown() {
+    let repo = TempRepo::new("hub-background-services");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "echo");
+    let site = Arc::new(site);
+    assert_eq!(site.hub.background_state(), (false, false));
+
+    site.start_background_services();
+    assert_eq!(site.hub.background_state(), (true, true));
+
+    site.shutdown();
+    // The scheduler is in its first grace period: told to stop, it ends at once.
+    let deadline = Instant::now() + WAIT;
+    while site.hub.background_state().0 {
+        assert!(Instant::now() < deadline, "the scheduler did not stop");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

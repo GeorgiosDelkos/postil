@@ -59,8 +59,18 @@ pub enum Error {
     Webview(wry::Error),
     /// The thread that answers the page's requests could not be started.
     SpawnWorker(io::Error),
+    /// The editor a file was to open in could not be started.
+    OpenEditor(io::Error),
     /// The window was closed before the benchmark page reported its measurements.
     BenchInterrupted,
+    /// No display to put the window on: started over SSH, or in a sandbox, a launch daemon or
+    /// another context without a window server.
+    NoScreen,
+    /// The benchmark did not report within its limit (the window never painted, for one).
+    BenchTimedOut {
+        /// The limit, in seconds.
+        limit: u64,
+    },
     /// The page sent a request this process cannot read; the text says why.
     BadRequest(String),
     /// No note has the id the page named; another window or a hand edit removed it.
@@ -131,9 +141,9 @@ pub enum Error {
         /// The underlying I/O error.
         source: io::Error,
     },
-    /// Another writer (a window, a run, a script) held the review file's lock for as long as a
-    /// change waits for it.
-    ReviewLocked {
+    /// Another writer (a window, a run, a script) held the lock of a record (the review file,
+    /// the threads record) for as long as a change waits for it.
+    RecordLocked {
         /// The lock file's path.
         path: PathBuf,
         /// How long the change waited, in seconds.
@@ -294,6 +304,28 @@ pub enum Error {
         /// The underlying I/O error.
         source: io::Error,
     },
+    /// A pipeline request that its pipeline's state rules out now: not at its gate, already
+    /// running, another pipeline active for the same item, or stopped meanwhile. The text says
+    /// which.
+    PipelineConflict(String),
+    /// A pipeline was named that this project's runner does not have.
+    NoSuchPipeline {
+        /// The id as asked for.
+        id: String,
+    },
+    /// A commit or tree was named that the repository does not have: never made, or gone
+    /// since (a history rewritten and pruned).
+    NoSuchCommit {
+        /// The id as asked for.
+        commit: String,
+    },
+    /// A pull request's draft review comments could not be saved or cleared.
+    WritePrDrafts {
+        /// `<git dir>/postil/pr-reviews/PR<n>.json`.
+        path: PathBuf,
+        /// The underlying I/O error.
+        source: io::Error,
+    },
     /// The usage ledger exists but could not be read.
     ReadUsage {
         /// The ledger file.
@@ -439,7 +471,17 @@ impl fmt::Display for Error {
             Self::Window(_) => write!(f, "cannot create the window"),
             Self::Webview(_) => write!(f, "cannot create the webview"),
             Self::SpawnWorker(_) => write!(f, "cannot start the thread that answers the page"),
+            Self::OpenEditor(_) => write!(f, "cannot start the editor"),
+            Self::NoScreen => write!(
+                f,
+                "no display to open the window on (start Postil from a logged-in desktop session)"
+            ),
             Self::BenchInterrupted => write!(f, "window closed before the benchmark finished"),
+            Self::BenchTimedOut { limit } => write!(
+                f,
+                "the benchmark did not finish within {limit} s (is the window on screen, and \
+                 the screen not locked?)"
+            ),
             Self::BadRequest(problem) => write!(f, "{problem}"),
             Self::NoSuchNote { id } => write!(f, "there is no note {id}"),
             Self::NoProject => write!(f, "no project is open (open a folder first)"),
@@ -485,7 +527,7 @@ impl fmt::Display for Error {
                 "cannot write {} (check that its directory is writable; the change was not saved)",
                 path.display()
             ),
-            Self::ReviewLocked { path, seconds } => write!(
+            Self::RecordLocked { path, seconds } => write!(
                 f,
                 "another writer held {} for {seconds} s, so the change was not saved (try \
                  again; `lsof` on that file names the process)",
@@ -632,6 +674,19 @@ impl fmt::Display for Error {
                 "cannot save the open folders to {} (check that the git directory is writable)",
                 path.display()
             ),
+            Self::NoSuchPipeline { id } => write!(f, "there is no pipeline {id:?}"),
+            Self::PipelineConflict(text) => f.write_str(text),
+            Self::NoSuchCommit { commit } => write!(
+                f,
+                "the repository has no commit {commit} (it may be gone since a history was \
+                 rewritten)"
+            ),
+            Self::WritePrDrafts { path, .. } => write!(
+                f,
+                "cannot save the pull request's draft comments to {} (check that the git \
+                 directory is writable)",
+                path.display()
+            ),
             Self::ReadUsage { path, .. } => {
                 write!(f, "cannot read the usage ledger {}", path.display())
             }
@@ -760,6 +815,7 @@ impl std::error::Error for Error {
         match self {
             Self::SpawnGit(source)
             | Self::SpawnWorker(source)
+            | Self::OpenEditor(source)
             | Self::StartMemory(source)
             | Self::Read { source, .. }
             | Self::ReadReview { source, .. }
@@ -773,6 +829,7 @@ impl std::error::Error for Error {
             | Self::WriteRun { source, .. }
             | Self::CopyIndex { source, .. }
             | Self::WriteFolders { source, .. }
+            | Self::WritePrDrafts { source, .. }
             | Self::WriteLayout { source, .. }
             | Self::ReadUsage { source, .. }
             | Self::ReadRun { source, .. }
@@ -785,7 +842,9 @@ impl std::error::Error for Error {
             Self::Git { .. }
             | Self::OutsideRepository { .. }
             | Self::FileTooLarge { .. }
+            | Self::NoScreen
             | Self::BenchInterrupted
+            | Self::BenchTimedOut { .. }
             | Self::BadRequest(_)
             | Self::NoSuchNote { .. }
             | Self::NoProject
@@ -796,7 +855,7 @@ impl std::error::Error for Error {
             | Self::InvalidNote(_)
             | Self::NoteTextChanged { .. }
             | Self::InvalidReview { .. }
-            | Self::ReviewLocked { .. }
+            | Self::RecordLocked { .. }
             | Self::InvalidAnalysis { .. }
             | Self::AnalysisLocked { .. }
             | Self::AnalysisRefused(_)
@@ -826,6 +885,9 @@ impl std::error::Error for Error {
             | Self::NoSuchRequest
             | Self::NoSuchRun { .. }
             | Self::NoCommit
+            | Self::NoSuchCommit { .. }
+            | Self::NoSuchPipeline { .. }
+            | Self::PipelineConflict(_)
             | Self::ColonInPath { .. }
             | Self::ReadThreads { .. }
             | Self::ThreadChanged { .. }
@@ -857,5 +919,47 @@ mod tests {
             offered(9).to_string(),
             format!("{start}m1, m2, m3, m4, m5, m6, m7, m8, and 1 more)")
         );
+    }
+
+    #[test]
+    fn no_screen_says_where_to_start_postil_instead_and_is_not_an_io_error() {
+        let error = Error::NoScreen;
+        assert!(
+            error.to_string().contains("logged-in desktop session"),
+            "{error}"
+        );
+        assert!(std::error::Error::source(&error).is_none());
+    }
+
+    #[test]
+    fn errors_an_engineer_can_act_on_name_the_thing_and_what_to_do() {
+        let cases = [
+            (
+                Error::AgentSilent {
+                    step: "initialize",
+                    seconds: 30,
+                },
+                vec!["initialize", "30 s", "sign in"],
+            ),
+            (
+                Error::AnalysisLocked {
+                    path: PathBuf::from("/r/.git/postil/analysis.lock"),
+                    seconds: 2,
+                },
+                vec!["/r/.git/postil/analysis.lock", "2 s", "lsof"],
+            ),
+            (
+                Error::ColonInPath {
+                    path: PathBuf::from("/Volumes/a:b/w"),
+                },
+                vec!["/Volumes/a:b/w", "colon", "rename"],
+            ),
+        ];
+        for (error, words) in cases {
+            let message = error.to_string();
+            for word in words {
+                assert!(message.contains(word), "{word:?} in {message:?}");
+            }
+        }
     }
 }

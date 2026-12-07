@@ -364,8 +364,16 @@ export function notesTray({
     }
     const agent = chosenAgent();
     const agentParam = agent ? `&agent=${encodeURIComponent(agent)}` : "";
-    const response = await fetch(`api/run/preview?notes=${ids.join(",")}${agentParam}`);
-    const reply = response.ok ? await response.json() : await response.text();
+    let response;
+    let reply;
+    try {
+      response = await fetch(`api/run/preview?notes=${ids.join(",")}${agentParam}`);
+      reply = response.ok ? await response.json() : await response.text();
+    } catch (error) {
+      // No answer at all: say so rather than leave the last preview up as this one.
+      response = { ok: false };
+      reply = `The preview did not load: ${error?.message ?? error}`;
+    }
     // A later tick, or the step closed, while this was in flight.
     if (request !== promptRequest || !state.send) return;
     if (!response.ok) {

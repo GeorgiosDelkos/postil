@@ -19,9 +19,23 @@ const PER_CHARACTER = 0.01;
 export function preparePaths(paths) {
   return paths.map((path) => ({
     path,
-    lower: path.toLowerCase(),
+    lower: lowerAligned(path),
     nameStart: path.lastIndexOf("/") + 1,
   }));
+}
+
+// `path` in lowercase, one UTF-16 unit for each of the path's, so an index into one is an index
+// into the other: matches are found in the lowercase form and marked in the path. A character
+// whose lowercase is longer ("İ" is "i̇", two units) is kept as it is.
+export function lowerAligned(path) {
+  const lower = path.toLowerCase();
+  if (lower.length === path.length) return lower;
+  let aligned = "";
+  for (const char of path) {
+    const one = char.toLowerCase();
+    aligned += one.length === char.length ? one : char;
+  }
+  return aligned;
 }
 
 function beats(a, b) {
@@ -39,7 +53,7 @@ export function rank(query, paths, limit) {
   for (const item of paths) {
     const isStr = typeof item === "string";
     const path = isStr ? item : item.path;
-    const lower = isStr ? path.toLowerCase() : item.lower;
+    const lower = isStr ? lowerAligned(path) : item.lower;
     const nameStart = isStr ? path.lastIndexOf("/") + 1 : item.nameStart;
     // Score without allocating a `positions` array; only compute positions for the final top list.
     const scored = scorePath(needle, path, lower, nameStart);

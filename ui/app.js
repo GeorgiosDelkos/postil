@@ -27,7 +27,7 @@ import { hubView } from "./hub-view.js";
 import { memoryDialog, rememberDialog } from "./memory-dialog.js";
 import { memoryTab } from "./memory-tab.js";
 import { noteDialog } from "./note-dialog.js";
-import { fullPlace, noteMarks } from "./note-place.js";
+import { fullPlace, lineText, noteMarks } from "./note-place.js";
 import { notesTray } from "./notes-tray.js";
 import { pathNoteDialog } from "./path-note-dialog.js";
 import { planGateView } from "./plan-gate.js";
@@ -614,7 +614,7 @@ const reviewsMain = reviewsView({
           const data = await res.json();
           const tokens = data.lines?.[finding.line - 1];
           if (tokens !== undefined) {
-            const snippet = Array.isArray(tokens) ? tokens.map((t) => t.text).join("") : "";
+            const snippet = lineText(tokens);
             const number = ++notesAsked;
             const save = await fetch("api/notes", {
               method: "POST",
@@ -1126,7 +1126,7 @@ function computeCodeFindMatches() {
   const lines = state.file.lines ?? [];
   for (let i = 0; i < lines.length; i += 1) {
     const tokens = lines[i];
-    const text = Array.isArray(tokens) ? tokens.map((t) => t.text).join("") : String(tokens ?? "");
+    const text = lineText(tokens);
     if (text.toLowerCase().includes(needle)) {
       codeFindMatches.push(i + 1);
     }
@@ -1236,7 +1236,9 @@ window.addEventListener("keydown", (event) => {
     return;
   }
   if (hub.isShown()) {
-    if (event.key === "Escape" && state.projectOpen) hideHub();
+    // Escape in the filter box clears or ends what is typed there, as in Runs and Reviews.
+    const typing = event.target.matches("input, textarea");
+    if (event.key === "Escape" && !typing && state.projectOpen) hideHub();
     return;
   }
   if (runsMain.isShown()) {

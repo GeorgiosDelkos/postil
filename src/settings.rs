@@ -8,14 +8,16 @@
 //! so running an older build cannot drop the newer build's settings. A missing file is the
 //! defaults, and the first save creates it.
 //!
-//! Format version 2 names the agent notes are sent to, and each reviewer, as a slot: an
-//! agent's name and the model it runs (`{"name": "Claude", "model": "opus"}`, `null` for the
-//! agent's own default). A version 1 file, where they are plain names, is still read: each
-//! name becomes a slot with no model, and the next save writes version 4. Version 3 adds the
+//! Format version 2 names the agent notes are sent to, and each reviewer, as a slot: an agent's
+//! name and the model it runs (`{"name": "Claude", "model": "opus"}`, `null` for the agent's
+//! own default). A version 1 file, where they are plain names, is still read: each name becomes
+//! a slot with no model, and the next save writes the current version. Version 3 adds the
 //! Analyzer, a slot like the others, which draws the map (docs/review-assist.md, "An analysis
 //! run"); a version 2 file has none, and analyses go to the agent notes are sent to. Version 4
 //! adds `agentMemory`, whether agents get team memory (docs/review-assist.md, "Milestone 9:
-//! team memory"); an older file has it off.
+//! team memory"); an older file has it off. Version 5 adds capability tiers and the lane and
+//! Hub settings, and version 6 the proactive Hub and Autopilot settings (`autopilot`); an older
+//! file gets their defaults.
 //!
 //! The rules, checked when a [`RawSettings`] becomes a [`Settings`] (`TryFrom`), the only way
 //! to make one:
@@ -152,13 +154,15 @@ pub(crate) enum NotificationLevel {
 pub(crate) struct AutopilotSettings {
     /// Master switch for automatic pipeline launches (background sync still runs when off).
     pub(crate) enabled: bool,
-    /// Background GitHub sync interval in seconds (clamped to `30..=3600`).
+    /// Background GitHub sync interval in seconds, 30 to 3600 (a value outside is refused).
     pub(crate) sync_interval_secs: u64,
     /// Native macOS notification verbosity.
     pub(crate) notifications: NotificationLevel,
-    /// Maximum concurrent autopilot-launched pipelines globally (clamped to `1..=4`).
+    /// Maximum concurrent autopilot-launched pipelines globally, 1 to 4 (a value outside is
+    /// refused).
     pub(crate) max_concurrent_pipelines: u8,
-    /// Defer autopilot launches when any target provider's primary quota window reaches this %.
+    /// Defer autopilot launches when any target provider's primary quota window reaches this
+    /// percentage, 10 to 100.
     pub(crate) quota_pause_threshold_percent: u8,
     /// Automatically launch read-only PR reviews on newly opened/updated non-draft PRs.
     pub(crate) auto_review_prs: bool,
@@ -795,8 +799,8 @@ fn upgrade_v1(file: &mut Value) {
 /// Writes `settings` to `file`, if the file is still at `revision`: the one the change
 /// started from. Another window, or a hand edit, may have changed it since, and saving the
 /// whole settings over that would drop the other change without a word. The check and the
-/// write are not one step: within a process saves run on the request thread one at a time, but
-/// two Postil processes saving in the same instant can both pass it, and the later wins.
+/// write are not one step: within a process saves take `Site`'s settings lock one at a time,
+/// but two Postil processes saving in the same instant can both pass it, and the later wins.
 ///
 /// # Errors
 ///

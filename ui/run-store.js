@@ -101,13 +101,18 @@ export function runStore({ render, onChange, onLoaded, onError }) {
       onChange(run, prev, { liveEnded: ended });
     });
   }
+  // A run evicted stays asked for: a draw that needs more runs than the cache holds would
+  // otherwise read the evicted one again, which evicts another the draw needs, and every read
+  // draws again, without end. `forget` lets it be read once more, at the page's next refresh.
+  const evicted = new Set();
   function rememberOther(id, view) {
     others.delete(id);
+    evicted.delete(id);
     others.set(id, view);
     if (others.size > MAX_OTHERS) {
       const oldest = others.keys().next().value;
       others.delete(oldest);
-      asked.delete(oldest);
+      evicted.add(oldest);
     }
   }
   // Threads by their first run's id (`api/thread`): the worktree, branch and state, or null
@@ -214,10 +219,13 @@ export function runStore({ render, onChange, onLoaded, onError }) {
     // This fetch is the retry: one waiting would start a second chain of retries beside it.
     clearTimeout(retryTimer);
     retryTimer = null;
+    // The run as last told to `onChange`: a pass that fails after reading the run puts it
+    // back, so the retry still reports the change (an end, a question) the failed pass saw.
+    let previous = run;
     try {
       do {
         again = false;
-        const previous = run;
+        previous = run;
         const next = await fetchRun();
         // With no latest run there is nothing to read, unless a live run of another thread is
         // followed: an analysis is never the latest run (src/run.rs, `Runner::analyze`).
@@ -239,6 +247,7 @@ export function runStore({ render, onChange, onLoaded, onError }) {
       } while (again);
       retryIn = 1000;
     } catch (error) {
+      run = previous;
       onError(String(error.message ?? error));
       // The nudge behind the failed fetch may have been the run's last, so the fetch is
       // tried again, less often each time it fails.
@@ -288,6 +297,8 @@ export function runStore({ render, onChange, onLoaded, onError }) {
       asked.delete(id);
     }
     for (const id of failed.keys()) asked.delete(id);
+    for (const id of evicted) asked.delete(id);
+    evicted.clear();
     failed.clear();
     threads.clear();
     listStale = true;
@@ -296,6 +307,7 @@ export function runStore({ render, onChange, onLoaded, onError }) {
   // Drops every run read, after a note's delete may have deleted runs, and fetches again.
   function reload() {
     others.clear();
+    evicted.clear();
     asked.clear();
     failed.clear();
     threads.clear();

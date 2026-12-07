@@ -428,8 +428,8 @@ impl Repo {
     ///
     /// # Errors
     ///
-    /// [`Error::BadRequest`] when `commit` is not a hexadecimal object id, and the git error,
-    /// such as a commit the repository does not have.
+    /// [`Error::BadRequest`] when `commit` is not a hexadecimal object id,
+    /// [`Error::NoSuchCommit`] when the repository has no such commit or tree, and the git error.
     pub(crate) fn files_at(&self, commit: &str) -> Result<Arc<HashSet<String>>> {
         check_object_id("commit", commit)?;
         {
@@ -444,7 +444,22 @@ impl Repo {
                 return Ok(set);
             }
         }
-        let listed = git(&self.root, &["ls-tree", "-r", "-z", "--full-tree", commit])?;
+        let listed =
+            git(&self.root, &["ls-tree", "-r", "-z", "--full-tree", commit]).map_err(|error| {
+                // Asked only once listing failed: a commit gone (a history rewritten, or one
+                // pruned) is the caller's to report as missing, not a git failure.
+                let present = git(
+                    &self.root,
+                    &["cat-file", "-e", &format!("{commit}^{{tree}}")],
+                );
+                if present.is_err() {
+                    Error::NoSuchCommit {
+                        commit: commit.to_owned(),
+                    }
+                } else {
+                    error
+                }
+            })?;
         // `<mode> <type> <object>\t<path>`. A submodule is mode 160000, a gitlink.
         let set: Arc<HashSet<String>> = Arc::new(
             listed
@@ -1310,7 +1325,8 @@ impl Repo {
     ///
     /// # Errors
     ///
-    /// [`Error::BadRequest`] when `query` is empty, or the git error (such as an invalid regex).
+    /// [`Error::BadRequest`] when `query` is empty or git cannot read it (an invalid regular
+    /// expression, a bad path glob), or the git error.
     pub(crate) fn grep(
         &self,
         query: &str,
@@ -1321,7 +1337,7 @@ impl Repo {
         if query.is_empty() {
             return Err(Error::BadRequest("search query cannot be empty".to_owned()));
         }
-        let mut args: Vec<&str> = vec!["grep", "-n", "--column", "-I", "--no-color"];
+        let mut args: Vec<&str> = vec!["grep", "-z", "-n", "--column", "-I", "--no-color"];
         if !case_sensitive {
             args.push("--ignore-case");
         }
@@ -1336,38 +1352,60 @@ impl Repo {
             args.push("--");
             args.push(glob);
         }
-        let output = match git(&self.root, &args) {
-            Ok(out) => out,
-            // Exit 1 with empty stderr means zero matches.
-            Err(Error::Git { stderr, .. }) if stderr.trim().is_empty() => return Ok(Vec::new()),
-            Err(error) => return Err(error),
-        };
-        let mut matches = Vec::new();
-        for raw in output.lines() {
-            if matches.len() >= MAX_SEARCH_MATCHES {
-                break;
-            }
-            let Some((path, rest)) = raw.split_once(':') else {
-                continue;
-            };
-            let Some((line_str, rest)) = rest.split_once(':') else {
-                continue;
-            };
-            let Some((col_str, text)) = rest.split_once(':') else {
-                continue;
-            };
-            let (Ok(line), Ok(column)) = (line_str.parse::<u64>(), col_str.parse::<u64>()) else {
-                continue;
-            };
-            let trimmed: String = text.chars().take(300).collect();
-            matches.push(SearchMatch {
-                path: path.to_owned(),
-                line,
-                column,
-                text: trimmed,
+        let mut command = git_command(&self.root, Search::Here);
+        command
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().map_err(Error::SpawnGit)?;
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let stderr = child.stderr.take().expect("stderr is piped");
+        let (matches, stderr, capped) = std::thread::scope(|scope| {
+            // git's message, read beside the matches so neither pipe fills while the other is
+            // read; bounded, since only its first lines are shown.
+            let message = scope.spawn(move || {
+                let mut text = Vec::new();
+                drop(stderr.take(64 * 1024).read_to_end(&mut text));
+                String::from_utf8_lossy(&text).into_owned()
             });
+            let mut matches = Vec::new();
+            let mut reader = io::BufReader::new(stdout);
+            let mut line = Vec::new();
+            let mut capped = false;
+            // Streamed: a query that matches most of a large repository stops git at the
+            // cap instead of holding all of its output first.
+            while matches!(
+                io::BufRead::read_until(&mut reader, b'\n', &mut line),
+                Ok(1..)
+            ) {
+                if let Some(found) = parse_grep_line(&line) {
+                    matches.push(found);
+                    if matches.len() >= MAX_SEARCH_MATCHES {
+                        capped = true;
+                        drop(child.kill());
+                        break;
+                    }
+                }
+                line.clear();
+            }
+            (matches, message.join().unwrap_or_default(), capped)
+        });
+        let status = child.wait().map_err(Error::SpawnGit)?;
+        if capped || status.success() {
+            return Ok(matches);
         }
-        Ok(matches)
+        match status.code() {
+            // Exit 1 with nothing said means zero matches.
+            Some(1) if stderr.trim().is_empty() => Ok(Vec::new()),
+            // What was typed, such as a regular expression git cannot read: the engineer's to
+            // fix, so a 400 that shows git's words.
+            Some(128) => Err(Error::BadRequest(stderr.trim().to_owned())),
+            _ => Err(Error::Git {
+                command: args.join(" "),
+                stderr,
+            }),
+        }
     }
 
     /// Per-file git status codes (`"M"`, `"A"`, `"D"`, `"R"`, `"?"`) for the working tree.
@@ -1387,14 +1425,17 @@ impl Repo {
         };
         let mut entries = raw.split('\0');
         while let Some(entry) = entries.next() {
-            if entry.len() < 4 {
+            // `XY path`: the two status columns are ASCII, the path any UTF-8.
+            let (Some(xy), Some(path)) = (entry.get(..2), entry.get(3..)) else {
+                continue;
+            };
+            if path.is_empty() {
                 continue;
             }
-            let xy = &entry[..2];
-            let path = &entry[3..];
-            // Renames/copies emit a second NUL-terminated original path; consume it.
-            if xy.starts_with('R') || xy.starts_with('C') {
-                let _ = entries.next();
+            // A rename or copy is followed by its source as a field of its own, whichever
+            // column shows it: `R ` once staged, ` R` for a moved file added with `add -N`.
+            if xy.bytes().any(|column| matches!(column, b'R' | b'C')) {
+                entries.next();
             }
             let code = if xy == "??" {
                 "?"
@@ -1413,18 +1454,30 @@ impl Repo {
     }
 
     /// Unified diff of all uncommitted changes in the working tree against `HEAD` (or the index
-    /// when the repository has no commits yet).
+    /// when the repository has no commits yet), at most [`MAX_READ`] bytes of it, the limit a
+    /// file opened in the page has.
     ///
     /// # Errors
     ///
-    /// The git error.
+    /// The git error, and [`Error::BadRequest`] for a diff over the limit: a generated file
+    /// rewritten would otherwise send the page a reply it cannot draw.
     pub(crate) fn working_diff(&self) -> Result<String> {
         let args: &[&str] = if self.head()?.is_some() {
             &["diff", "--no-ext-diff", "--no-color", "HEAD"]
         } else {
             &["diff", "--no-ext-diff", "--no-color"]
         };
-        git(&self.root, args)
+        let diff = git(&self.root, args)?;
+        let size = diff.len() as u64;
+        if size > MAX_READ {
+            return Err(Error::BadRequest(format!(
+                "the working tree's diff is {} MB, over the {} MB limit: open the changed \
+                 files one by one",
+                size.div_ceil(1_000_000),
+                MAX_READ / 1_000_000
+            )));
+        }
+        Ok(diff)
     }
 
     /// The ignored folders at the top of the working tree that are on disk, such as `target`
@@ -1910,6 +1963,25 @@ fn run_git_bytes(dir: &Path, index: Option<&Path>, args: &[&str]) -> Result<Vec<
     run_git_with(dir, Search::Here, index, &args, None)
 }
 
+/// One line of `git grep -z -n --column` output, `path\0line\0column\0text\n`, as a
+/// [`SearchMatch`] with its text cut to 300 characters. The path is git's verbatim (`-z`), so
+/// a name with a colon or a character git would otherwise quote comes through whole.
+fn parse_grep_line(raw: &[u8]) -> Option<SearchMatch> {
+    let raw = raw.strip_suffix(b"\n").unwrap_or(raw);
+    let mut fields = raw.splitn(4, |&byte| byte == 0);
+    let path = fields.next().filter(|path| !path.is_empty())?;
+    let number = |field: Option<&[u8]>| std::str::from_utf8(field?).ok()?.parse::<u64>().ok();
+    let line = number(fields.next())?;
+    let column = number(fields.next())?;
+    let text = String::from_utf8_lossy(fields.next()?);
+    Some(SearchMatch {
+        path: String::from_utf8_lossy(path).into_owned(),
+        line,
+        column,
+        text: text.chars().take(300).collect(),
+    })
+}
+
 /// Where git looks for the repository of the folder it runs in.
 #[derive(Debug)]
 enum Search {
@@ -2106,6 +2178,38 @@ mod tests {
     }
 
     #[test]
+    fn working_diff_is_against_head_or_the_index_and_refuses_a_diff_over_the_limit() {
+        let dir = TempDir::new("repo-working-diff");
+        git(dir.path(), &["init", "--quiet"]).unwrap();
+        let repo = Repo::open(dir.path()).unwrap();
+        fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        git(dir.path(), &["add", "a.txt"]).unwrap();
+        // No commit yet: against the index, which already has a.txt.
+        assert_eq!(repo.working_diff().unwrap(), "");
+        fs::write(dir.path().join("a.txt"), "two\n").unwrap();
+        let unborn = repo.working_diff().unwrap();
+        assert!(unborn.contains("-one\n+two\n"), "{unborn}");
+
+        repo.commit_all("first").unwrap();
+        assert_eq!(repo.working_diff().unwrap(), "");
+        // Staged and unstaged changes alike are against HEAD.
+        fs::write(dir.path().join("a.txt"), "three\n").unwrap();
+        git(dir.path(), &["add", "a.txt"]).unwrap();
+        let staged = repo.working_diff().unwrap();
+        assert!(staged.contains("-two\n+three\n"), "{staged}");
+
+        let line = format!("{}\n", "x".repeat(99));
+        let lines = usize::try_from(MAX_READ).unwrap() / line.len() + 1;
+        fs::write(dir.path().join("large.txt"), line.repeat(lines)).unwrap();
+        git(dir.path(), &["add", "large.txt"]).unwrap();
+        let error = repo.working_diff().unwrap_err();
+        assert!(
+            matches!(&error, Error::BadRequest(message) if message.contains("over the 20 MB limit")),
+            "{error:?}"
+        );
+    }
+
+    #[test]
     fn read_at_reads_the_blob_and_refuses_what_is_not_text_within_the_limit() {
         let dir = TempDir::new("repo-read-at");
         git(dir.path(), &["init", "--quiet"]).unwrap();
@@ -2196,6 +2300,136 @@ mod tests {
         );
         let named = repo.changed_paths("HEAD~1", &to).unwrap_err();
         assert!(matches!(named, Error::BadRequest(_)), "{named:?}");
+    }
+
+    #[test]
+    fn grep_keeps_paths_whole_caps_its_matches_and_refuses_a_bad_expression() {
+        let dir = TempDir::new("repo-grep");
+        let root = dir.path();
+        git(root, &["init", "--quiet"]).unwrap();
+        // Names git quotes without `-z` (a letter that is not ASCII) or that hold the field
+        // separator git uses without it (a colon).
+        fs::write(root.join("café.rs"), "let needle = 1;\n").unwrap();
+        fs::write(root.join("a:b.txt"), "x\nneedle: here\n").unwrap();
+        let many = "needle\n".repeat(MAX_SEARCH_MATCHES + 50);
+        fs::write(root.join("many.txt"), &many).unwrap();
+        git(root, &["add", "--all"]).unwrap();
+        let repo = Repo::open(root).unwrap();
+
+        let found = repo.grep("needle", true, false, Some("*.rs")).unwrap();
+        assert_eq!(
+            found,
+            [SearchMatch {
+                path: "café.rs".to_owned(),
+                line: 1,
+                column: 5,
+                text: "let needle = 1;".to_owned(),
+            }]
+        );
+        let colon = repo.grep("needle:", true, false, None).unwrap();
+        assert_eq!(colon.len(), 1);
+        assert_eq!((colon[0].path.as_str(), colon[0].line), ("a:b.txt", 2));
+
+        let capped = repo.grep("NEEDLE", false, false, None).unwrap();
+        assert_eq!(capped.len(), MAX_SEARCH_MATCHES);
+
+        assert_eq!(repo.grep("absent", true, false, None).unwrap(), []);
+        let bad = repo.grep("(", true, true, None).unwrap_err();
+        assert!(matches!(bad, Error::BadRequest(_)), "{bad:?}");
+        let empty = repo.grep("", true, false, None).unwrap_err();
+        assert!(matches!(empty, Error::BadRequest(_)), "{empty:?}");
+    }
+
+    /// A tracked file git cannot read leaves the search incomplete: with no match found, that
+    /// is an error that names the file, not a claim that nothing matched.
+    #[test]
+    fn a_search_that_could_not_read_a_file_and_found_nothing_says_so() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = TempDir::new("repo-grep-unreadable");
+        let root = dir.path();
+        git(root, &["init", "--quiet"]).unwrap();
+        fs::create_dir(root.join("locked")).unwrap();
+        fs::write(root.join("locked/b.txt"), "hay\n").unwrap();
+        fs::write(root.join("a.txt"), "hay\n").unwrap();
+        git(root, &["add", "--all"]).unwrap();
+        let repo = Repo::open(root).unwrap();
+        let locked = root.join("locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let missing = repo.grep("absent", true, false, None);
+        let found = repo.grep("hay", true, false, None);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let error = missing.unwrap_err();
+        assert!(matches!(error, Error::Git { .. }), "{error:?}");
+        assert!(error.to_string().contains("b.txt"), "{error}");
+        // What it did find is still worth showing.
+        let found = found.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, "a.txt");
+    }
+
+    #[test]
+    fn parse_grep_line_needs_all_four_fields() {
+        let found = parse_grep_line(b"a b\x003\x007\x00text: with\x00nul\n").unwrap();
+        assert_eq!(
+            (
+                found.path.as_str(),
+                found.line,
+                found.column,
+                found.text.as_str()
+            ),
+            ("a b", 3, 7, "text: with\u{0}nul")
+        );
+        assert!(parse_grep_line(b"path\x003\n").is_none());
+        assert!(parse_grep_line(b"\x003\x007\x00t\n").is_none());
+        assert!(parse_grep_line(b"p\x00x\x007\x00t\n").is_none());
+        let long = [b"p\x001\x001\x00".as_slice(), "é".repeat(400).as_bytes()].concat();
+        assert_eq!(parse_grep_line(&long).unwrap().text.chars().count(), 300);
+    }
+
+    #[test]
+    fn file_statuses_skips_a_rename_s_source_in_either_column() {
+        let dir = TempDir::new("repo-file-statuses");
+        let root = dir.path();
+        git(root, &["init", "--quiet"]).unwrap();
+        git(root, &["config", "user.name", "Postil Test"]).unwrap();
+        git(
+            root,
+            &["config", "user.email", "postil-test@example.invalid"],
+        )
+        .unwrap();
+        // A source name whose third byte is inside a character: read as an entry of its own,
+        // it was once sliced there and panicked.
+        fs::write(root.join("aé.txt"), "the same text\n").unwrap();
+        fs::write(root.join("staged.txt"), "staged text\n").unwrap();
+        fs::write(root.join("kept.txt"), "kept\n").unwrap();
+        git(root, &["add", "--all"]).unwrap();
+        git(root, &["commit", "--quiet", "--message", "c"]).unwrap();
+
+        // ` R`: moved in the working tree, the new name added with `add -N`.
+        fs::rename(root.join("aé.txt"), root.join("b.txt")).unwrap();
+        git(root, &["add", "-N", "b.txt"]).unwrap();
+        // `R `: a staged rename.
+        git(root, &["mv", "staged.txt", "moved.txt"]).unwrap();
+        fs::write(root.join("kept.txt"), "edited\n").unwrap();
+        fs::write(root.join("new.txt"), "new\n").unwrap();
+
+        let statuses = Repo::open(root).unwrap().file_statuses();
+        let mut found: Vec<(&str, &str)> = statuses
+            .iter()
+            .map(|(path, code)| (path.as_str(), code.as_str()))
+            .collect();
+        found.sort_unstable();
+        assert_eq!(
+            found,
+            [
+                ("b.txt", "R"),
+                ("kept.txt", "M"),
+                ("moved.txt", "R"),
+                ("new.txt", "?"),
+            ]
+        );
     }
 
     #[test]

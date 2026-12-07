@@ -1,0 +1,460 @@
+//! Lane pipelines (`run/pipeline.rs`) through `/api/lane/*`, `/api/pipelines` and
+//! `/api/pr/submit-review`: requests refused as the page could send them, the Plan Gate's
+//! revise and discard, a stop and a retry, and a pull request's review from its diff to its
+//! submission, through a fake `gh` first on the search path. The fake writes its arguments to
+//! `calls` beside it, a review's body to `body`, prints a diff for `pr diff`, and fails while a
+//! `fail` file is there.
+
+use super::*;
+
+const PIPELINES: &str = "postil://localhost/api/pipelines";
+const LANE_START: &str = "postil://localhost/api/lane/start";
+const LANE_APPROVE: &str = "postil://localhost/api/lane/gate/approve";
+const LANE_REVISE: &str = "postil://localhost/api/lane/gate/revise";
+const LANE_DISCARD: &str = "postil://localhost/api/lane/gate/discard";
+const LANE_RETRY: &str = "postil://localhost/api/lane/retry";
+const SUBMIT_REVIEW: &str = "postil://localhost/api/pr/submit-review";
+
+const FAKE_GH: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+echo "$*" >> "$dir/calls"
+if [ -f "$dir/fail" ]; then
+  echo "gh: not logged in to github.com" >&2
+  exit 1
+fi
+case "$1 $2" in
+"pr diff") printf 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\n' ;;
+"pr review") cat > "$dir/body" ;;
+esac
+"#;
+
+/// Pipeline `id` as `/api/pipelines` lists it.
+fn pipeline(site: &Site, id: &str) -> serde_json::Value {
+    let list = get_json(site, PIPELINES);
+    list.as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == id)
+        .unwrap_or_else(|| panic!("no pipeline {id}: {list}"))
+        .clone()
+}
+
+/// Waits, nudge by nudge, until pipeline `id` is in `status`, and returns it.
+fn wait_for_pipeline(
+    site: &Site,
+    nudges: &mpsc::Receiver<()>,
+    id: &str,
+    status: &str,
+) -> serde_json::Value {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let found = pipeline(site, id);
+        if found["status"] == status {
+            return found;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "pipeline {id} never got {status}: {found}");
+        let _ = nudges
+            .recv_timeout(left.min(Duration::from_millis(200)))
+            .ok();
+    }
+}
+
+/// Starts a pipeline from `request` and returns its id.
+fn start(site: &Site, request: &serde_json::Value) -> String {
+    let (status, body) = post(site, LANE_START, &request.to_string());
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let started: serde_json::Value = serde_json::from_str(&body).unwrap();
+    started["id"].as_str().unwrap().to_owned()
+}
+
+/// A request for the `lane` lane on issue `number`.
+fn issue(lane: &str, number: u64, human_gate: bool) -> serde_json::Value {
+    serde_json::json!({
+        "lane": lane,
+        "kind": "issue",
+        "number": number,
+        "title": "Split the slot lock",
+        "body": "Runs wait on each other.",
+        "humanGate": human_gate,
+    })
+}
+
+/// A site on `repo` whose agent is the fake agent in `scenario`, and whose search path is
+/// `dirs` and then this process's PATH (for `node`, and `git`).
+fn site_with(repo: &TempRepo, scenario: &str, dirs: &[PathBuf]) -> (Site, mpsc::Receiver<()>) {
+    repo.commit();
+    let mut dirs = dirs.to_vec();
+    dirs.extend(std::env::split_paths(
+        &std::env::var_os("PATH").expect("PATH is set"),
+    ));
+    let path = std::env::join_paths(dirs).unwrap();
+    let (sender, nudges) = mpsc::channel();
+    let notify: Notify = Arc::new(move || sender.send(()).unwrap_or_default());
+    let site = Site::new(
+        Some(&repo.config()),
+        Some(&repo.home()),
+        None,
+        Scanner::new(move || path.clone()),
+        notify,
+    );
+    site.open(Repo::open(&repo.root).unwrap(), LiveRun::Stop)
+        .unwrap();
+    set_agents(&site, &[("Fake", &fake_agent(scenario))], "Fake");
+    (site, nudges)
+}
+
+/// The folder of a fake `gh`, in the site's home folder, which the repository's drop removes.
+fn fake_gh(repo: &TempRepo) -> PathBuf {
+    let gh = repo.home().join("test-gh");
+    fs::create_dir_all(&gh).unwrap();
+    fs::write(gh.join("gh"), FAKE_GH).unwrap();
+    fs::set_permissions(gh.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    gh
+}
+
+#[test]
+fn lane_requests_the_page_could_get_wrong_are_refused() {
+    let repo = TempRepo::new("lane-refused");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "pipeline");
+
+    for uri in [
+        LANE_START,
+        LANE_APPROVE,
+        LANE_REVISE,
+        LANE_DISCARD,
+        LANE_RETRY,
+        SUBMIT_REVIEW,
+    ] {
+        let (status, body) = get(&site, uri);
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{uri}: {body}");
+    }
+    let (status, _) = post(&site, PIPELINES, "{}");
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+
+    let mut blank = issue("easy", 1, false);
+    blank["title"] = serde_json::json!("   ");
+    let mut unknown = issue("easy", 1, false);
+    unknown["colour"] = serde_json::json!("red");
+    for request in [blank, unknown] {
+        let (status, body) = post(&site, LANE_START, &request.to_string());
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{request}: {body}");
+    }
+
+    let missing = serde_json::json!({ "pipeline": "R404" }).to_string();
+    let revise = serde_json::json!({ "pipeline": "R404", "feedback": "more" }).to_string();
+    let blank_feedback = serde_json::json!({ "pipeline": "R404", "feedback": " " }).to_string();
+    for (uri, body, expected) in [
+        (LANE_APPROVE, &missing, StatusCode::NOT_FOUND),
+        (LANE_RETRY, &missing, StatusCode::NOT_FOUND),
+        (LANE_REVISE, &revise, StatusCode::NOT_FOUND),
+        (LANE_REVISE, &blank_feedback, StatusCode::BAD_REQUEST),
+        (
+            LANE_APPROVE,
+            &"not json".to_owned(),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let (status, reply) = post(&site, uri, body);
+        assert_eq!(status, expected, "{uri} {body}: {reply}");
+    }
+    assert_eq!(get_json(&site, PIPELINES), serde_json::json!([]));
+}
+
+#[test]
+fn revising_a_plan_gate_plans_again_with_the_feedback_and_gates_again() {
+    let repo = TempRepo::new("lane-revise");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline");
+    let id = start(&site, &issue("hard", 31, true));
+    let gated = wait_for_pipeline(&site, &nudges, &id, "awaitingGate");
+    let first_runs: Vec<serde_json::Value> = gated["stages"].as_array().unwrap()[..2]
+        .iter()
+        .map(|stage| stage["runId"].clone())
+        .collect();
+    // Only planning has run, so no run is yet the pipeline's implementation.
+    assert!(gated["implementRunId"].is_null(), "{gated}");
+
+    // One pipeline per issue while it waits at its gate, and the gate is no stage to retry.
+    let (status, body) = post(&site, LANE_START, &issue("easy", 31, false).to_string());
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("awaiting plan approval"), "{body}");
+    let retry = serde_json::json!({ "pipeline": id }).to_string();
+    let (status, body) = post(&site, LANE_RETRY, &retry);
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    let revise = serde_json::json!({ "pipeline": id, "feedback": "Take smaller steps." });
+    let (status, body) = post(&site, LANE_REVISE, &revise.to_string());
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let revised: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(revised["status"], "running");
+    assert_eq!(revised["currentStage"], 0);
+    assert!(revised["plan"].is_null() && revised["planJudge"].is_null());
+    let history = revised["historyRunIds"].as_array().unwrap();
+    for run in &first_runs {
+        assert!(history.contains(run), "{run} kept: {revised}");
+    }
+
+    let again = wait_for_pipeline(&site, &nudges, &id, "awaitingGate");
+    // The planner got the feedback: the fake agent's reply quotes its prompt.
+    let reply = again["planReply"].as_str().unwrap();
+    assert!(reply.contains("Take smaller steps."), "{reply}");
+    let stages = again["stages"].as_array().unwrap();
+    assert!(!first_runs.contains(&stages[0]["runId"]), "{again}");
+    assert_eq!(stages[1]["status"], "completed");
+    assert_eq!(stages[2]["status"], "pending");
+}
+
+#[test]
+fn discarding_a_plan_gate_stops_the_pipeline_for_good() {
+    let repo = TempRepo::new("lane-discard");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline");
+    let id = start(&site, &issue("hard", 32, true));
+    wait_for_pipeline(&site, &nudges, &id, "awaitingGate");
+
+    let discard = serde_json::json!({ "pipeline": id }).to_string();
+    let (status, body) = post(&site, LANE_DISCARD, &discard);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let stopped = pipeline(&site, &id);
+    assert_eq!(stopped["status"], "stopped");
+    assert_eq!(stopped["stages"][1]["status"], "completed");
+
+    let approve = serde_json::json!({ "pipeline": id }).to_string();
+    let (status, body) = post(&site, LANE_APPROVE, &approve);
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    // Its thread went with the gate, so a retry cannot start, and leaves it as it was.
+    let (status, body) = post(&site, LANE_RETRY, &discard);
+    assert_ne!(status, StatusCode::OK, "{body}");
+    assert_eq!(pipeline(&site, &id), stopped);
+
+    // The issue is free for a new pipeline.
+    let next = start(&site, &issue("easy", 32, false));
+    assert_ne!(next, id);
+}
+
+#[test]
+fn stopping_a_pipeline_s_run_stops_the_pipeline_and_a_retry_runs_the_stage_again() {
+    let repo = TempRepo::new("lane-stop-retry");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "cancel");
+    let id = start(&site, &issue("easy", 33, false));
+    let first = wait_for(&site, &nudges, "waiting");
+
+    let (status, body) = stop(&site);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    wait_for(&site, &nudges, "ended");
+    let stopped = pipeline(&site, &id);
+    assert_eq!(stopped["status"], "stopped");
+    assert_eq!(stopped["stages"][0]["status"], "failed");
+    assert_eq!(stopped["stages"][0]["error"], "stopped by engineer");
+
+    let retry = serde_json::json!({ "pipeline": id }).to_string();
+    let (status, body) = post(&site, LANE_RETRY, &retry);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let retried: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(retried["status"], "running");
+    assert!(retried["stages"][0]["error"].is_null(), "{retried}");
+    assert!(
+        retried["historyRunIds"]
+            .as_array()
+            .unwrap()
+            .contains(&first["id"]),
+        "{retried}"
+    );
+    // A second retry while it runs is refused.
+    let (status, body) = post(&site, LANE_RETRY, &retry);
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    let second = wait_for(&site, &nudges, "waiting");
+    assert_ne!(second["id"], first["id"]);
+    assert_eq!(pipeline(&site, &id)["stages"][0]["runId"], second["id"]);
+    let (status, body) = stop(&site);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    wait_for(&site, &nudges, "ended");
+    assert_eq!(pipeline(&site, &id)["status"], "stopped");
+}
+
+#[test]
+fn a_pr_review_reviews_the_pr_s_head_and_submits_through_gh() {
+    let repo = TempRepo::new("lane-pr-review");
+    repo.write("a.txt", "a\n");
+    let gh = fake_gh(&repo);
+    let (site, nudges) = site_with(&repo, "pipeline", std::slice::from_ref(&gh));
+    let head = git_out(&repo.root, &["rev-parse", "HEAD"]);
+    let request = serde_json::json!({
+        "lane": "easy",
+        "kind": "pullRequest",
+        "number": 12,
+        "title": "Make a say b",
+        "headOid": head,
+    });
+    let id = start(&site, &request);
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    assert_eq!(done["headOid"], head.as_str());
+    assert!(
+        done.get("prDiff").is_none(),
+        "never sent to the page: {done}"
+    );
+    assert_eq!(done["stages"][0]["kind"], "reviewPropose");
+    let diff = repo.root.join(format!(".git/postil/pipelines/{id}.diff"));
+    assert!(
+        fs::read_to_string(diff).unwrap().contains("+b"),
+        "the diff is kept beside the pipelines"
+    );
+
+    // Another PR's review cannot borrow this pipeline's commit and diff.
+    let mut review = serde_json::json!({
+        "pipeline": id,
+        "number": 13,
+        "verdict": "requestChanges",
+        "body": "Needs a test.",
+        "comments": [{ "path": "elsewhere.rs", "line": 4, "body": "Not in the diff." }],
+    });
+    let (status, body) = post(&site, SUBMIT_REVIEW, &review.to_string());
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        !fs::read_to_string(gh.join("calls"))
+            .unwrap()
+            .contains("pr review")
+    );
+
+    review["number"] = serde_json::json!(12);
+    let (status, body) = post(&site, SUBMIT_REVIEW, &review.to_string());
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let outcome: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(outcome["inlinePosted"], 0);
+    assert_eq!(outcome["foldedIntoBody"], 1);
+    let calls = fs::read_to_string(gh.join("calls")).unwrap();
+    assert!(calls.contains("pr diff 12"), "{calls}");
+    assert!(
+        calls.contains("pr review 12 --request-changes --body-file -"),
+        "{calls}"
+    );
+    let posted = fs::read_to_string(gh.join("body")).unwrap();
+    assert!(
+        posted.contains("Needs a test.") && posted.contains("Not in the diff."),
+        "{posted}"
+    );
+    let submitted = &pipeline(&site, &id)["prReviewSubmitted"];
+    assert_eq!(submitted["verdict"], "requestChanges");
+    assert_eq!(submitted["commentsCount"], 1);
+
+    // When `gh` fails, the review is not recorded as submitted again.
+    fs::write(gh.join("fail"), "").unwrap();
+    review["verdict"] = serde_json::json!("approve");
+    let (status, body) = post(&site, SUBMIT_REVIEW, &review.to_string());
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert_eq!(
+        pipeline(&site, &id)["prReviewSubmitted"]["verdict"],
+        "requestChanges"
+    );
+}
+
+#[test]
+fn a_pr_pipeline_that_cannot_get_its_diff_or_head_starts_nothing_and_holds_nothing() {
+    let repo = TempRepo::new("lane-pr-refused");
+    repo.write("a.txt", "a\n");
+    let gh = fake_gh(&repo);
+    let (site, _nudges) = site_with(&repo, "pipeline", std::slice::from_ref(&gh));
+    let pr = |head: &str| {
+        serde_json::json!({
+            "lane": "easy",
+            "kind": "pullRequest",
+            "number": 14,
+            "title": "Make a say b",
+            "headOid": head,
+        })
+        .to_string()
+    };
+
+    // A head commit this repository lacks, and no remote to fetch it from.
+    let (status, body) = post(&site, LANE_START, &pr(&"0".repeat(40)));
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("PR #14 head commit"), "{body}");
+
+    fs::write(gh.join("fail"), "").unwrap();
+    let head = git_out(&repo.root, &["rev-parse", "HEAD"]);
+    let (status, body) = post(&site, LANE_START, &pr(&head));
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert!(body.contains("not logged in"), "{body}");
+    assert_eq!(get_json(&site, PIPELINES), serde_json::json!([]));
+
+    // Neither left the PR reserved: once gh works, it starts.
+    fs::remove_file(gh.join("fail")).unwrap();
+    start(&site, &serde_json::from_str(&pr(&head)).unwrap());
+}
+
+#[test]
+fn a_writable_pr_with_no_head_branch_is_refused_before_gh_is_asked() {
+    let repo = TempRepo::new("lane-writable-no-branch");
+    repo.write("a.txt", "a\n");
+    // A `gh` that would fail the start otherwise (502) is never asked: the request is refused
+    // for what it lacks.
+    let gh = fake_gh(&repo);
+    fs::write(gh.join("fail"), "").unwrap();
+    let (site, _nudges) = site_with(&repo, "pipeline", std::slice::from_ref(&gh));
+    let request = serde_json::json!({
+        "lane": "easy",
+        "kind": "pullRequest",
+        "number": 15,
+        "title": "Fix CI",
+        "writablePr": true,
+        "headBranch": "  ",
+    });
+    let (status, body) = post(&site, LANE_START, &request.to_string());
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("missing a head branch"), "{body}");
+    assert!(!gh.join("calls").exists());
+}
+
+#[test]
+fn discarding_a_pipeline_while_its_stage_runs_stops_the_agent_and_discards_the_thread() {
+    // The agent stops when asked, or ignores it and is ended by force once the wait is over.
+    for scenario in ["cancel", "hang"] {
+        let repo = TempRepo::new(&format!("lane-discard-live-{scenario}"));
+        repo.write("a.txt", "a\n");
+        let (site, nudges) = run_site(&repo, scenario);
+        let id = start(&site, &issue("easy", 34, false));
+        wait_for(
+            &site,
+            &nudges,
+            if scenario == "hang" {
+                "running"
+            } else {
+                "waiting"
+            },
+        );
+
+        let discard = serde_json::json!({ "pipeline": id }).to_string();
+        let (status, body) = post(&site, LANE_DISCARD, &discard);
+        assert_eq!(status, StatusCode::OK, "{scenario}: {body}");
+        assert_eq!(pipeline(&site, &id)["status"], "stopped", "{scenario}");
+        // The run is asked to stop rather than left running in a discarded pipeline; one
+        // that ignores it is ended by force, and says so.
+        let ended = wait_for(
+            &site,
+            &nudges,
+            if scenario == "hang" {
+                "failed"
+            } else {
+                "ended"
+            },
+        );
+        if scenario == "hang" {
+            assert!(ended.to_string().contains("so Postil ended it"), "{ended}");
+        }
+        // Once nothing runs there, the thread goes too.
+        let deadline = Instant::now() + WAIT;
+        while super::threads::thread(&site, &id)["state"] != "discarded" {
+            assert!(
+                Instant::now() < deadline,
+                "{scenario}: the thread was never discarded: {}",
+                super::threads::thread(&site, &id)
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(pipeline(&site, &id)["status"], "stopped", "{scenario}");
+    }
+}

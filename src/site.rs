@@ -1,13 +1,14 @@
 //! The API the page calls: [`Site`], which answers each request on the `postil://` scheme
 //! with the page's own files or JSON, and the request and reply types of its routes.
 //!
-//! `shell.rs` owns the window and hands every request to the one thread that owns the
-//! `Site` (`spawn_site_worker`); this module never touches the window.
+//! `shell.rs` owns the window and hands every request to one of the page workers that share
+//! the `Site` (`spawn_site_worker`); this module never touches the window.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::SystemTime;
 
@@ -396,6 +397,33 @@ fn startup_repo(
     Ok(last.and_then(|root| Repo::open(Path::new(root)).ok()))
 }
 
+/// How many projects the background pool keeps before it closes an idle one to make room.
+/// Busy projects are never closed for room: the pool grows past this instead, since closing
+/// one would kill the user's live runs.
+const BACKGROUND_POOL: usize = 8;
+
+/// Takes an idle project out of a full background pool, for the caller to close once the pool's
+/// lock is released. `None` when there is room, or when every project in it is busy.
+fn evict_idle_when_full(bg: &mut std::collections::HashMap<PathBuf, Project>) -> Option<Project> {
+    evict_when_full(bg, |project| project.runner.busy())
+}
+
+/// [`evict_idle_when_full`] over any pool: takes out an entry `busy` says is not, once the
+/// pool holds [`BACKGROUND_POOL`] or more.
+fn evict_when_full<T>(
+    pool: &mut std::collections::HashMap<PathBuf, T>,
+    busy: impl Fn(&T) -> bool,
+) -> Option<T> {
+    if pool.len() < BACKGROUND_POOL {
+        return None;
+    }
+    let key = pool
+        .iter()
+        .find(|(_, entry)| !busy(entry))
+        .map(|(key, _)| key.clone())?;
+    pool.remove(&key)
+}
+
 /// Everything the page can ask for.
 ///
 /// Shared across the request worker pool (`spawn_site_worker`), so the open project sits behind
@@ -404,10 +432,13 @@ fn startup_repo(
 pub(crate) struct Site {
     /// The open project, if any.
     project: RwLock<Option<Project>>,
-    /// Projects kept alive in the background when switching repos with `keepBackground: true`
-    /// so live runs/pipelines continue across repo switches (bounded to 4 entries).
+    /// Projects kept alive in the background: ones switched away from with `keepBackground: true`
+    /// so their live runs and pipelines continue, and ones Autopilot runs in without opening
+    /// them. Bounded by [`BACKGROUND_POOL`], save for busy projects.
     background_projects: Mutex<std::collections::HashMap<PathBuf, Project>>,
-    /// Serializes `open_with_settings` so slow project setup runs outside `project.write()`.
+    /// Serializes every change to `project` and `background_projects` (`open_with_settings`
+    /// and `runner_for_repo`), so slow project setup runs outside `project.write()` and a
+    /// repository never gets two runners.
     open_lock: Mutex<()>,
     /// Serializes `save_settings` and `reset_settings` across the 4-thread worker pool.
     settings_lock: Mutex<()>,
@@ -448,9 +479,14 @@ pub(crate) struct Site {
     hub: HubManager,
     /// Guarded multi-repo Autopilot engine & audit trail (`autopilot.rs`).
     autopilot: AutopilotManager,
-    /// Serializes `process_autopilot_events` across concurrent Hub sync worker threads so global
-    /// and per-repo concurrency caps cannot be raced.
+    /// Serializes `process_autopilot_events` and `drain_pending_autopilot` across the Hub's
+    /// sync threads and the page's workers, so the global and per-repo caps cannot be raced.
+    /// Held across a launch, which may fetch a CI log with `gh` and open a worktree: counting
+    /// and launching must be one step, and a launch is rare. The cost accepted: a pause from
+    /// the page waits for a launch under way to finish.
     autopilot_lock: Mutex<()>,
+    /// Set by [`Site::shutdown`]: the background services then start nothing more.
+    closing: AtomicBool,
     /// Tells the page a run changed (`run.rs`).
     notify: Notify,
 }
@@ -458,6 +494,9 @@ pub(crate) struct Site {
 /// Cached parsed `usage.jsonl` records, invalidated when `(modified, len)` changes.
 struct LedgerCache {
     modified: Option<SystemTime>,
+    /// The file's length when it was last read: unchanged with the same `modified`, nothing
+    /// was written since, even when a torn last line keeps `parsed_offset` short of it.
+    seen_len: u64,
     parsed_offset: u64,
     dev: u64,
     ino: u64,
@@ -558,8 +597,10 @@ impl NotesCache {
             })
     }
 
-    fn capture(repo: &Repo, review: &notes::Review, json: Arc<[u8]>) -> Self {
-        let review_stamp = file_stamp(&repo.review_file());
+    /// The stamps of the files and paths `review`'s notes are on. Taken before the notes are
+    /// placed ([`notes::current_with`]), so a file changed while they are placed fails the
+    /// next [`NotesCache::matches`] rather than pinning the reply placed from the older text.
+    fn path_stamps(repo: &Repo, review: &notes::Review) -> Vec<(String, PathStamp)> {
         let mut seen_files = std::collections::HashSet::new();
         let mut seen_paths = std::collections::HashSet::new();
         let mut path_stamps = Vec::new();
@@ -574,11 +615,7 @@ impl NotesCache {
                 path_stamps.push((path.to_owned(), PathStamp::Kind(kind)));
             }
         }
-        Self {
-            review_stamp,
-            path_stamps,
-            json,
-        }
+        path_stamps
     }
 }
 
@@ -1169,6 +1206,7 @@ impl Site {
             hub,
             autopilot,
             autopilot_lock: Mutex::new(()),
+            closing: AtomicBool::new(false),
             agents,
             quotas: QuotaPoller::live(),
             sessions: SessionScanner::disabled(),
@@ -1215,9 +1253,9 @@ impl Site {
                 })
             }),
             Arc::new(move || {
-                if let Some(site) = weak_tick.upgrade() {
-                    site.drain_pending_autopilot();
-                }
+                weak_tick
+                    .upgrade()
+                    .is_some_and(|site| site.drain_pending_autopilot())
             }),
         );
     }
@@ -1234,6 +1272,14 @@ impl Site {
     pub(crate) fn runner_for_repo(&self, path: &Path) -> Result<Arc<Runner>> {
         let repo = Repo::open(path)?;
         let root = repo.root().to_path_buf();
+        // Hold the open lock for the whole lookup-or-create: `open_with_settings` checks the
+        // background pool and then commits a fresh runner, so without it a runner made here
+        // in between would land in the pool while the open project got a second one, and
+        // two runners would drive the same repository.
+        let _opening = self
+            .open_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if let Some(open) = self
             .project
             .read()
@@ -1243,72 +1289,42 @@ impl Site {
         {
             return Ok(Arc::clone(&open.runner));
         }
-        {
-            let bg = self
+        let (runner, evicted) = {
+            let mut bg = self
                 .background_projects
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             if let Some(existing) = bg.get(&root) {
                 return Ok(Arc::clone(&existing.runner));
             }
-        }
-        let repo_arc = Arc::new(repo);
-        let runner = Runner::new(
-            Arc::clone(&repo_arc),
-            self.agents.clone(),
-            self.memory.clone(),
-            Arc::clone(&self.notify),
-            self.home.clone(),
-            self.usage_file.clone(),
-        );
-        let proj = Project {
-            repo: repo_arc,
-            runner: Arc::clone(&runner),
-            definitions: std::sync::OnceLock::new(),
-            warning: None,
-            file_cache: Arc::new(Mutex::new(FileCache::default())),
-            notes_cache: Arc::new(Mutex::new(None)),
+            let evicted = evict_idle_when_full(&mut bg);
+            let repo_arc = Arc::new(repo);
+            let runner = Runner::new(
+                Arc::clone(&repo_arc),
+                self.agents.clone(),
+                self.memory.clone(),
+                Arc::clone(&self.notify),
+                self.home.clone(),
+                self.usage_file.clone(),
+            );
+            bg.insert(
+                root,
+                Project {
+                    repo: repo_arc,
+                    runner: Arc::clone(&runner),
+                    definitions: std::sync::OnceLock::new(),
+                    warning: None,
+                    file_cache: Arc::new(Mutex::new(FileCache::default())),
+                    notes_cache: Arc::new(Mutex::new(None)),
+                },
+            );
+            (runner, evicted)
         };
-        let (chosen_runner, to_close) = {
-            const MAX_POOL: usize = 8;
-            // Re-check both the open project and background pool under lock so concurrent
-            // `runner_for_repo` or `open_with_settings` calls never overwrite or leak a runner.
-            if let Some(open) = self
-                .project
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .as_ref()
-                && open.repo.root() == root
-            {
-                (Arc::clone(&open.runner), Some(proj))
-            } else {
-                let mut bg = self
-                    .background_projects
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                if let Some(existing) = bg.get(&root) {
-                    (Arc::clone(&existing.runner), Some(proj))
-                } else {
-                    let mut evicted = None;
-                    if bg.len() >= MAX_POOL {
-                        let evict_key = bg
-                            .iter()
-                            .find(|(_, p)| !p.runner.busy())
-                            .map(|(k, _)| k.clone());
-                        if let Some(key) = evict_key {
-                            evicted = bg.remove(&key);
-                        }
-                    }
-                    bg.insert(root, proj);
-                    (runner, evicted)
-                }
-            }
-        };
-        if let Some(old) = to_close {
+        if let Some(old) = evicted {
             old.close_definitions();
             old.runner.close();
         }
-        Ok(chosen_runner)
+        Ok(runner)
     }
 
     fn active_pipeline_counts(&self) -> (usize, std::collections::HashSet<PathBuf>) {
@@ -1359,6 +1375,9 @@ impl Site {
             .autopilot_lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        if self.is_closing() {
+            return;
+        }
         let settings = self.current_settings();
         let ap = settings.autopilot();
         if !ap.enabled || self.autopilot.is_paused() || events.is_empty() {
@@ -1424,27 +1443,47 @@ impl Site {
     }
 
     /// Retries any previously deferred Autopilot plans (`DeferredConcurrency` / `DeferredQuota`)
-    /// now that a concurrency slot or quota window may have freed up.
-    pub(crate) fn drain_pending_autopilot(&self) {
+    /// now that a concurrency slot or quota window may have freed up. Returns whether plans
+    /// still wait and Autopilot is on to retry them.
+    pub(crate) fn drain_pending_autopilot(&self) -> bool {
         let _guard = self
             .autopilot_lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        if self.is_closing() {
+            return false;
+        }
         let settings = self.current_settings();
         let ap = settings.autopilot();
         if !ap.enabled || self.autopilot.is_paused() {
-            return;
+            return false;
         }
         let pending = self.autopilot.take_pending();
         if pending.is_empty() {
-            return;
+            return false;
         }
         let max_concurrent = usize::from(ap.max_concurrent_pipelines.clamp(1, 4));
         let (mut total_active, mut active_repos) = self.active_pipeline_counts();
         let mut changed = false;
         for entry in pending {
+            // The queue holds the item as it was when deferred. Launch on what the Hub holds
+            // now, and drop a plan whose item is gone (closed, merged) or has moved on: a new
+            // revision is a new event, evaluated afresh.
+            let item = if self.hub.has_snapshot(&entry.item.repo_path) {
+                let current = self
+                    .hub
+                    .find_item(&entry.item.repo_path, entry.item.kind, entry.item.number)
+                    .filter(|now| autopilot::pending_still_applies(&entry, now));
+                let Some(current) = current else {
+                    changed = true;
+                    continue;
+                };
+                current
+            } else {
+                entry.item.clone()
+            };
             if self.try_launch_autopilot(
-                &entry.item,
+                &item,
                 &entry.plan,
                 &settings,
                 max_concurrent,
@@ -1457,6 +1496,7 @@ impl Site {
         if changed {
             (self.notify)();
         }
+        self.autopilot.has_pending()
     }
 
     fn autopilot_quota_block(
@@ -1644,11 +1684,13 @@ impl Site {
     /// Opening the project that is open keeps its runner, and with it a run under way and
     /// the kept agent: the page only reloads. Opening another one stops the open project's
     /// agent, and `live` says whether to do that during a run (decided with the owner on
-    /// 2026-11-23: the page asks first). No page request starts a run between the check and
-    /// the switch, because requests are answered one at a time, on one thread
-    /// (`spawn_site_worker`); a review's next stage, which starts without one, counts as
-    /// under way ([`Runner::busy`]). Takes the runner's slot lock while it borrows the
-    /// project; the runner never reaches back into the site.
+    /// 2026-11-23: the page asks first). The page workers answer requests side by side
+    /// (`spawn_site_worker`), so the check is made again under the project's write lock, as
+    /// the switch is made; a review's next stage, which starts without a request, counts as
+    /// under way ([`Runner::busy`]). Opens are serialized by `open_lock`, which
+    /// [`Site::runner_for_repo`] takes too, so a repository never gets two runners. Takes the
+    /// runner's slot lock while it borrows the project; the runner never reaches back into the
+    /// site.
     ///
     /// # Errors
     ///
@@ -1774,34 +1816,20 @@ impl Site {
     }
 
     fn retire_or_background_project(&self, old: Project, live: LiveRun) {
-        const MAX_BACKGROUND_PROJECTS: usize = 4;
         if matches!(live, LiveRun::KeepBackground) && old.runner.busy() {
-            let mut bg = self
-                .background_projects
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if bg.len() >= MAX_BACKGROUND_PROJECTS {
-                // Evict an idle background project first, else any entry.
-                let evict_key = bg
-                    .iter()
-                    .find(|(_, p)| !p.runner.busy())
-                    .or_else(|| bg.iter().next())
-                    .map(|(k, _)| k.clone());
-                if let Some(key) = evict_key
-                    && let Some(evicted) = bg.remove(&key)
-                {
-                    drop(bg);
-                    evicted.close_definitions();
-                    evicted.runner.close();
-                    let mut bg = self
-                        .background_projects
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
-                    bg.insert(old.repo.root().to_path_buf(), old);
-                    return;
-                }
+            let evicted = {
+                let mut bg = self
+                    .background_projects
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let evicted = evict_idle_when_full(&mut bg);
+                bg.insert(old.repo.root().to_path_buf(), old);
+                evicted
+            };
+            if let Some(evicted) = evicted {
+                evicted.close_definitions();
+                evicted.runner.close();
             }
-            bg.insert(old.repo.root().to_path_buf(), old);
             return;
         }
         old.close_definitions();
@@ -2126,24 +2154,33 @@ impl Site {
             Some(line) => format!("{}:{line}", full.display()),
             None => full.display().to_string(),
         };
-        let spawned = if let Some(cmd) = agents::find_program("cursor", &search_path)
+        let mut command = if let Some(cmd) = agents::find_program("cursor", &search_path)
             .or_else(|| agents::find_program("code", &search_path))
         {
-            std::process::Command::new(cmd)
+            let mut command = std::process::Command::new(cmd);
+            command
                 .args(["--goto", &target_arg])
-                .env("PATH", &search_path)
-                .spawn()
+                .env("PATH", &search_path);
+            command
         } else {
-            std::process::Command::new("/usr/bin/open")
-                .args(["-t", &full.display().to_string()])
-                .spawn()
+            let mut command = std::process::Command::new("/usr/bin/open");
+            command.args(["-t", &full.display().to_string()]);
+            command
         };
-        match spawned {
-            Ok(_) => Ok(b"{}".to_vec()),
-            Err(error) => Err(Error::BadRequest(format!(
-                "could not launch editor: {error}"
-            ))),
-        }
+        // The editor's launcher writes nothing Postil reads, and must not write into Postil's
+        // own output or wait on its input.
+        let mut child = command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(Error::OpenEditor)?;
+        // Reaped off the request thread, so an editor launcher that ends is not left a zombie.
+        // Without a thread to wait on it, it is reaped when Postil exits: no worse than before.
+        let _reaper = std::thread::Builder::new()
+            .name("editor-reaper".to_owned())
+            .spawn(move || child.wait());
+        Ok(b"{}".to_vec())
     }
 
     fn recent(&self) -> Vec<u8> {
@@ -2275,17 +2312,20 @@ impl Site {
                 return Ok(cached.json.to_vec());
             }
         }
-        let pre_review_stamp = file_stamp(&repo.review_file());
-        let review = notes::current(&repo)?;
+        // Every stamp is taken before what it stamps is read, so a change made meanwhile leaves
+        // the cache older than the disk, to be replaced on the next read, never newer.
+        let review_stamp = file_stamp(&repo.review_file());
+        let (review, path_stamps) =
+            notes::current_with(&repo, |review| NotesCache::path_stamps(&repo, review))?;
         let json = to_json(&review);
-        let entry = NotesCache::capture(&repo, &review, Arc::from(json.as_slice()));
-        // Only populate the cache when `review.json` did not change during `notes::current` so a
-        // concurrent mutation cannot pin stale JSON under the new stamp.
-        if entry.review_stamp == pre_review_stamp {
-            *notes_cache.lock().unwrap_or_else(PoisonError::into_inner) = Some(entry);
-        } else {
-            *notes_cache.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        }
+        // A review file replaced while the notes were placed: the reply may be of either, so
+        // cache nothing.
+        let entry = (file_stamp(&repo.review_file()) == review_stamp).then(|| NotesCache {
+            review_stamp,
+            path_stamps,
+            json: Arc::from(json.as_slice()),
+        });
+        *notes_cache.lock().unwrap_or_else(PoisonError::into_inner) = entry;
         Ok(json)
     }
 
@@ -2338,8 +2378,7 @@ impl Site {
     /// Answers what happened ([`CheckView`]); a start that is refused is an answer, not an
     /// error, since the page checks with the map closed too. The body is not read.
     fn check_analysis(&self) -> Result<Vec<u8>> {
-        let repo = self.repo()?;
-        let runner = self.runner()?;
+        let (repo, runner) = self.repo_and_runner()?;
         let view = match analysis::check_head(&repo)? {
             Verdict::Same => CheckView::Same,
             Verdict::Untouched => CheckView::Untouched,
@@ -2659,9 +2698,8 @@ impl Site {
     /// when the note was never sent or its thread ended, the note's text alone, and no run.
     fn memory_draft(&self, body: &[u8]) -> Result<Vec<u8>> {
         let request: DraftRequest = parse_body(body, Error::BadRequest)?;
-        let repo = self.repo()?;
+        let (repo, runner) = self.repo_and_runner()?;
         let source = notes::draft_source(&repo, &request.note)?;
-        let runner = self.runner()?;
         let tip = match &source.run {
             Some(run) => runner.thread_tip(run)?,
             None => None,
@@ -2754,8 +2792,8 @@ impl Site {
             String,
             Vec<crate::run::pipeline::PipelineRun>,
         > = std::collections::HashMap::new();
-        let (open_repo, open_root) = match (self.repo(), self.runner()) {
-            (Ok(repo), Ok(runner)) => {
+        let (open_repo, open_root) = match self.repo_and_runner() {
+            Ok((repo, runner)) => {
                 let root = repo.root().to_string_lossy().into_owned();
                 let canonical = std::fs::canonicalize(&root)
                     .ok()
@@ -2764,7 +2802,7 @@ impl Site {
                 live_by_repo.insert(canonical, runner.pipelines());
                 (Some(repo), Some(root))
             }
-            _ => (None, None),
+            Err(_) => (None, None),
         };
         {
             let bg = self
@@ -3061,9 +3099,10 @@ impl Site {
         let mut request: StartPipelineRequest = parse_body(body, Error::BadRequest)?;
         let settings = self.current_settings();
         let use_memory = settings.team_memory() == TeamMemory::On;
+        // One read for both, so the item is looked up in the repository whose runner starts it.
+        let (repo, runner) = self.repo_and_runner()?;
         // Hydrate body/labels/memories from Hub cache when the caller passes only minimal fields.
         if request.body.is_empty()
-            && let Ok(repo) = self.repo()
             && let Some(cached) =
                 self.hub
                     .find_item(&repo.root().to_string_lossy(), request.kind, request.number)
@@ -3094,7 +3133,7 @@ impl Site {
         if !use_memory {
             request.memories.clear();
         }
-        let pipeline = self.runner()?.start_pipeline(request, &settings)?;
+        let pipeline = runner.start_pipeline(request, &settings)?;
         Ok(to_json(&pipeline))
     }
 
@@ -3131,9 +3170,7 @@ impl Site {
             _ => false,
         };
         if target_is_open {
-            let runner = self.runner()?;
-            runner.stop_pipeline(&request.pipeline);
-            drop(runner.end_thread(&request.pipeline, Ending::Discard));
+            self.runner()?.discard_pipeline(&request.pipeline)?;
             return Ok(to_json(&self.hub_view()));
         }
         let Some(repo_path) = request.repo.as_deref() else {
@@ -3145,13 +3182,9 @@ impl Site {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             if let Some(project) = bg.get(&canonical_req) {
-                project.runner.stop_pipeline(&request.pipeline);
-                drop(
-                    project
-                        .runner
-                        .end_thread(&request.pipeline, Ending::Discard),
-                );
+                let runner = Arc::clone(&project.runner);
                 drop(bg);
+                runner.discard_pipeline(&request.pipeline)?;
                 return Ok(to_json(&self.hub_view()));
             }
         }
@@ -3286,9 +3319,8 @@ impl Site {
             version: 1,
             comments: request.comments,
         };
-        crate::files::save_json_relaxed(&path, &stored).map_err(|error| {
-            Error::BadRequest(format!("could not save PR draft comments: {error}"))
-        })?;
+        crate::files::save_json_relaxed(&path, &stored)
+            .map_err(|source| Error::WritePrDrafts { path, source })?;
         Ok(to_json(&stored.comments))
     }
 
@@ -3299,10 +3331,11 @@ impl Site {
             .postil_dir()
             .join("pr-reviews")
             .join(format!("PR{number}.json"));
-        if path.exists() {
-            drop(std::fs::remove_file(&path));
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(b"[]".to_vec()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(b"[]".to_vec()),
+            Err(source) => Err(Error::WritePrDrafts { path, source }),
         }
-        Ok(b"[]".to_vec())
     }
 
     /// The replies to `/api/thread` and the routes under it, as [`Site::respond`] gives them:
@@ -3445,6 +3478,17 @@ impl Site {
         let layout = Layout::try_from(layout).map_err(Error::BadRequest)?;
         layout::save(file, &layout)?;
         Ok(b"{}".to_vec())
+    }
+
+    /// The open project's repository and its runner, read together: two separate reads could
+    /// straddle a switch of project and pair one project's repository with another's runner.
+    fn repo_and_runner(&self) -> Result<(Arc<Repo>, Arc<Runner>)> {
+        self.project
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|project| (Arc::clone(&project.repo), Arc::clone(&project.runner)))
+            .ok_or(Error::NoProject)
     }
 
     /// The open project's runner.
@@ -4007,7 +4051,7 @@ impl Site {
                 && cached.dev == dev
                 && cached.ino == ino
             {
-                if cached.parsed_offset == len && cached.modified == modified {
+                if cached.seen_len == len && cached.modified == modified {
                     return Ok(Arc::clone(&cached.records));
                 }
                 if len >= cached.parsed_offset {
@@ -4023,11 +4067,16 @@ impl Site {
             if let Some((offset, prev)) = tail_base
                 && let Some(chunk) = ledger::read_chunk(file, offset, Some((dev, ino)))?
             {
-                let mut combined = Vec::with_capacity(prev.len() + chunk.records.len());
-                combined.extend_from_slice(&prev);
-                combined.extend(chunk.records);
+                let records = if chunk.records.is_empty() {
+                    prev
+                } else {
+                    let mut combined = Vec::with_capacity(prev.len() + chunk.records.len());
+                    combined.extend_from_slice(&prev);
+                    combined.extend(chunk.records);
+                    Arc::from(combined)
+                };
                 (
-                    Arc::from(combined),
+                    records,
                     chunk.parsed_offset,
                     chunk.modified,
                     chunk.dev,
@@ -4059,6 +4108,7 @@ impl Site {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(LedgerCache {
             modified: chunk_modified,
+            seen_len: len,
             parsed_offset,
             dev: chunk_dev,
             ino: chunk_ino,
@@ -4154,8 +4204,28 @@ impl std::fmt::Debug for Site {
 // agent is still starting is also held by its start thread, so dropping the project alone
 // would not stop that agent: the site stops it here, so a quit that closes the site in time
 // leaves no agent behind.
-impl Drop for Site {
-    fn drop(&mut self) {
+impl Site {
+    /// Whether [`Site::shutdown`] has begun.
+    fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::Acquire)
+    }
+
+    /// Stops what the site started: the Hub's scheduler, every project's runner (and so its
+    /// agents), the model probes and the memory server. Called when the window closes, not
+    /// left to the last `Arc`'s drop: a background service holding the site for a moment
+    /// (the Hub's scheduler draining Autopilot's queue) would otherwise drop it after the app
+    /// has exited, and the agents would outlive it. Waits for a launch Autopilot has under
+    /// way, so it opens no project after the projects are closed. Runs once; later calls,
+    /// and the drop, do nothing.
+    pub(crate) fn shutdown(&self) {
+        if self.closing.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        drop(
+            self.autopilot_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
         self.hub.stop_scheduler();
         if let Some(project) = self
             .project
@@ -4182,6 +4252,12 @@ impl Drop for Site {
         self.models.close();
         // The memory server, a process of its own, would otherwise outlive the window.
         self.memory.close();
+    }
+}
+
+impl Drop for Site {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
@@ -4331,7 +4407,7 @@ fn json_or_error(body: Result<Vec<u8>>) -> Reply {
                 | Error::InvalidSettings(_) => StatusCode::BAD_REQUEST,
                 Error::NoteTextChanged { .. }
                 | Error::NoProject
-                | Error::ReviewLocked { .. }
+                | Error::RecordLocked { .. }
                 | Error::AnalysisLocked { .. }
                 | Error::AnalysisRefused(_)
                 | Error::SettingsLocked(_)
@@ -4347,11 +4423,14 @@ fn json_or_error(body: Result<Vec<u8>>) -> Reply {
                 | Error::RunInOpenProject
                 | Error::ThreadChanged { .. }
                 | Error::NotAWorktree { .. }
-                | Error::ApplyConflict { .. } => StatusCode::CONFLICT,
+                | Error::ApplyConflict { .. }
+                | Error::PipelineConflict(_) => StatusCode::CONFLICT,
                 Error::NoSuchNote { .. }
                 | Error::NoSuchRequest
                 | Error::NoSuchRun { .. }
-                | Error::NoSuchDiagram { .. } => StatusCode::NOT_FOUND,
+                | Error::NoSuchDiagram { .. }
+                | Error::NoSuchCommit { .. }
+                | Error::NoSuchPipeline { .. } => StatusCode::NOT_FOUND,
                 Error::DiskFull { .. } => StatusCode::INSUFFICIENT_STORAGE,
                 // The agent, the server behind this one, failed.
                 Error::AgentNotFound { .. }
@@ -4377,8 +4456,11 @@ fn json_or_error(body: Result<Vec<u8>>) -> Reply {
                 | Error::Window(_)
                 | Error::Webview(_)
                 | Error::SpawnWorker(_)
+                | Error::OpenEditor(_)
                 | Error::StartMemory(_)
+                | Error::NoScreen
                 | Error::BenchInterrupted
+                | Error::BenchTimedOut { .. }
                 | Error::ReadReview { .. }
                 | Error::ParseReview { .. }
                 | Error::InvalidReview { .. }
@@ -4393,6 +4475,7 @@ fn json_or_error(body: Result<Vec<u8>>) -> Reply {
                 | Error::WriteRun { .. }
                 | Error::CopyIndex { .. }
                 | Error::WriteFolders { .. }
+                | Error::WritePrDrafts { .. }
                 | Error::WriteLayout { .. }
                 | Error::ReadUsage { .. }
                 | Error::ReadRun { .. }

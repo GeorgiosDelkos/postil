@@ -96,16 +96,23 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
   // once there is one. Null while closed.
   let shown = null;
 
-  dialogEl.addEventListener("close", () => {
-    if (!shown) return;
-    for (const stop of shown.stops.values()) stop();
-    // Closed while the agent drafts: its run is stopped, as Stop would.
-    if (shown.draftRun) {
+  // Ends what `closed` had going: its timers, and a draft run still running, stopped as Stop
+  // would.
+  function release(closed) {
+    for (const stop of closed.stops.values()) stop();
+    if (closed.draftRun) {
       void fetch("api/run/cancel", {
         method: "POST",
-        body: JSON.stringify({ run: shown.draftRun }),
+        body: JSON.stringify({ run: closed.draftRun }),
       });
     }
+  }
+
+  dialogEl.addEventListener("close", () => {
+    // `close` fires a task after `close()`: when `open` closed the dialog to show it again,
+    // it has released the old draft itself, and `shown` is the new one.
+    if (!shown || dialogEl.open) return;
+    release(shown);
     shown = null;
   });
   dialogEl.addEventListener("keydown", (event) => {
@@ -116,7 +123,8 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
   });
 
   function open({ note, where, body }) {
-    if (shown && dialogEl.open) dialogEl.close();
+    if (shown) release(shown);
+    if (dialogEl.open) dialogEl.close();
     shown = { note, where, fallback: body, draftRun: null, form: null, stops: new Map() };
     const drafting = shown;
     dialogEl.replaceChildren(

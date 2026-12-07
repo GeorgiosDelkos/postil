@@ -63,6 +63,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSPanel",
     "NSResponder",
     "NSSavePanel",
+    "NSScreen",
     "NSWindow",
 ] }
 # On-device dictation (`src/dictation.rs`): Apple's Speech and AVFAudio frameworks, typed

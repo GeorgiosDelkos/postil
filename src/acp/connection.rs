@@ -903,11 +903,31 @@ impl<F: FnMut(Event)> Reader<F> {
             }
             (Some(id), Some(method)) => self.request(&id, &method, message.params.as_deref()),
             (None, Some(method)) => self.notification(&method, message.params.as_deref()),
+            // An error with no id, or `"id": null`, which JSON-RPC sends when it could not read
+            // the request's id: when the prompt is the one request waiting, it is the prompt's
+            // answer. Dropped, the turn would never end.
+            (None, None) if message.error.is_some() => match self.lone_turn() {
+                Some(turn) => {
+                    let error = message.error.as_ref().map(RpcError::from_value);
+                    self.reply(&Value::from(turn), None, error);
+                }
+                None => self.emit(Event::Unreadable(format!(
+                    "an error answering no request: {}",
+                    excerpt(line)
+                ))),
+            },
             (None, None) => self.emit(Event::Unreadable(format!(
                 "a message with neither an id nor a method: {}",
                 excerpt(line)
             ))),
         }
+    }
+
+    /// The id of the turn's prompt when it is the only request of the app's still waiting for
+    /// a reply, so an answer that names no request can only be its.
+    fn lone_turn(&self) -> Option<u64> {
+        let state = lock(&self.shared.state);
+        state.turn.filter(|_| state.waiters.is_empty())
     }
 
     /// A reply to one of the app's requests.
@@ -1154,7 +1174,9 @@ impl<F: FnMut(Event)> Reader<F> {
 }
 
 /// The writer thread: sends each queued line, until the agent stops reading or the
-/// [`Process`] is dropped.
+/// [`Process`] is dropped. An agent that stops reading is noticed at the first write after its
+/// input is closed: a write made while it is still closing is taken into the pipe, and its turn
+/// then waits for the next one, such as the cancel of Stop.
 #[derive(Debug)]
 struct Writer {
     shared: Arc<Shared>,
@@ -1585,6 +1607,25 @@ mod tests {
     }
 
     #[test]
+    fn an_error_with_a_null_id_ends_the_turn_it_can_only_answer() {
+        let (agent, events) = start("null-id-error").unwrap();
+        agent.prompt(&[text("x")]).unwrap();
+        said(&events);
+        said(&events);
+        assert_eq!(
+            next(&events),
+            Event::TurnEnded(TurnEnd::Failed(
+                "the agent refused session/prompt: Parse error (-32700)".to_owned()
+            ))
+        );
+        // The session goes on: the next prompt is answered as usual.
+        assert!(!matches!(
+            agent.prompt(&[text("y")]),
+            Err(Error::TurnRunning)
+        ));
+    }
+
+    #[test]
     fn an_error_reply_of_another_shape_still_ends_the_turn() {
         let (agent, events) = start("odd-error").unwrap();
         agent.prompt(&[text("x")]).unwrap();
@@ -1789,9 +1830,18 @@ mod tests {
         let (agent, events) = start("close-stdin").unwrap();
         // Queued at once; the writer's write then fails.
         agent.prompt(&[text("x")]).unwrap();
+        // Rarely, under load, the agent's input is not closed yet when that write is made: it
+        // is taken into the pipe, and no reply ever comes. The next write fails; the cancel the
+        // engineer would press is that write.
+        let exited = events
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap_or_else(|_| {
+                drop(agent.cancel());
+                next(&events)
+            });
         // Nothing can reach the agent any more, so it is ended: its output ends, and so does
         // the turn, which no reply would ever end.
-        assert!(matches!(next(&events), Event::Exited { .. }));
+        assert!(matches!(exited, Event::Exited { .. }), "{exited:?}");
         assert!(!agent.is_alive(), "the runner starts a fresh agent");
         assert!(
             matches!(agent.prompt(&[text("y")]), Err(Error::AgentExited { .. })),

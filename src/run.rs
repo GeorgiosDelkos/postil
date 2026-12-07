@@ -24,7 +24,7 @@
 //!
 //! # Threads and locks
 //!
-//! Requests from the page run on one request thread (`shell.rs`), the agent's events on its
+//! Requests from the page run on the page workers (`shell.rs`), the agent's events on its
 //! reader thread, and an agent's start on a thread of its own. A review's next stage starts
 //! on the reader thread of the stage that ended ([`Runner::advance`]). Locks are always
 //! taken in this order: the runner's [`Slots`], the repository's snapshot lock (inside
@@ -135,6 +135,37 @@ const DISK_RUN_CACHE_CAP: usize = 8;
 const MAX_REVIEW_QUERY_PATHS: usize = 16;
 
 /// A run log read from disk, cached by `(id, modified, len)` so repeated views skip re-parsing.
+/// The newest log on disk as [`Runner::view`] last read it, and the stamps of every log from
+/// the newest down to it, which say whether a read now would find the same.
+struct LatestOnDisk {
+    stamps: Vec<LogStamp>,
+    run: Option<Arc<Run>>,
+}
+
+/// A run log's number, length and modification time.
+type LogStamp = (u64, u64, Option<std::time::SystemTime>);
+
+/// The stamps of the logs in `dir` numbered `floor` or above, newest first; `None` when the
+/// folder cannot be listed.
+fn log_stamps(dir: &Path, floor: u64) -> Option<Vec<LogStamp>> {
+    let mut numbers: Vec<u64> = run_numbers(dir)
+        .ok()?
+        .into_iter()
+        .filter(|&number| number >= floor)
+        .collect();
+    numbers.sort_unstable_by(|a, b| b.cmp(a));
+    Some(
+        numbers
+            .into_iter()
+            .map(|number| {
+                let meta = fs::metadata(dir.join(format!("R{number}.jsonl"))).ok();
+                let len = meta.as_ref().map_or(0, fs::Metadata::len);
+                (number, len, meta.and_then(|meta| meta.modified().ok()))
+            })
+            .collect(),
+    )
+}
+
 struct CachedDiskRun {
     id: String,
     modified: Option<std::time::SystemTime>,
@@ -157,11 +188,17 @@ pub(crate) struct Runner {
     slots: Mutex<Slots>,
     /// Bounded LRU cache of disk-read runs (`Run::read`), validated by `(modified, len)`.
     disk_runs: Mutex<Vec<CachedDiskRun>>,
+    /// The newest log on disk, for [`Runner::view`] before this window has run anything: the
+    /// page asks on every change, and a log can be megabytes to read and parse.
+    latest_on_disk: Mutex<Option<LatestOnDisk>>,
     /// What this window is doing about each thread's pull request, by thread id
     /// ([`pull::PullWork`]); a lock never held with another.
     pull_work: Mutex<HashMap<String, pull::PullWork>>,
     /// Persisted Lane pipelines (`Easy`, `Middle`, `Hard`), keyed by root thread id.
     pipelines: Mutex<HashMap<String, pipeline::PipelineRun>>,
+    /// Taken when this process first runs a pipeline here and held while this runner lives,
+    /// so other windows read the pipelines it runs as running ([`pipeline::hold_owner_lock`]).
+    owner: std::sync::OnceLock<Option<pipeline::OwnerLock>>,
     /// `(kind, number)` keys currently in-flight inside `start_pipeline` so concurrent launches
     /// for the same issue/PR cannot race past the duplicate-active check.
     starting_pipelines: Mutex<HashSet<(crate::lane::WorkKind, u64)>>,
@@ -627,8 +664,10 @@ impl Runner {
             usage_file,
             slots: Mutex::new(Slots::default()),
             disk_runs: Mutex::new(Vec::new()),
+            latest_on_disk: Mutex::new(None),
             pull_work: Mutex::default(),
             pipelines: Mutex::new(pipelines),
+            owner: std::sync::OnceLock::new(),
             starting_pipelines: Mutex::new(HashSet::new()),
             #[cfg(test)]
             next_stage_gate: Mutex::new(None),
@@ -2025,8 +2064,47 @@ impl Runner {
         let run = self.slots().latest.clone();
         match run {
             Some(run) => Ok(Some(run.view(after))),
-            None => Ok(Run::latest(&self.repo.runs_dir())?.map(|run| run.view(after))),
+            None => Ok(self.latest_on_disk()?.map(|run| run.view(after))),
         }
+    }
+
+    /// [`Run::latest`], read again only when a log from the newest down to the one it found
+    /// has changed, or a newer one has come.
+    fn latest_on_disk(&self) -> Result<Option<Arc<Run>>> {
+        let dir = self.repo.runs_dir();
+        let mut cache = self
+            .latest_on_disk
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(cached) = cache.as_ref() {
+            let floor = cached.stamps.last().map_or(0, |stamp| stamp.0);
+            if log_stamps(&dir, floor).is_some_and(|now| now == cached.stamps) {
+                return Ok(cached.run.clone());
+            }
+        }
+        // Every log stamped before the read and again after it: the read is kept only when
+        // none it depends on changed meanwhile, else the next view reads again.
+        let before = log_stamps(&dir, 0);
+        let run = Run::latest(&dir)?.map(Arc::new);
+        let floor = run
+            .as_ref()
+            .and_then(|run| run_number(&run.state().header.id))
+            .unwrap_or(0);
+        let after = log_stamps(&dir, floor);
+        *cache = before
+            .map(|stamps| {
+                stamps
+                    .into_iter()
+                    .filter(|stamp| stamp.0 >= floor)
+                    .collect::<Vec<_>>()
+            })
+            .zip(after)
+            .filter(|(before, after)| before == after)
+            .map(|(_, stamps)| LatestOnDisk {
+                stamps,
+                run: run.clone(),
+            });
+        Ok(run)
     }
 
     /// The run `id` (`R2`), with the entries from number `after` on, and its notes and prompt
@@ -3164,8 +3242,11 @@ impl Runner {
     /// Marks the notes `ids` sent in `run`. A note that cannot be marked would be sent again
     /// by mistake later, so the run says so.
     fn mark_sent(&self, run: &Run, ids: &[String]) {
-        let id = run.state().header.id.clone();
-        if let Err(error) = notes::mark_sent(&self.repo, ids, &id) {
+        let (id, prompt) = {
+            let state = run.state();
+            (state.header.id.clone(), state.header.prompt.clone())
+        };
+        if let Err(error) = notes::mark_sent(&self.repo, ids, &id, &prompt) {
             run.state().problem.get_or_insert(format!(
                 "the notes were sent but could not be marked sent: {}",
                 error_chain(&error)
@@ -3783,7 +3864,13 @@ fn thread_so_far(thread: &[Arc<Run>], mode: Mode) -> String {
                 let without_standards = standards::remove_block(&without_skills);
                 notes::without_team_memory(&without_standards)
             },
-            |follow_up| standards::remove_block(&follow_up.text),
+            |follow_up| {
+                if pull::written_by_postil(&follow_up.text) {
+                    standards::remove_block(&follow_up.text)
+                } else {
+                    follow_up.text.clone()
+                }
+            },
         );
         write!(
             prompt,

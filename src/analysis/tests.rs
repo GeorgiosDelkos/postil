@@ -498,7 +498,14 @@ fn citations_are_checked_against_the_file() {
         (
             code,
             cite("a.rs", at(1, usize::MAX), Some("fn a() {")),
-            unverified("a.rs"),
+            json!({
+                "path": "a.rs",
+                "state": "unverified",
+                "reason": format!(
+                    "cites {} lines, more than the 400 a citation may: cite the file by its path",
+                    usize::MAX
+                ),
+            }),
         ),
         (
             code,
@@ -511,6 +518,27 @@ fn citations_are_checked_against_the_file() {
         let checked = serde_json::to_value(check(cited, text)).unwrap();
         assert_eq!(checked, expected, "{debug}");
     }
+}
+
+#[test]
+fn a_citation_spans_at_most_400_lines_wherever_it_lands() {
+    let lines: Vec<String> = (1..=401).map(|n| format!("l{n}")).collect();
+    let text = lines.join("\n") + "\n";
+    let longest = serde_json::to_value(check(cite("a.rs", at(2, 401), Some("l2")), &text));
+    assert_eq!(
+        longest.unwrap(),
+        found("a.rs", 2, 401, &lines[1..].join("\n"))
+    );
+    let over = serde_json::to_value(check(cite("a.rs", at(1, 401), Some("l1")), &text));
+    assert_eq!(
+        over.unwrap(),
+        json!({
+            "path": "a.rs",
+            "state": "unverified",
+            "reason": "cites 401 lines, more than the 400 a citation may: cite the file by its \
+                       path",
+        })
+    );
 }
 
 #[test]
@@ -766,6 +794,7 @@ fn asked(kind: AnalysisKind, of: Option<&str>, nodes: &[&str]) -> AnalysisRun {
         kind,
         of: of.map(str::to_owned),
         nodes: nodes.iter().map(|id| NodeId::parse(id).unwrap()).collect(),
+        architecture_only: false,
     }
 }
 
@@ -1140,6 +1169,45 @@ fn an_update_keeps_the_groups_of_nodes_it_does_not_change() {
 }
 
 #[test]
+fn an_update_that_gives_back_an_edge_the_diagram_has_does_not_draw_it_twice() {
+    let dir = TempDir::new("analysis-merge-update-edges");
+    let worktree = Repo::init(dir.path()).unwrap();
+    let top = json!({"diagrams": [{"kind": "architecture",
+        "nodes": [plain_node("a", None), plain_node("b", None)],
+        "edges": [{"from": "a", "to": "b", "label": "calls"}]}]});
+    let mut analysis = empty();
+    merge::merge_into(
+        &mut analysis,
+        &replied(&top),
+        &worktree,
+        1,
+        &asked(AnalysisKind::Analyze, None, &[]),
+    )
+    .unwrap();
+    // The reply sends back D1.1's edge out, and one more with another label.
+    let update = json!({"diagrams": [{"id": "D1", "nodes": [],
+        "edges": [{"from": "D1.1", "to": "D1.2", "label": "calls"},
+                  {"from": "D1.1", "to": "D1.2", "label": "reads"},
+                  {"from": "D1.2", "to": "D1.2", "label": "loops"}]}]});
+    merge::merge_into(
+        &mut analysis,
+        &replied(&update),
+        &worktree,
+        2,
+        &asked(AnalysisKind::Update, None, &["D1.1"]),
+    )
+    .unwrap();
+    let labels: Vec<&str> = analysis.diagrams[0]
+        .edges
+        .iter()
+        .map(|edge| edge.label.as_str())
+        .collect();
+    assert_eq!(labels, ["calls", "reads"]);
+    // An edge to itself is dropped and counted; the one given back is no loss, and is not.
+    assert_eq!(analysis.diagrams[0].dropped.edges, 1);
+}
+
+#[test]
 fn a_scoped_update_changes_only_its_diagram() {
     let dir = TempDir::new("analysis-merge-update-scope");
     let worktree = Repo::init(dir.path()).unwrap();
@@ -1176,6 +1244,52 @@ fn a_scoped_update_changes_only_its_diagram() {
         analysis.diagrams[1].nodes.len(),
         1,
         "D2 is outside the update"
+    );
+}
+
+#[test]
+fn a_forced_update_changes_no_diagram_but_the_architecture() {
+    let dir = TempDir::new("analysis-merge-forced-update");
+    let worktree = Repo::init(dir.path()).unwrap();
+    let both = json!({"diagrams": [
+        {"kind": "architecture", "nodes": [plain_node("a", None)]},
+        {"kind": "user_flow", "nodes": [plain_node("d", None)]},
+    ]});
+    let mut analysis = empty();
+    merge::merge_into(
+        &mut analysis,
+        &replied(&both),
+        &worktree,
+        1,
+        &asked(AnalysisKind::Analyze, None, &[]),
+    )
+    .unwrap();
+    let forced = AnalysisRun {
+        architecture_only: true,
+        ..asked(AnalysisKind::Update, None, &[])
+    };
+
+    let user_flow_only = json!({"diagrams": [{"id": "D2", "nodes": [plain_node("x", None)]}]});
+    let error = merge::merge_into(
+        &mut analysis,
+        &replied(&user_flow_only),
+        &worktree,
+        2,
+        &forced,
+    )
+    .unwrap_err();
+    assert_eq!(error, "the analysis was empty");
+
+    let mixed = json!({"diagrams": [
+        {"id": "D2", "nodes": [plain_node("x", None)]},
+        {"id": "D1", "nodes": [plain_node("y", None)]},
+    ]});
+    merge::merge_into(&mut analysis, &replied(&mixed), &worktree, 3, &forced).unwrap();
+    assert_eq!(analysis.diagrams[0].nodes.len(), 2);
+    assert_eq!(
+        analysis.diagrams[1].nodes.len(),
+        1,
+        "the User Flow diagram waits for the engineer's Update"
     );
 }
 

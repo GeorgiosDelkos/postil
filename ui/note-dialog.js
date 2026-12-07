@@ -85,6 +85,10 @@ export function noteDialog(
     asking = null;
     editing = null;
   });
+  // Escape and the close button keep a changed text being edited, as quitting does.
+  dialogEl.addEventListener("cancel", (event) => {
+    if (holdDraft("closing")) event.preventDefault();
+  });
   dialogEl.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && event.metaKey) {
       event.preventDefault();
@@ -130,7 +134,8 @@ export function noteDialog(
     const typing = [asking?.form, editing?.form].some((form) => form?.contains(active))
       ? active
       : null;
-    const focused = typing ? null : active?.className;
+    const focused = typing || !dialogEl.contains(active) ? null : active.className;
+    const focusedText = active?.textContent;
     const scroll = dialogEl.querySelector(".note-dialog-body")?.scrollTop ?? 0;
     // The footer's buttons are kept while what they show and act on stays the same. A reply
     // that streams a line about the note changes the body on every part, many times a second,
@@ -151,7 +156,15 @@ export function noteDialog(
       dialogEl.replaceChildren(header(note, run), body(note, run), foot.node);
     }
     typing?.focus();
-    if (focused) dialogEl.getElementsByClassName(focused)[0]?.focus();
+    if (focused) {
+      // A class several buttons share (`button`) names none of them: the one with the same
+      // text, else the only one, else the dialog itself, never a button that acts otherwise.
+      const sharing = [...dialogEl.getElementsByClassName(focused)];
+      const match =
+        sharing.find((node) => node.textContent === focusedText) ??
+        (sharing.length === 1 ? sharing[0] : dialogEl);
+      match.focus();
+    }
     // The same note drawn again keeps its place; another note starts at its top.
     if (same) dialogEl.querySelector(".note-dialog-body").scrollTop = scroll;
   }
@@ -161,7 +174,9 @@ export function noteDialog(
     const head = el("header", "note-dialog-header");
     const title = el("h2", `note-dialog-title ${status.tone}`, status.label);
     title.id = "note-dialog-title";
-    const close = closeButton(() => dialogEl.close());
+    const close = closeButton(() => {
+      if (!holdDraft("closing")) dialogEl.close();
+    });
     const shows = note.target === "folder" ? "Show in files" : "Show in code";
     const show = el("button", "button note-dialog-show", shows);
     show.type = "button";

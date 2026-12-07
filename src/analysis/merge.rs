@@ -680,6 +680,11 @@ fn update(analysis: &mut Analysis, checked: Checked, asked: &AnalysisRun) -> Res
         else {
             continue;
         };
+        // A forced update asked about the Architecture alone; a reply that also redraws a
+        // Flow or User Flow diagram is passed over there, which waits for the engineer's Update.
+        if asked.architecture_only && diagram.kind != DiagramKind::Architecture {
+            continue;
+        }
         changed |= update_one(diagram, raw, &asked.nodes);
     }
     if !changed {
@@ -836,7 +841,14 @@ fn join(
         let from = resolve(&edge.from, &diagram.nodes);
         let to = resolve(&edge.to, &diagram.nodes);
         match (from, to) {
-            (Some(from), Some(to)) if from != to => {
+            // An edge the diagram has already (the same ends and label) is not drawn twice:
+            // an update can give back the edges out of a node whose replacement it dropped.
+            (Some(from), Some(to))
+                if from != to
+                    && !diagram.edges.iter().any(|kept| {
+                        kept.from == from && kept.to == to && kept.label == edge.label
+                    }) =>
+            {
                 diagram.edges.push(Edge {
                     from,
                     to,
@@ -845,6 +857,7 @@ fn join(
                 });
                 added = true;
             }
+            (Some(from), Some(to)) if from != to => {}
             _ => dropped.edges += 1,
         }
     }

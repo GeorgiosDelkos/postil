@@ -46,16 +46,18 @@ const RATE_LIMIT_CACHE_TTL: Duration = Duration::from_mins(5);
 const RATE_LIMIT_MAX_BACKOFF: Duration = Duration::from_mins(15);
 
 /// Hard limit on one subprocess a probe runs (`security`, `curl`, `codex app-server`,
-/// `agy -p /usage`, or `grok agent stdio`).
-/// A probe runs up to two of them one after the other (Claude: the Keychain read, then the
-/// usage request), so a probe can take up to twice this. Arbitrary:
-/// long enough for `agy` to start its local language server when cold, short enough that the
-/// dialog does not show "Loading" for long.
+/// `agy -p /usage`, or `grok agent stdio`). Most probes run one; Claude's usually two (the
+/// Keychain read, then the usage request), and more when its token needs a refresh (see
+/// [`LOADING_TIMEOUT`]). Arbitrary: long enough for `agy` to start its local language server
+/// when cold, short enough that the dialog does not show "Loading" for long.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How long an in-flight `Loading` entry stays fresh before a later poll replaces its probe.
-/// Three [`PROBE_TIMEOUT`]s (Claude can run Keychain read, OAuth refresh, and usage fetch in
-/// sequence) plus 4 s of margin, so only a probe stuck past its own timeouts is replaced.
+/// Three [`PROBE_TIMEOUT`]s (the Keychain read, the OAuth refresh and the usage fetch) plus 4 s
+/// of margin. A Claude probe whose token needs a refresh can run longer than this (the
+/// sign-in read again under the refresh lock, its write-back, a usage call before and after),
+/// so a later poll may start a second probe beside it; the refresh lock in
+/// `try_refresh_claude_credentials` keeps the two from spending one refresh token twice.
 const LOADING_TIMEOUT: Duration = Duration::from_secs(3 * PROBE_TIMEOUT.as_secs() + 4);
 
 /// State of a live quota probe for one agent.
@@ -791,7 +793,44 @@ fn is_token_past_expiry(expires_at_ms: Option<u64>, now_secs: u64) -> bool {
     expires_ms <= now_secs.saturating_mul(1000)
 }
 
+/// Refreshes `creds` with their refresh token, one refresh at a time in this process. The
+/// server may rotate the refresh token, and the old one then fails: so, holding the lock, the
+/// stored sign-in is read again first, and when someone has refreshed since `creds` were read
+/// (another probe, or Claude Code itself) that sign-in is taken instead of spending the old token.
 fn try_refresh_claude_credentials(creds: &mut ClaudeCredentials) -> Result<(), RefreshOutcome> {
+    refresh_unless_refreshed(creds, read_claude_credentials, refresh_claude_credentials)
+}
+
+/// [`try_refresh_claude_credentials`] with the stored sign-in read by `read_stored` and the
+/// refresh made by `refresh`.
+fn refresh_unless_refreshed(
+    creds: &mut ClaudeCredentials,
+    read_stored: impl FnOnce() -> Result<Option<ClaudeCredentials>, String>,
+    refresh: impl FnOnce(&mut ClaudeCredentials) -> Result<(), RefreshOutcome>,
+) -> Result<(), RefreshOutcome> {
+    static REFRESHING: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = lock(&REFRESHING);
+    if let Ok(Some(stored)) = read_stored()
+        && adopt_newer_sign_in(creds, stored, now_secs())
+    {
+        return Ok(());
+    }
+    refresh(creds)
+}
+
+/// Takes `stored` in place of `creds` when it is a different sign-in from the one `creds` hold
+/// (another refresh token) and its access token has not expired at `now`. Returns whether it did.
+fn adopt_newer_sign_in(creds: &mut ClaudeCredentials, stored: ClaudeCredentials, now: u64) -> bool {
+    let newer = stored.refresh_token.is_some()
+        && stored.refresh_token != creds.refresh_token
+        && !is_token_expired(stored.expires_at_ms, now);
+    if newer {
+        *creds = stored;
+    }
+    newer
+}
+
+fn refresh_claude_credentials(creds: &mut ClaudeCredentials) -> Result<(), RefreshOutcome> {
     let Some(refresh_token) = creds.refresh_token.as_deref() else {
         return Err(RefreshOutcome::ReauthRequired);
     };
@@ -1389,7 +1428,7 @@ fn parse_codex_quota(account: Option<&Value>, limits: Option<&Value>) -> QuotaRe
     let Some(limits_msg) = limits else {
         return QuotaReport::unavailable("Codex did not return rate limit data");
     };
-    if let Some(error) = limits_msg.get("error") {
+    if let Some(error) = limits_msg.get("error").filter(|error| !error.is_null()) {
         let message = error
             .get("message")
             .and_then(Value::as_str)
@@ -2721,6 +2760,98 @@ mod tests {
         assert_eq!(retry.status, QuotaStatus::Loading);
         poller.join_probes();
         assert_eq!(*lock(&calls), 4);
+    }
+
+    #[test]
+    fn a_refresh_is_made_only_when_nobody_refreshed_since_and_says_how_it_failed() {
+        let creds = |refresh: &str, access: &str, expires_at_ms: u64| ClaudeCredentials {
+            access_token: access.to_owned(),
+            refresh_token: Some(refresh.to_owned()),
+            expires_at_ms: Some(expires_at_ms),
+            plan: None,
+            raw_json: Value::Null,
+            source: ClaudeCredentialSource::File(PathBuf::from("/nowhere")),
+        };
+        let later_ms = (now_secs() + 3_600) * 1000;
+        let refreshed = |held: &mut ClaudeCredentials| {
+            held.access_token = "at-refreshed".to_owned();
+            Ok(())
+        };
+
+        // Someone refreshed since: their sign-in is taken, and the old token is not spent.
+        let mut held = creds("rt-old", "at-old", 0);
+        let stored = creds("rt-new", "at-new", later_ms);
+        let result = refresh_unless_refreshed(
+            &mut held,
+            || Ok(Some(stored)),
+            |_| panic!("the old refresh token is spent"),
+        );
+        assert!(result.is_ok());
+        assert_eq!(held.access_token, "at-new");
+
+        // Nobody did, or the stored sign-in cannot be read: the refresh is made.
+        for stored in [
+            Ok(Some(creds("rt-old", "at-old", 0))),
+            Ok(None),
+            Err("locked".to_owned()),
+        ] {
+            let mut held = creds("rt-old", "at-old", 0);
+            assert!(refresh_unless_refreshed(&mut held, || stored, refreshed).is_ok());
+            assert_eq!(held.access_token, "at-refreshed");
+        }
+
+        // A refresh that fails says why.
+        let mut held = creds("rt-old", "at-old", 0);
+        let failed = refresh_unless_refreshed(
+            &mut held,
+            || Ok(None),
+            |_| Err(RefreshOutcome::ReauthRequired),
+        );
+        assert!(matches!(failed, Err(RefreshOutcome::ReauthRequired)));
+    }
+
+    #[test]
+    fn a_refresh_takes_a_sign_in_someone_else_refreshed_instead_of_spending_the_old_token() {
+        let creds =
+            |refresh: Option<&str>, access: &str, expires_at_ms: Option<u64>| ClaudeCredentials {
+                access_token: access.to_owned(),
+                refresh_token: refresh.map(str::to_owned),
+                expires_at_ms,
+                plan: None,
+                raw_json: Value::Null,
+                source: ClaudeCredentialSource::File(PathBuf::from("/nowhere")),
+            };
+        let now = 1_000_000;
+        let later_ms = Some((now + 3_600) * 1000);
+        let past_ms = Some((now - 10) * 1000);
+
+        let mut held = creds(Some("rt-old"), "at-old", past_ms);
+        assert!(adopt_newer_sign_in(
+            &mut held,
+            creds(Some("rt-new"), "at-new", later_ms),
+            now
+        ));
+        assert_eq!(held.access_token, "at-new");
+
+        // The same refresh token: nobody refreshed, so the refresh goes ahead.
+        let mut held = creds(Some("rt-old"), "at-old", past_ms);
+        assert!(!adopt_newer_sign_in(
+            &mut held,
+            creds(Some("rt-old"), "at-old", past_ms),
+            now
+        ));
+        // Rotated but already expired, or with no refresh token: not worth taking.
+        assert!(!adopt_newer_sign_in(
+            &mut held,
+            creds(Some("rt-new"), "at-new", past_ms),
+            now
+        ));
+        assert!(!adopt_newer_sign_in(
+            &mut held,
+            creds(None, "at-new", later_ms),
+            now
+        ));
+        assert_eq!(held.access_token, "at-old");
     }
 
     #[test]

@@ -12,7 +12,14 @@
 
 import { el } from "./dom.js";
 import { findingMemories, findingMemoryLink } from "./memory-tab.js";
-import { findingsByLine, hunkRisk, notesByLine, parsePatch, walkthrough } from "./patch.js";
+import {
+  findingsByLine,
+  hunkRisk,
+  intralinePairs,
+  notesByLine,
+  parsePatch,
+  walkthrough,
+} from "./patch.js";
 import { segmented } from "./settings-controls.js";
 
 // How many lines of one file, or of one step in Walkthrough order, are drawn before the rest
@@ -625,43 +632,6 @@ export function changesView({
     return { node: block, used };
   }
 
-  function intralinePairs(lines, maxLines = lines.length) {
-    const map = new Map();
-    const end = Math.min(lines.length, maxLines);
-    let i = 0;
-    while (i < end) {
-      if (lines[i].kind !== "del") {
-        i += 1;
-        continue;
-      }
-      const delStart = i;
-      while (i < lines.length && lines[i].kind === "del") i += 1;
-      const addStart = i;
-      while (i < lines.length && lines[i].kind === "add") i += 1;
-      const pairCount = Math.min(addStart - delStart, i - addStart);
-      for (let k = 0; k < pairCount; k += 1) {
-        if (delStart + k >= end && addStart + k >= end) break;
-        const oldText = lines[delStart + k].text;
-        const newText = lines[addStart + k].text;
-        let pre = 0;
-        const minLen = Math.min(oldText.length, newText.length);
-        while (pre < minLen && oldText[pre] === newText[pre]) pre += 1;
-        let suf = 0;
-        while (
-          suf < minLen - pre &&
-          oldText[oldText.length - 1 - suf] === newText[newText.length - 1 - suf]
-        ) {
-          suf += 1;
-        }
-        const oldEnd = oldText.length - suf;
-        const newEnd = newText.length - suf;
-        if (pre < oldEnd) map.set(delStart + k, { start: pre, end: oldEnd });
-        if (pre < newEnd) map.set(addStart + k, { start: pre, end: newEnd });
-      }
-    }
-    return map;
-  }
-
   function renderDiffText(text, range) {
     const span = el("span", "changes-text");
     if (!range || range.start >= range.end) {
@@ -889,19 +859,33 @@ export function changesView({
     cancelBtn.addEventListener("click", closeInlineComposer);
     const saveBtn = el("button", "button primary", "Save note");
     saveBtn.type = "button";
+    // One save at a time: ⌘↵ pressed twice must not write the note twice.
+    let saving = false;
     async function save() {
       const body = area.value.trim();
-      if (!body) return;
+      if (!body || saving) return;
+      saving = true;
       saveBtn.disabled = true;
-      const err = await saveInlineNote({ path, line, snippet, body });
-      saveBtn.disabled = false;
+      let err;
+      try {
+        err = await saveInlineNote({ path, line, snippet, body });
+      } catch (error) {
+        err = String(error?.message ?? error);
+      } finally {
+        saving = false;
+        saveBtn.disabled = false;
+      }
       if (err) {
         onError(err);
-      } else {
-        closeInlineComposer();
-        cachedMarks = null;
-        draw();
+        return;
       }
+      // The view may have closed, or another composer opened, while the note was saved: this
+      // box is then gone, and what replaced it is not this save's to close.
+      if (inlineComposer?.node !== box) return;
+      closeInlineComposer();
+      if (!shown || !read) return;
+      cachedMarks = null;
+      draw();
     }
     saveBtn.addEventListener("click", () => void save());
     area.addEventListener("keydown", (e) => {

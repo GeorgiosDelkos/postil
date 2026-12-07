@@ -400,7 +400,8 @@ esac
 }
 
 /// A memory whose `hippius-mem` is `script`, alone in a folder of its own in `repo`'s git
-/// directory.
+/// directory, run in `repo`'s home: the engineer's own hippius-mem configuration, which the
+/// settings show the backend of, is neither read nor passed on.
 fn fake_memory(repo: &TempRepo, script: &str) -> crate::memory::Memory {
     let bin = repo.root.join(".git/memory-bin");
     fs::create_dir_all(&bin).unwrap();
@@ -409,6 +410,7 @@ fn fake_memory(repo: &TempRepo, script: &str) -> crate::memory::Memory {
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
     let search_path = bin.into_os_string();
     crate::memory::Memory::new(Scanner::new(move || search_path.clone()))
+        .with_home(&repo.home(), None)
 }
 
 /// Reads one HTTP/1.1 request: its line, its headers (only `content-length` is used) and

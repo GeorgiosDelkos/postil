@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  AUTO_SYNC_INTERVAL_MS,
   HUB_DIVIDER_GAPS,
   HUB_PANE_DEFAULTS,
   HUB_PANE_LIMITS,
@@ -21,7 +20,6 @@ import {
   memoryBackendSummary,
   parseIssueLabels,
   resetHubPane,
-  shouldAutoSync,
   stepHubPane,
 } from "./hub.js";
 
@@ -203,24 +201,4 @@ test("parseIssueLabels trims, skips empties, and deduplicates case-insensitively
 test("countItemsByKind counts issues and pull requests separately", () => {
   assert.deepEqual(countItemsByKind(ITEMS), { issue: 2, pullRequest: 1 });
   assert.deepEqual(countItemsByKind([]), { issue: 0, pullRequest: 0 });
-});
-
-test("shouldAutoSync enforces interval, visibility, and active-sync guards", () => {
-  assert.equal(AUTO_SYNC_INTERVAL_MS, 120_000);
-  const base = {
-    shown: true,
-    hidden: false,
-    syncing: false,
-    repoCount: 1,
-    ghAvailable: true,
-    lastSyncedMs: 1_000,
-    nowMs: 1_000 + AUTO_SYNC_INTERVAL_MS,
-  };
-  assert.equal(shouldAutoSync(base), true);
-  assert.equal(shouldAutoSync({ ...base, nowMs: 1_000 + AUTO_SYNC_INTERVAL_MS - 1 }), false);
-  assert.equal(shouldAutoSync({ ...base, shown: false }), false);
-  assert.equal(shouldAutoSync({ ...base, hidden: true }), false);
-  assert.equal(shouldAutoSync({ ...base, syncing: true }), false);
-  assert.equal(shouldAutoSync({ ...base, repoCount: 0 }), false);
-  assert.equal(shouldAutoSync({ ...base, ghAvailable: false }), false);
 });

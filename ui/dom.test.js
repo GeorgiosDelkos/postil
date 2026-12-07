@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { actOnSecondClick } from "./dom.js";
+import { actOnSecondClick, latestOnly } from "./dom.js";
 
 // A button and its area as plain event targets, and a log of what the helper called.
 function setUp({ withArea }) {
@@ -48,4 +48,36 @@ test("without an area, the pointer leaving the button keeps it armed", () => {
   fire(button, "mouseleave");
   fire(button, "click");
   assert.deepEqual(calls, ["arm", "act"]);
+});
+
+test("latestOnly sends one body at a time and skips those a newer one replaced", async () => {
+  const sent = [];
+  const waiting = [];
+  const send = latestOnly(async (body) => {
+    sent.push(body);
+    await new Promise((resolve) => waiting.push(resolve));
+    if (body === "b") throw new Error("lost");
+  });
+  const first = send("a");
+  send("b");
+  send("c");
+  assert.deepEqual(sent, ["a"], "the next waits for the first");
+  waiting.shift()();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(sent, ["a", "c"], "b was replaced before it went");
+  send("d");
+  waiting.shift()();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(sent, ["a", "c", "d"]);
+  waiting.shift()();
+  await first;
+
+  // A send that throws does not stop the next one.
+  const failing = latestOnly(async (body) => {
+    sent.push(body);
+    if (body === "x") throw new Error("lost");
+  });
+  failing("x");
+  await failing("y");
+  assert.deepEqual(sent.slice(-2), ["x", "y"]);
 });

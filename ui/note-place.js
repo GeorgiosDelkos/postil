@@ -3,6 +3,12 @@
 // come from a selection in the code, file and folder notes from the file list's right-click
 // menu (path-note-dialog.js).
 
+// The text of one line of `/api/file`'s `lines`, as a line note's `snippet` holds it: the line's
+// tokens are `[className, text]` pairs (src/highlight.rs), joined. Anything else is no text.
+export function lineText(tokens) {
+  return Array.isArray(tokens) ? tokens.map(([, text]) => text).join("") : "";
+}
+
 // Whether the note is on lines of its file, and so has `lines` and `snippet`.
 export function onLines(note) {
   return note.target === "lines";

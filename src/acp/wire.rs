@@ -103,6 +103,25 @@ where
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
+/// Reads a value that is only informative (token counts, a cost): one that is not the shape
+/// expected reads as `None`, so the message carrying it is not lost with it.
+fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Ok(serde_json::from_value(Value::deserialize(deserializer)?).ok())
+}
+
+/// Reads a count as [`u64_lenient`] does: a number, or a string of digits (proto3's `int64`);
+/// anything else, a negative or fractional number included, as `None`.
+fn lenient_count<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(u64_lenient(&Value::deserialize(deserializer)?))
+}
+
 /// JSON-RPC's code for a method the receiver does not implement.
 pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
 /// JSON-RPC's code for params the receiver cannot read.
@@ -342,8 +361,9 @@ pub(crate) struct PromptParams<'a> {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PromptResult {
     pub(crate) stop_reason: StopReason,
-    /// Token counts the agent reports when a prompt turn ends (optional in ACP).
-    #[serde(default)]
+    /// Token counts the agent reports when a prompt turn ends (optional in ACP). Read
+    /// leniently: a malformed count must not fail a turn that ended well.
+    #[serde(default, deserialize_with = "lenient")]
     usage: Option<PromptUsage>,
     /// Extra metadata an agent attaches to `session/prompt` (Grok places its per-turn token
     /// counts and `costUsdTicks` under `_meta.usage`).
@@ -422,17 +442,41 @@ fn u64_lenient(val: &Value) -> Option<u64> {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PromptUsage {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_count"
+    )]
     pub(crate) input_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_count"
+    )]
     pub(crate) output_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_count"
+    )]
     pub(crate) thought_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_count"
+    )]
     pub(crate) cached_read_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_count"
+    )]
     pub(crate) cached_write_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_count"
+    )]
     pub(crate) total_tokens: Option<u64>,
 }
 
@@ -513,11 +557,11 @@ pub(crate) enum SessionUpdate {
     /// Context window and optional cumulative cost reported while a session runs.
     #[serde(rename_all = "camelCase")]
     UsageUpdate {
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_count")]
         used: Option<u64>,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_count")]
         size: Option<u64>,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient")]
         cost: Option<UsageCost>,
     },
     /// The slash commands and skills available in this session (full snapshot replacement).
@@ -742,6 +786,46 @@ pub(crate) enum PermissionOutcome<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_usage_reads_as_unknown_and_never_loses_the_turn_or_update() {
+        let read = |usage: Value| -> PromptResult {
+            serde_json::from_value(serde_json::json!({ "stopReason": "end_turn", "usage": usage }))
+                .unwrap()
+        };
+        // A count as a string is read; a negative or fractional one is unknown.
+        let usage = read(serde_json::json!({
+            "inputTokens": "22137",
+            "outputTokens": -3,
+            "thoughtTokens": 1.5,
+            "totalTokens": 40
+        }))
+        .token_usage();
+        assert_eq!(
+            usage,
+            Some(PromptUsage {
+                input_tokens: Some(22137),
+                total_tokens: Some(40),
+                ..PromptUsage::default()
+            })
+        );
+        // Not an object at all: no usage, and the turn's stop reason still reads.
+        let odd = read(serde_json::json!("lots"));
+        assert_eq!(odd.stop_reason, StopReason::EndTurn);
+        assert_eq!(odd.token_usage(), None);
+
+        let update: SessionUpdate = serde_json::from_value(serde_json::json!({
+            "sessionUpdate": "usage_update",
+            "used": "1200",
+            "size": null,
+            "cost": { "amount": "free" }
+        }))
+        .unwrap();
+        let SessionUpdate::UsageUpdate { used, size, cost } = update else {
+            panic!("{update:?}");
+        };
+        assert_eq!((used, size, cost.is_none()), (Some(1200), None, true));
+    }
 
     #[test]
     fn prompt_result_prefers_standard_usage_and_falls_back_to_grok_meta_usage() {

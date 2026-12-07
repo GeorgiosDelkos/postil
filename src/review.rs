@@ -431,21 +431,26 @@ pub(crate) fn last_json_block_and_span<T: DeserializeOwned>(
     // cannot hold a raw line break, so a fence that a string quotes never starts a line, and
     // is passed over here. From the last block backwards: a block after the wanted one that is
     // not a `T` (an example, say) does not hide it.
+    // A longer fence (````json, which a reply quoting code with ``` inside uses) opens one
+    // too: the match is then its last three backticks, and the fence starts before them.
+    let fence_start = |at: usize| reply[..at].trim_end_matches('`').len();
     let opens_block = |at: usize| {
-        let before = reply[..at].trim_end_matches([' ', '\t']);
+        let before = reply[..fence_start(at)].trim_end_matches([' ', '\t']);
         before.is_empty() || before.ends_with('\n')
     };
     let mut problem = None;
-    for (start, _) in reply
+    for (at, _) in reply
         .rmatch_indices(FENCE)
         .filter(|(at, _)| opens_block(*at))
     {
-        let body_start = start + FENCE.len();
+        let start = fence_start(at);
+        let ticks = at + 3 - start;
+        let body_start = at + FENCE.len();
         let mut values = serde_json::Deserializer::from_str(&reply[body_start..]).into_iter::<T>();
         match values.next() {
             Some(Ok(value)) => {
                 let value_end = body_start + values.byte_offset();
-                return Ok((value, start..block_end(reply, value_end)));
+                return Ok((value, start..block_end(reply, value_end, ticks)));
             }
             Some(Err(error)) => {
                 problem.get_or_insert_with(|| {
@@ -460,18 +465,18 @@ pub(crate) fn last_json_block_and_span<T: DeserializeOwned>(
     Err(problem.unwrap_or_else(|| "the reply has no ```json block".to_owned()))
 }
 
-/// Where a block whose value ends at `value_end` ends: after its closing fence when only
-/// blanks come between the two and the fence ends its line, else at the value.
-fn block_end(reply: &str, value_end: usize) -> usize {
+/// Where a block whose value ends at `value_end` ends: after its closing fence, of at least
+/// `ticks` backticks as Markdown asks, when only blanks come between the two and the fence
+/// ends its line, else at the value.
+fn block_end(reply: &str, value_end: usize, ticks: usize) -> usize {
     let rest = &reply[value_end..];
     let fence_at = rest.len() - rest.trim_start().len();
     let after_fence = &rest[fence_at..];
-    let closes = after_fence.strip_prefix("```").is_some_and(|tail| {
-        let line = tail.split('\n').next().unwrap_or_default();
-        line.trim().is_empty()
-    });
-    if closes {
-        value_end + fence_at + "```".len()
+    let tail = after_fence.trim_start_matches('`');
+    let fence_len = after_fence.len() - tail.len();
+    let line = tail.split('\n').next().unwrap_or_default();
+    if fence_len >= ticks && line.trim().is_empty() {
+        value_end + fence_at + fence_len
     } else {
         value_end
     }
@@ -938,6 +943,25 @@ mod tests {
                 .unwrap_err()
                 .contains("expected struct Probe")
         );
+    }
+
+    /// A reply that fences its block with four backticks, because it quotes a ```` ``` ````
+    /// fence inside.
+    #[test]
+    fn a_longer_fence_opens_a_block_and_its_closing_fence_ends_it() {
+        let reply = "Found one.\n\n````json\n[{\"finding\": \"a ```rust block\"}]\n````\nDone.";
+        let (value, span): (Value, _) = last_json_block_and_span(reply).unwrap();
+        assert_eq!(value[0]["finding"], "a ```rust block");
+        assert_eq!(
+            &reply[span],
+            "````json\n[{\"finding\": \"a ```rust block\"}]\n````"
+        );
+        // A closing fence shorter than the opening one does not close it.
+        let short = "````json\n[1]\n```\n";
+        let (_, span): (Value, _) = last_json_block_and_span(short).unwrap();
+        assert_eq!(&short[span], "````json\n[1]");
+        // Backticks earlier on the line make it no fence.
+        assert!(last_json_block::<Value>("see x````json\n[1]\n````").is_err());
     }
 
     /// Replies that quote a ```` ```json ```` fence inside a finding, or put other blocks

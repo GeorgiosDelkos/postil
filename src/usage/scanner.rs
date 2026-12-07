@@ -336,11 +336,15 @@ fn scan_claude_projects(
             continue;
         };
         for entry in entries.flatten() {
-            if !entry.file_type().is_ok_and(|k| k.is_file()) {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if kind.is_dir() {
+                scan_claude_subagents(&path, postil_dir, prev, next, out);
                 continue;
             }
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+            if !kind.is_file() || path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
                 continue;
             }
             let records = cached_or_parse(&path, prev, next, |fallback_ts| {
@@ -348,6 +352,39 @@ fn scan_claude_projects(
             });
             out.extend_from_slice(&records);
         }
+    }
+}
+
+/// The transcripts of a session's subagents, `<project>/<session>/subagents/*.jsonl`: their
+/// requests are in no line of the session's own file. Each is cached on its own file, and its
+/// records carry the session's id and count as more model rows of that session, not as
+/// sessions of their own.
+fn scan_claude_subagents(
+    session_dir: &Path,
+    postil_dir: &Path,
+    prev: &HashMap<PathBuf, FileStamp>,
+    next: &mut HashMap<PathBuf, FileStamp>,
+    out: &mut Vec<LedgerRecord>,
+) {
+    let Ok(entries) = fs::read_dir(session_dir.join("subagents")) else {
+        return;
+    };
+    let session_id = file_stem_id(session_dir, "claude");
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !entry.file_type().is_ok_and(|k| k.is_file())
+            || path.extension().and_then(|e| e.to_str()) != Some("jsonl")
+        {
+            continue;
+        }
+        let records = cached_or_parse(&path, prev, next, |fallback_ts| {
+            let mut records = parse_claude_transcript(&path, &session_id, postil_dir, fallback_ts);
+            for record in &mut records {
+                record.secondary_model = true;
+            }
+            records
+        });
+        out.extend_from_slice(&records);
     }
 }
 
@@ -363,6 +400,16 @@ struct ClaudeAccum {
 }
 
 fn parse_claude_session(path: &Path, postil_dir: &Path, fallback_ts: u64) -> Vec<LedgerRecord> {
+    parse_claude_transcript(path, &file_stem_id(path, "claude"), postil_dir, fallback_ts)
+}
+
+/// The records of one Claude transcript at `path`, under session id `session_id`.
+fn parse_claude_transcript(
+    path: &Path,
+    session_id: &str,
+    postil_dir: &Path,
+    fallback_ts: u64,
+) -> Vec<LedgerRecord> {
     let mut acc = ClaudeAccum::default();
     let mut skipped = false;
     for_each_jsonl_line(path, |entry| {
@@ -397,13 +444,12 @@ fn parse_claude_session(path: &Path, postil_dir: &Path, fallback_ts: u64) -> Vec
     if skipped || should_skip_cwd(&acc.cwd, postil_dir) {
         return Vec::new();
     }
-    let session_id = file_stem_id(path, "claude");
     if let Some(cost_state) = &acc.cost_state
-        && let Some(records) = claude_from_cost_state(cost_state, &acc, &session_id, fallback_ts)
+        && let Some(records) = claude_from_cost_state(cost_state, &acc, session_id, fallback_ts)
     {
         return records;
     }
-    claude_from_requests(acc, &session_id, fallback_ts)
+    claude_from_requests(acc, session_id, fallback_ts)
 }
 
 fn record_claude_assistant(entry: &Value, acc: &mut ClaudeAccum) {
@@ -1231,6 +1277,25 @@ mod tests {
             ),
         )
         .unwrap();
+        // A subagent of `sess-stream`: its requests are in no line of the session's own file.
+        let subagents = claude_dir.join("sess-stream/subagents");
+        fs::create_dir_all(&subagents).unwrap();
+        fs::write(
+            subagents.join("agent-a1.jsonl"),
+            concat!(
+                r#"{"type":"assistant","isSidechain":true,"cwd":"/Users/me/repo","requestId":"req_9","timestamp":"2026-11-26T11:00:03Z","message":{"model":"claude-haiku-4-5","content":[{"type":"tool_use"}],"usage":{"input_tokens":5,"output_tokens":7}}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        // Beside the transcripts, files that are not `.jsonl` are not read, though they hold
+        // what would parse as a request: the counts below would show one.
+        let decoy = concat!(
+            r#"{"type":"assistant","cwd":"/Users/me/repo","requestId":"req_decoy","timestamp":"2026-11-26T11:00:04Z","message":{"model":"claude-opus-4-1","content":[],"usage":{"input_tokens":100000,"output_tokens":100000}}}"#,
+            "\n",
+        );
+        fs::write(subagents.join("agent-a1.meta.json"), decoy).unwrap();
+        fs::write(claude_dir.join("sess-stream.json"), decoy).unwrap();
         let postil_cwd = root.join(".postil/worktrees/R1");
         fs::write(
             claude_dir.join("sess-postil.jsonl"),
@@ -1325,12 +1390,13 @@ mod tests {
             now,
             true,
         );
-        // 2 Claude sessions + 1 Codex + 1 Grok + 1 Antigravity = 5 sessions (not 6: Claude's
-        // secondary Haiku bucket does not inflate session count).
+        // 2 Claude sessions + 1 Codex + 1 Grok + 1 Antigravity = 5 sessions (not 7: Claude's
+        // secondary Haiku bucket and the subagent's transcript do not inflate session count).
         assert_eq!(summary.runs, 5, "{summary:?}");
         assert_eq!(agents["Claude"].totals.runs, 2);
         assert_eq!(agents["Claude"].models.len(), 2);
-        assert_eq!(agents["Claude"].totals.total_tokens, 630 + 15 + 130);
+        // The cost-state session, the streamed one, and its subagent's 5 + 7.
+        assert_eq!(agents["Claude"].totals.total_tokens, 630 + 15 + 130 + 12);
         assert_eq!(agents["Codex"].totals.total_tokens, 1120);
         assert_eq!(agents["Grok"].totals.total_tokens, 2150);
         assert_eq!(agents["Antigravity"].totals.total_tokens, 7500);

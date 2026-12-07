@@ -253,7 +253,8 @@ function parseFlowchart(lines, direction) {
   }
 
   for (const stmt of statements) {
-    if (/^(?:classDef|class|style|linkStyle|click)\b/i.test(stmt)) continue;
+    // A keyword is a whole word: `click-handler --> x` is an edge from a node so named.
+    if (/^(?:classDef|class|style|linkStyle|click)\b(?!-)/i.test(stmt)) continue;
     const dirMatch = stmt.match(/^direction\s+(TB|TD|BT|RL|LR)\b/i);
     if (dirMatch) {
       if (sgStack.length === 0) {
@@ -330,8 +331,19 @@ function parseStateDiagram(lines) {
     return rawId;
   };
 
+  // A note without a colon runs over lines until `end note`; its text is no state.
+  let inNote = false;
   for (const line of lines) {
-    if (/^(?:note|end\s+note|classDef|class|style|\{|\})/i.test(line)) continue;
+    if (inNote) {
+      if (/^end\s+note$/i.test(line)) inNote = false;
+      continue;
+    }
+    // Keywords are whole words: `Notify --> Sent` and `StyleCheck --> Done` are states.
+    if (/^note\b(?!-)/i.test(line)) {
+      if (!line.includes(":")) inNote = true;
+      continue;
+    }
+    if (/^(?:classDef|class|style)\b(?!-)|^[{}]/i.test(line)) continue;
     const dir = line.match(/^direction\s+(TB|TD|BT|RL|LR)\b/i);
     if (dir) {
       direction = dir[1].toUpperCase() === "TD" ? "TB" : dir[1].toUpperCase();
@@ -392,7 +404,7 @@ function parseSequence(lines) {
   };
 
   for (const line of lines) {
-    if (/^(?:autonumber|activate|deactivate|title|box|end\s+box)\b/i.test(line)) continue;
+    if (/^(?:autonumber|activate|deactivate|title|box|end\s+box)\b(?!-)/i.test(line)) continue;
     const decl = line.match(/^(participant|actor)\s+([A-Za-z0-9_.-]+)(?:\s+as\s+(.+))?$/i);
     if (decl) {
       ensureParticipant(
@@ -417,18 +429,20 @@ function parseSequence(lines) {
       });
       continue;
     }
-    const frameStart = line.match(/^(loop|alt|opt|par|critical|break)\s*(.*)$/i);
+    // A frame's keyword is a word of its own: `Parser->>DB: query` is a message from Parser,
+    // and `Android->>Server: hi` one from Android.
+    const frameStart = line.match(/^(loop|alt|opt|par|critical|break)(?:\s+(.*))?$/i);
     if (frameStart) {
       events.push({
         type: "frameStart",
         kind: frameStart[1].toLowerCase(),
-        label: cleanLabel(frameStart[2]),
+        label: cleanLabel(frameStart[2] ?? ""),
       });
       continue;
     }
-    const frameElse = line.match(/^(else|and)\s*(.*)$/i);
+    const frameElse = line.match(/^(else|and)(?:\s+(.*))?$/i);
     if (frameElse) {
-      events.push({ type: "frameElse", label: cleanLabel(frameElse[2]) });
+      events.push({ type: "frameElse", label: cleanLabel(frameElse[2] ?? "") });
       continue;
     }
     if (/^end$/i.test(line)) {

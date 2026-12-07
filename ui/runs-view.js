@@ -258,9 +258,16 @@ export function runsView({
         saveRunsLayout(ui.layout);
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        window.removeEventListener("blur", onUp);
       };
       window.addEventListener("pointermove", onMove);
+      // A drag also ends when the system takes the pointer or the window loses focus
+      // (Cmd-Tab mid-drag), where no pointerup comes: otherwise the listeners and the
+      // "resizing" state would stay, and the divider follow the mouse.
       window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+      window.addEventListener("blur", onUp);
     });
     divider.addEventListener("dblclick", () => {
       ui.layout = resetRunsPane();
@@ -773,7 +780,7 @@ export function runsView({
   }
 
   async function postGate(route, body) {
-    if (ui.gateBusy) return;
+    if (ui.gateBusy) return false;
     ui.gateBusy = true;
     ui.detailDigest = null;
     render();
@@ -781,8 +788,10 @@ export function runsView({
       const response = await fetch(route, { method: "POST", body: JSON.stringify(body) });
       if (!response.ok) throw new Error(await response.text());
       await Promise.all([runs.sync(), pipelineGate.sync()]);
+      return true;
     } catch (error) {
       onError(String(error?.message ?? error));
+      return false;
     } finally {
       ui.gateBusy = false;
       ui.detailDigest = null;
@@ -1096,8 +1105,14 @@ export function runsView({
         return;
       }
       const feedback = st.feedback.trim();
-      st.feedback = "";
-      void postGate("api/lane/gate/revise", { pipeline: pipeline.id, feedback });
+      // Clear the box only once the Planner has the feedback: a failed
+      // request keeps it, so the user can retry without retyping.
+      void postGate("api/lane/gate/revise", { pipeline: pipeline.id, feedback }).then((sent) => {
+        if (sent && st.feedback.trim() === feedback) {
+          st.feedback = "";
+          render();
+        }
+      });
     });
 
     const approveBtn = el("button", "button primary hub-icon-btn");

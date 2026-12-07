@@ -1,0 +1,94 @@
+//! The real window: the `postil` binary opened on a repository with `--bench`, which builds the
+//! window, the webview, the menu bar and the event loop, shows a file, scrolls through it, and
+//! quits by itself. It covers what no unit test can reach: AppKit makes windows and menus on
+//! the main thread of a logged-in session only, and the test harness runs tests on threads of
+//! its own.
+//!
+//! It opens a window on the screen for a few seconds, so it runs only when
+//! `POSTIL_WINDOW_TESTS` is set, in a logged-in macOS session (a terminal, or a CI runner with
+//! a desktop): `POSTIL_WINDOW_TESTS=1 cargo test --test window`.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// How long the bench may take, the window's opening included: past the app's own limit (two
+/// minutes), so the app ends a bench that stalls and says why before this kills it.
+const LIMIT: Duration = Duration::from_secs(150);
+
+/// An empty directory in the temporary directory, made afresh. `name` must differ between
+/// tests.
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("postil-window-{name}-{}", std::process::id()));
+    drop(fs::remove_dir_all(&dir));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn the_window_opens_on_a_repository_shows_a_file_and_closes_by_itself() {
+    if std::env::var_os("POSTIL_WINDOW_TESTS").is_none() {
+        return;
+    }
+    let repo = temp_dir("repo");
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "--quiet"]);
+    let lines = (1..=400).fold(String::new(), |mut text, n| {
+        text.push_str(&format!("fn f{n}() {{}}\n"));
+        text
+    });
+    fs::write(repo.join("long.rs"), lines).unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_postil"))
+        .arg(&repo)
+        .args(["--bench", "long.rs"])
+        // The recent list and the settings go here, not into the engineer's own.
+        .env("XDG_CONFIG_HOME", temp_dir("config"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A bench that never finishes (a window that never paints, as one that opens hidden
+    // behind others may) fails the test rather than hanging the suite.
+    let deadline = Instant::now() + LIMIT;
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            drop(child.kill());
+            let output = child.wait_with_output().unwrap();
+            panic!(
+                "the bench did not finish within {LIMIT:?}\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // A debug build may miss the map's layout budget, which the bench reports and fails on;
+    // the window opening, painting and closing is what this test is about.
+    let missed_budget = stderr.contains("postil: bench: ");
+    assert!(
+        output.status.success() || missed_budget,
+        "{}\n{stdout}\n{stderr}",
+        output.status
+    );
+    assert!(stdout.contains("launch_to_paint_ms "), "{stdout}");
+    let page = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("page "))
+        .unwrap_or_else(|| panic!("no page report: {stdout}"));
+    let report: serde_json::Value = serde_json::from_str(page).unwrap();
+    assert!(report.is_object(), "{report}");
+    drop(fs::remove_dir_all(&repo));
+}

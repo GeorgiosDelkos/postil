@@ -1803,21 +1803,36 @@ fn places(locations: Vec<Location>, root: &Path) -> Vec<Place> {
         .collect()
 }
 
+/// The most bytes of one tool output's text, or of one side of a diff, that the log keeps.
+/// A write of a generated file can be megabytes, a tool that reads one prints it all, and an
+/// agent may resend the whole content with every update; the log is read whole, and its diffs
+/// go into a reviewer's prompt. Arbitrary: far above an edit a person reviews.
+const MAX_OUTPUT: usize = 64 * 1024;
+
+/// `text` cut to [`MAX_OUTPUT`] bytes on a character boundary, with a note of its length.
+fn capped(text: String) -> String {
+    if text.len() <= MAX_OUTPUT {
+        return text;
+    }
+    let kept = &text[..text.floor_char_boundary(MAX_OUTPUT)];
+    format!("{kept}\n… ({} bytes in all, cut here)", text.len())
+}
+
 fn outputs(content: Vec<ToolCallContent>, root: &Path) -> Vec<Output> {
     content
         .into_iter()
         .filter_map(|content| match content {
             ToolCallContent::Content {
                 content: ContentBlock::Text { text },
-            } => Some(Output::Text { text }),
+            } => Some(Output::Text { text: capped(text) }),
             ToolCallContent::Diff {
                 path,
                 old_text,
                 new_text,
             } => Some(Output::Diff {
                 path: relative(&path, root),
-                old_text,
-                new_text,
+                old_text: old_text.map(capped),
+                new_text: capped(new_text),
             }),
             ToolCallContent::Content { .. } | ToolCallContent::Other => None,
         })
@@ -1856,6 +1871,51 @@ mod tests {
     /// A run of note N1 by agent "Fake", in a new thread, in the runs directory `dir`.
     fn create(dir: &Path, prompt: &str) -> Run {
         Run::create(dir, InThread::New, None, |_| Ok(opening(prompt))).unwrap()
+    }
+
+    #[test]
+    fn tool_output_and_each_side_of_a_diff_are_kept_to_a_bound() {
+        let root = Path::new("/work");
+        let big = "é".repeat(MAX_OUTPUT);
+        let kept = outputs(
+            vec![
+                ToolCallContent::Content {
+                    content: ContentBlock::Text { text: big.clone() },
+                },
+                ToolCallContent::Diff {
+                    path: "/work/src/gen.rs".to_owned(),
+                    old_text: Some("small\n".to_owned()),
+                    new_text: big.clone(),
+                },
+            ],
+            root,
+        );
+        let Output::Text { text } = &kept[0] else {
+            panic!("{kept:?}");
+        };
+        assert!(text.len() <= MAX_OUTPUT + 64, "{}", text.len());
+        assert!(text.ends_with(&format!("({} bytes in all, cut here)", big.len())));
+        let Output::Diff {
+            path,
+            old_text,
+            new_text,
+        } = &kept[1]
+        else {
+            panic!("{kept:?}");
+        };
+        assert_eq!(path, "src/gen.rs");
+        assert_eq!(
+            old_text.as_deref(),
+            Some("small\n"),
+            "a short side is whole"
+        );
+        assert!(new_text.len() <= MAX_OUTPUT + 64);
+        assert_eq!(capped("short".to_owned()), "short");
+        // The bound is far above an edit a person reviews: 60 KB is kept whole, and a cut
+        // output keeps at least that much.
+        let edit = "x".repeat(60_000);
+        assert_eq!(capped(edit.clone()), edit);
+        assert!(text.len() >= 60_000, "{}", text.len());
     }
 
     #[test]

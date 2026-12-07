@@ -51,6 +51,21 @@ fn notes_are_stored_in_the_git_dir_and_survive_a_restart() {
     // A new process reads the same file.
     let restarted = repo.site();
     assert_eq!(get_json(&restarted, NOTES), review);
+    // Read once, the notes are kept while neither the review file nor a file they are on
+    // changed: one that cannot be read now, with the same length and time (`chmod` changes
+    // neither), is not read again.
+    let mode = |mode| {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o000);
+    let (status, body) = get(&restarted, NOTES);
+    mode(0o644);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+        review
+    );
     let review = post_note(&restarted, "src/a.rs", 1, 1, "Second.");
     assert_eq!(
         anchors(&review),
@@ -373,7 +388,14 @@ fn a_note_is_resolved_with_its_run_and_reopened_to_where_it_was() {
     let (status, body) = send(&site, &["N2"]);
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("N2 is resolved: reopen it"), "{body}");
-    notes::mark_sent(&site.repo().unwrap(), &["N1".to_owned()], "R9").unwrap();
+    let repo = site.repo().unwrap();
+    notes::mark_sent(
+        &repo,
+        &["N1".to_owned()],
+        "R9",
+        "Notes:\n\n[N1] a.txt:1\none",
+    )
+    .unwrap();
     assert_eq!(
         states(&site),
         [
@@ -845,4 +867,21 @@ fn a_file_or_folder_note_on_a_path_of_another_kind_or_none_is_refused() {
         assert!(reply.contains(expected), "{request}: {reply}");
     }
     assert!(!site.repo().unwrap().review_file().exists());
+}
+
+#[test]
+fn a_new_note_that_took_a_deleted_note_s_id_is_not_marked_sent_by_the_old_run() {
+    let repo = TempRepo::new("notes-reused-id");
+    repo.write("a.txt", "one\ntwo\n");
+    repo.write("b.txt", "b\n");
+    let (site, _nudges) = run_site(&repo, "plain");
+    post_note(&site, "a.txt", 1, 1, "one");
+    // Sent as N1 on a.txt; deleted before the agent took the turn, and a new N1 written.
+    let prompt = "These are review notes.\n\n[N1] a.txt:1\n> one\none";
+    let (status, body) = delete(&site, &format!("{NOTES}?id=N1"));
+    assert_eq!(status, StatusCode::OK, "{body}");
+    post_note(&site, "b.txt", 1, 1, "other");
+
+    notes::mark_sent(&site.repo().unwrap(), &["N1".to_owned()], "R1", prompt).unwrap();
+    assert_eq!(states(&site), [serde_json::json!({ "kind": "open" })]);
 }

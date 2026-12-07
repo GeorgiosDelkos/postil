@@ -341,3 +341,37 @@ fn the_last_project_reopens_only_when_the_settings_ask_and_it_still_opens() {
         "a project that is gone shows the welcome screen"
     );
 }
+
+/// The background pool closes an idle project only once it is full, and never a busy one:
+/// with every project busy, it grows past its size rather than kill a live run.
+#[test]
+fn a_full_background_pool_gives_up_an_idle_project_and_never_a_busy_one() {
+    use crate::site::{BACKGROUND_POOL, evict_when_full};
+    use std::collections::HashMap;
+    // Each entry is whether that project is busy.
+    let pool_of = |busy: &[bool]| -> HashMap<PathBuf, bool> {
+        busy.iter()
+            .enumerate()
+            .map(|(index, &busy)| (PathBuf::from(format!("/repo/{index}")), busy))
+            .collect()
+    };
+    let is_busy = |busy: &bool| *busy;
+
+    // Room left: nothing is taken out, idle or not.
+    let mut room = pool_of(&[false; BACKGROUND_POOL - 1]);
+    assert_eq!(evict_when_full(&mut room, is_busy), None);
+    assert_eq!(room.len(), BACKGROUND_POOL - 1);
+
+    // Full: the one idle project goes, the busy ones stay.
+    let mut busy = vec![true; BACKGROUND_POOL];
+    busy[3] = false;
+    let mut full = pool_of(&busy);
+    assert_eq!(evict_when_full(&mut full, is_busy), Some(false));
+    assert!(!full.contains_key(Path::new("/repo/3")));
+    assert!(full.values().all(|&busy| busy));
+
+    // Full of busy projects, or past full: none goes.
+    let mut all_busy = pool_of(&[true; BACKGROUND_POOL + 1]);
+    assert_eq!(evict_when_full(&mut all_busy, is_busy), None);
+    assert_eq!(all_busy.len(), BACKGROUND_POOL + 1);
+}

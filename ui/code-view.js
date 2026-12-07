@@ -90,12 +90,16 @@ export function codeView({
     // The changes view and the send step's prompt cover the code pane: the file opened takes
     // their place.
     beforeOpen();
+    const hadComposer = state.composer !== null;
     state.composer = null;
     state.wanted = path;
     const reply = await fetchFile(path);
     if (state.wanted !== path) return "superseded";
     if (onlyFound && !reply.ok) {
       state.wanted = state.file?.path ?? null;
+      // The file stays; an empty composer closed above must go from it too, or its node
+      // would stay drawn with no state behind its Save and Discard.
+      if (hadComposer) renderCode({ force: true });
       return "missing";
     }
     showFile(path, reply, { keepView: false });

@@ -267,7 +267,7 @@ because both directions of the link stay visible.
   narrow for both, the diagram takes the whole pane and `Cmd-Shift-M` switches between the
   two. The width is kept in `layout.json`.
 - **The header** holds a breadcrumb (Architecture, then each component deepened into), three
-  kinds (Architecture, Flows, Data), a node search on `/`, and Update when nodes are outdated
+  kinds (Architecture, User Flow, Flows), a node search on `/`, and Update when nodes are outdated
   or files are not on the map. As built (8.5): every kind can be chosen before it has a
   diagram, whose empty card offers to make one; Flows shows the list of flows with the box
   that asks for one, and "Not on the map" lists 20 of the files and counts them all.
@@ -314,7 +314,7 @@ The owner asked for the link to be visible in the code, as notes are.
 | Kind | Holds | Made by |
 |---|---|---|
 | Architecture | The system as it runs: its components and how they talk. | Analyze, Analyze deeper |
-| Data | The main types, what they hold, how they relate. | Analyze |
+| User Flow | The end-to-end journey through the application: what the user does, sees and decides (for a library or CLI, the caller's workflow). Stored as `user_flow`; analyses written before version 4 stored `"data"`, which still reads as User Flow. | Analyze |
 | Flow | One behavior as ordered steps through the code. | Asked for by name |
 | Change map | The Architecture with what a run touched marked. | Computed, never stored |
 
@@ -332,9 +332,10 @@ The owner asked for the link to be visible in the code, as notes are.
 - **Every node still cites code.** A component cites where it starts or is defined; a store
   cites the code that reads and writes it; an external system cites the code that calls it.
   An edge cites the call, the send or the write that makes it.
-- **Analyze** on the project asks for the Architecture's top level and the Data diagram of
-  the whole repository. The prompt asks for 7 to 25 nodes per diagram, a range chosen for
-  legibility at the pane's width; Postil draws what it gets.
+- **Analyze** on the project asks for the Architecture's top level and the User Flow diagram
+  of the whole repository. The prompt asks for 5 to 10 nodes per diagram, preferring clarity
+  over completeness, a range chosen for legibility at the pane's width; Postil draws what it
+  gets (at most 200 nodes a diagram).
 - **Analyze deeper** on a node, or on a folder or file in the file list's right-click menu,
   asks for one more diagram under that node.
 - **A flow** is asked for in the Flows list ("Trace: how a note is sent"), or from a
@@ -345,7 +346,8 @@ The owner asked for the link to be visible in the code, as notes are.
   and changed files that no node covers list under "Not on the map". A click on a touched
   node opens the changes view at its hunks. Built in step 8.6: `GET /api/analysis?at=<commit>`
   places the analysis with `git show` at the snapshot before the run, so a checkout that moved
-  since does not mark the wrong nodes; only Architecture diagrams are drawn.
+  since does not mark the wrong nodes; only Architecture diagrams are drawn. A snapshot the
+  repository no longer has (a history rewritten and pruned) answers 404, not a git failure.
 
 ### Data structures
 
@@ -372,7 +374,7 @@ struct Analysis {
 
 struct Diagram {
     id: DiagramId,            // "D1": stable, shown in the UI and sent to the agent.
-    kind: DiagramKind,        // Architecture, Data or Flow.
+    kind: DiagramKind,        // Architecture, UserFlow or Flow.
     title: String,
     parent: Option<NodeId>,   // The node this diagram deepens. None at the top level.
     run: RunId,               // The analysis run that made it.
@@ -462,7 +464,9 @@ pane's header can say it.
   when the line at `lines` equals `first`, both trimmed. Otherwise Postil looks for the only
   line in the file equal to `first` and shifts the range to it. Otherwise the reference is
   `Unverified`. Postil then stores the cited lines as the snippet itself, so the agent never
-  sends file contents back.
+  sends file contents back. A citation spans at most 400 lines, as the prompt asks: one of
+  more is `Unverified` and says why, since its snippet would be stored in the analysis and
+  quoted back in an update's prompt. A whole file is cited by its path alone.
 - **What unverified means on screen.** A node with no verified anchor is dashed, says "not
   found in code" and has no stripe. The pane's header counts them ("42 nodes, 3 unverified").
   Nothing is dropped silently.
@@ -474,11 +478,12 @@ pane's header can say it.
 - **Outdated** is worked out on every read, as a note's anchor is: the snippet is no longer
   in the file. A node with an outdated anchor is marked in the diagram and dashed in the code.
 - **Not on the map** is every file in the file list that no anchor covers and that was added
-  since the diagram's run. An Update keeps the diagram's run (chosen by the agent 2026-11-27,
-  for the owner to confirm): a file it places is covered and leaves the list, and one it does
-  not place stays listed until an Update places it.
+  since the diagram's run, files not committed yet included. An Update keeps the diagram's run
+  (chosen by the agent 2026-11-27, for the owner to confirm): a file it places is covered and
+  leaves the list, and one it does not place stays listed until an Update places it.
 - **Update** sends the Analyzer only the outdated nodes, each with its old snippet, and the
-  files not on the map. The reply replaces those nodes by id, adds nodes and edges, and may
+  files not on the map that are committed at `HEAD`: the run reads a worktree at `HEAD`, where
+  it could neither see nor cite a file not committed yet, which stays listed until it is. The reply replaces those nodes by id, adds nodes and edges, and may
   delete a node whose code is gone. The owner chose this over a full analysis as the only
   fix.
 - An update can shift the layout, because positions follow the graph. Accepted.
@@ -487,7 +492,7 @@ pane's header can say it.
 
 The owner set this on 2026-11-25: a merge that changes the system's architecture updates the
 diagram without being asked. It replaces "update on request" for the Architecture kind only.
-Flow and Data diagrams, and uncommitted edits, still mark nodes outdated and wait for Update.
+Flow and User Flow diagrams, and uncommitted edits, still mark nodes outdated and wait for Update.
 
 - **The trigger is `HEAD` moving forward,** not a pull request. `Analysis` holds `checked`,
   the commit the Architecture was last compared with. When the window regains focus, and
@@ -499,8 +504,10 @@ Flow and Data diagrams, and uncommitted edits, still mark nodes outdated and wai
   with one rule and no call to `gh`. Chosen over watching only the pull requests Postil
   opened, which would miss every other way a change lands.
 - **A change counts when it touches the diagram.** No agent judges. After the move, any of
-  these is true: an anchor of an Architecture node or edge is `Outdated`; the diff from
-  `checked` to `HEAD` adds a file no node covers; it deletes a file a node cites. The downside
+  these is true: an anchor of an Architecture node or edge, in a file the diff from `checked`
+  to `HEAD` touches, is `Outdated` at `HEAD` (an anchor outdated by uncommitted edits, or in
+  a file the move left alone, does not count); the diff adds a file no node covers; it
+  deletes a file a node cites. The downside
   accepted: a refactor inside a component's cited lines starts an update that finds nothing
   to change. An agent judging every merge was rejected (a turn per merge, and a wrong "no"
   leaves the diagram stale with nothing on screen), and so was the author declaring it (it
@@ -508,7 +515,9 @@ Flow and Data diagrams, and uncommitted edits, still mark nodes outdated and wai
 - **The update starts by itself:** the Update run above, for the Architecture's outdated
   nodes and the files not on the map, with no click. The diagram pane's header says
   "Updating after" and the commit's short id, with Stop. It spends tokens unasked; the owner
-  accepted that for this case.
+  accepted that for this case. Its log's header says `architectureOnly`, and a reply that
+  also changes a Flow or User Flow diagram has that part passed over: those wait for the
+  engineer's Update.
 - **`checked` moves to `HEAD` as the run starts,** written before the agent is. A run that
   fails or is stopped is therefore not started again for the same commit: its nodes stay
   outdated and Update is there to press. A change that touches nothing moves `checked` with
@@ -626,7 +635,8 @@ is built (step 8.3).
 Postil is an MCP client itself: `src/memory.rs` starts one `hippius-mem` process per window
 on first use and calls `recall`, `get`, `history`, `refresh` and `remember` over its pipes,
 with hand-written serde types as for ACP. The calls run on a thread of their own, never on
-the one thread that answers the page: a slow recall would otherwise freeze every view. A
+the page workers that answer the page: a slow recall would otherwise hold a worker, and with
+a few such calls freeze every view. A
 route answers "pending" and the page asks again every 250 ms until the result is in, as the
 agent scan's page does (the plan's open item 7, settled by the owner on 2026-11-26).
 
@@ -788,7 +798,8 @@ Settled by the owner on 2026-11-25:
    tree-sitter only, and a hybrid.
 2. **Rendering.** Postil's own SVG with a vendored layout file. Rejected: a layout of our
    own, and Mermaid.
-3. **Diagram kinds.** Architecture, Flow, Data, and the change map of a run. The
+3. **Diagram kinds.** Architecture, Flow, Data (since renamed User Flow), and the change map
+   of a run. The
    Architecture is the running system (components, stores, external systems, how they talk);
    modules show only below a component.
 4. **Placement.** The middle pane splits into diagram and code.

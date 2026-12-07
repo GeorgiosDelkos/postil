@@ -134,3 +134,49 @@ test("renderMermaidSvg builds SVG elements for flowchart (with dagre) and sequen
     globalThis.document = prevDoc;
   }
 });
+
+test("parseMermaid reads names that start with a keyword as names, not keywords", () => {
+  const sequence = parseMermaid(`
+    sequenceDiagram
+      Parser->>DB: query
+      Android->>Server: hi
+      Options->>Altered: x
+      loop every second
+        Parser->>DB: poll
+      end
+  `);
+  assert.equal(sequence.events.filter((e) => e.type === "message").length, 4);
+  assert.equal(sequence.events.filter((e) => e.type === "frameStart").length, 1);
+  assert.equal(sequence.events.filter((e) => e.type === "frameElse").length, 0);
+  assert.deepEqual(
+    sequence.participants.map((p) => p.id),
+    ["Parser", "DB", "Android", "Server", "Options", "Altered"],
+  );
+
+  const state = parseMermaid(`
+    stateDiagram-v2
+      Notify --> Sent
+      Classify --> Route
+      StyleCheck --> Done
+      note right of Sent
+        Retry: after 5s
+      end note
+      note left of Route : one line
+  `);
+  assert.deepEqual([...state.nodes.keys()].sort(), [
+    "Classify",
+    "Done",
+    "Notify",
+    "Route",
+    "Sent",
+    "StyleCheck",
+  ]);
+
+  const flow = parseMermaid(`
+    flowchart LR
+      click-handler --> api
+      class A important
+  `);
+  assert.ok(flow.nodes.has("click-handler"));
+  assert.equal(flow.edges.length, 1);
+});

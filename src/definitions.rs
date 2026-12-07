@@ -7,7 +7,7 @@
 //! learned of each: its stat data and its definitions. A pass lists the files, reparses only
 //! those whose size or modification time changed, and publishes a new [`Index`] when anything
 //! did. The index is immutable once published, behind an `Arc`, so a lookup holds the lock
-//! only to clone that `Arc` and never waits on a pass. The request thread (`page-requests`)
+//! only to clone that `Arc` and never waits on a pass. A page worker (`page-worker-N`)
 //! only looks up; it never reads or parses a file for this.
 //!
 //! # Invariants
@@ -354,15 +354,19 @@ impl Index {
     }
 
     fn remove_file(&mut self, path: &str, old_symbols: &[FileSymbol]) {
-        for symbol in old_symbols {
-            let empty = if let Some(list) = self.by_name.get_mut(&symbol.name) {
+        // Each name once: a file defining `fmt` twenty times scans `fmt`'s list once.
+        let mut names: Vec<&Arc<str>> = old_symbols.iter().map(|symbol| &symbol.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        for name in names {
+            let empty = if let Some(list) = self.by_name.get_mut(name) {
                 list.retain(|def| def.path.as_ref() != path);
                 list.is_empty()
             } else {
                 false
             };
             if empty {
-                self.by_name.remove(&symbol.name);
+                self.by_name.remove(name);
             }
         }
     }

@@ -102,7 +102,9 @@
 //! under it; the memory thread takes `review.lock` to mark a note with none held. Opening
 //! another project and closing the window kill the server's group under it, by the pid the
 //! worker clears under it before it reaps the process, so neither signals a pid that was
-//! reused.
+//! reused. Closing the window also ends every one-shot command under way (`doctor`,
+//! `quickstart`, `upgrade`, a recall, the version), each in a process group of its own that
+//! the app's exit would not reach, and any that starts after it.
 
 mod client;
 
@@ -327,6 +329,19 @@ struct Shared {
     changed: Condvar,
     /// Wakes the memory thread: a task was queued, the project changed, or the window closed.
     work: Condvar,
+    /// The one-shot commands under way (`doctor`, `quickstart`, `upgrade`, a recall, the
+    /// version), each in a process group of its own, so [`Memory::close`] can end them.
+    children: Mutex<Children>,
+}
+
+/// [`Shared::children`]: the process groups of the one-shot commands under way, and whether
+/// the window closed, after which a command is ended as soon as it starts. Without it a
+/// command running as the app quits would outlive it: its group is its own, so the app's end
+/// does not reach it.
+#[derive(Debug, Default)]
+struct Children {
+    groups: std::collections::HashSet<u32>,
+    closed: bool,
 }
 
 /// Locked only to read a field, replace one whole, or change one with a single std call (a
@@ -380,6 +395,7 @@ impl Memory {
                 inner: Mutex::new(Inner::default()),
                 changed: Condvar::new(),
                 work: Condvar::new(),
+                children: Mutex::default(),
             }),
             doctor_timeout: DOCTOR_TIMEOUT,
             call_timeout: CALL_TIMEOUT,
@@ -649,7 +665,7 @@ impl Memory {
                 };
             }
         };
-        let problem = match run(command, self.doctor_timeout) {
+        let problem = match run(command, self.doctor_timeout, &self.shared.children) {
             Outcome::Exited { code: Some(0), .. } => return State::Ready { path },
             // It exits 1 for every error, so only its message says why (module docs).
             Outcome::Exited { stderr, .. } if !stderr.is_empty() => Some(stderr),
@@ -675,30 +691,7 @@ impl Memory {
     fn quickstart(&self, path: &Path, at: &Place<'_>) -> Setup {
         // It writes the file `HIPPIUS_MEM_CONFIG` names (`resolve_target_path` in
         // `hippius-mem/src/join_bundle.rs` at db9261b), the one every later run reads.
-        let command = match self.command(path, at, &["quickstart", "--no-wire"]) {
-            Ok(command) => command,
-            Err(error) => return Setup::Failed { error },
-        };
-        match run(command, SETUP_TIMEOUT) {
-            Outcome::Exited {
-                code: Some(0),
-                stdout,
-                ..
-            } => Setup::Succeeded { output: stdout },
-            // Its message, such as "a config already exists", goes to standard error.
-            Outcome::Exited { stdout, stderr, .. } => Setup::Failed {
-                error: if stderr.is_empty() { stdout } else { stderr },
-            },
-            Outcome::TimedOut => Setup::Failed {
-                error: format!(
-                    "{PROGRAM} quickstart did not finish within {} s",
-                    SETUP_TIMEOUT.as_secs()
-                ),
-            },
-            Outcome::NotStarted(error) => Setup::Failed {
-                error: format!("cannot start {}: {error}", path.display()),
-            },
-        }
+        self.set_up(path, at, &["quickstart", "--no-wire"], None)
     }
 
     /// Runs `hippius-mem upgrade` with S3 secret piped via stdin (never argv).
@@ -723,39 +716,30 @@ impl Memory {
             args.push("--team");
             args.push(team);
         }
-        let command = match self.command(path, at, &args) {
-            Ok(command) => command,
-            Err(error) => return Setup::Failed { error },
-        };
-        let stdin_secret = format!("{}\n", req.secret_access_key.trim());
-        match run_with_stdin(command, Some(stdin_secret.as_bytes()), SETUP_TIMEOUT) {
-            Outcome::Exited {
-                code: Some(0),
-                stdout,
-                ..
-            } => Setup::Succeeded { output: stdout },
-            Outcome::Exited { stdout, stderr, .. } => Setup::Failed {
-                error: if stderr.is_empty() { stdout } else { stderr },
-            },
-            Outcome::TimedOut => Setup::Failed {
-                error: format!(
-                    "{PROGRAM} upgrade did not finish within {} s",
-                    SETUP_TIMEOUT.as_secs()
-                ),
-            },
-            Outcome::NotStarted(error) => Setup::Failed {
-                error: format!("cannot start {}: {error}", path.display()),
-            },
-        }
+        let secret = format!("{}\n", req.secret_access_key.trim());
+        self.set_up(path, at, &args, Some(secret.as_bytes()))
     }
 
     /// Runs `hippius-mem join --bundle -` with the bundle piped via stdin.
     fn run_join_bundle(&self, path: &Path, at: &Place<'_>, bundle: &str) -> Setup {
-        let command = match self.command(path, at, &["join", "--bundle", "-"]) {
+        self.set_up(
+            path,
+            at,
+            &["join", "--bundle", "-"],
+            Some(bundle.as_bytes()),
+        )
+    }
+
+    /// Runs set-up command `args` (its first word names it in a time-out) with the program at
+    /// `path`, giving it `input` on standard input: a secret never goes in its arguments,
+    /// which any process on the machine can read. Its message on failure, such as "a config
+    /// already exists", is the one it wrote to standard error, else to standard output.
+    fn set_up(&self, path: &Path, at: &Place<'_>, args: &[&str], input: Option<&[u8]>) -> Setup {
+        let command = match self.command(path, at, args) {
             Ok(command) => command,
             Err(error) => return Setup::Failed { error },
         };
-        match run_with_stdin(command, Some(bundle.as_bytes()), SETUP_TIMEOUT) {
+        match run_with_stdin(command, input, SETUP_TIMEOUT, &self.shared.children) {
             Outcome::Exited {
                 code: Some(0),
                 stdout,
@@ -766,7 +750,8 @@ impl Memory {
             },
             Outcome::TimedOut => Setup::Failed {
                 error: format!(
-                    "{PROGRAM} join did not finish within {} s",
+                    "{PROGRAM} {} did not finish within {} s",
+                    args.first().copied().unwrap_or_default(),
                     SETUP_TIMEOUT.as_secs()
                 ),
             },
@@ -1020,6 +1005,7 @@ impl Memory {
             return Ok(Vec::new());
         }
         let (reply, answer) = mpsc::sync_channel(1);
+        let id;
         {
             let mut inner = self.lock();
             if let Some(why) = inner.calls.health.problem() {
@@ -1030,8 +1016,9 @@ impl Memory {
                 return Err(WINDOW_CLOSED.to_owned());
             }
             inner.calls.reviews += 1;
+            id = inner.calls.reviews;
             let task = ReviewRecall {
-                id: inner.calls.reviews,
+                id,
                 queries: queries.into_iter().map(cut).collect(),
                 reply,
             };
@@ -1040,10 +1027,19 @@ impl Memory {
         }
         match answer.recv_timeout(self.review_wait) {
             Ok(found) => found,
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(format!(
-                "{PROGRAM} was slow to answer (over {})",
-                duration_words(self.review_wait)
-            )),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // No one will read its answer: a review still queued leaves the queue, so it
+                // neither runs ahead of the page's clicks nor fills the queue that a Save
+                // needs room in. One already running finishes, its answer dropped.
+                self.lock()
+                    .calls
+                    .queue
+                    .retain(|task| !matches!(task, Task::Review(review) if review.id == id));
+                Err(format!(
+                    "{PROGRAM} was slow to answer (over {})",
+                    duration_words(self.review_wait)
+                ))
+            }
             // Dropped from the queue before it ran: the server cannot be asked, another
             // project opened, or the window closed.
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(self.stopped_why()),
@@ -1090,7 +1086,7 @@ impl Memory {
         let Ok(command) = self.command(&path, &at, &args) else {
             return Vec::new();
         };
-        match run(command, self.call_timeout) {
+        match run(command, self.call_timeout, &self.shared.children) {
             Outcome::Exited {
                 code: Some(0),
                 stdout,
@@ -1108,6 +1104,20 @@ impl Memory {
         inner.calls.queue.clear();
         inner.calls.kill_server();
         self.shared.work.notify_all();
+        drop(inner);
+        let groups = {
+            let mut children = self
+                .shared
+                .children
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            children.closed = true;
+            std::mem::take(&mut children.groups)
+        };
+        // Each is still a child not yet waited for, so its id is not reused meanwhile.
+        for group in groups {
+            agents::kill_group(group);
+        }
     }
 
     /// The answer `answered` finds, else what stops the call, else `task` queued and
@@ -1439,6 +1449,21 @@ impl Memory {
                         duration_words(limit)
                     ));
                 }
+                Err(Failure::CallTimedOut(limit)) => {
+                    self.stop(server.take());
+                    // Stopped mid-call, a save may have been written: saying so keeps the
+                    // engineer from saving it a second time.
+                    let written = if resend == Resend::Never {
+                        "; the save may have been written, so check the Memory tab before saving \
+                         again"
+                    } else {
+                        ""
+                    };
+                    return Done::Failed(format!(
+                        "{PROGRAM} did not answer within {}{written}",
+                        duration_words(limit)
+                    ));
+                }
                 Err(Failure::Exited(stderr)) => (stderr, false),
                 Err(Failure::CallExited(stderr)) => (stderr, true),
             };
@@ -1489,8 +1514,10 @@ impl Memory {
         }
         let running = server.as_mut().expect("a server was started above");
         call(&mut running.server, deadline).map_err(|error| match error {
-            // Told apart from an exit before the call: the request may have reached the server.
+            // Told apart from an exit or a timeout before the call: the request may have
+            // reached the server.
             CallError::Exited { stderr } => Failure::CallExited(stderr),
+            CallError::TimedOut => Failure::CallTimedOut(limit),
             other => failure(other),
         })
     }
@@ -1584,7 +1611,7 @@ impl Memory {
             code: Some(0),
             stdout,
             ..
-        } = run(command, VERSION_TIMEOUT)
+        } = run(command, VERSION_TIMEOUT, &self.shared.children)
         else {
             return None;
         };
@@ -2174,8 +2201,10 @@ enum Failure<T> {
     Exited(String),
     /// The server's output ended during the call, which it may have run; as `Exited`.
     CallExited(String),
-    /// No answer came within this limit.
+    /// No answer came within this limit, before the call was sent (at the start or handshake).
     TimedOut(Duration),
+    /// No answer came within this limit to the call, which the server may have run.
+    CallTimedOut(Duration),
     Done(Done<T>),
 }
 
@@ -2618,11 +2647,16 @@ fn parse_cli_recall(stdout: &str) -> Vec<HubMemoryHit> {
     hits
 }
 
-fn run(command: Command, timeout: Duration) -> Outcome {
-    run_with_stdin(command, None, timeout)
+fn run(command: Command, timeout: Duration, children: &Mutex<Children>) -> Outcome {
+    run_with_stdin(command, None, timeout, children)
 }
 
-fn run_with_stdin(mut command: Command, input: Option<&[u8]>, timeout: Duration) -> Outcome {
+fn run_with_stdin(
+    mut command: Command,
+    input: Option<&[u8]>,
+    timeout: Duration,
+    children: &Mutex<Children>,
+) -> Outcome {
     let spawned = command
         .process_group(0)
         .stdin(if input.is_some() {
@@ -2637,6 +2671,15 @@ fn run_with_stdin(mut command: Command, input: Option<&[u8]>, timeout: Duration)
         Ok(child) => child,
         Err(error) => return Outcome::NotStarted(error),
     };
+    {
+        let mut children = children.lock().unwrap_or_else(PoisonError::into_inner);
+        if children.closed {
+            // The window closed while this started: it ends now, and reads as timed out.
+            agents::kill_group(child.id());
+        } else {
+            children.groups.insert(child.id());
+        }
+    }
     if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
         let owned = bytes.to_vec();
         drop(
@@ -2657,6 +2700,11 @@ fn run_with_stdin(mut command: Command, input: Option<&[u8]>, timeout: Duration)
     // Fails when the group's kill already took it, or it had exited: both fine.
     drop(child.kill());
     let code = child.wait().ok().and_then(|status| status.code());
+    children
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .groups
+        .remove(&child.id());
     match (stdout, stderr) {
         (Some(stdout), Some(stderr)) => Outcome::Exited {
             code,

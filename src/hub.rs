@@ -221,9 +221,21 @@ pub(crate) type EventCallback = Arc<dyn Fn(&[HubEvent], &[HubItem]) + Send + Syn
 struct SchedulerControl {
     running: AtomicBool,
     stop: AtomicBool,
-    wake_lock: Mutex<()>,
+    /// Whether a wake was asked for since the scheduler last woke. A flag rather than a bare
+    /// notify, so a wake asked for while the thread is busy syncing is not lost.
+    wake_lock: Mutex<bool>,
     wake_cv: Condvar,
 }
+
+/// The longest the scheduler sleeps while its tick reports work still waiting.
+const PENDING_RETRY: Duration = Duration::from_secs(30);
+
+/// The longest backoff after a failed sync, in seconds.
+const MAX_BACKOFF_SECS: u64 = 900;
+
+/// The longest a repository goes without a full issue and pull request fetch, whatever the
+/// events `ETag` says: GitHub's events feed carries no check run or status events and can lag.
+const FULL_REFRESH_SECS: u64 = 15 * 60;
 
 #[derive(Debug, Default)]
 struct RepoSyncState {
@@ -240,6 +252,43 @@ struct RepoSyncState {
     consecutive_errors: u32,
     next_retry_at: u64,
     events_etag: Option<String>,
+    /// When the last full `gh issue list` and `gh pr list` fetch landed; `None` until one has
+    /// in this process (a cached snapshot from disk does not count).
+    last_full_fetch: Option<u64>,
+}
+
+impl RepoSyncState {
+    /// Whether a sync is due at `now`: not in flight, past any backoff, and older than
+    /// `interval_secs`. A timestamp in the future (the clock went back) counts as due rather
+    /// than stalling syncs until the clock catches up.
+    fn is_due(&self, now: u64, interval_secs: u64) -> bool {
+        !self.syncing
+            && !self.in_backoff(now)
+            && self
+                .last_synced
+                .is_none_or(|ts| ts > now || now - ts >= interval_secs)
+    }
+
+    /// Whether a failed sync's backoff still holds at `now`. A retry time further ahead than
+    /// the longest backoff means the clock went back, and the backoff is over.
+    fn in_backoff(&self, now: u64) -> bool {
+        self.next_retry_at > now && self.next_retry_at - now <= MAX_BACKOFF_SECS
+    }
+
+    /// Whether the events `ETag` may stand in for a full fetch: a full fetch landed within
+    /// [`FULL_REFRESH_SECS`], and no pull request waits on something the events feed does not
+    /// report (checks still running, mergeability GitHub has not computed yet).
+    fn etag_shortcut_allowed(&self, now: u64) -> bool {
+        let fresh = self
+            .last_full_fetch
+            .is_some_and(|ts| ts <= now && now - ts < FULL_REFRESH_SECS);
+        fresh
+            && !self.items.iter().any(|item| {
+                item.kind == WorkKind::PullRequest
+                    && (item.checks_state.as_deref() == Some("pending")
+                        || item.mergeable.as_deref() == Some("UNKNOWN"))
+            })
+    }
 }
 
 #[derive(Debug, Default)]
@@ -348,6 +397,7 @@ impl HubManager {
                         consecutive_errors: 0,
                         next_retry_at: 0,
                         events_etag: cached.events_etag,
+                        last_full_fetch: None,
                     },
                 );
             }
@@ -387,11 +437,13 @@ impl HubManager {
     /// Starts the backend background sync scheduler (idempotent).
     /// Sleeps until the exact next due repo deadline (instead of polling every 15s) and invokes
     /// `on_tick` on each wake so deferred Autopilot items can drain as slots or quota free up.
+    /// While `on_tick` returns true (work still waits), the sleep is at most
+    /// [`PENDING_RETRY`], so a freed slot is used within that rather than a whole interval.
     pub(crate) fn start_scheduler(
         &self,
         interval_fn: Arc<dyn Fn() -> Duration + Send + Sync>,
         use_memory_fn: Arc<dyn Fn() -> bool + Send + Sync>,
-        on_tick: Arc<dyn Fn() + Send + Sync>,
+        on_tick: Arc<dyn Fn() -> bool + Send + Sync>,
     ) {
         if self.scheduler.running.swap(true, Ordering::SeqCst) {
             return;
@@ -405,19 +457,29 @@ impl HubManager {
                 // Brief initial grace period so app startup and login-shell PATH scan settle.
                 let mut wait = Duration::from_secs(3);
                 loop {
-                    let guard = lock(&control.wake_lock);
+                    let mut woken = lock(&control.wake_lock);
                     if control.stop.load(Ordering::SeqCst) {
                         break;
                     }
-                    drop(control.wake_cv.wait_timeout(guard, wait));
+                    if !*woken {
+                        woken = control
+                            .wake_cv
+                            .wait_timeout(woken, wait)
+                            .map_or_else(|poisoned| poisoned.into_inner().0, |(guard, _)| guard);
+                    }
+                    *woken = false;
+                    drop(woken);
                     if control.stop.load(Ordering::SeqCst) {
                         break;
                     }
                     let interval =
                         interval_fn().clamp(Duration::from_secs(30), Duration::from_secs(3600));
                     manager.sync_due(interval.as_secs(), use_memory_fn());
-                    on_tick();
+                    let pending = on_tick();
                     wait = manager.next_due_wait(interval.as_secs());
+                    if pending {
+                        wait = wait.min(PENDING_RETRY);
+                    }
                 }
                 control.running.store(false, Ordering::SeqCst);
             });
@@ -443,7 +505,8 @@ impl HubManager {
                 continue;
             }
             let due_at = match state {
-                Some(s) if s.next_retry_at > now => s.next_retry_at,
+                Some(s) if s.in_backoff(now) => s.next_retry_at,
+                Some(s) if s.is_due(now, interval_secs) => now,
                 Some(s) => s
                     .last_synced
                     .map_or(now, |ts| ts.saturating_add(interval_secs)),
@@ -458,16 +521,25 @@ impl HubManager {
         Duration::from_secs(min_wait.clamp(1, interval_secs.max(30)))
     }
 
+    /// Whether the scheduler thread is running, and whether a listener takes the events.
+    #[cfg(test)]
+    pub(crate) fn background_state(&self) -> (bool, bool) {
+        (
+            self.scheduler.running.load(Ordering::SeqCst),
+            lock(&self.on_events).is_some(),
+        )
+    }
+
     /// Wakes the background scheduler immediately (e.g., on settings change or window focus).
     pub(crate) fn wake_scheduler(&self) {
-        let _guard = lock(&self.scheduler.wake_lock);
+        *lock(&self.scheduler.wake_lock) = true;
         self.scheduler.wake_cv.notify_all();
     }
 
     /// Signals the background scheduler thread to exit cleanly.
     pub(crate) fn stop_scheduler(&self) {
         self.scheduler.stop.store(true, Ordering::SeqCst);
-        let _guard = lock(&self.scheduler.wake_lock);
+        *lock(&self.scheduler.wake_lock) = true;
         self.scheduler.wake_cv.notify_all();
     }
 
@@ -543,17 +615,11 @@ impl HubManager {
                 if !repo.selected || !Path::new(&repo.path).is_dir() {
                     continue;
                 }
-                let state = inner.by_path.get(&repo.path);
-                if state.is_some_and(|s| s.syncing) {
-                    continue;
-                }
-                if state.is_some_and(|s| s.next_retry_at > now) {
-                    continue;
-                }
-                let stale = state
-                    .and_then(|s| s.last_synced)
-                    .is_none_or(|ts| now.saturating_sub(ts) >= interval_secs);
-                if stale {
+                let due = inner
+                    .by_path
+                    .get(&repo.path)
+                    .is_none_or(|s| s.is_due(now, interval_secs));
+                if due {
                     selected_due.push(repo.path.clone());
                 }
             }
@@ -636,6 +702,7 @@ impl HubManager {
                         consecutive_errors: 0,
                         next_retry_at: 0,
                         events_etag: cache.events_etag,
+                        last_full_fetch: None,
                     });
             }
             self.save_locked(&inner);
@@ -839,8 +906,9 @@ impl HubManager {
         } else {
             Vec::new()
         };
+        let memories_checked = use_memory && self.memory.is_ready();
         let mut updated = re_score_item(existing, memories, &components);
-        updated.memories_checked = use_memory && self.memory.is_ready();
+        updated.memories_checked = memories_checked;
 
         let to_save = {
             let mut inner = lock(&self.inner);
@@ -850,6 +918,13 @@ impl HubManager {
                     .iter_mut()
                     .find(|i| i.kind == kind && i.number == number)
                 {
+                    // A sync that landed during the recall holds a newer revision: score that
+                    // one with the memories found, rather than put the older item back.
+                    if slot.revision != updated.revision {
+                        updated =
+                            re_score_item(slot.clone(), updated.memories.clone(), &components);
+                        updated.memories_checked = memories_checked;
+                    }
                     *slot = updated.clone();
                 }
                 (
@@ -959,6 +1034,37 @@ impl HubManager {
         save_repo_cache(&repo, to_save.0, &to_save.1, to_save.2);
         (self.notify)();
         Ok(item)
+    }
+
+    /// Whether the Hub holds a snapshot of `repo_path`'s issues and pull requests, so an item
+    /// [`Self::find_item`] does not find is one that is gone (closed, merged), not one the Hub
+    /// never saw.
+    pub(crate) fn has_snapshot(&self, repo_path: &str) -> bool {
+        let canonical = canonical_or_raw(repo_path);
+        let inner = lock(&self.inner);
+        inner
+            .by_path
+            .get(&canonical)
+            .or_else(|| inner.by_path.get(repo_path))
+            .is_some_and(|state| state.has_synced_once)
+    }
+
+    /// Stores `items` as the synced snapshot of `repo_path`, as a sync that fetched them would,
+    /// and monitors the repository (selected) if it was not, as only a monitored one is synced.
+    #[cfg(test)]
+    pub(crate) fn seed_snapshot(&self, repo_path: &str, items: Vec<HubItem>) {
+        let mut inner = lock(&self.inner);
+        let path = canonical_or_raw(repo_path);
+        if !inner.repos.iter().any(|repo| repo.path == path) {
+            inner.repos.push(MonitoredRepo {
+                path: path.clone(),
+                selected: true,
+                added_at: now_secs(),
+            });
+        }
+        let state = inner.by_path.entry(path).or_default();
+        state.items = items;
+        state.has_synced_once = true;
     }
 
     /// Finds a cached Hub item by repo path, kind, and number.
@@ -1105,6 +1211,10 @@ impl HubManager {
             state.syncing = false;
             match result {
                 Ok(SyncFetch::Unchanged) => {
+                    // Issues created during this sync are in `items` already, and nothing
+                    // replaces `items` here; kept, they would come back on the next full fetch
+                    // even if closed by then.
+                    state.pending_created.clear();
                     state.last_synced = Some(now_secs());
                     state.error = None;
                     state.consecutive_errors = 0;
@@ -1120,11 +1230,15 @@ impl HubManager {
                             items.push(created);
                         }
                     }
+                    // An excerpt stored while this sync fetched was not in the items it
+                    // started from: keep it for a pull request at the same head.
+                    carry_ci_excerpts(&state.items, &mut items);
                     let ts = now_secs();
                     let prev_items = std::mem::replace(&mut state.items, items.clone());
                     let had_synced = state.has_synced_once;
                     state.has_synced_once = true;
                     state.last_synced = Some(ts);
+                    state.last_full_fetch = Some(ts);
                     state.error = None;
                     state.consecutive_errors = 0;
                     state.next_retry_at = 0;
@@ -1153,7 +1267,7 @@ impl HubManager {
                     state.error = Some(error);
                     state.consecutive_errors = state.consecutive_errors.saturating_add(1);
                     let shift = state.consecutive_errors.saturating_sub(1).min(3);
-                    let backoff_secs = (120u64 << shift).min(900);
+                    let backoff_secs = (120u64 << shift).min(MAX_BACKOFF_SECS);
                     state.next_retry_at = now_secs().saturating_add(backoff_secs);
                     (None, Vec::new(), Vec::new())
                 }
@@ -1184,7 +1298,7 @@ impl HubManager {
         let Some(gh) = agents::find_program("gh", &search_path) else {
             return Err("GitHub CLI (`gh`) is not installed on PATH".to_owned());
         };
-        let (prev_by_key, prev_etag, had_synced) = {
+        let (prev_by_key, prev_etag, shortcut) = {
             let inner = lock(&self.inner);
             let state = inner.by_path.get(path);
             let prev_map = state.map_or_default(|s| {
@@ -1194,19 +1308,20 @@ impl HubManager {
                     .collect::<HashMap<(WorkKind, u64), HubItem>>()
             });
             let etag = state.and_then(|s| s.events_etag.clone());
-            let synced = state.is_some_and(|s| s.has_synced_once);
-            (prev_map, etag, synced)
+            let shortcut =
+                state.is_some_and(|s| s.has_synced_once && s.etag_shortcut_allowed(now_secs()));
+            (prev_map, etag, shortcut)
         };
 
         let new_etag = match github::check_repo_events_etag(
             &gh,
             repo.root(),
             &search_path,
-            (!force && had_synced)
+            (!force && shortcut)
                 .then_some(prev_etag.as_deref())
                 .flatten(),
         ) {
-            github::EtagCheck::Unchanged if !force && had_synced => {
+            github::EtagCheck::Unchanged if !force && shortcut => {
                 return Ok(SyncFetch::Unchanged);
             }
             github::EtagCheck::Changed(etag) => etag,
@@ -1496,6 +1611,25 @@ pub(crate) fn evaluate_pr(
         pipeline: None,
     };
     re_score_item(base, memories, components)
+}
+
+/// Gives each pull request of `items` without a CI failure excerpt the one `prev` holds for it
+/// at the same head commit: a new push is a new CI run, so an older head's excerpt is dropped.
+fn carry_ci_excerpts(prev: &[HubItem], items: &mut [HubItem]) {
+    for item in items
+        .iter_mut()
+        .filter(|item| item.kind == WorkKind::PullRequest && item.ci_failure_excerpt.is_none())
+    {
+        item.ci_failure_excerpt = prev
+            .iter()
+            .find(|old| {
+                old.kind == WorkKind::PullRequest
+                    && old.number == item.number
+                    && old.head_oid.is_some()
+                    && old.head_oid == item.head_oid
+            })
+            .and_then(|old| old.ci_failure_excerpt.clone());
+    }
 }
 
 /// Computes priority score (`0..=100`), tier (`P0..P3`), rationale, affected architecture map
@@ -2054,6 +2188,209 @@ mod tests {
         }
     }
 
+    fn test_manager() -> HubManager {
+        let scanner = || crate::agents::Scanner::new(std::ffi::OsString::new);
+        HubManager::new(
+            None,
+            scanner(),
+            crate::memory::Memory::new(scanner()),
+            Arc::new(|| {}),
+        )
+    }
+
+    fn synced_state(last_synced: u64) -> RepoSyncState {
+        RepoSyncState {
+            last_synced: Some(last_synced),
+            has_synced_once: true,
+            ..RepoSyncState::default()
+        }
+    }
+
+    #[test]
+    fn a_repo_is_due_after_the_interval_and_never_while_in_flight() {
+        let state = synced_state(1_000);
+        assert!(!state.is_due(1_059, 60));
+        assert!(state.is_due(1_060, 60));
+        assert!(RepoSyncState::default().is_due(5, 60), "never synced");
+        let syncing = RepoSyncState {
+            syncing: true,
+            ..RepoSyncState::default()
+        };
+        assert!(!syncing.is_due(10_000, 60));
+    }
+
+    #[test]
+    fn a_repo_synced_this_second_is_not_due_and_a_retry_due_now_holds_no_more() {
+        assert!(!synced_state(1_000).is_due(1_000, 60));
+        let retry_now = RepoSyncState {
+            next_retry_at: 1_000,
+            ..synced_state(0)
+        };
+        assert!(!retry_now.in_backoff(1_000));
+        assert!(retry_now.is_due(1_000, 60));
+        let retry_soon = RepoSyncState {
+            next_retry_at: 1_001,
+            ..synced_state(0)
+        };
+        assert!(retry_soon.in_backoff(1_000));
+        assert!(!retry_soon.is_due(1_000, 60));
+    }
+
+    #[test]
+    fn the_scheduler_sleeps_until_the_soonest_repository_is_due() {
+        let dir = crate::testing::TempDir::new("hub-next-due");
+        let manager = test_manager();
+        let now = now_secs();
+        let mut paths = Vec::new();
+        for name in ["syncing", "backoff", "due", "fresh"] {
+            let path = dir.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            paths.push(path.to_string_lossy().into_owned());
+        }
+        let wait = |states: Vec<(usize, RepoSyncState)>| {
+            {
+                let mut inner = lock(&manager.inner);
+                inner.repos = states
+                    .iter()
+                    .map(|(index, _)| MonitoredRepo {
+                        path: paths[*index].clone(),
+                        selected: true,
+                        added_at: 0,
+                    })
+                    .collect();
+                inner.by_path = states
+                    .into_iter()
+                    .map(|(index, state)| (paths[index].clone(), state))
+                    .collect();
+            }
+            manager.next_due_wait(600).as_secs()
+        };
+
+        assert_eq!(wait(Vec::new()), 600, "nothing selected: one interval");
+        // Synced 100 s ago: due in 500 s, or 499 should a second have passed since `now`.
+        let fresh = wait(vec![(3, synced_state(now - 100))]);
+        assert!((499..=500).contains(&fresh), "{fresh}");
+        // Backing off for 120 s more: woken then, not after the interval.
+        let backoff = || RepoSyncState {
+            next_retry_at: now + 120,
+            ..synced_state(now - 10)
+        };
+        let backing_off = wait(vec![(1, backoff()), (3, synced_state(now - 100))]);
+        assert!((119..=120).contains(&backing_off), "{backing_off}");
+        // One already due: at once, which is one second.
+        assert_eq!(wait(vec![(2, synced_state(now - 900)), (1, backoff())]), 1);
+        // One syncing: looked at again within 5 s.
+        let syncing = RepoSyncState {
+            syncing: true,
+            ..synced_state(now - 10)
+        };
+        assert_eq!(wait(vec![(0, syncing), (3, synced_state(now - 100))]), 5);
+    }
+
+    #[test]
+    fn a_clock_that_went_back_makes_a_repo_due_rather_than_stalling_it() {
+        // Synced "in the future": the wall clock moved back an hour since.
+        assert!(synced_state(10_000).is_due(6_400, 60));
+        // A backoff further ahead than the longest one is over, for the same reason.
+        let backed_off = RepoSyncState {
+            next_retry_at: 6_400 + MAX_BACKOFF_SECS + 1,
+            ..synced_state(0)
+        };
+        assert!(!backed_off.in_backoff(6_400));
+        assert!(backed_off.is_due(6_400, 60));
+        let in_backoff = RepoSyncState {
+            next_retry_at: 6_500,
+            ..synced_state(0)
+        };
+        assert!(in_backoff.in_backoff(6_400));
+        assert!(!in_backoff.is_due(6_400, 60));
+    }
+
+    #[test]
+    fn next_due_wait_treats_a_future_sync_time_as_due() {
+        let repo = crate::testing::TempDir::new("hub-next-due-skew");
+        let manager = test_manager();
+        let path = repo.path().to_string_lossy().into_owned();
+        {
+            let mut inner = lock(&manager.inner);
+            inner.repos.push(MonitoredRepo {
+                path: path.clone(),
+                selected: true,
+                added_at: 0,
+            });
+            inner.by_path.insert(path, synced_state(now_secs() + 3_600));
+        }
+        assert_eq!(manager.next_due_wait(600), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn the_etag_shortcut_needs_a_recent_full_fetch_and_no_pull_request_waiting_on_github() {
+        let now = 100_000;
+        let mut state = synced_state(now);
+        assert!(
+            !state.etag_shortcut_allowed(now),
+            "no full fetch in this process"
+        );
+        state.last_full_fetch = Some(now - FULL_REFRESH_SECS);
+        assert!(
+            !state.etag_shortcut_allowed(now),
+            "the full fetch is too old"
+        );
+        state.last_full_fetch = Some(now - 10);
+        assert!(state.etag_shortcut_allowed(now));
+
+        let pr = |checks: &str, mergeable: &str| {
+            let mut item = evaluate_pr(
+                "/tmp/r",
+                "postil",
+                GhPr {
+                    number: 1,
+                    title: "t".to_owned(),
+                    body: String::new(),
+                    url: "https://github.com/org/repo/pull/1".to_owned(),
+                    labels: Vec::new(),
+                    assignees: Vec::new(),
+                    author: String::new(),
+                    head_ref: String::new(),
+                    head_oid: String::new(),
+                    base_ref: String::new(),
+                    is_draft: false,
+                    mergeable: mergeable.to_owned(),
+                    review_decision: String::new(),
+                    checks_state: checks.to_owned(),
+                    checks: Vec::new(),
+                    additions: 0,
+                    deletions: 0,
+                    changed_files: 0,
+                    created_at: String::new(),
+                    updated_at: String::new(),
+                },
+                Vec::new(),
+                &[],
+            );
+            item.kind = WorkKind::PullRequest;
+            item
+        };
+        state.items = vec![pr("passing", "MERGEABLE")];
+        assert!(state.etag_shortcut_allowed(now));
+        // A CI result or a computed mergeability never shows in the events feed.
+        state.items = vec![pr("pending", "MERGEABLE")];
+        assert!(!state.etag_shortcut_allowed(now));
+        state.items = vec![pr("passing", "UNKNOWN")];
+        assert!(!state.etag_shortcut_allowed(now));
+    }
+
+    #[test]
+    fn a_wake_asked_for_while_the_scheduler_is_busy_is_kept() {
+        let manager = test_manager();
+        assert!(!*lock(&manager.scheduler.wake_lock));
+        manager.wake_scheduler();
+        assert!(
+            *lock(&manager.scheduler.wake_lock),
+            "the scheduler sees the wake on its next wait"
+        );
+    }
+
     #[test]
     fn critical_concurrency_issue_with_memories_ranks_p0_and_hard_lane() {
         let issue = sample_issue(
@@ -2225,6 +2562,7 @@ mod tests {
                 plan_judge: None,
                 accepted_proposals: Vec::new(),
                 extra_instructions: None,
+                revision_feedback: None,
                 findings: Vec::new(),
                 memories: Vec::new(),
                 implement_run_id: None,
@@ -2321,5 +2659,683 @@ mod tests {
         assert_eq!(jobs.len(), 5);
         let nums: Vec<u64> = jobs.iter().map(|((_, n), _)| *n).collect();
         assert_eq!(nums, vec![1, 20, 19, 18, 17]);
+    }
+}
+
+#[cfg(test)]
+mod sync_tests {
+    //! A sync against a fake `gh`: a shell script first on the search path, which answers
+    //! `gh api` (the events check) and the issue and pull request lists from files beside it
+    //! and logs every call.
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::mpsc;
+
+    use super::*;
+    use crate::testing::TempDir;
+
+    const FAKE_GH: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+echo "$*" >> "$dir/calls"
+case "$1 $2" in
+"api -i") key=api ;;
+"issue list") key=issues ;;
+"pr list") key=prs ;;
+"issue create") key=create; cat > "$dir/create.body" ;;
+"issue view") key=view ;;
+"run view") key=runlog ;;
+*) exit 0 ;;
+esac
+cat "$dir/$key.out" 2>/dev/null
+cat "$dir/$key.err" >&2 2>/dev/null
+exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
+"#;
+
+    struct Fake {
+        dir: TempDir,
+        repo: String,
+        hub: HubManager,
+        events: mpsc::Receiver<Vec<HubEvent>>,
+        /// The search path `gh` is found on, the fake's directory first.
+        path: std::ffi::OsString,
+    }
+
+    impl Fake {
+        fn new(name: &str) -> Self {
+            let dir = TempDir::new(name);
+            let bin = dir.path().join("bin");
+            fs::create_dir(&bin).unwrap();
+            fs::write(bin.join("gh"), FAKE_GH).unwrap();
+            fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+            let root = dir.path().join("repo");
+            fs::create_dir(&root).unwrap();
+            let repo = Repo::init(&root).unwrap();
+            // `gh` runs with this search path alone: the system's follows, for `cat`.
+            let mut dirs = vec![bin];
+            dirs.extend(std::env::split_paths(
+                &std::env::var_os("PATH").expect("PATH is set"),
+            ));
+            let path = std::env::join_paths(dirs).unwrap();
+            let scanner = || {
+                crate::agents::Scanner::new({
+                    let path = path.clone();
+                    move || path.clone()
+                })
+            };
+            let hub = HubManager::new(
+                None,
+                scanner(),
+                crate::memory::Memory::new(scanner()),
+                Arc::new(|| {}),
+            );
+            let (sender, events) = mpsc::channel();
+            hub.set_event_listener(Arc::new(move |events: &[HubEvent], _: &[HubItem]| {
+                drop(sender.send(events.to_vec()));
+            }));
+            let repo = repo.root().to_string_lossy().into_owned();
+            Self {
+                dir,
+                repo,
+                hub,
+                events,
+                path,
+            }
+        }
+
+        fn answer(&self, key: &str, out: &str, err: &str, code: i32) {
+            let bin = self.dir.path().join("bin");
+            fs::write(bin.join(format!("{key}.out")), out).unwrap();
+            fs::write(bin.join(format!("{key}.err")), err).unwrap();
+            fs::write(bin.join(format!("{key}.code")), code.to_string()).unwrap();
+        }
+
+        fn calls(&self) -> Vec<String> {
+            fs::read_to_string(self.dir.path().join("bin/calls"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
+
+        /// Runs one sync as the scheduler would, and returns the repository's state after it.
+        fn sync(&self, force: bool) -> RepoSyncState {
+            let generation = {
+                let mut inner = lock(&self.hub.inner);
+                let state = inner.by_path.entry(self.repo.clone()).or_default();
+                state.syncing = true;
+                state.generation += 1;
+                state.generation
+            };
+            self.hub.run_sync(&self.repo, generation, false, force);
+            let inner = lock(&self.hub.inner);
+            let state = &inner.by_path[&self.repo];
+            RepoSyncState {
+                items: state.items.clone(),
+                last_synced: state.last_synced,
+                error: state.error.clone(),
+                has_synced_once: state.has_synced_once,
+                consecutive_errors: state.consecutive_errors,
+                next_retry_at: state.next_retry_at,
+                events_etag: state.events_etag.clone(),
+                last_full_fetch: state.last_full_fetch,
+                ..RepoSyncState::default()
+            }
+        }
+    }
+
+    fn issues(numbers: &[u64]) -> String {
+        let entries: Vec<String> = numbers
+            .iter()
+            .map(|n| {
+                format!(
+                    r#"{{"number":{n},"title":"Issue {n}","url":"https://github.com/o/r/issues/{n}","updatedAt":"2026-12-01T00:00:0{n}Z"}}"#
+                )
+            })
+            .collect();
+        format!("[{}]", entries.join(","))
+    }
+
+    #[test]
+    fn a_sync_fetches_diffs_into_events_and_skips_the_lists_on_a_304() {
+        let fake = Fake::new("hub-sync");
+        fake.answer("api", "HTTP/2.0 200 OK\nEtag: W/\"1\"\n\n[]", "", 0);
+        fake.answer("issues", &issues(&[1]), "", 0);
+        fake.answer("prs", "[]", "", 0);
+
+        let first = fake.sync(false);
+        assert_eq!(first.error, None);
+        assert_eq!(first.items.len(), 1);
+        assert!(first.has_synced_once && first.last_full_fetch.is_some());
+        assert_eq!(first.events_etag.as_deref(), Some("W/\"1\""));
+        assert!(
+            fake.events.try_recv().is_err(),
+            "a first sync reports no events"
+        );
+        let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
+        assert_eq!(cached.items.len(), 1, "the snapshot is cached on disk");
+
+        // A new issue: the check sends the etag it has, and the diff becomes an event.
+        fake.answer("api", "HTTP/2.0 200 OK\nEtag: W/\"2\"\n\n[]", "", 0);
+        fake.answer("issues", &issues(&[1, 2]), "", 0);
+        let second = fake.sync(false);
+        assert_eq!(second.items.len(), 2);
+        assert_eq!(second.events_etag.as_deref(), Some("W/\"2\""));
+        let events = fake.events.try_recv().unwrap();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(
+            (events[0].number, events[0].event_kind),
+            (2, HubEventKind::IssueOpened)
+        );
+        assert!(
+            fake.calls()
+                .iter()
+                .any(|call| call.contains("If-None-Match: W/\"1\"")),
+            "{:?}",
+            fake.calls()
+        );
+
+        // Nothing changed on GitHub: no list is fetched.
+        fake.answer("api", "HTTP/2.0 304 Not Modified\n\n", "gh: HTTP 304\n", 1);
+        let lists = || {
+            fake.calls()
+                .iter()
+                .filter(|call| call.starts_with("issue list"))
+                .count()
+        };
+        let before = lists();
+        let third = fake.sync(false);
+        assert_eq!(lists(), before, "a 304 skips the lists");
+        assert_eq!(third.items.len(), 2);
+
+        // Forced, the lists are fetched whatever the events say, and the check sends no etag:
+        // its answer cannot skip anything.
+        fake.sync(true);
+        assert_eq!(lists(), before + 1);
+        let last_check = fake
+            .calls()
+            .into_iter()
+            .rfind(|call| call.starts_with("api"))
+            .unwrap();
+        assert!(!last_check.contains("If-None-Match"), "{last_check}");
+    }
+
+    #[test]
+    fn a_failed_sync_keeps_the_items_and_backs_off_longer_each_time() {
+        let fake = Fake::new("hub-sync-fail");
+        fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
+        fake.answer("issues", &issues(&[1]), "", 0);
+        fake.answer("prs", "[]", "", 0);
+        fake.sync(false);
+
+        fake.answer("issues", "", "gh: HTTP 502\n", 1);
+        let failed = fake.sync(true);
+        assert_eq!(failed.items.len(), 1, "the last snapshot stays");
+        assert!(
+            failed.error.as_deref().is_some_and(|e| e.contains("502")),
+            "{failed:?}"
+        );
+        assert_eq!(failed.consecutive_errors, 1);
+        let first_wait = failed.next_retry_at.saturating_sub(now_secs());
+        let again = fake.sync(true);
+        assert_eq!(again.consecutive_errors, 2);
+        assert!(again.next_retry_at.saturating_sub(now_secs()) > first_wait);
+
+        fake.answer("issues", &issues(&[1]), "", 0);
+        let recovered = fake.sync(true);
+        assert_eq!((recovered.error, recovered.consecutive_errors), (None, 0));
+
+        // A sync whose generation moved on (the repository was removed meanwhile) changes
+        // nothing.
+        lock(&fake.hub.inner)
+            .by_path
+            .get_mut(&fake.repo)
+            .unwrap()
+            .generation = 99;
+        fake.answer("issues", "", "gh: HTTP 502\n", 1);
+        fake.hub.run_sync(&fake.repo, 1, false, true);
+        assert_eq!(lock(&fake.hub.inner).by_path[&fake.repo].error, None);
+    }
+
+    /// Monitors the fake's repository, unselected, without the sync `add_repo` starts.
+    fn monitor(fake: &Fake) {
+        lock(&fake.hub.inner).repos.push(MonitoredRepo {
+            path: fake.repo.clone(),
+            selected: false,
+            added_at: 1,
+        });
+    }
+
+    #[test]
+    fn creating_an_issue_selects_its_repository_and_queues_and_caches_the_issue() {
+        let fake = Fake::new("hub-create-issue");
+        let new = |title| github::NewIssue {
+            title,
+            body: "Steps\n\n",
+            labels: &[],
+        };
+        let refused = fake.hub.create_issue(&fake.repo, &new("  "), false);
+        assert!(matches!(refused, Err(Error::BadRequest(_))), "{refused:?}");
+        let unmonitored = fake.hub.create_issue(&fake.repo, &new("Crash"), false);
+        assert!(
+            matches!(&unmonitored, Err(Error::BadRequest(m)) if m.contains("not in Hub")),
+            "{unmonitored:?}"
+        );
+
+        monitor(&fake);
+        // `gh issue view` fails: the issue is built from what was submitted.
+        fake.answer(
+            "create",
+            "Creating issue\nhttps://github.com/o/r/issues/7\n",
+            "",
+            0,
+        );
+        fake.answer("view", "", "gh: HTTP 502\n", 1);
+        lock(&fake.hub.inner)
+            .by_path
+            .entry(fake.repo.clone())
+            .or_default()
+            .syncing = true;
+        let labels = vec![" bug ".to_owned(), " ".to_owned()];
+        let item = fake
+            .hub
+            .create_issue(
+                &fake.repo,
+                &github::NewIssue {
+                    title: "  Crash on open  ",
+                    body: "Steps\n\n",
+                    labels: &labels,
+                },
+                false,
+            )
+            .unwrap();
+        assert_eq!((item.number, item.title.as_str()), (7, "Crash on open"));
+        assert_eq!(item.labels, ["bug"]);
+        assert!(!item.memories_checked);
+        let body = fs::read_to_string(fake.dir.path().join("bin/create.body")).unwrap();
+        assert_eq!(body, "Steps", "the body is sent trimmed at its end");
+        {
+            let inner = lock(&fake.hub.inner);
+            assert!(
+                inner.repos[0].selected,
+                "the repository is selected to show it"
+            );
+            let state = &inner.by_path[&fake.repo];
+            assert_eq!(state.items.len(), 1);
+            assert_eq!(
+                state.pending_created.len(),
+                1,
+                "a sync under way keeps it, so its older list does not drop it"
+            );
+        }
+        assert!(fake.hub.find_item(&fake.repo, WorkKind::Issue, 7).is_some());
+        let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
+        assert_eq!(cached.items.len(), 1);
+
+        // Created again under the same number, it replaces the first rather than doubling.
+        fake.hub
+            .create_issue(&fake.repo, &new("Crash"), false)
+            .unwrap();
+        assert_eq!(lock(&fake.hub.inner).by_path[&fake.repo].items.len(), 1);
+
+        fake.answer("create", "done\n", "", 0);
+        let no_url = fake.hub.create_issue(&fake.repo, &new("Crash"), false);
+        assert!(matches!(no_url, Err(Error::GitHub { .. })), "{no_url:?}");
+    }
+
+    #[test]
+    fn evaluating_an_item_scores_it_again_and_caches_it() {
+        let fake = Fake::new("hub-evaluate");
+        let missing = fake
+            .hub
+            .evaluate_item(&fake.repo, WorkKind::Issue, 3, false);
+        assert!(matches!(missing, Err(Error::BadRequest(_))), "{missing:?}");
+
+        let issue = github::GhIssue {
+            number: 3,
+            title: "Security: token leaks in logs".to_owned(),
+            body: String::new(),
+            url: "https://github.com/o/r/issues/3".to_owned(),
+            labels: vec!["security".to_owned()],
+            assignees: Vec::new(),
+            author: String::new(),
+            created_at: String::new(),
+            updated_at: "2026-12-01T00:00:00Z".to_owned(),
+            comments_count: 0,
+        };
+        let mut seeded = evaluate_issue(&fake.repo, "r", issue, Vec::new(), &[]);
+        let fresh_score = seeded.priority_score;
+        seeded.priority_score = 0;
+        fake.hub.seed_snapshot(&fake.repo, vec![seeded]);
+
+        let evaluated = fake
+            .hub
+            .evaluate_item(&fake.repo, WorkKind::Issue, 3, false)
+            .unwrap();
+        assert_eq!(evaluated.priority_score, fresh_score);
+        assert!(
+            evaluated.priority_score > 50,
+            "a security issue ranks high: {evaluated:?}"
+        );
+        assert!(!evaluated.memories_checked);
+        // Asked to use team memory that is not set up (no hippius-mem here): not checked.
+        let asked = fake
+            .hub
+            .evaluate_item(&fake.repo, WorkKind::Issue, 3, true)
+            .unwrap();
+        assert!(!asked.memories_checked, "{asked:?}");
+        assert_eq!(
+            fake.hub
+                .find_item(&fake.repo, WorkKind::Issue, 3)
+                .unwrap()
+                .priority_score,
+            fresh_score
+        );
+        let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
+        assert_eq!(cached.items[0].priority_score, fresh_score);
+    }
+
+    #[test]
+    fn a_ci_failure_excerpt_is_kept_for_its_head_and_dropped_for_a_new_push() {
+        let fake = Fake::new("hub-ci-excerpt");
+        fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
+        fake.answer("issues", "[]", "", 0);
+        let prs = |head: &str| {
+            format!(
+                r#"[{{"number":5,"title":"Fix","url":"https://github.com/o/r/pull/5","headRefOid":"{head}","updatedAt":"2026-12-01T00:00:00Z"}}]"#
+            )
+        };
+        fake.answer("prs", &prs("aaa"), "", 0);
+        fake.sync(true);
+        let excerpt = |fake: &Fake| {
+            fake.hub
+                .find_item(&fake.repo, WorkKind::PullRequest, 5)
+                .unwrap()
+                .ci_failure_excerpt
+        };
+
+        // Only for the head it was fetched for.
+        fake.hub
+            .set_ci_failure_excerpt(&fake.repo, 5, "bbb", "stale".to_owned());
+        assert_eq!(excerpt(&fake), None);
+        fake.hub
+            .set_ci_failure_excerpt(&fake.repo, 5, "aaa", "error: boom".to_owned());
+        assert_eq!(excerpt(&fake).as_deref(), Some("error: boom"));
+        let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
+        assert_eq!(
+            cached.items[0].ci_failure_excerpt.as_deref(),
+            Some("error: boom")
+        );
+
+        fake.sync(true);
+        assert_eq!(excerpt(&fake).as_deref(), Some("error: boom"), "same head");
+        fake.answer("prs", &prs("ccc"), "", 0);
+        fake.sync(true);
+        assert_eq!(excerpt(&fake), None, "a new push is a new CI run");
+    }
+
+    #[test]
+    fn an_excerpt_stored_while_a_sync_fetched_survives_the_sync() {
+        let item = |head: &str, excerpt: Option<&str>| {
+            let mut item = evaluate_pr(
+                "/r",
+                "r",
+                serde_json::from_value(serde_json::json!({
+                    "number": 5,
+                    "title": "Fix",
+                    "url": "https://github.com/o/r/pull/5",
+                    "headOid": head,
+                }))
+                .unwrap(),
+                Vec::new(),
+                &[],
+            );
+            item.ci_failure_excerpt = excerpt.map(str::to_owned);
+            item
+        };
+        let mut fetched = vec![item("aaa", None)];
+        carry_ci_excerpts(&[item("aaa", Some("boom"))], &mut fetched);
+        assert_eq!(fetched[0].ci_failure_excerpt.as_deref(), Some("boom"));
+        let mut pushed = vec![item("bbb", None)];
+        carry_ci_excerpts(&[item("aaa", Some("boom"))], &mut pushed);
+        assert_eq!(pushed[0].ci_failure_excerpt, None);
+        // One the fetched item already has is its own, and newer.
+        let mut own = vec![item("aaa", Some("fresh"))];
+        carry_ci_excerpts(&[item("aaa", Some("boom"))], &mut own);
+        assert_eq!(own[0].ci_failure_excerpt.as_deref(), Some("fresh"));
+    }
+
+    #[test]
+    fn a_failing_run_s_log_tail_is_fetched_once_and_kept_for_its_head() {
+        let fake = Fake::new("hub-ci-fetch");
+        fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
+        fake.answer("issues", "[]", "", 0);
+        fake.answer(
+            "prs",
+            r#"[{"number":5,"title":"Fix","url":"https://github.com/o/r/pull/5","headRefOid":"aaa","updatedAt":"2026-12-01T00:00:00Z"}]"#,
+            "",
+            0,
+        );
+        fake.sync(true);
+        let path = fake.path.clone();
+        let agents = crate::agents::Scanner::new(move || path.clone());
+        let check = |conclusion: &str, url: &str| GhCheck {
+            name: "test".to_owned(),
+            status: "COMPLETED".to_owned(),
+            conclusion: conclusion.to_owned(),
+            details_url: url.to_owned(),
+            workflow_name: "test".to_owned(),
+        };
+        let mut item = fake
+            .hub
+            .find_item(&fake.repo, WorkKind::PullRequest, 5)
+            .unwrap();
+        let runs = |fake: &Fake| {
+            fake.calls()
+                .iter()
+                .filter(|call| call.starts_with("run view"))
+                .count()
+        };
+
+        // A passing check, and a failing one that is not an Actions run: nothing to fetch.
+        item.checks = vec![
+            check("SUCCESS", "https://github.com/o/r/actions/runs/1/job/2"),
+            check("FAILURE", "https://ci.example.com/build/9"),
+        ];
+        assert_eq!(
+            crate::autopilot::fetch_ci_failure_excerpt_sync(&agents, &fake.hub, &item),
+            None
+        );
+        assert_eq!(runs(&fake), 0);
+
+        // A log of blank lines only says nothing, and is not kept.
+        item.checks.push(check(
+            "FAILURE",
+            "https://github.com/o/r/actions/runs/42/job/7",
+        ));
+        fake.answer("runlog", "\n  \n", "", 0);
+        assert_eq!(
+            crate::autopilot::fetch_ci_failure_excerpt_sync(&agents, &fake.hub, &item),
+            None
+        );
+        // Nor is anything when `gh` fails.
+        fake.answer("runlog", "", "HTTP 404", 1);
+        assert_eq!(
+            crate::autopilot::fetch_ci_failure_excerpt_sync(&agents, &fake.hub, &item),
+            None
+        );
+
+        fake.answer("runlog", "build\n\nerror: boom\n", "", 0);
+        assert_eq!(
+            crate::autopilot::fetch_ci_failure_excerpt_sync(&agents, &fake.hub, &item).as_deref(),
+            Some("build\nerror: boom")
+        );
+        assert!(
+            fake.calls()
+                .contains(&"run view 42 --log-failed".to_owned()),
+            "{:?}",
+            fake.calls()
+        );
+        assert_eq!(runs(&fake), 3);
+        // The item passed in is the one from before the fetch: the Hub's copy answers.
+        assert_eq!(
+            crate::autopilot::fetch_ci_failure_excerpt_sync(&agents, &fake.hub, &item).as_deref(),
+            Some("build\nerror: boom")
+        );
+        assert_eq!(runs(&fake), 3, "kept, not fetched again");
+    }
+
+    #[test]
+    fn a_pr_whose_ci_turned_red_has_its_log_fetched_in_the_background() {
+        let fake = Fake::new("hub-ci-prefetch");
+        fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
+        fake.answer("issues", "[]", "", 0);
+        fake.answer(
+            "prs",
+            r#"[{"number":5,"title":"Fix","url":"https://github.com/o/r/pull/5","headRefOid":"aaa","updatedAt":"2026-12-01T00:00:00Z"}]"#,
+            "",
+            0,
+        );
+        fake.sync(true);
+        fake.answer("runlog", "error: boom\n", "", 0);
+        let path = fake.path.clone();
+        let agents = crate::agents::Scanner::new(move || path.clone());
+        let mut item = fake
+            .hub
+            .find_item(&fake.repo, WorkKind::PullRequest, 5)
+            .unwrap();
+        item.checks = vec![GhCheck {
+            name: "test".to_owned(),
+            status: "COMPLETED".to_owned(),
+            conclusion: "FAILURE".to_owned(),
+            details_url: "https://github.com/o/r/actions/runs/42".to_owned(),
+            workflow_name: "test".to_owned(),
+        }];
+        let event = |event_kind: HubEventKind| HubEvent {
+            id: "ev-1".to_owned(),
+            timestamp: 100,
+            repo_path: item.repo_path.clone(),
+            repo_name: item.repo_name.clone(),
+            kind: item.kind,
+            number: item.number,
+            title: item.title.clone(),
+            url: item.url.clone(),
+            revision: item.revision.clone(),
+            priority: item.priority,
+            event_kind,
+            summary: String::new(),
+            read: false,
+        };
+
+        // Only a failed CI is fetched for, and only for an item without an excerpt.
+        crate::autopilot::prefetch_ci_failures(
+            agents.clone(),
+            fake.hub.clone(),
+            &[event(HubEventKind::PrOpened)],
+            std::slice::from_ref(&item),
+        );
+        let mut with_excerpt = item.clone();
+        with_excerpt.ci_failure_excerpt = Some("old".to_owned());
+        crate::autopilot::prefetch_ci_failures(
+            agents.clone(),
+            fake.hub.clone(),
+            &[event(HubEventKind::PrCiFailed)],
+            &[with_excerpt],
+        );
+        // Listed first, an issue of the same number and a pull request of another repository
+        // whose checks fail in other runs: only the event's own pull request is fetched for.
+        let failing_in = |run: &str| {
+            vec![GhCheck {
+                conclusion: "FAILURE".to_owned(),
+                details_url: format!("https://github.com/o/r/actions/runs/{run}"),
+                ..item.checks[0].clone()
+            }]
+        };
+        let mut issue = item.clone();
+        issue.kind = WorkKind::Issue;
+        issue.checks = failing_in("98");
+        let mut elsewhere = item.clone();
+        elsewhere.repo_path = "/elsewhere".to_owned();
+        elsewhere.checks = failing_in("99");
+        crate::autopilot::prefetch_ci_failures(
+            agents,
+            fake.hub.clone(),
+            &[event(HubEventKind::PrCiFailed)],
+            &[issue, elsewhere, item.clone()],
+        );
+        let mut tries = 0;
+        let excerpt = loop {
+            let found = fake
+                .hub
+                .find_item(&fake.repo, WorkKind::PullRequest, 5)
+                .unwrap()
+                .ci_failure_excerpt;
+            if let Some(excerpt) = found {
+                break excerpt;
+            }
+            tries += 1;
+            assert!(tries < 600, "the log was never fetched: {:?}", fake.calls());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert_eq!(excerpt, "error: boom");
+        let runs = fake
+            .calls()
+            .into_iter()
+            .filter(|call| call.starts_with("run view"))
+            .count();
+        assert_eq!(runs, 1);
+        assert!(
+            fake.calls()
+                .contains(&"run view 42 --log-failed".to_owned()),
+            "{:?}",
+            fake.calls()
+        );
+    }
+
+    #[test]
+    fn the_scheduler_syncs_a_selected_repository_when_woken_and_ends_when_stopped() {
+        let fake = Fake::new("hub-scheduler");
+        fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
+        fake.answer("issues", &issues(&[1]), "", 0);
+        fake.answer("prs", "[]", "", 0);
+        lock(&fake.hub.inner).repos.push(MonitoredRepo {
+            path: fake.repo.clone(),
+            selected: true,
+            added_at: 0,
+        });
+        let ticks = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let counted = Arc::clone(&ticks);
+        fake.hub.start_scheduler(
+            Arc::new(|| Duration::from_secs(600)),
+            Arc::new(|| false),
+            Arc::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                false
+            }),
+        );
+        // Started twice, it runs once.
+        fake.hub.start_scheduler(
+            Arc::new(|| Duration::from_secs(600)),
+            Arc::new(|| false),
+            Arc::new(|| panic!("a second scheduler")),
+        );
+
+        // Woken, it skips its start-up grace and syncs the due repository.
+        fake.hub.wake_scheduler();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while fake.hub.find_item(&fake.repo, WorkKind::Issue, 1).is_none()
+            || ticks.load(Ordering::SeqCst) == 0
+        {
+            assert!(std::time::Instant::now() < deadline, "{:?}", fake.calls());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        fake.hub.stop_scheduler();
+        while fake.hub.scheduler.running.load(Ordering::SeqCst) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the scheduler never ended"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }

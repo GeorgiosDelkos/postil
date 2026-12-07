@@ -761,6 +761,9 @@ async function prompt(id, params) {
       return send({ id, error: { message: "no code here" } });
     case "refuse-prompt":
       return send({ id, error: { code: -32603, message: "model overloaded" } });
+    case "null-id-error":
+      // What JSON-RPC sends for a request whose id it could not read: the id is null.
+      return send({ id: null, error: { code: -32700, message: "Parse error" } });
     case "exit-mid-turn":
       process.stderr.write("panicked at the model\n");
       return process.exit(1);

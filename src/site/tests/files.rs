@@ -267,3 +267,87 @@ fn every_vendor_file_is_served() {
     );
     assert!(license.contains(&format!("sha256: {DAGRE_SHA256}")));
 }
+
+#[test]
+fn open_in_editor_hands_a_file_of_the_repository_to_the_editor_and_nothing_outside_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let repo = TempRepo::new("open-editor");
+    repo.write("src/a.rs", "fn a() {}\n");
+    // A fake `code` first on the search path, which logs what it was asked to open. Without
+    // it the route falls back to the system's `open`, which would start a real editor.
+    let bin = repo.home().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let log = bin.join("opened");
+    fs::write(
+        bin.join("code"),
+        format!("#!/bin/sh\necho \"$*\" >> '{}'\n", log.display()),
+    )
+    .unwrap();
+    fs::set_permissions(bin.join("code"), fs::Permissions::from_mode(0o755)).unwrap();
+    let outside = repo.home().join("secret.txt");
+    fs::write(&outside, "secret\n").unwrap();
+    std::os::unix::fs::symlink(&outside, repo.root.join("link.txt")).unwrap();
+    let path = bin.into_os_string();
+    let site = Site::new(
+        Some(&repo.config()),
+        Some(&repo.home()),
+        None,
+        Scanner::new(move || path.clone()),
+        quiet(),
+    );
+    site.open(Repo::open(&repo.root).unwrap(), LiveRun::Stop)
+        .unwrap();
+    let open = |body: serde_json::Value| {
+        post(
+            &site,
+            "postil://localhost/api/open-editor",
+            &body.to_string(),
+        )
+    };
+
+    for (path, why) in [
+        ("", "invalid repo path"),
+        ("../secret.txt", "invalid repo path"),
+        ("src/../../secret.txt", "invalid repo path"),
+        (outside.to_str().unwrap(), "invalid repo path"),
+        ("missing.rs", "file not found"),
+        ("src", "not a regular file"),
+        ("link.txt", "path escapes repository"),
+    ] {
+        let (status, body) = open(serde_json::json!({ "path": path }));
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+        assert!(body.contains(why), "{path}: {body}");
+    }
+    assert!(!log.exists(), "no editor was started");
+
+    assert_eq!(
+        open(serde_json::json!({ "path": " src/a.rs ", "line": 3 })),
+        (StatusCode::OK, "{}".to_owned())
+    );
+    assert_eq!(
+        open(serde_json::json!({ "path": "src/a.rs", "line": 0 })),
+        (StatusCode::OK, "{}".to_owned())
+    );
+    let file = fs::canonicalize(repo.root.join("src/a.rs")).unwrap();
+    // Each launcher is its own process: the two may log in either order.
+    let mut expected = vec![
+        format!("--goto {}:3", file.display()),
+        format!("--goto {}", file.display()),
+    ];
+    expected.sort();
+    let opened = || {
+        let mut lines: Vec<String> = fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        lines.sort();
+        lines
+    };
+    let mut tries = 0;
+    while opened() != expected {
+        tries += 1;
+        assert!(tries < 600, "{:?}", opened());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}

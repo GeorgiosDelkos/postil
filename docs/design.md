@@ -43,6 +43,9 @@ from a thread's branch and reads back only that pull request's state.
    leads back to the welcome screen. The file list comes from `git ls-files` plus untracked
    files that are not ignored.
 2. **Read.** A file tree on the left, a fuzzy finder on `Cmd-P`, one code pane with syntax colors.
+   The file list's working-diff button shows every uncommitted change against `HEAD` (the
+   index before the first commit) in the Changes view, from `GET /api/working-diff`; a diff
+   over 20 MB, the limit a file opened has, is refused with a message instead.
 3. **Note.** Select lines (drag in the gutter, drag across the code text, or `v` then `j`/`k`),
    press `c` or right-click and choose Add note, type, `Cmd-Enter`. The note composer opens
    under the selected lines, inside the code, so the eyes do not move. The right-click menu
@@ -147,7 +150,7 @@ flowchart LR
     end
     subgraph Rust process
         B[App state]
-        W[Worker thread: file read, git, highlight]
+        W[Page workers, 4 threads: file read, git, highlight]
         R[Agent reader thread]
     end
     V -->|fetch on the app's own URL scheme| B
@@ -168,16 +171,19 @@ it loses nothing.
 The frontend has no npm packages, no framework, and no build step: hand-written HTML, CSS, and
 JavaScript modules compiled into the binary with `include_str!`. The fonts are compiled in too.
 
-Why threads and not async: the app has three slow things (disk, `git`, one agent pipe). Each maps
-to one thread with one channel. An executor would be one more moving part whose only job is to
-schedule three tasks.
+Why threads and not async: the app has three slow things (disk, `git`, the agent pipes). Each
+maps to threads fed by a channel. The page's requests go to a pool of four page workers
+(`shell::spawn_site_worker`), so one slow request (a `git` call, a commit) does not hold the
+others; "the request thread" in the sections below means whichever worker answers that
+request. Requests from the page can therefore be answered out of order. An executor would be
+one more moving part whose only job is to schedule a handful of tasks.
 
 ### Modules
 
 | File | Holds |
 |---|---|
 | `src/main.rs` | Argument parsing; calls the library. |
-| `src/shell.rs` | The window, the webview, the event loop, and the request thread that answers the page. |
+| `src/shell.rs` | The window, the webview, the event loop, and the four page workers that answer the page. |
 | `src/site.rs` | The API the page calls over the URL scheme (`Site`), and the page's own files. |
 | `src/app.rs` | `App` state and `App::update(Event)`. No drawing, no I/O: testable headless. |
 | `src/repo.rs` | File listing, snapshots, and diffs by running the `git` binary. |
@@ -202,7 +208,7 @@ schedule three tasks.
 | `src/run.rs` | Runs: the prompt, the agent kept between runs. |
 | `src/run/log.rs` | The run log: a run in memory and its file on disk. |
 | `src/usage/ledger.rs`, `src/usage/quota.rs` | The usage ledger (`usage.jsonl`) and its totals; the providers' account quotas, probed on demand. |
-| `src/highlight.rs` | tree-sitter highlighting: a file becomes lines of styled tokens. |
+| `src/highlight.rs` | tree-sitter highlighting: a file becomes lines of styled tokens. A file over 2 MB, or one that takes over 1.5 s to color (a minified script, whose names the JavaScript grammar resolves in quadratic time), comes back as plain lines. |
 | `src/definitions.rs` | Jump to definition: an index from a name to where it is defined, built from the grammars' tags queries on a thread per open project (`index-definitions`). |
 | `ui/index.html`, `ui/app.css`, `ui/app.js` | The page. `app.css` holds the two palettes as CSS variables; `app.js` holds the page's state and wires the views. |
 | `ui/code-view.js`, `ui/file-list.js`, `ui/notes-tray.js`, `ui/context-menu.js`, `ui/welcome.js`, `ui/dividers.js` | One view each: the code pane with its selection, composer, and the map's stripes and chips, the file tree, the tray's notes and the send step, the right-click menu, the welcome screen, the pane dividers. |
@@ -215,6 +221,31 @@ schedule three tasks.
 | `ui/diagram.js`, `ui/diagram-view.js` | The map: its rules (layout through dagre, a node's state, search, pan and zoom arithmetic, the stripes and chips a file shows (`fileMarks`, `innermost`) and the node of a code line, tested with `node --test`), and the SVG, the keyboard, the node's dialog and following the code pane's line. |
 | `ui/vendor/dagre.min.js` | `@dagrejs/dagre`, the map's layout, vendored with `dagre.LICENSE` and loaded by a script element when the map first opens. |
 | `ui/definitions.js`, `ui/definitions-dialog.js` | Jump to definition: the name under a click and the history of places (tested with `node --test`), and the list a name defined more than once opens. |
+| `src/lib.rs` | The library's entry: the modules, and `run`, which `main.rs` calls. |
+| `src/error.rs` | The crate's `Error`, its messages, and (in `site.rs`) the HTTP status each maps to. |
+| `src/disk.rs`, `src/run/room.rs` | The free space on a volume, and keeping the threads' worktrees in bounds ("Keeping the disk in bounds"). |
+| `src/folders.rs` | The file list's open folders, `<git dir>/postil/folders.json`. |
+| `src/review.rs`, `src/report.rs` | Reviews: the reviewer chain's prompts and the findings read from a reply ("Reviews"); the author's report read from a run's reply. |
+| `src/run/pull.rs`, `src/github.rs` | A thread's pull request: opening, pushing, readying and merging it, fixing its CI and answering its review comments, through `gh`. |
+| `src/run/pipeline.rs`, `src/lane.rs` | Lane pipelines: the stages of an issue's or a pull request's work, the agents and models each stage gets from the capability tiers, the Plan Gate, and `pipelines.json`. |
+| `src/hub.rs`, `src/hub/events.rs`, `src/autopilot.rs` | The Hub and Autopilot ("The Hub and Autopilot"): monitored repositories, the sync scheduler, events, and the rules that launch pipelines. |
+| `src/standards.rs`, `src/skills.rs` | What every prompt that writes or judges code carries: the engineering standards block and the repository's guidance ("The prompt"); the agent's own skills to load. |
+| `src/models.rs` | The models each agent offers, asked of the agent itself. |
+| `src/usage.rs`, `src/usage/scanner.rs` | Usage statistics combining the ledger, the quotas and the agents' own session transcripts on disk, which the scanner reads. |
+| `src/acp.rs` | The ACP client: starting an agent, opening a session, sending prompts and passing on what it reports, over `wire.rs` and `connection.rs`. |
+| `src/testing.rs` | Test helpers: temporary folders and named pipes. |
+| `ui/hub.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), and the repositories, the ranked queue and the inspector with its lane picker. |
+| `ui/runs-overview.js`, `ui/runs-view.js`, `ui/plan-gate.js` | The Runs view: its rules (tested with `node --test`), its two panes, and the pipelines store it and the Reviews view share. |
+| `ui/reviews-overview.js`, `ui/reviews-view.js`, `ui/pr-review.js` | The Reviews view: its rules (tested with `node --test`), its two panes, and the dialog that submits a pull request review. |
+| `ui/run-store.js`, `ui/run-tab.js`, `ui/run-dialog.js` | Reading the runs and following the live ones; the tray's Run tab; a run's dialog. |
+| `ui/changes-view.js`, `ui/patch.js` | The changes view ("The changes view") and the unified diff it reads, with the intraline pairs (tested with `node --test`). |
+| `ui/tree.js`, `ui/icons.js`, `ui/fuzzy.js` | The file tree's rows, the icon a row shows, and the fuzzy finder's ranking (tested with `node --test`). |
+| `ui/note-place.js`, `ui/path-note-dialog.js` | What a note is on and how the page names it; the dialog that writes a note on a file or folder. |
+| `ui/question.js` | An agent's question as a form: its fields, and the reply from what was chosen (tested with `node --test`). |
+| `ui/mermaid.js` | Mermaid flowcharts, sequence and state diagrams in a reply, drawn as SVG (tested with `node --test`). |
+| `ui/dictation.js`, `ui/voice.js` | Dictation on the page, and the voice commands' grammar (tested with `node --test`). |
+| `ui/usage-bar.js` | The live quota strip in the sidebar and the quota badges in agent menus. |
+| `ui/bench.js` | The benchmark the app runs with `--bench FILE`. |
 
 ### Data structures
 
@@ -338,7 +369,11 @@ As built in milestone 2 (`src/notes.rs`):
 
 The app runs the `git` binary. No libgit2, no gitoxide.
 
-- File list: `git ls-files --cached --others --exclude-standard`.
+- File list: two `git ls-files -z` calls run side by side, `--stage -t` for the tracked files
+  (the mode marks submodules and the tag skip-worktree entries; the list leaves out both a
+  submodule and a skip-worktree file that is not on disk)
+  and `--others --exclude-standard` for the untracked ones. Callers that ask at the same time
+  share one pair of calls (`Repo::files`).
 - Snapshot before a run: `git add -A` and `git write-tree` against a temporary index file
   (`GIT_INDEX_FILE`). This captures the whole working tree, untracked files included, as one tree
   hash, and touches neither the real index nor the working tree.
@@ -412,6 +447,20 @@ edits the file. A file or folder note quotes nothing: the agent reads the path i
 gets no `resource_link`, because agents read a link as a file; the path in the text names it.
 A file or folder that is gone says so under its heading, as lost lines do. The send step lists
 the linked files as `GET /api/run/preview` returns them (`files`).
+
+Between that opening paragraph (with the report's ask) and the first note sits the engineering
+standards block (`src/standards.rs`), on every prompt that writes or judges code: a run of
+notes, each pipeline stage, a review's proposals and judge, a CI fix and a pass over review
+comments; analysis runs get none. It opens `Engineering standards:` and lists rules for the
+run's role (plan, implement, propose, judge, fix CI, and so on), then names the repository's
+own guidance files that exist (`AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `docs/design.md`
+and the like) and its quality-gate configs (`clippy.toml`, `.oxlintrc.json`,
+`.pre-commit-config.yaml`), for the agent to read itself. A repository can add rules of its
+own in `.postil/rules.md`: its first 4 KiB is quoted in a fence under `Project engineering
+rules (.postil/rules.md):`. The file must be a regular file inside the repository, so a link
+out of it or a named pipe is skipped. A follow-up quotes earlier turns without the block
+(`standards::strip_block`), and only from prompts Postil wrote, so an engineer's own text that
+starts the same way is kept.
 
 The paragraph that asks for the author's report (`report::ASK`, shortened above) gives
 its shape in words, never as an example block, which a reply quoting the prompt would hand
@@ -489,8 +538,9 @@ Built in `src/run.rs` and `src/run/log.rs`, with the API the page calls (`src/si
   follow-ups: no snapshot, no report, every tool call but a read refused), and the `undone`
   entry, logged before the end of a read-only run whose edits Postil put back, which becomes
   the run's problem after a restart too. Older logs read as runs that may change files. Run
-  log version 8 adds `analysis: {kind, of, nodes}` to the header of an analysis run
-  (docs/review-assist.md, "An analysis run"), which carries no notes and is read-only, and the
+  log version 8 adds `analysis: {kind, of, nodes, architectureOnly}` to the header of an
+  analysis run (docs/review-assist.md, "An analysis run"; `architectureOnly` marks a forced
+  update and is left out when false), which carries no notes and is read-only, and the
   `noAnalysis` entry, logged with the end of one whose turn ended well and stored nothing,
   which becomes its problem. An analysis run's log is kept when notes are deleted: its
   diagrams name it. Older logs read as no analysis. Run log version 9 adds `remember: {of}`
@@ -694,19 +744,22 @@ patterns.
   worktree by deleting git's record of it, the lock with it, so it never unlocks one. Chosen
   2026-11-25 over locking only while a run is live, which the design said before: that takes
   two git calls per run and a sweep to unlock what a crash left locked, and guards less.
-- **The record** is `<git dir>/postil/threads.json` (version 2), one entry per thread: `id`,
+- **The record** is `<git dir>/postil/threads.json` (version 6), one entry per thread: `id`,
   its first run; `path`, the worktree's absolute path; `branch`; `fork`, the commit it starts
   from; `base`, the branch `HEAD` was on at send; `tip`, the last commit Postil made or found,
   before or after a run; `lastRun`, when its latest run started, in milliseconds since the
   Unix epoch; `skipped`, what the worktree was not given; and `state`: `open`, `evicted`,
   `applied` or `discarded`; and `pullRequest`, once one is opened, with its `url` and `state`
-  (`open`, `merged` or `closed`) as last read; and `mode`, `work` or `read` (an ask's thread,
-  which clones no build folders and cannot be applied, reviewed or opened as a pull request).
-  This is version 4. Version 1 had no `lastRun` and no evicted state, neither 1 nor 2 a pull
-  request, and none before 4 a mode; all are still read, version 1's threads as having run at
-  time 0, every older thread as one that works, and written back as version 4. A change reads
-  the file,
-  changes one thread and writes it whole, under `threads.lock`; a new thread is written
+  (`open`, `merged` or `closed`) as last read, `isDraft` and `lastPushed` (the tip last pushed
+  to it), and `targetRef`, the branch on the remote a push goes to when it is not the thread's
+  own; and `mode`, `work` or `read` (an ask's thread, which clones no build folders and cannot
+  be applied, reviewed or opened as a pull request). Version 1 had no `lastRun` and no evicted
+  state, neither 1 nor 2 a pull request, none before 4 a mode, none before 5 `isDraft` and
+  `lastPushed`, and none before 6 `targetRef`; all are still read, version 1's threads as
+  having run at time 0, every older thread as one that works, and written back as version 6.
+  A change reads the file, changes one thread and writes it whole, under `threads.lock`; one
+  that waits more than 2 s for the lock fails as a conflict (409) and changes nothing. A new
+  thread is written
   before `git worktree add`, so a crash leaves a
   record pointing at whatever was made. Run logs stay append-only, so this file holds what
   changes. A file that cannot be read or parsed is reported and never written over.
@@ -730,16 +783,16 @@ patterns.
   those characters only, with no dash at either end, it is always a name
   `git check-ref-format` accepts. A branch of that name that exists already (two linked
   worktrees of one repository number their runs apart) fails the run with git's message.
-- **Where:** `~/.postil/worktrees/<repo>-<id>/r<n>`, `<id>` the first 8 hex digits of a hash
-  of the repository's canonical path, so two clones with one name stay apart. The record holds
-  the path, so nothing recomputes it. A home folder per tool is what Cursor
-  (`~/.cursor/worktrees`) and Codex (`~/.codex/worktrees`) use. Inside the repository, as
-  Claude Code does, would need a `.gitignore` entry and would put the worktrees in Postil's
-  file list. A repository on another volume than the home folder gets its worktrees in
-  `.postil/worktrees/` at that volume's root, so clones stay on one volume, unless the
-  repository is that volume's root, where the folder would be inside it. Paths are
-  resolved (`/tmp` is `/private/tmp` on macOS): an agent reports the paths the system gives
-  it, and Postil strips the worktree's path from them.
+- **Where:** `~/.postil/worktrees/<repo>-<id>/r<n>`, `<id>` 8 hex digits of a hash of the
+  repository's root path (the low 32 bits of Rust's `DefaultHasher`), so two clones with one
+  name stay apart. The record holds the path, so nothing recomputes it. A home folder per tool
+  is what Cursor (`~/.cursor/worktrees`) and Codex (`~/.codex/worktrees`) use. Inside the
+  repository, as Claude Code does, would need a `.gitignore` entry and would put the worktrees
+  in Postil's file list. A repository on another volume than the home folder gets its worktrees
+  in `.postil/worktrees/` at that volume's root, so clones stay on one volume, unless the
+  repository is that volume's root, where the folder would be inside it. Paths are resolved
+  (`/tmp` is `/private/tmp` on macOS): an agent reports the paths the system gives it, and
+  Postil strips the worktree's path from them.
 - **Making it:** `git worktree add -b <branch> <path> <fork commit>` on the agent's start
   thread, before the agent starts there, with no hooks (`post-checkout` may install or build),
   then `git submodule update --init` when `.gitmodules` exists. When the engineer's checkout
@@ -1058,6 +1111,77 @@ be checked before a run.
 Login is not handled in version 1 of the app: when an agent reports that it needs
 authentication, the run panel says which command to run in a terminal.
 
+### The Hub and Autopilot
+
+The Hub (`src/hub.rs`) lists the open issues and pull requests of every repository the
+engineer monitors, ranked by priority, each with the lane its work would take
+(`src/lane.rs`). Autopilot (`src/autopilot.rs`) can start that work by itself, under rules the
+engineer turns on one by one.
+
+- **What is monitored** is `<config dir>/hub.json`: each repository's path and whether it is
+  selected. A repository's last snapshot of its items is kept in
+  `<git dir>/postil/hub-cache.json` with the time it was taken and the events check's `ETag`,
+  so the Hub shows something at once after a restart. Events (a new issue, a pull request whose
+  checks failed or recovered, one approved, merged or closed) are kept in
+  `<config dir>/hub-events.json`, the newest 200, with what was read.
+- **The sync** runs on a scheduler thread of its own, at the interval the settings give
+  (`autopilot.syncIntervalSecs`, 30 to 3600 s, 120 by default), four repositories at a time.
+  It sleeps exactly until the next repository is due, and wakes early when one is added, a
+  sync is asked for, or the settings change; a wake that comes while it works is kept for its
+  next wait, never lost. Each sync first asks GitHub for the repository's events with the
+  `ETag` it has (`gh api -i`); a `304 Not Modified` skips the issue and pull request lists.
+  That shortcut is taken only within 15 minutes of the last full fetch, and never while a pull
+  request's checks are pending or its mergeability is unknown, which change without an event.
+  A failed sync keeps the last snapshot, says why, and waits 2, 4, 8, then 15 minutes before
+  the next try. A clock moved back counts the repository as due rather than stalling it.
+- **A new snapshot** is compared with the last one, item by item, and the differences become
+  events. The first sync of a repository makes none: everything would be new. A pull request
+  whose checks failed has its failed Actions log fetched in the background, its last 40
+  non-blank lines (at most 2400 bytes) kept with the item for the agent that fixes it.
+- **The rules** (Settings, "Proactive Hub & Autopilot"), all off by default: review a pull
+  request that is opened or updated and not a draft, read-only; plan a P0 or P1 issue, in the
+  Hard lane, stopping at its Plan Gate for the engineer; fix the failing CI of a pull request
+  the signed-in `gh` user wrote, the only rule that pushes; and implement an issue that carries
+  the label the engineer names, in the Easy lane. An item with a label from the ignore list is
+  passed over, and so is a revision a rule has already launched for.
+- **The limits.** At most `maxConcurrentPipelines` (1 to 4, 2 by default) pipelines run at
+  once across every repository, one per repository. A launch while one of its agents has used
+  `quotaPauseThresholdPercent` (10 to 100, 80 by default) of its quota window waits too. A
+  launch that waits is queued, at most 16, and tried again every 30 seconds while any waits;
+  one whose item is gone (closed, merged) or has a new revision by then is dropped, since a new
+  revision is a new event of its own. Autopilot can be paused from the Hub; the sync goes on,
+  and the queue waits until it is resumed. Once the window closes, nothing more is launched.
+- **Where its pipelines run.** In the open project when the item is in it, else in a project
+  kept in the background: opened without a window of its own, with no symbol index. An open
+  with `keepBackground` (`/api/open`) puts a project with a run under way there too, instead
+  of stopping the run, and opening it again takes it back, run and all; the page does not send
+  it yet, and asks to stop the run instead. The background holds 8; past that, an idle one is
+  closed to make room, and a busy one never is, as closing it would stop its runs: the
+  background then holds more. A repository has one runner, whichever way it was opened
+  (`Site::runner_for_repo` and an open are serialized).
+- **What Autopilot did** is kept in `<config dir>/autopilot-history.json`, newest first, at
+  most 200 entries: each launch, skip, deferral or failure, with why. A deferral that repeats
+  the one before it is not written again, so a queued plan retried every 30 seconds does not
+  push the launches out of the history. Notifications (off, high-signal only, or all) batch a
+  sync's events into one macOS notification.
+- **A pipeline's gate and its stops.** Approve, Revise and Retry start the next stage only
+  while the pipeline is still running at that stage: one stopped or discarded meanwhile stays
+  so, and a launch that fails puts the pipeline back only if nothing else changed it. Retry is
+  refused while another pipeline for the same issue or pull request is active, as a start is.
+  Discard stops the pipeline and discards its thread; a stage run under way is asked to stop
+  first, ended if it has not after 3 seconds, and the thread discarded once it has. A pull
+  request review is submitted only for the pipeline that reviewed that pull request.
+- **Where pipelines are kept** is `<git dir>/postil/pipelines.json`, a pull request's diff
+  beside it in `pipelines/<id>.diff`. Every active pipeline is kept, and the newest 200 that
+  finished; older ones are dropped with their diffs as the file is saved (their threads and
+  run logs stay). Two Postil processes on one repository share the file: a save, under its
+  lock, keeps the pipelines the other process started, and its copy of those it runs. A
+  gate, retry or discard on a pipeline the other live process runs is refused (409) and
+  named as that window's to act on: done here, that process's next save would undo it.
+- **Shutting down** waits for a launch under way, then stops the scheduler and every project's
+  runner: no pipeline starts once the window is closing. Pipelines another Postil process runs
+  are left to it.
+
 ### Settings
 
 `~/.config/postil/settings.json` (`src/settings.rs`), edited in the settings dialog: the Settings
@@ -1124,17 +1248,24 @@ cost is cumulative for the session, so a follow-up on a kept agent records its c
 the session had cost before it, and a meter that went down records no cost. Runs before this
 format, and runs whose log is reopened from disk, are not in the ledger.
 
-The account quotas (`src/usage/quota.rs`) are cached for 60 s so window focus events and menu
-opens do not spam provider endpoints. Codex is asked through `codex app-server`, Antigravity
-through `agy -p /usage --output-format json --print-timeout 12s`, and Grok through
-`grok agent stdio` (`_x.ai/billing`, sent only after `initialize` has answered: Grok loads its
-sign-in while it answers, and fails an earlier billing request with "no auth context").
-Claude is asked over HTTPS with the agent's own sign-in: its token from the macOS Keychain item
-Claude Code writes, or `~/.claude/.credentials.json`. The token goes to `/usr/bin/curl` on
-stdin (`--config -`, with `--disable` so no `~/.curlrc` applies), never in its arguments; it is
-never stored, logged, or sent to the page. The endpoint (Anthropic's `api/oauth/usage`) is the
-one Claude Code calls and is not documented, so Anthropic may change it; a probe that fails
-shows why and leaves the rest of the dialog working. Other agents show no quota.
+The account quotas (`src/usage/quota.rs`) are cached for 5 min after a reading and 60 s after an
+error (longer after HTTP 429, backing off to 15 min), so window focus events and menu opens do
+not spam provider endpoints. Codex is asked through `codex app-server`, Antigravity through
+`agy -p /usage --output-format json --print-timeout 12s`, and Grok through `grok agent stdio`
+(`_x.ai/billing`, sent only after `initialize` has answered: Grok loads its sign-in while it
+answers, and fails an earlier billing request with "no auth context"). Claude is asked over
+HTTPS with the agent's own sign-in: its token from the macOS Keychain item Claude Code writes,
+or `~/.claude/.credentials.json`. The token goes to `/usr/bin/curl` on stdin (`--config -`, with
+`--disable` so no `~/.curlrc` applies), never in its arguments; it is never logged or sent to
+the page. When the access token has expired (or the usage call answers 401) and the sign-in has
+a refresh token, Postil refreshes it with Anthropic's OAuth endpoint, as Claude Code would, and
+writes the result back where it read it (the Keychain item or the file): the server may rotate
+the refresh token, and a rotated token kept only in Postil's memory would sign Claude Code out.
+One refresh runs at a time, and each first reads the stored sign-in again, so a token someone
+else refreshed meanwhile is taken rather than the old one spent twice. The endpoint (Anthropic's
+`api/oauth/usage`) is the one Claude Code calls and is not documented, so Anthropic may change
+it; a probe that fails shows why and leaves the rest of the dialog working. Other agents show no
+quota.
 
 ## Dependencies
 
@@ -1403,10 +1534,14 @@ Assumed until someone objects:
    name was free on crates.io and Homebrew that day; trademarks and domains were not checked.
 7. **Projects.** One window, switchable: opening another project replaces the current one,
    rather than a window per project, chosen 2026-11-22. One repository per process keeps the
-   notes lock and the git calls simple. Only git repositories open; a plain folder is offered
+   notes lock and the git calls simple. Opening another during a run asks first (409), to stop
+   it. Only git repositories open; a plain folder is offered
    `git init`, because snapshots and diffs (milestone 4) need git. Decided 2026-11-22. The
    recent list is the app's own convenience, so an unreadable `recent.json` counts as empty
-   and is replaced, unlike `review.json`.
+   and is replaced, unlike `review.json`. The same holds for every such file (the layout, the
+   open folders, the Hub's files, Autopilot's history, the pipelines): one that is read but
+   cannot be parsed is first copied to `<file>.unreadable` beside it, so the save that
+   replaces it loses nothing for good.
 8. **Threads in worktrees.** Each thread runs in a worktree on a branch of its own, with an
    agent of its own. Apply, Discard, or a merged or closed pull request ends it, and its
    worktree is freed at once; its branch goes with its last note (section "Worktrees").
@@ -1415,13 +1550,13 @@ Assumed until someone objects:
    repository (a `.gitignore` entry, and they would show in the file list), `git apply
    --3way` (it stages into the engineer's index), and queueing sends beyond the agent cap
    (it would hold the request thread). Pull requests need `gh`, installed and signed in.
-9. **Account quotas with the agents' own sign-in.** The Usage dialog reads the token Claude
-   Code already stored (and, until Gemini moved to `agy` on 2026-11-26, the Gemini CLI's),
-   read-only, and calls the provider's quota endpoint with it, only while the dialog is open
-   (section "Usage"). Decided by the owner 2026-11-25,
-   in the review of #57, over dropping live quotas (the ledger only) and probing Codex only.
-   Accepted: the endpoints are undocumented and may change, and this is the one place Postil
-   reaches the network or another tool's credentials.
+9. **Account quotas with the agents' own sign-in.** The Usage dialog reads the token Claude Code
+   already stored (and, until Gemini moved to `agy` on 2026-11-26, the Gemini CLI's), writing it
+   back only after refreshing an expired token (see "Usage"), and calls the provider's quota
+   endpoint with it, only while the dialog is open (section "Usage"). Decided by the owner
+   2026-11-25, in the review of #57, over dropping live quotas (the ledger only) and probing
+   Codex only. Accepted: the endpoints are undocumented and may change, and this is the one
+   place Postil reaches the network or another tool's credentials.
 
 ## Sources
 
