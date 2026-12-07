@@ -2021,6 +2021,19 @@ mod tests {
             new_cut,
             "first\nsame\nsame\nsame\n… (19998 lines as before)\n"
         );
+        // Lines both ends could claim are claimed once: a line added to a run of the same line.
+        let same = "x\n".repeat(40_000);
+        let (old_cut, new_cut) = capped_diff(Some(same.clone()), format!("{same}x\n"));
+        assert_eq!(old_cut.unwrap(), "… (39997 lines as before)\nx\nx\nx\n");
+        assert_eq!(new_cut, "… (39997 lines as before)\nx\nx\nx\nx\n");
+        // Sides under the cap are kept whole, however much they share.
+        let shared = "same\n".repeat(10);
+        let (old_cut, new_cut) = capped_diff(
+            Some(format!("{shared}a\n{shared}")),
+            format!("{shared}b\n{shared}"),
+        );
+        assert_eq!(old_cut.unwrap(), format!("{shared}a\n{shared}"));
+        assert_eq!(new_cut, format!("{shared}b\n{shared}"));
         // Sides under the cap are kept whole, and a new file is cut as any output.
         let (old_cut, new_cut) = capped_diff(Some("a\n".to_owned()), "b\n".to_owned());
         assert_eq!((old_cut.as_deref(), new_cut.as_str()), (Some("a\n"), "b\n"));
