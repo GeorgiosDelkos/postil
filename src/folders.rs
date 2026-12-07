@@ -23,8 +23,9 @@ use crate::files::{Stored, is_newer_version, load_versioned, save_json_relaxed};
 /// The format version this build reads and writes.
 const VERSION: u32 = 1;
 
-/// The open folders, as `GET /api/folders` gives them and `PUT /api/folders` takes them: paths
-/// relative to the repository root, as the file list names them.
+/// The open folders, as `GET /api/folders` gives them: paths relative to the repository root,
+/// as the file list names them. `PUT /api/folders` takes them with their project's root
+/// ([`SaveFolders`]).
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 #[serde(deny_unknown_fields)]

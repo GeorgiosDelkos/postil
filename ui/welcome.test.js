@@ -196,6 +196,26 @@ test("an answer held back by a draft to save first gives the buttons back", asyn
   assert.deepEqual(page.sent[1].body, { path: "/work/other", stop: true, keepBackground: false });
 });
 
+test("a note begun while the save is waited for holds the open back", async () => {
+  let draft = false;
+  let saved;
+  const page = setUp([{ status: 200 }]);
+  const welcome = await screen({
+    guardDraft: () => draft,
+    beforeSwitch: () => new Promise((resolve) => (saved = resolve)),
+  });
+  const opening = welcome.requestProject("api/open", "/work/other");
+  draft = true;
+  saved();
+  assert.equal(await opening, false);
+  assert.deepEqual(page.sent, [], "the open never went out");
+  assert.equal(page.reloads(), 0, "the draft is not reloaded away");
+  draft = false;
+  const again = welcome.requestProject("api/open", "/work/other");
+  saved();
+  assert.equal(await again, true, "nothing else is left switching");
+});
+
 test("a question hidden for a draft comes back with the screen, and a failed answer drops it", async () => {
   const page = setUp([{ status: 409 }, new Error("offline")]);
   let dropped = 0;

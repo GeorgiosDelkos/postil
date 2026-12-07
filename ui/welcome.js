@@ -51,6 +51,12 @@ export function welcomeScreen({
     let response;
     try {
       await settledOrLate(beforeSwitch());
+      // The page answered while the save was waited for: a note begun meanwhile would be lost
+      // by the reload, so it is asked about again before the open goes out.
+      if (guardDraft("opening another project")) {
+        state.switching = false;
+        return false;
+      }
       const body = JSON.stringify({ path, stop, keepBackground });
       response = await fetch(route, { method: "POST", body });
     } catch (error) {

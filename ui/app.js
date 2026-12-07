@@ -504,6 +504,8 @@ const hub = hubView({
       await focusPipelineInCurrentRepo(pipelineId, runId);
       return;
     }
+    // A draft refuses the open before the question standing is dropped for it.
+    if (guardDraft("opening another project")) return;
     welcome.dropQuestion();
     sessionStorage.setItem(PENDING_PIPELINE_KEY, JSON.stringify({ repoPath, pipelineId, runId }));
     hideHub();
@@ -523,6 +525,7 @@ const hub = hubView({
       await startLaneInCurrentRepo(lanePayload);
       return;
     }
+    if (guardDraft("opening another project")) return;
     welcome.dropQuestion();
     sessionStorage.setItem(PENDING_LANE_KEY, JSON.stringify({ repoPath, lanePayload }));
     hideHub();
@@ -794,6 +797,9 @@ function hideReviews() {
 }
 
 async function openWorkspaceFromHub({ openMap = false, targetView = null } = {}) {
+  // Refused while a project opens, as the Hub's other requests are: the views it shows read
+  // from a server that may have opened the next project by then.
+  if (welcome.refuseWhileOpening()) return;
   if (state.projectOpen) {
     hideHub();
     if (targetView === "runs") {
@@ -810,7 +816,7 @@ async function openWorkspaceFromHub({ openMap = false, targetView = null } = {})
   }
   const repoPath = hub.preferredRepoPath();
   if (repoPath) {
-    if (welcome.refuseWhileOpening()) return;
+    if (guardDraft("opening another project")) return;
     welcome.dropQuestion();
     const pending = targetView ?? (openMap ? "map" : null);
     if (pending)
