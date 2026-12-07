@@ -1080,6 +1080,9 @@ export function reviewsView({
         error: null,
         detail: null,
         draftComments: [],
+        // Whether `draftComments` holds the saved ones: the detail makes this state before
+        // the diff is ever opened, and the post must not take its empty list for them.
+        draftsLoaded: false,
         composer: null, // `{ path, line, side, text }`
       };
       ui.prDiffs.set(number, st);
@@ -1111,6 +1114,7 @@ export function reviewsView({
         const saved = await savedDraftComments(draftRes);
         st.detail = await diffRes.json();
         st.draftComments = saved;
+        st.draftsLoaded = true;
       } catch (error) {
         st.error = String(error?.message ?? error);
       } finally {
@@ -1244,18 +1248,15 @@ export function reviewsView({
         generalFindings.push(`- **${finding.id}**: ${body}`);
       }
     }
-    let diffState = ui.prDiffs.get(pr.number);
-    if (!diffState) {
+    const diffState = prDiffStateFor(pr.number);
+    if (!diffState.draftsLoaded) {
       // The saved manual diff comments go with the review though the diff was never opened.
       // Not read, the review is not posted: it would go without them.
       const res = await fetch(`api/pr/draft-comments?number=${encodeURIComponent(pr.number)}`);
-      const saved = await savedDraftComments(res);
-      if (saved.length > 0) {
-        diffState = prDiffStateFor(pr.number);
-        diffState.draftComments = saved;
-      }
+      diffState.draftComments = await savedDraftComments(res);
+      diffState.draftsLoaded = true;
     }
-    const sent = [...(diffState?.draftComments ?? [])];
+    const sent = [...diffState.draftComments];
     for (const c of sent) {
       comments.push({
         path: c.path,
@@ -1507,6 +1508,7 @@ export function reviewsView({
         : null,
       submitting,
       submitError,
+      ui.prPostedUnrecorded.has(pr.id),
     ]);
     if (sig === ui.detailDigest) return;
     ui.detailDigest = sig;

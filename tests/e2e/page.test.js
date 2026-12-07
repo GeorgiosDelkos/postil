@@ -3149,3 +3149,87 @@ test("a click whose button a redraw replaced between press and release still lan
   await page.mouse.up();
   assert.deepEqual(await clicks(), []);
 });
+
+// A pull request review pipeline, finished, as `api/pipelines` lists one.
+const PR_REVIEW = {
+  id: "R-pr",
+  lane: "easy",
+  kind: "pullRequest",
+  number: 7,
+  title: "Make a say b",
+  humanGate: false,
+  useMemory: false,
+  status: "completed",
+  currentStage: 0,
+  stages: [],
+  findings: [{ id: "F1", severity: "medium", text: "Needs a test.", path: "src/a.rs", line: 1 }],
+  createdAt: 1,
+};
+
+test("a review the server posted but could not record is not offered to be posted again", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const posts = [];
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [PR_REVIEW] }));
+  // A comment saved on the diff goes with the review, though the diff was never opened.
+  const saved = [{ path: "src/a.rs", line: 1, side: "RIGHT", body: "Saved on the diff." }];
+  await page.route(/api\/pr\/draft-comments/, (route) =>
+    route.request().method() === "GET"
+      ? route.fulfill({ json: saved })
+      : route.fulfill({ status: 204 }),
+  );
+  await page.route("**/api/pr/submit-review", (route) => {
+    posts.push(JSON.parse(route.request().postData()));
+    return route.fulfill({
+      status: 500,
+      contentType: "text/plain",
+      body:
+        "the review was posted to PR #7, but Postil could not record it in " +
+        ".git/postil/pipelines.json: it is on GitHub, so do not send it again",
+    });
+  });
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#toggle-reviews").click();
+  await page.locator("#reviews-view").getByText("PR #7").first().click();
+  const post = page.locator("#reviews-view button", { hasText: "Post Review to PR #7" });
+  await post.click();
+
+  const posted = page.locator("#reviews-view button", { hasText: "Posted to PR #7" });
+  await posted.waitFor();
+  assert.equal(await posted.isDisabled(), true);
+  await page.locator("#reviews-view").getByText("do not send it again").waitFor();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].number, 7);
+  assert.ok(
+    posts[0].comments.some((c) => c.body === "Saved on the diff."),
+    JSON.stringify(posts[0].comments),
+  );
+  // A click on it posts nothing.
+  await posted.click({ force: true });
+  assert.equal(posts.length, 1);
+});
+
+test("saved diff comments that cannot be read stop the review from being posted without them", async (t) => {
+  const { page } = await openProject(t, "plain");
+  let posts = 0;
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [PR_REVIEW] }));
+  await page.route(/api\/pr\/draft-comments/, (route) =>
+    route.fulfill({ status: 500, contentType: "text/plain", body: "disk on fire" }),
+  );
+  await page.route("**/api/pr/submit-review", (route) => {
+    posts += 1;
+    return route.fulfill({ json: { inlinePosted: 1, foldedIntoBody: 0 } });
+  });
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#toggle-reviews").click();
+  await page.locator("#reviews-view").getByText("PR #7").first().click();
+  await page.locator("#reviews-view button", { hasText: "Post Review to PR #7" }).click();
+  await page
+    .locator("#reviews-view")
+    .getByText("The saved diff comments could not be read: disk on fire")
+    .waitFor();
+  assert.equal(posts, 0);
+  // Post is offered again: nothing went to GitHub.
+  await page.locator("#reviews-view button", { hasText: "Post Review to PR #7" }).waitFor();
+});
