@@ -314,6 +314,13 @@ fn a_pr_review_reviews_the_pr_s_head_and_submits_through_gh() {
     });
     let (status, body) = post(&site, SUBMIT_REVIEW, &review.to_string());
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("is not a review of PR #13"), "{body}");
+    // One no longer kept (pruned once finished) is said to be gone.
+    let mut pruned = review.clone();
+    pruned["pipeline"] = serde_json::json!("R-gone");
+    let (status, body) = post(&site, SUBMIT_REVIEW, &pruned.to_string());
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(body.contains("there is no pipeline \"R-gone\""), "{body}");
     assert!(
         !fs::read_to_string(gh.join("calls"))
             .unwrap()

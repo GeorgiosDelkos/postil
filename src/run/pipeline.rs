@@ -350,8 +350,9 @@ const OWNER_LOCK_TRIES: usize = 10;
 const OWNER_LOCK_RETRY: Duration = Duration::from_millis(5);
 
 /// This process's owner lock for the pipelines in `file` ([`owner_lock_file`]), held until it
-/// is dropped, which removes it. `None` when it cannot be taken: pipelines this process starts
-/// then read as interrupted to other windows, which is the safe side.
+/// is dropped, which removes it. `None` when it cannot be taken: this process then starts no
+/// pipeline ([`Runner::claim_owner`]), as one it ran would read as interrupted to other windows,
+/// which could resume or stop it under it.
 pub(super) fn hold_owner_lock(file: &Path) -> Option<OwnerLock> {
     use std::os::unix::fs::MetadataExt;
     let path = owner_lock_file(file, std::process::id());
@@ -837,12 +838,24 @@ impl Runner {
     /// This process's pid as the owner of a pipeline it runs, taking its owner lock first
     /// when it holds none yet ([`shared_owner_lock`]). A lock that could not be taken is asked
     /// for again next time, not given up on for the runner's life.
-    fn claim_owner(&self) -> u32 {
+    ///
+    /// # Errors
+    ///
+    /// [`Error::PipelineConflict`] when the lock cannot be taken: without it, the pid stamped
+    /// on the pipeline would tell other windows its owner is gone ([`other_owner_alive`]).
+    fn claim_owner(&self) -> Result<u32> {
         let mut owner = lock(&self.owner);
         if owner.is_none() {
             *owner = shared_owner_lock(&self.repo.pipelines_file());
         }
-        std::process::id()
+        if owner.is_none() {
+            return Err(Error::PipelineConflict(
+                "this window could not mark its pipelines as its own (its lock under \
+                 .git/postil/owners could not be taken): try again"
+                    .to_owned(),
+            ));
+        }
+        Ok(std::process::id())
     }
 
     /// Lists every pipeline for this repository, newest first.
@@ -1224,7 +1237,7 @@ impl Runner {
             history_run_ids: Vec::new(),
             pr_review_submitted: None,
             writable_pr,
-            owner_pid: Some(self.claim_owner()),
+            owner_pid: Some(self.claim_owner()?),
             created_at: now_secs(),
         };
 
@@ -1360,11 +1373,12 @@ impl Runner {
                     pipeline.id
                 )));
             }
+            let owner = self.claim_owner()?;
             let prior = pipeline.clone();
             pipeline.accepted_proposals = request.accepted_proposals;
             pipeline.extra_instructions = request.extra_instructions;
             pipeline.status = PipelineStatus::Running;
-            pipeline.owner_pid = Some(self.claim_owner());
+            pipeline.owner_pid = Some(owner);
             // Saturating: `current_stage` comes from a file, which may hold anything.
             let next = pipeline.current_stage.saturating_add(1);
             if next >= pipeline.stages.len() {
@@ -1424,9 +1438,10 @@ impl Runner {
                     pipeline.id
                 )));
             }
+            let owner = self.claim_owner()?;
             let prior = pipeline.clone();
             pipeline.status = PipelineStatus::Running;
-            pipeline.owner_pid = Some(self.claim_owner());
+            pipeline.owner_pid = Some(owner);
             pipeline.current_stage = 0;
             pipeline.plan = None;
             pipeline.plan_reply = None;
@@ -1518,6 +1533,7 @@ impl Runner {
                     pipeline.id
                 )));
             }
+            let owner = self.claim_owner()?;
             let prior = pipeline.clone();
             let stage_idx = pipeline
                 .stages
@@ -1534,7 +1550,7 @@ impl Runner {
             pipeline.stages[stage_idx].error = None;
             pipeline.current_stage = stage_idx;
             pipeline.status = PipelineStatus::Running;
-            pipeline.owner_pid = Some(self.claim_owner());
+            pipeline.owner_pid = Some(owner);
             save_pipelines(&self.repo.pipelines_file(), &mut map);
             (prior, stage_idx)
         };
@@ -1565,8 +1581,12 @@ impl Runner {
             None => (None, None),
             Some(pid) => {
                 let map = lock(&self.pipelines);
+                // One no longer kept (finished, and pruned past the newest 200) is said to be
+                // gone, not to be another PR's review.
                 let pipeline = map
                     .get(pid)
+                    .ok_or_else(|| Error::NoSuchPipeline { id: pid.to_owned() })?;
+                let pipeline = Some(pipeline)
                     .filter(|p| p.kind == WorkKind::PullRequest && p.number == request.number)
                     .ok_or_else(|| {
                         Error::BadRequest(format!(
@@ -2586,14 +2606,17 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let blocker = fs::File::create(&path).unwrap();
         blocker.try_lock().unwrap();
-        first.claim_owner();
+        // Refused, rather than a pid stamped that other windows would read as gone.
+        assert!(matches!(
+            first.claim_owner(),
+            Err(Error::PipelineConflict(_))
+        ));
         assert!(held(&first).is_none());
         drop(blocker);
         // A child another test forks meanwhile may hold the dropped lock until it execs, so
         // the claim is asked for again, as the runner itself does, until it is free.
         for _ in 0..100 {
-            first.claim_owner();
-            if held(&first).is_some() {
+            if first.claim_owner().is_ok() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -2608,7 +2631,7 @@ mod tests {
             None,
             None,
         );
-        second.claim_owner();
+        second.claim_owner().unwrap();
         assert!(Arc::ptr_eq(&held(&first).unwrap(), &held(&second).unwrap()));
         drop(first);
         assert!(path.exists(), "the second runner still holds it");
@@ -3020,7 +3043,7 @@ mod tests {
             runner.pipeline("R1").unwrap().status,
             PipelineStatus::Failed
         );
-        assert_eq!(runner.claim_owner(), std::process::id());
+        assert_eq!(runner.claim_owner().unwrap(), std::process::id());
     }
 
     #[test]
@@ -3195,13 +3218,18 @@ mod tests {
                 comments: Vec::new(),
             })
         };
-        for (pipeline, number) in [(Some("R1"), 7), (Some("R2"), 8), (Some("R9"), 7)] {
+        for (pipeline, number) in [(Some("R1"), 7), (Some("R2"), 8)] {
             let error = submit(pipeline, number).unwrap_err();
             assert!(
                 matches!(error, Error::BadRequest(_)),
                 "{pipeline:?}: {error}"
             );
         }
+        // One not kept (pruned once finished) is said to be gone, not another PR's.
+        assert!(matches!(
+            submit(Some("R9"), 7),
+            Err(Error::NoSuchPipeline { id }) if id == "R9"
+        ));
         // The right one, or none, goes on to `gh`, which this runner's search path lacks.
         assert!(matches!(submit(Some("R2"), 7), Err(Error::NoGh)));
         assert!(matches!(submit(None, 8), Err(Error::NoGh)));

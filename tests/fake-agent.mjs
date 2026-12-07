@@ -776,6 +776,16 @@ async function prompt(id, params) {
       say("still working");
       return send({ id, result: { stopReason: "end_turn" } });
     }
+    case "null-id-after-turn-end":
+      if (prompts === 1) {
+        // A request still open when the turn ends, which the app answers `cancelled`.
+        permission("t1");
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
+      // The error answers that `cancelled`, though the agent reads the next prompt first.
+      send({ id: null, error: { code: -32700, message: "Parse error" } });
+      say("still working");
+      return send({ id, result: { stopReason: "end_turn" } });
     case "exit-mid-turn":
       process.stderr.write("panicked at the model\n");
       return process.exit(1);

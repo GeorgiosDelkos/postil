@@ -1141,7 +1141,10 @@ engineer turns on one by one.
   That shortcut is taken only within 15 minutes of the last full fetch, and never while a pull
   request's checks are pending or its mergeability is unknown, which change without an event.
   A failed sync keeps the last snapshot, says why, and waits 2, 4, 8, then 15 minutes before
-  the next try. A clock moved back counts the repository as due rather than stalling it.
+  the next try. A clock moved back counts the repository as due rather than stalling it. An
+  issue created from the Hub shows at once, and is kept in the list until a full fetch lists
+  it, or for 5 minutes: a sync already under way, or GitHub's list lagging behind, would drop
+  it otherwise. Left out past that, it is taken as closed.
 - **A new snapshot** is compared with the last one, item by item, and the differences become
   events. The first sync of a repository makes none: everything would be new. A pull request
   whose checks failed has its failed Actions log fetched in the background, its last 40
@@ -1152,16 +1155,17 @@ engineer turns on one by one.
   the signed-in `gh` user wrote, the only rule that pushes; and implement an issue that carries
   the label the engineer names, in the Easy lane. An item with a label from the ignore list is
   passed over, and so is a revision a rule has already launched for.
-- **The limits.** At most `maxConcurrentPipelines` (1 to 4, 2 by default) pipelines run at
-  once across every repository, one per repository. A launch while one of its agents has used
+- **The limits.** At most `maxConcurrentPipelines` (1 to 4, 2 by default) pipelines run at once
+  across every repository, one per repository. A launch while one of its agents has used
   `quotaPauseThresholdPercent` (10 to 100, 80 by default) of its quota window waits too. A
-  launch that waits is queued, at most 16, and tried again every 30 seconds while any waits.
-  One is dropped once its item is gone (closed, merged), carries a label from the ignore list,
-  or no longer calls for it: a review once the PR has a new commit (which plans its own) or is
-  a draft again, a CI fix once the commit changed or the checks pass, an issue's plan once the
-  rule no longer picks the issue. A comment or a label alone drops nothing, as no new event
-  would plan the work again. Autopilot can be paused from the Hub; the sync goes on, and the
-  queue waits until it is resumed. Once the window closes, nothing more is launched.
+  launch that waits is queued, at most 16, and tried again every 30 seconds while any waits. One
+  is dropped once its repository is no longer monitored, its item is gone (closed, merged),
+  carries a label from the ignore list, or no longer calls for it: a review once the PR has a
+  new commit (which plans its own) or is a draft again, a CI fix once the commit changed or the
+  checks pass, an issue's plan once the rule no longer picks the issue. A comment or a label
+  alone drops nothing, as no new event would plan the work again. Autopilot can be paused from
+  the Hub; the sync goes on, and the queue waits until it is resumed. Once the window closes,
+  nothing more is launched.
 - **Where its pipelines run.** In the open project when the item is in it, else in a project
   kept in the background: opened without a window of its own, with no symbol index. A project
   the engineer switches away from during a run, choosing to keep it running, goes there too
@@ -1169,11 +1173,11 @@ engineer turns on one by one.
   background holds 8; past that, an idle one is closed to make room, and a busy one never is, as
   closing it would stop its runs: the background then holds more. A repository has one runner,
   whichever way it was opened (`Site::runner_for_repo` and an open are serialized).
-- **What Autopilot did** is kept in `<config dir>/autopilot-history.json`, newest first, at
-  most 200 entries: each launch, skip, deferral or failure, with why. A deferral that repeats
-  the one before it is not written again, so a queued plan retried every 30 seconds does not
-  push the launches out of the history. Notifications (off, high-signal only, or all) batch a
-  sync's events into one macOS notification.
+- **What Autopilot did** is kept in `<config dir>/autopilot-history.json`, newest first, at most
+  200 entries: each launch, skip, deferral, dropped plan or failure, with why. A deferral that
+  repeats the one before it is not written again, so a queued plan retried every 30 seconds does
+  not push the launches out of the history. Notifications (off, high-signal only, or all) batch
+  a sync's events into one macOS notification.
 - **A pipeline's gate and its stops.** Approve, Revise and Retry start the next stage only
   while the pipeline is still running at that stage: one stopped or discarded meanwhile stays
   so, and a launch that fails puts the pipeline back only if nothing else changed it. Retry is
@@ -1192,10 +1196,11 @@ engineer turns on one by one.
   save drops (one whose start failed) is not put back; one it does not hold is kept, whether
   another process or another runner of this one started it. Every runner of one process shares
   one owner lock (`owners/<pid>.lock`), held while any of them lives and taken only once its
-  path still names the file locked (a window that finds a lock file free removes it); a claim
-  that fails is tried again on the next start. A gate, retry or discard on a pipeline the other
-  live process runs is refused (409) and named as that window's to act on: done here, that
-  process's next save would undo it.
+  path still names the file locked (a window that finds a lock file free removes it). A start
+  whose claim fails is refused (409) rather than run with a pid other windows would read as
+  gone, and the claim is tried again on the next start. A gate, retry, discard or review
+  submission on a pipeline the other live process runs is refused (409) and named as that
+  window's to act on: done here, that process's next save would undo it.
 - **Shutting down** waits for a launch under way, then stops the scheduler and every project's
   runner: no pipeline starts once the window is closing. Pipelines another Postil process runs
   are left to it.

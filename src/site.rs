@@ -1467,14 +1467,32 @@ impl Site {
         let mut changed = false;
         for entry in pending {
             // The queue holds the item as it was when deferred. Launch on what the Hub holds
-            // now, and drop a plan whose item is gone (closed, merged) or no longer calls for
-            // it ([`autopilot::pending_still_applies`]).
-            let item = if self.hub.has_snapshot(&entry.item.repo_path) {
+            // now, and drop a plan whose repository is no longer monitored, or whose item is
+            // gone (closed, merged) or no longer calls for it
+            // ([`autopilot::pending_still_applies`]). A drop is recorded, so the history does
+            // not end on a deferral that will never launch.
+            let drop_plan = |detail: &str| {
+                self.autopilot.record(
+                    &entry.item,
+                    AutopilotRecord {
+                        rule: entry.plan.rule,
+                        outcome: AutopilotOutcome::DroppedPending,
+                        detail: detail.to_owned(),
+                        pipeline_id: None,
+                    },
+                );
+            };
+            let item = if !self.hub.is_monitored(&entry.item.repo_path) {
+                drop_plan("Dropped: the repository is no longer monitored");
+                changed = true;
+                continue;
+            } else if self.hub.has_snapshot(&entry.item.repo_path) {
                 let current = self
                     .hub
                     .find_item(&entry.item.repo_path, entry.item.kind, entry.item.number)
                     .filter(|now| autopilot::pending_still_applies(&entry, now, ap));
                 let Some(current) = current else {
+                    drop_plan("Dropped: the item is gone or no longer calls for this");
                     changed = true;
                     continue;
                 };

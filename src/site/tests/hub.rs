@@ -778,6 +778,9 @@ fn draining_drops_a_deferred_item_that_is_gone_or_has_moved_on() {
     let repo_b = TempRepo::new("autopilot-drain-bg");
     repo_b.write("b.txt", "background repo\n");
     repo_b.commit();
+    let repo_c = TempRepo::new("autopilot-drain-gone");
+    repo_c.write("c.txt", "a repository no longer monitored\n");
+    repo_c.commit();
 
     let (site, _nudges) = run_site(&repo_a, "writes");
     enable_autopilot(&site, &[]);
@@ -786,19 +789,26 @@ fn draining_drops_a_deferred_item_that_is_gone_or_has_moved_on() {
     let running = sample_auto_issue(&bg_path, 201, "Fix typo in tooltip");
     let edited = sample_auto_issue(&bg_path, 202, "Fix typo in readme");
     let closed = sample_auto_issue(&bg_path, 203, "Fix typo in changelog");
+    let gone_path = repo_c.root.to_string_lossy().into_owned();
+    let unmonitored = sample_auto_issue(&gone_path, 204, "Fix typo in notes");
     let events = vec![
         sample_opened_event("ev-201", &running),
         sample_opened_event("ev-202", &edited),
         sample_opened_event("ev-203", &closed),
+        sample_opened_event("ev-204", &unmonitored),
     ];
-    site.process_autopilot_events(&events, &[running.clone(), edited.clone(), closed]);
-    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 2);
+    site.process_autopilot_events(
+        &events,
+        &[running.clone(), edited.clone(), closed, unmonitored],
+    );
+    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 3);
 
     let runner_b = site.runner_for_repo(&repo_b.root).unwrap();
     wait_until_completed(&runner_b, 201);
 
     // The Hub has synced since: #202 lost the label that planned it (edited, a new revision)
-    // and #203 was closed. Neither launches, though the cap has room again.
+    // and #203 was closed; #204's repository is not monitored (removed from the Hub, say).
+    // None launches, though the cap has room again, and each drop is recorded.
     let mut edited_now = edited;
     edited_now.revision = format!("{}-edited", edited_now.revision);
     edited_now.labels.retain(|label| label != "postil:auto");
@@ -815,7 +825,23 @@ fn draining_drops_a_deferred_item_that_is_gone_or_has_moved_on() {
             .any(|e| e["outcome"] == "launched" && e["number"] != 201),
         "only #201 launched: {view}"
     );
+    for number in [202, 203, 204] {
+        assert!(
+            view["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["number"] == number && e["outcome"] == "droppedPending"),
+            "#{number}'s drop is recorded: {view}"
+        );
+    }
     assert_eq!(runner_b.pipelines().len(), 1);
+    assert!(
+        site.runner_for_repo(&repo_c.root)
+            .unwrap()
+            .pipelines()
+            .is_empty()
+    );
 }
 
 #[test]

@@ -604,6 +604,10 @@ impl std::fmt::Debug for Shared {
 /// The requests in flight in both directions. One lock: every change is a few map
 /// operations, and nothing is called while it is held.
 #[derive(Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent flags, each set and read on its own under the one lock"
+)]
 struct State {
     /// The id of the app's next request.
     next_id: u64,
@@ -620,8 +624,13 @@ struct State {
     requests: BTreeMap<usize, Open>,
     /// What the last message written to the agent was: an error that names no request
     /// (JSON-RPC's answer to a message it could not read) is the prompt's only after the
-    /// prompt. After a cancel or an answer to the agent's request, it may be theirs.
+    /// prompt, and only a prompt written with nothing unanswered before it. After a cancel or
+    /// an answer to the agent's request, it may be theirs, even once the next prompt is out:
+    /// the agent may read that prompt before it says it could not read what came first.
     last_written: Written,
+    /// Whether a message that gets no answer (a reply to the agent's request, a cancel) was
+    /// written since the last turn ended: the next prompt then does not stand alone.
+    unanswered_since_turn: bool,
     /// Set by [`Agent::cancel`] until the turn ends: requests that arrive meanwhile are
     /// answered `cancelled` at once.
     cancelling: bool,
@@ -765,7 +774,7 @@ impl Process {
     ) -> Result<R> {
         let (sender, receiver) = mpsc::sync_channel(1);
         let id = self.state().register(sender).ok_or_else(|| self.exited())?;
-        self.send(&request(id, method, params))?;
+        self.send_line(&request(id, method, params), Line::Request)?;
         match receiver.recv_timeout(timeout) {
             Ok(Ok(result)) => serde_json::from_value(result).map_err(|error| {
                 Error::AgentProtocol(format!("unreadable reply to {method}: {error}"))
@@ -787,26 +796,25 @@ impl Process {
         }
     }
 
-    /// Queues one message for the writer thread.
+    /// Queues one message that gets no answer (a reply to the agent, a notification) for the
+    /// writer thread.
     fn send(&self, line: &str) -> Result<()> {
-        if self.state().gone {
-            return Err(self.exited());
-        }
-        self.queue(Outgoing {
-            line: line.to_owned(),
-            prompt: false,
-        })
+        self.send_line(line, Line::Unanswered)
     }
 
     /// Queues a turn's prompt: unlike any other message, it leaves an answer that names no
     /// request attributable to the turn ([`State::last_written`]).
     fn send_prompt(&self, line: &str) -> Result<()> {
+        self.send_line(line, Line::Prompt)
+    }
+
+    fn send_line(&self, line: &str, kind: Line) -> Result<()> {
         if self.state().gone {
             return Err(self.exited());
         }
         self.queue(Outgoing {
             line: line.to_owned(),
-            prompt: true,
+            kind,
         })
     }
 
@@ -854,18 +862,29 @@ enum Written {
     Other,
 }
 
-/// A message for the writer thread, and whether it is a turn's prompt.
+/// What a line written to the agent is, as [`State::last_written`] needs to know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Line {
+    /// A turn's prompt.
+    Prompt,
+    /// One of the app's other requests, which the agent answers by its id.
+    Request,
+    /// A message that gets no answer: a reply to the agent's request, or a notification.
+    Unanswered,
+}
+
+/// A message for the writer thread, and what it is.
 #[derive(Debug)]
 struct Outgoing {
     line: String,
-    prompt: bool,
+    kind: Line,
 }
 
 impl From<String> for Outgoing {
     fn from(line: String) -> Self {
         Self {
             line,
-            prompt: false,
+            kind: Line::Unanswered,
         }
     }
 }
@@ -996,6 +1015,7 @@ impl<F: FnMut(Event)> Reader<F> {
             if state.turn == Some(id) {
                 state.turn = None;
                 state.cancelling = false;
+                state.unanswered_since_turn = false;
                 Some(Addressee::Turn(std::mem::take(&mut state.requests)))
             } else {
                 state.waiters.remove(&id).map(Addressee::Caller)
@@ -1240,13 +1260,19 @@ struct Writer {
 
 impl Writer {
     fn run(self, mut stdin: ChildStdin, lines: &Receiver<Outgoing>) {
-        for Outgoing { line, prompt } in lines {
+        for Outgoing { line, kind } in lines {
             // Before the write: the agent cannot answer a message it has not been sent.
-            lock(&self.shared.state).last_written = if prompt {
-                Written::Prompt
-            } else {
-                Written::Other
-            };
+            {
+                let mut state = lock(&self.shared.state);
+                state.last_written = match kind {
+                    Line::Prompt if !state.unanswered_since_turn => Written::Prompt,
+                    Line::Prompt | Line::Request => Written::Other,
+                    Line::Unanswered => {
+                        state.unanswered_since_turn = true;
+                        Written::Other
+                    }
+                };
+            }
             let written = stdin
                 .write_all(line.as_bytes())
                 .and_then(|()| stdin.write_all(b"\n"))
@@ -1696,6 +1722,33 @@ mod tests {
         };
         agent.answer_permission(request.number, "once").unwrap();
         // The error may answer the app's answer, not the prompt: reported, and the turn goes on.
+        let Event::Unreadable(what) = next(&events) else {
+            panic!("expected the error reported as unreadable");
+        };
+        assert!(what.starts_with("an error answering no request"), "{what}");
+        assert_eq!(said(&events), "still working");
+        assert!(matches!(
+            next(&events),
+            Event::TurnEnded(TurnEnd::Stopped { .. })
+        ));
+    }
+
+    #[test]
+    fn an_error_with_a_null_id_after_a_turn_end_cancel_leaves_the_next_turn_running() {
+        let (agent, events) = start("null-id-after-turn-end").unwrap();
+        agent.prompt(&[text("x")]).unwrap();
+        said(&events);
+        said(&events);
+        assert!(matches!(next(&events), Event::Permission(_)));
+        assert!(matches!(
+            next(&events),
+            Event::TurnEnded(TurnEnd::Stopped { .. })
+        ));
+        // The turn's end answered the open request `cancelled`, a line that gets no answer:
+        // the next prompt does not stand alone, so the error may be that line's.
+        agent.prompt(&[text("y")]).unwrap();
+        said(&events);
+        said(&events);
         let Event::Unreadable(what) = next(&events) else {
             panic!("expected the error reported as unreadable");
         };

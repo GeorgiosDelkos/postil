@@ -363,9 +363,6 @@ pub(crate) fn resolve_stages(
     }
 }
 
-/// Candidate agents for `tier`, each with the tier it is in, falling back through adjacent
-/// tiers, then `default_agent`, then `reviewers` (both counted as `tier`, which they stand in
-/// for).
 /// The tier `choice` is listed under, looked for in the order a stage of tier `near` falls
 /// back in ([`tier_pool`]); `near` for a choice no tier lists (the default agent, or an agent
 /// named for one stage only). What a stage the engineer gave another agent says it runs at.
@@ -405,6 +402,9 @@ const fn fallback_order(tier: CapabilityTier) -> [CapabilityTier; 3] {
     }
 }
 
+/// Candidate agents for `tier`, each with the tier it is in, falling back through adjacent
+/// tiers, then `default_agent`, then `reviewers` (both counted as `tier`, which they stand in
+/// for).
 fn tier_pool(
     settings: &Settings,
     tier: CapabilityTier,

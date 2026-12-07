@@ -55,6 +55,9 @@ pub(crate) enum AutopilotOutcome {
     SkippedActivePipeline,
     SkippedIgnoredLabel,
     SkippedNotMyPr,
+    /// A deferred plan let go of before it launched: its item is gone or no longer calls for
+    /// it, or its repository is no longer monitored.
+    DroppedPending,
     Failed,
 }
 
