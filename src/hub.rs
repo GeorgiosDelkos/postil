@@ -25,7 +25,10 @@ use crate::run::Notify;
 use crate::run::pipeline::{self, PipelineRun, PipelineStatus, StageStatus};
 
 const HUB_VERSION: u32 = 1;
-const CACHE_VERSION: u32 = 1;
+/// 2: each pull request's settled checks, and lists of up to 100. A cache from before is let
+/// go, so the first sync after it, as any first sync, makes no events: diffed against the old
+/// one, every failing pull request would fail anew, and every item past the old 50 open anew.
+const CACHE_VERSION: u32 = 2;
 
 /// Priority tier assigned to a Hub item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -137,6 +140,10 @@ pub(crate) struct HubItem {
     /// ([`events::diff_items`]). `None` until they settle once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) settled_checks: Option<SettledChecks>,
+    /// An issue created here that `gh` has not listed yet ([`merge_created`]): not part of the
+    /// list `gh` gave, so it does not make that list look full ([`events::diff_items`]).
+    #[serde(skip)]
+    pub(crate) created_here: bool,
     /// Active or most recent lane pipeline working on this item (populated dynamically on view).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pipeline: Option<HubPipelineSummary>,
@@ -241,7 +248,7 @@ pub(crate) struct HubView {
 }
 
 /// The repository's events check ([`github::check_repo_events_etag`]), sending `etag`. `gh api`
-/// goes to github.com unless told a host, and the one the items were found on is the
+/// goes to github.com unless told a host, and the one the newest item was found on is the
 /// repository's: with no item to tell it, there is no check (`None`), and a full fetch.
 fn check_events(
     gh: &Path,
@@ -250,9 +257,12 @@ fn check_events(
     items: &HashMap<(WorkKind, u64), HubItem>,
     etag: Option<&str>,
 ) -> Option<github::EtagCheck> {
+    // The newest item's, should the items hold two (a repository moved to another host).
     let host = items
         .values()
-        .find_map(|item| github::url_host(&item.url))?;
+        .filter_map(|item| Some((github::url_host(&item.url)?, &item.created_at)))
+        .max_by_key(|(_, created)| *created)
+        .map(|(host, _)| host)?;
     Some(github::check_repo_events_etag(
         gh,
         dir,
@@ -1106,12 +1116,16 @@ impl HubManager {
             state.items.retain(|existing| {
                 !(existing.kind == WorkKind::Issue && existing.number == item.number)
             });
-            state.items.push(item.clone());
+            let created = HubItem {
+                created_here: true,
+                ..item.clone()
+            };
+            state.items.push(created.clone());
             // Only issues are created here, so the number alone names one.
             state
                 .pending_created
                 .retain(|(existing, _)| existing.number != item.number);
-            state.pending_created.push((item.clone(), now_secs()));
+            state.pending_created.push((created, now_secs()));
             let ts = state.last_synced.unwrap_or_else(now_secs);
             state.last_synced = Some(ts);
             (ts, state.items.clone(), state.events_etag.clone())
@@ -1657,6 +1671,7 @@ pub(crate) fn evaluate_issue(
         memories_checked: false,
         ci_failure_excerpt: None,
         settled_checks: None,
+        created_here: false,
         pipeline: None,
     };
     re_score_item(base, memories, components)
@@ -1710,6 +1725,7 @@ pub(crate) fn evaluate_pr(
         memories_checked: false,
         ci_failure_excerpt: None,
         settled_checks,
+        created_here: false,
         pipeline: None,
     };
     re_score_item(base, memories, components)
@@ -3304,6 +3320,23 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
         );
         let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
         assert_eq!(cached.items[0].priority_score, fresh_score);
+    }
+
+    #[test]
+    fn a_cache_from_before_settled_checks_is_let_go_and_replaced() {
+        let fake = Fake::new("hub-cache-v1");
+        let repo = Repo::open(Path::new(&fake.repo)).unwrap();
+        fs::create_dir_all(repo.postil_dir()).unwrap();
+        fs::write(
+            cache_path(&repo),
+            r#"{"version":1,"syncedAt":1,"items":[]}"#,
+        )
+        .unwrap();
+        assert!(load_repo_cache(&repo).is_none());
+        fake.answer("issues", &issues(&[1]), "", 0);
+        fake.answer("prs", "[]", "", 0);
+        fake.sync(true);
+        assert_eq!(load_repo_cache(&repo).unwrap().version, CACHE_VERSION);
     }
 
     #[test]

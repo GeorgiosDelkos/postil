@@ -1134,7 +1134,8 @@ engineer turns on one by one.
 - **What is monitored** is `<config dir>/hub.json`: each repository's path and whether it is
   selected. A repository's last snapshot of its items is kept in
   `<git dir>/postil/hub-cache.json` with the time it was taken and the events check's `ETag`,
-  so the Hub shows something at once after a restart. Events (a new issue, a pull request whose
+  so the Hub shows something at once after a restart; one an older Postil wrote is let go,
+  and the sync that replaces it, as a repository's first, makes no events. Events (a new issue, a pull request whose
   checks failed or recovered, one approved, merged or closed) are kept in
   `<config dir>/hub-events.json`, the newest 200, with what was read.
 - **The sync** runs on a scheduler thread of its own, at the interval the settings give
@@ -1149,9 +1150,11 @@ engineer turns on one by one.
   for weeks, which would end the shortcut for good: it is seen at the next full fetch, within
   15 minutes, and its review waits until then. The check goes to the host the repository's
   items were found on (`--hostname`, which `gh api` needs for GitHub Enterprise, and so does
-  the signed-in user that the CI-fix rule asks for); a repository with no item yet has no
-  check, only full fetches. Each list holds the newest 100 open issues and the newest 100 open
+  the signed-in user that the CI-fix rule asks for), the newest item's should they name two; a
+  repository with no item yet has no check, only full fetches. A check waiting on a deployment's
+  approval counts as pending, so while one waits, every sync is a full fetch. Each list holds the newest 100 open issues and the newest 100 open
   pull requests; an older one past the end of a full list is neither closed nor opened by it.
+  An issue created here and not listed yet does not count toward a list's length.
   A failed sync keeps the last snapshot, says why, and waits 2, 4, 8, then 15 minutes before
   the next try. A clock moved back counts the repository as due rather than stalling it. An
   issue created from the Hub shows at once, and is kept in the list until a full fetch lists
