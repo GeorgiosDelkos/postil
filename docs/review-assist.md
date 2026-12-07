@@ -354,7 +354,10 @@ The owner asked for the link to be visible in the code, as notes are.
 Built in step 8.1 (`src/analysis.rs`, `GET /api/analysis`): the types below, the file at
 version 1 (version 2 from step 8.2, which adds each diagram's `dropped`; version 3 from step
 8.7, which adds `checked`, absent until a run stores an Architecture and in files of version 1
-and 2), checking a citation, and placing every verified reference on each read. As built, an
+and 2; version 4, which renames the `data` diagram kind to `user_flow`; version 5, which adds
+`lastDiagram` and each diagram's `lastNode`, the highest ids given, so a deleted diagram's or
+node's id is not given again and a run asked about it in another window cannot land on a new
+one), checking a citation, and placing every verified reference on each read. As built, an
 unverified reference has no `target`, only its path and, when its file could not be read, a
 `reason`: its lines may be zero, reversed or past the end of a file that may not exist.
 A file the page cannot use (unreadable, not of the format, or from a newer build) shows its
@@ -363,12 +366,16 @@ file to the macOS Trash, refused while an analysis runs in the window.
 
 Looked up: every anchor of the open file, on each file open. Iterated: one diagram's nodes
 and edges, on each draw. Changed: whole diagrams, by an analysis run. A repository holds tens
-of diagrams of tens of nodes, so every operation is a scan, as for notes.
+of diagrams of tens of nodes, so every operation is a scan, as for notes. One reply is held to
+that: at most 20 diagrams kept, 200 nodes and 800 edges a diagram, 20 citations checked a
+node, 64 KiB a snippet and 4 MiB of snippets in all; what is past a cap is counted in the
+diagram's `dropped`, or kept unverified with the reason.
 
 ```rust
-/// `<git dir>/postil/analysis.json`, version 3.
+/// `<git dir>/postil/analysis.json`, version 5.
 struct Analysis {
     checked: Option<CommitId>, // The commit the Architecture was last compared with.
+    last_diagram: u32,         // The highest diagram id given, deleted ones included.
     diagrams: Vec<Diagram>,
 }
 
@@ -380,6 +387,7 @@ struct Diagram {
     run: RunId,               // The analysis run that made it.
     nodes: Vec<Node>,         // In a Flow, in step order.
     edges: Vec<Edge>,
+    last_node: u32,           // The highest node number an update gave, deleted ones included.
 }
 
 struct Node {

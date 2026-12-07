@@ -88,9 +88,11 @@ pub(crate) use prompt::{
 };
 
 /// The format version this build writes. It reads every version from 1 on; a newer one is
-/// refused, not rewritten. Version 2 added each diagram's `dropped`, version 3 `checked`, and
-/// version 4 renamed the `data` diagram kind to `user_flow`.
-const VERSION: u32 = 4;
+/// refused, not rewritten. Version 2 added each diagram's `dropped`, version 3 `checked`,
+/// version 4 renamed the `data` diagram kind to `user_flow`, and version 5 added the highest
+/// ids given, `lastDiagram` and each diagram's `lastNode`, so a deleted one's is not given
+/// again, and `of`, the path of a Deeper diagram no node covered.
+const VERSION: u32 = 5;
 
 /// Reads the analysis and places every found code reference where its code is now, or
 /// returns `None` when there is no analysis file. Does not write.
@@ -214,8 +216,15 @@ pub(crate) fn load(file: &Path) -> Result<Option<Analysis>> {
         )));
     }
     check_graph(&stored.diagrams).map_err(invalid)?;
+    let highest = stored
+        .diagrams
+        .iter()
+        .map(|diagram| diagram.id.0)
+        .max()
+        .unwrap_or(0);
     Ok(Some(Analysis {
         checked: stored.checked,
+        last_diagram: stored.last_diagram.max(highest),
         diagrams: stored.diagrams,
     }))
 }
@@ -289,6 +298,7 @@ pub(crate) fn save(file: &Path, analysis: &Analysis) -> Result<()> {
     let stored = StoredAnalysis {
         version: VERSION,
         checked: analysis.checked.as_ref(),
+        last_diagram: analysis.last_diagram,
         diagrams: &analysis.diagrams,
     };
     save_json(file, &stored).map_err(|source| Error::WriteAnalysis {
@@ -314,13 +324,24 @@ fn check_in(cited: Cited, repo: &Repo, read: &mut ReadFiles) -> CodeRef {
         (PathKind::File, None) => CodeRef::found(path, Target::Path(PathKind::File)),
         (PathKind::Folder, Some(_)) => CodeRef::unverified(path, None),
         (PathKind::File, Some(_)) => {
-            let cached = read.0.entry(path.clone()).or_insert_with(|| {
+            let cached = read.files.entry(path.clone()).or_insert_with(|| {
                 repo.read(&path)
                     .map(CachedFileLines::new)
                     .map_err(|error| unreadable(&error))
             });
             match cached {
-                Ok(cached) => check_cached(cited, cached),
+                Ok(cached) => {
+                    let left = MAX_QUOTED.saturating_sub(read.quoted);
+                    let checked = check_cached(cited, cached, left);
+                    if let RefDetail::Verified {
+                        target: Target::Lines { snippet, .. },
+                        ..
+                    } = &checked.detail
+                    {
+                        read.quoted += snippet.len();
+                    }
+                    checked
+                }
                 Err(reason) => CodeRef::unverified(path, Some(reason.clone())),
             }
         }
@@ -333,6 +354,10 @@ struct CachedFileLines {
     text: String,
     /// `(start, end)` byte offsets in `text` for each line, matching `str::lines()`.
     ranges: Vec<(usize, usize)>,
+    /// Each trimmed line's hash, and the one line that has it, or `None` when more than one
+    /// does: made at the first citation whose line moved, so finding where a line went reads
+    /// the file once, however many citations ask ([`cited_range_cached`]).
+    lines_by_hash: std::cell::OnceCell<HashMap<u64, Option<usize>>>,
 }
 
 impl CachedFileLines {
@@ -345,8 +370,42 @@ impl CachedFileLines {
                 (start, start + line.len())
             })
             .collect();
-        Self { text, ranges }
+        Self {
+            text,
+            ranges,
+            lines_by_hash: std::cell::OnceCell::new(),
+        }
     }
+
+    fn line(&self, index: usize) -> &str {
+        let (start, end) = self.ranges[index];
+        &self.text[start..end]
+    }
+
+    /// The index of the one line whose trimmed text is `trimmed`, if exactly one is.
+    fn only_line(&self, trimmed: &str) -> Option<usize> {
+        let by_hash = self.lines_by_hash.get_or_init(|| {
+            let mut by_hash = HashMap::with_capacity(self.ranges.len());
+            for index in 0..self.ranges.len() {
+                by_hash
+                    .entry(line_hash(self.line(index).trim()))
+                    .and_modify(|only: &mut Option<usize>| *only = None)
+                    .or_insert(Some(index));
+            }
+            by_hash
+        });
+        // Two lines sharing a hash read as ambiguous, as two equal lines do: unverified,
+        // never the wrong line.
+        let index = (*by_hash.get(&line_hash(trimmed))?)?;
+        (self.line(index).trim() == trimmed).then_some(index)
+    }
+}
+
+fn line_hash(line: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    line.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// The text of each file [`check_in`] read, by path, or why it could not be read: kept for
@@ -354,15 +413,29 @@ impl CachedFileLines {
 /// the agent's reader thread (the judge's measurement, 2026-11-26).
 /// Its `Debug` counts the files: their text is code.
 #[derive(Default)]
-struct ReadFiles(HashMap<String, std::result::Result<CachedFileLines, String>>);
+struct ReadFiles {
+    files: HashMap<String, std::result::Result<CachedFileLines, String>>,
+    /// The bytes of the snippets found so far, against [`MAX_QUOTED`].
+    quoted: usize,
+}
 
 impl fmt::Debug for ReadFiles {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ReadFiles")
-            .field("files", &self.0.len())
+            .field("files", &self.files.len())
+            .field("quoted", &self.quoted)
             .finish()
     }
 }
+
+/// The most bytes one citation's snippet may hold: 64 KiB. Lines are counted too
+/// ([`MAX_CITED_LINES`]), but a minified file's few lines can hold megabytes, and the snippet
+/// is stored, sent to the page, and quoted back in an update's prompt.
+const MAX_SNIPPET: usize = 64 << 10;
+
+/// The most bytes the snippets of one reply's citations may hold together: 4 MiB. A reply of
+/// 2 MiB can hold tens of thousands of short citations, each of a large snippet.
+const MAX_QUOTED: usize = 4 << 20;
 
 /// The most lines one citation may span. Its snippet is stored in the analysis and quoted back
 /// in an update's prompt when outdated, so a citation of a whole large file by its lines would
@@ -371,8 +444,9 @@ const MAX_CITED_LINES: usize = 400;
 
 /// [`check_in`] for a citation of lines in a pre-split file: found at the stated lines or the
 /// shifted ones, or unverified. With no `lines`, a whole-file target. A citation of more than
-/// [`MAX_CITED_LINES`] is unverified, and says so.
-fn check_cached(cited: Cited, cached: &CachedFileLines) -> CodeRef {
+/// [`MAX_CITED_LINES`], of more than [`MAX_SNIPPET`] bytes, or of more than the `left` bytes
+/// its reply's snippets may still hold ([`MAX_QUOTED`]) is unverified, and says so.
+fn check_cached(cited: Cited, cached: &CachedFileLines, left: usize) -> CodeRef {
     let Cited { path, lines, first } = cited;
     let Some(lines) = lines else {
         return CodeRef::found(path, Target::Path(PathKind::File));
@@ -390,7 +464,31 @@ fn check_cached(cited: Cited, cached: &CachedFileLines) -> CodeRef {
     let Some(range) = first.and_then(|first| cited_range_cached(cached, lines, &first)) else {
         return CodeRef::unverified(path, None);
     };
-    let mut snippet = String::new();
+    let (from, to) = (
+        cached.ranges[range.start - 1].0,
+        cached.ranges[range.end - 1].1,
+    );
+    let bytes = to - from;
+    if bytes > MAX_SNIPPET {
+        return CodeRef::unverified(
+            path,
+            Some(format!(
+                "cites {bytes} bytes, more than the {} KiB a citation may: cite the file by its \
+                 path",
+                MAX_SNIPPET >> 10
+            )),
+        );
+    }
+    if bytes > left {
+        return CodeRef::unverified(
+            path,
+            Some(format!(
+                "the reply's citations quote more than the {} MiB one reply may",
+                MAX_QUOTED >> 20
+            )),
+        );
+    }
+    let mut snippet = String::with_capacity(bytes);
     for (index, &(start, end)) in cached.ranges[range.start - 1..range.end].iter().enumerate() {
         if index > 0 {
             snippet.push('\n');
@@ -418,21 +516,13 @@ fn cited_range_cached(
     }
     let count = end - start + 1;
     let first = first.trim();
-    let line_at = |idx: usize| {
-        let (s, e) = cached.ranges[idx];
-        &cached.text[s..e]
-    };
-    if line_at(start - 1).trim() == first {
+    if cached.line(start - 1).trim() == first {
         return Some(LineRange { start, end });
     }
     if first.is_empty() {
         return None;
     }
-    let mut matches = (0..cached.ranges.len()).filter(|&idx| line_at(idx).trim() == first);
-    let at = matches.next()?;
-    if matches.next().is_some() {
-        return None;
-    }
+    let at = cached.only_line(first)?;
     let shifted_start = at + 1;
     let shifted_end = shifted_start + count - 1;
     (shifted_end <= cached.ranges.len()).then_some(LineRange {
@@ -445,7 +535,7 @@ fn cited_range_cached(
 /// lines or the shifted ones, or unverified. With no `lines`, a whole-file target.
 #[cfg(test)]
 fn check(cited: Cited, text: &str) -> CodeRef {
-    check_cached(cited, &CachedFileLines::new(text.to_owned()))
+    check_cached(cited, &CachedFileLines::new(text.to_owned()), MAX_QUOTED)
 }
 
 /// Why a file could not be read, for an unverified reference's dialog. It names no path: in
@@ -923,6 +1013,10 @@ pub(crate) struct Analysis {
     /// version 1 or 2, and before the first analysis run stored. Not sent to the page.
     #[serde(skip)]
     checked: Option<CommitId>,
+    /// The highest diagram id given, deleted ones included: ids go on from it. Not sent to
+    /// the page.
+    #[serde(skip)]
+    last_diagram: u32,
     diagrams: Vec<Diagram>,
 }
 
@@ -979,6 +1073,9 @@ struct AnalysisFile {
     /// Absent in every file of version 1 and 2.
     #[serde(default)]
     checked: Option<CommitId>,
+    /// Absent before version 5: the highest id in the file then stands for it.
+    #[serde(default, rename = "lastDiagram")]
+    last_diagram: u32,
     diagrams: Vec<Diagram>,
 }
 
@@ -988,6 +1085,8 @@ struct StoredAnalysis<'a> {
     version: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     checked: Option<&'a CommitId>,
+    #[serde(rename = "lastDiagram")]
+    last_diagram: u32,
     diagrams: &'a [Diagram],
 }
 
@@ -1002,6 +1101,11 @@ struct Diagram {
     /// The node this diagram deepens; `None` at the top level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     parent: Option<NodeId>,
+    /// The path a Deeper analysis drew this diagram of, when no node covered it, so it is at
+    /// the top level: a Deeper of the same path again replaces it. Absent otherwise, and
+    /// before version 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    of: Option<String>,
     /// The analysis run that made it.
     run: RunId,
     /// In a flow, in step order.
@@ -1011,6 +1115,19 @@ struct Diagram {
     /// every file of version 1.
     #[serde(default, skip_serializing_if = "Dropped::is_empty")]
     dropped: Dropped,
+    /// The highest node number an update gave or found, deleted nodes included: an update's
+    /// new nodes go on from it. Absent until an update, and before version 5: the highest
+    /// node number in the diagram then stands for it.
+    #[serde(default, rename = "lastNode", skip_serializing_if = "is_zero")]
+    last_node: u32,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+const fn is_zero(number: &u32) -> bool {
+    *number == 0
 }
 
 /// What the runs that wrote a diagram left out of what their agents sent, counted, so the
@@ -1019,9 +1136,10 @@ struct Diagram {
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 struct Dropped {
     /// Nodes: a key used twice, one past the 200 a diagram holds, or, in an update, one whose
-    /// id is not of an outdated node.
+    /// id is not of an outdated node. The first diagram of a reply also counts the nodes of
+    /// the diagrams past the 20 a reply may give.
     nodes: usize,
-    /// Edges to or from no node, or from a node to itself.
+    /// Edges to or from no node, from a node to itself, or past the 800 a diagram holds.
     edges: usize,
     /// Groups that named no node, or whose chain looped: the node is kept, with no group.
     groups: usize,
@@ -1453,6 +1571,7 @@ impl fmt::Debug for Analysis {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Analysis")
             .field("checked", &self.checked)
+            .field("last_diagram", &self.last_diagram)
             .field("diagrams", &self.diagrams)
             .finish()
     }

@@ -52,10 +52,12 @@ fn diagram(id: u32, kind: DiagramKind, parent: Option<&str>, nodes: Vec<Node>) -
         kind,
         title: "secret title".to_owned(),
         parent: parent.map(|parent| NodeId::parse(parent).unwrap()),
+        of: None,
         run: RunId(u64::from(id)),
         nodes,
         edges: Vec::new(),
         dropped: Dropped::default(),
+        last_node: 0,
     }
 }
 
@@ -121,13 +123,15 @@ fn every_kind() -> Analysis {
         checked: Some(CommitId(
             "0123456789abcdef0123456789abcdef01234567".to_owned(),
         )),
+        last_diagram: 3,
         diagrams: vec![top, user_flow, flow],
     }
 }
 
 const EVERY_KIND_JSON: &str = r#"{
-  "version": 4,
+  "version": 5,
   "checked": "0123456789abcdef0123456789abcdef01234567",
+  "lastDiagram": 3,
   "diagrams": [
     {
       "id": "D1",
@@ -260,13 +264,14 @@ fn the_file_is_pretty_json_ending_in_a_newline_byte_for_byte() {
 }
 
 #[test]
-fn a_version_2_analysis_reads_without_checked_and_legacy_data_kind_upgrades_to_version_4() {
+fn a_version_2_analysis_reads_without_checked_and_legacy_data_kind_upgrades_to_the_current_version()
+{
     let dir = TempDir::new("analysis-version-2");
     let file = dir.path().join("postil/analysis.json");
     let _lock = lock(&file).unwrap();
     let version_2 = EVERY_KIND_JSON
         .replace(
-            "  \"version\": 4,\n  \"checked\": \"0123456789abcdef0123456789abcdef01234567\",\n",
+            "  \"version\": 5,\n  \"checked\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"lastDiagram\": 3,\n",
             "  \"version\": 2,\n",
         )
         .replace("\"kind\": \"user_flow\"", "\"kind\": \"data\"");
@@ -279,9 +284,11 @@ fn a_version_2_analysis_reads_without_checked_and_legacy_data_kind_upgrades_to_v
     let written = fs::read_to_string(&file).unwrap();
     assert_eq!(
         written,
-        version_2
-            .replace("\"version\": 2", "\"version\": 4")
-            .replace("\"kind\": \"data\"", "\"kind\": \"user_flow\"")
+        EVERY_KIND_JSON.replace(
+            "  \"checked\": \"0123456789abcdef0123456789abcdef01234567\",\n",
+            ""
+        ),
+        "the highest id stands for the highest given"
     );
 }
 
@@ -291,7 +298,8 @@ fn a_version_3_analysis_preserves_checked_and_upgrades_data_kind_to_user_flow() 
     let file = dir.path().join("postil/analysis.json");
     let _lock = lock(&file).unwrap();
     let version_3 = EVERY_KIND_JSON
-        .replace("\"version\": 4,", "\"version\": 3,")
+        .replace("\"version\": 5,", "\"version\": 3,")
+        .replace("  \"lastDiagram\": 3,\n", "")
         .replace("\"kind\": \"user_flow\"", "\"kind\": \"data\"");
     fs::write(&file, &version_3).unwrap();
 
@@ -689,6 +697,73 @@ fn check_finds_exact_and_shifted_citations_and_never_leaves_the_file() {
     }
 }
 
+/// A few lines of a minified file can hold megabytes: a citation's snippet, and a reply's
+/// snippets together, are held to a size, and one past it says why.
+#[test]
+fn a_citation_of_too_many_bytes_and_a_reply_quoting_too_much_are_unverified() {
+    let long = "x".repeat(MAX_SNIPPET);
+    let text = format!("short\n{long}\nend\n");
+    let reason = |checked: &CodeRef| match &checked.detail {
+        RefDetail::Unverified { reason } => reason.clone(),
+        RefDetail::Verified { .. } => None,
+    };
+    // The line alone fits; with the line before it, one byte too many.
+    assert!(placed(&check(cite("a", at(2, 2), Some(&long)), &text)).is_some());
+    let over = check(cite("a", at(1, 2), Some("short")), &text);
+    assert!(
+        reason(&over).is_some_and(|why| why.contains("64 KiB")),
+        "{over:?}"
+    );
+
+    let dir = TempDir::new("analysis-quoted");
+    let repo = Repo::init(dir.path()).unwrap();
+    let line = "y".repeat(60 << 10);
+    let file = (0..80).fold(String::new(), |mut file, n| {
+        file.push_str(&format!("{n} {line}\n"));
+        file
+    });
+    fs::write(dir.path().join("big.js"), &file).unwrap();
+    let mut read = ReadFiles::default();
+    let mut found = 0;
+    let mut refused = 0;
+    for n in 0..80 {
+        let first = format!("{n} {line}");
+        let checked = check_in(
+            cite("big.js", at(n + 1, n + 1), Some(&first)),
+            &repo,
+            &mut read,
+        );
+        match reason(&checked) {
+            Some(why) => {
+                assert!(why.contains("4 MiB"), "{why}");
+                refused += 1;
+            }
+            None => found += 1,
+        }
+    }
+    assert_eq!(
+        found,
+        MAX_QUOTED / (line.len() + 3),
+        "as many as fit in 4 MiB"
+    );
+    assert_eq!(found + refused, 80);
+    assert!(read.quoted <= MAX_QUOTED);
+}
+
+/// A line that moved is found by one read of its file, and a line that is there twice, or not
+/// at all, is not found.
+#[test]
+fn a_moved_line_is_found_once_and_a_repeated_one_not_at_all() {
+    let text = "a\nb\nfn moved()\nb\n";
+    let moved = check(cite("a", at(1, 1), Some("fn moved()")), text);
+    assert_eq!(
+        placed(&moved),
+        Some((LineRange { start: 3, end: 3 }, "fn moved()"))
+    );
+    assert!(placed(&check(cite("a", at(1, 1), Some("b")), text)).is_none());
+    assert!(placed(&check(cite("a", at(1, 1), Some("gone")), text)).is_none());
+}
+
 #[test]
 fn place_finds_outdated_anchors_again_keeps_unverified_ones_and_scales_to_200() {
     let dir = TempDir::new("analysis-place");
@@ -727,6 +802,7 @@ fn place_finds_outdated_anchors_again_keeps_unverified_ones_and_scales_to_200() 
     anchors.push(CodeRef::unverified("f0.rs".to_owned(), None));
     let mut analysis = Analysis {
         checked: None,
+        last_diagram: 0,
         diagrams: vec![diagram(
             1,
             DiagramKind::Architecture,
@@ -801,6 +877,7 @@ fn asked(kind: AnalysisKind, of: Option<&str>, nodes: &[&str]) -> AnalysisRun {
 fn empty() -> Analysis {
     Analysis {
         checked: None,
+        last_diagram: 0,
         diagrams: Vec::new(),
     }
 }
@@ -1397,6 +1474,169 @@ fn an_update_keeps_a_diagram_at_200_nodes_and_counts_what_it_passes_over() {
     // D1.2 deleted again, no key, x again, and y past the limit.
     assert_eq!(diagram.dropped.nodes, 4);
     assert_eq!(diagram.run, RunId(1), "still the run that made it");
+}
+
+/// One reply cannot make the page lay out tens of thousands of edges, nor have each of
+/// thousands of citations read: edges, citations checked and diagrams kept are capped, and
+/// what is left out is counted.
+#[test]
+fn a_reply_s_edges_citations_and_diagrams_are_capped() {
+    let dir = TempDir::new("analysis-merge-caps");
+    let worktree = Repo::init(dir.path()).unwrap();
+    let mut first = plain_node("a", None);
+    first["anchors"] = (0..25)
+        .map(|n| json!({"path": format!("missing{n}.rs")}))
+        .collect();
+    let edges: Vec<serde_json::Value> = (0..900)
+        .map(|n| json!({"from": "a", "to": "b", "label": format!("e{n}")}))
+        .collect();
+    let mut diagrams = vec![json!({"kind": "architecture", "title": "A",
+        "nodes": [first, plain_node("b", None)], "edges": edges})];
+    diagrams.extend((0..24).map(|n| {
+        json!({"kind": "user_flow", "title": format!("U{n}"),
+               "nodes": [plain_node("u", None), plain_node("v", None)]})
+    }));
+    let mut analysis = empty();
+    merge::merge_into(
+        &mut analysis,
+        &replied(&json!({ "diagrams": diagrams })),
+        &worktree,
+        1,
+        &asked(AnalysisKind::Analyze, None, &[]),
+    )
+    .unwrap();
+
+    assert_eq!(analysis.diagrams.len(), 20, "the first 20 the reply gave");
+    let architecture = &analysis.diagrams[0];
+    assert!(
+        architecture.edges.len() <= 800,
+        "{}",
+        architecture.edges.len()
+    );
+    assert!(
+        architecture.dropped.edges >= 100,
+        "{:?}",
+        architecture.dropped
+    );
+    assert_eq!(
+        architecture.dropped.nodes,
+        5 * 2,
+        "the five diagrams past the cap, two nodes each"
+    );
+    let reasons: Vec<Option<String>> = architecture.nodes[0]
+        .anchors
+        .iter()
+        .map(|anchor| match &anchor.detail {
+            RefDetail::Unverified { reason } => reason.clone(),
+            RefDetail::Verified { .. } => panic!("{anchor:?}"),
+        })
+        .collect();
+    assert_eq!(reasons.len(), 25);
+    assert!(reasons[..20].iter().all(Option::is_none), "{reasons:?}");
+    assert!(
+        reasons[20..]
+            .iter()
+            .all(|why| why.as_deref() == Some("not checked: a node's first 20 citations are")),
+        "{reasons:?}"
+    );
+}
+
+/// A Deeper of a path no node covers draws at the top level, and again replaces that one
+/// rather than stack another beside it; one of another path is kept.
+#[test]
+fn a_deeper_of_an_uncovered_path_again_replaces_its_diagram() {
+    let dir = TempDir::new("analysis-merge-deeper-top");
+    let worktree = Repo::init(dir.path()).unwrap();
+    let mut analysis = empty();
+    let reply =
+        || json!({"diagrams": [{"kind": "architecture", "nodes": [plain_node("x", None)]}]});
+    for (run, of) in [(1, "vendor/a"), (2, "vendor/b"), (3, "vendor/a")] {
+        merge::merge_into(
+            &mut analysis,
+            &replied(&reply()),
+            &worktree,
+            run,
+            &asked(AnalysisKind::Deeper, Some(of), &[]),
+        )
+        .unwrap();
+    }
+    let drawn: Vec<(u32, Option<&str>)> = analysis
+        .diagrams
+        .iter()
+        .map(|diagram| (diagram.id.0, diagram.of.as_deref()))
+        .collect();
+    assert_eq!(drawn, [(2, Some("vendor/b")), (3, Some("vendor/a"))]);
+}
+
+/// A deleted diagram's id, and a deleted node's, is not given again: a Deeper or Update asked
+/// about it in another window would otherwise land on the new one.
+#[test]
+fn deleted_diagram_and_node_ids_are_not_given_again() {
+    let dir = TempDir::new("analysis-merge-ids");
+    let worktree = Repo::init(dir.path()).unwrap();
+    let mut analysis = empty();
+    let merge = |analysis: &mut Analysis, reply: serde_json::Value, run, asked| {
+        merge::merge_into(analysis, &replied(&reply), &worktree, run, &asked).unwrap();
+    };
+    let architecture = json!({"diagrams": [{"kind": "architecture",
+        "nodes": [plain_node("a", None), plain_node("b", None)]}]});
+    merge(
+        &mut analysis,
+        architecture,
+        1,
+        asked(AnalysisKind::Analyze, None, &[]),
+    );
+    let flow = || json!({"diagrams": [{"kind": "flow", "nodes": [plain_node("s", None)]}]});
+    merge(
+        &mut analysis,
+        flow(),
+        2,
+        asked(AnalysisKind::Flow, None, &[]),
+    );
+    assert_eq!(analysis.diagrams[1].id, DiagramId(2));
+
+    // D2 deleted, as the pane's Delete does: the next flow is D3.
+    analysis
+        .diagrams
+        .retain(|diagram| diagram.id != DiagramId(2));
+    merge(
+        &mut analysis,
+        flow(),
+        3,
+        asked(AnalysisKind::Flow, None, &[]),
+    );
+    assert_eq!(analysis.diagrams[1].id, DiagramId(3));
+
+    // An update deletes D1.2; a later one's new node is D1.3, not D1.2 again.
+    let delete = json!({"diagrams": [{"id": "D1", "deleted": ["D1.2"], "nodes": []}]});
+    merge(
+        &mut analysis,
+        delete,
+        4,
+        asked(AnalysisKind::Update, None, &["D1.2"]),
+    );
+    assert_eq!(analysis.diagrams[0].nodes.len(), 1);
+    let add = json!({"diagrams": [{"id": "D1", "nodes": [plain_node("c", None)]}]});
+    merge(
+        &mut analysis,
+        add,
+        5,
+        asked(AnalysisKind::Update, None, &["D1.1"]),
+    );
+    let ids: Vec<String> = analysis.diagrams[0]
+        .nodes
+        .iter()
+        .map(|node| node.id.to_string())
+        .collect();
+    assert_eq!(ids, ["D1.1", "D1.3"]);
+
+    // Kept in the file: a load goes on from them too.
+    let file = dir.path().join("postil/analysis.json");
+    let _lock = lock(&file).unwrap();
+    save(&file, &analysis).unwrap();
+    let loaded = load(&file).unwrap().unwrap();
+    assert_eq!(loaded.last_diagram, 3);
+    assert_eq!(loaded.diagrams[0].last_node, 3);
 }
 
 #[test]
