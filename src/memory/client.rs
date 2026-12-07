@@ -72,6 +72,9 @@ pub(super) enum CallError {
     /// The server's output ended: it exited, or closed it. `stderr` is the end of what it
     /// printed there.
     Exited { stderr: String },
+    /// The server had exited before the request was written: the write failed, and its output
+    /// then ended. Nothing reached it, so the request may be sent again to a new one.
+    NotSent { stderr: String },
     /// No reply came by the deadline. The server may still answer: it must be stopped.
     TimedOut,
     /// The server answered with an error: its message, as it wrote it.
@@ -195,7 +198,7 @@ impl Server {
         self.next_id += 1;
         let line =
             serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        self.send(&line);
+        let sent = self.send(&line);
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.replies.recv_timeout(left) {
@@ -208,6 +211,12 @@ impl Server {
                 // A reply to an earlier request, which ran out of time, or a second reply.
                 Ok(_) => {}
                 Err(RecvTimeoutError::Timeout) => return Err(CallError::TimedOut),
+                Err(RecvTimeoutError::Disconnected) if !sent => {
+                    let CallError::Exited { stderr } = self.exited() else {
+                        unreachable!("`exited` makes an exit")
+                    };
+                    return Err(CallError::NotSent { stderr });
+                }
                 Err(RecvTimeoutError::Disconnected) => return Err(self.exited()),
             }
         }
@@ -217,18 +226,18 @@ impl Server {
         self.send(&serde_json::json!({ "jsonrpc": "2.0", "method": method }));
     }
 
-    fn send(&mut self, message: &Value) {
+    /// Writes `message`, and returns whether it was written.
+    fn send(&mut self, message: &Value) -> bool {
         let mut line = message.to_string();
         line.push('\n');
         // A server that exited closed its input, and the write fails (Rust ignores SIGPIPE).
-        // The error is dropped: the wait for the reply then sees the output end, after the
-        // reader waited for the last words on standard error, which say why it exited (no
+        // The caller still waits for the reply: it then sees the output end, after the reader
+        // waited for the last words on standard error, which say why it exited (no
         // configuration, say). Failing here would report it without them.
-        let written = self
-            .stdin
+        self.stdin
             .write_all(line.as_bytes())
-            .and_then(|()| self.stdin.flush());
-        drop(written);
+            .and_then(|()| self.stdin.flush())
+            .is_ok()
     }
 
     fn exited(&self) -> CallError {

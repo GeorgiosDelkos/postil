@@ -15,7 +15,8 @@
 //! doctor picks its profile by the git origin of its working directory, so it runs in the
 //! open project's root when one is open (the agents run in worktrees of that repository,
 //! which share its origin), and in the temporary directory otherwise. Opening another project
-//! checks again ([`Memory::open_project`]).
+//! checks again ([`Memory::open_project`]); one opened while a set up runs is checked once the
+//! set up ends, since the set up's own doctor ran in the directory it started in.
 //!
 //! # Configuration
 //!
@@ -62,7 +63,9 @@
 //! recall or read, and never a refresh or a remember. Answers are kept for the session, a
 //! failure only until it is read once, so asking again runs the call again. Refresh, a
 //! remember, a new check, a set up, a Rescan and another project drop them. A remember's own
-//! answer is read once, failed or not ([`Memory::remember`]).
+//! answer, and a refresh's ending, is read once, failed or not ([`Memory::remember`]), and
+//! dropped unread after [`UNREAD_LIMIT`], so a click long after cannot be answered with an
+//! older one's ending.
 //!
 //! - The first call on a server that just started has [`FIRST_CALL_TIMEOUT`], its start
 //!   included, and every later one [`CALL_TIMEOUT`]. A call that runs out of its limit is
@@ -72,7 +75,11 @@
 //! - A server that exits is started again once, at once, and the call runs again; a second
 //!   exit within [`RESTART_WINDOW`] is reported, and no server starts again until a new check
 //!   (Rescan, or Check in Settings). A server stopped for a timeout, another project, or the
-//!   window closing did not exit on its own and counts for nothing. A remember is never sent
+//!   window closing did not exit on its own and counts for nothing. A server that exited
+//!   while idle, found when the next request cannot be written to it, counts the same way,
+//!   and that request goes to the new server. A handshake that times out or is refused counts
+//!   as a death too, so a server that cannot start is not started again for every task. A
+//!   remember is never sent
 //!   again once its request went out: the server may have written it before it exited, so it
 //!   fails saying so, and the exit still counts.
 //! - A remember's answer is stored once the memory thread took it, whatever check ended
@@ -87,7 +94,8 @@
 //! A review's recall ([`Memory::recall_review`]) is one task too: a recall per query, then a
 //! `get` per memory kept, on the same server, with the same limits and restarts. Its caller,
 //! the first stage's start thread, waits for it up to [`REVIEW_MEMORY_WAIT`] and then starts
-//! the stage without it; the task runs on, and its recalls are kept for the next ask. A full
+//! the stage without it. A task still queued then leaves the queue; one already running
+//! finishes, and its recalls are kept for the next ask. A full
 //! queue never drops it: the start thread waits on its answer. Closing the window empties the
 //! queue, so that thread is answered at once.
 //!
@@ -168,6 +176,12 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(2);
 /// A second exit within this long of the first stops restarting the server (module docs).
 /// From the plan's edge case: "a second death in a minute".
 const RESTART_WINDOW: Duration = Duration::from_secs(60);
+
+/// How long the ending of a refresh or a save is kept for the page to read. The page asks
+/// every 2 s at most while it waits (`ui/memory.js`); an ending left unread longer was given
+/// up on (the window hid, or the page stopped asking), and must not answer the next click as
+/// if that click had run.
+const UNREAD_LIMIT: Duration = Duration::from_secs(30);
 
 /// The most tasks queued for the memory thread. Arbitrary: far above the files an engineer
 /// opens in the seconds a slow recall takes, and small enough that the oldest is still wanted.
@@ -319,6 +333,8 @@ pub(crate) struct Memory {
     first_call_timeout: Duration,
     /// Always [`RESTART_WINDOW`] outside tests.
     restart_window: Duration,
+    /// Always [`UNREAD_LIMIT`] outside tests.
+    unread_limit: Duration,
     /// Always [`REVIEW_MEMORY_WAIT`] outside tests.
     review_wait: Duration,
     /// The home the program runs in, in tests of the real program: the engineer's own
@@ -405,6 +421,7 @@ impl Memory {
             call_timeout: CALL_TIMEOUT,
             first_call_timeout: FIRST_CALL_TIMEOUT,
             restart_window: RESTART_WINDOW,
+            unread_limit: UNREAD_LIMIT,
             review_wait: REVIEW_MEMORY_WAIT,
             #[cfg(test)]
             isolation: None,
@@ -635,6 +652,7 @@ impl Memory {
         let mut inner = self.lock();
         // A set up is always the latest job when it ends (module docs, "Invariants"); its
         // `Running` is cleared only here.
+        let set_up = setup.is_some();
         if let Some(setup) = setup {
             inner.setup = Some(setup);
         }
@@ -650,6 +668,17 @@ impl Memory {
             // fails during the check would otherwise latch its finding over the new state.
             inner.calls.reset();
             self.shared.work.notify_all();
+        }
+        // A project opened while the set up ran was not checked ([`Memory::open_project`]),
+        // and the state above is the old directory's: check the one now open.
+        let moved = inner
+            .project
+            .as_ref()
+            .map_or_else(std::env::temp_dir, |project| project.root.clone())
+            != dir;
+        if set_up && moved && inner.job == number {
+            // Fails only when the process is out of threads, as in `open_project`.
+            drop(self.start(&mut inner, Job::Check));
         }
         #[cfg(test)]
         {
@@ -960,7 +989,14 @@ impl Memory {
     ///
     /// As [`Memory::recall_file`].
     pub(crate) fn refresh(&self) -> Result<Reply<Refreshed>> {
-        self.ask(Task::Refresh, |calls| calls.refreshed.take())
+        let limit = self.unread_limit;
+        self.ask(Task::Refresh, |calls| {
+            calls
+                .refreshed
+                .take()
+                .filter(|(ended, _)| ended.elapsed() <= limit)
+                .map(|(_, answer)| answer)
+        })
     }
 
     /// Writes `job` to team memory: the first call queues it, each call after with the same job
@@ -974,12 +1010,15 @@ impl Memory {
     /// and refreshes, which it never drops.
     pub(crate) fn remember(&self, job: RememberJob) -> Result<Reply<Remembered>> {
         let key = job.clone();
+        let limit = self.unread_limit;
         self.ask(Task::Remember(job), |calls| {
             let removed = calls.remembered.remove(&key);
             if removed.is_some() {
                 calls.remembered_order.retain(|k| k != &key);
             }
             removed
+                .filter(|(ended, _)| ended.elapsed() <= limit)
+                .map(|(_, answer)| answer)
         })
     }
 
@@ -1111,7 +1150,23 @@ impl Memory {
                 stdout,
                 ..
             } => Ok(parse_cli_recall(&stdout)),
-            _ => Err(format!("`{PROGRAM} recall` failed")),
+            Outcome::Exited { code, stderr, .. } => {
+                let how = code.map_or_else(|| "a signal".to_owned(), |code| format!("{code}"));
+                // Its last line says why ("no daemon", a locked vault); the rest is its log.
+                Err(
+                    match stderr.lines().rev().find(|line| !line.trim().is_empty()) {
+                        Some(why) => {
+                            format!("`{PROGRAM} recall` exited with {how}: {}", why.trim())
+                        }
+                        None => format!("`{PROGRAM} recall` exited with {how}"),
+                    },
+                )
+            }
+            Outcome::TimedOut => Err(format!(
+                "`{PROGRAM} recall` did not answer within {} s",
+                self.call_timeout.as_secs()
+            )),
+            Outcome::NotStarted(error) => Err(format!("cannot start {}: {error}", path.display())),
         }
     }
 
@@ -1275,7 +1330,7 @@ impl Memory {
                     if answer.is_ok() {
                         calls.clear_caches();
                     }
-                    calls.refreshed = Some(answer);
+                    calls.refreshed = Some((Instant::now(), answer));
                 });
             }
             Task::Remember(job) => self.run_remember(server, next, job),
@@ -1485,7 +1540,7 @@ impl Memory {
                 Err(Failure::CallExited(stderr)) => (stderr, true),
             };
             self.stop(server.take());
-            let death = self.died(next.epoch, &stderr);
+            let death = self.died(next.epoch, "exited", &stderr);
             if during_call && resend == Resend::Never {
                 return Done::Failed(format!(
                     "{PROGRAM} exited during the save: it may have been written; check the \
@@ -1515,7 +1570,9 @@ impl Memory {
         };
         let deadline = Instant::now() + limit;
         let failure = |error| match error {
-            CallError::Exited { stderr } => Failure::Exited(stderr),
+            // Exited before the request reached it, while idle: a death before the call, which
+            // a save survives too, sent once more to a new server.
+            CallError::Exited { stderr } | CallError::NotSent { stderr } => Failure::Exited(stderr),
             CallError::TimedOut => Failure::TimedOut(limit),
             CallError::Refused(message) | CallError::Unreadable(message) => {
                 Failure::Done(Done::Failed(message))
@@ -1526,7 +1583,20 @@ impl Memory {
             let running = server.insert(running);
             if let Err(error) = self.handshake(running, next, deadline) {
                 self.stop(server.take());
-                return Err(error.map_or(Failure::Done(Done::Unusable), failure));
+                return Err(match error {
+                    None => Failure::Done(Done::Unusable),
+                    Some(error @ (CallError::Exited { .. } | CallError::NotSent { .. })) => {
+                        failure(error)
+                    }
+                    // A server that hangs or refuses its handshake counts as one that died, so
+                    // the second within the window halts it, rather than every task starting
+                    // one more and waiting out the first call's limit.
+                    Some(error) => match self.died(next.epoch, "failed to start", "") {
+                        Death::Restart => failure(error),
+                        Death::Halted(halted) => Failure::Done(Done::Failed(halted)),
+                        Death::Stopped => Failure::Done(Done::Unusable),
+                    },
+                });
             }
         }
         let running = server.as_mut().expect("a server was started above");
@@ -1596,9 +1666,9 @@ impl Memory {
     ) -> std::result::Result<(), Option<CallError>> {
         match running.server.handshake(deadline) {
             Ok(()) => Ok(()),
-            Err(StartError::Failed(CallError::Exited { stderr }))
-                if stderr.contains(NO_CONFIGURATION) =>
-            {
+            Err(StartError::Failed(
+                CallError::Exited { stderr } | CallError::NotSent { stderr },
+            )) if stderr.contains(NO_CONFIGURATION) => {
                 self.unusable(next, Health::Unconfigured(stderr));
                 Err(None)
             }
@@ -1648,7 +1718,7 @@ impl Memory {
 
     /// What the server's exit means: it was stopped (another project, the window closing), or
     /// it died, once or twice within the window (module docs).
-    fn died(&self, epoch: u64, stderr: &str) -> Death {
+    fn died(&self, epoch: u64, how: &str, stderr: &str) -> Death {
         let mut inner = self.lock();
         let calls = &mut inner.calls;
         if calls.closed || calls.epoch != epoch {
@@ -1663,7 +1733,7 @@ impl Memory {
             return Death::Restart;
         }
         let error = format!(
-            "{PROGRAM} exited twice within {}, and is not started again until Rescan in \
+            "{PROGRAM} {how} twice within {}, and is not started again until Rescan in \
              Settings{}",
             duration_words(self.restart_window),
             last_words(stderr)
@@ -1982,10 +2052,12 @@ struct Calls {
     recalls_order: VecDeque<String>,
     details: HashMap<MemoryId, Answer<Detail>>,
     details_order: VecDeque<MemoryId>,
-    /// The last refresh's ending, until read.
-    refreshed: Option<Answer<Refreshed>>,
-    /// Each remember's ending, until read once ([`Memory::remember`]).
-    remembered: HashMap<RememberJob, Answer<Remembered>>,
+    /// The last refresh's ending and when it ended, until read, or until [`UNREAD_LIMIT`]
+    /// passed.
+    refreshed: Option<(Instant, Answer<Refreshed>)>,
+    /// Each remember's ending and when it ended, until read once ([`Memory::remember`]), or
+    /// until [`UNREAD_LIMIT`] passed.
+    remembered: HashMap<RememberJob, (Instant, Answer<Remembered>)>,
     remembered_order: VecDeque<RememberJob>,
     /// Counts the reviews' recalls asked, to tell each apart ([`ReviewRecall::id`]).
     reviews: u64,
@@ -2040,7 +2112,7 @@ impl Calls {
             }
             self.remembered_order.push_back(key.clone());
         }
-        self.remembered.insert(key, answer);
+        self.remembered.insert(key, (Instant::now(), answer));
     }
 
     /// Forgets what made the server unusable, and the answers kept: a new check. Starts a new
@@ -2822,6 +2894,12 @@ impl Memory {
     /// Replaces how long the first call on a new server may take.
     pub(crate) fn with_first_call_timeout(mut self, timeout: Duration) -> Self {
         self.first_call_timeout = timeout;
+        self
+    }
+
+    /// Replaces how long a refresh's or a save's ending is kept unread.
+    pub(crate) fn with_unread_limit(mut self, limit: Duration) -> Self {
+        self.unread_limit = limit;
         self
     }
 

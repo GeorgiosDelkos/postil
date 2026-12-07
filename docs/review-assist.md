@@ -685,7 +685,8 @@ out of 9.4.
   `{"summary", "body"}` block, falls back the same way and says why.
 - While a run of the thread is under way, Remember is disabled ("Wait for the run").
 - Save sends exactly the summary, body, type and scope shown, through the memory thread, with
-  the repository named explicitly (the whole team's when the repository has no origin). A
+  the repository named explicitly. A repository without an origin remote has no name in
+  team memory, so a save for it is refused and the engineer saves for the whole team. A
   blank summary or body, or one over its limit (1 KiB, 16 KiB), is refused before the call.
   Save is disabled while it runs. A near-duplicate refused by hippius-mem offers Save anyway,
   which passes `force`; any other failure keeps the dialog open with the text.
@@ -735,7 +736,8 @@ The owner chose a reviewer stage that judges over listing raw recall hits beside
 - With hippius-mem missing, failing, or slower than 30 s to answer, the review runs without
   the block, and the first stage's memory notice says why ("team memory could not be
   checked: ..."), shown in its dialog and in the review's part of the reviewed run's dialog.
-  The recall goes on after 30 s, and its answers are kept for the next review.
+  A recall still queued at 30 s is dropped; one already running finishes, and its answers
+  are kept for the next review.
 - Memory follows the open project. A review in another repository (a project kept running in
   the background while another is open, or a pipeline Autopilot runs in a repository not
   open) reads none, and its notice says so, rather than cite the open project's notes.

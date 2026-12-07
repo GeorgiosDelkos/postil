@@ -423,7 +423,7 @@ fn agents_are_found_on_the_search_path_and_custom_ones_by_their_command() {
 }
 
 #[test]
-fn a_version_1_file_is_read_as_slots_without_models_and_saved_as_version_4() {
+fn a_version_1_file_is_read_as_slots_without_models_and_saved_as_the_current_version() {
     let repo = TempRepo::new("settings-v1");
     let file = repo.config().join("settings.json");
     fs::create_dir_all(repo.config()).unwrap();

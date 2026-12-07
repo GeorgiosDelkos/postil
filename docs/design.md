@@ -1272,13 +1272,15 @@ height keeps the 22:13 proportion), the tab width (2, 4, 8), whether a start wit
 reopens the last project, the agents above, and whether agents get team memory
 (`agentMemory`, docs/review-assist.md, "Milestone 9: team memory").
 
-The file is format version 4: `agent` is a slot, `{"name": "Claude", "model": "opus"}` (`model`
+The file is format version 6: `agent` is a slot, `{"name": "Claude", "model": "opus"}` (`model`
 `null` for the agent's default), `analyzer` a slot or `null` (analyses then go to `agent`, on
-its model), `reviewers` a list of slots, and `agentMemory` a boolean, off by default. Each slot
-names an enabled agent, so an agent in use cannot be turned off or removed. A version 3 file has
-no `agentMemory` and reads with it off; a version 2 file has no `analyzer` either; a version 1
+its model), `reviewers` a list of slots, `agentMemory` a boolean, off by default, the capability
+tiers and the lane and Hub settings (version 5), and the proactive Hub and Autopilot settings,
+`autopilot` (version 6). Each slot names an enabled agent, so an agent in use cannot be turned
+off or removed. An older file reads with the defaults of what it lacks: a version 3 file has no
+`agentMemory` and reads with it off; a version 2 file has no `analyzer` either; a version 1
 file, where the agent and reviewers are plain names, is read as slots with no model. The next
-save writes version 4; an older Postil then reads the file as one from a newer Postil and
+save writes version 6; an older Postil then reads the file as one from a newer Postil and
 leaves it alone. A model id is 1 to 200 characters with no space at either end and no control
 character; whether the agent offers it is checked when a run starts (section "Runs").
 
@@ -1289,7 +1291,10 @@ defaults in effect and is never written over until the engineer chooses Reset in
 Every reply carries the file's revision (a hash of its text), and a save names the revision
 it started from; a file changed since (another window, a hand edit) refuses the save, and the
 dialog shows the file as it now is. Without that, saving the whole settings would drop the
-other change.
+other change. The check and the write are not one step: saves in one Postil take turns, but
+two Postil processes saving in the same instant can both pass the check, and the later wins.
+Reset names no revision: it writes the defaults over whatever the file holds, which is what
+it is for.
 
 When `~/.config/postil/settings.json` does not exist yet (first launch, outside `--bench`),
 a modal startup wizard (`ui/wizard.js`, `ui/wizard-dialog.js`) opens over the window and walks
