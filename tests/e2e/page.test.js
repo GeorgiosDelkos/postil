@@ -1142,7 +1142,13 @@ async function assertSlotsAligned(dialog, keys) {
   await dialog.evaluate((node) =>
     Promise.all(node.getAnimations({ subtree: true }).map((animation) => animation.finished)),
   );
-  const box = (key) => dialog.locator(`[data-key="${key}"]`).boundingBox();
+  // Waited for first: a dialog drawn again as its settings come in (seen on a loaded machine)
+  // has, for a moment, no box for a row it is about to draw.
+  const box = async (key) => {
+    const node = dialog.locator(`[data-key="${key}"]`);
+    await node.waitFor();
+    return node.boundingBox();
+  };
   const models = await Promise.all(keys.map(box));
   for (const [index, model] of models.entries()) {
     assert.equal(model.x, models[0].x, `${keys[index]} starts where ${keys[0]} does`);

@@ -71,3 +71,16 @@ pub(crate) fn skip_as_root() -> bool {
     }
     root
 }
+
+/// Locks `file`, asking again for a while if it is held: a lock the code under test let go of
+/// may still be held by a child another test forked meanwhile, until that child execs.
+pub(crate) fn lock_when_free(file: &std::fs::File) {
+    for _ in 0..200 {
+        match file.try_lock() {
+            Ok(()) => return,
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+            Err(error) => panic!("{error}"),
+        }
+    }
+    panic!("the lock stayed held for 2 seconds");
+}
