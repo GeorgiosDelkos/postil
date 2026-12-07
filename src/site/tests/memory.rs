@@ -220,7 +220,7 @@ fn set_up_runs_quickstart_no_wire_once_and_shows_what_it_printed_as_it_printed_i
         &bin,
         &format!(
             r#"case "$*" in
-doctor) [ -f {dir}/configured ] && exit 0; exit 1 ;;
+doctor) echo >> {dir}/doctors; [ -f {dir}/configured ] && exit 0; exit 1 ;;
 "quickstart --no-wire")
   /bin/cat > /dev/null
   if [ -f {dir}/configured ]; then
@@ -273,6 +273,17 @@ esac"#
             "output": "Trial vault ready at /tmp/v.\n  1. Ask an agent to remember something.",
         }),
         "its standard output, which names the paths, and nothing else"
+    );
+    let doctors = || {
+        fs::read_to_string(bin.path().join("doctors"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    assert_eq!(
+        doctors(),
+        2,
+        "the first check and the set up's own: the project did not change, so no other"
     );
 
     // A second set up is refused by quickstart itself, in its own words.
