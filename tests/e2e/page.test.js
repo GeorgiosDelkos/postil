@@ -3009,3 +3009,34 @@ test("activity bar toggles the collapsible Files drawer and Go to File reopens i
     "filter is focused after reopening",
   );
 });
+
+test("a folder toggled while another project opens is saved only once the open is refused", async (t) => {
+  const { page } = await openProject(t);
+  let answer;
+  const answered = new Promise((resolve) => (answer = resolve));
+  await page.route("**/api/open", async (route) => {
+    await answered;
+    await route.fulfill({ status: 409, body: "a run is in progress" });
+  });
+  const saves = [];
+  page.on("request", (request) => {
+    if (request.method() === "PUT" && request.url().endsWith("/api/folders")) saves.push(request);
+  });
+  const asked = page.waitForRequest("**/api/open");
+  await page.evaluate(() => window.postil.openFolder("/elsewhere"));
+  await asked;
+
+  // The open is on its way: a toggle now would land in the next project, so it waits.
+  await page.locator('#files .dir[data-path="src"]').click();
+  await page.waitForTimeout(900);
+  assert.equal(saves.length, 0, "no save while the open is under way");
+
+  answer();
+  await page
+    .locator("#welcome-error-text")
+    .filter({ hasText: /run is in progress/ })
+    .waitFor();
+  await page.waitForRequest(
+    (request) => request.method() === "PUT" && request.url().endsWith("/api/folders"),
+  );
+});

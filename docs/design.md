@@ -1541,13 +1541,16 @@ Assumed until someone objects:
    notes lock and the git calls simple. Opening another during a run asks first (409): keep the
    run going, its project kept in the background until it is opened again ("Where its pipelines
    run"), or stop it. One open goes at a time: another asked for while one is under way is
-   refused with a word why, and the Hub keeps where the first should land. Only git repositories
-   open; a plain folder is offered `git init`, because snapshots and diffs (milestone 4) need
-   git. Decided 2026-11-22. The recent list is the app's own convenience, so an unreadable
-   `recent.json` counts as empty and is replaced, unlike `review.json`. The same holds for every
-   such file (the layout, the open folders, the Hub's files, Autopilot's history, the
-   pipelines): one that is read but cannot be parsed is first copied to `<file>.unreadable`
-   beside it, so the save that replaces it loses nothing for good.
+   refused with a word why, and the Hub keeps where the first should land. The open folders are
+   saved before it is sent; a folder opened or closed meanwhile is saved once the open is
+   refused, never into the next project. The run question stays until it is answered, even when
+   the screen hides for a draft. Only git repositories open; a plain folder is offered
+   `git init`, because snapshots and diffs (milestone 4) need git. Decided 2026-11-22. The
+   recent list is the app's own convenience, so an unreadable `recent.json` counts as empty and
+   is replaced, unlike `review.json`. The same holds for every such file (the layout, the open
+   folders, the Hub's files, Autopilot's history, the pipelines): one that is read but cannot be
+   parsed is first copied to `<file>.unreadable` beside it, so the save that replaces it loses
+   nothing for good.
 8. **Threads in worktrees.** Each thread runs in a worktree on a branch of its own, with an
    agent of its own. Apply, Discard, or a merged or closed pull request ends it, and its
    worktree is freed at once; its branch goes with its last note (section "Worktrees").

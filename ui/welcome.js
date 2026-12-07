@@ -27,7 +27,7 @@ export function welcomeScreen({ state, welcomeEl, codeEl, guardDraft, leaveFocus
   // under way, see `busy`) or false (refused, or it failed).
   async function requestProject(route, path, { stop = false, keepBackground = false } = {}) {
     // One open at a time: a second click (Keep, then Stop) must not race the first.
-    if (busy()) return "busy";
+    if (refuseWhileOpening()) return "busy";
     if (guardDraft("opening another project")) return false;
     state.switching = true;
     let response;
@@ -62,26 +62,31 @@ export function welcomeScreen({ state, welcomeEl, codeEl, guardDraft, leaveFocus
     }
     // 422: the folder is not in a repository, which `git init` can fix in place.
     const init = { label: "Make it a git repository", run: () => requestProject("api/init", path) };
-    showWelcomeError(await response.text(), response.status === 422 ? [init] : []);
+    const why = await response.text().catch((error) => `cannot open ${path}: ${error}`);
+    showWelcomeError(why, response.status === 422 ? [init] : []);
     return false;
   }
 
   // True, with a word to the engineer, while a project is opening: another open then would
   // race it, and a caller that keeps where to land (the Hub) must not overwrite that first.
-  function busy() {
+  // Call it only to refuse something; it is not a quiet check.
+  function refuseWhileOpening() {
     if (state.switching) showToast("Another project is opening.");
     return state.switching;
   }
 
-  // Counts the messages drawn, so an answer knows whether its question is still the one shown.
+  // Counts the messages drawn, so an answer knows whether its question is still the one shown;
+  // `asking` is whether the message drawn last is a question, still to answer.
   let drawn = 0;
+  let asking = false;
 
   // Shows `text` on the welcome screen, with a button for each of `actions` (`{ label, run }`),
   // the first the one most asked for. Pressing one disables them all: they are answers to one
   // question, and the next message draws its own. An answer refused before it was sent (a
-  // draft to save first) draws none, so the buttons come back.
+  // draft to save first) draws none, so the buttons come back, as they do when it fails.
   function showWelcomeError(text, actions = []) {
     const shown = ++drawn;
+    asking = actions.length > 0;
     $("welcome-error").hidden = false;
     $("welcome-error-text").textContent = text;
     const buttons = actions.map(({ label, run }, index) => {
@@ -89,8 +94,13 @@ export function welcomeScreen({ state, welcomeEl, codeEl, guardDraft, leaveFocus
       button.type = "button";
       button.onclick = async () => {
         for (const each of buttons) each.disabled = true;
-        const outcome = await run();
-        if (outcome === false && shown === drawn) for (const each of buttons) each.disabled = false;
+        let outcome = false;
+        try {
+          outcome = await run();
+        } finally {
+          if (outcome === false && shown === drawn)
+            for (const each of buttons) each.disabled = false;
+        }
         return outcome;
       };
       return button;
@@ -102,6 +112,8 @@ export function welcomeScreen({ state, welcomeEl, codeEl, guardDraft, leaveFocus
     leaveFocus();
     document.body.classList.add("welcome-mode");
     welcomeEl.hidden = false;
+    // A question hidden with the screen (a draft to save first) still stands.
+    if (asking) $("welcome-error").hidden = false;
     const back = $("welcome-back");
     back.hidden = !state.projectOpen;
     if (state.projectOpen) back.textContent = `Back to ${state.repo.name}`;
@@ -149,6 +161,6 @@ export function welcomeScreen({ state, welcomeEl, codeEl, guardDraft, leaveFocus
     loadRecent,
     chooseFolder,
     requestProject,
-    busy,
+    refuseWhileOpening,
   };
 }

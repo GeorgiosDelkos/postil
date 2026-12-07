@@ -479,6 +479,7 @@ const hub = hubView({
   getSettingsView: () => settings.view(),
   openSettings: () => settings.open(),
   openRepo: (path) => {
+    if (welcome.refuseWhileOpening()) return;
     hideHub();
     void welcome.requestProject("api/open", path);
   },
@@ -487,7 +488,7 @@ const hub = hubView({
       await focusPipelineInCurrentRepo(pipelineId, runId);
       return;
     }
-    if (welcome.busy()) return;
+    if (welcome.refuseWhileOpening()) return;
     sessionStorage.setItem(PENDING_PIPELINE_KEY, JSON.stringify({ repoPath, pipelineId, runId }));
     hideHub();
     const outcome = await welcome.requestProject("api/open", repoPath);
@@ -505,7 +506,7 @@ const hub = hubView({
       await startLaneInCurrentRepo(lanePayload);
       return;
     }
-    if (welcome.busy()) return;
+    if (welcome.refuseWhileOpening()) return;
     sessionStorage.setItem(PENDING_LANE_KEY, JSON.stringify({ repoPath, lanePayload }));
     hideHub();
     const outcome = await welcome.requestProject("api/open", repoPath);
@@ -794,9 +795,10 @@ async function openWorkspaceFromHub({ openMap = false, targetView = null } = {})
   }
   const repoPath = hub.preferredRepoPath();
   if (repoPath) {
-    if (welcome.busy()) return;
+    if (welcome.refuseWhileOpening()) return;
     const pending = targetView ?? (openMap ? "map" : null);
-    if (pending) sessionStorage.setItem(PENDING_VIEW_KEY, pending);
+    if (pending)
+      sessionStorage.setItem(PENDING_VIEW_KEY, JSON.stringify({ repoPath, view: pending }));
     else sessionStorage.removeItem(PENDING_VIEW_KEY);
     hideHub();
     const outcome = await welcome.requestProject("api/open", repoPath);
@@ -1810,6 +1812,7 @@ window.postil = {
       void hub.addMonitoredRepo(path);
       return;
     }
+    if (welcome.refuseWhileOpening()) return;
     hideHub();
     hideRuns();
     hideReviews();
@@ -2230,9 +2233,20 @@ async function start() {
   // Finish awaiting the latest run and pipeline gate started in parallel above.
   await Promise.all([runsSync, gateSync]);
 
-  const pendingView = sessionStorage.getItem(PENDING_VIEW_KEY);
-  if (pendingView) {
+  // The view the Hub asked for, only in the repository it was asked for: a key left by an open
+  // that never happened must not land in another project.
+  const pendingViewRaw = sessionStorage.getItem(PENDING_VIEW_KEY);
+  let pendingView = null;
+  if (pendingViewRaw) {
     sessionStorage.removeItem(PENDING_VIEW_KEY);
+    try {
+      const pending = JSON.parse(pendingViewRaw);
+      if (pending?.repoPath === repo.root) pendingView = pending.view;
+    } catch {
+      // Written by an older page: dropped, as the repository it was for is unknown.
+    }
+  }
+  if (pendingView) {
     if (pendingView === "map") setMapOpen(true);
     else if (pendingView === "runs") showRuns();
     else if (pendingView === "reviews") showReviews();

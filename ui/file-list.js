@@ -488,9 +488,15 @@ export function fileList({
     foldersTimer = null;
     foldersSaved = putFolders(JSON.stringify({ open: [...state.expanded].sort() }));
   }
+  // A change made while another project opens could land in that project: it waits. A refused
+  // open lets it go; one that opens reloads the page, which drops this project's timers.
+  function sendWhenSettled() {
+    if (state.switching) foldersTimer = setTimeout(sendWhenSettled, 300);
+    else sendFolders();
+  }
   function saveFolders() {
     clearTimeout(foldersTimer);
-    foldersTimer = setTimeout(sendFolders, 300);
+    foldersTimer = setTimeout(sendWhenSettled, 300);
   }
 
   // Opens the folders around `path` so its row exists, marks it as the open file, and scrolls

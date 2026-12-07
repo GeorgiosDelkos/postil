@@ -142,7 +142,6 @@ test("the two answers to a run in progress go out once, whichever is pressed fir
   // as busy, with a word why, and the buttons stay off while the first is still going.
   assert.equal(await stop.onclick(), "busy");
   assert.ok(keep.disabled && stop.disabled);
-  assert.equal(welcome.busy(), true);
   assert.equal(await welcome.requestProject("api/open", "/work/third"), "busy");
   assert.equal(page.toast(), "Another project is opening.");
   assert.equal(await kept, true);
@@ -183,4 +182,40 @@ test("an answer held back by a draft to save first gives the buttons back", asyn
   draft = false;
   assert.equal(await stop.onclick(), true);
   assert.deepEqual(page.sent[1].body, { path: "/work/other", stop: true, keepBackground: false });
+});
+
+test("a question hidden with the screen comes back with it, and a failed answer gives the buttons back", async () => {
+  const page = setUp([{ status: 409 }, new Error("offline")]);
+  const welcome = await screen();
+  await welcome.requestProject("api/open", "/work/other");
+  welcome.hide();
+  assert.equal(page.error().shown, false);
+  welcome.show();
+  assert.equal(page.error().shown, true, "the run question still stands");
+
+  const [keep, stop] = page.error().actions;
+  assert.equal(await keep.onclick(), false);
+  assert.equal(page.error().text, "cannot open /work/other: Error: offline");
+  assert.deepEqual(page.error().actions, [], "a plain error replaces the question");
+  welcome.hide();
+  welcome.show();
+  assert.equal(page.error().shown, false, "and is not shown again");
+  assert.ok(stop.disabled, "the old question's buttons stay off");
+});
+
+test("a refusal whose reason cannot be read still says why, in place of the question", async () => {
+  const page = setUp([{ status: 409 }]);
+  const welcome = await screen();
+  await welcome.requestProject("api/open", "/work/other");
+  const [keep, stop] = page.error().actions;
+  globalThis.fetch = async () => ({
+    ok: false,
+    status: 500,
+    text: async () => {
+      throw new Error("stream cut");
+    },
+  });
+  assert.equal(await keep.onclick(), false);
+  assert.equal(page.error().text, "cannot open /work/other: Error: stream cut");
+  assert.ok(stop.disabled, "replaced by the error, not left to answer");
 });
