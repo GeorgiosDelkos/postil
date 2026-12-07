@@ -10,7 +10,8 @@ import { folderIcon } from "./icons.js";
 // `state` is the page's state: the screen reads `projectOpen` and `repo`, and sets
 // `switching` while a project opens. `guardDraft(action)` returns true when a draft must be
 // saved first (app.js); `leaveFocus()` ends focus mode; `beforeSwitch()` runs as a project
-// starts to open; `codeEl` takes the focus when the screen hides.
+// starts to open, and the open waits for what it returns; `codeEl` takes the focus when the
+// screen hides.
 export function welcomeScreen({ state, welcomeEl, codeEl, guardDraft, leaveFocus, beforeSwitch }) {
   // Checked before the dialog opens too, so a folder is never chosen only to be refused.
   function chooseFolder() {
@@ -23,11 +24,12 @@ export function welcomeScreen({ state, welcomeEl, codeEl, guardDraft, leaveFocus
   // answers 409 unless the engineer chose what becomes of the run: `{ keepBackground: true }`
   // keeps it going, with its project, in the background; `{ stop: true }` stops it.
   async function requestProject(route, path, { stop = false, keepBackground = false } = {}) {
-    if (guardDraft("opening another project")) return false;
-    beforeSwitch();
+    // One open at a time: a second click (Keep, then Stop) must not race the first.
+    if (state.switching || guardDraft("opening another project")) return false;
     state.switching = true;
     let response;
     try {
+      await beforeSwitch();
       const body = JSON.stringify({ path, stop, keepBackground });
       response = await fetch(route, { method: "POST", body });
     } catch (error) {
@@ -62,18 +64,21 @@ export function welcomeScreen({ state, welcomeEl, codeEl, guardDraft, leaveFocus
   }
 
   // Shows `text` on the welcome screen, with a button for each of `actions` (`{ label, run }`),
-  // the first the one most asked for.
+  // the first the one most asked for. Pressing one disables them all: they are answers to one
+  // question, and the next message draws its own.
   function showWelcomeError(text, actions = []) {
     $("welcome-error").hidden = false;
     $("welcome-error-text").textContent = text;
-    $("welcome-error-actions").replaceChildren(
-      ...actions.map(({ label, run }, index) => {
-        const button = el("button", index === 0 ? "button primary" : "button", label);
-        button.type = "button";
-        button.onclick = run;
-        return button;
-      }),
-    );
+    const buttons = actions.map(({ label, run }, index) => {
+      const button = el("button", index === 0 ? "button primary" : "button", label);
+      button.type = "button";
+      button.onclick = () => {
+        for (const each of buttons) each.disabled = true;
+        return run();
+      };
+      return button;
+    });
+    $("welcome-error-actions").replaceChildren(...buttons);
   }
 
   function showWelcome() {

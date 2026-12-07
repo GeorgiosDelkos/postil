@@ -482,11 +482,15 @@ export function fileList({
       showToast(String(error));
     }
   });
+  // Settles once every save asked for so far is written.
+  let foldersSaved = Promise.resolve();
+  function sendFolders() {
+    foldersTimer = null;
+    foldersSaved = putFolders(JSON.stringify({ open: [...state.expanded].sort() }));
+  }
   function saveFolders() {
     clearTimeout(foldersTimer);
-    foldersTimer = setTimeout(() => {
-      putFolders(JSON.stringify({ open: [...state.expanded].sort() }));
-    }, 300);
+    foldersTimer = setTimeout(sendFolders, 300);
   }
 
   // Opens the folders around `path` so its row exists, marks it as the open file, and scrolls
@@ -714,7 +718,15 @@ export function fileList({
       return row ? { path: row.dataset.path, target: rowTarget(row) } : null;
     },
     loadFolders,
-    // A save still waiting would land in the next project: its folders are dropped instead.
-    dropPendingSave: () => clearTimeout(foldersTimer),
+    // Sends a save still waiting now, and settles once every save is written: called before
+    // another project opens, so the folders land in this project rather than the next, and are
+    // kept when the open is refused. Four workers answer the page, so the open must wait.
+    flushPendingSave: () => {
+      if (foldersTimer !== null) {
+        clearTimeout(foldersTimer);
+        sendFolders();
+      }
+      return foldersSaved;
+    },
   };
 }

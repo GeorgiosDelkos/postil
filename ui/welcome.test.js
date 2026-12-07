@@ -54,7 +54,7 @@ function setUp(replies) {
   };
 }
 
-async function screen() {
+async function screen({ beforeSwitch = () => {} } = {}) {
   const { welcomeScreen } = await import("./welcome.js");
   const state = { projectOpen: true, repo: { name: "here" }, switching: false };
   return welcomeScreen({
@@ -63,7 +63,7 @@ async function screen() {
     codeEl: fakeElement(),
     guardDraft: () => false,
     leaveFocus() {},
-    beforeSwitch() {},
+    beforeSwitch,
   });
 }
 
@@ -107,7 +107,7 @@ test("a folder outside a repository offers to make it one; other failures offer 
     { status: 400, text: "no such folder" },
     new Error("offline"),
   ]);
-  const welcome = await screen();
+  let welcome = await screen();
   assert.equal(await welcome.requestProject("api/open", "/work/plain"), false);
   const refused = page.error();
   assert.equal(refused.text, "not a git repository");
@@ -119,9 +119,47 @@ test("a folder outside a repository offers to make it one; other failures offer 
   assert.equal(page.sent[1].route, "api/init");
   assert.equal(page.reloads(), 1);
 
+  // The reload starts the page afresh.
+  welcome = await screen();
   assert.equal(await welcome.requestProject("api/open", "/work/gone"), false);
   assert.deepEqual(page.error().actions, [], "a refusal with no next step shows no button");
   assert.equal(await welcome.requestProject("api/open", "/work/far"), false);
   assert.equal(page.error().text, "cannot open /work/far: Error: offline");
   assert.deepEqual(page.error().actions, []);
+});
+
+test("the two answers to a run in progress go out once, whichever is pressed first", async () => {
+  const page = setUp([{ status: 409 }, { status: 200 }, { status: 200 }]);
+  const welcome = await screen();
+  await welcome.requestProject("api/open", "/work/other");
+  const [keep, stop] = page.error().actions;
+
+  const kept = keep.onclick();
+  assert.ok(keep.disabled && stop.disabled, "both are answers to one question");
+  // A second press while the first is on its way, through the button or a fresh open.
+  assert.equal(await stop.onclick(), false);
+  assert.equal(await welcome.requestProject("api/open", "/work/third"), false);
+  assert.equal(await kept, true);
+  assert.equal(page.sent.length, 2, "the question, then one answer");
+  assert.deepEqual(page.sent[1].body, { path: "/work/other", stop: false, keepBackground: true });
+});
+
+test("an open waits for what must be saved first, and a refused one keeps it", async () => {
+  const order = [];
+  let release;
+  const saved = new Promise((resolve) => (release = resolve));
+  const page = setUp([{ status: 409 }]);
+  const welcome = await screen({
+    beforeSwitch: () => {
+      order.push("save");
+      return saved.then(() => order.push("saved"));
+    },
+  });
+  const opening = welcome.requestProject("api/open", "/work/other");
+  await Promise.resolve();
+  assert.deepEqual(page.sent, [], "nothing is asked before the save is written");
+  release();
+  assert.equal(await opening, "conflict");
+  assert.deepEqual(order, ["save", "saved"]);
+  assert.equal(page.sent.length, 1);
 });

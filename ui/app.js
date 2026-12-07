@@ -423,7 +423,7 @@ const welcome = welcomeScreen({
   leaveFocus,
   beforeSwitch: () => {
     liveQuotas.closePopover();
-    files.dropPendingSave();
+    return files.flushPendingSave();
   },
 });
 
