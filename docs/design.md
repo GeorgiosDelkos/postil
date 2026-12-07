@@ -1535,13 +1535,12 @@ Assumed until someone objects:
 7. **Projects.** One window, switchable: opening another project replaces the current one,
    rather than a window per project, chosen 2026-11-22. One repository per process keeps the
    notes lock and the git calls simple. Opening another during a run asks first (409), to stop
-   it. Only git repositories open; a plain folder is offered
-   `git init`, because snapshots and diffs (milestone 4) need git. Decided 2026-11-22. The
-   recent list is the app's own convenience, so an unreadable `recent.json` counts as empty
-   and is replaced, unlike `review.json`. The same holds for every such file (the layout, the
-   open folders, the Hub's files, Autopilot's history, the pipelines): one that is read but
-   cannot be parsed is first copied to `<file>.unreadable` beside it, so the save that
-   replaces it loses nothing for good.
+   it. Only git repositories open; a plain folder is offered `git init`, because snapshots and
+   diffs (milestone 4) need git. Decided 2026-11-22. The recent list is the app's own
+   convenience, so an unreadable `recent.json` counts as empty and is replaced, unlike
+   `review.json`. The same holds for every such file (the layout, the open folders, the Hub's
+   files, Autopilot's history, the pipelines): one that is read but cannot be parsed is first
+   copied to `<file>.unreadable` beside it, so the save that replaces it loses nothing for good.
 8. **Threads in worktrees.** Each thread runs in a worktree on a branch of its own, with an
    agent of its own. Apply, Discard, or a merged or closed pull request ends it, and its
    worktree is freed at once; its branch goes with its last note (section "Worktrees").
