@@ -694,8 +694,12 @@ fn send_native_notification(_title: &str, _body: &str) {}
 
 fn load_history(file: &Path) -> (Vec<AutopilotEntry>, bool) {
     let stored = match load_versioned::<HistoryFile>(file, HISTORY_VERSION) {
-        // Older: version 1, every entry of which version 2 reads.
-        Stored::Nothing => load_versioned::<HistoryFile>(file, 1),
+        // Older: version 1, every entry of which version 2 reads. A version 2 file that does
+        // not parse reads as newer than 1 there: it is nothing, to be written over, as before.
+        Stored::Nothing => match load_versioned::<HistoryFile>(file, 1) {
+            Stored::Newer => Stored::Nothing,
+            stored => stored,
+        },
         stored => stored,
     };
     match stored {
@@ -1010,6 +1014,20 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(written["version"], HISTORY_VERSION);
         assert_eq!(written["entries"].as_array().unwrap().len(), 2);
+
+        // A version 2 file that does not parse is no history, written over by the next save:
+        // not one from a newer Postil, which would be left alone for good.
+        std::fs::write(
+            &file,
+            format!("{{\"version\": {HISTORY_VERSION}, \"entries\": 7}}"),
+        )
+        .unwrap();
+        let spoiled = AutopilotManager::new(Some(file.clone()));
+        assert_eq!(spoiled.view(true, 0).entries.len(), 0);
+        launched(&spoiled, &pr, AutopilotOutcome::Launched);
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(written["entries"].as_array().unwrap().len(), 1);
 
         // A file from a newer Postil is read as no history and left as it is.
         let newer = format!("{{\"version\": {}, \"entries\": []}}", HISTORY_VERSION + 1);
