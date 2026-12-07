@@ -565,27 +565,27 @@ impl FileCache {
 /// Cached `GET /api/notes` serialized JSON keyed by `review.json` stamp and referenced file stamps.
 #[derive(Debug)]
 struct NotesCache {
-    review_stamp: Option<(SystemTime, u64)>,
+    review_stamp: Option<ChangeStamp>,
     path_stamps: Vec<(String, PathStamp)>,
     json: Arc<[u8]>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum PathStamp {
-    File(Option<(SystemTime, u64)>),
+    File(Option<ChangeStamp>),
     Kind(Option<crate::repo::PathKind>),
 }
 
 impl NotesCache {
     fn matches(&self, repo: &Repo) -> bool {
-        if file_stamp(&repo.review_file()) != self.review_stamp {
+        if change_stamp(&repo.review_file()) != self.review_stamp {
             return false;
         }
         self.path_stamps
             .iter()
             .all(|(path, expected)| match expected {
                 PathStamp::File(expected_stamp) => {
-                    let current = repo.inside(path).ok().and_then(|full| file_stamp(&full));
+                    let current = repo.inside(path).ok().and_then(|full| change_stamp(&full));
                     current == *expected_stamp
                 }
                 PathStamp::Kind(expected_kind) => repo.kind(path).ok().flatten() == *expected_kind,
@@ -602,7 +602,7 @@ impl NotesCache {
         for (path, is_line) in review.referenced_targets() {
             if is_line {
                 if seen_files.insert(path.to_owned()) {
-                    let stamp = repo.inside(path).ok().and_then(|full| file_stamp(&full));
+                    let stamp = repo.inside(path).ok().and_then(|full| change_stamp(&full));
                     path_stamps.push((path.to_owned(), PathStamp::File(stamp)));
                 }
             } else if seen_paths.insert(path.to_owned()) {
@@ -612,6 +612,32 @@ impl NotesCache {
         }
         path_stamps
     }
+}
+
+/// What tells one version of a file from another for the notes cache: its time, length and
+/// inode. Time and length alone miss a change of the same length within the volume's time
+/// resolution (1 or 2 s on HFS+, exFAT and SMB), as a note's typo fixed: `review.json` is
+/// replaced by a rename, which gives it a new inode, as most editors save a file. The change
+/// time is left out: a `chmod` moves it, and changes nothing a note reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ChangeStamp {
+    modified: SystemTime,
+    len: u64,
+    inode: u64,
+}
+
+/// The [`ChangeStamp`] of the file at `path`, or `None` when it is not a file.
+fn change_stamp(path: &Path) -> Option<ChangeStamp> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    Some(ChangeStamp {
+        modified: meta.modified().ok()?,
+        len: meta.len(),
+        inode: meta.ino(),
+    })
 }
 
 fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
@@ -2333,13 +2359,13 @@ impl Site {
         }
         // Every stamp is taken before what it stamps is read, so a change made meanwhile leaves
         // the cache older than the disk, to be replaced on the next read, never newer.
-        let review_stamp = file_stamp(&repo.review_file());
+        let review_stamp = change_stamp(&repo.review_file());
         let (review, path_stamps) =
             notes::current_with(&repo, |review| NotesCache::path_stamps(&repo, review))?;
         let json = to_json(&review);
         // A review file replaced while the notes were placed: the reply may be of either, so
         // cache nothing.
-        let entry = (file_stamp(&repo.review_file()) == review_stamp).then(|| NotesCache {
+        let entry = (change_stamp(&repo.review_file()) == review_stamp).then(|| NotesCache {
             review_stamp,
             path_stamps,
             json: Arc::from(json.as_slice()),

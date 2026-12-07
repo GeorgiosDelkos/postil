@@ -393,7 +393,7 @@ fn a_note_is_resolved_with_its_run_and_reopened_to_where_it_was() {
         &repo,
         &["N1".to_owned()],
         "R9",
-        "Notes:\n\n[N1] a.txt:1\none",
+        "Notes:\n\n[N1] a.txt:1\n> a\none",
     )
     .unwrap();
     assert_eq!(
@@ -913,4 +913,70 @@ fn a_new_note_on_a_path_that_starts_the_deleted_note_s_path_is_not_marked_sent()
         states(&site),
         [serde_json::json!({ "kind": "sent", "run": "R1" })]
     );
+}
+
+#[test]
+fn a_note_from_a_diff_of_a_file_with_crlf_endings_is_placed_and_kept_without_them() {
+    let repo = TempRepo::new("notes-crlf");
+    repo.write("a.txt", "one\r\ntwo\r\nthree\r\n");
+    let site = repo.site();
+    // The Changes view splits the diff on `\n`, so each line it shows keeps its `\r`.
+    let request = new_note("a.txt", 2, 3, "two\r\nthree\r", "Join these.");
+    let (status, reply) = post(&site, NOTES, &request);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let review: serde_json::Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(review["notes"][0]["snippet"], "two\nthree");
+    assert_eq!(anchors(&review), [anchor("N1", 2, 3, "found")]);
+}
+
+#[test]
+fn a_new_note_on_the_deleted_note_s_file_is_not_marked_sent_unless_its_lines_were_quoted() {
+    let repo = TempRepo::new("notes-reused-id-same-file");
+    repo.write("a.txt", "one\ntwo\nthree\n");
+    let (site, _nudges) = run_site(&repo, "plain");
+    post_note(&site, "a.txt", 1, 1, "one");
+    // Sent as N1 on a.txt:1; deleted, and the new N1 is on another line of the same file.
+    let prompt = "These are review notes.\n\n[N1] a.txt:1\n> one\nfix\n";
+    let (status, body) = delete(&site, &format!("{NOTES}?id=N1"));
+    assert_eq!(status, StatusCode::OK, "{body}");
+    post_note(&site, "a.txt", 2, 3, "other");
+
+    let mark = |prompt: &str| {
+        notes::mark_sent(&site.repo().unwrap(), &["N1".to_owned()], "R1", prompt).unwrap();
+    };
+    mark(prompt);
+    assert_eq!(states(&site), [serde_json::json!({ "kind": "open" })]);
+    // Only some of its lines quoted is not it either.
+    mark("\n[N1] a.txt:2-3\n> two\nfix\n");
+    assert_eq!(states(&site), [serde_json::json!({ "kind": "open" })]);
+    // Quoted whole, lost since or not, it is.
+    mark(
+        "\n[N1] a.txt:2-3\n(These lines are no longer in the file; they were:)\n> two\n> three\nfix\n",
+    );
+    assert_eq!(
+        states(&site),
+        [serde_json::json!({ "kind": "sent", "run": "R1" })]
+    );
+}
+
+#[test]
+fn a_same_length_edit_within_the_volume_s_time_resolution_is_not_served_from_the_cache() {
+    let repo = TempRepo::new("notes-cache-same-length");
+    repo.write("a.txt", "x\n");
+    let site = repo.site();
+    post_note(&site, "a.txt", 1, 1, "teh");
+    let file = site.repo().unwrap().review_file();
+    assert_eq!(get_json(&site, NOTES)["notes"][0]["body"], "teh");
+    let modified = fs::metadata(&file).unwrap().modified().unwrap();
+
+    let (status, body) = patch(&site, &format!("{NOTES}?id=N1"), r#"{"body": "the"}"#);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // As a volume with times in whole seconds would leave it: same time, same length.
+    fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(get_json(&site, NOTES)["notes"][0]["body"], "the");
 }
