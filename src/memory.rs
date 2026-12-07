@@ -188,6 +188,10 @@ const BODY_WRITE_LIMIT: usize = 16 * 1024;
 /// Why a review's recall got no memories once the window closed ([`Memory::close`]).
 const WINDOW_CLOSED: &str = "the window closed";
 
+/// Why a review outside the open project reads no team memory ([`Memory::recall_review`]).
+const NOT_THE_OPEN_PROJECT: &str =
+    "team memory follows the open project, and this review is in another";
+
 /// The words doctor's and the server's error has when there is no configuration (spike S3).
 const NO_CONFIGURATION: &str = "failed to load configuration";
 
@@ -993,9 +997,13 @@ impl Memory {
     /// # Errors
     ///
     /// Why no memory was read, for the review's notice: hippius-mem is not ready or cannot be
-    /// asked, a call failed, the project changed, the queue is full, or the wait ran out.
+    /// asked, a call failed, the project changed, the queue is full, or the wait ran out. Or
+    /// the review is in a repository other than the open project's, at `root`: memory follows
+    /// the open project, and a review kept running in the background, or one Autopilot runs in
+    /// a repository not open, would otherwise cite another repository's notes.
     pub(crate) fn recall_review(
         &self,
+        root: &Path,
         queries: Vec<String>,
     ) -> std::result::Result<Vec<MemoryNote>, String> {
         if let Some(why) = not_ready(self.checked_state().as_ref()) {
@@ -1014,6 +1022,9 @@ impl Memory {
             // No memory thread runs to answer it.
             if inner.calls.closed {
                 return Err(WINDOW_CLOSED.to_owned());
+            }
+            if inner.project.as_ref().is_none_or(|open| open.root != root) {
+                return Err(NOT_THE_OPEN_PROJECT.to_owned());
             }
             inner.calls.reviews += 1;
             id = inner.calls.reviews;

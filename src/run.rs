@@ -3037,7 +3037,7 @@ impl Runner {
         };
         let found = self
             .review_queries(asked, files, snapshots)
-            .and_then(|queries| self.memory.recall_review(queries));
+            .and_then(|queries| self.memory.recall_review(self.repo.root(), queries));
         let block = match found {
             Ok(found) => review::MemoryBlock::new(found),
             Err(why) => {
