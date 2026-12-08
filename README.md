@@ -311,6 +311,9 @@ Read it before a change of any size.
 | `src/review.rs`        | Review chains: prompts and findings                                |
 | `src/notes.rs`         | Notes and `review.json`                                            |
 | `src/repo.rs`          | git: the file list, snapshots, diffs                               |
+| `src/anchor.rs`        | Finding a note's lines again in the file as it is now              |
+| `src/highlight.rs`     | Syntax colors                                                      |
+| `src/definitions.rs`   | Go to definition: an index of where each name is defined           |
 | `src/agents.rs`        | Detecting the agents on the `PATH`                                 |
 | `src/settings.rs`      | Settings and `settings.json`                                       |
 | `src/analysis.rs`, `src/analysis/` | Diagrams of the repository: prompts, checks, updates   |
@@ -320,6 +323,9 @@ Read it before a change of any size.
 | `src/github.rs`        | `gh`: issues, pull requests, checks and reviews                    |
 | `src/memory.rs`, `src/memory/` | Team memory through `hippius-mem`                          |
 | `src/usage.rs`, `src/usage/` | Tokens, cost and quota, Postil's and the agents' own         |
+| `src/standards.rs`, `src/skills.rs` | The engineering standards and skills in agent prompts |
+| `src/dictation.rs`     | On-device dictation (the other `unsafe` module)                    |
+| `src/menu.rs`, `src/dialog.rs` | The menu bar and the Open Folder dialog                    |
 | `ui/`                  | The page: plain HTML, CSS and JavaScript modules, no build step    |
 | `tests/`               | The fake ACP agent, and the command-line, window and page tests    |
 | `scripts/bundle.sh`    | Builds `Postil.app`                                                |
