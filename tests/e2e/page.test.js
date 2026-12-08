@@ -3177,21 +3177,31 @@ test("a review the server posted but could not record is not offered to be poste
   const { page } = await openProject(t, "plain");
   const posts = [];
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: [PR_REVIEW] }));
-  // A comment saved on the diff goes with the review, though the diff was never opened.
-  const saved = [{ path: "src/a.rs", line: 1, side: "RIGHT", body: "Saved on the diff." }];
-  await page.route(/api\/pr\/draft-comments/, (route) =>
-    route.request().method() === "GET"
-      ? route.fulfill({ json: saved })
-      : route.fulfill({ status: 204 }),
-  );
+  // Comments saved on the diff go with the review, though the diff was never opened.
+  const saved = [
+    { path: "src/a.rs", line: 1, side: "RIGHT", body: "Saved on the diff." },
+    { path: "src/a.rs", line: 2, side: "RIGHT", body: "No room for this one." },
+  ];
+  const kept = [];
+  await page.route(/api\/pr\/draft-comments/, (route) => {
+    const method = route.request().method();
+    if (method === "GET") return route.fulfill({ json: saved });
+    if (method === "POST") kept.push(JSON.parse(route.request().postData()).comments);
+    return route.fulfill({ status: 204 });
+  });
   await page.route("**/api/pr/submit-review", (route) => {
-    posts.push(JSON.parse(route.request().postData()));
+    const sent = JSON.parse(route.request().postData());
+    posts.push(sent);
     return route.fulfill({
-      status: 500,
-      contentType: "text/plain",
-      body:
-        "the review was posted to PR #7, but Postil could not record it in " +
-        ".git/postil/pipelines.json: it is on GitHub, so do not send it again",
+      json: {
+        inlinePosted: 1,
+        foldedIntoBody: 1,
+        // The second saved comment, folded but left out of the body: posted nowhere.
+        leftOut: [sent.comments.findIndex((c) => c.body === "No room for this one.")],
+        notRecorded:
+          "the review was posted to PR #7, but Postil could not record it in " +
+          ".git/postil/pipelines.json: it is on GitHub, so do not send it again",
+      },
     });
   });
   await page.reload();
@@ -3210,6 +3220,12 @@ test("a review the server posted but could not record is not offered to be poste
   assert.ok(
     posts[0].comments.some((c) => c.body === "Saved on the diff."),
     JSON.stringify(posts[0].comments),
+  );
+  // The comment left out of it is still a draft; the one posted is not.
+  assert.deepEqual(
+    kept.at(-1)?.map((c) => c.body),
+    ["No room for this one."],
+    JSON.stringify(kept),
   );
   // A click on it posts nothing.
   await posted.click({ force: true });

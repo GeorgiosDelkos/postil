@@ -10,7 +10,6 @@ import {
   draftsLeftAfterPost,
   filterReviews,
   fitReviewsPanes,
-  postedButNotRecorded,
   pruneStale,
   resetReviewsPane,
   stepReviewsPane,
@@ -133,16 +132,6 @@ test("collectPrPipelines, collectReviewSummary, and filterReviews filter accurat
   });
   assert.equal(prsOnly.prPipelines.length, 1);
   assert.equal(prsOnly.notes.length, 0);
-});
-
-test("a post that landed but was not recorded is told apart from one that failed", () => {
-  const unrecorded =
-    "the review was posted to PR #7, but Postil could not record it in " +
-    ".git/postil/pipelines.json: it is on GitHub, so do not send it again";
-  assert.equal(postedButNotRecorded(500, unrecorded), true);
-  assert.equal(postedButNotRecorded(502, unrecorded), false, "only the server's own error");
-  assert.equal(postedButNotRecorded(500, "cannot write the run"), false);
-  assert.equal(postedButNotRecorded(500, undefined), false);
 });
 
 test("the diff comments added while a review was posted are kept, and only those", () => {

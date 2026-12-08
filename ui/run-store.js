@@ -284,6 +284,9 @@ export function runStore({ render, onChange, onLoaded, onError }) {
       retryIn = 1000;
     } catch (error) {
       run = previous;
+      // Latest again, it is no live run beside the latest: `followLive` may have made it one
+      // before the pass failed.
+      if (previous) liveViews.delete(previous.id);
       onError(String(error.message ?? error));
       // The nudge behind the failed fetch may have been the run's last, so the fetch is
       // tried again, less often each time it fails.

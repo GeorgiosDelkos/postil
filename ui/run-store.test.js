@@ -129,6 +129,50 @@ test("a live run of another thread is followed while there is no latest run, as 
   assert.deepEqual(ended, [false, true]);
 });
 
+test("a pass that fails as a send starts another thread leaves the earlier run listed once", async (t) => {
+  // The failed pass's retry is not waited for.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const r1 = { id: "R1", status: "running", total: 1, entries: ["a"] };
+  const r2 = { id: "R2", status: "running", total: 1, entries: ["x"] };
+  let live = [{ id: "R1", thread: "R1" }];
+  let r1Fails = false;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url === "api/runs") return new Response(JSON.stringify({ runs: ["R2", "R1"], live }));
+    if (url === "api/run?after=0") return new Response(JSON.stringify(r1));
+    // R2 started: the latest is another run, read whole.
+    if (url === "api/run?after=1") return new Response(JSON.stringify({ ...r2, entries: [] }));
+    if (url === "api/run") return new Response(JSON.stringify(r2));
+    if (url.startsWith("api/run?id=R1") && r1Fails) return new Response("down", { status: 502 });
+    return new Response(JSON.stringify(r1));
+  });
+  const errors = [];
+  const store = runStore({
+    render() {},
+    onChange() {},
+    onLoaded() {},
+    onError: (text) => errors.push(text),
+  });
+  await store.sync();
+  assert.deepEqual(
+    store.liveRuns().map((run) => run.id),
+    ["R1"],
+  );
+  // The pass that finds R2 the latest fails as it follows R1: R1 is the latest again, once.
+  live = [
+    { id: "R1", thread: "R1" },
+    { id: "R2", thread: "R2" },
+  ];
+  r1Fails = true;
+  await store.sync();
+  assert.deepEqual(errors, ["down"]);
+  assert.equal(store.run().id, "R1");
+  assert.deepEqual(
+    store.liveRuns().map((run) => run.id),
+    ["R1"],
+    "not as the latest and as a live run beside it",
+  );
+});
+
 test("a live run that ended after forget() is read final and reported", async (t) => {
   const analysis = { id: "R1", status: "running", total: 1, entries: ["a"], analysis: {} };
   let live = [{ id: "R1", thread: "R1" }];

@@ -34,7 +34,6 @@ import {
   fitReviewsPanes,
   movedSinceReview,
   draftsLeftOut,
-  postedButNotRecorded,
   pruneStale,
   resetReviewsPane,
   shownCommit,
@@ -362,8 +361,40 @@ export function reviewsView({
     return null;
   }
 
+  // An edit held for a note since deleted (from the tray, or by a run) goes with it: no
+  // editor can show it again, and as a draft it would hold every quit.
+  function dropEditOfGoneNote() {
+    if (ui.editing && !state.notes.some((note) => note.id === ui.editing.noteId)) {
+      ui.editing = null;
+    }
+  }
+
+  // What holds a draft a quit or a project switch would lose, as `{ kind, id }` to select:
+  // a note's changed edit, a review's summary or a finding being edited, or a diff comment
+  // being written. A review no longer listed (discarded, or pruned) holds none: it cannot be
+  // shown, nor posted.
+  function draftHolder() {
+    dropEditOfGoneNote();
+    // An editor opened and left as the note was is no draft.
+    const edit = ui.editing;
+    if (edit?.text?.trim() && edit.text !== edit.original) return { kind: "note", id: edit.noteId };
+    const listed = new Set(collectPrPipelines(pipelineGate.pipelines()).map((p) => p.id));
+    for (const [id, draft] of ui.prDrafts) {
+      if (!listed.has(id)) continue;
+      if (draft.summary?.trim() || draft.editingFinding !== null) return { kind: "pr", id };
+    }
+    for (const diff of ui.prDiffs.values()) {
+      const composer = diff.composer;
+      if (composer?.text?.trim() && listed.has(composer.pipeline)) {
+        return { kind: "pr", id: composer.pipeline };
+      }
+    }
+    return null;
+  }
+
   function render() {
     if (!ui.shown) return;
+    dropEditOfGoneNote();
     ensureShell();
     const data = gatherData();
     forgetGonePrs(data.prPipelines);
@@ -785,6 +816,7 @@ export function reviewsView({
       editBtn.type = "button";
       editBtn.addEventListener("click", () => {
         // One edit at a time: a changed one of another note is saved or cancelled first.
+        dropEditOfGoneNote();
         const other = ui.editing;
         if (other && other.noteId !== note.id && other.text !== other.original) {
           showToast(`Save or cancel your edit of ${other.noteId} first.`);
@@ -1153,17 +1185,24 @@ export function reviewsView({
       render();
       try {
         const query = `number=${encodeURIComponent(number)}&pipeline=${encodeURIComponent(pr.id)}`;
+        // The saved comments are read once for the pull request, whichever of its reviews
+        // opens first: read again, they would replace those added since, or sent and not yet
+        // cleared (a second review of it shares them).
+        const drafts = prDiffStateFor(number);
         const [diffRes, draftRes] = await Promise.all([
           fetch(`api/pr/diff?${query}`),
-          fetch(`api/pr/draft-comments?number=${encodeURIComponent(number)}`),
+          drafts.draftsLoaded
+            ? null
+            : fetch(`api/pr/draft-comments?number=${encodeURIComponent(number)}`),
         ]);
         if (!diffRes.ok) throw new Error(await diffRes.text());
         // Not read, the saved comments would be replaced by the next one added.
-        const saved = await savedDraftComments(draftRes);
+        const saved = draftRes ? await savedDraftComments(draftRes) : null;
         st.detail = await diffRes.json();
-        const drafts = prDiffStateFor(number);
-        drafts.draftComments = saved;
-        drafts.draftsLoaded = true;
+        if (saved && !drafts.draftsLoaded) {
+          drafts.draftComments = saved;
+          drafts.draftsLoaded = true;
+        }
       } catch (error) {
         st.error = String(error?.message ?? error);
       } finally {
@@ -1334,11 +1373,6 @@ export function reviewsView({
     });
     if (!response.ok) {
       const message = await response.text();
-      if (postedButNotRecorded(response.status, message)) {
-        // On GitHub already: posting again would post it twice.
-        ui.prPostedUnrecorded.add(pr.id);
-        clearPosted(draft, pr.number, sent);
-      }
       throw new Error(message || `HTTP ${response.status}`);
     }
     const outcome = await response.json().catch(() => null);
@@ -1349,6 +1383,12 @@ export function reviewsView({
       pr.number,
       sent.filter((comment) => !kept.includes(comment)),
     );
+    if (outcome?.notRecorded) {
+      // On GitHub already, though its pipeline does not say so: posting again would post it
+      // twice.
+      ui.prPostedUnrecorded.add(pr.id);
+      throw new Error(outcome.notRecorded);
+    }
     const inlineCount = outcome?.inlinePosted ?? comments.length;
     const foldedCount = outcome?.foldedIntoBody ?? 0;
     const detail =
@@ -1827,21 +1867,12 @@ export function reviewsView({
     },
     isShown: () => ui.shown,
     hasDraft() {
-      // An editor opened and left as the note was is no draft.
-      const edit = ui.editing;
-      if (edit?.text?.trim() && edit.text !== edit.original) return true;
-      for (const draft of ui.prDrafts.values()) {
-        if (draft.summary?.trim() || draft.editingFinding !== null) return true;
-      }
-      for (const diff of ui.prDiffs.values()) {
-        if (diff.composer?.text?.trim()) return true;
-      }
-      return false;
+      return draftHolder() !== null;
     },
-    // Shows the note whose edit `hasDraft` found, so its editor is on screen.
+    // Shows what holds the draft `hasDraft` found, so its editor is on screen.
     revealDraft() {
-      const edit = ui.editing;
-      if (edit && edit.text !== edit.original) selectItem("note", edit.noteId);
+      const holder = draftHolder();
+      if (holder) selectItem(holder.kind, holder.id);
     },
     render,
     badgeState,

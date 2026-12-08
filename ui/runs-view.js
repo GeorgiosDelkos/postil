@@ -728,6 +728,8 @@ export function runsView({
   }
 
   function selectItem(kind, id) {
+    // Chosen by the engineer: a run the cache let go is read again (run-store.js, `want`).
+    if (kind === "run") runs.want(id);
     ui.selected = { kind, id };
     ui.listDigest = null;
     ui.detailDigest = null;
@@ -2005,6 +2007,7 @@ export function runsView({
       if (ui.shown) render();
     },
     selectRun(id) {
+      runs.want(id);
       ui.selected = { kind: "run", id };
       ui.listDigest = null;
       ui.detailDigest = null;

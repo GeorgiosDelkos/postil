@@ -1420,8 +1420,9 @@ engineer turns on one by one.
   does not post it twice. Reviews that cannot be read leave the timeout to the engineer. One
   window posts one review of a pull request at a time: a second, from another dialog, is
   refused (409) until the first ends. A review posted whose pipeline could not be saved as
-  having sent it says so (500, "do not send it again"), as it would be offered again after a
-  restart. A pull request named by URL, to merge, mark ready, or read the state or checks of,
+  having sent it says so in its outcome (`notRecorded`, "do not send it again"), as it would
+  be offered again after a restart; the page keeps Post off for it, and still keeps as drafts
+  the comments the body had no room for. A pull request named by URL, to merge, mark ready, or read the state or checks of,
   must be one of the repository's own: `gh` follows a URL to whatever repository it names. One
   that names the repository by an old name counts, when GitHub follows that name here (a
   rename or a transfer). A merge that cleans up the thread is refused while the thread has commits its

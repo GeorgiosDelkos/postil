@@ -88,6 +88,8 @@ export function runPanel({
     stop: tab.stop,
     keydown,
     byId: store.byId,
+    // A run the engineer chose to see: read again if the cache let it go.
+    want: store.want,
     knownViews: store.knownViews,
     startReview: store.startReview,
     answerQuestion: store.answerQuestion,

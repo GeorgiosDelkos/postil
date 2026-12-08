@@ -469,15 +469,22 @@ fn a_pr_review_reviews_the_pr_s_head_and_submits_through_gh() {
         "requestChanges"
     );
 
-    // Posted, but the record of it not saved: said so, as it would be offered again after a
-    // restart and posted twice.
+    // Posted, but the record of it not saved: said so with the rest of its outcome, as it
+    // would be offered again after a restart and posted twice.
     fs::remove_file(gh.join("fail")).unwrap();
     let postil = repo.root.join(".git/postil");
     fs::set_permissions(&postil, fs::Permissions::from_mode(0o555)).unwrap();
     let (status, body) = post(&site, SUBMIT_REVIEW, &review.to_string());
     fs::set_permissions(&postil, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
-    assert!(body.contains("do not send it again"), "{body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let outcome: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(
+        outcome["notRecorded"]
+            .as_str()
+            .is_some_and(|why| why.contains("do not send it again")),
+        "{body}"
+    );
+    assert_eq!(outcome["foldedIntoBody"], 1);
     assert!(
         fs::read_to_string(gh.join("calls"))
             .unwrap()
