@@ -1285,7 +1285,9 @@ engineer turns on one by one.
   new commit (which plans its own) or is a draft again, a CI fix once the commit changed or the
   checks pass, an issue's plan once the rule no longer picks the issue. A comment or a label
   alone drops nothing, as no new event would plan the work again. Autopilot can be paused from
-  the Hub; the sync goes on, and the queue waits until it is resumed. A plan that waits wakes
+  the Hub; the sync goes on, and the queue waits until it is resumed. The Hub's Autopilot button
+  counts the launches active and waiting, and while any wait the page looks again every 10
+  seconds, so one that starts shows without a reload. A plan that waits wakes
   the scheduler, as does resuming, so it is tried again on the scheduler's thread, within 30
   seconds rather than after a whole sync interval; the request that resumes never waits for
   a launch under way. Once the window closes, nothing more is launched, and a sync that

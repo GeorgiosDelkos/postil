@@ -4,6 +4,7 @@ import {
   RUNS_PANE_DEFAULTS,
   RUNS_PANE_LIMITS,
   checkState,
+  checkTone,
   collectAttentionItems,
   collectRunThreads,
   collectSessionSummary,
@@ -183,6 +184,15 @@ test("a check fails in the states the server offers the agent fix for", () => {
   assert.equal(checkState({ conclusion: "", status: "in_progress" }), "IN_PROGRESS");
   assert.equal(checkState({}), "PENDING");
   assert.equal(isFailingCheck({}), false);
+});
+
+test("a check is drawn failed, done, idle or working", () => {
+  assert.equal(checkTone({ conclusion: "TIMED_OUT", status: "COMPLETED" }), "failed");
+  assert.equal(checkTone({ conclusion: "NEUTRAL", status: "COMPLETED" }), "done");
+  assert.equal(checkTone({ conclusion: "CANCELLED", status: "COMPLETED" }), "idle");
+  assert.equal(checkTone({ conclusion: "action_required", status: "COMPLETED" }), "idle");
+  assert.equal(checkTone({ conclusion: "", status: "QUEUED" }), "working");
+  assert.equal(checkTone({}), "working");
 });
 
 test("pull request work under way is said in words, and nothing else is", () => {

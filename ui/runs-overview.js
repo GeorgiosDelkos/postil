@@ -290,6 +290,17 @@ export function isPassingCheck(check) {
   return PASSING_CHECK_STATES.has(checkState(check));
 }
 
+/**
+ * The tone a check's state is drawn in: "failed" or "done" as the server counts it, "idle" for
+ * one cancelled or awaiting approval (it fails nothing, and runs no more), else "working".
+ */
+export function checkTone(check) {
+  if (isFailingCheck(check)) return "failed";
+  if (isPassingCheck(check)) return "done";
+  const state = checkState(check);
+  return state === "CANCELLED" || state === "ACTION_REQUIRED" ? "idle" : "working";
+}
+
 // What a thread's pull request work under way is doing (`PullWork` in src/run/pull.rs), in
 // words; "" for none, a failure (shown as an error) or a kind this page does not know.
 const PULL_WORK_TEXT = {
