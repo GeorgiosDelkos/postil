@@ -201,6 +201,10 @@ pub(crate) struct GhPrComment {
     pub(crate) path: Option<String>,
     #[serde(default)]
     pub(crate) line: Option<u64>,
+    /// Whether `line` is where the comment was made in an older version of the file: GitHub
+    /// gives no line in the current diff for code that has changed since.
+    #[serde(default)]
+    pub(crate) outdated: bool,
     #[serde(default)]
     pub(crate) created_at: String,
     #[serde(default)]
@@ -709,8 +713,19 @@ pub(crate) fn pr_ready(program: &Path, dir: &Path, search_path: &OsStr, url: &st
     Ok(())
 }
 
-/// Merges pull request `url` using `method`. Local/worktree cleanup is handled separately by
-/// Postil so `gh` never fails trying to delete a branch currently checked out in a worktree.
+/// A merge [`pr_merge`] makes: of pull request `url`, by `method`, and only while its head is
+/// still `head`, when one is given.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PrMerge<'a> {
+    pub(crate) url: &'a str,
+    pub(crate) method: MergeMethod,
+    pub(crate) head: Option<&'a str>,
+}
+
+/// Merges pull request `url` using `method`, when its head is still `head` if one is given:
+/// commits someone pushed since are not merged unseen (`gh` refuses, and says the head
+/// moved). Local/worktree cleanup is handled separately by Postil so `gh` never fails trying
+/// to delete a branch currently checked out in a worktree.
 ///
 /// # Errors
 ///
@@ -719,11 +734,14 @@ pub(crate) fn pr_merge(
     program: &Path,
     dir: &Path,
     search_path: &OsStr,
-    url: &str,
-    method: MergeMethod,
+    merge: &PrMerge<'_>,
 ) -> Result<()> {
+    let PrMerge { url, method, head } = *merge;
     let target = pr_target_here(program, dir, search_path, url)?;
-    let args = ["pr", "merge", &target, method.cli_flag()];
+    let mut args = vec!["pr", "merge", &target, method.cli_flag()];
+    if let Some(head) = head.map(str::trim).filter(|head| !head.is_empty()) {
+        args.extend(["--match-head-commit", head]);
+    }
     drop(run(program, dir, search_path, &args, None)?);
     Ok(())
 }
@@ -833,7 +851,11 @@ fn fetch_inline_pr_comments(
     let endpoint = format!("repos/{}/pulls/{number}/comments?per_page=100", repo.slug);
     let args = ["api", "--paginate", &endpoint, "--hostname", &repo.host];
     let stdout = run(program, dir, search_path, &args, None)?;
-    Ok(json_pages(&stdout)
+    let pages = json_pages(&stdout).ok_or_else(|| Error::GitHub {
+        command: "gh api".to_owned(),
+        message: format!("the inline comments of #{number} did not read as lists"),
+    })?;
+    Ok(pages
         .into_iter()
         .filter_map(|item| {
             let body = item.get("body")?.as_str()?.trim().to_owned();
@@ -857,6 +879,8 @@ fn fetch_inline_pr_comments(
                     .get("line")
                     .and_then(Value::as_u64)
                     .or_else(|| item.get("original_line").and_then(Value::as_u64)),
+                outdated: item.get("line").and_then(Value::as_u64).is_none()
+                    && item.get("original_line").and_then(Value::as_u64).is_some(),
                 created_at: item
                     .get("created_at")
                     .and_then(Value::as_str)
@@ -874,16 +898,18 @@ fn fetch_inline_pr_comments(
 }
 
 /// The items of every page `gh api --paginate` printed: one JSON array per page, back to back
-/// (`[...][...]`), which is not one JSON value. Stops at the first page that is not an array.
-fn json_pages(printed: &str) -> Vec<Value> {
-    serde_json::Deserializer::from_str(printed)
-        .into_iter::<Value>()
-        .map_while(|page| match page {
-            Ok(Value::Array(items)) => Some(items),
-            _ => None,
-        })
-        .flatten()
-        .collect()
+/// (`[...][...]`), which is not one JSON value. `None` when a page is not an array (an error
+/// GitHub sent in its place) or does not read: the items before it are not the whole list,
+/// and would read as if they were.
+fn json_pages(printed: &str) -> Option<Vec<Value>> {
+    let mut items = Vec::new();
+    for page in serde_json::Deserializer::from_str(printed).into_iter::<Value>() {
+        match page {
+            Ok(Value::Array(page)) => items.extend(page),
+            _ => return None,
+        }
+    }
+    Some(items)
 }
 
 fn fetch_conversation_pr_comments(
@@ -929,6 +955,7 @@ fn parse_conversation_pr_comments(val: &Value) -> Vec<GhPrComment> {
                 body,
                 path: None,
                 line: None,
+                outdated: false,
                 created_at: item
                     .get("createdAt")
                     .and_then(Value::as_str)
@@ -968,6 +995,7 @@ fn parse_conversation_pr_comments(val: &Value) -> Vec<GhPrComment> {
                 body,
                 path: None,
                 line: None,
+                outdated: false,
                 created_at: item
                     .get("submittedAt")
                     .and_then(Value::as_str)
@@ -1085,6 +1113,8 @@ pub(crate) fn submit_pr_review(
 
     let (inline, folded) = partition_comments(review.comments, review.diff);
     let combined_body = append_folded_comments(review.body, &folded);
+    // GitHub requires a body with a comment or a request for changes, inline comments or not.
+    let combined_body = posted_body(review.verdict, &combined_body).to_owned();
 
     if inline.is_empty() {
         let landing = Landing::before(program, dir, search_path, None, review.number);
@@ -1240,7 +1270,7 @@ fn list_reviews(
     let endpoint = format!("repos/{}/pulls/{number}/reviews?per_page=100", repo.slug);
     let args = ["api", "--paginate", &endpoint, "--hostname", &repo.host];
     let printed = run(program, dir, search_path, &args, None).ok()?;
-    Some(json_pages(&printed))
+    json_pages(&printed)
 }
 
 /// A repository as `gh` resolves it in a directory: the host it is on, and its `owner/name`.
@@ -1414,11 +1444,37 @@ fn partition_comments<'a>(
     (inline, folded)
 }
 
+/// The most characters of a review's body Postil sends: GitHub refuses a body past 65,536,
+/// and a refused review is lost whole. Room is left for the note of what was cut.
+const MAX_REVIEW_BODY: usize = 60_000;
+
+/// What a review body cut at [`MAX_REVIEW_BODY`] ends with.
+const CUT_NOTE: &str = "\n\n(The review goes on past GitHub's limit; the rest is cut.)";
+
+/// `body` and, under it, the comments `folded` out of the diff, each a line of its own; at
+/// most [`MAX_REVIEW_BODY`] characters. A body too long is cut, and the comments that do not
+/// fit are left out whole, the body saying how many.
 fn append_folded_comments(body: &str, folded: &[&PrReviewComment]) -> String {
-    if folded.is_empty() {
-        return body.to_owned();
+    let trimmed = body.trim();
+    let mut text = String::new();
+    let mut length = 0usize;
+    // Room is kept for the notes of what was cut and left out.
+    for ch in trimmed.chars().take(MAX_REVIEW_BODY - 1_000) {
+        text.push(ch);
+        length += 1;
     }
-    let mut section = String::from("### Additional Findings\n");
+    if text.len() < trimmed.len() {
+        text.push_str(CUT_NOTE);
+        length = text.chars().count();
+    }
+    if folded.is_empty() {
+        return text;
+    }
+    let heading = "### Additional Findings\n";
+    let mut section = String::from(heading);
+    let mut section_length = heading.len();
+    let gap = if text.is_empty() { 0 } else { 2 };
+    let mut left_out = 0usize;
     for c in folded {
         let loc = match c.start_line {
             Some(start) if start >= 1 && start < c.line => {
@@ -1426,13 +1482,25 @@ fn append_folded_comments(body: &str, folded: &[&PrReviewComment]) -> String {
             }
             _ => format!("{}:{}", c.path.trim(), c.line),
         };
-        section.push_str(&format!("- **`{loc}`**: {}\n", c.body.trim()));
+        let line = format!("- **`{loc}`**: {}\n", c.body.trim());
+        let line_length = line.chars().count();
+        if left_out == 0 && length + gap + section_length + line_length <= MAX_REVIEW_BODY {
+            section.push_str(&line);
+            section_length += line_length;
+        } else {
+            left_out += 1;
+        }
     }
-    let trimmed = body.trim();
-    if trimmed.is_empty() {
+    if left_out > 0 {
+        section.push_str(&format!(
+            "- ({left_out} more finding{} did not fit in the review)\n",
+            if left_out == 1 { "" } else { "s" }
+        ));
+    }
+    if text.is_empty() {
         section
     } else {
-        format!("{trimmed}\n\n{section}")
+        format!("{text}\n\n{section}")
     }
 }
 
@@ -2152,6 +2220,53 @@ diff --git a/src/lib.rs b/src/lib.rs
         assert!(body.contains("`src/lib.rs:99`"));
     }
 
+    /// GitHub refuses a review body past 65,536 characters, and the review with it: a long
+    /// summary is cut, and findings that do not fit are left out whole and counted.
+    #[test]
+    fn a_review_body_stays_under_github_s_limit() {
+        let finding = |n: u64| PrReviewComment {
+            path: "src/lib.rs".to_owned(),
+            line: n,
+            start_line: None,
+            side: PrCommentSide::Right,
+            body: "é".repeat(2_000),
+        };
+        let findings: Vec<PrReviewComment> = (1..=40).map(finding).collect();
+        let folded: Vec<&PrReviewComment> = findings.iter().collect();
+        let body = append_folded_comments("Summary", &folded);
+        let length = body.chars().count();
+        assert!(length <= MAX_REVIEW_BODY, "{length}");
+        assert!(body.starts_with("Summary\n\n### Additional Findings\n"));
+        let kept = body.matches("- **`src/lib.rs:").count();
+        assert!((25..40).contains(&kept), "{kept}");
+        assert!(
+            body.ends_with(&format!(
+                "- ({} more findings did not fit in the review)\n",
+                40 - kept
+            )),
+            "{}",
+            &body[body.len() - 80..]
+        );
+        // Every finding that fits, and no note, when all do.
+        let body = append_folded_comments("Summary", &folded[..3]);
+        assert_eq!(body.matches("- **`").count(), 3);
+        assert!(!body.contains("did not fit"));
+
+        let long = "x".repeat(MAX_REVIEW_BODY + 10);
+        let body = append_folded_comments(&long, &folded[..1]);
+        assert!(body.chars().count() <= MAX_REVIEW_BODY);
+        assert!(body.contains("the rest is cut"));
+        assert!(
+            body.ends_with("- (1 more finding did not fit in the review)\n"),
+            "{body:.0}"
+        );
+        assert_eq!(append_folded_comments(" ok ", &[]), "ok");
+        assert_eq!(
+            append_folded_comments(&long, &[]).chars().count(),
+            MAX_REVIEW_BODY - 1_000 + CUT_NOTE.len()
+        );
+    }
+
     #[test]
     fn parse_checks_and_extract_actions_run_id() {
         let rollup = serde_json::json!([
@@ -2435,10 +2550,19 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
             &gh.program(),
             gh.dir(),
             search(),
-            moved,
-            MergeMethod::Rebase,
+            &PrMerge {
+                url: moved,
+                method: MergeMethod::Rebase,
+                head: Some(" "),
+            },
         )
         .unwrap();
+        // A blank head is no head to match.
+        assert!(
+            gh.calls().last().unwrap().ends_with("--rebase"),
+            "{:?}",
+            gh.calls()
+        );
         assert!(
             gh.calls()
                 .contains(&"api repos/old/r --hostname github.com --jq .html_url".to_owned())
@@ -2454,8 +2578,11 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
                 &gh.program(),
                 gh.dir(),
                 search(),
-                moved,
-                MergeMethod::Rebase,
+                &PrMerge {
+                    url: moved,
+                    method: MergeMethod::Rebase,
+                    head: None,
+                },
             );
             assert!(
                 matches!(refused, Err(Error::BadRequest(_))),
@@ -2467,14 +2594,26 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
             &gh.program(),
             gh.dir(),
             search(),
-            other,
-            MergeMethod::Rebase,
+            &PrMerge {
+                url: other,
+                method: MergeMethod::Rebase,
+                head: None,
+            },
         );
         assert!(matches!(refused, Err(Error::BadRequest(_))), "{refused:?}");
         // A name that could be read as a flag or a path is never asked about.
         let calls = gh.calls().len();
         let odd = "https://github.com/-x/r/pull/12";
-        let refused = pr_merge(&gh.program(), gh.dir(), search(), odd, MergeMethod::Rebase);
+        let refused = pr_merge(
+            &gh.program(),
+            gh.dir(),
+            search(),
+            &PrMerge {
+                url: odd,
+                method: MergeMethod::Rebase,
+                head: None,
+            },
+        );
         assert!(matches!(refused, Err(Error::BadRequest(_))), "{refused:?}");
         assert_eq!(gh.calls().len(), calls + 1, "only the repository view ran");
     }
@@ -2512,8 +2651,11 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
                 &gh.program(),
                 gh.dir(),
                 search(),
-                other,
-                MergeMethod::Rebase,
+                &PrMerge {
+                    url: other,
+                    method: MergeMethod::Rebase,
+                    head: None,
+                },
             );
             assert!(
                 matches!(refused, Err(Error::BadRequest(_))),
@@ -2521,7 +2663,25 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
             );
         }
         let url = "https://github.com/O/R/pull/12/files";
-        pr_merge(&gh.program(), gh.dir(), search(), url, MergeMethod::Rebase).unwrap();
+        pr_merge(
+            &gh.program(),
+            gh.dir(),
+            search(),
+            &PrMerge {
+                url,
+                method: MergeMethod::Rebase,
+                head: Some("abc123"),
+            },
+        )
+        .unwrap();
+        assert!(
+            gh.calls()
+                .last()
+                .unwrap()
+                .ends_with("--rebase --match-head-commit abc123"),
+            "{:?}",
+            gh.calls()
+        );
         gh.answer(
             "pr-view",
             r#"{"statusCheckRollup":[{"name":"ci","conclusion":"FAILURE",
@@ -2545,7 +2705,7 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
                 "api repos/o/other --hostname github.com --jq .html_url",
                 "repo view --json url --jq .url",
                 "repo view --json url --jq .url",
-                "pr merge 12 --rebase",
+                "pr merge 12 --rebase --match-head-commit abc123",
                 "pr view 12 --json statusCheckRollup",
             ]
         );
@@ -2735,6 +2895,19 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
         assert_eq!(sent["comments"].as_array().unwrap().len(), 1);
         assert!(sent["body"].as_str().unwrap().contains("far"));
 
+        // A comment with nothing to say beyond its inline ones still carries a body, which
+        // GitHub requires of it.
+        let only_inline = [comment("src/a.rs", 2, "inline")];
+        let bare = PrReviewSubmission {
+            verdict: PrReviewVerdict::Comment,
+            body: " ",
+            comments: &only_inline,
+            ..review
+        };
+        submit_pr_review(&gh.program(), gh.dir(), search(), &bare).unwrap();
+        let sent: Value = serde_json::from_str(&gh.stdin("api-repos_o_r_pulls_9_reviews")).unwrap();
+        assert_eq!(sent["body"], "Reviewed via Postil.");
+
         // GitHub refuses an inline line: everything goes into the body instead.
         gh.answer(
             "api-repos_o_r_pulls_9_reviews",
@@ -2890,10 +3063,21 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
         let ids: Vec<&str> = detail.comments.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, ["rc-1", "rc-2", "ic-0", "R1"]);
         assert_eq!(detail.comments[1].line, Some(5));
+        // On code changed since: GitHub gives its line in an older version only.
+        assert!(detail.comments[1].outdated);
+        assert!(!detail.comments[0].outdated);
 
         // The inline comments not read: an error, not a detail that reads as having none.
         gh.answer("api---paginate", "", "gh: HTTP 502\n", 1);
         assert!(pr_detail(&gh.program(), gh.dir(), search(), 9).is_err());
+        assert!(pr_comments(&gh.program(), gh.dir(), search(), 9).is_err());
+        // Nor a list that a page GitHub sent as an error cut short.
+        gh.answer(
+            "api---paginate",
+            r#"[{"id":1,"body":"one"}] {"message":"API rate limit exceeded"}"#,
+            "",
+            0,
+        );
         assert!(pr_comments(&gh.program(), gh.dir(), search(), 9).is_err());
         gh.answer("api---paginate", "[]", "", 0);
         gh.answer("pr-view", "not json", "", 0);
@@ -2984,10 +3168,11 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
     }
 
     #[test]
-    fn json_pages_joins_pages_and_stops_at_one_that_is_not_an_array() {
-        assert_eq!(json_pages("[1,2]\n[3]").len(), 3);
-        assert_eq!(json_pages("[1] {\"message\":\"x\"} [2]").len(), 1);
-        assert_eq!(json_pages(""), Vec::<Value>::new());
-        assert_eq!(json_pages("not json"), Vec::<Value>::new());
+    fn json_pages_joins_pages_and_refuses_a_list_with_a_page_that_is_not_an_array() {
+        assert_eq!(json_pages("[1,2]\n[3]").map(|items| items.len()), Some(3));
+        assert_eq!(json_pages(""), Some(Vec::new()));
+        assert_eq!(json_pages("[1] {\"message\":\"x\"} [2]"), None);
+        assert_eq!(json_pages("[1] [2"), None);
+        assert_eq!(json_pages("not json"), None);
     }
 }

@@ -2592,6 +2592,49 @@ mod tests {
         );
     }
 
+    /// As for text, so for an edit's diff whose sides grow: counted by both sides and the
+    /// path, so 32 updates of half of [`MAX_OUTPUT`] each fit, and the 33rd does not.
+    #[test]
+    fn a_call_s_growing_diff_is_recorded_to_a_bound() {
+        let temp = crate::testing::TempDir::new("run-growing-diff");
+        let run = create(temp.path(), "p");
+        let root = temp.path();
+        let update = |json: serde_json::Value| {
+            let update: SessionUpdate = serde_json::from_value(json).unwrap();
+            run.record_event(Event::Update(update), None, None, root);
+        };
+        let path = root.join("a.rs");
+        update(serde_json::json!({
+            "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Edit", "kind": "edit",
+        }));
+        // Each update: a path of a few bytes, and two sides of a quarter of the bound each.
+        let side = "x".repeat(MAX_OUTPUT / 4);
+        for n in 0..40 {
+            update(serde_json::json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "t1",
+                "content": [{
+                    "type": "diff", "path": path, "oldText": format!("{n}{side}"),
+                    "newText": format!("{side}{n}"),
+                }],
+            }));
+        }
+        let recorded = run
+            .state()
+            .entries
+            .iter()
+            .filter(|entry| {
+                matches!(
+                    entry,
+                    Entry::ToolUpdate {
+                        output: Some(_),
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(recorded, 32, "{recorded}");
+    }
+
     #[test]
     fn a_tool_update_that_repeats_its_call_s_output_is_kept_without_it() {
         let temp = crate::testing::TempDir::new("run-repeated-output");

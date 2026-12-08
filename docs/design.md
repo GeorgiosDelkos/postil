@@ -961,8 +961,8 @@ Three things end a thread, each one of the engineer's clicks:
   another window), the URL in gh's "already exists" message is recorded. What this window is
   doing (opening, reading the state) or why it failed is kept in memory only, shown in the
   dialog, and lost with the window, so a crash leaves no thread marked as opening; the
-  engineer asks again. Postil reads the state (`gh pr view <url> --json state`) when the
-  window regains focus, for every pull request not merged of the threads the page has read
+  engineer asks again. Postil reads the state (`gh pr view <number> --json state,isDraft`,
+  once the URL is found to name this repository, below) when the window regains focus, for every pull request not merged of the threads the page has read
   (a closed one may be reopened), never on a timer. Merged or closed, the dialog says so and
   that Discard ends the thread: its changes reach the working tree through the base branch,
   not through Apply. Only a line of gh's output naming a pull request (`/pull/`) is kept as
@@ -1277,15 +1277,27 @@ engineer turns on one by one.
   so, and a launch that fails puts the pipeline back only if nothing else changed it. Retry is
   refused while another pipeline for the same issue or pull request is active, as a start is,
   in this window or in the pipelines file (one another window started); two windows starting
-  one in the same instant can still both pass.
+  one in the same instant can still both pass. Approve, Revise, Retry and Discard first read
+  the pipeline's copy in the file when this window does not own it and another changed it
+  since: a gate another window approved and finished is not approved again here, nor written
+  back over the file. A stage that fails says why in the run's own words when it has them:
+  what Postil put back after a read-only stage edited files, or the agent's error.
   Discard stops the pipeline and discards its thread; a stage run under way is asked to stop
   first, ended if it has not after 3 seconds, and the thread discarded once it has. A gate in
   a repository this window holds no project for is only stopped in its file; its thread is
   discarded from that project. Stopping a run of the pipeline's thread stops the pipeline, but
   not one waiting at its gate: the run stopped then is a follow-up the engineer asked. A pull
+  request's review is of its head as fetched (`pull/<n>/head`) next to its diff, so the code
+  reviewed and the lines commented on are of one commit; the Hub's last-synced head serves
+  only when the fetch fails. A pull
   request review is submitted only for the pipeline that reviewed that pull request. Its inline
   comments go where the diff holds their lines, the rest into its body; one GitHub refuses
-  (422) is posted as a body alone. A post that times out (45 s) may have landed: the pull
+  (422) is posted as a body alone. The body stays under GitHub's limit (60,000 characters of
+  its 65,536): a summary too long is cut, and the findings that do not fit are left out whole
+  and counted. A review with no words of its own is sent with a line saying what it did
+  ("Reviewed via Postil."), inline comments or not, as GitHub requires a body of a comment or
+  a request for changes. A comment GitHub has on code changed since keeps the line it was
+  made on, marked outdated in the page and in what an agent is asked to address. A post that times out (45 s) may have landed: the pull
   request's reviews are read before each post, and 3 seconds after one that timed out; a new
   review by the signed-in user, with the same verdict and body, counts as posted, so a retry
   does not post it twice. Reviews that cannot be read leave the timeout to the engineer. One
@@ -1296,7 +1308,9 @@ engineer turns on one by one.
   must be one of the repository's own: `gh` follows a URL to whatever repository it names. One
   that names the repository by an old name counts, when GitHub follows that name here (a
   rename or a transfer). A merge that cleans up the thread is refused while the thread has commits its
-  pull request does not, which the cleanup would delete: Push Updates first.
+  pull request does not, which the cleanup would delete: Push Updates first. A thread's merge
+  is of the head Postil last pushed (`gh pr merge --match-head-commit`): commits someone else
+  pushed since are not merged unseen, and `gh` says the head moved.
 - **Where pipelines are kept** is `<git dir>/postil/pipelines.json`, a pull request's diff
   beside it in `pipelines/<id>.diff`. Every active pipeline is kept, and the newest 200 that
   finished; older ones are dropped, from memory too, with their diffs as the file is saved

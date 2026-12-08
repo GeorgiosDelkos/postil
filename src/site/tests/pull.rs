@@ -555,7 +555,12 @@ fn merge_records_the_merge_and_with_cleanup_ends_the_thread_and_its_branch() {
         "cleanup ended the thread: {record}"
     );
     let calls = fs::read_to_string(gh.join("calls")).unwrap();
-    assert!(calls.contains("pr merge 7 --rebase"), "{calls}");
+    // Only the head Postil pushed is merged.
+    let pushed = record["pullRequest"]["lastPushed"].as_str().unwrap();
+    assert!(
+        calls.contains(&format!("pr merge 7 --rebase --match-head-commit {pushed}")),
+        "{calls}"
+    );
     assert!(
         git_out(&repo.root, &["branch", "--list", &branch]).is_empty(),
         "the local branch is gone"

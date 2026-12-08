@@ -1237,17 +1237,27 @@ impl Runner {
         let (pr_diff, head_oid, fork) = if request.kind == WorkKind::PullRequest {
             let search_path = self.agents.wait();
             let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
-            let diff = github::pr_diff(&gh, self.repo.root(), &search_path, request.number)?;
-            let resolved_pr_head = request
-                .head_oid
-                .as_deref()
-                .and_then(|oid| self.repo.resolve_commit(oid).ok().flatten())
-                .or_else(|| {
-                    let remote = self.repo.default_remote().ok().flatten()?;
+            // The head as it is now, fetched next to the diff: the Hub's head may be older
+            // (pushed to since its sync), and a review of its code would be posted against
+            // the new diff, its comments on lines that hold other code. The Hub's head serves
+            // only when the fetch fails.
+            let fetched = self
+                .repo
+                .default_remote()
+                .ok()
+                .flatten()
+                .and_then(|remote| {
                     self.repo
                         .fetch_pr_head(&remote, request.number, &search_path)
                         .ok()
                 });
+            let diff = github::pr_diff(&gh, self.repo.root(), &search_path, request.number)?;
+            let resolved_pr_head = fetched.or_else(|| {
+                request
+                    .head_oid
+                    .as_deref()
+                    .and_then(|oid| self.repo.resolve_commit(oid).ok().flatten())
+            });
             let fork = resolved_pr_head.clone().ok_or_else(|| {
                 Error::BadRequest(format!(
                     "could not resolve or fetch PR #{} head commit from the git remote",
@@ -3063,10 +3073,10 @@ mod tests {
         // A discard of a finished pipeline drops its thread and keeps it finished.
         runner.discard_pipeline("R1").unwrap();
         for id in ["R1", "R2"] {
-            assert_eq!(
-                runner.pipeline(id).unwrap().status,
-                PipelineStatus::Completed
-            );
+            let kept = runner.pipeline(id).unwrap();
+            assert_eq!(kept.status, PipelineStatus::Completed);
+            // Each its own copy from the file, not another's.
+            assert_eq!(kept.id, id);
         }
         let saved = read_pipelines_summary(&file);
         assert!(saved.iter().all(|p| p.status == PipelineStatus::Completed));
