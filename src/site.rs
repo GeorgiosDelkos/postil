@@ -1596,31 +1596,21 @@ impl Site {
         })
     }
 
-    /// The runner of `item`'s repository, unless it cannot be opened or a pipeline for `item`
-    /// is already under way there: checked before the slower work of fetching CI logs.
+    /// The runner of `item`'s repository, or why it cannot be opened. A pipeline for `item`
+    /// already under way is not looked for here: its repository has one active, and so waits
+    /// before this ([`Self::active_pipeline_counts`]); one started since is refused by
+    /// [`Runner::start_pipeline`] ([`Error::PipelineActive`]).
     fn autopilot_runner(
         &self,
         item: &crate::hub::HubItem,
     ) -> std::result::Result<Arc<Runner>, (AutopilotOutcome, String)> {
-        let runner = self
-            .runner_for_repo(Path::new(&item.repo_path))
+        self.runner_for_repo(Path::new(&item.repo_path))
             .map_err(|err| {
                 (
                     AutopilotOutcome::Failed,
                     format!("Could not open repo runner: {}", error_chain(&err)),
                 )
-            })?;
-        if runner
-            .pipelines()
-            .iter()
-            .any(|p| p.kind == item.kind && p.number == item.number && p.status.is_active())
-        {
-            return Err((
-                AutopilotOutcome::SkippedActivePipeline,
-                "Active pipeline already running for this item".to_owned(),
-            ));
-        }
-        Ok(runner)
+            })
     }
 
     #[expect(
@@ -3113,12 +3103,6 @@ impl Site {
                 Method::POST => json_or_error(self.pr_mark_ready(body)),
                 _ => not_allowed("POST {\"target\": \"<pr-url-or-number>\", \"repo\"?: \"...\"}"),
             },
-            "/api/pr/merge" => match *method {
-                Method::POST => json_or_error(self.pr_merge_direct(body)),
-                _ => not_allowed(
-                    "POST {\"target\": \"<pr-url-or-number>\", \"method\"?: \"squash\", \"headOid\"?: \"...\"}",
-                ),
-            },
             "/api/pr/diff" => match *method {
                 Method::GET => json_or_error(self.pr_diff_detail(query)),
                 _ => not_allowed("GET ?number=<n>"),
@@ -3350,41 +3334,6 @@ impl Site {
         let search_path = self.agents.wait();
         let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
         crate::github::pr_ready(&gh, &repo_root, &search_path, target)?;
-        Ok(to_json(&serde_json::json!({ "ok": true })))
-    }
-
-    fn pr_merge_direct(&self, body: &[u8]) -> Result<Vec<u8>> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
-        struct PrMergeBody {
-            target: String,
-            #[serde(default)]
-            method: crate::github::MergeMethod,
-            #[serde(default)]
-            repo: Option<String>,
-            /// The head the caller saw: the merge is refused if the pull request moved on.
-            #[serde(default)]
-            head_oid: Option<String>,
-        }
-        let request: PrMergeBody = parse_body(body, Error::BadRequest)?;
-        let target = request.target.trim();
-        if target.is_empty() {
-            return Err(Error::BadRequest("target must not be empty".to_owned()));
-        }
-        let repo_root = match request.repo.as_deref() {
-            Some(path) if !path.trim().is_empty() => {
-                Repo::open(Path::new(path))?.root().to_path_buf()
-            }
-            _ => self.repo()?.root().to_path_buf(),
-        };
-        let search_path = self.agents.wait();
-        let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
-        let merge = crate::github::PrMerge {
-            url: target,
-            method: request.method,
-            head: request.head_oid.as_deref(),
-        };
-        crate::github::pr_merge(&gh, &repo_root, &search_path, &merge)?;
         Ok(to_json(&serde_json::json!({ "ok": true })))
     }
 

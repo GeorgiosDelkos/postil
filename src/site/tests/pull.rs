@@ -620,38 +620,6 @@ fn pull_request_comments_are_asked_with_their_places_and_an_outdated_one_says_so
 /// A pull request merged by its number or address, as the Hub would: only at the head the
 /// caller saw, when it names one, and only one of this repository's.
 #[test]
-fn a_pull_request_merged_directly_is_merged_at_the_head_seen_and_only_here() {
-    let (_repo, site, _nudges, gh, _bare) = published("pull-merge-direct");
-    let merge =
-        |body: serde_json::Value| post(&site, "postil://localhost/api/pr/merge", &body.to_string());
-    let (status, body) = merge(serde_json::json!({ "target": "7", "headOid": "abc123" }));
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body, r#"{"ok":true}"#);
-    let (status, body) = merge(serde_json::json!({ "target": "8", "method": "rebase" }));
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let calls = fs::read_to_string(gh.join("calls")).unwrap();
-    assert!(
-        calls.contains("pr merge 7 --squash --match-head-commit abc123\n"),
-        "{calls}"
-    );
-    assert!(calls.contains("pr merge 8 --rebase\n"), "{calls}");
-
-    let (status, body) = merge(serde_json::json!({
-        "target": "https://github.com/someone/else/pull/7",
-    }));
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    let (status, _) = merge(serde_json::json!({ "target": " " }));
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        fs::read_to_string(gh.join("calls"))
-            .unwrap()
-            .matches("pr merge")
-            .count(),
-        2
-    );
-}
-
-#[test]
 fn a_merge_that_would_clean_up_commits_its_pull_request_lacks_is_refused_until_they_are_pushed() {
     let (repo, site, nudges, gh, _bare) = published("pull-merge-unpushed");
     sent(&site, &nudges, "one");
