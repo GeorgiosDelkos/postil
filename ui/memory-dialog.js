@@ -116,6 +116,12 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
     release(shown);
     shown = null;
   });
+  // Escape and the close button keep a memory the engineer typed in, as quitting does: the form
+  // says why, and Cancel lets it go. One the agent drafted and nobody touched goes.
+  const holdEdited = () => Boolean(shown?.form?.edited) && holdDraft("closing");
+  dialogEl.addEventListener("cancel", (event) => {
+    if (holdEdited()) event.preventDefault();
+  });
   dialogEl.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && event.metaKey && shown?.form) {
       event.preventDefault();
@@ -394,7 +400,9 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
     const head = el("header", "note-dialog-header");
     const heading = el("h2", "note-dialog-title", "Remember");
     heading.id = "remember-dialog-title";
-    const close = closeButton(() => dialogEl.close());
+    const close = closeButton(() => {
+      if (!holdEdited()) dialogEl.close();
+    });
     const actions = el("span", "note-dialog-actions");
     actions.append(close);
     head.append(heading, el("span", "note-dialog-where", where), actions);

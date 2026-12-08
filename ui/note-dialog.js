@@ -4,7 +4,7 @@
 
 import { diffView, fillMarkdown, reviewSection } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
-import { actOnSecondClick, closeButton, el, statusIcon } from "./dom.js";
+import { actOnSecondClick, closeButton, el, isComposing, statusIcon } from "./dom.js";
 import { isMemoryId } from "./memory.js";
 import { findingMemoryLink } from "./memory-tab.js";
 import { fullPlace, onLines } from "./note-place.js";
@@ -337,7 +337,10 @@ export function noteDialog(
       else save.disabled = false;
     });
     input.addEventListener("keydown", (event) => {
-      // Kept from the dialog: Cmd-Enter there sends the note, and Esc closes it.
+      // An input method's Escape cancels its candidate, nothing of the edit's.
+      if (isComposing(event)) return;
+      // Kept from the dialog: Cmd-Enter there sends the note, and Esc closes it. Esc leaves an
+      // unchanged edit; a changed one is kept, and says to save or cancel it.
       if (event.key === "Enter" && event.metaKey) {
         event.preventDefault();
         event.stopPropagation();
@@ -345,7 +348,7 @@ export function noteDialog(
       } else if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        stop();
+        if (!hold("leaving it")) stop();
       }
     });
     // A changed text is a draft: `holdDraft` keeps it from being lost.

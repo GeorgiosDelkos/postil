@@ -1,7 +1,7 @@
 // The file list in the sidebar: the repository's files as a tree, or, while the filter has
 // text, the best fuzzy matches. ui/tree.js and ui/fuzzy.js have the rules.
 
-import { el, icon, latestOnly, showToast } from "./dom.js";
+import { el, icon, isComposing, latestOnly, showToast } from "./dom.js";
 import { preparePaths, rank } from "./fuzzy.js";
 import { fileIcon, folderIcon } from "./icons.js";
 import { ancestors, folderCounts, visibleRows } from "./tree.js";
@@ -643,6 +643,8 @@ export function fileList({
     renderFiles();
   });
   filterEl.addEventListener("keydown", (event) => {
+    // An input method's keys pick its candidate: none of them moves, opens or clears here.
+    if (isComposing(event)) return;
     if (sidebarMode === "search") {
       if (event.key === "Escape") {
         event.stopPropagation();
@@ -665,8 +667,8 @@ export function fileList({
       rows[activeMatch].classList.add("active");
       rows[activeMatch].scrollIntoView({ block: "nearest" });
     } else if (event.key === "Enter") {
-      // During IME composition Enter confirms the text; with no filter text there is no match.
-      if (event.isComposing || (!filterEl.value.trim() && sidebarMode !== "changed")) return;
+      // With no filter text there is no match.
+      if (!filterEl.value.trim() && sidebarMode !== "changed") return;
       const active = filesEl.querySelector(".file.active") ?? filesEl.querySelector(".file");
       const { line } = parseFilterNeedle(filterEl.value);
       // Focus moves to the code so the next `c` opens the composer instead of typing a letter.
