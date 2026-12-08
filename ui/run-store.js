@@ -13,6 +13,9 @@ import { appendEntries, isLive } from "./run.js";
 // them is refused, so the page offers none.
 export const MAX_LIVE = 3;
 
+// How long a thread whose read failed waits before it is read again, in ms.
+const THREAD_RETRY_MS = 5000;
+
 // `render()` is called after anything the store holds changed; `onChange(run, previous,
 // { liveEnded })` after every fetch that changed the latest run, `liveEnded` whether a live run
 // other than the latest ended in it (an analysis, or a run that frees one of the 3 places);
@@ -24,8 +27,13 @@ export function runStore({ render, onChange, onLoaded, onError }) {
   // thread of each of its live runs, by run id, read with the list (`GET api/runs`).
   const liveViews = new Map();
   let liveThreads = new Map();
+  // The latest read of each thread, by a number that only grows.
+  const threadAsk = new Map();
+  let threadAsks = 0;
   let fetching = false;
   let again = false;
+  // The passes under way, which a sync asked for while they run waits for too.
+  let passes = Promise.resolve();
   // How long to wait before fetching again after a failed fetch: doubled each failure.
   let retryIn = 1000;
   // The one retry waiting, or null.
@@ -210,11 +218,19 @@ export function runStore({ render, onChange, onLoaded, onError }) {
     return ended;
   }
 
-  async function sync() {
+  // Reads the latest run, and what changed with it. A sync asked for while one runs makes it
+  // read again when it ends, and resolves after that read, so a caller that awaits it acts on
+  // what the server says now.
+  function sync() {
     if (fetching) {
       again = true;
-      return;
+      return passes;
     }
+    passes = readPasses();
+    return passes;
+  }
+
+  async function readPasses() {
     fetching = true;
     // This fetch is the retry: one waiting would start a second chain of retries beside it.
     clearTimeout(retryTimer);
@@ -326,16 +342,28 @@ export function runStore({ render, onChange, onLoaded, onError }) {
   function thread(id) {
     if (threads.has(id)) return threads.get(id);
     threads.set(id, undefined);
+    // A read started after this one (the entry was cleared meanwhile) owns the entry: this
+    // one's answer, older, is dropped.
+    const ask = (threadAsks += 1);
+    threadAsk.set(id, ask);
+    const mine = () => threadAsk.get(id) === ask;
     fetch(`api/thread?id=${encodeURIComponent(id)}`)
       .then(async (response) => {
         if (!response.ok) throw new Error(await response.text());
-        threads.set(id, await response.json());
+        const record = await response.json();
+        if (!mine()) return;
+        threads.set(id, record);
         render();
       })
       .catch((error) => {
-        // Asked again at the next draw that needs it.
-        threads.delete(id);
+        if (!mine()) return;
         onError(String(error.message ?? error));
+        // Asked again after a while, not at the next draw: draws come with every update,
+        // and a server that keeps failing would be asked, and toast, on each.
+        setTimeout(() => {
+          if (mine() && threads.get(id) === undefined) threads.delete(id);
+          render();
+        }, THREAD_RETRY_MS);
       });
     return undefined;
   }

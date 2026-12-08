@@ -264,6 +264,19 @@ function layoutWith(diagram, dagre) {
 
 // Wraps `text` onto at most `maxLines` lines of at most `maxChars` characters, breaking on
 // spaces when possible and ellipsising the final line when text overflows.
+/**
+ * The first `n` UTF-16 units of `text`, one fewer when the cut would split a surrogate pair
+ * (an emoji, say), which would draw as U+FFFD.
+ * @param {string} text
+ * @param {number} n
+ * @returns {string}
+ */
+export function cutAt(text, n) {
+  const end = Math.max(0, n);
+  const last = text.charCodeAt(end - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff && end < text.length ? end - 1 : end);
+}
+
 export function wrapLines(text, maxChars, maxLines = 2) {
   const clean = String(text ?? "")
     .trim()
@@ -281,14 +294,14 @@ export function wrapLines(text, maxChars, maxLines = 2) {
     }
     if (lines.length === maxLines - 1) {
       const rest = line ? `${line} ${words.slice(i).join(" ")}` : words.slice(i).join(" ");
-      lines.push(rest.length > maxChars ? `${rest.slice(0, maxChars - 1).trimEnd()}…` : rest);
+      lines.push(rest.length > maxChars ? `${cutAt(rest, maxChars - 1).trimEnd()}…` : rest);
       return lines;
     }
     if (line) {
       lines.push(line);
-      line = word.length > maxChars ? word.slice(0, maxChars) : word;
+      line = word.length > maxChars ? cutAt(word, maxChars) : word;
     } else {
-      lines.push(`${word.slice(0, maxChars - 1)}…`);
+      lines.push(`${cutAt(word, maxChars - 1)}…`);
       line = "";
     }
   }

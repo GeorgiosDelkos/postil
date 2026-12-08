@@ -17,6 +17,7 @@ import {
   showToast,
   statusIcon,
   uiIcon,
+  webUrl,
 } from "./dom.js";
 import { laneLabel } from "./hub.js";
 import { fullPlace } from "./note-place.js";
@@ -1544,9 +1545,9 @@ export function reviewsView({
     diffBtn.type = "button";
     diffBtn.addEventListener("click", () => void togglePrDiff(pr.number));
     actions.append(diffBtn);
-    if (pr.url) {
+    if (webUrl(pr.url)) {
       const ghLink = el("a", "button", "GitHub ↗");
-      ghLink.href = pr.url;
+      ghLink.href = webUrl(pr.url);
       ghLink.rel = "noopener noreferrer";
       actions.append(ghLink);
     }

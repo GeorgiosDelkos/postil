@@ -5,7 +5,7 @@
 
 import { diffView, fillMarkdown, reviewSection } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
-import { actOnSecondClick, agentLogoIcon, closeButton, el, statusIcon } from "./dom.js";
+import { actOnSecondClick, agentLogoIcon, closeButton, el, statusIcon, webUrl } from "./dom.js";
 import { shortPlace } from "./note-place.js";
 import { findingMemories, findingMemoryLink, runMemory } from "./memory-tab.js";
 import { keptQuestion } from "./question-form.js";
@@ -528,7 +528,7 @@ export function runDialog({
     const pull = record.pullRequest;
     if (pull) {
       const link = el("a", "run-thread-link", "Pull request");
-      link.href = pull.url;
+      link.href = webUrl(pull.url);
       link.title = pull.url;
       line.append(link, el("span", "run-thread-state", pull.state));
       if (pull.state !== "open") {
@@ -703,7 +703,8 @@ export function runDialog({
       });
       form.addEventListener("submit", (event) => {
         event.preventDefault();
-        const text = input.value.trim();
+        const sent = input.value;
+        const text = sent.trim();
         if (!text || button.disabled) return;
         sending = true;
         update(target);
@@ -711,7 +712,9 @@ export function runDialog({
           .post("api/run/follow", { of: target.id, text })
           .then(
             () => {
-              input.value = "";
+              // What was typed while it was sent is the next follow-up: only the sent text goes.
+              if (input.value.startsWith(sent))
+                input.value = input.value.slice(sent.length).trimStart();
             },
             (error) => onError(error.message),
           )

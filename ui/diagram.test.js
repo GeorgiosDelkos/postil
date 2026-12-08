@@ -11,6 +11,7 @@ import {
   ZOOM_MAX,
   ZOOM_MIN,
   breadcrumb,
+  cutAt,
   checkFlowQuestion,
   clampTransform,
   diagramCounts,
@@ -857,3 +858,14 @@ function random(seed) {
     return ((t ^ (t >>> 14)) >>> 0) % below;
   };
 }
+
+test("cutAt never splits a surrogate pair, so a label cut at an emoji draws no U+FFFD", () => {
+  assert.equal(cutAt("abcdef", 3), "abc");
+  assert.equal(cutAt("ab😀cd", 3), "ab", "the cut would fall inside the emoji");
+  assert.equal(cutAt("ab😀cd", 4), "ab😀");
+  assert.equal(cutAt("ab", 5), "ab");
+  assert.equal(cutAt("ab", 0), "");
+  const [line] = wrapLines("😀😀😀😀😀😀", 4, 1);
+  assert.ok(line.isWellFormed(), line);
+  assert.ok(line.endsWith("…"), line);
+});

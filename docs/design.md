@@ -168,6 +168,12 @@ is the Usage dialog's account quotas, which `/usr/bin/curl` fetches while the di
 streaming events (agent updates) into the page. The page holds no state that matters: reloading
 it loses nothing.
 
+Text that came from a repository, an agent or GitHub reaches the page as text (`el` and
+`textContent`, never HTML), and a link's address only when it is a web one: Markdown links take
+`https://` addresses, and an address GitHub gave (a pull request, a CI check's log) goes through
+`webUrl` (`ui/dom.js`), so a `javascript:` one, which would run in the page and could reach
+every `api/` route, is no link.
+
 The frontend has no npm packages, no framework, and no build step: hand-written HTML, CSS, and
 JavaScript modules compiled into the binary with `include_str!`. The fonts are compiled in too.
 

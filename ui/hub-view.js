@@ -8,7 +8,7 @@
 // never drop focus, caret position, or scroll offsets.
 
 import { fillMarkdown } from "./dialog-parts.js";
-import { agentLogoIcon, el, postilCheckbox, uiIcon } from "./dom.js";
+import { agentLogoIcon, el, postilCheckbox, uiIcon, webUrl } from "./dom.js";
 import {
   AUTO_SYNC_INTERVAL_MS,
   HUB_PANE_DEFAULTS,
@@ -629,12 +629,14 @@ export function hubView({
     const onCancel = (event) => {
       if (submitting) event.preventDefault();
     };
-    dialog.addEventListener("click", onBackdropClick);
+    // On the press, not the click: a drag that selects text in the form and ends outside the
+    // panel clicks the dialog element too, and must not close it with the draft.
+    dialog.addEventListener("mousedown", onBackdropClick);
     dialog.addEventListener("cancel", onCancel);
     dialog.addEventListener(
       "close",
       () => {
-        dialog.removeEventListener("click", onBackdropClick);
+        dialog.removeEventListener("mousedown", onBackdropClick);
         dialog.removeEventListener("cancel", onCancel);
       },
       { once: true },
@@ -1443,9 +1445,9 @@ export function hubView({
     metaLine.append(prioBadge, repoTag, kindTag);
     const age = formatAge(item.updatedAt);
     if (age) metaLine.append(el("span", "hub-insp-age", age));
-    if (item.url) {
+    if (webUrl(item.url)) {
       const ghLink = el("a", "md-link", "Open on GitHub ↗");
-      ghLink.href = item.url;
+      ghLink.href = webUrl(item.url);
       ghLink.rel = "noopener noreferrer";
       ghLink.style.marginLeft = "auto";
       metaLine.append(ghLink);
@@ -1552,9 +1554,9 @@ export function hubView({
             el("span", `run-entry-status tone-${chkTone}`, stateText.toLowerCase()),
             el("span", "", chk.workflowName ? `${chk.workflowName} / ${chk.name}` : chk.name),
           );
-          if (chk.detailsUrl) {
+          if (webUrl(chk.detailsUrl)) {
             const link = el("a", "md-link", "Log ↗");
-            link.href = chk.detailsUrl;
+            link.href = webUrl(chk.detailsUrl);
             link.rel = "noopener noreferrer";
             link.style.marginLeft = "auto";
             row.append(link);
@@ -1726,9 +1728,9 @@ export function hubView({
             : `${laneLabel(pipe.lane)} Lane · Completed — Ready to Submit Review`;
         }
         lastText.append(el("span", "hub-last-run-id", pipe.id), el("span", "", summaryText));
-        if (pr?.url) {
+        if (webUrl(pr?.url)) {
           const prLink = el("a", "md-link", `${prNum ? `PR #${prNum}` : "PR"} ↗`);
-          prLink.href = pr.url;
+          prLink.href = webUrl(pr.url);
           prLink.rel = "noopener noreferrer";
           lastText.append(prLink);
         }

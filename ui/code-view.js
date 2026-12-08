@@ -532,7 +532,8 @@ export function codeView({
   rowsEl.addEventListener(
     "mousemove",
     (event) => {
-      if (!dragging) return;
+      // A refresh while dragging can drop the selection (the file shrank below it).
+      if (!dragging || !state.selection) return;
       const line = lineOfEvent(event);
       if (line === null || line === state.selection.head) return;
       const prevHead = state.selection.head;
