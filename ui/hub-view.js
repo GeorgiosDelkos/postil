@@ -8,7 +8,15 @@
 // never drop focus, caret position, or scroll offsets.
 
 import { fillMarkdown } from "./dialog-parts.js";
-import { actOnSecondClick, agentLogoIcon, el, postilCheckbox, uiIcon, webUrl } from "./dom.js";
+import {
+  actOnSecondClick,
+  agentLogoIcon,
+  el,
+  postilCheckbox,
+  radioArrowKeys,
+  uiIcon,
+  webUrl,
+} from "./dom.js";
 import {
   AUTO_SYNC_INTERVAL_MS,
   HUB_PANE_DEFAULTS,
@@ -799,6 +807,7 @@ export function hubView({
       kindCounts.set(value, countEl);
       kindTabs.append(btn);
     }
+    radioArrowKeys([...kindButtons.values()]);
 
     const controls = el("div", "hub-queue-controls");
     const newIssueBtn = el("button", "button primary hub-icon-btn hub-new-issue-btn");
@@ -1370,7 +1379,11 @@ export function hubView({
             "div",
             `hub-card tone-${group.tone}${statusClass}${isSelected ? " selected" : ""}`,
           );
-          card.setAttribute("role", "button");
+          // A group named by its title, not a button: it holds buttons of its own (its runs),
+          // which a button's content could not. Focusable, and Enter or Space selects it.
+          card.setAttribute("role", "group");
+          card.setAttribute("aria-label", item.title);
+          if (isSelected) card.setAttribute("aria-current", "true");
           card.tabIndex = 0;
           card.dataset.key = itemKey(item);
           card.addEventListener("click", () => selectItem(item));

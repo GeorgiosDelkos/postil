@@ -655,6 +655,12 @@ test("Usage button opens the usage report, switches filters, and Refresh settles
   await dialog.locator(".usage-summary").waitFor();
   await dialog.getByRole("radio", { name: "All projects" }).click();
   await dialog.getByRole("radio", { name: "24h" }).click();
+  // A radio group moves with the arrow keys, and the focus stays on the radio chosen.
+  await dialog.getByRole("radio", { name: "24h" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await dialog.getByRole("radio", { name: "7d", checked: true }).waitFor();
+  await page.keyboard.press("End");
+  await dialog.getByRole("radio", { name: "All", exact: true, checked: true }).waitFor();
   const refresh = dialog.getByRole("button", { name: "Refresh" });
   await refresh.click();
   // Even when the reply matches the previous view, Refresh must settle back to enabled.

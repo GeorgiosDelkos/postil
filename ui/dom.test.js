@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { ARMED_FOR_MS, actOnSecondClick, isComposing, latestOnly, webUrl } from "./dom.js";
+import {
+  ARMED_FOR_MS,
+  actOnSecondClick,
+  isComposing,
+  latestOnly,
+  radioArrowKeys,
+  webUrl,
+} from "./dom.js";
 
 // A button and its area as plain event targets, and a log of what the helper called.
 function setUp({ withArea }) {
@@ -127,4 +134,42 @@ test("webUrl passes a web address and refuses one that would run in the page", (
   ]) {
     assert.equal(webUrl(bad), "", String(bad));
   }
+});
+
+test("the arrow keys move between a group's radios and choose the one they reach", () => {
+  const log = [];
+  const radio = (name, disabled = false) => {
+    const node = new EventTarget();
+    node.disabled = disabled;
+    node.focus = () => log.push(`focus ${name}`);
+    node.click = () => log.push(`click ${name}`);
+    return node;
+  };
+  const [a, b, c, d] = [radio("a"), radio("b", true), radio("c"), radio("d")];
+  radioArrowKeys([a, b, c, d]);
+  const press = (target, key, mods = {}) => {
+    const event = new Event("keydown", { cancelable: true });
+    Object.assign(event, { key, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false });
+    Object.assign(event, mods);
+    target.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  assert.equal(press(a, "ArrowRight"), true);
+  assert.deepEqual(log.splice(0), ["focus c", "click c"], "the disabled one passed over");
+  press(a, "ArrowLeft");
+  assert.deepEqual(log.splice(0), ["focus d", "click d"], "round from the first");
+  press(d, "ArrowDown");
+  assert.deepEqual(log.splice(0), ["focus a", "click a"], "round from the last");
+  press(c, "ArrowUp");
+  assert.deepEqual(log.splice(0), ["focus a", "click a"]);
+  press(c, "Home");
+  press(a, "End");
+  assert.deepEqual(log.splice(0), ["focus a", "click a", "focus d", "click d"]);
+  // On the one it is: focused, not chosen again.
+  press(a, "Home");
+  assert.deepEqual(log.splice(0), ["focus a"]);
+  // Other keys, and a key with a modifier, are the browser's.
+  assert.equal(press(a, "Enter"), false);
+  assert.equal(press(a, "ArrowRight", { shiftKey: true }), false);
+  assert.deepEqual(log, []);
 });
