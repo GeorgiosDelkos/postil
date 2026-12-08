@@ -365,7 +365,6 @@ mod tests {
                 author: "alice".to_owned(),
                 created_at: "2026-11-28T10:00:00Z".to_owned(),
                 updated_at: updated_at.to_owned(),
-                comments_count: 0,
             },
             Vec::new(),
             &[],

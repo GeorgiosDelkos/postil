@@ -604,7 +604,6 @@ fn sample_auto_issue(repo_path: &str, number: u64, title: &str) -> crate::hub::H
             author: "alice".to_owned(),
             created_at: "2026-12-01T10:00:00Z".to_owned(),
             updated_at: "2026-12-01T10:00:00Z".to_owned(),
-            comments_count: 0,
         },
         Vec::new(),
         &[],
