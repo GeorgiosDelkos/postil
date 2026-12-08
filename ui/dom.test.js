@@ -5,6 +5,7 @@ import {
   ARMED_FOR_MS,
   actOnSecondClick,
   isComposing,
+  keepFocus,
   latestOnly,
   radioArrowKeys,
   webUrl,
@@ -172,4 +173,89 @@ test("the arrow keys move between a group's radios and choose the one they reach
   assert.equal(press(a, "Enter"), false);
   assert.equal(press(a, "ArrowRight", { shiftKey: true }), false);
   assert.deepEqual(log, []);
+});
+
+// A page of boxes: each has a key and a caret; `document.activeElement` follows focus().
+function focusPage() {
+  const body = { isConnected: true };
+  const doc = { body, activeElement: body };
+  const inside = new Set();
+  const box = (key) => {
+    const node = {
+      isConnected: true,
+      dataset: key ? { focusKey: key } : {},
+      value: "hello",
+      selectionStart: 2,
+      selectionEnd: 3,
+      selectionDirection: "forward",
+      focus() {
+        doc.activeElement = node;
+      },
+      setSelectionRange(start, end, direction) {
+        Object.assign(node, {
+          selectionStart: start,
+          selectionEnd: end,
+          selectionDirection: direction,
+        });
+      },
+    };
+    inside.add(node);
+    return node;
+  };
+  const container = {
+    contains: (node) => inside.has(node),
+    querySelector: (selector) =>
+      [...inside].find(
+        (node) => node.isConnected && selector.includes(`"${node.dataset.focusKey}"`),
+      ) ?? null,
+  };
+  // Takes `node` out, as replaceChildren does, which drops its focus.
+  const takeOut = (node) => {
+    node.isConnected = false;
+    if (doc.activeElement === node) doc.activeElement = body;
+  };
+  return { doc, body, box, container, takeOut };
+}
+
+test("keepFocus gives the focus back to a box put back as it was, unless another took it", (t) => {
+  const page = focusPage();
+  const saved = globalThis.document;
+  globalThis.document = page.doc;
+  globalThis.CSS ??= { escape: (text) => text };
+  t.after(() => {
+    globalThis.document = saved;
+  });
+  const form = page.box(null);
+  form.focus();
+  keepFocus(page.container, () => {
+    page.takeOut(form);
+    form.isConnected = true;
+  });
+  assert.equal(page.doc.activeElement, form, "a kept node without a key gets it back");
+
+  const other = page.box(null);
+  keepFocus(page.container, () => {
+    page.takeOut(form);
+    form.isConnected = true;
+    other.focus();
+  });
+  assert.equal(page.doc.activeElement, other, "the box the rebuild focused keeps it");
+
+  const old = page.box("k");
+  old.focus();
+  old.selectionStart = 1;
+  old.selectionEnd = 4;
+  const fresh = page.box("k");
+  fresh.isConnected = false;
+  keepFocus(page.container, () => {
+    page.takeOut(old);
+    fresh.isConnected = true;
+  });
+  assert.equal(page.doc.activeElement, fresh, "a replaced box, by its key");
+  assert.deepEqual([fresh.selectionStart, fresh.selectionEnd], [1, 4], "with its caret");
+
+  const keyless = page.box(null);
+  keyless.focus();
+  keepFocus(page.container, () => page.takeOut(keyless));
+  assert.equal(page.doc.activeElement, page.body, "a replaced box without a key is let go");
 });

@@ -26,7 +26,10 @@ export async function fetchSettingsJson(route = "api/settings", init = undefined
 export function controlButton(text, key, onClick, className = "button") {
   const node = el("button", className, text);
   node.type = "button";
+  // Its key is its focus key too: a view drawn again gives a focused control's focus back to
+  // the one drawn in its place (`keepFocus`).
   node.dataset.key = key;
+  node.dataset.focusKey = key;
   node.addEventListener("click", onClick);
   return node;
 }
@@ -87,6 +90,7 @@ export function toggleSwitch(key, on, flip, { label, disabled = false } = {}) {
 export function selectBox(key, label, options, value, choose, { disabled = false } = {}) {
   const node = el("select", "select");
   node.dataset.key = key;
+  node.dataset.focusKey = key;
   node.setAttribute("aria-label", label);
   for (const [optionValue, text] of options) {
     const option = el("option", "", text);

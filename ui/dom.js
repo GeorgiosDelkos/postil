@@ -13,27 +13,39 @@ export function isComposing(event) {
 
 /**
  * Runs `rebuild`, which may replace the elements inside `container`, and gives the focus back
- * to the box that had it, by its `data-focus-key`, with its caret and selection: a view drawn
- * again because something else changed must not take the box the engineer types in away from
- * them. A focused element without a key, or whose key is not drawn again, is left as the
- * rebuild leaves it.
+ * to the box that had it, with its caret and selection: a view drawn again because something
+ * else changed must not take the box the engineer types in, or the button they reached, away
+ * from them. A box the rebuild put back as it was (a question's form, kept across redraws)
+ * gets it back unless the rebuild gave the focus to another; one it replaced, by its
+ * `data-focus-key`. A replaced element without a key, or whose key is not drawn again, is left
+ * as the rebuild leaves it.
  */
 export function keepFocus(container, rebuild) {
-  const active = globalThis.document?.activeElement;
-  const key = container.contains(active) ? active?.dataset?.focusKey : undefined;
+  const doc = globalThis.document;
+  const active = doc?.activeElement;
+  const held = active && container.contains(active) ? active : null;
   const caret =
-    key && typeof active.selectionStart === "number"
-      ? [active.selectionStart, active.selectionEnd, active.selectionDirection]
+    held && typeof held.selectionStart === "number"
+      ? [held.selectionStart, held.selectionEnd, held.selectionDirection]
       : null;
   rebuild();
-  if (!key || active.isConnected) return;
-  const again = container.querySelector(`[data-focus-key="${CSS.escape(key)}"]`);
-  if (!again) return;
-  again.focus();
-  if (caret && typeof again.setSelectionRange === "function") {
-    const end = again.value?.length ?? 0;
-    again.setSelectionRange(Math.min(caret[0], end), Math.min(caret[1], end), caret[2]);
+  const restore = (box) => {
+    box.focus();
+    if (caret && typeof box.setSelectionRange === "function") {
+      const end = box.value?.length ?? 0;
+      box.setSelectionRange(Math.min(caret[0], end), Math.min(caret[1], end), caret[2]);
+    }
+  };
+  if (!held || doc.activeElement === held) return;
+  if (held.isConnected) {
+    // Taken out and put back, it lost the focus, unless the rebuild gave it to another box.
+    if (doc.activeElement === null || doc.activeElement === doc.body) restore(held);
+    return;
   }
+  const key = held.dataset?.focusKey;
+  if (!key) return;
+  const again = container.querySelector(`[data-focus-key="${CSS.escape(key)}"]`);
+  if (again) restore(again);
 }
 
 /**

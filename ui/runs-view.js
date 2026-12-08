@@ -466,7 +466,7 @@ export function runsView({
         checksOf(t.latest),
         (t.root?.notes ?? []).map((id) => {
           const n = noteOf(id);
-          return n ? `${id}:${n.state}:${n.path}` : `${id}:deleted`;
+          return n ? `${id}:${n.state}:${shortPlace(n)}` : `${id}:deleted`;
         }),
       ]),
     ]);
@@ -582,7 +582,8 @@ export function runsView({
     listBody.replaceChildren(...children);
   }
 
-  function renderAttentionCard(item) {
+  // `where` tells the card on the list from the one in the detail, for the focus keys.
+  function renderAttentionCard(item, where = "list") {
     if (item.kind === "permission") {
       const card = el("div", "permission open runs-attention-card");
       card.append(
@@ -595,6 +596,7 @@ export function runsView({
         const primary = option.kind === "allow_once";
         const btn = el("button", primary ? "button primary" : "button");
         btn.type = "button";
+        btn.dataset.focusKey = `perm:${where}:${item.run.id}:${item.permission.request}:${option.id}`;
         btn.append(option.name);
         const key = keyFor(keys, option.id);
         if (key) btn.append(el("kbd", "", key));
@@ -1259,6 +1261,7 @@ export function runsView({
         stopping ? (canForce ? "Force stop" : "Stopping…") : "Stop",
       );
       stopBtn.type = "button";
+      stopBtn.dataset.focusKey = `stop:${root.id}`;
       stopBtn.dataset.runId = activeRun.id;
       stopBtn.disabled = stopping && !canForce;
       stopBtn.addEventListener("click", () => void runs.stopRun(activeRun.id));
@@ -1269,17 +1272,20 @@ export function runsView({
     if (hasBeforeSnapshot(root)) {
       const diffBtn = el("button", "button", "Walkthrough");
       diffBtn.type = "button";
+      diffBtn.dataset.focusKey = `diff:${root.id}`;
       diffBtn.addEventListener("click", () => showChanges(root.id, latest.id));
       actions.append(diffBtn);
     }
     if (hasBeforeSnapshot(root) && changeMapState() === "ready") {
       const mapBtn = el("button", "button", "Change map");
       mapBtn.type = "button";
+      mapBtn.dataset.focusKey = `map:${root.id}`;
       mapBtn.addEventListener("click", () => showChangeMap(root.id, latest.id));
       actions.append(mapBtn);
     }
     const dialogBtn = el("button", "button", "Full dialog");
     dialogBtn.type = "button";
+    dialogBtn.dataset.focusKey = `dialog:${root.id}`;
     dialogBtn.addEventListener("click", () => runs.openRun(root.id));
     actions.append(dialogBtn);
 
@@ -1293,7 +1299,9 @@ export function runsView({
       const items = foldRun(live.entries).items;
       const perm = openPermission(items);
       if (perm) {
-        sections.push(renderAttentionCard({ kind: "permission", run: live, permission: perm }));
+        sections.push(
+          renderAttentionCard({ kind: "permission", run: live, permission: perm }, "detail"),
+        );
       }
       ui.asking = keptQuestion(ui.asking, live, runs.answerQuestion);
       if (ui.asking) {
@@ -1629,6 +1637,7 @@ export function runsView({
     if (record.state === "open" && !isReadOnly) {
       const applyBtn = el("button", "button primary", "Apply");
       applyBtn.type = "button";
+      applyBtn.dataset.focusKey = `apply:${root.id}`;
       applyBtn.disabled = actionsDisabled;
       applyBtn.addEventListener(
         "click",
@@ -1638,6 +1647,7 @@ export function runsView({
 
       const threeWayBtn = el("button", "button", "3-Way Apply");
       threeWayBtn.type = "button";
+      threeWayBtn.dataset.focusKey = `threeWay:${root.id}`;
       threeWayBtn.title = "Apply with git apply --3way to merge overlapping local edits";
       threeWayBtn.disabled = actionsDisabled;
       threeWayBtn.addEventListener(
@@ -1653,6 +1663,7 @@ export function runsView({
       if (!pr) {
         const prBtn = el("button", "button", "Open PR");
         prBtn.type = "button";
+        prBtn.dataset.focusKey = `pr:${root.id}`;
         prBtn.disabled = actionsDisabled;
         prBtn.addEventListener(
           "click",
@@ -1667,6 +1678,7 @@ export function runsView({
           ahead ? "Push Updates" : "Push PR",
         );
         pushBtn.type = "button";
+        pushBtn.dataset.focusKey = `push:${root.id}`;
         pushBtn.disabled = actionsDisabled;
         pushBtn.addEventListener(
           "click",
@@ -1677,6 +1689,7 @@ export function runsView({
         if (pr.isDraft !== false) {
           const readyBtn = el("button", "button", "Mark Ready");
           readyBtn.type = "button";
+          readyBtn.dataset.focusKey = `ready:${root.id}`;
           readyBtn.disabled = actionsDisabled;
           readyBtn.addEventListener(
             "click",
@@ -1687,6 +1700,7 @@ export function runsView({
 
         const mergeBtn = el("button", "button", "Merge");
         mergeBtn.type = "button";
+        mergeBtn.dataset.focusKey = `merge:${root.id}`;
         mergeBtn.disabled = actionsDisabled;
         actOnSecondClick(mergeBtn, {
           arm: () => {
@@ -1706,6 +1720,7 @@ export function runsView({
 
         const checksBtn = el("button", "button", extras.checksOpen ? "Hide CI" : "CI Checks");
         checksBtn.type = "button";
+        checksBtn.dataset.focusKey = `checks:${root.id}`;
         checksBtn.addEventListener("click", () => void toggleThreadChecks(root.id, pr.url));
         btns.append(checksBtn);
 
@@ -1716,6 +1731,7 @@ export function runsView({
             extras.commentsOpen ? "Hide Comments" : "PR Comments",
           );
           commentsBtn.type = "button";
+          commentsBtn.dataset.focusKey = `comments:${root.id}`;
           commentsBtn.addEventListener(
             "click",
             () => void toggleThreadComments(root.id, Number(prNumber)),
@@ -1725,6 +1741,7 @@ export function runsView({
 
         const refreshPrBtn = el("button", "button", "Refresh PR");
         refreshPrBtn.type = "button";
+        refreshPrBtn.dataset.focusKey = `refreshPr:${root.id}`;
         refreshPrBtn.title = "Refresh PR state and draft status from GitHub";
         refreshPrBtn.disabled = actionsDisabled;
         refreshPrBtn.addEventListener(
@@ -1738,6 +1755,7 @@ export function runsView({
         pr && (pr.state === "merged" || pr.state === "closed") ? "Clean Up Worktree" : "Discard";
       const discardBtn = el("button", "button", discardLabel);
       discardBtn.type = "button";
+      discardBtn.dataset.focusKey = `discard:${root.id}`;
       discardBtn.disabled = actionsDisabled;
       actOnSecondClick(discardBtn, {
         arm: () => {
@@ -1746,7 +1764,7 @@ export function runsView({
         disarm: () => {
           discardBtn.textContent = discardLabel;
         },
-        act: () => void runs.endThread(root.id, "discard"),
+        act: () => void busyWhile(root.id, () => runs.endThread(root.id, "discard")),
       });
       btns.append(discardBtn);
     }

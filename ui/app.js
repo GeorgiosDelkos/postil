@@ -1797,6 +1797,8 @@ async function refresh() {
     if (codeFindBar && !codeFindBar.hidden) computeCodeFindMatches({ keep: true });
   } else indexNotes();
   tray.render();
+  // The Runs view lists each thread's notes, with their text and state.
+  runsMain.render();
   reviewsMain.render();
   updateReviewsBadge();
   void hub.syncBadge();
