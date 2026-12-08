@@ -1037,7 +1037,8 @@ fn draining_drops_a_deferred_item_that_is_gone_or_has_moved_on() {
     let mut edited_now = edited;
     edited_now.revision = format!("{}-edited", edited_now.revision);
     edited_now.labels.retain(|label| label != "postil:auto");
-    site.hub.seed_snapshot(&bg_path, vec![running, edited_now]);
+    site.hub
+        .seed_snapshot(&bg_path, vec![running.clone(), edited_now]);
     assert!(!site.drain_pending_autopilot(), "nothing is left to retry");
 
     let view = get_json(&site, AUTOPILOT);
@@ -1067,6 +1068,25 @@ fn draining_drops_a_deferred_item_that_is_gone_or_has_moved_on() {
             .pipelines()
             .is_empty()
     );
+
+    // #201 again, at a new revision: its pipeline has ended, and holds back no new one.
+    let mut again = running;
+    again.revision = format!("{}-again", again.revision);
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-201-again", &again)],
+        std::slice::from_ref(&again),
+    );
+    assert_eq!(
+        runner_b.pipelines().len(),
+        2,
+        "{}",
+        get_json(&site, AUTOPILOT)
+    );
+    let deadline = Instant::now() + WAIT;
+    while runner_b.pipelines().iter().any(|p| p.status.is_active()) {
+        assert!(Instant::now() < deadline, "{:?}", runner_b.pipelines());
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 #[test]
