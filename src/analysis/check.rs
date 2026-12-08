@@ -1,7 +1,7 @@
-//! The forced update (docs/review-assist.md, "Forced update when the architecture changes"; docs/review-assist-plan.md,
-//! 8.7): on each page refresh, [`check_head`] compares `checked`, the commit the Architecture
-//! was last compared with, with `HEAD`, and says whether an Update of the Architecture must
-//! start.
+//! The forced update (docs/review-assist.md, "Forced update when the architecture changes";
+//! docs/review-assist-plan.md, 8.7): on each page refresh, [`check_head`] compares `checked`, the
+//! commit the Architecture was last compared with, with `HEAD`, and says whether an Update of the
+//! Architecture must start.
 //!
 //! - `checked` is `HEAD`: nothing to do. This is the common case: one `git rev-parse` and a
 //!   read of `analysis.json`, with no lock taken and nothing written.

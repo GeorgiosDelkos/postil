@@ -510,13 +510,14 @@ fn issue_number_from_url(url: &str) -> Option<u64> {
 pub(crate) enum EtagCheck {
     /// GitHub returned `304 Not Modified` (costs 0 API rate-limit points); skip full list calls.
     Unchanged,
-    /// Repository events changed (or check could not confirm 304); carries the new `ETag` if present.
+    /// Repository events changed (or check could not confirm 304); carries the new `ETag` if
+    /// present.
     Changed(Option<String>),
 }
 
 /// Checks whether a repository's GitHub events stream changed since `prev_etag` using a conditional
-/// `If-None-Match` request (`gh api -i repos/{owner}/{repo}/events?per_page=1`) to `host`.
-/// Falls back to [`EtagCheck::Changed(None)`] on any network/CLI error so sync never stalls silently.
+/// `If-None-Match` request (`gh api -i repos/{owner}/{repo}/events?per_page=1`) to `host`. Falls
+/// back to [`EtagCheck::Changed(None)`] on any network/CLI error so sync never stalls silently.
 pub(crate) fn check_repo_events_etag(
     program: &Path,
     dir: &Path,

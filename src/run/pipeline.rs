@@ -3143,8 +3143,9 @@ mod tests {
         assert_eq!(r1.status, PipelineStatus::Stopped);
     }
 
-    /// Another window moved this window's stale copies on (approved the gate, retried the failure), ran them and finished them, and
-    /// quit: a gate action here reads the file's copy, refuses, and writes nothing back.
+    /// Another window moved this window's stale copies on (approved the gate, retried the failure),
+    /// ran them and finished them, and quit: a gate action here reads the file's copy, refuses, and
+    /// writes nothing back.
     #[test]
     fn a_gate_action_on_a_stale_copy_checks_the_file_s_copy_first() {
         let dir = TempDir::new("pipeline-stale-gate");

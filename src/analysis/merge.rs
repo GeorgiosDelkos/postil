@@ -15,13 +15,14 @@
 //! ending in "…").
 //!
 //! What replaces what: Analyze replaces the top-level diagrams of the kinds it drew; a deeper
-//! analysis the diagram under the same node, or, of a path no node covers, the top-level one
-//! an earlier deeper analysis drew of the same path ([`Diagram::of`]); a flow adds one; an update changes only the nodes
-//! its prompt sent as outdated ([`AnalysisRun::nodes`]), adds nodes and edges, and may delete
-//! an outdated node, all within the diagram it was asked for when it was asked for one. A
-//! diagram whose parent node goes takes the diagrams below it with it ([`prune_orphans`]); a
-//! node replaced in place keeps its id, and so the diagrams below it, but loses its edges out,
-//! which its prompt lists for the reply to give back. A diagram left with no node goes too.
+//! analysis the diagram under the same node, or, of a path no node covers, the top-level one an
+//! earlier deeper analysis drew of the same path ([`Diagram::of`]); a flow adds one; an update
+//! changes only the nodes its prompt sent as outdated ([`AnalysisRun::nodes`]), adds nodes and
+//! edges, and may delete an outdated node, all within the diagram it was asked for when it was
+//! asked for one. A diagram whose parent node goes takes the diagrams below it with it
+//! ([`prune_orphans`]); a node replaced in place keeps its id, and so the diagrams below it, but
+//! loses its edges out, which its prompt lists for the reply to give back. A diagram left with no
+//! node goes too.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;

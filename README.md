@@ -228,6 +228,7 @@ default).
 
 ```sh
 cargo fmt --check
+scripts/comment-width.sh             # comments within rustfmt's 100 columns
 CARGO_BUILD_WARNINGS=deny cargo clippy --locked --all-targets --all-features
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked --all-features
 cargo test --locked --all-features   # Rust tests, and the page's tests through Node
@@ -242,7 +243,7 @@ zizmor --offline .github/workflows   # 1.29.0
 These are CI's commands, at the versions CI pins.
 
 [prek](https://github.com/j178/prek) (`cargo install --locked prek`)
-runs CI's lints (rustfmt, clippy, rustdoc, oxlint, oxfmt, shellcheck, actionlint, zizmor) on
+runs CI's lints (rustfmt, comment width, clippy, rustdoc, oxlint, oxfmt, shellcheck, actionlint, zizmor) on
 every commit from
 `.pre-commit-config.yaml`, once `prek install` has been run in the clone.
 

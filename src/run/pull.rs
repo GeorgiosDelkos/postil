@@ -284,12 +284,12 @@ impl Runner {
         })
     }
 
-    /// Reads the state of thread `id`'s pull request again with `gh pr view`, on a thread of
-    /// its own, and records it in the thread; does nothing while its pull request is being
-    /// opened or read. A failure of the last operation stays shown through the read, which
-    /// runs beside it and records nothing in [`PullWork`]: a push a hook refused must not lose
-    /// its reason when the engineer comes back from a terminal. The page asks for this when the window regains focus, never on a timer
-    /// (docs/design.md, "Ending a thread").
+    /// Reads the state of thread `id`'s pull request again with `gh pr view`, on a thread of its
+    /// own, and records it in the thread; does nothing while its pull request is being opened or
+    /// read. A failure of the last operation stays shown through the read, which runs beside it and
+    /// records nothing in [`PullWork`]: a push a hook refused must not lose its reason when the
+    /// engineer comes back from a terminal. The page asks for this when the window regains focus,
+    /// never on a timer (docs/design.md, "Ending a thread").
     ///
     /// # Errors
     ///

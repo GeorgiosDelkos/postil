@@ -1206,7 +1206,8 @@ fn for_each_jsonl_line_matching(
         {
             break;
         }
-        // Release peak line buffer capacity after giant transcript entries so the scanner stays light.
+        // Release peak line buffer capacity after giant transcript entries so the scanner stays
+        // light.
         if line.capacity() > 64 * 1024 {
             line.shrink_to(64 * 1024);
         }

@@ -2612,7 +2612,8 @@ impl Site {
     /// The reply to `DELETE /api/notes?id=N1`: removes the note, saves, and returns the
     /// other notes.
     fn delete_note(&self, id: &str) -> Result<Vec<u8>> {
-        // Snapshot repo and runner from the same project, then drop the read lock before disk/git I/O.
+        // Snapshot repo and runner from the same project, then drop the read lock before disk/git
+        // I/O.
         let (repo, runner) = {
             let guard = self.project.read().unwrap_or_else(PoisonError::into_inner);
             let project = guard.as_ref().ok_or(Error::NoProject)?;
@@ -3125,7 +3126,8 @@ impl Site {
         Ok(to_json(&HubCreateIssueReply { item, hub }))
     }
 
-    /// Replies to `/api/lanes/preview`, `/api/pipelines`, `/api/lane/*`, and `/api/pr/submit-review`.
+    /// Replies to `/api/lanes/preview`, `/api/pipelines`, `/api/lane/*`, and
+    /// `/api/pr/submit-review`.
     fn respond_lane(&self, path: &str, method: &Method, query: &str, body: &[u8]) -> Reply {
         match path {
             "/api/lanes/preview" => match *method {
