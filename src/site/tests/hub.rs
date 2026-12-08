@@ -705,9 +705,16 @@ fn a_ci_fix_waits_while_the_signed_in_user_is_unknown_and_is_skipped_once_it_is_
 
     // Offline: nobody known, so the fix waits rather than being taken for another's.
     site.autopilot.set_gh_user("github.com", None);
+    site.hub.take_wake();
     site.process_autopilot_events(std::slice::from_ref(&failed), std::slice::from_ref(&pr));
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["pendingCount"], 1, "{view}");
+    assert!(site.hub.take_wake(), "the scheduler retries it soon");
+    // Resumed with it still waiting: the scheduler is woken again, as it slept while paused.
+    pause_autopilot(&site, true);
+    site.hub.take_wake();
+    pause_autopilot(&site, false);
+    assert!(site.hub.take_wake(), "the scheduler retries it soon");
     assert_eq!(
         view["entries"][0]["outcome"], "deferredUnknownUser",
         "{view}"
@@ -1267,4 +1274,51 @@ fn autopilot_stops_fixing_ci_on_a_pull_request_after_its_last_try() {
         "{view}"
     );
     assert_eq!(view["pendingCount"], 0, "{view}");
+}
+
+/// Events from a sync that ends as the window closes are let go: no CI log is fetched for them
+/// (nor a notification shown, nor Autopilot asked).
+#[test]
+fn hub_events_that_come_in_after_shutdown_fetch_nothing() {
+    let repo = TempRepo::new("hub-events-after-shutdown");
+    repo.write("a.txt", "a\n");
+    let gh = repo.home().join("test-gh");
+    fs::create_dir_all(&gh).unwrap();
+    fs::write(
+        gh.join("gh"),
+        "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/calls\"\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(gh.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let (site, _nudges) = super::pipeline::site_with(&repo, "echo", std::slice::from_ref(&gh));
+    let path = repo.root.to_string_lossy().into_owned();
+    let mut pr = sample_auto_issue(&path, 7, "Speed up the sync");
+    pr.kind = WorkKind::PullRequest;
+    pr.head_oid = Some("abc123".to_owned());
+    pr.checks = vec![crate::github::GhCheck {
+        name: "test".to_owned(),
+        status: "COMPLETED".to_owned(),
+        conclusion: "FAILURE".to_owned(),
+        details_url: "https://github.com/org/bg-b/actions/runs/42".to_owned(),
+        workflow_name: "test".to_owned(),
+    }];
+    let mut failed = sample_opened_event("ev-ci", &pr);
+    failed.event_kind = crate::hub::HubEventKind::PrCiFailed;
+    let calls = gh.join("calls");
+
+    // Open: the failed run's log is asked for.
+    site.handle_hub_events(std::slice::from_ref(&failed), std::slice::from_ref(&pr));
+    let deadline = Instant::now() + WAIT;
+    while !calls.exists() {
+        assert!(Instant::now() < deadline, "the log was never asked for");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    fs::remove_file(&calls).unwrap();
+
+    site.shutdown();
+    failed.id = "ev-ci-2".to_owned();
+    site.handle_hub_events(std::slice::from_ref(&failed), std::slice::from_ref(&pr));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!calls.exists(), "{:?}", fs::read_to_string(&calls));
 }

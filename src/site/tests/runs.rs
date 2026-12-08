@@ -763,14 +763,15 @@ fn reviewers_propose_read_only_then_the_last_judges_the_findings() {
     assert_eq!(status, StatusCode::OK, "{body}");
 
     // The judge, R3, starts on its own once the proposer, R2, ends.
+    let deadline = Instant::now() + 3 * WAIT;
     let judge = loop {
         let run = get_json(&site, RUN);
         if run["id"] == "R3" && run["status"] == "ended" {
             break run;
         }
-        nudges
-            .recv_timeout(WAIT)
-            .unwrap_or_else(|_| panic!("no change while waiting for the judge: {run}"));
+        nudged(&nudges, deadline, || {
+            format!("no change while waiting for the judge: {run}")
+        });
     };
     let proposer = get_json(&site, &format!("{RUN}?id=R2"));
     assert_eq!(
@@ -1029,14 +1030,15 @@ fn a_send_that_fails_between_two_stages_leaves_the_review_going() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
     drop(release);
 
+    let deadline = Instant::now() + 3 * WAIT;
     let judge = loop {
         let run = get_json(&site, RUN);
         if run["review"]["reviewer"] == 2 && run["status"] == "ended" {
             break run;
         }
-        nudges
-            .recv_timeout(WAIT)
-            .unwrap_or_else(|_| panic!("no judge after the refused send: {run}"));
+        nudged(&nudges, deadline, || {
+            format!("no judge after the refused send: {run}")
+        });
     };
     assert!(
         kinds(&judge).contains(&"message:judged: saw F1".to_owned()),
@@ -2009,14 +2011,13 @@ fn a_stopped_run_reads_no_report() {
     post_note(&site, "a.txt", 1, 1, "one");
     send(&site, &["N1"]);
     // Stopped once the report is written.
+    let deadline = Instant::now() + 3 * WAIT;
     loop {
         let run = get_json(&site, RUN);
         if kinds(&run).iter().any(|kind| kind.contains("```json")) {
             break;
         }
-        nudges
-            .recv_timeout(WAIT)
-            .unwrap_or_else(|_| panic!("no report written: {run}"));
+        nudged(&nudges, deadline, || format!("no report written: {run}"));
     }
     let (status, body) = stop(&site);
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -2452,15 +2453,16 @@ fn a_second_stop_ends_an_agent_that_does_not_stop() {
     // The working tree is free again, with a new agent: its first prompt.
     let (status, body) = send(&site, &["N1"]);
     assert_eq!(status, StatusCode::OK, "{body}");
+    let deadline = Instant::now() + 3 * WAIT;
     loop {
         let run = get_json(&site, RUN);
         if kinds(&run).contains(&"message:prompt 1".to_owned()) {
             assert_eq!(run["id"], "R2");
             break;
         }
-        nudges
-            .recv_timeout(WAIT)
-            .unwrap_or_else(|_| panic!("the new agent never answered: {run}"));
+        nudged(&nudges, deadline, || {
+            format!("the new agent never answered: {run}")
+        });
     }
 }
 

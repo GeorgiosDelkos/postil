@@ -42,6 +42,26 @@ fn a_file_replaced_with_the_same_length_and_time_is_read_again() {
     assert!(text(&site).contains("\"b\""), "{}", text(&site));
 }
 
+/// The other side of the same stamp: a file rewritten in place, keeping its inode, length and
+/// time, is the one change the stamp cannot see, and the view comes from the cache. Run here
+/// so that a view that stopped being cached shows.
+#[test]
+fn a_file_read_again_with_the_same_stamp_comes_from_the_cache() {
+    let repo = TempRepo::new("file-cached");
+    repo.write("a.rs", "fn a() {}\n");
+    let site = repo.site();
+    let url = "postil://localhost/api/file?path=a.rs";
+    let text = |site: &Site| get_json(site, url)["lines"][0].to_string();
+    assert!(text(&site).contains("\"a\""), "{}", text(&site));
+    let path = repo.root.join("a.rs");
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    std::io::Write::write_all(&mut &file, b"fn b() {}\n").unwrap();
+    file.set_modified(modified).unwrap();
+    drop(file);
+    assert!(text(&site).contains("\"a\""), "{}", text(&site));
+}
+
 #[test]
 fn a_file_over_the_read_limit_is_refused_with_its_size_and_one_at_it_is_shown() {
     let repo = TempRepo::new("file-too-large");

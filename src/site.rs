@@ -1244,6 +1244,10 @@ impl Site {
     }
 
     fn handle_hub_events(&self, events: &[crate::hub::HubEvent], items: &[crate::hub::HubItem]) {
+        // A sync that ends as the window closes neither fetches CI logs nor notifies.
+        if self.is_closing() {
+            return;
+        }
         let settings = self.current_settings();
         autopilot::prefetch_ci_failures(self.agents.clone(), self.hub.clone(), events, items);
         autopilot::notify_events(events, settings.autopilot().notifications);
@@ -1438,8 +1442,17 @@ impl Site {
                 }
             }
         }
+        self.wake_for_pending();
         if changed {
             (self.notify)();
+        }
+    }
+
+    /// Wakes the Hub's scheduler when plans wait, so it retries them within
+    /// [`crate::hub::PENDING_RETRY`] rather than sleeping out a whole sync interval first.
+    fn wake_for_pending(&self) {
+        if self.autopilot.has_pending() {
+            self.hub.wake_scheduler();
         }
     }
 
@@ -2861,6 +2874,7 @@ impl Site {
         self.autopilot.set_paused(req.paused);
         if !req.paused {
             self.drain_pending_autopilot();
+            self.wake_for_pending();
         }
         (self.notify)();
         Ok(to_json(&self.autopilot_view()))

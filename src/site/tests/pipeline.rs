@@ -82,7 +82,11 @@ fn issue(lane: &str, number: u64, human_gate: bool) -> serde_json::Value {
 
 /// A site on `repo` whose agent is the fake agent in `scenario`, and whose search path is
 /// `dirs` and then this process's PATH (for `node`, and `git`).
-fn site_with(repo: &TempRepo, scenario: &str, dirs: &[PathBuf]) -> (Site, mpsc::Receiver<()>) {
+pub(super) fn site_with(
+    repo: &TempRepo,
+    scenario: &str,
+    dirs: &[PathBuf],
+) -> (Site, mpsc::Receiver<()>) {
     repo.commit();
     let mut dirs = dirs.to_vec();
     dirs.extend(std::env::split_paths(

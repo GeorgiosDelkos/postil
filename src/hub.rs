@@ -287,7 +287,7 @@ struct SchedulerControl {
 }
 
 /// The longest the scheduler sleeps while its tick reports work still waiting.
-const PENDING_RETRY: Duration = Duration::from_secs(30);
+pub(crate) const PENDING_RETRY: Duration = Duration::from_secs(30);
 
 /// The longest backoff after a failed sync, in seconds.
 const MAX_BACKOFF_SECS: u64 = 900;
@@ -312,7 +312,12 @@ fn merge_created(pending: &mut Vec<(HubItem, u64)>, items: &mut Vec<HubItem>, no
         {
             return false;
         }
-        if now.saturating_sub(*at) >= CREATED_GRACE_SECS {
+        // A time ahead of now is a clock set back since: how long has passed is unknown, so
+        // the grace is over rather than lasting until the clock catches up.
+        if now
+            .checked_sub(*at)
+            .is_none_or(|passed| passed >= CREATED_GRACE_SECS)
+        {
             return false;
         }
         items.push(created.clone());
@@ -405,6 +410,15 @@ struct Inner {
     newer_file: bool,
     events: EventStore,
     event_seq: u64,
+}
+
+impl Inner {
+    /// Whether a sync of `path` may start: it is monitored still (it may have been removed
+    /// since it was picked) and none is under way.
+    fn syncable(&self, path: &str) -> bool {
+        self.repos.iter().any(|r| r.path == path)
+            && !self.by_path.get(path).is_some_and(|e| e.syncing)
+    }
 }
 
 /// Manages monitored repositories, background GitHub syncing, and `hippius-mem` priority triage.
@@ -685,6 +699,13 @@ impl HubManager {
         self.scheduler.wake_cv.notify_all();
     }
 
+    /// Whether the scheduler was woken since this was last asked, clearing it: for tests with
+    /// no scheduler running to take the wake.
+    #[cfg(test)]
+    pub(crate) fn take_wake(&self) -> bool {
+        std::mem::take(&mut *lock(&self.scheduler.wake_lock))
+    }
+
     /// Signals the background scheduler thread to exit cleanly.
     pub(crate) fn stop_scheduler(&self) {
         self.scheduler.stop.store(true, Ordering::SeqCst);
@@ -930,7 +951,7 @@ impl HubManager {
             let mut inner = lock(&self.inner);
             let mut scheduled = Vec::new();
             for path in paths {
-                if inner.by_path.get(&path).is_some_and(|e| e.syncing) {
+                if !inner.syncable(&path) {
                     continue;
                 }
                 inner.sync_generation += 1;
@@ -982,7 +1003,7 @@ impl HubManager {
     pub(crate) fn sync_repo(&self, path: &str, use_memory: bool) {
         let generation = {
             let mut inner = lock(&self.inner);
-            if inner.by_path.get(path).is_some_and(|e| e.syncing) {
+            if !inner.syncable(path) {
                 return;
             }
             inner.sync_generation += 1;
@@ -2456,6 +2477,12 @@ mod tests {
         assert_eq!(numbers(&items), [1, 7]);
         assert_eq!(items[1].title, "as fetched");
         assert_eq!(pending, []);
+        // Created at a time ahead of now: the clock was set back, and the grace is over.
+        let mut pending = vec![(item(10), 2_000), (item(11), 1_000)];
+        let mut items = vec![item(1)];
+        merge_created(&mut pending, &mut items, 1_000);
+        assert_eq!(numbers(&items), [1, 11]);
+        assert_eq!(pending.len(), 1);
     }
 
     #[test]
@@ -3472,6 +3499,12 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
     #[test]
     fn one_repository_s_sync_runs_on_a_thread_of_its_own_and_ends() {
         let fake = Fake::new("hub-sync-one");
+        fake.hub.sync_repo(&fake.repo, false);
+        assert!(
+            !lock(&fake.hub.inner).by_path.contains_key(&fake.repo),
+            "a repository not monitored is not synced"
+        );
+        monitor(&fake);
         fake.hub.sync_repo(&fake.repo, false);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         let state = loop {

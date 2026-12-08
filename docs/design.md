@@ -1225,7 +1225,8 @@ engineer turns on one by one.
   the next try. A clock moved back counts the repository as due rather than stalling it. An
   issue created from the Hub shows at once, and is kept in the list until a full fetch lists
   it, or for 5 minutes: a sync already under way, or GitHub's list lagging behind, would drop
-  it otherwise. Left out past that, it is taken as closed.
+  it otherwise (a clock set back since it was made ends that wait). Left out past that, it is
+  taken as closed. A repository removed after it was picked for a sync is not synced.
 - **A new snapshot** is compared with the last one, item by item, and the differences become
   events. The first sync of a repository makes none: everything would be new. A pull
   request's checks fail or recover when they settle: a run under way keeps the state they last
@@ -1256,8 +1257,10 @@ engineer turns on one by one.
   new commit (which plans its own) or is a draft again, a CI fix once the commit changed or the
   checks pass, an issue's plan once the rule no longer picks the issue. A comment or a label
   alone drops nothing, as no new event would plan the work again. Autopilot can be paused from
-  the Hub; the sync goes on, and the queue waits until it is resumed. Once the window closes,
-  nothing more is launched. The queue and the pause are the window's own, in memory: a
+  the Hub; the sync goes on, and the queue waits until it is resumed. A plan that waits wakes
+  the scheduler, as does resuming, so it is tried again within 30 seconds rather than after
+  a whole sync interval. Once the window closes, nothing more is launched, and a sync that
+  ends then neither fetches CI logs nor notifies. The queue and the pause are the window's own, in memory: a
   restart starts unpaused, with nothing queued, and what waited is planned again only by a new
   event for its item.
 - **Where its pipelines run.** In the open project when the item is in it, else in a project
