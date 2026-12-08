@@ -61,11 +61,12 @@
 //! (owner decision, 2026-11-26: no new nudge; `ui/memory.js`, `pollMemory`). The queue holds
 //! [`QUEUE_CAP`] tasks at most, each once; a full queue drops the oldest recall for a file that is
 //! no longer open, then the oldest other recall or read, and never a refresh or a remember. Answers
-//! are kept for the session, a failure only until it is read once, so asking again runs the call
-//! again. Refresh, a remember, a new check, a set up, a Rescan and another project drop them. A
-//! remember's own answer, and a refresh's ending, is read once, failed or not
-//! ([`Memory::remember`]), and dropped unread after [`UNREAD_LIMIT`], so a click long after cannot
-//! be answered with an older one's ending.
+//! are kept for the session, the latest 256 recalls and 256 reads, a failure only until it is read
+//! once, so asking again runs the call again. A refresh or a remember that succeeds, a new check, a
+//! set up, a Rescan and another project drop them. A remember's own answer, and a refresh's ending,
+//! is read once, failed or not ([`Memory::remember`]): a new click reads it only within
+//! [`UNREAD_LIMIT`], so a click long after cannot be answered with an older one's ending, and the
+//! page still waiting for it reads it however old, so a hidden window never runs it twice.
 //!
 //! - The first call on a server that just started has [`FIRST_CALL_TIMEOUT`], its start
 //!   included, and every later one [`CALL_TIMEOUT`]. A call that runs out of its limit is
@@ -177,11 +178,19 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(2);
 /// From the plan's edge case: "a second death in a minute".
 const RESTART_WINDOW: Duration = Duration::from_secs(60);
 
-/// How long the ending of a refresh or a save is kept for the page to read. The page asks
-/// every 2 s at most while it waits (`ui/memory.js`); an ending left unread longer was given
-/// up on (the window hid, or the page stopped asking), and must not answer the next click as
-/// if that click had run.
+/// How long the ending of a refresh or a save answers a new click. The page asks every 2 s at
+/// most while it waits (`ui/memory.js`); an ending left unread longer was given up on (the page
+/// stopped asking), and must not answer the next click as if that click had run. A page still
+/// waiting for it, which asks again after its window was hidden for any time, is answered with
+/// it however old it is ([`Memory::remember`]).
 const UNREAD_LIMIT: Duration = Duration::from_secs(30);
+
+/// The most save endings kept unread. Arbitrary: far above the saves a page waits for at once.
+const REMEMBERED_CAP: usize = 64;
+
+/// The failure a page still waiting for a save or refresh reads when its ending is gone.
+const LOST_ENDING: &str = "Postil no longer knows how this ended: open Team memory to see \
+                           whether it was saved before trying again.";
 
 /// The most tasks queued for the memory thread. Arbitrary: far above the files an engineer
 /// opens in the seconds a slow recall takes, and small enough that the oldest is still wanted.
@@ -514,7 +523,7 @@ impl Memory {
                     .to_owned(),
             ));
         }
-        if secret.chars().any(|c| c == '\0' || c == '\n' || c == '\r') {
+        if secret.chars().any(char::is_control) {
             return Err(Error::BadRequest(
                 "secret access key must not contain newlines or control characters".to_owned(),
             ));
@@ -987,14 +996,14 @@ impl Memory {
     ///
     /// # Errors
     ///
-    /// As [`Memory::recall_file`].
-    pub(crate) fn refresh(&self) -> Result<Reply<Refreshed>> {
+    /// As [`Memory::recall_file`]. `again` as for [`Memory::remember`].
+    pub(crate) fn refresh(&self, again: bool) -> Result<Reply<Refreshed>> {
         let limit = self.unread_limit;
-        self.ask(Task::Refresh, |calls| {
+        self.ask_once(Task::Refresh, again, |calls| {
             calls
                 .refreshed
                 .take()
-                .filter(|(ended, _)| ended.elapsed() <= limit)
+                .filter(|(ended, _)| again || ended.elapsed() <= limit)
                 .map(|(_, answer)| answer)
         })
     }
@@ -1004,22 +1013,52 @@ impl Memory {
     /// text writes again. The note `job` names is marked with the memory's id on the memory
     /// thread as soon as hippius-mem answers, so a page that stops asking loses nothing.
     ///
+    /// `again` is a page still waiting for the job it asked for (`ui/memory.js`, `pollMemory`):
+    /// it is answered with the ending however long it was kept ([`UNREAD_LIMIT`] holds for a
+    /// new click only), and never queues the job again, so a window hidden while it ran does not
+    /// write it twice. With the ending gone (a project switch, or [`REMEMBERED_CAP`] newer
+    /// ones), it fails saying so.
+    ///
     /// # Errors
     ///
     /// As [`Memory::recall_file`], and [`Error::MemoryBusy`] when the queue is full of writes
     /// and refreshes, which it never drops.
-    pub(crate) fn remember(&self, job: RememberJob) -> Result<Reply<Remembered>> {
+    pub(crate) fn remember(&self, job: RememberJob, again: bool) -> Result<Reply<Remembered>> {
         let key = job.clone();
         let limit = self.unread_limit;
-        self.ask(Task::Remember(job), |calls| {
+        self.ask_once(Task::Remember(job), again, |calls| {
             let removed = calls.remembered.remove(&key);
             if removed.is_some() {
                 calls.remembered_order.retain(|k| k != &key);
             }
             removed
-                .filter(|(ended, _)| ended.elapsed() <= limit)
+                .filter(|(ended, _)| again || ended.elapsed() <= limit)
                 .map(|(_, answer)| answer)
         })
+    }
+
+    /// [`Memory::ask`] for a task that writes: `again`, a page still waiting for it, finds it
+    /// running or queued, or reads how it ended, and never queues it ([`Memory::remember`]).
+    fn ask_once<T>(
+        &self,
+        task: Task,
+        again: bool,
+        answered: impl FnOnce(&mut Calls) -> Option<Answer<T>>,
+    ) -> Result<Reply<T>> {
+        if again {
+            let mut inner = self.lock();
+            let calls = &mut inner.calls;
+            if calls.running.as_ref() != Some(&task) && !calls.queue.contains(&task) {
+                return Ok(match answered(calls) {
+                    Some(Ok(found)) => Reply::Ready(found),
+                    Some(Err(error)) => Reply::Failed { error },
+                    None => Reply::Failed {
+                        error: LOST_ENDING.to_owned(),
+                    },
+                });
+            }
+        }
+        self.ask(task, answered)
     }
 
     /// The memories a review checks the work against, recalled for `queries`: the run's prompt
@@ -2104,7 +2143,7 @@ impl Calls {
 
     fn insert_remembered(&mut self, key: RememberJob, answer: Answer<Remembered>) {
         if !self.remembered.contains_key(&key) {
-            while self.remembered.len() >= 64 {
+            while self.remembered.len() >= REMEMBERED_CAP {
                 let Some(oldest) = self.remembered_order.pop_front() else {
                     break;
                 };

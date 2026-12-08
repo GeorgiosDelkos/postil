@@ -598,7 +598,7 @@ output. The switch turns on only while the latest check reads Ready.
   the engineer's terminal agents use.
 - **Settings gain a Team memory section** with one of three states: not installed (the
   install command, and Rescan), installed and not configured (Set up a trial vault, which
-  runs `hippius-mem quickstart --no-wire` after a dialog says what it writes), or ready
+  runs `hippius-mem quickstart --no-wire` from a button that says what it writes), or ready
   (Check, which runs `doctor`, and the switch below).
 - **Give agents team memory**, on by default once ready.
 

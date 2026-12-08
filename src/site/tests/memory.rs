@@ -352,6 +352,10 @@ esac"#
         (request("b\nc", "AK", "s"), "control characters"),
         (request("b", "AK", "s\nt"), "must not contain newlines"),
         (
+            request("b", "AK", "s\tt"),
+            "secret access key must not contain",
+        ),
+        (
             serde_json::json!({ "bucket": "b", "accessKeyId": "AK", "secretAccessKey": "s", "endpoint": "-x" }),
             "endpoint must not start",
         ),
@@ -3508,4 +3512,64 @@ esac"#
         fs::canonicalize(&repo.root).unwrap().display().to_string(),
         "the last doctor ran in the project opened during the set up"
     );
+}
+
+/// Posts `body` to `uri` as `pollMemory` asks after its first ask: with `X-Postil-Again`.
+fn post_again(site: &Site, uri: &str, body: &str) -> serde_json::Value {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header("X-Postil-Again", "1")
+        .body(body.as_bytes().to_vec())
+        .unwrap();
+    let reply = site.respond(&request);
+    let body = String::from_utf8(reply.body().to_vec()).unwrap();
+    assert_eq!(reply.status(), StatusCode::OK, "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+#[test]
+fn a_page_asking_again_after_its_window_was_hidden_reads_the_save_and_never_writes_it_twice() {
+    let repo = TempRepo::new("memory-save-again");
+    repo.write("a.txt", "a\n");
+    let bin = TempDir::new("memory-save-again-bin");
+    server(
+        &bin,
+        "hippius-mem 0.7.1",
+        r#"  *'"name":"remember"'*) text "$id" '{\"id\":\"mem_01SAVED\",\"repo\":\"global\"}' ;;"#,
+    );
+    // An ending kept no time at all is one a new click never reads.
+    let site = server_site(&repo, &bin, |memory| {
+        memory.with_unread_limit(Duration::ZERO)
+    });
+    post_note(&site, "a.txt", 1, 1, "keep it short");
+    let request = serde_json::json!({
+        "note": "N1",
+        "summary": "a.txt is one line",
+        "body": "The parser reads a.txt whole.",
+        "scope": "global",
+    })
+    .to_string();
+
+    assert_eq!(post(&site, REMEMBER, &request).1, r#"{"state":"pending"}"#);
+    site.memory.wait_idle();
+    // The window was hidden past the limit; shown again, the page asks again and is told.
+    let saved = post_again(&site, REMEMBER, &request);
+    assert_eq!(saved["state"], "ready", "{saved}");
+    // Read once: a page asking yet again is told the ending is gone, and nothing is written.
+    let gone = post_again(&site, REMEMBER, &request);
+    assert_eq!(gone["state"], "failed", "{gone}");
+    assert!(
+        gone["error"].as_str().unwrap().contains("no longer knows"),
+        "{gone}"
+    );
+    site.memory.wait_idle();
+    assert_eq!(remembered(&bin).len(), 1);
+
+    // Refresh alike.
+    assert_eq!(post(&site, REFRESH, "").1, r#"{"state":"pending"}"#);
+    site.memory.wait_idle();
+    assert_eq!(post_again(&site, REFRESH, "")["state"], "ready");
+    site.memory.wait_idle();
+    assert_eq!(calls(&bin).matches(r#""name":"refresh""#).count(), 1);
 }
