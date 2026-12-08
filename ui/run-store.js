@@ -316,13 +316,14 @@ export function runStore({ render, onChange, onLoaded, onError }) {
       .then(async (response) => {
         if (!response.ok) throw new Error(await response.text());
         const view = await response.json();
-        if (!mine()) return;
+        // Dropped, it draws all the same: what shows the run asks for it again (`byId`).
+        if (!mine()) return scheduleNotify(false);
         rememberOther(id, view);
         scheduleNotify(true);
       })
       // The run's card says why, and its notes say "Sent in R2": the tray stays usable.
       .catch((error) => {
-        if (!mine()) return;
+        if (!mine()) return scheduleNotify(false);
         failed.set(id, String(error.message ?? error));
         scheduleNotify(false);
       });
@@ -381,12 +382,14 @@ export function runStore({ render, onChange, onLoaded, onError }) {
       .then(async (response) => {
         if (!response.ok) throw new Error(await response.text());
         const record = await response.json();
-        if (!mine()) return;
+        // Dropped, it draws all the same: what shows the thread asks for it again, as a
+        // forget draws nothing itself.
+        if (!mine()) return render();
         threads.set(id, record);
         render();
       })
       .catch((error) => {
-        if (!mine()) return;
+        if (!mine()) return render();
         onError(String(error.message ?? error));
         // Asked again after a while, not at the next draw: draws come with every update,
         // and a server that keeps failing would be asked, and toast, on each.
