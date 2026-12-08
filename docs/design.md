@@ -1249,7 +1249,10 @@ engineer turns on one by one.
   new commit whose CI fails again, and each failure would otherwise launch another fix. The
   fourth is recorded as skipped, for the engineer to look at.
 - **The limits.** At most `maxConcurrentPipelines` (1 to 4, 2 by default) pipelines run at once
-  across every repository, one per repository. A launch while one of its agents has used
+  across every repository, one per repository. Every pipeline under way counts, the
+  engineer's own included, and so does one stopped at its Plan Gate: it holds its worktree
+  until the engineer answers, and plans waiting there do not pile up faster than they are
+  read. A launch while one of its agents has used
   `quotaPauseThresholdPercent` (10 to 100, 80 by default) of its quota window waits too: by
   the last reading the page's polls left, which counts only when under 15 minutes old and only
   for windows that have not reset since, so a page hidden for hours neither holds Autopilot back
@@ -1261,8 +1264,9 @@ engineer turns on one by one.
   checks pass, an issue's plan once the rule no longer picks the issue. A comment or a label
   alone drops nothing, as no new event would plan the work again. Autopilot can be paused from
   the Hub; the sync goes on, and the queue waits until it is resumed. A plan that waits wakes
-  the scheduler, as does resuming, so it is tried again within 30 seconds rather than after
-  a whole sync interval. Once the window closes, nothing more is launched, and a sync that
+  the scheduler, as does resuming, so it is tried again on the scheduler's thread, within 30
+  seconds rather than after a whole sync interval; the request that resumes never waits for
+  a launch under way. Once the window closes, nothing more is launched, and a sync that
   ends then neither fetches CI logs nor notifies. The queue and the pause are the window's own, in memory: a
   restart starts unpaused, with nothing queued, and what waited is planned again only by a new
   event for its item.

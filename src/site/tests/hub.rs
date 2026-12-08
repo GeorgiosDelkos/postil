@@ -649,7 +649,7 @@ fn enable_autopilot(site: &Site, ignore_labels: &[&str]) {
     assert_eq!(status, StatusCode::OK, "{reply}");
 }
 
-/// Pauses Autopilot, or resumes it (which retries what waits).
+/// Pauses Autopilot, or resumes it (which wakes the scheduler to retry what waits).
 fn pause_autopilot(site: &Site, paused: bool) {
     let body = serde_json::json!({ "paused": paused }).to_string();
     let (status, reply) = post(site, "postil://localhost/api/autopilot/pause", &body);
@@ -920,8 +920,11 @@ fn autopilot_runner_pool_launches_background_repo_pipeline_and_enforces_caps() {
     );
     assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 1);
 
-    // Once #101 completes, resuming drains the pending items and launches #102.
+    // Once #101 completes, resuming wakes the scheduler, whose retry launches #102: the
+    // request itself launches nothing.
     pause_autopilot(&site, false);
+    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 1);
+    assert!(site.hub.take_wake(), "the scheduler is woken to retry it");
     site.drain_pending_autopilot();
     let ap_drained = get_json(&site, AUTOPILOT);
     assert_eq!(ap_drained["pendingCount"], 0);
