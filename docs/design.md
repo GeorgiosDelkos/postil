@@ -1161,7 +1161,8 @@ engineer turns on one by one.
   checks failed or recovered, one approved, merged or closed) are kept in
   `<config dir>/hub-events.json`, the newest 200, with what was read.
 - **The sync** runs on a scheduler thread of its own, at the interval the settings give
-  (`autopilot.syncIntervalSecs`, 30 to 3600 s, 120 by default), four repositories at a time.
+  (`autopilot.syncIntervalSecs`, 30 to 3600 s, 120 by default), four repositories at a time,
+  counted across the scheduler's syncs, Sync all and one repository's Sync together.
   It sleeps exactly until the next repository is due, and wakes early when one is added, a
   sync is asked for, or the settings change; a wake that comes while it works is kept for its
   next wait, never lost. Each sync first asks GitHub for the repository's events with the

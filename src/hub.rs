@@ -418,6 +418,45 @@ pub(crate) struct HubManager {
     inner: Arc<Mutex<Inner>>,
     on_events: Arc<Mutex<Option<EventCallback>>>,
     scheduler: Arc<SchedulerControl>,
+    /// How many repositories sync at once, across every call that starts syncs: the
+    /// scheduler's, Sync all, and one repository's.
+    sync_slots: Arc<SyncSlots>,
+}
+
+/// The most repositories that sync at once ([`HubManager::sync_slots`]).
+const MAX_CONCURRENT_SYNCS: usize = 4;
+
+/// A count of the syncs under way, kept at [`MAX_CONCURRENT_SYNCS`] at most: a sync waits for
+/// a slot, and gives it back as it ends, panicking included.
+#[derive(Debug, Default)]
+struct SyncSlots {
+    taken: Mutex<usize>,
+    freed: std::sync::Condvar,
+}
+
+impl SyncSlots {
+    fn take(&self) -> SyncSlot<'_> {
+        let mut taken = lock(&self.taken);
+        while *taken >= MAX_CONCURRENT_SYNCS {
+            taken = self
+                .freed
+                .wait(taken)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        *taken += 1;
+        SyncSlot { slots: self }
+    }
+}
+
+struct SyncSlot<'a> {
+    slots: &'a SyncSlots,
+}
+
+impl Drop for SyncSlot<'_> {
+    fn drop(&mut self) {
+        *lock(&self.slots.taken) -= 1;
+        self.slots.freed.notify_one();
+    }
 }
 
 impl std::fmt::Debug for HubManager {
@@ -529,6 +568,7 @@ impl HubManager {
             })),
             on_events: Arc::new(Mutex::new(None)),
             scheduler: Arc::new(SchedulerControl::default()),
+            sync_slots: Arc::new(SyncSlots::default()),
         }
     }
 
@@ -880,7 +920,6 @@ impl HubManager {
     }
 
     fn sync_paths(&self, paths: Vec<String>, use_memory: bool, force: bool) {
-        const MAX_CONCURRENT_SYNCS: usize = 4;
         let jobs: Vec<(String, u64)> = {
             let mut inner = lock(&self.inner);
             let mut scheduled = Vec::new();
@@ -911,6 +950,7 @@ impl HubManager {
                 .name("hub-sync".to_owned())
                 .spawn(move || {
                     while let Some((path, generation)) = lock(&worker_queue).pop_front() {
+                        let _slot = manager.sync_slots.take();
                         manager.run_sync(&path, generation, use_memory, force);
                     }
                 });
@@ -952,6 +992,7 @@ impl HubManager {
         let spawned = std::thread::Builder::new()
             .name("hub-sync".to_owned())
             .spawn(move || {
+                let _slot = manager.sync_slots.take();
                 manager.run_sync(&target, generation, use_memory, true);
             });
         if let Err(err) = spawned {
@@ -1144,11 +1185,16 @@ impl HubManager {
                 .pending_created
                 .retain(|(existing, _)| existing.number != item.number);
             state.pending_created.push((created, now_secs()));
-            let ts = state.last_synced.unwrap_or_else(now_secs);
-            state.last_synced = Some(ts);
-            (ts, state.items.clone(), state.events_etag.clone())
+            // A repository never synced is not made to look synced: its next sync stays due,
+            // and no cache is written, which a restart would read as a whole snapshot of the
+            // one issue made here (`has_synced_once`).
+            state
+                .last_synced
+                .map(|ts| (ts, state.items.clone(), state.events_etag.clone()))
         };
-        save_repo_cache(&repo, to_save.0, &to_save.1, to_save.2);
+        if let Some((ts, items, etag)) = to_save {
+            save_repo_cache(&repo, ts, &items, etag);
+        }
         (self.notify)();
         Ok(item)
     }
@@ -1210,6 +1256,18 @@ impl HubManager {
             .iter()
             .find(|item| item.kind == kind && item.number == number)
             .cloned()
+    }
+
+    /// Whether `item` is missing from `repo_path`'s snapshot only because a full list left it
+    /// out, as it may be still open past its end ([`events::may_be_past_the_end`]).
+    pub(crate) fn may_be_past_the_end(&self, repo_path: &str, item: &HubItem) -> bool {
+        let canonical = canonical_or_raw(repo_path);
+        let inner = lock(&self.inner);
+        inner
+            .by_path
+            .get(&canonical)
+            .or_else(|| inner.by_path.get(repo_path))
+            .is_some_and(|state| events::may_be_past_the_end(&state.items, item))
     }
 
     /// Current view of all monitored repos and the priority-ranked queue for selected repos.
@@ -2299,7 +2357,12 @@ fn load_repo_cache(repo: &Repo) -> Option<RepoCacheFile> {
     }
 }
 
+/// Writes the repository's Hub cache, unless a newer Postil wrote it: that one's snapshot,
+/// and the events its next sync would raise, are its own (as `hub.json`'s are).
 fn save_repo_cache(repo: &Repo, synced_at: u64, items: &[HubItem], events_etag: Option<String>) {
+    if crate::files::is_newer_version(&cache_path(repo), CACHE_VERSION) {
+        return;
+    }
     let file = RepoCacheFile {
         version: CACHE_VERSION,
         synced_at,
@@ -3261,11 +3324,14 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
             0,
         );
         fake.answer("view", "", "gh: HTTP 502\n", 1);
-        lock(&fake.hub.inner)
-            .by_path
-            .entry(fake.repo.clone())
-            .or_default()
-            .syncing = true;
+        {
+            // Synced once before, and syncing again now.
+            let mut inner = lock(&fake.hub.inner);
+            let state = inner.by_path.entry(fake.repo.clone()).or_default();
+            state.syncing = true;
+            state.has_synced_once = true;
+            state.last_synced = Some(5);
+        }
         let labels = vec![" bug ".to_owned(), " ".to_owned()];
         let item = fake
             .hub
@@ -3325,6 +3391,83 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
         fake.answer("create", "done\n", "", 0);
         let no_url = fake.hub.create_issue(&fake.repo, &new("Crash"), false);
         assert!(matches!(no_url, Err(Error::GitHub { .. })), "{no_url:?}");
+    }
+
+    /// An issue made in a repository never synced (its first sync failed, say) does not make
+    /// it look synced: its next sync stays due, and no cache claims a snapshot of one issue.
+    #[test]
+    fn an_issue_made_in_a_repository_never_synced_leaves_it_unsynced() {
+        let fake = Fake::new("hub-create-unsynced");
+        monitor(&fake);
+        fake.answer(
+            "create",
+            "Creating issue\nhttps://github.com/o/r/issues/4\n",
+            "",
+            0,
+        );
+        fake.answer("view", "", "gh: HTTP 502\n", 1);
+        let new = github::NewIssue {
+            title: "Crash",
+            body: "",
+            labels: &[],
+        };
+        assert_eq!(
+            fake.hub
+                .create_issue(&fake.repo, &new, false)
+                .unwrap()
+                .number,
+            4
+        );
+        let inner = lock(&fake.hub.inner);
+        let state = &inner.by_path[&fake.repo];
+        assert_eq!(state.last_synced, None);
+        assert!(state.is_due(now_secs(), 3600), "still due");
+        drop(inner);
+        assert!(load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).is_none());
+        assert!(
+            fake.hub.find_item(&fake.repo, WorkKind::Issue, 4).is_some(),
+            "shown"
+        );
+    }
+
+    /// Syncs started by separate calls share the four slots: a fifth waits for one to end.
+    #[test]
+    fn at_most_four_syncs_run_at_once_however_they_were_started() {
+        let slots = Arc::new(SyncSlots::default());
+        let held: Vec<_> = (0..MAX_CONCURRENT_SYNCS).map(|_| slots.take()).collect();
+        let (started, waited) = std::sync::mpsc::channel();
+        let fifth = {
+            let slots = Arc::clone(&slots);
+            std::thread::spawn(move || {
+                let _slot = slots.take();
+                started.send(()).unwrap();
+            })
+        };
+        assert!(
+            waited
+                .recv_timeout(std::time::Duration::from_millis(100))
+                .is_err(),
+            "the fifth waits"
+        );
+        drop(held);
+        waited
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("a slot freed lets it run");
+        fifth.join().unwrap();
+        assert_eq!(*lock(&slots.taken), 0, "every slot given back");
+    }
+
+    /// A cache a newer Postil wrote is not written over.
+    #[test]
+    fn a_newer_postil_s_repository_cache_is_left_alone() {
+        let fake = Fake::new("hub-cache-newer");
+        let repo = Repo::open(Path::new(&fake.repo)).unwrap();
+        let newer = format!(r#"{{"version": {}, "later": true}}"#, CACHE_VERSION + 1);
+        fs::create_dir_all(cache_path(&repo).parent().unwrap()).unwrap();
+        fs::write(cache_path(&repo), &newer).unwrap();
+        assert!(load_repo_cache(&repo).is_none());
+        save_repo_cache(&repo, 1, &[], None);
+        assert_eq!(fs::read_to_string(cache_path(&repo)).unwrap(), newer);
     }
 
     #[test]
