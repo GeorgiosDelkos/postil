@@ -1076,28 +1076,31 @@ export function hubView({
       settingsView?.memory ?? null,
     ]);
     const kindTotals = countItemsByKind(ui.data?.items);
-    const queueDigest = JSON.stringify([
-      minuteBucket,
-      ui.kind,
-      ui.priority,
-      ui.autopilot?.enabled ?? false,
-      ui.autopilot?.paused ?? false,
-      ui.autopilot?.activeCount ?? 0,
-      ui.autopilot?.pendingCount ?? 0,
-      ui.autopilot?.entries?.length ?? 0,
-      ui.data?.unreadEvents ?? 0,
-      (ui.data?.events ?? []).slice(0, 6).map((e) => [e.id, e.read]),
-      Boolean(ui.data?.syncing),
-      Boolean(ui.data?.ghAvailable),
-      Boolean(ui.data?.ghScanning),
-      (ui.data?.repos ?? []).length,
-      (ui.data?.repos ?? []).some((r) => r.exists),
-      kindTotals,
-      selected ? itemKey(selected) : null,
-      items.map(itemDigest),
-    ]);
+    // Each item's digest is JSON already, with no line break in it: joined by line breaks, not
+    // serialized again, which would escape every body anew on each keystroke.
+    const queueDigest = [
+      JSON.stringify([
+        minuteBucket,
+        ui.kind,
+        ui.priority,
+        ui.autopilot?.enabled ?? false,
+        ui.autopilot?.paused ?? false,
+        ui.autopilot?.activeCount ?? 0,
+        ui.autopilot?.pendingCount ?? 0,
+        ui.autopilot?.entries?.length ?? 0,
+        ui.data?.unreadEvents ?? 0,
+        (ui.data?.events ?? []).slice(0, 6).map((e) => [e.id, e.read]),
+        Boolean(ui.data?.syncing),
+        Boolean(ui.data?.ghAvailable),
+        Boolean(ui.data?.ghScanning),
+        (ui.data?.repos ?? []).length,
+        (ui.data?.repos ?? []).some((r) => r.exists),
+        kindTotals,
+        selected ? itemKey(selected) : null,
+      ]),
+      ...items.map(itemDigest),
+    ].join("\n");
     const inspDigest = JSON.stringify([
-      selected ? itemDigest(selected) : null,
       ui.chosenLane,
       ui.baseLane,
       ui.prMode,
@@ -1110,7 +1113,7 @@ export function hubView({
       ui.launching,
       ui.modelsSeq,
       settingsView?.settings?.enabledAgents ?? [],
-    ]);
+    ]).concat("\n", selected ? itemDigest(selected) : "");
 
     // Preserve scroll positions and skip unchanged panes so background polls never tear down
     // open pickers, focus, text selection, or description scroll/resize state.
