@@ -342,6 +342,80 @@ fn the_last_project_reopens_only_when_the_settings_ask_and_it_still_opens() {
     );
 }
 
+/// A full pool of real projects gives up one with nothing under way, and none that has a
+/// pipeline waiting at its Plan Gate: closed, the gate would leave Autopilot's count of one
+/// pipeline per repository.
+#[test]
+fn a_full_background_pool_closes_an_idle_project_but_keeps_one_with_a_gate_waiting() {
+    use crate::site::{BACKGROUND_POOL, evict_idle_when_full};
+    let open = TempRepo::new("pool-open");
+    open.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&open, "pipeline");
+    let settings = site.current_settings();
+    let repos: Vec<TempRepo> = (0..BACKGROUND_POOL)
+        .map(|n| {
+            let repo = TempRepo::new(&format!("pool-{n}"));
+            repo.write("a.txt", "a\n");
+            repo.commit();
+            repo
+        })
+        .collect();
+    let runners: Vec<_> = repos
+        .iter()
+        .map(|repo| site.runner_for_repo(&repo.root).unwrap())
+        .collect();
+    let pool = || {
+        site.background_projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    };
+    // Idle, every one: one goes.
+    assert_eq!(pool().len(), BACKGROUND_POOL);
+    let evicted = evict_idle_when_full(&mut pool()).expect("an idle project goes");
+    evicted.runner.close();
+    let gone = evicted.repo.root().to_path_buf();
+    let kept: Vec<_> = repos
+        .iter()
+        .zip(&runners)
+        .filter(|(repo, _)| fs::canonicalize(&repo.root).unwrap() != gone)
+        .collect();
+    let again = TempRepo::new("pool-again");
+    again.write("a.txt", "a\n");
+    again.commit();
+    site.runner_for_repo(&again.root).unwrap();
+    assert_eq!(pool().len(), BACKGROUND_POOL);
+
+    // Each with a gate waiting, and no run: none goes.
+    let mut runners: Vec<_> = kept.iter().map(|(_, runner)| Arc::clone(runner)).collect();
+    runners.push(site.runner_for_repo(&again.root).unwrap());
+    for (n, runner) in runners.iter().enumerate() {
+        let request = serde_json::from_value(serde_json::json!({
+            "lane": "hard",
+            "kind": "issue",
+            "number": n + 1,
+            "title": "Split the slot lock",
+            "body": "Runs wait on each other.",
+            "humanGate": true,
+        }))
+        .unwrap();
+        runner.start_pipeline(request, &settings).unwrap();
+    }
+    let deadline = Instant::now() + WAIT;
+    while runners
+        .iter()
+        .any(|runner| runner.busy() || !runner.has_active_pipeline())
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the plans never reached their gates"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(evict_idle_when_full(&mut pool()).is_none());
+    assert_eq!(pool().len(), BACKGROUND_POOL);
+    site.shutdown();
+}
+
 /// The background pool closes an idle project only once it is full, and never a busy one:
 /// with every project busy, it grows past its size rather than kill a live run.
 #[test]
