@@ -3260,3 +3260,57 @@ test("a note edit in Reviews outlives leaving Reviews, and another note's Edit w
   await page.getByText(/Save or cancel your edit of N\d+ first/).waitFor();
   assert.equal(await editor.inputValue(), "first note, reworded");
 });
+
+const GATE = {
+  ...PR_REVIEW,
+  id: "R-gate",
+  lane: "hard",
+  kind: "issue",
+  number: 5,
+  title: "Split the slot lock",
+  humanGate: true,
+  status: "awaitingGate",
+  currentStage: 1,
+  stages: [
+    { kind: "plan", status: "completed", runId: "R-gate" },
+    { kind: "planJudge", status: "completed", runId: "R-judge" },
+  ],
+  plan: { summary: "Split it in two.", steps: [] },
+  findings: [],
+};
+
+test("a Plan Gate approved with instructions sends them, and its box no longer holds a quit", async (t) => {
+  const { page } = await openProject(t, "plain");
+  let pipeline = GATE;
+  const approved = [];
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [pipeline] }));
+  await page.route("**/api/lane/gate/approve", (route) => {
+    approved.push(JSON.parse(route.request().postData()));
+    pipeline = { ...GATE, status: "running", currentStage: 2 };
+    return route.fulfill({ json: pipeline });
+  });
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.evaluate(() => {
+    window.posted = [];
+    window.ipc.postMessage = (message) => window.posted.push(message);
+  });
+  await page.locator("#toggle-runs").click();
+  const view = page.locator("#runs-view");
+  await view.getByText("Split the slot lock").first().click();
+  const extra = view.locator('[data-focus-key="gate-extra:R-gate"]');
+  await extra.fill("Keep the old lock for reads.");
+
+  // Typed and not sent: a quit is held, and Runs shows the gate.
+  await page.evaluate(() => window.postil.menu("quit"));
+  await page.getByText("Send or clear your draft in Runs before quitting.").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.posted), []);
+
+  await view.getByRole("button", { name: /Approve Plan/ }).click();
+  await view.locator('[data-focus-key="gate-extra:R-gate"]').waitFor({ state: "detached" });
+  assert.equal(approved.length, 1);
+  assert.equal(approved[0].extraInstructions, "Keep the old lock for reads.");
+  // Sent: the gate is gone, and so is the draft.
+  await page.evaluate(() => window.postil.menu("quit"));
+  await page.waitForFunction(() => window.posted.includes("quit"));
+});
