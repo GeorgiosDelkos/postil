@@ -360,11 +360,15 @@ pub(crate) struct PrReviewComment {
 }
 
 /// Result of submitting a pull request review via [`submit_pr_review`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PrReviewOutcome {
     pub(crate) inline_posted: usize,
     pub(crate) folded_into_body: usize,
+    /// The comments, by their index in what was submitted, folded into the body but left out
+    /// of it, as it would have passed GitHub's limit: posted nowhere, so a draft among them
+    /// is kept.
+    pub(crate) left_out: Vec<usize>,
 }
 
 /// Overall review verdict submitted to GitHub.
@@ -1112,7 +1116,7 @@ pub(crate) struct PrReviewSubmission<'a> {
 /// Submits a pull request review (with optional inline comments) to GitHub via `gh`.
 ///
 /// Inline comments that fall outside the PR's diff hunks (or when GitHub rejects inline
-/// placement with HTTP 422) are automatically folded into an `### Additional Findings` section
+/// placement with HTTP 422) are automatically folded into a `### Line comments` section
 /// of the review body so the review is never lost.
 ///
 /// # Errors
@@ -1133,8 +1137,9 @@ pub(crate) fn submit_pr_review(
         }
     }
 
-    let (inline, folded) = partition_comments(review.comments, review.diff);
-    let combined_body = append_folded_comments(review.body, &folded);
+    let (inline, folded) = partition_comments(review.comments, review.diff, review.commit_id);
+    let (combined_body, left) = append_folded_comments(review.body, &folded, review.commit_id);
+    let left_out = indexes_of(review.comments, &folded[folded.len() - left..]);
     // GitHub requires a body with a comment or a request for changes, inline comments or not.
     let combined_body = posted_body(review.verdict, &combined_body).to_owned();
 
@@ -1148,7 +1153,8 @@ pub(crate) fn submit_pr_review(
         )?;
         return Ok(PrReviewOutcome {
             inline_posted: 0,
-            folded_into_body: folded.len(),
+            folded_into_body: folded.len() - left,
+            left_out,
         });
     }
 
@@ -1169,7 +1175,8 @@ pub(crate) fn submit_pr_review(
     match run(program, dir, search_path, &args, Some(&input)) {
         Ok(_) => Ok(PrReviewOutcome {
             inline_posted: inline.len(),
-            folded_into_body: folded.len(),
+            folded_into_body: folded.len() - left,
+            left_out,
         }),
         Err(Error::GitHub { message, .. })
             if message.contains("HTTP 422") || message.contains("Unprocessable Entity") =>
@@ -1177,7 +1184,7 @@ pub(crate) fn submit_pr_review(
             // PR head moved or GitHub rejected an inline line; fall back to body-only so the
             // engineer's review is still posted intact.
             let all_refs: Vec<&PrReviewComment> = review.comments.iter().collect();
-            let fallback = append_folded_comments(review.body, &all_refs);
+            let (fallback, left) = append_folded_comments(review.body, &all_refs, review.commit_id);
             settle(
                 submit_body_only_review(program, dir, search_path, review, &fallback),
                 landing.as_ref(),
@@ -1186,14 +1193,16 @@ pub(crate) fn submit_pr_review(
             )?;
             Ok(PrReviewOutcome {
                 inline_posted: 0,
-                folded_into_body: review.comments.len(),
+                folded_into_body: review.comments.len() - left,
+                left_out: indexes_of(review.comments, &all_refs[all_refs.len() - left..]),
             })
         }
         Err(error) => {
             settle(Err(error), landing.as_ref(), review.verdict, &combined_body)?;
             Ok(PrReviewOutcome {
                 inline_posted: inline.len(),
-                folded_into_body: folded.len(),
+                folded_into_body: folded.len() - left,
+                left_out,
             })
         }
     }
@@ -1437,13 +1446,17 @@ fn settle(
 fn partition_comments<'a>(
     comments: &'a [PrReviewComment],
     diff: Option<&str>,
+    commit_id: Option<&str>,
 ) -> (Vec<&'a PrReviewComment>, Vec<&'a PrReviewComment>) {
+    // Written on another commit's diff: its line may hold other code at the review's.
+    let (comments, mut folded): (Vec<_>, Vec<_>) = comments
+        .iter()
+        .partition(|c| !on_another_commit(c, commit_id));
     let Some(diff) = diff else {
-        return (comments.iter().collect(), Vec::new());
+        return (comments, folded);
     };
     let index = diff_commentable_hunks(diff);
     let mut inline = Vec::new();
-    let mut folded = Vec::new();
     for c in comments {
         let path = c.path.trim();
         let path = path.strip_prefix("./").unwrap_or(path);
@@ -1473,10 +1486,16 @@ const MAX_REVIEW_BODY: usize = 60_000;
 /// What a review body cut at [`MAX_REVIEW_BODY`] ends with.
 const CUT_NOTE: &str = "\n\n(The review goes on past GitHub's limit; the rest is cut.)";
 
-/// `body` and, under it, the comments `folded` out of the diff, each a line of its own; at
-/// most [`MAX_REVIEW_BODY`] characters. A body too long is cut, and the comments that do not
-/// fit are left out whole, the body saying how many.
-fn append_folded_comments(body: &str, folded: &[&PrReviewComment]) -> String {
+/// `body` and, under it, the comments `folded` out of the review's diff, each a list item
+/// naming its file and line, and the commit it was written on when not `commit_id`, the one
+/// the review is posted against; at most [`MAX_REVIEW_BODY`] characters. A body too long is
+/// cut, and the comments that do not fit are left out whole and counted. Returns the text and
+/// how many comments were left out: the last of `folded`.
+fn append_folded_comments(
+    body: &str,
+    folded: &[&PrReviewComment],
+    commit_id: Option<&str>,
+) -> (String, usize) {
     let trimmed = body.trim();
     // Room is kept for the notes of what was cut and left out.
     let mut text: String = trimmed.chars().take(MAX_REVIEW_BODY - 1_000).collect();
@@ -1485,21 +1504,15 @@ fn append_folded_comments(body: &str, folded: &[&PrReviewComment]) -> String {
     }
     let length = text.chars().count();
     if folded.is_empty() {
-        return text;
+        return (text, 0);
     }
-    let heading = "### Additional Findings\n";
+    let heading = "### Line comments\n";
     let mut section = String::from(heading);
     let mut section_length = heading.len();
     let gap = if text.is_empty() { 0 } else { 2 };
     let mut left_out = 0usize;
     for c in folded {
-        let loc = match c.start_line {
-            Some(start) if start >= 1 && start < c.line => {
-                format!("{}:{start}-{}", c.path.trim(), c.line)
-            }
-            _ => format!("{}:{}", c.path.trim(), c.line),
-        };
-        let line = format!("- **`{loc}`**: {}\n", c.body.trim());
+        let line = folded_line(c, commit_id);
         let line_length = line.chars().count();
         if left_out == 0 && length + gap + section_length + line_length <= MAX_REVIEW_BODY {
             section.push_str(&line);
@@ -1510,15 +1523,51 @@ fn append_folded_comments(body: &str, folded: &[&PrReviewComment]) -> String {
     }
     if left_out > 0 {
         section.push_str(&format!(
-            "- ({left_out} more finding{} did not fit in the review)\n",
+            "- ({left_out} more comment{} did not fit in the review)\n",
             if left_out == 1 { "" } else { "s" }
         ));
     }
-    if text.is_empty() {
+    let text = if text.is_empty() {
         section
     } else {
         format!("{text}\n\n{section}")
+    };
+    (text, left_out)
+}
+
+/// Comment `c` as a list item of the review's body: its file and line (in the old file for one
+/// on a removed line), the commit it was written on when not `commit_id`, and its words, a
+/// line after the first indented so the item holds them all.
+fn folded_line(c: &PrReviewComment, commit_id: Option<&str>) -> String {
+    let path = c.path.trim();
+    let mut loc = match c.start_line {
+        Some(start) if start >= 1 && start < c.line => format!("{path}:{start}-{}", c.line),
+        _ => format!("{path}:{}", c.line),
+    };
+    if c.side == PrCommentSide::Left {
+        loc.push_str(", removed");
     }
+    let commit = if on_another_commit(c, commit_id) {
+        let written = c.commit.as_deref().unwrap_or_default();
+        format!(" (on {})", written.get(..7).unwrap_or(written))
+    } else {
+        String::new()
+    };
+    let words = c.body.trim().replace('\n', "\n  ");
+    format!("- **`{loc}`**{commit}: {words}\n")
+}
+
+/// Whether comment `c` was written on another commit's diff than `commit_id`, the review's:
+/// one saved with no commit, or a review with none, is taken as on it.
+fn on_another_commit(c: &PrReviewComment, commit_id: Option<&str>) -> bool {
+    matches!((c.commit.as_deref(), commit_id), (Some(written), Some(id)) if written != id)
+}
+
+/// The index in `all` of each of `some`, comments of `all`.
+fn indexes_of(all: &[PrReviewComment], some: &[&PrReviewComment]) -> Vec<usize> {
+    some.iter()
+        .filter_map(|c| all.iter().position(|a| std::ptr::eq(a, *c)))
+        .collect()
 }
 
 /// The repository path a diff's `--- ` or `+++ ` header names, `prefix` (`a/` or `b/`) taken
@@ -2141,6 +2190,61 @@ mod tests {
     }
 
     #[test]
+    fn a_comment_written_on_another_commit_is_folded_naming_it_and_one_left_out_is_told() {
+        let diff = "--- a/x.rs\n+++ b/x.rs\n@@ -1,2 +1,2 @@\n-a\n+b\n c\n";
+        let on = |commit: Option<&str>, side, body: &str| PrReviewComment {
+            path: "x.rs".to_owned(),
+            line: 1,
+            start_line: None,
+            side,
+            body: body.to_owned(),
+            commit: commit.map(str::to_owned),
+        };
+        let comments = [
+            on(Some("abc1234567"), PrCommentSide::Right, "here"),
+            on(Some("0ld0000000"), PrCommentSide::Right, "first\n\nsecond"),
+            on(None, PrCommentSide::Left, "saved before a commit was"),
+            on(Some("0ld0000000"), PrCommentSide::Left, "removed"),
+        ];
+        let (inline, folded) = partition_comments(&comments, Some(diff), Some("abc1234567"));
+        let bodies =
+            |list: &[&PrReviewComment]| list.iter().map(|c| c.body.clone()).collect::<Vec<_>>();
+        assert_eq!(bodies(&inline), ["here", "saved before a commit was"]);
+        assert_eq!(bodies(&folded), ["first\n\nsecond", "removed"]);
+        // With no commit to compare, every comment is placed by the diff alone.
+        assert_eq!(partition_comments(&comments, Some(diff), None).0.len(), 4);
+
+        let (body, left) = append_folded_comments("S", &folded, Some("abc1234567"));
+        assert_eq!(left, 0);
+        assert_eq!(
+            body,
+            "S\n\n### Line comments\n- **`x.rs:1`** (on 0ld0000): first\n  \n  second\n\
+             - **`x.rs:1, removed`** (on 0ld0000): removed\n"
+        );
+
+        // A body at its limit leaves the folded comments out, and says which.
+        let long = "x".repeat(MAX_REVIEW_BODY);
+        let (_, left) = append_folded_comments(&long, &folded, Some("abc1234567"));
+        assert_eq!(left, 0, "room is kept for them");
+        let many: Vec<PrReviewComment> = (0..40)
+            .map(|n| {
+                on(
+                    Some("0ld0000000"),
+                    PrCommentSide::Right,
+                    &"w".repeat(100 + n),
+                )
+            })
+            .collect();
+        let refs: Vec<&PrReviewComment> = many.iter().collect();
+        let (_, left) = append_folded_comments(&long, &refs, Some("abc1234567"));
+        assert!(left > 0 && left < 40, "{left}");
+        assert_eq!(
+            indexes_of(&many, &refs[refs.len() - left..]),
+            (40 - left..40).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn a_draft_s_commit_is_kept_with_it_and_never_sent_to_github() {
         let saved = r#"{"path":"x.rs","line":3,"side":"RIGHT","body":"c","commit":"abc"}"#;
         let comment: PrReviewComment = serde_json::from_str(saved).unwrap();
@@ -2183,7 +2287,7 @@ mod tests {
             at(Some(12)),
             at(Some(20)),
         ];
-        let (inline, folded) = partition_comments(&comments, Some(diff));
+        let (inline, folded) = partition_comments(&comments, Some(diff), None);
         let starts =
             |list: &[&PrReviewComment]| list.iter().map(|c| c.start_line).collect::<Vec<_>>();
         // From 5, the range reaches past the hunk; 0, 12 and 20 do not start a range at all.
@@ -2230,7 +2334,7 @@ diff --git a/gone.rs b/gone.rs
             on("x.rs", 1, PrCommentSide::Right),
             on("b/gone.rs", 1, PrCommentSide::Left),
         ];
-        let (inline, folded) = partition_comments(&comments, Some(diff));
+        let (inline, folded) = partition_comments(&comments, Some(diff), None);
         assert_eq!(inline.len(), 3, "{inline:?}");
         assert_eq!(folded[0].path, "x.rs");
 
@@ -2294,14 +2398,14 @@ diff --git a/src/lib.rs b/src/lib.rs
                 commit: None,
             },
         ];
-        let (inline, folded) = partition_comments(&comments, Some(diff));
+        let (inline, folded) = partition_comments(&comments, Some(diff), None);
         assert_eq!(inline.len(), 2);
         assert_eq!(folded.len(), 1);
         assert_eq!(folded[0].line, 99);
 
-        let body = append_folded_comments("Overall LGTM", &folded);
+        let body = append_folded_comments("Overall LGTM", &folded, None).0;
         assert!(body.contains("Overall LGTM"));
-        assert!(body.contains("### Additional Findings"));
+        assert!(body.contains("### Line comments"));
         assert!(body.contains("`src/lib.rs:99`"));
     }
 
@@ -2319,15 +2423,15 @@ diff --git a/src/lib.rs b/src/lib.rs
         };
         let findings: Vec<PrReviewComment> = (1..=40).map(finding).collect();
         let folded: Vec<&PrReviewComment> = findings.iter().collect();
-        let body = append_folded_comments("Summary", &folded);
+        let body = append_folded_comments("Summary", &folded, None).0;
         let length = body.chars().count();
         assert!(length <= MAX_REVIEW_BODY, "{length}");
-        assert!(body.starts_with("Summary\n\n### Additional Findings\n"));
+        assert!(body.starts_with("Summary\n\n### Line comments\n"));
         let kept = body.matches("- **`src/lib.rs:").count();
         assert!((25..40).contains(&kept), "{kept}");
         assert!(
             body.ends_with(&format!(
-                "- ({} more findings did not fit in the review)\n",
+                "- ({} more comments did not fit in the review)\n",
                 40 - kept
             )),
             "{}",
@@ -2335,10 +2439,10 @@ diff --git a/src/lib.rs b/src/lib.rs
         );
         // A long summary, not cut, leaves room for fewer: 50,000 characters and 2,000 a finding.
         let summary = "s".repeat(50_000);
-        let body = append_folded_comments(&summary, &folded);
+        let body = append_folded_comments(&summary, &folded, None).0;
         assert!(body.chars().count() <= MAX_REVIEW_BODY);
         assert_eq!(body.matches("- **`").count(), 4);
-        assert!(body.ends_with("- (36 more findings did not fit in the review)\n"));
+        assert!(body.ends_with("- (36 more comments did not fit in the review)\n"));
         // To the character: a finding that ends the body at the limit fits, one more does not.
         let sized = |body_length: usize| PrReviewComment {
             path: "src/lib.rs".to_owned(),
@@ -2348,30 +2452,30 @@ diff --git a/src/lib.rs b/src/lib.rs
             body: "x".repeat(body_length),
             commit: None,
         };
-        let fixed = "S\n\n### Additional Findings\n- **`src/lib.rs:1`**: \n".len();
+        let fixed = "S\n\n### Line comments\n- **`src/lib.rs:1`**: \n".len();
         let exact = sized(MAX_REVIEW_BODY - fixed);
-        let body = append_folded_comments("S", &[&exact]);
+        let body = append_folded_comments("S", &[&exact], None).0;
         assert_eq!(body.chars().count(), MAX_REVIEW_BODY);
         assert!(!body.contains("did not fit"));
         let over = sized(MAX_REVIEW_BODY - fixed + 1);
-        let body = append_folded_comments("S", &[&over]);
-        assert!(body.ends_with("- (1 more finding did not fit in the review)\n"));
+        let body = append_folded_comments("S", &[&over], None).0;
+        assert!(body.ends_with("- (1 more comment did not fit in the review)\n"));
         // Every finding that fits, and no note, when all do.
-        let body = append_folded_comments("Summary", &folded[..3]);
+        let body = append_folded_comments("Summary", &folded[..3], None).0;
         assert_eq!(body.matches("- **`").count(), 3);
         assert!(!body.contains("did not fit"));
 
         let long = "x".repeat(MAX_REVIEW_BODY + 10);
-        let body = append_folded_comments(&long, &folded[..1]);
+        let body = append_folded_comments(&long, &folded[..1], None).0;
         assert!(body.chars().count() <= MAX_REVIEW_BODY);
         assert!(body.contains("the rest is cut"));
         assert!(
-            body.ends_with("- (1 more finding did not fit in the review)\n"),
+            body.ends_with("- (1 more comment did not fit in the review)\n"),
             "{body:.0}"
         );
-        assert_eq!(append_folded_comments(" ok ", &[]), "ok");
+        assert_eq!(append_folded_comments(" ok ", &[], None).0, "ok");
         assert_eq!(
-            append_folded_comments(&long, &[]).chars().count(),
+            append_folded_comments(&long, &[], None).0.chars().count(),
             MAX_REVIEW_BODY - 1_000 + CUT_NOTE.len()
         );
     }
@@ -2993,7 +3097,8 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
             outcome,
             PrReviewOutcome {
                 inline_posted: 1,
-                folded_into_body: 1
+                folded_into_body: 1,
+                left_out: Vec::new(),
             }
         );
         let sent: Value = serde_json::from_str(&gh.stdin("api-repos_o_r_pulls_9_reviews")).unwrap();

@@ -984,6 +984,8 @@ struct AddressPrCommentsBody {
 }
 
 /// Persisted manual draft comments for a PR diff (`<git dir>/postil/pr-reviews/PR<n>.json`).
+/// Version 2 saves each comment's commit ([`crate::github::PrReviewComment::commit`]), which
+/// a Postil that reads version 1 would refuse; version 1 is still read.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PrDraftCommentsFile {
@@ -3445,9 +3447,10 @@ impl Site {
             .postil_dir()
             .join("pr-reviews")
             .join(format!("PR{number}.json"));
-        let comments = match crate::files::load_versioned::<PrDraftCommentsFile>(&path, 1) {
-            crate::files::Stored::Current(stored) => stored.comments,
-            crate::files::Stored::Newer | crate::files::Stored::Nothing => Vec::new(),
+        let comments = match load_pr_drafts(&path) {
+            crate::files::Stored::Current(comments) => comments,
+            crate::files::Stored::Newer => return Err(Error::NewerPrDrafts { number }),
+            crate::files::Stored::Nothing => Vec::new(),
         };
         Ok(to_json(&comments))
     }
@@ -3462,8 +3465,14 @@ impl Site {
             .postil_dir()
             .join("pr-reviews")
             .join(format!("PR{}.json", request.number));
+        // Not written over: what a newer Postil saved, this one could not read back.
+        if matches!(load_pr_drafts(&path), crate::files::Stored::Newer) {
+            return Err(Error::NewerPrDrafts {
+                number: request.number,
+            });
+        }
         let stored = PrDraftCommentsFile {
-            version: 1,
+            version: PR_DRAFTS_VERSION,
             comments: request.comments,
         };
         crate::files::save_json_relaxed(&path, &stored)
@@ -4473,6 +4482,23 @@ fn after_of(query: &str) -> Result<usize> {
     })
 }
 
+/// The version [`PrDraftCommentsFile`] is saved at.
+const PR_DRAFTS_VERSION: u32 = 2;
+
+/// The draft comments saved at `path`, at [`PR_DRAFTS_VERSION`] or the version before it, whose
+/// comments carry no commit.
+fn load_pr_drafts(path: &Path) -> crate::files::Stored<Vec<crate::github::PrReviewComment>> {
+    use crate::files::{Stored, load_versioned};
+    match load_versioned::<PrDraftCommentsFile>(path, PR_DRAFTS_VERSION) {
+        Stored::Current(stored) => Stored::Current(stored.comments),
+        Stored::Newer => Stored::Newer,
+        Stored::Nothing => match load_versioned::<PrDraftCommentsFile>(path, 1) {
+            Stored::Current(stored) => Stored::Current(stored.comments),
+            Stored::Newer | Stored::Nothing => Stored::Nothing,
+        },
+    }
+}
+
 fn parse_pr_number_query(query: &str) -> Result<u64> {
     let raw = query_value(query, "number")
         .ok_or_else(|| Error::BadRequest("expected ?number=<pull-request-number>".to_owned()))?;
@@ -4669,7 +4695,8 @@ fn json_or_error(body: Result<Vec<u8>>) -> Reply {
                 | Error::ApplyConflict { .. }
                 | Error::PipelineConflict(_)
                 | Error::PipelineActive(_)
-                | Error::PipelineOwnerBusy => StatusCode::CONFLICT,
+                | Error::PipelineOwnerBusy
+                | Error::NewerPrDrafts { .. } => StatusCode::CONFLICT,
                 Error::NoSuchNote { .. }
                 | Error::NoSuchRequest
                 | Error::NoSuchRun { .. }

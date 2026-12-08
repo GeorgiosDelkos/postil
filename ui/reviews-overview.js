@@ -72,24 +72,11 @@ export function movedSinceReview(detail) {
   );
 }
 
-// Where each saved diff comment goes in a review posted against commit `reviewed` (the
-// review's head): inline, as `{ path, line, side, body }`, or, written on another commit's
-// diff, in the review's body as a line naming its file and line (`earlier`), since that line
-// may hold other code at `reviewed`. One saved with no commit (before drafts kept it), or a
-// review with none, goes inline.
-export function placeDraftComments(drafts = [], reviewed = null) {
-  const inline = [];
-  const earlier = [];
-  for (const comment of drafts) {
-    if (comment.commit && reviewed && comment.commit !== reviewed) {
-      const at = `${comment.path}:${comment.line}`;
-      earlier.push(`- \`${at}\` (on ${comment.commit.slice(0, 7)}): ${comment.body}`);
-    } else {
-      const { path, line, body } = comment;
-      inline.push({ path, line, side: comment.side || "RIGHT", body });
-    }
-  }
-  return { inline, earlier };
+// The saved diff comments `sent`, sent from index `first` of a review's comments, that the
+// server left out of its body for want of room (`leftOut`, the indexes it reports,
+// src/github.rs `PrReviewOutcome`): posted nowhere, so kept as drafts.
+export function draftsLeftOut(sent = [], first = 0, leftOut = []) {
+  return sent.filter((_, index) => (leftOut ?? []).includes(first + index));
 }
 
 // The commit whose diff the diff section shows (`detail` from `GET api/pr/diff`): the one its

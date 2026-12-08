@@ -33,7 +33,7 @@ import {
   filterReviews,
   fitReviewsPanes,
   movedSinceReview,
-  placeDraftComments,
+  draftsLeftOut,
   postedButNotRecorded,
   pruneStale,
   resetReviewsPane,
@@ -387,7 +387,15 @@ export function reviewsView({
     const ids = new Set(prPipelines.map((p) => p.id));
     const numbers = new Set(prPipelines.map((p) => p.number));
     pruneStale(ui.prDrafts, ids, (draft) => Boolean(draft.summary?.trim()));
-    pruneStale(ui.prDiffs, numbers, (diff) => diff.loading || Boolean(diff.composer?.text?.trim()));
+    const loading = (diff) => [...diff.views.values()].some((view) => view.loading);
+    pruneStale(
+      ui.prDiffs,
+      numbers,
+      (diff) => loading(diff) || Boolean(diff.composer?.text?.trim()),
+    );
+    for (const diff of ui.prDiffs.values()) {
+      pruneStale(diff.views, ids, (view) => view.loading);
+    }
     pruneStale(ui.prErrors, ids);
   }
 
@@ -1094,25 +1102,34 @@ export function reviewsView({
     detailBody.replaceChildren(...sections);
   }
 
+  // A pull request's manual diff comments, saved by its number (`api/pr/draft-comments`), and
+  // the one being written; each review's diff is kept apart, in `views` by the review's id
+  // (`diffViewOf`), as two reviews of one pull request may have read different diffs.
   function prDiffStateFor(number) {
     let st = ui.prDiffs.get(number);
     if (!st) {
       st = {
-        open: false,
-        loading: false,
-        error: null,
-        detail: null,
+        views: new Map(),
         draftComments: [],
         // Whether `draftComments` holds the saved ones: the detail makes this state before
         // the diff is ever opened, and the post must not take its empty list for them.
         draftsLoaded: false,
-        composer: null, // `{ path, line, side, text }`
-        // The review the diff was read for (`togglePrDiff`).
-        pipeline: null,
+        // `{ pipeline, path, line, side, text }`: shown only on that review's diff.
+        composer: null,
       };
       ui.prDiffs.set(number, st);
     }
     return st;
+  }
+
+  // Review `id`'s diff in `st`: whether it is open, and its read.
+  function diffViewOf(st, id) {
+    let view = st.views.get(id);
+    if (!view) {
+      view = { open: false, loading: false, error: null, detail: null };
+      st.views.set(id, view);
+    }
+    return view;
   }
 
   // The diff of `pr`, review `pr.id` of pull request `pr.number`: the one that review read,
@@ -1121,7 +1138,7 @@ export function reviewsView({
   // pull request is read again.
   async function togglePrDiff(pr) {
     const { number } = pr;
-    const st = prDiffStateFor(number);
+    const st = diffViewOf(prDiffStateFor(number), pr.id);
     if (st.open) {
       st.open = false;
       ui.detailDigest = null;
@@ -1129,14 +1146,9 @@ export function reviewsView({
       return;
     }
     st.open = true;
-    if (st.detail && st.pipeline !== pr.id && !st.loading) {
-      st.detail = null;
-      st.composer = null;
-    }
     if (!st.detail && !st.loading) {
       st.loading = true;
       st.error = null;
-      st.pipeline = pr.id;
       ui.detailDigest = null;
       render();
       try {
@@ -1149,8 +1161,9 @@ export function reviewsView({
         // Not read, the saved comments would be replaced by the next one added.
         const saved = await savedDraftComments(draftRes);
         st.detail = await diffRes.json();
-        st.draftComments = saved;
-        st.draftsLoaded = true;
+        const drafts = prDiffStateFor(number);
+        drafts.draftComments = saved;
+        drafts.draftsLoaded = true;
       } catch (error) {
         st.error = String(error?.message ?? error);
       } finally {
@@ -1292,9 +1305,13 @@ export function reviewsView({
       diffState.draftComments = await savedDraftComments(res);
       diffState.draftsLoaded = true;
     }
+    // Each with the commit it was written on: the server puts one written on another commit
+    // than the review's in its body (src/github.rs, `partition_comments`).
     const sent = [...diffState.draftComments];
-    const placed = placeDraftComments(sent, pr.headOid ?? null);
-    comments.push(...placed.inline);
+    const firstDraft = comments.length;
+    for (const { path, line, side, body, commit } of sent) {
+      comments.push({ path, line, side: side || "RIGHT", body, ...(commit ? { commit } : {}) });
+    }
     for (const note of eligibleNotes()) {
       if (!draft.included.has(note.id)) continue;
       comments.push({ path: note.path, line: note.lines.end, body: note.body });
@@ -1302,10 +1319,6 @@ export function reviewsView({
     let finalBody = draft.summary.trim();
     if (generalFindings.length > 0) {
       const section = `### Additional Findings\n${generalFindings.join("\n")}`;
-      finalBody = finalBody ? `${finalBody}\n\n${section}` : section;
-    }
-    if (placed.earlier.length > 0) {
-      const section = `### Comments on an earlier commit\n${placed.earlier.join("\n")}`;
       finalBody = finalBody ? `${finalBody}\n\n${section}` : section;
     }
 
@@ -1329,36 +1342,48 @@ export function reviewsView({
       throw new Error(message || `HTTP ${response.status}`);
     }
     const outcome = await response.json().catch(() => null);
-    clearPosted(draft, pr.number, sent);
+    // A draft the body had no room for was posted nowhere: it stays a draft.
+    const kept = draftsLeftOut(sent, firstDraft, outcome?.leftOut);
+    clearPosted(
+      draft,
+      pr.number,
+      sent.filter((comment) => !kept.includes(comment)),
+    );
     const inlineCount = outcome?.inlinePosted ?? comments.length;
     const foldedCount = outcome?.foldedIntoBody ?? 0;
     const detail =
       foldedCount > 0
         ? `${inlineCount} inline, ${foldedCount} folded into body`
         : `${inlineCount} inline comments`;
-    onPrSubmitted(`Submitted review to PR #${pr.number} (${detail}).`);
+    const leftOut = outcome?.leftOut?.length ?? 0;
+    const unposted =
+      leftOut > 0
+        ? ` ${leftOut} did not fit in its body${kept.length > 0 ? `; ${kept.length} kept as drafts` : ""}.`
+        : "";
+    onPrSubmitted(`Submitted review to PR #${pr.number} (${detail}).${unposted}`);
   }
 
   function renderPrDiffSection(pr, diffState) {
+    const view = diffViewOf(diffState, pr.id);
     const sec = el("section", "runs-detail-section");
     const head = el("div", "hub-roster-head");
     head.append(el("div", "hub-subhead", `PR #${pr.number} Diff`));
-    if (diffState.detail?.baseRef && diffState.detail?.headRef) {
-      head.append(el("span", "meta", `${diffState.detail.headRef} → ${diffState.detail.baseRef}`));
+    if (view.detail?.baseRef && view.detail?.headRef) {
+      head.append(el("span", "meta", `${view.detail.headRef} → ${view.detail.baseRef}`));
     }
     sec.append(head);
 
-    if (diffState.loading) {
+    if (view.loading) {
       sec.append(el("p", "hub-insp-hint", "Loading PR diff from GitHub…"));
       return sec;
     }
-    if (diffState.error) {
-      sec.append(el("div", "hub-banner", `Could not load PR diff: ${diffState.error}`));
+    if (view.error) {
+      sec.append(el("div", "hub-banner", `Could not load PR diff: ${view.error}`));
       return sec;
     }
-    const moved = movedSinceReview(diffState.detail);
+    const moved = movedSinceReview(view.detail);
     if (moved) sec.append(el("p", "hub-insp-hint", moved));
-    const files = parsePatch(diffState.detail?.diff ?? "");
+    const files = parsePatch(view.detail?.diff ?? "");
     if (files.length === 0) {
       sec.append(el("p", "hub-insp-hint", "No changed files in this PR diff."));
       return sec;
@@ -1399,6 +1424,7 @@ export function reviewsView({
                   btn.title = `Add PR comment on ${file.path}:${line.old} (LEFT)`;
                   btn.addEventListener("click", () => {
                     diffState.composer = {
+                      pipeline: pr.id,
                       path: file.path,
                       line: line.old,
                       side: "LEFT",
@@ -1418,6 +1444,7 @@ export function reviewsView({
                   btn.title = `Add PR comment on ${file.path}:${line.new} (RIGHT)`;
                   btn.addEventListener("click", () => {
                     diffState.composer = {
+                      pipeline: pr.id,
                       path: file.path,
                       line: line.new,
                       side: "RIGHT",
@@ -1440,6 +1467,7 @@ export function reviewsView({
 
           if (
             diffState.composer &&
+            diffState.composer.pipeline === pr.id &&
             diffState.composer.path === file.path &&
             diffState.composer.line === lineNum &&
             diffState.composer.side === side
@@ -1476,8 +1504,8 @@ export function reviewsView({
             addBtn.addEventListener("click", () => {
               const body = diffState.composer.text.trim();
               if (!body) return;
-              // Saved with the commit it was written on (`placeDraftComments`).
-              const commit = shownCommit(diffState.detail);
+              // Saved with the commit it was written on, which places it when posted.
+              const commit = shownCommit(view.detail);
               const next = [
                 ...diffState.draftComments,
                 {
@@ -1531,6 +1559,7 @@ export function reviewsView({
     const { detailHeader, detailBody } = ui.dom;
     const draft = prDraftFor(pr);
     const diffState = prDiffStateFor(pr.number);
+    const diffView = diffViewOf(diffState, pr.id);
     const submitting = ui.prSubmitting.has(pr.id);
     const submitError = ui.prErrors.get(pr.id) ?? null;
     const lineNotes = eligibleNotes();
@@ -1544,9 +1573,9 @@ export function reviewsView({
       lineNotes.map((n) => [n.id, n.path, n.lines?.end, n.body]),
       draft.editingFinding,
       draft.editingFinding === null ? draft.edits.size : null,
-      diffState.open,
-      diffState.loading,
-      diffState.error,
+      diffView.open,
+      diffView.loading,
+      diffView.error,
       diffState.draftComments.length,
       diffState.composer
         ? `${diffState.composer.path}:${diffState.composer.line}:${diffState.composer.side}`
@@ -1565,7 +1594,8 @@ export function reviewsView({
       el("span", "hub-pane-title", `PR #${pr.number}: ${pr.title}`),
     );
     const actions = el("div", "runs-detail-actions");
-    const diffBtn = el("button", "button", diffState.open ? "Hide PR Diff" : "View PR Diff");
+    const diffOpen = diffView.open;
+    const diffBtn = el("button", "button", diffOpen ? "Hide PR Diff" : "View PR Diff");
     diffBtn.type = "button";
     diffBtn.addEventListener("click", () => void togglePrDiff(pr));
     actions.append(diffBtn);
@@ -1582,7 +1612,7 @@ export function reviewsView({
     detailHeader.replaceChildren(titleGroup, actions);
 
     const sections = [];
-    if (diffState.open) {
+    if (diffOpen) {
       sections.push(renderPrDiffSection(pr, diffState));
     }
     if (pr.status === "running") {
