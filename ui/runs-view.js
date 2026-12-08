@@ -925,8 +925,9 @@ export function runsView({
       ui.followBox = null;
       detailFooter.replaceChildren();
       // The thread was applied or discarded: a follow-up typed on it can no longer go, and
-      // must not hold a quit for a box that is gone.
-      ui.followDrafts.delete(root.id);
+      // must not hold a quit for a box that is gone. Its record being read again (after any
+      // run's change) says nothing yet: the draft waits for it.
+      if (record) ui.followDrafts.delete(root.id);
     }
 
     const sections = [];
@@ -1430,10 +1431,6 @@ export function runsView({
   }
 
   /**
-   * Lets go of the checks and comments loaded for pipelines and threads no longer listed: a
-   * page open all day must not keep them all. One still loading or acting is kept.
-   */
-  /**
    * What holds a draft the engineer can still see and send: a follow-up typed on a thread
    * that is still listed, or text at a Plan Gate still waiting. `null` when nothing does. A
    * gate passed, or a thread gone, holds none: a quit is not refused for a box that is no
@@ -1451,11 +1448,16 @@ export function runsView({
       if (!draft.trim()) continue;
       const pipeline = pipelines.find((p) => p.id === id);
       if (pipeline) return { kind: "pipeline", id };
-      if (runs.byId(id)) return { kind: "run", id };
+      // Listed by the server, not only cached: a run the cache let go still holds its draft.
+      if (runs.ids().includes(id) || runs.byId(id)) return { kind: "run", id };
     }
     return null;
   }
 
+  /**
+   * Lets go of the checks and comments loaded for pipelines and threads no longer listed: a
+   * page open all day must not keep them all. One still loading or acting is kept.
+   */
   function forgetGoneExtras(pipelines, threads) {
     const live = new Set([...pipelines.map((p) => p.id), ...threads.map((t) => t.id)]);
     for (const [id, st] of ui.prExtras) {
