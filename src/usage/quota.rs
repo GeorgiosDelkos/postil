@@ -11,10 +11,9 @@ use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::hash::BuildHasher;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
@@ -1073,28 +1072,12 @@ fn take_up_unsaved_sign_in(
     true
 }
 
-/// Writes `contents` to `path` through a temporary file beside it, renamed over it; the
-/// temporary file, which holds the tokens, is removed when any step fails.
+/// Writes `contents` to `path` atomically, as [`crate::files::write_private_atomically`]
+/// does: a link (into a dotfiles repository, say) stays one and its target gets the new tokens,
+/// the file keeps its mode or is the owner's alone when new, and the rename is synced, so a
+/// power loss does not bring back a refresh token the server has spent.
 fn write_credentials_file_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
-    // A link (into a dotfiles repository, say) stays one: its target gets the new tokens.
-    let path = &crate::files::follow_links(path);
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let tmp = parent.join(format!(".credentials.json.postil-{}", std::process::id()));
-    let written = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)
-        .and_then(|mut file| {
-            file.write_all(contents.as_bytes())?;
-            file.sync_all()
-        })
-        .and_then(|()| fs::rename(&tmp, path));
-    if written.is_err() {
-        drop(fs::remove_file(&tmp));
-    }
-    written
+    crate::files::write_private_atomically(path, contents.as_bytes())
 }
 
 /// Claude Code's OAuth token and plan, from the Keychain, its credentials file, or
@@ -2151,7 +2134,7 @@ const KEYCHAIN_ITEM_NOT_FOUND: i32 = 44;
 /// read, as when it is locked and its prompt waits, or the engineer denied the read.
 #[cfg(target_os = "macos")]
 fn read_keychain_secret(service: &str) -> Result<Option<String>, String> {
-    let output = run_timed(
+    let output = run_timed_keeping_stderr(
         Command::new("/usr/bin/security")
             .args(["find-generic-password", "-s", service, "-w"])
             .stdin(Stdio::null()),
@@ -2235,7 +2218,7 @@ fn write_keychain_secret(service: &str, account: Option<&str>, secret: &str) -> 
         cmd.push_str(&format!(" -a {}", curl_quote(acct)));
     }
     cmd.push_str(&format!(" -w {}\n", curl_quote(secret)));
-    let output = run_timed(
+    let output = run_timed_keeping_stderr(
         Command::new("/usr/bin/security")
             .arg("-i")
             .stdin(Stdio::piped()),
@@ -2364,21 +2347,48 @@ fn curl_quote(value: &str) -> String {
 /// Maximum bytes read from a quota probe child's stdout so a runaway probe cannot exhaust memory.
 const MAX_PROBE_STDOUT_BYTES: u64 = 256 * 1024;
 
+/// Maximum bytes kept of what `security` prints to stderr: why it failed, in a line or two.
+const MAX_KEPT_STDERR_BYTES: u64 = 16 * 1024;
+
 /// Runs `cmd` in its own process group with optional stdin bytes and a hard `timeout`,
 /// killing the entire process group if the timeout elapses. The error says which step
-/// failed: starting the program, writing its stdin, or waiting for it.
+/// failed: starting the program, writing its stdin, or waiting for it. Its stderr is
+/// discarded: curl's can echo request details ([`run_timed_keeping_stderr`] keeps it).
 fn run_timed(
     cmd: &mut Command,
     stdin_bytes: Option<&[u8]>,
     timeout: Duration,
+) -> Result<Output, String> {
+    run_timed_as(cmd, stdin_bytes, timeout, false)
+}
+
+/// As [`run_timed`], with the start of its stderr in the output: `security -i` exits 0 when
+/// a command in it failed, and says so only there.
+#[cfg(target_os = "macos")]
+fn run_timed_keeping_stderr(
+    cmd: &mut Command,
+    stdin_bytes: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<Output, String> {
+    run_timed_as(cmd, stdin_bytes, timeout, true)
+}
+
+fn run_timed_as(
+    cmd: &mut Command,
+    stdin_bytes: Option<&[u8]>,
+    timeout: Duration,
+    keep_stderr: bool,
 ) -> Result<Output, String> {
     use std::io::Read;
     let program = cmd.get_program().to_string_lossy().into_owned();
     let mut child = cmd
         .process_group(0)
         .stdout(Stdio::piped())
-        // Discarded: no caller shows it, and curl's can echo request details.
-        .stderr(Stdio::null())
+        .stderr(if keep_stderr {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .spawn()
         .map_err(|error| format!("cannot start {program}: {error}"))?;
     let pid = child.id();
@@ -2393,6 +2403,21 @@ fn run_timed(
     let waiter = std::thread::Builder::new()
         .name("quota-wait".to_owned())
         .spawn(move || {
+            // Read beside stdout, so that neither pipe fills while the other is read; what is
+            // past the cap is read and dropped, so the child never blocks on it.
+            let stderr_reader = child.stderr.take().map(|err| {
+                std::thread::spawn(move || {
+                    let mut kept = Vec::new();
+                    let mut err = err;
+                    drop(
+                        (&mut err)
+                            .take(MAX_KEPT_STDERR_BYTES)
+                            .read_to_end(&mut kept),
+                    );
+                    drop(std::io::copy(&mut err, &mut std::io::sink()));
+                    kept
+                })
+            });
             let mut stdout = Vec::new();
             let read_result = child.stdout.take().map_or(Ok(0), |out| {
                 out.take(MAX_PROBE_STDOUT_BYTES).read_to_end(&mut stdout)
@@ -2401,11 +2426,14 @@ fn run_timed(
             // group's id, cannot have been reused). A helper that holds the output open is only
             // reached at the timeout.
             agents::kill_group(pid);
+            let stderr = stderr_reader
+                .and_then(|reader| reader.join().ok())
+                .unwrap_or_default();
             let result = read_result.and_then(|_| {
                 child.wait().map(|status| Output {
                     status,
                     stdout,
-                    stderr: Vec::new(),
+                    stderr,
                 })
             });
             drop(sender.send(result));
@@ -3308,6 +3336,12 @@ mod tests {
         let contents = r#"{"claudeAiOauth":{"accessToken":"fresh-at","refreshToken":"fresh-rt"}}"#;
         write_credentials_file_atomic(&path, contents).expect("atomic write succeeds");
         assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+        // A new file holding tokens is the owner's alone.
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&path).unwrap().permissions())
+                & 0o777,
+            0o600
+        );
 
         // Through a link: the link stays, and its target holds the new tokens.
         let target = dir.path().join("dotfiles-credentials.json");
@@ -3332,7 +3366,11 @@ mod tests {
         let names: Vec<_> = fs::read_dir(dir.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .filter(|name| name.contains("postil"))
+            .filter(|name| {
+                Path::new(name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+            })
             .collect();
         assert_eq!(names, Vec::<String>::new());
 
@@ -3654,6 +3692,44 @@ mod tests {
             !quoted.contains(['\n', '\r']),
             "a newline would start a new option"
         );
+    }
+
+    /// `security -i` exits 0 when its command failed, and says so on stderr: a real child's
+    /// stderr reaches [`keychain_written`], and a run that keeps none drops it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_write_that_exits_0_but_says_it_failed_is_not_written() {
+        let failing = || {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args([
+                "-c",
+                "cat >/dev/null; echo 'SecKeychainItemModify: denied' >&2",
+            ])
+            .stdin(Stdio::piped());
+            cmd
+        };
+        let output = run_timed_keeping_stderr(
+            &mut failing(),
+            Some(b"add-generic-password\n"),
+            PROBE_TIMEOUT,
+        )
+        .unwrap();
+        assert!(output.status.success());
+        let said = keychain_written(&output).unwrap_err();
+        assert!(said.ends_with("): SecKeychainItemModify: denied"), "{said}");
+
+        let dropped = run_timed(&mut failing(), Some(b"x\n"), PROBE_TIMEOUT).unwrap();
+        assert!(dropped.stderr.is_empty(), "curl's stderr is not kept");
+
+        // More than is kept, and more than a pipe holds: the child is not blocked on it.
+        let loud = run_timed_keeping_stderr(
+            Command::new("/bin/sh").args(["-c", "head -c 200000 /dev/zero >&2; echo done"]),
+            None,
+            PROBE_TIMEOUT,
+        )
+        .unwrap();
+        assert_eq!(loud.stdout, b"done\n");
+        assert_eq!(loud.stderr.len(), 16 * 1024);
     }
 
     #[test]

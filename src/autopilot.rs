@@ -343,7 +343,8 @@ impl AutopilotManager {
         )
     }
 
-    /// Appends an entry (newest first), caps to [`MAX_HISTORY_ENTRIES`], and persists to disk.
+    /// Appends an entry (newest first), caps to [`MAX_HISTORY_ENTRIES`] (`cap_history`), and
+    /// persists to disk.
     /// A deferral that repeats the latest entry for the same item, revision and rule is not
     /// recorded again: a plan retried on every scheduler tick would otherwise fill the capped
     /// history with copies and evict the `Launched` entries [`Self::has_launched_revision`]
@@ -386,9 +387,7 @@ impl AutopilotManager {
             pipeline_id: rec.pipeline_id,
         };
         state.entries.insert(0, entry);
-        if state.entries.len() > MAX_HISTORY_ENTRIES {
-            state.entries.truncate(MAX_HISTORY_ENTRIES);
-        }
+        cap_history(&mut state.entries);
         if !state.newer_file
             && let Some((file, held, (on_disk, newer))) = disk
         {
@@ -401,8 +400,13 @@ impl AutopilotManager {
                 version: HISTORY_VERSION,
                 entries: state.entries.clone(),
             };
-            drop(save_json_relaxed(file, &stored));
-            state.seen = crate::repo::FileStamp::at(file);
+            // Stamped as read only when this process wrote it under its lock: another's write
+            // that landed meanwhile, without the lock, or over a save that failed, is still to
+            // be read in (`merge_file`).
+            let saved = save_json_relaxed(file, &stored).is_ok();
+            if saved && held.is_some() {
+                state.seen = crate::repo::FileStamp::at(file);
+            }
             drop(held);
         }
     }
@@ -931,6 +935,31 @@ fn merge_entries(entries: &mut Vec<AutopilotEntry>, on_disk: Vec<AutopilotEntry>
     entries.extend(on_disk.into_iter().filter(|e| !ours.contains(&e.id)));
     // Newest first; stable, so one second's entries keep their order.
     entries.sort_by_key(|e| std::cmp::Reverse(e.timestamp));
+    cap_history(entries);
+}
+
+/// Cuts `entries`, newest first, to [`MAX_HISTORY_ENTRIES`], dropping the oldest entries that
+/// are not launches first: the launches are what [`AutopilotManager::has_launched_revision`]
+/// and the limit on CI fixes ([`MAX_CI_FIXES`]) count, and a busy repository's skips would
+/// otherwise push them out, and the fixes start again.
+fn cap_history(entries: &mut Vec<AutopilotEntry>) {
+    let mut excess = entries.len().saturating_sub(MAX_HISTORY_ENTRIES);
+    if excess == 0 {
+        return;
+    }
+    let mut kept = vec![true; entries.len()];
+    for (index, entry) in entries.iter().enumerate().rev() {
+        if excess == 0 {
+            break;
+        }
+        if entry.outcome != AutopilotOutcome::Launched {
+            kept[index] = false;
+            excess -= 1;
+        }
+    }
+    let mut kept = kept.into_iter();
+    entries.retain(|_| kept.next().unwrap_or(true));
+    // Launches only, past the cap: the oldest go.
     entries.truncate(MAX_HISTORY_ENTRIES);
 }
 
@@ -949,9 +978,7 @@ fn load_history(file: &Path) -> (Vec<AutopilotEntry>, bool) {
     }
     match stored {
         Stored::Current(mut stored) => {
-            if stored.entries.len() > MAX_HISTORY_ENTRIES {
-                stored.entries.truncate(MAX_HISTORY_ENTRIES);
-            }
+            cap_history(&mut stored.entries);
             (stored.entries, false)
         }
         Stored::Newer => (Vec::new(), true),
@@ -1266,6 +1293,30 @@ mod tests {
         assert!(body.contains("#42 Fix worker"), "{body}");
         let (title, _) = notification_for(&[updated, failed], NotificationLevel::All).unwrap();
         assert_eq!(title, "Postil · 2 updates");
+    }
+
+    /// A busy repository's skips fill the history: they go before a launch does, so the
+    /// launches made for a pull request still count, here and after a restart.
+    #[test]
+    fn skips_that_fill_the_history_do_not_push_out_its_launches() {
+        let dir = crate::testing::TempDir::new("autopilot-history-launches");
+        let file = dir.path().join("autopilot.json");
+        let mgr = AutopilotManager::new(Some(file.clone()));
+        let pr = sample_pr("bob", &[], false);
+        launched(&mgr, &pr, AutopilotOutcome::Launched);
+        let mut other = sample_pr("carol", &[], false);
+        for number in 0..MAX_HISTORY_ENTRIES as u64 + 5 {
+            other.number = 1000 + number;
+            launched(&mgr, &other, AutopilotOutcome::SkippedNotMyPr);
+        }
+        assert_eq!(mgr.view(true, 0).entries.len(), MAX_HISTORY_ENTRIES);
+        assert_eq!(mgr.launches_for(&pr, AutopilotRule::ReviewPr), 1);
+        let reread = AutopilotManager::new(Some(file));
+        assert!(reread.has_launched_revision(&pr, AutopilotRule::ReviewPr));
+        let entries = reread.view(true, 0).entries;
+        assert_eq!(entries.len(), MAX_HISTORY_ENTRIES);
+        // The newest skips stay, the oldest went.
+        assert_eq!(entries[0].number, 1000 + MAX_HISTORY_ENTRIES as u64 + 4);
     }
 
     #[test]

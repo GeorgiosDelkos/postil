@@ -2155,11 +2155,13 @@ fn carry_settled_checks(prev: &[HubItem], items: &mut [HubItem]) {
     }
 }
 
-/// Gives each item of `items` that kept its memories the memories and score `prev`, the items
-/// as they are now, holds for it at the same revision. The sync copied them from the items as
-/// they were when it began: a Re-evaluate that ended meanwhile ([`Hub::evaluate_item`]) scored
-/// the same content with memories newer than that copy. With team memory off the sync's items
-/// keep none, and take none.
+/// Gives each item of `items` that kept its memories the memories `prev`, the items as they
+/// are now, holds for it at the same revision, and scores it again with them. The sync copied
+/// them from the items as they were when it began: a Re-evaluate that ended meanwhile
+/// ([`Hub::evaluate_item`]) found memories newer than that copy. The score is worked out anew,
+/// not copied: a pull request's revision is its update time and head, which a CI run that
+/// ended or a base branch that moved leaves as it was, and its checks and mergeability count.
+/// With team memory off the sync's items keep none, and take none.
 fn carry_evaluations(prev: &[HubItem], items: &mut [HubItem]) {
     for item in items.iter_mut().filter(|item| item.memories_checked) {
         let Some(old) = prev.iter().find(|old| {
@@ -2170,14 +2172,9 @@ fn carry_evaluations(prev: &[HubItem], items: &mut [HubItem]) {
         }) else {
             continue;
         };
-        item.memories.clone_from(&old.memories);
-        item.priority = old.priority;
-        item.priority_score = old.priority_score;
-        item.priority_reason.clone_from(&old.priority_reason);
-        item.recommended_lane = old.recommended_lane;
-        item.lane_reason.clone_from(&old.lane_reason);
-        item.affected_components
-            .clone_from(&old.affected_components);
+        // The components the content names are the same at the same revision: the ones it
+        // named before are the list to find them in.
+        *item = re_score_item(item.clone(), old.memories.clone(), &old.affected_components);
     }
 }
 
@@ -3856,7 +3853,11 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
         let second = fake.sync(false);
         assert_eq!(second.items.len(), 2);
         assert_eq!(second.events_etag.as_deref(), Some("W/\"1\""));
-        let events = fake.events.try_recv().unwrap();
+        // A sync is shown done before its events reach the listener.
+        let events = fake
+            .events
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap();
         assert_eq!(events.len(), 1, "{events:?}");
         assert_eq!(
             (events[0].number, events[0].event_kind),
@@ -4366,7 +4367,10 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
         fake.hub.add_repo(Path::new(&fake.repo), false).unwrap();
         synced(&fake);
         assert!(
-            fake.events.try_recv().is_ok(),
+            // A sync is shown done before its events reach the listener.
+            fake.events
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .is_ok(),
             "#1 closed and #2 opened since that sync"
         );
     }
@@ -4816,6 +4820,51 @@ esac"#,
         let mut off = vec![item("t1", Vec::new(), false)];
         carry_evaluations(&[evaluated], &mut off);
         assert_eq!(off[0].memories, []);
+    }
+
+    /// A pull request's CI that failed, or its base that moved, leaves its revision as it was:
+    /// the memories are carried, but the score is the new state's.
+    #[test]
+    fn a_carried_evaluation_scores_a_pull_request_s_new_checks() {
+        let hit = HubMemoryHit {
+            id: "mem_01K9".to_owned(),
+            summary: "Slots lock order invariant".to_owned(),
+            kind: None,
+        };
+        let pr = |checks: &str, mergeable: &str, memories: Vec<HubMemoryHit>| {
+            let mut item = evaluate_pr(
+                "/r",
+                "r",
+                serde_json::from_value(serde_json::json!({
+                    "number": 8,
+                    "title": "Tidy slots",
+                    "url": "https://github.com/o/r/pull/8",
+                    "updatedAt": "t1",
+                    "headOid": "abc",
+                    "checksState": checks,
+                    "mergeable": mergeable,
+                }))
+                .unwrap(),
+                memories,
+                &[],
+            );
+            item.memories_checked = true;
+            item
+        };
+        let evaluated = pr("pending", "MERGEABLE", vec![hit.clone()]);
+        let mut fetched = vec![pr("failing", "CONFLICTING", Vec::new())];
+        assert_eq!(fetched[0].revision, evaluated.revision);
+        carry_evaluations(std::slice::from_ref(&evaluated), &mut fetched);
+        assert_eq!(fetched[0].memories, std::slice::from_ref(&hit));
+        let scored = pr("failing", "CONFLICTING", vec![hit]);
+        assert_eq!(fetched[0].priority_score, scored.priority_score);
+        assert_eq!(fetched[0].priority_reason, scored.priority_reason);
+        assert!(
+            fetched[0].priority_reason.contains("CI failing"),
+            "{}",
+            fetched[0].priority_reason
+        );
+        assert!(fetched[0].priority_score > evaluated.priority_score);
     }
 
     #[test]
