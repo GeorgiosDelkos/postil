@@ -140,6 +140,10 @@ pub(crate) struct LedgerRecord {
     /// its own model row without counting as a second session in overall or per-agent totals.
     #[serde(skip)]
     pub(crate) secondary_model: bool,
+    /// Read from a Claude session's `cost-state`, the totals of its whole process, its
+    /// subagents' requests included: they are not scanned again. Never written.
+    #[serde(skip)]
+    pub(crate) whole_process: bool,
 }
 
 impl LedgerRecord {
@@ -514,6 +518,7 @@ mod tests {
             cost: None,
             tool_calls: 2,
             secondary_model: false,
+            whole_process: false,
         }
     }
 

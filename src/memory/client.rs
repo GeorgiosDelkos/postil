@@ -30,8 +30,8 @@ pub(super) const REQUIRED_TOOLS: [&str; 5] = ["get", "history", "recall", "refre
 /// The MCP version Postil speaks: hippius-mem 0.7.1's (spike S3, 2026-11-26).
 const PROTOCOL_VERSION: &str = "2025-06-18";
 
-/// The longest line read from the server, in bytes; a longer one is skipped. Arbitrary: far
-/// above a recall's pointers or a 64 KiB note with its history.
+/// The longest line read from the server, in bytes; a longer one is skipped, and fails the
+/// request waiting. Arbitrary: far above a recall's pointers or a 64 KiB note with its history.
 const LINE_LIMIT: u64 = 16 << 20;
 
 /// How much of the server's standard error is kept, in bytes: the end, which says why it
@@ -198,16 +198,14 @@ impl Server {
         self.next_id += 1;
         let line =
             serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        // Anything still queued answers a request given up on: the next reply is this one's.
+        while self.replies.try_recv().is_ok() {}
         let sent = self.send(&line);
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.replies.recv_timeout(left) {
-                Ok(reply) if reply.id == id => {
-                    return match reply.error {
-                        Some(error) => Err(CallError::Refused(error.message)),
-                        None => Ok(reply.result.unwrap_or(Value::Null)),
-                    };
-                }
+                // One request at a time: a reply no id names is this one's.
+                Ok(reply) if reply.id.is_none_or(|of| of == id) => return reply.result,
                 // A reply to an earlier request, which ran out of time, or a second reply.
                 Ok(_) => {}
                 Err(RecvTimeoutError::Timeout) => return Err(CallError::TimedOut),
@@ -268,15 +266,16 @@ impl Drop for Server {
     }
 }
 
-/// One JSON-RPC reply, as the reader thread hands it over.
+/// One JSON-RPC reply, as the reader thread hands it over. `id` is `None` for one that names
+/// no request: an error with a null id (the server could not read a request), or a line too
+/// long to read.
 #[derive(Debug)]
 struct Reply {
-    id: u64,
-    result: Option<Value>,
-    error: Option<RpcError>,
+    id: Option<u64>,
+    result: Result<Value, CallError>,
 }
 
-/// Any message the server sends. Only replies (an id and no method) are read; its
+/// Any message the server sends. Only replies (no method) are read; its
 /// notifications (log lines) and requests are dropped, as Postil declares no capability a
 /// server request could need.
 #[derive(Debug, Deserialize)]
@@ -305,24 +304,44 @@ fn read_replies(stdout: impl Read, replies: &SyncSender<Reply>) {
             Ok(0) | Err(_) => return,
             Ok(_) => {}
         }
-        if line.last() != Some(&b'\n') && line.len() as u64 == LINE_LIMIT {
+        let reply = if line.last() != Some(&b'\n') && line.len() as u64 == LINE_LIMIT {
             if stdout.skip_until(b'\n').is_err() {
                 return;
             }
-            continue;
+            // Its id is somewhere in it: the request waiting gets this, not a timeout.
+            Reply {
+                id: None,
+                result: Err(CallError::Unreadable(format!(
+                    "hippius-mem answered with a line over {} MiB",
+                    LINE_LIMIT >> 20
+                ))),
+            }
+        } else {
+            let Ok(message) = serde_json::from_slice::<Incoming>(&line) else {
+                continue;
+            };
+            if message.method.is_some() {
+                continue;
+            }
+            let result = match message.error {
+                Some(error) => Err(CallError::Refused(error.message)),
+                None => Ok(message.result.unwrap_or(Value::Null)),
+            };
+            match message.id {
+                Some(Value::Number(id)) if id.as_u64().is_some() => Reply {
+                    id: id.as_u64(),
+                    result,
+                },
+                // An error for a request the server could not read names none.
+                // (serde reads a null id as `None`.)
+                None if result.is_err() => Reply { id: None, result },
+                _ => continue,
+            }
+        };
+        // One long reply does not keep its buffer for the server's life.
+        if line.capacity() > 1 << 20 {
+            line = Vec::new();
         }
-        let Ok(message) = serde_json::from_slice::<Incoming>(&line) else {
-            continue;
-        };
-        let id = message.id.as_ref().and_then(Value::as_u64);
-        let (Some(id), None) = (id, message.method) else {
-            continue;
-        };
-        let reply = Reply {
-            id,
-            result: message.result,
-            error: message.error,
-        };
         if replies.send(reply).is_err() {
             return;
         }
@@ -548,4 +567,47 @@ struct AnchorProof {
 enum AnchorRef {
     Local(IgnoredAny),
     OnChain(IgnoredAny),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn replies_to(output: &[u8]) -> Vec<Reply> {
+        let (sender, receiver) = mpsc::sync_channel(16);
+        read_replies(output, &sender);
+        drop(sender);
+        receiver.into_iter().collect()
+    }
+
+    #[test]
+    fn an_error_naming_no_request_and_an_over_long_line_reach_the_request_waiting() {
+        let mut output = Vec::new();
+        output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n");
+        output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n");
+        output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"result\":{}}\n");
+        output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":null,\"result\":{}}\n");
+        output.extend_from_slice(
+            b"{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"parse error\"}}\n",
+        );
+        output.resize(
+            output.len() + usize::try_from(LINE_LIMIT).unwrap() + 5,
+            b' ',
+        );
+        output.extend_from_slice(b"\n{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"a\":1}}\n");
+        let replies = replies_to(&output);
+        assert_eq!(replies.len(), 3, "{replies:?}");
+        assert!(
+            matches!(&replies[0], Reply { id: None, result: Err(CallError::Refused(m)) } if m == "parse error"),
+            "{replies:?}"
+        );
+        assert!(
+            matches!(&replies[1], Reply { id: None, result: Err(CallError::Unreadable(m)) } if m.contains("over 16 MiB")),
+            "{replies:?}"
+        );
+        assert!(
+            matches!(&replies[2], Reply { id: Some(7), result: Ok(v) } if v["a"] == 1),
+            "{replies:?}"
+        );
+    }
 }

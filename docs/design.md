@@ -196,7 +196,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/layout.rs`, `ui/panes.js` | The pane widths (the file list, the tray, the map), `~/.config/postil/layout.json`, and the rules for dragging and fitting them. |
 | `src/settings.rs` | The settings, `~/.config/postil/settings.json`, and their rules. |
 | `src/agents.rs` | The agent catalog, the login shell's `PATH`, and finding installed agents. |
-| `src/memory.rs`, `src/memory/client.rs` | Team memory: finding hippius-mem, `doctor` and the trial vault's set up, on threads of their own; the MCP client of its server, which the thread named `memory` alone calls. |
+| `src/memory.rs`, `src/memory/client.rs` | Team memory: finding hippius-mem, `doctor` and the trial vault's set up, on threads of their own; the MCP client of its server, which the thread named `memory` alone calls (the Hub runs `hippius-mem recall` as a command instead). A reply naming no request (an error with a null id, a line over 16 MiB) fails the request waiting, not after its deadline. |
 | `ui/memory.js`, `ui/memory-tab.js`, `ui/memory-dialog.js` | Team memory on the page: its rules and polling, the tray's Memory tab and the run dialog's Memory section, and a memory's dialog. |
 | `src/files.rs` | Atomic file writes and the configuration directory. |
 | `src/dialog.rs` | The native Open Folder dialog (`NSOpenPanel` through objc2, no new crates). |
@@ -208,7 +208,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/run/log.rs` | The run log: a run in memory and its file on disk. |
 | `src/usage/ledger.rs`, `src/usage/quota.rs` | The usage ledger (`usage.jsonl`) and its totals; the providers' account quotas, probed on demand. |
 | `src/highlight.rs` | tree-sitter highlighting: a file becomes lines of styled tokens. A file over 2 MB, or one that takes over 1.5 s to color (a minified script, whose names the JavaScript grammar resolves in quadratic time), comes back as plain lines. |
-| `src/definitions.rs` | Jump to definition: an index from a name to where it is defined, built from the grammars' tags queries on a thread per open project (`index-definitions`). |
+| `src/definitions.rs` | Jump to definition: an index from a name to where it is defined, built from the grammars' tags queries on a thread per open project (`index-definitions`), which parses a pass of eight or more files on up to eight scoped threads. |
 | `ui/index.html`, `ui/app.css`, `ui/app.js` | The page. `app.css` holds the two palettes as CSS variables; `app.js` holds the page's state and wires the views. |
 | `ui/code-view.js`, `ui/file-list.js`, `ui/notes-tray.js`, `ui/context-menu.js`, `ui/welcome.js`, `ui/dividers.js` | One view each: the code pane with its selection, composer, and the map's stripes and chips, the file tree, the tray's notes and the send step, the right-click menu, the welcome screen, the pane dividers. |
 | `ui/dom.js`, `ui/dialog-parts.js`, `ui/question-form.js` | Helpers the views share: `el()`, icons, the toast and two-click delete; the parts both dialogs draw; the question form. |
@@ -1356,10 +1356,12 @@ the token counts, the context fill and the cost the agent reported. Alongside it
 `~/.codex/sessions`, `~/.grok/sessions`, `~/.gemini/antigravity-cli/brain`) on a background
 thread with an in-memory `(modified, len)` stamp cache (a Grok session's on its `summary.json`
 and `signals.json` too, which change apart from its usage; a transcript whose read failed
-partway is counted but not cached), skipping sessions started inside
+partway, or a session file that is there but could not be read, is counted but not cached),
+skipping sessions started inside
 `~/.postil` so Postil runs are never counted twice. A Claude session's subagents
-(`<session>/subagents/*.jsonl`) count as more of that session, unless the session was priced
-from its `cost-state` line, whose totals already hold them. It is separate from the
+(`<session>/subagents/*.jsonl`) count as more of that session, unless the session was read
+from its `cost-state` line, whose totals already hold them (with or without a cost). A parser
+that panics ends the scan, and the next query starts another. It is separate from the
 run logs, so deleting notes keeps the history, and it spans projects. Each line carries
 `version` 1; a reader skips lines of another version and lines that do not parse, and an
 append after a torn last line starts on a new line, so a crash loses at most that line. The
@@ -1387,12 +1389,15 @@ else refreshed meanwhile is taken rather than the old one spent twice; a refresh
 spent reads it once more, since Claude Code may have rotated it while Postil's request was out.
 A write-back that fails keeps the refreshed sign-in in memory, and each later probe tries the
 write again, for as long as the store still holds the token it replaced; a temporary file left
-by a failed write to the credentials file is removed. The endpoint (Anthropic's
+by a failed write to the credentials file is removed. A credentials file that is a symbolic link
+stays one: the file it points at gets the new tokens. The endpoint (Anthropic's
 `api/oauth/usage`) is the one Claude Code calls and is not documented, so Anthropic may change
 it; a probe that fails shows why and leaves the rest of the dialog working. A probe that fails
 (a Keychain that is locked or was denied, a call that went unanswered or answered an error) keeps
 the last reading and is tried again after the error's 60 s; only an answer that says there is no
-quota to read (signed out, API-key mode, a CLI too old to tell) drops it. Other agents show no
+quota to read (signed out, API-key mode, a CLI too old to tell) drops it. An error tells which
+by what it says: Grok's billing error drops the reading only when it speaks of credentials or
+signing in, and Codex is signed out when its account read names no account. Other agents show no
 quota.
 
 ## Dependencies

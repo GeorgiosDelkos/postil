@@ -1001,6 +1001,7 @@ impl Run {
             cost: state.usage.turn_cost(),
             tool_calls: state.kinds.len() as u64,
             secondary_model: false,
+            whole_process: false,
         })
     }
 

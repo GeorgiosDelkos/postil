@@ -10,7 +10,9 @@
 //! the `RwLock` it is behind, by the files that changed ([`Index::apply_delta`]), with every
 //! file's old definitions removed in one scan of each name's list. A lookup takes the read
 //! lock, so it waits only while a pass applies its changes, never while it reads or parses. A
-//! page worker (`page-worker-N`) only looks up; it never reads or parses a file for this.
+//! pass of eight or more files to parse shares them among up to eight scoped threads, largest
+//! first, each with its own parser. A page worker (`page-worker-N`) only looks up; it never
+//! reads or parses a file for this.
 //!
 //! # Invariants
 //!

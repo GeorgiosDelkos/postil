@@ -138,23 +138,20 @@ impl SessionScanner {
         let spawned = std::thread::Builder::new()
             .name("usage-session-scan".to_owned())
             .spawn(move || {
+                // Ends the scan even when a parser panics: the next query starts another.
+                let _ended = ScanEnded(&shared);
                 let mut cache = std::mem::take(&mut lock(&shared).cache);
                 let scanned = scan_home(&home, &mut cache);
                 let mut state = lock(&shared);
                 state.records = Arc::new(scanned);
                 state.cache = cache;
-                state.updated = Some(Instant::now());
-                state.in_flight = false;
             });
-        if let Ok(handle) = spawned {
+        match spawned {
             #[cfg(test)]
-            lock(&self.threads).push(handle);
+            Ok(handle) => lock(&self.threads).push(handle),
             #[cfg(not(test))]
-            drop(handle);
-        } else {
-            let mut state = lock(&self.state);
-            state.updated = Some(Instant::now());
-            state.in_flight = false;
+            Ok(handle) => drop(handle),
+            Err(_) => drop(ScanEnded(&self.state)),
         }
     }
 
@@ -175,6 +172,17 @@ impl fmt::Debug for SessionScanner {
             .field("in_flight", &state.in_flight)
             .field("records", &state.records.len())
             .finish_non_exhaustive()
+    }
+}
+
+/// Marks the scan over when dropped, however it ended, and its result as of now.
+struct ScanEnded<'a>(&'a Mutex<ScanState>);
+
+impl Drop for ScanEnded<'_> {
+    fn drop(&mut self) {
+        let mut state = lock(self.0);
+        state.updated = Some(Instant::now());
+        state.in_flight = false;
     }
 }
 
@@ -381,11 +389,11 @@ fn scan_claude_projects(
             });
             out.extend_from_slice(&records);
         }
-        // A session priced from its `cost-state` (the only records with a cost) already
-        // counts every request of its process, its subagents' too: theirs would count twice.
+        // A session read from its `cost-state` already counts every request of its process,
+        // its subagents' too: theirs would count twice. (Not every such record has a cost.)
         let priced: HashSet<String> = out[first..]
             .iter()
-            .filter(|record| record.cost.is_some())
+            .filter(|record| record.whole_process)
             .map(|record| record.run_id.clone())
             .collect();
         for session_dir in sessions_with_subagents {
@@ -613,6 +621,7 @@ fn claude_from_cost_state(
             cost: cost_usd.map(usd),
             tool_calls: if secondary { 0 } else { acc.tool_calls },
             secondary_model: secondary,
+            whole_process: true,
         });
     }
     (!out.is_empty()).then_some(out)
@@ -644,6 +653,7 @@ fn claude_from_requests(acc: ClaudeAccum, session_id: &str, fallback_ts: u64) ->
             cost: None,
             tool_calls: if secondary { 0 } else { acc.tool_calls },
             secondary_model: secondary,
+            whole_process: false,
         });
     }
     out
@@ -787,6 +797,7 @@ fn parse_codex_session(path: &Path, postil_dir: &Path, fallback_ts: u64) -> Vec<
         cost: None,
         tool_calls,
         secondary_model: false,
+        whole_process: false,
     }]
 }
 
@@ -986,6 +997,7 @@ fn grok_model_record(
         cost,
         tool_calls: if secondary { 0 } else { tool_calls },
         secondary_model: secondary,
+        whole_process: false,
     })
 }
 
@@ -1112,6 +1124,7 @@ fn parse_antigravity_transcript(
             cost: None,
             tool_calls: if secondary { 0 } else { tool_calls },
             secondary_model: secondary,
+            whole_process: false,
         });
     }
     out
@@ -1158,6 +1171,7 @@ fn for_each_jsonl_line_matching(
         }
     };
     let Ok(meta) = file.metadata() else {
+        READ_FAILED.set(true);
         return;
     };
     if !meta.is_file() {
@@ -1222,17 +1236,24 @@ fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 fn read_small_json(path: &Path) -> Option<Value> {
-    let meta = fs::metadata(path).ok()?;
+    // A file that is there but cannot be read is a failure: its session is not cached empty.
+    let failed = |error: std::io::Error| {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            READ_FAILED.set(true);
+        }
+    };
+    let meta = fs::metadata(path).map_err(failed).ok()?;
     if !meta.is_file() || meta.len() > MAX_JSON_FILE_BYTES {
         return None;
     }
-    let file = File::open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
+    let file = File::open(path).map_err(failed).ok()?;
+    if !file.metadata().map_err(failed).ok()?.is_file() {
         return None;
     }
     let mut bytes = Vec::new();
     file.take(MAX_JSON_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
+        .map_err(failed)
         .ok()?;
     if bytes.len() as u64 > MAX_JSON_FILE_BYTES {
         return None;
@@ -1360,6 +1381,15 @@ mod tests {
         let priced_subagents = claude_dir.join("sess-cost/subagents");
         fs::create_dir_all(&priced_subagents).unwrap();
         fs::write(priced_subagents.join("agent-b1.jsonl"), decoy).unwrap();
+        // A cost-state that priced nothing (a cost of 0) still counts its subagents already.
+        fs::write(
+            claude_dir.join("sess-free.jsonl"),
+            r#"{"type":"cost-state","cwd":"/Users/me/repo","startTime":1795687200000,"modelUsage":{"claude-sonnet-4-6":{"inputTokens":1,"outputTokens":1,"costUSD":0}}}"#,
+        )
+        .unwrap();
+        let free_subagents = claude_dir.join("sess-free/subagents");
+        fs::create_dir_all(&free_subagents).unwrap();
+        fs::write(free_subagents.join("agent-c1.jsonl"), decoy).unwrap();
         let postil_cwd = root.join(".postil/worktrees/R1");
         fs::write(
             claude_dir.join("sess-postil.jsonl"),
@@ -1454,13 +1484,16 @@ mod tests {
             now,
             true,
         );
-        // 2 Claude sessions + 1 Codex + 1 Grok + 1 Antigravity = 5 sessions (not 7: Claude's
+        // 3 Claude sessions + 1 Codex + 1 Grok + 1 Antigravity = 6 sessions (not 8: Claude's
         // secondary Haiku bucket and the subagent's transcript do not inflate session count).
-        assert_eq!(summary.runs, 5, "{summary:?}");
-        assert_eq!(agents["Claude"].totals.runs, 2);
+        assert_eq!(summary.runs, 6, "{summary:?}");
+        assert_eq!(agents["Claude"].totals.runs, 3);
         assert_eq!(agents["Claude"].models.len(), 2);
-        // The cost-state session, the streamed one, and its subagent's 5 + 7.
-        assert_eq!(agents["Claude"].totals.total_tokens, 630 + 15 + 130 + 12);
+        // The cost-state sessions, the streamed one, and its subagent's 5 + 7.
+        assert_eq!(
+            agents["Claude"].totals.total_tokens,
+            630 + 15 + 2 + 130 + 12
+        );
         assert_eq!(agents["Codex"].totals.total_tokens, 1120);
         assert_eq!(agents["Grok"].totals.total_tokens, 2150);
         assert_eq!(agents["Antigravity"].totals.total_tokens, 7500);
@@ -1539,6 +1572,17 @@ mod tests {
         for_each_jsonl_line(&file, |_| true);
         assert!(READ_FAILED.replace(false));
         for_each_jsonl_line(&dir.path().join("gone.jsonl"), |_| true);
+        assert!(!READ_FAILED.get());
+
+        // So for a session's small JSON files (Grok's `usage.json`, say).
+        let json = dir.path().join("usage.json");
+        fs::write(&json, "{}").unwrap();
+        assert_eq!(read_small_json(&json), Some(serde_json::json!({})));
+        assert!(!READ_FAILED.get());
+        fs::set_permissions(&json, fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(read_small_json(&json), None);
+        assert!(READ_FAILED.replace(false));
+        assert_eq!(read_small_json(&dir.path().join("gone.json")), None);
         assert!(!READ_FAILED.get());
     }
 }

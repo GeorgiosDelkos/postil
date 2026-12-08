@@ -1052,6 +1052,8 @@ fn take_up_unsaved_sign_in(
 /// Writes `contents` to `path` through a temporary file beside it, renamed over it; the
 /// temporary file, which holds the tokens, is removed when any step fails.
 fn write_credentials_file_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
+    // A link (into a dotfiles repository, say) stays one: its target gets the new tokens.
+    let path = &crate::files::follow_links(path);
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let tmp = parent.join(format!(".credentials.json.postil-{}", std::process::id()));
     let written = OpenOptions::new()
@@ -1514,6 +1516,15 @@ fn parse_codex_quota(account: Option<&Value>, limits: Option<&Value>) -> QuotaRe
         return QuotaReport::unavailable("API key mode — no subscription quota window");
     }
 
+    // An account read that names no account: signed out, so there is no quota to read.
+    let account_result = account.and_then(|msg| msg.get("result"));
+    if account_result
+        .and_then(|res| res.get("account"))
+        .is_some_and(Value::is_null)
+    {
+        return QuotaReport::unavailable("Not signed in — run `codex login` in a terminal");
+    }
+
     // Signed in (the account read said so) but no limits: a failed call, as when offline, not
     // a missing quota source, so the last good numbers stay and the probe is retried soon.
     let Some(limits_msg) = limits else {
@@ -1955,6 +1966,27 @@ fn collect_grok_reply(
     Ok(billing)
 }
 
+/// Whether a provider's error `message` says the account is signed out or its credentials are
+/// no good, rather than that the call failed.
+fn says_signed_out(message: &str) -> bool {
+    let message = message.to_lowercase();
+    [
+        "credential",
+        "sign in",
+        "signed in",
+        "sign-in",
+        "log in",
+        "logged in",
+        "login",
+        "unauthenticated",
+        "unauthorized",
+        "not authenticated",
+        "api key",
+    ]
+    .iter()
+    .any(|words| message.contains(words))
+}
+
 fn parse_grok_quota(billing: Option<&Value>, has_api_key: bool) -> QuotaReport {
     // No reply at all is a failed call, not a missing quota source: the last good numbers stay.
     let Some(billing_msg) = billing else {
@@ -1971,7 +2003,13 @@ fn parse_grok_quota(billing: Option<&Value>, has_api_key: bool) -> QuotaReport {
             .map(str::trim)
             .find(|s| !s.is_empty())
             .unwrap_or("Not signed in — run `grok login` in a terminal");
-        return QuotaReport::unavailable(bounded_provider_text(message));
+        // Only signing in again ends an error about credentials: there is no quota to read.
+        // Another (a billing service that timed out, say) keeps the last reading.
+        return if says_signed_out(message) || message.starts_with("Not signed in") {
+            QuotaReport::unavailable(bounded_provider_text(message))
+        } else {
+            QuotaReport::error(bounded_provider_text(message))
+        };
     }
     let Some(result) = billing_msg.get("result").filter(|v| v.is_object()) else {
         return QuotaReport::error("Grok did not return billing data");
@@ -3212,6 +3250,21 @@ mod tests {
         write_credentials_file_atomic(&path, contents).expect("atomic write succeeds");
         assert_eq!(fs::read_to_string(&path).unwrap(), contents);
 
+        // Through a link: the link stays, and its target holds the new tokens.
+        let target = dir.path().join("dotfiles-credentials.json");
+        fs::write(&target, "old").unwrap();
+        let link = dir.path().join("linked").join(".credentials.json");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        write_credentials_file_atomic(&link, contents).expect("written through the link");
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), contents);
+
         // A rename that fails (the target is a folder with something in it) leaves no
         // temporary file with the tokens behind.
         let blocked = dir.path().join("blocked");
@@ -3475,6 +3528,17 @@ mod tests {
             report.message.as_deref(),
             Some("Codex could not read its rate limits")
         );
+        // Signed in: the same failure keeps the last numbers.
+        let signed_in =
+            serde_json::json!({ "id": 2, "result": { "account": { "type": "chatgpt" } } });
+        let offline = serde_json::json!({ "id": 3, "error": { "message": "offline" } });
+        let report = parse_codex_quota(Some(&signed_in), Some(&offline));
+        assert_eq!(report.status, QuotaStatus::Error);
+        // An account read that names no account is a sign-out: no quota to read.
+        let signed_out = serde_json::json!({ "id": 2, "result": { "account": null } });
+        let report = parse_codex_quota(Some(&signed_out), Some(&offline));
+        assert_eq!(report.status, QuotaStatus::Unavailable, "{report:?}");
+        assert!(report.message.unwrap().contains("codex login"));
         for billing in [None, Some(serde_json::json!({ "id": 2, "result": null }))] {
             let report = parse_grok_quota(billing.as_ref(), false);
             assert_eq!(report.status, QuotaStatus::Error, "{billing:?}");
@@ -3678,6 +3742,46 @@ mod tests {
         assert!((prepaid_credits.remaining.unwrap() - 25.0).abs() < 1e-6);
     }
 
+    /// Only a Grok billing error about credentials drops the last reading.
+    #[test]
+    fn a_grok_billing_error_keeps_the_last_reading_unless_it_says_signed_out() {
+        let blank_err =
+            serde_json::json!({ "id": 2, "error": { "code": -32000, "message": "  " } });
+        let internal = serde_json::json!({
+            "id": 2,
+            "error": {
+                "code": -32603,
+                "message": "Internal error",
+                "data": "Billing service error: Invalid or expired credentials"
+            }
+        });
+        let report = parse_grok_quota(Some(&internal), false);
+        assert_eq!(
+            report.status,
+            QuotaStatus::Unavailable,
+            "signed out: no quota"
+        );
+        assert_eq!(
+            parse_grok_quota(Some(&blank_err), false).status,
+            QuotaStatus::Unavailable
+        );
+        // A billing service that failed keeps the last reading, and is asked again soon.
+        let upstream = serde_json::json!({
+            "id": 2,
+            "error": {
+                "code": -32603,
+                "message": "Internal error",
+                "data": "Billing service error: upstream timeout"
+            }
+        });
+        let report = parse_grok_quota(Some(&upstream), false);
+        assert_eq!(report.status, QuotaStatus::Error, "{report:?}");
+        assert_eq!(
+            report.message.as_deref(),
+            Some("Billing service error: upstream timeout")
+        );
+    }
+
     #[test]
     fn grok_quota_handles_fallbacks_errors_and_api_key_modes() {
         assert_eq!(
@@ -3716,8 +3820,9 @@ mod tests {
                 "data": "Billing service error: Invalid or expired credentials"
             }
         });
+        let report = parse_grok_quota(Some(&internal), false);
         assert_eq!(
-            parse_grok_quota(Some(&internal), false).message.as_deref(),
+            report.message.as_deref(),
             Some("Billing service error: Invalid or expired credentials")
         );
         let long_msg = "x".repeat(MAX_PROVIDER_TEXT_CHARS + 5);
