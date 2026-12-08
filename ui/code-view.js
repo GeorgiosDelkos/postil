@@ -32,7 +32,8 @@ const DEFINITIONS_POLL_MS = 250;
 // - `traceFromHere(path)` opens the map's Flows box, to trace a flow from the file at `path`;
 // - `onActiveLine()` follows a change of the line the map follows (`activeLine`);
 // - `deleteNote(note)` deletes a note, from the right-click menu;
-// - `beforeOpen()` clears what covers the code pane before a file opens there;
+// - `beforeOpen()` clears what covers the code pane before a file opens there, and returns
+//   false when a draft there holds the pane;
 // - `headerHeld()` says whether another view holds the pane's header, so a file read again
 //   under it leaves the header alone;
 // - `onComposerClosed()` redraws what a saved note changes outside the code;
@@ -89,8 +90,8 @@ export function codeView({
       return "held";
     }
     // The changes view and the send step's prompt cover the code pane: the file opened takes
-    // their place.
-    beforeOpen();
+    // their place, unless a note being written in the changes view holds it.
+    if (beforeOpen() === false) return "held";
     const hadComposer = state.composer !== null;
     state.composer = null;
     state.wanted = path;

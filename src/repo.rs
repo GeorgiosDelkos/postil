@@ -23,6 +23,27 @@ use crate::error::{Error, Result};
 /// their JSON) while the request thread works on it.
 pub(crate) const MAX_READ: u64 = 20_000_000;
 
+/// `git diff` as the page reads it (`ui/patch.js`): a unified diff with three lines of
+/// context, renames shown as a removal and an addition, paths after `a/` and `b/`. The options
+/// and settings fix the format whatever the engineer's git config says: prefixes (not
+/// `diff.mnemonicPrefix`'s), quoting only of paths with control characters, quotes or
+/// backslashes, blank context lines kept, and no textconv drivers, whose text would not match
+/// the files.
+const PAGE_DIFF: [&str; 12] = [
+    "-c",
+    "core.quotePath=false",
+    "-c",
+    "diff.suppressBlankEmpty=false",
+    "diff",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-renames",
+    "--unified=3",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+];
+
 /// The branch a new linked worktree checks out ([`Repo::add_worktree`]).
 // `Copy`: a small value of two borrows, passed by value (clippy's `needless_pass_by_value`).
 #[derive(Debug, Clone, Copy)]
@@ -564,10 +585,11 @@ impl Repo {
     /// whenever the two track different ignored files (one force-added, or one taken out of
     /// git and added to `.gitignore`), which `git add --all` cannot reconcile; each copy
     /// hashes the untracked files in full once. A snapshot index git cannot read is copied
-    /// again at once; one that fails `git add` or `write-tree` is removed, so the next snapshot
-    /// starts afresh. `git add` runs the repository's clean filters (git-lfs copies a changed
-    /// file into `.git/lfs`). The tree and its blobs are objects no ref holds, so `git gc` may
-    /// prune them once they are older than its prune period (two weeks by default).
+    /// again at once; one that fails `git add` or `write-tree`, other than on another
+    /// snapshot's lock on it, is removed, so the next snapshot starts afresh. `git add` runs
+    /// the repository's clean filters (git-lfs copies a changed file into `.git/lfs`). The
+    /// tree and its blobs are objects no ref holds, so `git gc` may prune them once they are
+    /// older than its prune period (two weeks by default).
     ///
     /// # Errors
     ///
@@ -584,8 +606,14 @@ impl Repo {
         }
         let tree = run_git(&self.root, Some(&index), &["add", "--all"])
             .and_then(|_| run_git(&self.root, Some(&index), &["write-tree"]));
-        if tree.is_err() {
-            // An index git cannot use would fail every later snapshot too.
+        // An index git cannot use would fail every later snapshot too. One another window's
+        // snapshot holds git's lock on is not that: copied again, every untracked file would be
+        // hashed again in full.
+        let unusable = matches!(
+            &tree,
+            Err(Error::Git { stderr, .. }) if !stderr.contains("index.lock")
+        );
+        if unusable {
             drop(fs::remove_file(&index));
         }
         Ok(tree?.trim_end().to_owned())
@@ -672,12 +700,8 @@ impl Repo {
         }
     }
 
-    /// The changes from snapshot `before` to snapshot `after` ([`Repo::snapshot`]), as
-    /// `git diff` prints them: a unified diff with three lines of context, renames shown as a
-    /// removal and an addition, paths after `a/` and `b/`. The options and settings given
-    /// fix the format whatever the engineer's git config says (`ui/patch.js` reads it):
-    /// prefixes, quoting only of paths with control characters, quotes or backslashes, blank
-    /// context lines kept, and no textconv drivers, whose text would not match the files.
+    /// The changes from snapshot `before` to snapshot `after` ([`Repo::snapshot`]), in the
+    /// format [`PAGE_DIFF`] fixes.
     ///
     /// # Errors
     ///
@@ -689,22 +713,7 @@ impl Repo {
         check_object_id("snapshot", after)?;
         git(
             &self.root,
-            &[
-                "-c",
-                "core.quotePath=false",
-                "-c",
-                "diff.suppressBlankEmpty=false",
-                "diff",
-                "--no-color",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-renames",
-                "--unified=3",
-                "--src-prefix=a/",
-                "--dst-prefix=b/",
-                before,
-                after,
-            ],
+            &[PAGE_DIFF.as_slice(), &[before, after]].concat(),
         )
     }
 
@@ -1585,21 +1594,23 @@ impl Repo {
     }
 
     /// Unified diff of all uncommitted changes in the working tree against `HEAD` (or the index
-    /// when the repository has no commits yet), at most [`MAX_READ`] bytes of it, the limit a
-    /// file opened in the page has.
+    /// when the repository has no commits yet), in the format [`PAGE_DIFF`] fixes, at most
+    /// [`MAX_READ`] bytes of it, the limit a file opened in the page has. Untracked files are
+    /// not in it.
     ///
     /// # Errors
     ///
     /// The git error, and [`Error::BadRequest`] for a diff over the limit: a generated file
     /// rewritten would otherwise send the page a reply it cannot draw.
     pub(crate) fn working_diff(&self) -> Result<String> {
-        let args: &[&str] = if self.head()?.is_some() {
-            &["diff", "--no-ext-diff", "--no-color", "HEAD"]
+        let against: &[&str] = if self.head()?.is_some() {
+            &["HEAD"]
         } else {
-            &["diff", "--no-ext-diff", "--no-color"]
+            &[]
         };
+        let args = [PAGE_DIFF.as_slice(), against].concat();
         // Read up to the limit only: a diff of a large rewritten file is not held whole.
-        let Some(read) = git_capped(&self.root, args)? else {
+        let Some(read) = git_capped(&self.root, &args)? else {
             return Err(Error::BadRequest(format!(
                 "the working tree's diff is over the {} MB limit: open the changed files one \
                  by one",
@@ -2453,6 +2464,16 @@ mod tests {
         git(dir.path(), &["add", "a.txt"]).unwrap();
         let staged = repo.working_diff().unwrap();
         assert!(staged.contains("-two\n+three\n"), "{staged}");
+        // The format is the page's whatever the config: a rename is a removal and an addition,
+        // under `a/` and `b/`.
+        repo.commit_all("second").unwrap();
+        git(dir.path(), &["config", "diff.mnemonicPrefix", "true"]).unwrap();
+        git(dir.path(), &["config", "diff.renames", "true"]).unwrap();
+        git(dir.path(), &["mv", "a.txt", "b.txt"]).unwrap();
+        let moved = repo.working_diff().unwrap();
+        assert!(!moved.contains("rename from"), "{moved}");
+        assert!(moved.contains("--- a/a.txt\n+++ /dev/null\n"), "{moved}");
+        assert!(moved.contains("--- /dev/null\n+++ b/b.txt\n"), "{moved}");
 
         let line = format!("{}\n", "x".repeat(99));
         let lines = usize::try_from(MAX_READ).unwrap() / line.len() + 1;
@@ -2498,6 +2519,27 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(60))
             .expect("the diff ended");
         assert_eq!(counted.unwrap(), files);
+    }
+
+    #[test]
+    fn a_snapshot_another_holds_the_lock_on_keeps_its_index() {
+        let dir = TempDir::new("repo-snapshot-locked");
+        git(dir.path(), &["init", "--quiet"]).unwrap();
+        let repo = Repo::open(dir.path()).unwrap();
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        repo.snapshot().unwrap();
+        let copies = repo.index_copies();
+        let index = repo.snapshot_dir().join("index");
+        let lock = repo.snapshot_dir().join("index.lock");
+        fs::write(dir.path().join("a.txt"), "b\n").unwrap();
+        fs::write(&lock, "").unwrap();
+
+        let error = repo.snapshot().unwrap_err();
+        assert!(matches!(&error, Error::Git { stderr, .. } if stderr.contains("index.lock")));
+        assert!(index.exists(), "kept for the next snapshot");
+        fs::remove_file(&lock).unwrap();
+        repo.snapshot().unwrap();
+        assert_eq!(repo.index_copies(), copies, "not copied again");
     }
 
     #[test]

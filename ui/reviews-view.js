@@ -1387,6 +1387,8 @@ export function reviewsView({
         verdict: draft.verdict,
         body: finalBody,
         comments,
+        // The posting this page showed: one made since, in another window, is refused.
+        lastSubmittedAt: pr.prReviewSubmitted?.submittedAt ?? null,
       }),
     });
     if (!response.ok) {

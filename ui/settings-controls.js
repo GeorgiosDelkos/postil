@@ -494,9 +494,18 @@ export function dialogMenu(dialogEl) {
   };
 }
 
+// Whether `node` is a field typed in that has a caret: a text area, or a text or password
+// input (a checkbox's `setSelectionRange` throws).
+export function hasCaret(node) {
+  return (
+    node instanceof HTMLTextAreaElement ||
+    (node instanceof HTMLInputElement && ["text", "password"].includes(node.type))
+  );
+}
+
 // Restores focus inside `dialogEl` after a full redraw, using each control's `data-key`;
-// a text field gets back `selection` (`{ start, end }`, as it was before the redraw), else the
-// caret at the end.
+// a field with a caret gets back `selection` (`{ start, end }`, as it was before the redraw),
+// else the caret at the end.
 export function restoreDialogFocus(dialogEl, focusedKey, selection = null) {
   if (!focusedKey) return;
   const target = dialogEl.querySelector(`[data-key="${CSS.escape(focusedKey)}"]`);
@@ -505,7 +514,7 @@ export function restoreDialogFocus(dialogEl, focusedKey, selection = null) {
     target.focus();
     // A text field redrawn while typed in keeps the caret where it was, or at the end of
     // what was typed when that is unknown.
-    if (target instanceof HTMLInputElement && target.type === "text") {
+    if (hasCaret(target)) {
       const length = target.value.length;
       const start = Math.min(selection?.start ?? length, length);
       target.setSelectionRange(start, Math.min(selection?.end ?? length, length));

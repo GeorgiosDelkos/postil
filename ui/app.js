@@ -80,6 +80,8 @@ const state = {
   // question, which is never sent with the notes (run.js, `isAsk`). `memory`, when there, is
   // the id of the team memory remembered from the note.
   notes: [],
+  // Why the notes could not be read, shown in the tray in their place until a read succeeds.
+  notesError: null,
   // Derived from `notes` by `indexNotes`: the winning note on each 0-based line of the open
   // file, its stripe and chip mark (note-place.js, `noteMarks`), and the count per path.
   noteByLine: new Map(),
@@ -176,8 +178,9 @@ const code = codeView({
   deleteNote,
   noteChange,
   beforeOpen: () => {
-    changes.close();
+    if (!changes.close()) return false;
     tray.closeSend();
+    return true;
   },
   headerHeld: () => changes.isOpen() || Boolean(state.send),
   onComposerClosed: () => {
@@ -291,8 +294,10 @@ const changes = changesView({
   },
   notes: () => state.notes,
   noteCard: (note) => tray.noteCard(tray.cardOf(note), () => noteDetail.open(note.id)),
-  addNote: async (path, line) => {
-    if (await code.openFile(path)) code.openComposer({ start: line - 1, end: line - 1 });
+  addNote: async (path, line, text = "") => {
+    if (await code.openFile(path)) {
+      code.openComposer({ start: line - 1, end: line - 1 }, text ? { text } : undefined);
+    }
   },
   saveInlineNote: async ({ path, line, snippet, body }) => {
     const outcome = await noteChange(() =>
@@ -888,18 +893,19 @@ async function fetchNotes() {
   return { ok: response.ok, body, number };
 }
 
-// Takes a reply of `fetchNotes`. A failure (an unreadable review file) is shown in the tray,
-// and the notes drawn so far stay.
+// Takes a reply of `fetchNotes`. A failure (an unreadable review file) is kept in
+// `state.notesError`, which the tray shows until a read succeeds; `state.notes` stays.
 function applyNotes(reply) {
   if (reply.number < notesShown) return false;
   notesShown = reply.number;
   if (reply.ok) state.notes = reply.body;
-  else notesEl.replaceChildren(el("div", "empty", reply.body));
+  state.notesError = reply.ok ? null : reply.body;
   return reply.ok;
 }
 
 async function loadNotes() {
   if (applyNotes(await fetchNotes())) redrawNotes();
+  else tray.render();
 }
 
 // Sends a change whose reply holds every note (`send` makes the request), and draws them.
@@ -1503,7 +1509,7 @@ async function runVoiceCommand(transcript) {
           showToast("Nothing selected.");
           return;
         }
-        changes.close();
+        if (!changes.close()) return;
         if (state.file?.path !== target.path && !(await code.openFile(target.path))) return;
         const line = Math.max(0, target.line - 1);
         code.openComposer({ start: line, end: line }, { intent, text: cmd.text });
@@ -1532,7 +1538,7 @@ async function runVoiceCommand(transcript) {
       break;
     }
     case "goto":
-      changes.close();
+      if (!changes.close()) break;
       tray.closeSend();
       showCode();
       await code.jumpToName(cmd.name);
@@ -1541,7 +1547,7 @@ async function runVoiceCommand(transcript) {
       showMap();
       break;
     case "show-code":
-      changes.close();
+      if (!changes.close()) break;
       tray.closeSend();
       showCode();
       break;
@@ -1722,6 +1728,17 @@ function guardDraft(action) {
     map.holdDraft(action);
     return true;
   }
+  // A note being written in the changes view: the view must be in view to save or discard it.
+  if (changes.hasDraft()) {
+    for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+    hideHub();
+    hideRuns();
+    hideReviews();
+    welcome.hide();
+    showCode();
+    changes.holdDraft(action);
+    return true;
+  }
   if (!state.composer?.text.trim()) return false;
   // The note must be in view to be saved or discarded: a dialog over it would make it inert.
   for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
@@ -1839,7 +1856,10 @@ window.addEventListener("focus", () => {
   // pull request on GitHub while away.
   runs.checkPullRequests();
   liveQuotas.refresh();
-  refresh().catch((error) => notesEl.replaceChildren(el("div", "empty", String(error))));
+  refresh().catch((error) => {
+    state.notesError = String(error);
+    tray.render();
+  });
 });
 
 // A click that a redraw took the pressed node from still lands (dom.js).
@@ -2309,7 +2329,7 @@ async function start() {
   const [, notes, analysis] = await Promise.all([
     files.loadFolders().catch(() => {}),
     fetchNotes().catch((error) => {
-      notesEl.replaceChildren(el("div", "empty", String(error)));
+      state.notesError = String(error);
       return null;
     }),
     map.fetchAnalysis().catch((error) => {

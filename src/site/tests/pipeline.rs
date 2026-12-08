@@ -547,9 +547,14 @@ fn a_pr_review_reviews_the_pr_s_head_and_submits_through_gh() {
     assert_eq!(submitted["verdict"], "requestChanges");
     assert_eq!(submitted["commentsCount"], 1);
 
+    // Posted again only from a page that showed it posted.
+    review["verdict"] = serde_json::json!("approve");
+    let (status, body) = post(&site, SUBMIT_REVIEW, &review.to_string());
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    review["lastSubmittedAt"] = submitted["submittedAt"].clone();
+
     // When `gh` fails, the review is not recorded as submitted again.
     fs::write(gh.join("fail"), "").unwrap();
-    review["verdict"] = serde_json::json!("approve");
     let (status, body) = post(&site, SUBMIT_REVIEW, &review.to_string());
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
     assert_eq!(

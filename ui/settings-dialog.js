@@ -18,6 +18,7 @@ import {
   dialogMenu,
   fetchSettingsJson,
   fontStepper,
+  hasCaret,
   modelReports,
   modelSelect,
   restoreDialogFocus,
@@ -76,6 +77,9 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     // Saves not answered yet. While there are any, the settings on screen are ahead of the
     // process's: they hold changes still waiting to be saved.
     pending: 0,
+    // Saves started so far. A reply asked for before the latest one started may have read the
+    // file before that save wrote it.
+    saves: 0,
     // The control to focus after the next redraw, when it is not the one focused now.
     focusNext: null,
     // Whether an agent scan runs. The agents of the last scan stay listed meanwhile, so the
@@ -102,21 +106,24 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     onError: fail,
   });
 
-  // Takes a reply of api/settings. Its settings replace the ones on screen only when no save
-  // is waiting: until then the screen holds changes the reply does not know of, and the next
-  // change must start from them, or a quick second change would undo the first.
+  // Takes a reply of api/settings, asked for when `ui.saves` was `sent`. Its settings and
+  // revision replace the ones on screen only when no save is waiting and none started since
+  // it was asked for: until then the screen holds changes the reply may not know of (the
+  // process answers several requests at once, so a read sent first can be answered last), and
+  // the next change must start from them, or a quick second change would undo the first.
   //
   // While a scan, or a check or set up of hippius-mem, runs, the reply is asked for again
   // shortly; a reply that changes nothing is not drawn, since a redraw replaces every control
   // and a click pressed on one of them and released on its replacement does nothing.
-  function show(view) {
-    const ahead = ui.pending > 0 && ui.view !== null;
+  function show(view, sent = ui.saves) {
+    const ahead = (ui.pending > 0 || sent !== ui.saves) && ui.view !== null;
     const scanning = view.agents === null;
     const prevSettingsJson = ui.view ? JSON.stringify(ui.view.settings) : null;
     const prevMemoryJson = ui.view ? JSON.stringify(ui.view.memory) : null;
     const next = {
       ...view,
       settings: ahead ? ui.view.settings : view.settings,
+      revision: ahead ? ui.view.revision : view.revision,
       agents: scanning ? (ui.view?.agents ?? null) : view.agents,
     };
     const unchanged = scanning === ui.scanning && JSON.stringify(next) === JSON.stringify(ui.view);
@@ -148,8 +155,9 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   }
 
   async function refresh() {
+    const sent = ui.saves;
     const view = await fetchSettingsJson();
-    show(view);
+    show(view, sent);
     return view;
   }
 
@@ -163,6 +171,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     ui.error = null;
     ui.saved = false;
     ui.pending += 1;
+    ui.saves += 1;
     ui.view = { ...ui.view, settings: next.settings };
     models.request(next.settings);
     render();
@@ -176,6 +185,8 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         ui.saved = ui.pending === 0;
         // This save carried every change before it, so an earlier failure no longer holds.
         if (ui.saved) ui.error = null;
+        // The file as this save left it, which the next save must name even while it waits.
+        ui.view = { ...ui.view, revision: reply.revision };
         show(reply);
         return true;
       } catch (error) {
@@ -200,9 +211,9 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     const active = document.activeElement;
     const focused = ui.focusNext ?? (dialogEl.contains(active) ? active.dataset.key : undefined);
     ui.focusNext = null;
-    // Where the caret was in a text field typed in: a poll's redraw must not move it.
+    // Where the caret was in a field typed in: a poll's redraw must not move it.
     const selection =
-      active instanceof HTMLInputElement && active.type === "text" && active.dataset.key === focused
+      hasCaret(active) && active.dataset.key === focused
         ? { start: active.selectionStart, end: active.selectionEnd }
         : null;
     const scrolled = dialogEl.querySelector(".settings-body")?.scrollTop ?? 0;
@@ -273,6 +284,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     ui.confirmReset = false;
     try {
       const body = JSON.stringify({ revision: ui.view.revision });
+      ui.saves += 1;
       show(await fetchSettingsJson("api/settings/reset", { method: "POST", body }));
     } catch (error) {
       fail(error);
@@ -408,10 +420,11 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     ui.scanning = true;
     render();
     try {
+      const sent = ui.saves;
       const view = await fetchSettingsJson("api/agents/rescan", { method: "POST" });
       // The rescan forgot every agent's models too: they are asked for again.
       models.reset();
-      show(view);
+      show(view, sent);
     } catch (error) {
       ui.scanning = false;
       fail(error);
@@ -992,13 +1005,14 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       form.error = null;
       render();
       try {
+        const sent = ui.saves;
         const view = await fetchSettingsJson(route, {
           method: "POST",
           body: JSON.stringify(payload),
         });
         ui.memoryForm = null;
         ui.settingUp = true;
-        show(view);
+        show(view, sent);
       } catch (error) {
         form.submitting = false;
         form.error = String(error.message ?? error);
@@ -1014,9 +1028,10 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   // with an earlier set up's end cannot end this one.
   async function memoryJob(route, { setUp = false } = {}) {
     try {
+      const sent = ui.saves;
       const view = await fetchSettingsJson(route, { method: "POST" });
       if (setUp) ui.settingUp = true;
-      show(view);
+      show(view, sent);
     } catch (error) {
       fail(error);
     }
@@ -1052,9 +1067,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   return {
     // Reads the settings, applies them without opening the dialog, and returns the view.
     async load() {
-      const view = await fetchSettingsJson();
-      show(view);
-      return view;
+      return refresh();
     },
     view() {
       return ui.view;
