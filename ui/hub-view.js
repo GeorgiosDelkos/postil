@@ -354,8 +354,9 @@ export function hubView({
 
   /**
    * Adds, removes or selects repositories. A load started meanwhile wins the data, as it is
-   * newer; an error is reported all the same, as nothing else will. Resolves to the Hub the
-   * server replied with, or null when the change failed.
+   * newer; an error is reported all the same, as nothing else will. A load this change made
+   * older draws nothing and schedules no poll, so this change does, failed or not. Resolves to
+   * the Hub the server replied with, or null when the change failed.
    */
   async function mutateRepo(payload) {
     const seq = ++ui.loadSeq;
@@ -372,6 +373,7 @@ export function hubView({
       return next;
     } catch (error) {
       onError(String(error.message ?? error));
+      if (seq === ui.loadSeq) syncPoll();
       return null;
     }
   }
@@ -490,6 +492,10 @@ export function hubView({
         const idx = ui.data.items.findIndex((each) => itemKey(each) === itemKey(updated));
         if (idx >= 0) ui.data.items[idx] = updated;
       }
+      // A load asked before this answer may hold the item as it was scored before: it draws
+      // nothing now, and the poll it would have scheduled is scheduled here.
+      ui.loadSeq += 1;
+      syncPoll();
       if (ui.selectedKey === targetKey) {
         ui.chosenLane = updated.recommendedLane;
         ui.baseLane = updated.recommendedLane;

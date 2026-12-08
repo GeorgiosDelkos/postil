@@ -805,6 +805,42 @@ impl HubManager {
         head_oid: &str,
         excerpt: String,
     ) {
+        self.change_item(
+            repo_path,
+            |i| {
+                i.kind == WorkKind::PullRequest
+                    && i.number == number
+                    && i.head_oid.as_deref() == Some(head_oid)
+            },
+            |slot| slot.ci_failure_excerpt = Some(excerpt),
+        );
+    }
+
+    /// Draws the pull request of `repo_path` that `target` names (its URL or number) ready,
+    /// once GitHub took the change (`POST api/pr/ready`): a sync whose events check finds nothing
+    /// new keeps the items it holds, and would keep showing a draft, with Mark ready, until the
+    /// next full fetch. A later fetch says what GitHub holds, a draft again included.
+    pub(crate) fn mark_ready(&self, repo_path: &str, target: &str) {
+        let number = target.parse::<u64>().ok();
+        self.change_item(
+            repo_path,
+            |i| {
+                i.kind == WorkKind::PullRequest
+                    && i.is_draft
+                    && (i.url == target || Some(i.number) == number)
+            },
+            |slot| slot.is_draft = false,
+        );
+    }
+
+    /// Applies `change` to the first item of `repo_path` that `find` matches, caches the items
+    /// and tells the pages; does nothing when none matches.
+    fn change_item(
+        &self,
+        repo_path: &str,
+        find: impl Fn(&HubItem) -> bool,
+        change: impl FnOnce(&mut HubItem),
+    ) {
         let canonical = canonical_or_raw(repo_path);
         let writing = lock(&self.cache_writes);
         let to_save = {
@@ -817,14 +853,10 @@ impl HubManager {
             let Some(state) = inner.by_path.get_mut(&key) else {
                 return;
             };
-            let Some(slot) = state.items.iter_mut().find(|i| {
-                i.kind == WorkKind::PullRequest
-                    && i.number == number
-                    && i.head_oid.as_deref() == Some(head_oid)
-            }) else {
+            let Some(slot) = state.items.iter_mut().find(|i| find(i)) else {
                 return;
             };
-            slot.ci_failure_excerpt = Some(excerpt);
+            change(slot);
             // A repository never synced writes no cache, which a restart would read as a whole
             // snapshot (`keep_created`).
             state
@@ -921,7 +953,11 @@ impl HubManager {
             let held = self.lock_file();
             let mut inner = lock(&self.inner);
             let added = self.reread(&mut inner);
-            let listed = inner.repos.iter().any(|r| r.path == canonical);
+            let listed_at = inner
+                .repos
+                .iter()
+                .find(|r| r.path == canonical)
+                .map(|r| r.added_at);
             if let Some(existing) = inner.repos.iter_mut().find(|r| r.path == canonical) {
                 existing.selected = true;
             } else {
@@ -945,9 +981,11 @@ impl HubManager {
                         generation: 0,
                         last_synced: Some(cache.synced_at),
                         error: None,
-                        // Shown at once; but added again (removed, maybe long ago), its first
-                        // sync is a first, and raises no events for all that changed since.
-                        has_synced_once: listed,
+                        // Shown at once; but a cache written before the repository was listed
+                        // (removed, maybe long ago, and added again here or in another window)
+                        // makes its first sync a first, raising no events for all that changed
+                        // since, as `hydrate` has it.
+                        has_synced_once: listed_at.is_some_and(|at| cache.synced_at >= at),
                         consecutive_errors: 0,
                         next_retry_at: 0,
                         events_etag: cache.events_etag,
@@ -1577,6 +1615,7 @@ impl HubManager {
                     // started from: keep it for a pull request at the same head.
                     carry_ci_excerpts(&state.items, &mut items);
                     carry_settled_checks(&state.items, &mut items);
+                    carry_evaluations(&state.items, &mut items);
                     let ts = now_secs();
                     let prev_items = std::mem::replace(&mut state.items, items.clone());
                     let had_synced = state.has_synced_once;
@@ -2108,6 +2147,32 @@ fn carry_settled_checks(prev: &[HubItem], items: &mut [HubItem]) {
             .iter()
             .find(|old| old.kind == WorkKind::PullRequest && old.number == item.number)
             .and_then(|old| old.settled_checks.clone());
+    }
+}
+
+/// Gives each item of `items` that kept its memories the memories and score `prev`, the items
+/// as they are now, holds for it at the same revision. The sync copied them from the items as
+/// they were when it began: a Re-evaluate that ended meanwhile ([`Hub::evaluate_item`]) scored
+/// the same content with memories newer than that copy. With team memory off the sync's items
+/// keep none, and take none.
+fn carry_evaluations(prev: &[HubItem], items: &mut [HubItem]) {
+    for item in items.iter_mut().filter(|item| item.memories_checked) {
+        let Some(old) = prev.iter().find(|old| {
+            old.kind == item.kind
+                && old.number == item.number
+                && old.revision == item.revision
+                && old.memories_checked
+        }) else {
+            continue;
+        };
+        item.memories.clone_from(&old.memories);
+        item.priority = old.priority;
+        item.priority_score = old.priority_score;
+        item.priority_reason.clone_from(&old.priority_reason);
+        item.recommended_lane = old.recommended_lane;
+        item.lane_reason.clone_from(&old.lane_reason);
+        item.affected_components
+            .clone_from(&old.affected_components);
     }
 }
 
@@ -4225,6 +4290,45 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
         );
     }
 
+    /// Another window listed the repository a moment ago; its cache is weeks older. Added here,
+    /// the cache is shown, but the first sync is a first: no events for the gap.
+    #[test]
+    fn a_repository_another_window_just_listed_trusts_no_cache_from_before() {
+        let fake = Fake::new("hub-listed-elsewhere");
+        fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
+        fake.answer("issues", &issues(&[2]), "", 0);
+        fake.answer("prs", "[]", "", 0);
+        let repo = Repo::open(Path::new(&fake.repo)).unwrap();
+        let key = canonical_or_raw(&fake.repo);
+        let old = evaluate_issue(
+            &key,
+            "r",
+            serde_json::from_value(serde_json::json!({
+                "number": 1,
+                "title": "Issue 1",
+                "url": "https://github.com/o/r/issues/1",
+            }))
+            .unwrap(),
+            Vec::new(),
+            &[],
+        );
+        save_repo_cache(&repo, 50, &[old], None);
+        // As `reread` finds it, written by the other window.
+        lock(&fake.hub.inner).repos.push(MonitoredRepo {
+            path: key,
+            selected: true,
+            added_at: now_secs(),
+        });
+
+        fake.hub.add_repo(Path::new(&fake.repo), false).unwrap();
+        synced(&fake);
+        assert!(fake.hub.find_item(&fake.repo, WorkKind::Issue, 2).is_some());
+        assert!(
+            fake.events.try_recv().is_err(),
+            "a first sync raises no events"
+        );
+    }
+
     /// At a start, a repository's cache from before it was last added is shown, but not
     /// counted as synced: its first sync raises no events for all that changed since. One from
     /// after it is.
@@ -4564,6 +4668,35 @@ esac"#,
     }
 
     #[test]
+    fn a_pull_request_marked_ready_is_drawn_ready_by_its_url_or_number_and_cached() {
+        let fake = Fake::new("hub-mark-ready");
+        fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
+        fake.answer("issues", "[]", "", 0);
+        fake.answer(
+            "prs",
+            r#"[{"number":5,"title":"Fix","url":"https://github.com/o/r/pull/5","isDraft":true,"updatedAt":"2026-12-01T00:00:00Z"},{"number":6,"title":"Add","url":"https://github.com/o/r/pull/6","isDraft":true,"updatedAt":"2026-12-01T00:00:00Z"}]"#,
+            "",
+            0,
+        );
+        fake.sync(true);
+        let draft = |number| {
+            fake.hub
+                .find_item(&fake.repo, WorkKind::PullRequest, number)
+                .unwrap()
+                .is_draft
+        };
+        assert!(draft(5) && draft(6));
+
+        fake.hub
+            .mark_ready(&fake.repo, "https://github.com/o/r/pull/5");
+        assert!(!draft(5) && draft(6));
+        fake.hub.mark_ready(&fake.repo, "6");
+        assert!(!draft(6));
+        let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
+        assert!(cached.items.iter().all(|item| !item.is_draft));
+    }
+
+    #[test]
     fn a_ci_failure_excerpt_is_kept_for_its_head_and_dropped_for_a_new_push() {
         let fake = Fake::new("hub-ci-excerpt");
         fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
@@ -4600,6 +4733,46 @@ esac"#,
         fake.answer("prs", &prs("ccc"), "", 0);
         fake.sync(true);
         assert_eq!(excerpt(&fake), None, "a new push is a new CI run");
+    }
+
+    #[test]
+    fn a_re_evaluation_that_ended_while_a_sync_fetched_survives_the_sync() {
+        let hit = HubMemoryHit {
+            id: "mem_01K9".to_owned(),
+            summary: "Slots lock order invariant".to_owned(),
+            kind: Some("decision".to_owned()),
+        };
+        let item = |updated: &str, memories: Vec<HubMemoryHit>, checked: bool| {
+            let mut item = evaluate_issue(
+                "/r",
+                "r",
+                serde_json::from_value(serde_json::json!({
+                    "number": 7,
+                    "title": "Crash on save",
+                    "url": "https://github.com/o/r/issues/7",
+                    "updatedAt": updated,
+                }))
+                .unwrap(),
+                memories,
+                &[],
+            );
+            item.memories_checked = checked;
+            item
+        };
+        let evaluated = item("t1", vec![hit.clone()], true);
+        // The sync copied the memories the item had when it began: none.
+        let mut fetched = vec![item("t1", Vec::new(), true)];
+        carry_evaluations(std::slice::from_ref(&evaluated), &mut fetched);
+        assert_eq!(fetched[0].memories, [hit]);
+        assert_eq!(fetched[0].priority_reason, evaluated.priority_reason);
+        // Changed since: the sync's own score, recalled for the new content.
+        let mut changed = vec![item("t2", Vec::new(), true)];
+        carry_evaluations(std::slice::from_ref(&evaluated), &mut changed);
+        assert_eq!(changed[0].memories, []);
+        // Team memory turned off: the sync's items keep no memories.
+        let mut off = vec![item("t1", Vec::new(), false)];
+        carry_evaluations(&[evaluated], &mut off);
+        assert_eq!(off[0].memories, []);
     }
 
     #[test]

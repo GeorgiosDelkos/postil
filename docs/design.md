@@ -1257,12 +1257,15 @@ engineer turns on one by one.
     hour or more ahead, counts too: a failure is then seen at the next full fetch rather than
     at once, never missed.
 
-  A draft marked ready for review is not in the events feed either, but drafts can stay
-  drafts for weeks, which would end the shortcut for good: it is seen at the next full fetch,
-  within 15 minutes, and its review waits until then. The check goes to the host the
-  repository's items were found on (`--hostname`, which `gh api` needs for GitHub Enterprise,
-  as does the signed-in user that the CI-fix rule asks for), the newest item's should they
-  name two; a repository with no item yet has no check, only full fetches.
+  A draft marked ready for review is not in the events feed either, but drafts can stay drafts
+  for weeks, which would end the shortcut for good: it is seen at the next full fetch, within
+  15 minutes, and its review waits until then. One marked ready from the Hub is drawn ready at
+  once, in the cache too (`HubManager::mark_ready`), so Mark ready does not come back in the
+  meantime. A Re-evaluate that ends while a sync fetches keeps its memories and score through
+  that sync when the item's revision is the same (`carry_evaluations`). The check goes to the
+  host the repository's items were found on (`--hostname`, which `gh api` needs for GitHub
+  Enterprise, as does the signed-in user that the CI-fix rule asks for), the newest item's
+  should they name two; a repository with no item yet has no check, only full fetches.
 - **The lists.** Each asks for the newest 101 open issues and the newest 101 open pull
   requests. A list of 101 is taken as cut short: an older item past its end is neither closed
   nor opened by it. A repository with exactly 100 has a whole list, and an item that leaves it

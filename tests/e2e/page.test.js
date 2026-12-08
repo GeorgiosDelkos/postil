@@ -226,6 +226,44 @@ test("Escape in the Hub's filter clears it, then lets go of it, then leaves the 
   await hub.waitFor({ state: "hidden" });
 });
 
+test("a repository change that fails while a sync is shown keeps polling", async (t) => {
+  const { page } = await openProject(t, "plain");
+  // A sync under way, every read: the page polls while it lasts.
+  let hits = 0;
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  let second;
+  const secondAsked = new Promise((resolve) => (second = resolve));
+  await page.route("**/api/hub", async (route) => {
+    hits += 1;
+    const response = await route.fetch();
+    const hub = { ...(await response.json()), syncing: true };
+    if (hits === 2) {
+      second();
+      await held;
+    }
+    await route.fulfill({ response, json: hub });
+  });
+  await page.route("**/api/recent", (route) =>
+    route.fulfill({ json: [{ name: "gone", path: "/no/such/repo", exists: true }] }),
+  );
+  await page.route("**/api/hub/repos", (route) =>
+    route.fulfill({ status: 400, body: "/no/such/repo is not a git repository" }),
+  );
+  await page.locator("#toggle-hub").click();
+  const add = page.locator("#hub .hub-recent-btn");
+  await add.waitFor();
+  // The poll's read is under way when the change is asked, and lands after it failed: it is
+  // older than the change, so it draws nothing, and the change's failure must poll on.
+  await secondAsked;
+  await add.click();
+  await page.getByText("is not a git repository").waitFor();
+  release();
+  const deadline = Date.now() + 10_000;
+  while (hits < 3 && Date.now() < deadline) await page.waitForTimeout(100);
+  assert.ok(hits >= 3, `polled ${hits} times`);
+});
+
 test("Esc with Changes open and the focus elsewhere closes Changes, not the run (JS5)", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);

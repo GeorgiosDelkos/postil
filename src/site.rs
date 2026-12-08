@@ -3454,6 +3454,9 @@ impl Site {
         let search_path = self.agents.wait();
         let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
         crate::github::pr_ready(&gh, &repo_root, &search_path, target)?;
+        if let Some(path) = request.repo.as_deref() {
+            self.hub.mark_ready(path, target);
+        }
         Ok(to_json(&serde_json::json!({ "ok": true })))
     }
 
