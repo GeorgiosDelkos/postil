@@ -89,6 +89,7 @@ jobs:
       - name: Check that the tag is the app's version
         if: github.ref_type == 'tag'
         run: |
+          set -euo pipefail
           version="$(cargo metadata --locked --no-deps --format-version 1 \
             | jq -r '.packages[] | select(.name == "postil") | .version')"
           if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then

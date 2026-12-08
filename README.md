@@ -80,6 +80,8 @@ Every view uses small cards; a card opens a dialog with everything about its not
 - [Rust](https://rustup.rs). The toolchain is pinned in `rust-toolchain.toml` (1.100.0);
   rustup installs it on the first build.
 - git, on the `PATH`.
+- macOS 15 or later for `scripts/install.sh`, which moves an older copy to the Trash with
+  macOS's `trash`.
 - [Node.js](https://nodejs.org) 21 or later (CI pins 26.13.0), for the page's tests and for the
   agents started with `npx`.
 - At least one ACP agent (see [Agents](#agents)).
@@ -285,11 +287,13 @@ cargo mutants --in-diff /tmp/pr.diff
 ```
 
 `.cargo/mutants.toml` leaves out the mutants no such run can catch, each with its reason: the
-window's own code, which only `tests/window.rs` reaches, and one equivalent mutant.
+window's own code, which only `tests/window.rs` reaches, and one equivalent mutant. It also
+leaves out the guard in `kill_group` (`src/agents.rs`), whose mutants are never run: one
+would signal the test's own process group, or every process the user owns.
 
 CI runs formatting (on Linux), clippy and the tests (on macOS) for every pull request that is
-ready for review, and `cargo deny` (advisories, licenses, sources) when the dependencies change
-and every night. To run that one here, with the version CI pins:
+ready for review, and `cargo deny` (advisories, licenses, bans, sources) when the dependencies
+change and every night. To run that one here, with the version CI pins:
 
 ```sh
 cargo install --locked cargo-deny@0.19.0
