@@ -292,6 +292,48 @@ fn stopping_a_pipeline_s_run_stops_the_pipeline_and_a_retry_runs_the_stage_again
     assert_eq!(pipeline(&site, &id)["status"], "stopped");
 }
 
+/// The Hub's head is older than the pull request's (pushed to since the sync): the review is
+/// of the head fetched as the diff is, not of the one the Hub had.
+#[test]
+fn a_pr_review_reviews_the_head_fetched_with_its_diff_not_the_hub_s() {
+    let repo = TempRepo::new("lane-pr-moved");
+    repo.write("a.txt", "a\n");
+    repo.commit();
+    let synced = git_out(&repo.root, &["rev-parse", "HEAD"]);
+    let remote = repo.root.with_extension("remote.git");
+    git_out(
+        &repo.root,
+        &["init", "--quiet", "--bare", remote.to_str().unwrap()],
+    );
+    git_out(
+        &repo.root,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git_out(&repo.root, &["checkout", "--quiet", "-b", "moved"]);
+    repo.write("a.txt", "a\nb\n");
+    repo.commit();
+    let pushed = git_out(&repo.root, &["rev-parse", "HEAD"]);
+    git_out(
+        &repo.root,
+        &["push", "--quiet", "origin", "HEAD:refs/pull/12/head"],
+    );
+    git_out(&repo.root, &["checkout", "--quiet", "-"]);
+
+    let gh = fake_gh(&repo);
+    let (site, nudges) = site_with(&repo, "pipeline", std::slice::from_ref(&gh));
+    let request = serde_json::json!({
+        "lane": "easy",
+        "kind": "pullRequest",
+        "number": 12,
+        "title": "Make a say b",
+        "headOid": synced,
+    });
+    let id = start(&site, &request);
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    assert_eq!(done["headOid"], pushed.as_str(), "{done}");
+    drop(fs::remove_dir_all(&remote));
+}
+
 #[test]
 fn a_pr_review_reviews_the_pr_s_head_and_submits_through_gh() {
     let repo = TempRepo::new("lane-pr-review");

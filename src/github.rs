@@ -851,7 +851,11 @@ fn fetch_inline_pr_comments(
     let endpoint = format!("repos/{}/pulls/{number}/comments?per_page=100", repo.slug);
     let args = ["api", "--paginate", &endpoint, "--hostname", &repo.host];
     let stdout = run(program, dir, search_path, &args, None)?;
-    Ok(json_pages(&stdout)
+    let pages = json_pages(&stdout).ok_or_else(|| Error::GitHub {
+        command: "gh api".to_owned(),
+        message: format!("the inline comments of #{number} did not read as lists"),
+    })?;
+    Ok(pages
         .into_iter()
         .filter_map(|item| {
             let body = item.get("body")?.as_str()?.trim().to_owned();
@@ -894,16 +898,18 @@ fn fetch_inline_pr_comments(
 }
 
 /// The items of every page `gh api --paginate` printed: one JSON array per page, back to back
-/// (`[...][...]`), which is not one JSON value. Stops at the first page that is not an array.
-fn json_pages(printed: &str) -> Vec<Value> {
-    serde_json::Deserializer::from_str(printed)
-        .into_iter::<Value>()
-        .map_while(|page| match page {
-            Ok(Value::Array(items)) => Some(items),
-            _ => None,
-        })
-        .flatten()
-        .collect()
+/// (`[...][...]`), which is not one JSON value. `None` when a page is not an array (an error
+/// GitHub sent in its place) or does not read: the items before it are not the whole list,
+/// and would read as if they were.
+fn json_pages(printed: &str) -> Option<Vec<Value>> {
+    let mut items = Vec::new();
+    for page in serde_json::Deserializer::from_str(printed).into_iter::<Value>() {
+        match page {
+            Ok(Value::Array(page)) => items.extend(page),
+            _ => return None,
+        }
+    }
+    Some(items)
 }
 
 fn fetch_conversation_pr_comments(
@@ -1264,7 +1270,7 @@ fn list_reviews(
     let endpoint = format!("repos/{}/pulls/{number}/reviews?per_page=100", repo.slug);
     let args = ["api", "--paginate", &endpoint, "--hostname", &repo.host];
     let printed = run(program, dir, search_path, &args, None).ok()?;
-    Some(json_pages(&printed))
+    json_pages(&printed)
 }
 
 /// A repository as `gh` resolves it in a directory: the host it is on, and its `owner/name`.
@@ -3065,6 +3071,14 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
         gh.answer("api---paginate", "", "gh: HTTP 502\n", 1);
         assert!(pr_detail(&gh.program(), gh.dir(), search(), 9).is_err());
         assert!(pr_comments(&gh.program(), gh.dir(), search(), 9).is_err());
+        // Nor a list that a page GitHub sent as an error cut short.
+        gh.answer(
+            "api---paginate",
+            r#"[{"id":1,"body":"one"}] {"message":"API rate limit exceeded"}"#,
+            "",
+            0,
+        );
+        assert!(pr_comments(&gh.program(), gh.dir(), search(), 9).is_err());
         gh.answer("api---paginate", "[]", "", 0);
         gh.answer("pr-view", "not json", "", 0);
         assert!(pr_comments(&gh.program(), gh.dir(), search(), 9).is_err());
@@ -3154,10 +3168,11 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
     }
 
     #[test]
-    fn json_pages_joins_pages_and_stops_at_one_that_is_not_an_array() {
-        assert_eq!(json_pages("[1,2]\n[3]").len(), 3);
-        assert_eq!(json_pages("[1] {\"message\":\"x\"} [2]").len(), 1);
-        assert_eq!(json_pages(""), Vec::<Value>::new());
-        assert_eq!(json_pages("not json"), Vec::<Value>::new());
+    fn json_pages_joins_pages_and_refuses_a_list_with_a_page_that_is_not_an_array() {
+        assert_eq!(json_pages("[1,2]\n[3]").map(|items| items.len()), Some(3));
+        assert_eq!(json_pages(""), Some(Vec::new()));
+        assert_eq!(json_pages("[1] {\"message\":\"x\"} [2]"), None);
+        assert_eq!(json_pages("[1] [2"), None);
+        assert_eq!(json_pages("not json"), None);
     }
 }
