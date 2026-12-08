@@ -65,9 +65,9 @@ async function screen({
   beforeSwitch = () => {},
   guardDraft = () => false,
   onQuestionDropped = () => {},
+  state = { projectOpen: true, repo: { name: "here" }, switching: false },
 } = {}) {
   const { welcomeScreen } = await import("./welcome.js");
-  const state = { projectOpen: true, repo: { name: "here" }, switching: false };
   return welcomeScreen({
     state,
     welcomeEl: fakeElement(),
@@ -356,4 +356,23 @@ test("a save that never settles holds an open back only so long", async (t) => {
   t.mock.timers.tick(2000);
   assert.equal(await opening, true);
   assert.equal(page.reloads(), 1);
+});
+
+test("what waited for an open goes once it is refused, and not once it opens", async () => {
+  const page = setUp([{ status: 400, text: "no such folder" }, { status: 200 }]);
+  const sent = [];
+  const state = { projectOpen: true, repo: { name: "here" }, switching: false, whenSettled: [] };
+  const welcome = await screen({ state });
+  const refused = welcome.requestProject("api/open", "/work/gone");
+  assert.equal(state.switching, true);
+  state.whenSettled.push(() => sent.push(state.switching));
+  assert.equal(await refused, false);
+  assert.deepEqual(sent, [false], "sent once the open ended, in this project");
+  assert.deepEqual(state.whenSettled, [], "and only once");
+
+  const opened = welcome.requestProject("api/open", "/work/other");
+  state.whenSettled.push(() => sent.push("too late"));
+  assert.equal(await opened, true);
+  assert.equal(page.reloads(), 1);
+  assert.deepEqual(sent, [false], "the reload drops it: it would reach the next project");
 });

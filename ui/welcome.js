@@ -38,6 +38,12 @@ export function welcomeScreen({
   // keeps it going, with its project, in the background; `{ stop: true }` stops it. Resolves
   // to true (reloading), "conflict" (the run question is showing), "busy" (another open is
   // under way, see `refuseWhileOpening`) or false (refused, or it failed). `answer` marks the
+  // An open ended without a reload: what waited for it goes now (`state.whenSettled`).
+  function settleSwitch() {
+    state.switching = false;
+    for (const waiting of (state.whenSettled ?? []).splice(0)) waiting();
+  }
+
   // question's own buttons: any other open leaves the question standing unanswered, dropped.
   async function requestProject(
     route,
@@ -55,13 +61,13 @@ export function welcomeScreen({
       // The page answered while the save was waited for: a note begun meanwhile would be lost
       // by the reload, so it is asked about again before the open goes out.
       if (guardDraft("opening another project")) {
-        state.switching = false;
+        settleSwitch();
         return false;
       }
       const body = JSON.stringify({ path, stop, keepBackground });
       response = await fetch(route, { method: "POST", body });
     } catch (error) {
-      state.switching = false;
+      settleSwitch();
       showWelcome();
       showWelcomeError(path, `cannot open ${path}: ${error}`);
       return false;
@@ -71,7 +77,7 @@ export function welcomeScreen({
       location.reload();
       return true;
     }
-    state.switching = false;
+    settleSwitch();
     showWelcome();
     if (response.status === 409) {
       // WKWebView in wry shows no `confirm()` dialog, so the question is the welcome error.

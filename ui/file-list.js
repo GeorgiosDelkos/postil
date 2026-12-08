@@ -497,11 +497,16 @@ export function fileList({
     const open = [...state.expanded].sort();
     foldersSaved = putFolders(JSON.stringify({ root: state.repo.root, open }));
   }
-  // A change made while another project opens could land in that project: it waits. A refused
-  // open lets it go; one that opens reloads the page, which drops this project's timers.
+  // A change made while another project opens could land in that project: it waits for the
+  // open to end (`state.whenSettled`). A refused open lets it go; one that opens reloads the
+  // page, which drops what waited.
   function sendWhenSettled() {
-    if (state.switching) foldersTimer = setTimeout(sendWhenSettled, 300);
-    else sendFolders();
+    foldersTimer = null;
+    if (!state.switching) {
+      sendFolders();
+    } else if (!state.whenSettled.includes(sendFolders)) {
+      state.whenSettled.push(sendFolders);
+    }
   }
   function saveFolders() {
     clearTimeout(foldersTimer);

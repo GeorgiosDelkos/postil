@@ -99,6 +99,10 @@ const state = {
   projectOpen: false,
   // Set while a project is being opened, until the page reloads into it.
   switching: false,
+  // What waits for an open that ends without a reload (a refused one) to send what it holds,
+  // so it lands in this project and not the next (file-list.js, the open folders): run once
+  // then, by the welcome screen.
+  whenSettled: [],
   // The settings in effect (`applySettings`), for the agent notes are sent to.
   settings: null,
   // The send step while it is open: the ids of the notes ticked, and the agent chosen for
