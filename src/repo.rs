@@ -1099,7 +1099,7 @@ impl Repo {
     /// as not ignored: its one caller then leaves the folder out, the safe side.
     pub(crate) fn is_ignored(&self, path: &str) -> bool {
         // Exit 0 is "ignored", 1 "not ignored", and anything else an error.
-        git(&self.root, &["check-ignore", "--quiet", path]).is_ok()
+        git(&self.root, &["check-ignore", "--quiet", "--", path]).is_ok()
     }
 
     /// Puts the working tree back to branch `branch` at commit `commit`: the branch is checked
@@ -1324,20 +1324,36 @@ impl Repo {
         run_git_with(&self.root, Search::Here, None, &args, Some(patch)).map(drop)
     }
 
-    /// Applies `patch` with `--3way` fallback so overlapping local edits are merged with
-    /// standard conflict markers instead of failing outright. Returns `Ok(())` both when the
-    /// patch applies cleanly and when git writes 3-way conflict markers into the working tree;
-    /// returns `Err` only on a hard git failure where nothing was applied.
+    /// Applies `patch` with `git apply --3way`, so a hunk that overlaps the engineer's own
+    /// edits is merged, with conflict markers where it clashes, instead of refusing the whole
+    /// patch. Returns `Ok(())` both when the patch applies cleanly and when git writes conflict
+    /// markers into the working tree; `Err` only when git applied nothing.
+    ///
+    /// `--3way` stages what it applies, and wants each file it patches to match the index: it
+    /// runs through an index of Postil's own instead, the engineer's with every tracked change
+    /// of the working tree added, which is deleted after. The engineer's index is left as it
+    /// was, and unstaged edits are what the patch merges into.
     ///
     /// # Errors
     ///
-    /// The git error when git cannot apply or 3-way merge the patch.
+    /// [`Error::CopyIndex`] when the index cannot be copied; the git error when git cannot
+    /// apply or 3-way merge the patch.
     pub(crate) fn apply_three_way(&self, patch: &[u8]) -> Result<()> {
+        // A unique name only: two windows may apply at once.
+        static APPLIES: AtomicU64 = AtomicU64::new(0);
         if patch.is_empty() {
             return Ok(());
         }
+        let index = self.postil_dir().join("apply").join(format!(
+            "{}.{}.index",
+            std::process::id(),
+            APPLIES.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _removed = RemovedOnDrop(index.clone());
+        self.copy_index(&index)?;
+        run_git(&self.root, Some(&index), &["add", "--update"])?;
         let args = ["apply", "--3way", "--whitespace=nowarn", "-"].map(OsStr::new);
-        match run_git_with(&self.root, Search::Here, None, &args, Some(patch)) {
+        match run_git_with(&self.root, Search::Here, Some(&index), &args, Some(patch)) {
             Ok(_) => Ok(()),
             Err(Error::Git { stderr, .. }) if stderr.contains("with conflicts") => Ok(()),
             Err(error) => Err(error),
@@ -2028,6 +2044,15 @@ enum Search {
     Here,
 }
 
+/// A file deleted when this is dropped, whatever happened meanwhile; one already gone is fine.
+struct RemovedOnDrop(PathBuf);
+
+impl Drop for RemovedOnDrop {
+    fn drop(&mut self) {
+        drop(fs::remove_file(&self.0));
+    }
+}
+
 /// Runs `git` in `dir` with arguments that may be paths, writes `input` to its standard input
 /// when given, and returns what it printed. Without `input` its standard input is empty, so
 /// a command that reads a credential from it fails instead of waiting; with
@@ -2140,6 +2165,16 @@ fn output_of(mut command: Command, args: &[&OsStr], input: Option<&[u8]>) -> Res
 mod tests {
     use super::*;
     use crate::testing::TempDir;
+
+    #[test]
+    fn a_folder_named_like_an_option_is_still_asked_about_as_a_path() {
+        let dir = TempDir::new("repo-ignored-dash");
+        let repo = Repo::init(dir.path()).unwrap();
+        fs::write(dir.path().join(".gitignore"), "-build/\ntarget/\n").unwrap();
+        assert!(repo.is_ignored("-build/"), "not read as an option");
+        assert!(repo.is_ignored("target/"));
+        assert!(!repo.is_ignored("src/"));
+    }
 
     #[test]
     fn the_memory_name_is_the_remote_s_last_segment_as_hippius_mem_reads_it() {

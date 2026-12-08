@@ -111,6 +111,44 @@ fn an_apply_that_does_not_fit_changes_nothing_and_discard_ends_the_thread() {
 }
 
 #[test]
+fn a_three_way_apply_merges_into_unstaged_edits_and_leaves_the_index_alone() {
+    let (repo, site, _nudges, worktree) = written("thread-three-way");
+    // The engineer has staged a file of their own, and changed the thread's line unstaged.
+    repo.write("staged.txt", "staged\n");
+    git_out(&repo.root, &["add", "staged.txt"]);
+    repo.write("a.txt", "mine\n");
+    let index_before = git_out(&repo.root, &["ls-files", "--stage"]);
+
+    let body = serde_json::json!({ "thread": "R1", "threeWay": true }).to_string();
+    let (status, reply) = post(&site, &format!("{THREAD}/apply"), &body);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+
+    // Merged into the unstaged edit, with markers where the two clash.
+    let merged = fs::read_to_string(repo.root.join("a.txt")).unwrap();
+    assert!(
+        merged.contains("<<<<<<<") && merged.contains("mine") && merged.contains("prompt 1"),
+        "{merged}"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.root.join("new.txt")).unwrap(),
+        "new\n"
+    );
+    // The engineer's index is as it was: nothing of the thread staged, their file still staged.
+    assert_eq!(git_out(&repo.root, &["ls-files", "--stage"]), index_before);
+    assert_eq!(
+        git_out(&repo.root, &["diff", "--cached", "--name-only"]),
+        "staged.txt"
+    );
+    // Postil's own index is gone.
+    let apply_dir = PathBuf::from(git_out(&repo.root, &["rev-parse", "--absolute-git-dir"]))
+        .join("postil/apply");
+    let left: Vec<_> = fs::read_dir(&apply_dir).map_or_else(|_| Vec::new(), Iterator::collect);
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(thread(&site, "R1")["state"], "applied");
+    assert!(!worktree.exists());
+}
+
+#[test]
 fn a_worktree_gets_the_ignored_build_folders_cloned_but_not_a_virtual_environment() {
     let repo = TempRepo::new("thread-clones");
     repo.write(".gitignore", "target/\n.venv/\nbuild.log\n");

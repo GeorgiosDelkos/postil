@@ -230,6 +230,17 @@ pub(crate) fn make(repo: &Repo, thread: &Thread) -> Result<Vec<String>> {
         path: parent.to_owned(),
         source,
     })?;
+    // git's record of a worktree here whose folder is gone (a free cut short between moving
+    // the folder and dropping the record) would make git refuse the add: dropped, as `free`
+    // would have.
+    if thread.path.symlink_metadata().is_err()
+        && let Ok(Some(record)) = repo.worktree_record(&thread.path)
+    {
+        fs::remove_dir_all(&record).map_err(|source| Error::WriteWorktree {
+            path: record,
+            source,
+        })?;
+    }
     let checkout = match thread.state {
         State::Evicted => Checkout::Existing {
             branch: &thread.branch,
@@ -540,10 +551,20 @@ pub(crate) fn available_space(repo: &Repo, home: &Path) -> Option<u64> {
 /// As [`all`]. A folder that cannot be freed is not an error: it is kept.
 pub(crate) fn sweep(repo: &Repo, home: &Path) -> Result<()> {
     let home = resolved(home);
-    let Ok(entries) = fs::read_dir(worktrees_dir(repo.root(), &home)) else {
+    // Every `<repo>-<id>` folder, not only this build's: the id hashes the repository's path
+    // with Rust's `DefaultHasher`, which a toolchain update may change, and the folders made
+    // before would never be swept. Another repository of the same name has a folder there
+    // too; its worktrees name no record of this one, and are skipped below.
+    let name = repo_name(repo.root());
+    let Ok(groups) = fs::read_dir(base_for(repo.root(), &home).join("worktrees")) else {
         return Ok(());
     };
-    let folders: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    let folders: Vec<PathBuf> = groups
+        .flatten()
+        .filter(|group| is_repo_folder(&name, &group.file_name()))
+        .filter_map(|group| fs::read_dir(group.path()).ok())
+        .flat_map(|entries| entries.flatten().map(|entry| entry.path()))
+        .collect();
     let named: HashSet<PathBuf> = all(repo)?.iter().map(|t| resolved(&t.path)).collect();
     for path in folders {
         if named.contains(&resolved(&path)) {
@@ -705,15 +726,11 @@ pub(crate) fn check_place(repo: &Repo, home: &Path, thread: &Thread) -> Result<(
     let path = resolved(&thread.path);
     let worktrees = base_for(repo.root(), &resolved(home)).join("worktrees");
     let name = repo_name(repo.root());
-    // `<repo>-` and eight hex digits, so `app` does not take `app-web-1a2b3c4d`.
-    let named = |folder: &std::ffi::OsStr| {
-        folder
-            .to_str()
-            .and_then(|folder| folder.strip_prefix(&format!("{name}-")))
-            .is_some_and(|id| id.len() == 8 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
-    };
     let ours = path.parent().is_some_and(|parent| {
-        parent.parent() == Some(worktrees.as_path()) && parent.file_name().is_some_and(named)
+        parent.parent() == Some(worktrees.as_path())
+            && parent
+                .file_name()
+                .is_some_and(|folder| is_repo_folder(&name, folder))
     });
     if ours {
         Ok(())
@@ -839,6 +856,16 @@ fn worktrees_dir(root: &Path, home: &Path) -> PathBuf {
     )]
     let id = hasher.finish() as u32;
     base.join("worktrees").join(format!("{name}-{id:08x}"))
+}
+
+/// Whether `folder` is a folder of worktrees of a repository named `name`, whatever the id
+/// after it ([`worktrees_dir`]): `<name>-` and eight hex digits, so `app` does not take
+/// `app-web-1a2b3c4d`.
+fn is_repo_folder(name: &str, folder: &std::ffi::OsStr) -> bool {
+    folder
+        .to_str()
+        .and_then(|folder| folder.strip_prefix(name)?.strip_prefix('-'))
+        .is_some_and(|id| id.len() == 8 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 /// The name that starts the folder of the repository at `root`'s worktrees: its folder's,

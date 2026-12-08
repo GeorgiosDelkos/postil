@@ -359,6 +359,45 @@ fn a_record_of_version_1_is_read_and_written_back_as_the_current_version() {
 }
 
 #[test]
+fn a_thread_marked_evicted_whose_worktree_is_still_there_takes_it_back() {
+    let (repo, site, nudges, worktree) = written("room-evict-cut-short");
+    // An eviction cut short after the thread was marked, before its worktree was freed.
+    let file = repo.root.join(".git/postil/threads.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    record["threads"][0]["state"] = "evicted".into();
+    fs::write(&file, record.to_string()).unwrap();
+    fs::write(worktree.join("kept.txt"), "kept\n").unwrap();
+
+    assert_eq!(follow(&site, "R1").0, StatusCode::OK);
+    let run = wait_for_run(&site, &nudges, "R2");
+    assert_eq!(run["status"], "ended", "{run}");
+    assert_eq!(thread(&site, "R1")["state"], "open");
+    assert_eq!(
+        fs::read_to_string(worktree.join("kept.txt")).unwrap(),
+        "kept\n",
+        "the worktree as it was, not made again"
+    );
+}
+
+#[test]
+fn an_evicted_thread_whose_folder_went_but_not_git_s_record_is_made_again() {
+    let (repo, site, nudges, worktree) = written("room-evict-record-left");
+    // A free cut short: the folder moved away, git's (locked) record of it left behind.
+    let file = repo.root.join(".git/postil/threads.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    record["threads"][0]["state"] = "evicted".into();
+    fs::write(&file, record.to_string()).unwrap();
+    fs::remove_dir_all(&worktree).unwrap();
+    assert!(git_out(&repo.root, &["worktree", "list"]).contains("/r1"));
+
+    assert_eq!(follow(&site, "R1").0, StatusCode::OK);
+    let run = wait_for_run(&site, &nudges, "R2");
+    assert_eq!(run["status"], "ended", "{run}");
+    assert!(worktree.is_dir(), "made again");
+    assert_eq!(thread(&site, "R1")["state"], "open");
+}
+
+#[test]
 fn opening_a_project_frees_a_clean_worktree_no_thread_names_and_keeps_one_with_work() {
     let (repo, site, nudges, first) = written("room-sweep");
     send_ended(&site, &nudges, "two", "R2");
@@ -369,6 +408,24 @@ fn opening_a_project_frees_a_clean_worktree_no_thread_names_and_keeps_one_with_w
     let record = repo.root.join(".git/postil/threads.json");
     fs::write(&record, r#"{"version": 2, "threads": []}"#).unwrap();
     drop(site);
+    // The first in a folder of another id, as one made before a toolchain update changed the
+    // hash that names it: swept all the same.
+    let group = first.parent().unwrap();
+    let name = group.file_name().unwrap().to_str().unwrap();
+    let older = group
+        .with_file_name(format!("{}-00000000", &name[..name.len() - 9]))
+        .join("r1");
+    fs::create_dir_all(older.parent().unwrap()).unwrap();
+    // Postil locks its worktrees: moving a locked one takes the force twice.
+    repo.git(&[
+        "worktree",
+        "move",
+        "--force",
+        "--force",
+        first.to_str().unwrap(),
+        older.to_str().unwrap(),
+    ]);
+    let first = older;
 
     let (_site, _nudges) = run_site(&repo, "plain");
 

@@ -909,9 +909,13 @@ Three things end a thread, each one of the engineer's clicks:
   the engineer's git config, piped to `git apply --whitespace=nowarn`. Plain `git apply`
   changes files only and is atomic ("fails the whole patch and does not touch the working
   tree when some of the hunks do not apply", `git help apply`), so a patch that does not fit
-  is refused (409) with the files that clash, and the thread stays open. `--3way` was
-  rejected because it stages its result, and Postil leaves the engineer's index alone
-  (section "The changes view").
+  is refused (409) with the files that clash, and the thread stays open. **3-Way Apply**
+  (`threeWay` on `/api/thread/apply`) merges instead, with `git apply --3way`: a hunk that
+  overlaps the engineer's own edits is merged into them, with conflict markers where the two
+  clash, and the thread ends applied. `--3way` stages what it applies and wants each file to
+  match the index, so it runs through an index of Postil's own, `<git dir>/postil/apply/`: the
+  engineer's, with every tracked change of the working tree added, deleted after. Postil leaves
+  the engineer's index alone (section "The changes view").
 - **Discard** ends the thread with nothing applied.
 - **A merged or closed pull request** (built, `src/run/pull.rs`, `src/github.rs`). Open pull
   request, in the thread's dialog, does not end the thread. It is never automatic: it writes
@@ -1053,14 +1057,17 @@ Built (`src/run/room.rs`).
   because a held thread lock counts as a live run for the cap of 3. The agent this window
   keeps for an evicted thread is stopped; another window's kept agent is not reachable, and
   that window starts a fresh one for the thread's next run. The thread is marked `evicted`,
-  keeping its branch and record. Apply and Discard work on it from the branch, Apply taking
-  the branch's commit when it follows the tip, so a commit the engineer made in the worktree
-  before the eviction is applied too. A follow-up or a review makes its worktree again at the
-  same path from the branch, locked, with fresh clones and a fresh agent told the thread so
-  far; the thread is
-  marked open before git makes it, and evicted again if it cannot be made. The same path,
+  keeping its branch and record, before its worktree is freed (marked open again if the free
+  fails). Apply and Discard work on it from the branch, Apply taking the branch's commit when
+  it follows the tip, so a commit the engineer made in the worktree before the eviction is
+  applied too. A follow-up or a review makes its worktree again at the same path from the
+  branch, locked, with fresh clones and a fresh agent told the thread so far; the thread is
+  marked open once git has made it. A git record of a worktree at that path whose folder is
+  gone (a free cut short) is dropped first, as git would refuse the path. The same path,
   rather than a new one: the old folder is gone by then, and every run log already names that
-  path. If eviction frees too little, the run is refused (`TooManyWorktrees`, `DiskFull`),
+  path. Either order leaves no open thread without a worktree, which a run could not tell from
+  one deleted by hand: a quit between the two steps leaves an evicted thread whose worktree is
+  still there, and its next run takes it back as it is. If eviction frees too little, the run is refused (`TooManyWorktrees`, `DiskFull`),
   naming the free space and the threads it could not evict.
 
 ### Cards and dialogs
@@ -1664,7 +1671,8 @@ Assumed until someone objects:
    Decided 2026-11-24. Rejected: one worktree per note (most notes are sent together), a
    shared `CARGO_TARGET_DIR` (lock waits, overwritten binaries), worktrees inside the
    repository (a `.gitignore` entry, and they would show in the file list), `git apply
-   --3way` (it stages into the engineer's index), and queueing sends beyond the agent cap
+   --3way` on the engineer's index (it stages into it; 3-Way Apply uses an index of Postil's
+   own), and queueing sends beyond the agent cap
    (it would hold the request thread). Pull requests need `gh`, installed and signed in.
 9. **Account quotas with the agents' own sign-in.** The Usage dialog reads the token Claude Code
    already stored (and, until Gemini moved to `agy` on 2026-11-26, the Gemini CLI's), writing it

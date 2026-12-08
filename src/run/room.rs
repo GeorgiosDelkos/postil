@@ -207,15 +207,19 @@ impl Runner {
     }
 
     /// Stops the agent this window keeps in idle `thread`, whose working directory is its
-    /// worktree, moves the worktree into the trash, drops git's record of it, and marks the
-    /// thread evicted, all while the caller holds its lock. Returns the folder in the trash,
-    /// for the caller to delete once the lock is let go. Marked only once freed: a thread
-    /// marked evicted whose worktree is still there could not be made again.
+    /// worktree, marks the thread evicted, then moves the worktree into the trash and drops
+    /// git's record of it, all while the caller holds its lock. Returns the folder in the
+    /// trash, for the caller to delete once the lock is let go.
+    ///
+    /// Marked first: a quit or a failure between the two leaves a thread marked evicted whose
+    /// worktree is still there, which its next run takes back as it is
+    /// ([`Runner::open_thread`]). The other order would leave an open thread with no worktree,
+    /// which its next run could not tell from one deleted by hand, with work never committed.
     ///
     /// # Errors
     ///
-    /// As [`thread::free`], the thread then left open, and as [`thread::update`], the thread
-    /// then open with its worktree gone, which its next run says.
+    /// As [`thread::update`], nothing then freed, and as [`thread::free`], the thread then
+    /// marked open again.
     fn evict(&self, home: &Path, thread: &Thread) -> Result<Option<Trashed>> {
         let released = self
             .slots()
@@ -224,11 +228,14 @@ impl Runner {
             .map_or(Held::None, |mut slot| slot.release());
         // Dropping the agent waits for its process, so after the slots' lock.
         drop(released);
-        let trashed = thread::free(&self.repo, home, thread)?;
         thread::update(&self.repo, &thread.id, |stored| {
             stored.state = State::Evicted;
         })?;
-        Ok(trashed)
+        thread::free(&self.repo, home, thread).inspect_err(|_| {
+            drop(thread::update(&self.repo, &thread.id, |stored| {
+                stored.state = State::Open;
+            }));
+        })
     }
 
     /// [`MAX_WORKTREES`], or what a test set.
