@@ -3119,7 +3119,7 @@ impl Site {
             "/api/pr/merge" => match *method {
                 Method::POST => json_or_error(self.pr_merge_direct(body)),
                 _ => not_allowed(
-                    "POST {\"target\": \"<pr-url-or-number>\", \"method\"?: \"squash\"}",
+                    "POST {\"target\": \"<pr-url-or-number>\", \"method\"?: \"squash\", \"headOid\"?: \"...\"}",
                 ),
             },
             "/api/pr/diff" => match *method {
@@ -3365,6 +3365,9 @@ impl Site {
             method: crate::github::MergeMethod,
             #[serde(default)]
             repo: Option<String>,
+            /// The head the caller saw: the merge is refused if the pull request moved on.
+            #[serde(default)]
+            head_oid: Option<String>,
         }
         let request: PrMergeBody = parse_body(body, Error::BadRequest)?;
         let target = request.target.trim();
@@ -3379,7 +3382,12 @@ impl Site {
         };
         let search_path = self.agents.wait();
         let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
-        crate::github::pr_merge(&gh, &repo_root, &search_path, target, request.method)?;
+        let merge = crate::github::PrMerge {
+            url: target,
+            method: request.method,
+            head: request.head_oid.as_deref(),
+        };
+        crate::github::pr_merge(&gh, &repo_root, &search_path, &merge)?;
         Ok(to_json(&serde_json::json!({ "ok": true })))
     }
 

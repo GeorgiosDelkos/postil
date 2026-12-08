@@ -1798,7 +1798,9 @@ export function runsView({
               else extras.selectedComments.delete(c.id);
             },
           });
-          const where = c.path ? `${c.path}${c.line ? `:${c.line}` : ""}` : "General";
+          const where = c.path
+            ? `${c.path}${c.line ? `:${c.line}` : ""}${c.outdated ? " (outdated)" : ""}`
+            : "General";
           const infoEl = el("div", "proposal-text");
           infoEl.append(
             el("div", "proposal-title", `@${c.author || "reviewer"} · ${where}`),

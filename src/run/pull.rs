@@ -507,7 +507,14 @@ impl Runner {
         let thread_id = id.to_owned();
         self.spawn_pull_work(id, move |search_path| {
             let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
-            github::pr_merge(&program, runner.repo.root(), search_path, &pull.url, method)?;
+            // The head as Postil last pushed it: commits pushed by someone else since are
+            // not merged without the engineer seeing them.
+            let merge = github::PrMerge {
+                url: &pull.url,
+                method,
+                head: pull.last_pushed.as_deref(),
+            };
+            github::pr_merge(&program, runner.repo.root(), search_path, &merge)?;
             thread::update(&runner.repo, &thread_id, |stored| {
                 if let Some(pr) = &mut stored.pull_request {
                     pr.state = PullState::Merged;
@@ -656,6 +663,9 @@ impl Runner {
         let mut prompt = String::from(ADDRESS_COMMENTS_OPENER);
         for (idx, c) in comments.iter().enumerate() {
             let loc = match (&c.path, c.line) {
+                (Some(path), Some(line)) if c.outdated => {
+                    format!(" ({path}:{line} of an older version of the file)")
+                }
                 (Some(path), Some(line)) => format!(" ({path}:{line})"),
                 (Some(path), None) => format!(" ({path})"),
                 _ => String::new(),
