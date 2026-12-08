@@ -540,6 +540,33 @@ test("a thread's older read that answers after a newer one is dropped", async (t
   assert.equal(store.thread("R1")?.state, "ended", "the older answer did not replace it");
 });
 
+test("a thread's read from before it changed here is dropped, though none was asked since", async (t) => {
+  // Each read is held until released, so it answers after what follows it here.
+  const held = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (init?.method === "POST") return new Response("{}");
+    if (url.startsWith("api/runs")) return new Response(JSON.stringify({ runs: [] }));
+    if (!url.startsWith("api/thread")) return new Response("null");
+    await new Promise((resolve) => held.push(resolve));
+    return new Response(JSON.stringify({ id: "R1", state: "open" }));
+  });
+  const { store } = quietStore();
+  store.thread("R1");
+  await settle();
+  // Applied while that read, started before, is on its way: what it answers is older.
+  assert.equal(await store.endThread("R1", "apply"), true);
+  held.shift()();
+  await settle();
+  assert.equal(store.thread("R1"), undefined, "read again, not the older answer");
+  assert.equal(held.length, 1);
+
+  // The same for every thread at once, as a run's end changes its thread.
+  store.forget();
+  held.shift()();
+  await settle();
+  assert.equal(store.thread("R1"), undefined);
+});
+
 test("ending a thread or opening its pull request says whether it was taken", async (t) => {
   const { posts } = fakeServer(t, { failing: new Set(["api/thread/discard"]) });
   const { store, errors } = quietStore();

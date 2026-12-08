@@ -428,7 +428,8 @@ impl AutopilotManager {
     }
 
     /// Enqueues a deferred Autopilot plan (deduplicated by `(repo, kind, number, revision, rule)`
-    /// and bounded to [`MAX_PENDING_ENTRIES`]) so it retries once a slot or quota frees up.
+    /// and bounded to [`MAX_PENDING_ENTRIES`]) so it retries once a slot or quota frees up, or
+    /// once Autopilot is resumed if it was queued while paused.
     pub(crate) fn enqueue_pending(&self, item: HubItem, plan: AutopilotPlan) {
         let mut state = lock(&self.state);
         let duplicate = state.pending.iter().any(|p| {

@@ -1496,9 +1496,10 @@ impl Site {
         }
     }
 
-    /// Retries any previously deferred Autopilot plans (`DeferredConcurrency` / `DeferredQuota`)
-    /// now that a concurrency slot or quota window may have freed up. Returns whether plans
-    /// still wait and Autopilot is on to retry them.
+    /// Retries the queued Autopilot plans: those deferred for a slot or the quota
+    /// (`DeferredConcurrency` / `DeferredQuota`), now that one may have freed up, and those a
+    /// rule matched while Autopilot was paused. Nothing is retried while it is off or paused.
+    /// Returns whether plans still wait and Autopilot is on to retry them.
     pub(crate) fn drain_pending_autopilot(&self) -> bool {
         // A queued CI fix's signed-in user, asked before the lock (see
         // `process_autopilot_events`): the retry below then reads it from the cache.
