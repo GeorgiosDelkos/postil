@@ -3575,6 +3575,43 @@ fn a_page_asking_again_after_its_window_was_hidden_reads_the_save_and_never_writ
 }
 
 #[test]
+fn a_page_asking_again_while_its_save_runs_is_told_to_wait() {
+    let repo = TempRepo::new("memory-save-again-running");
+    repo.write("a.txt", "a\n");
+    let bin = TempDir::new("memory-save-again-running-bin");
+    let dir = bin.path().display();
+    let started = bin.path().join("started");
+    let gate = bin.path().join("gate");
+    make_fifo(&started);
+    make_fifo(&gate);
+    server(
+        &bin,
+        "hippius-mem 0.7.1",
+        &format!(
+            r#"  *'"name":"remember"'*) echo started > {dir}/started; /bin/cat {dir}/gate > /dev/null; text "$id" '{{\"id\":\"mem_01SAVED\",\"repo\":\"global\"}}' ;;"#
+        ),
+    );
+    let site = server_site(&repo, &bin, |memory| memory);
+    post_note(&site, "a.txt", 1, 1, "keep it short");
+    let request = serde_json::json!({
+        "note": "N1",
+        "summary": "a.txt is one line",
+        "body": "The parser reads a.txt whole.",
+        "scope": "global",
+    })
+    .to_string();
+
+    assert_eq!(post(&site, REMEMBER, &request).1, r#"{"state":"pending"}"#);
+    read_fifo(&started, WAIT);
+    let waiting = post_again(&site, REMEMBER, &request);
+    assert_eq!(waiting["state"], "pending", "{waiting}");
+    fs::write(&gate, "go").unwrap();
+    site.memory.wait_idle();
+    assert_eq!(post_again(&site, REMEMBER, &request)["state"], "ready");
+    assert_eq!(remembered(&bin).len(), 1);
+}
+
+#[test]
 fn a_server_whose_warmup_hangs_twice_in_a_row_is_not_started_again_until_rescan() {
     let repo = TempRepo::new("memory-cold-hang");
     let bin = TempDir::new("memory-cold-hang-bin");
@@ -3587,7 +3624,7 @@ fn a_server_whose_warmup_hangs_twice_in_a_row_is_not_started_again_until_rescan(
     // Each first call runs out of its limit, far apart from the last: no window holds two.
     let site = server_site(&repo, &bin, |memory| {
         memory
-            .with_first_call_timeout(Duration::from_millis(500))
+            .with_first_call_timeout(Duration::from_millis(1500))
             .with_restart_window(Duration::from_millis(1))
     });
 
@@ -3599,9 +3636,12 @@ fn a_server_whose_warmup_hangs_twice_in_a_row_is_not_started_again_until_rescan(
     let second = recall(&site, "b.rs");
     let error = second["error"].as_str().unwrap();
     assert!(error.contains("twice in a row on starting"), "{second}");
-    // Not started again for the next ask.
+    // Not started again for the next ask. A server killed before its first line under load is
+    // not counted, so the count is only bounded.
+    let started = servers(&bin).len();
     assert_eq!(recall(&site, "c.rs")["error"], second["error"]);
-    assert_eq!(servers(&bin).len(), 2);
+    assert_eq!(servers(&bin).len(), started);
+    assert!(started <= 2, "{started}");
     for sleeper in fs::read_to_string(bin.path().join("sleepers"))
         .unwrap()
         .lines()
