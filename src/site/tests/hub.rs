@@ -735,6 +735,40 @@ fn a_ci_fix_waits_while_the_signed_in_user_is_unknown_and_is_skipped_once_it_is_
     assert_eq!(view["entries"][0]["outcome"], "skippedNotMyPr", "{view}");
 }
 
+/// An event a rule takes up while Autopilot is paused is queued, not lost: nothing launches
+/// while paused, and resuming launches it, checked again as any queued plan is.
+#[test]
+fn an_event_while_autopilot_is_paused_is_queued_and_launched_once_resumed() {
+    let repo = TempRepo::new("autopilot-paused-queue");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    enable_autopilot(&site, &[]);
+    let path = repo.root.to_string_lossy().into_owned();
+    let issue = sample_auto_issue(&path, 5, "Fix the typo");
+    site.hub.seed_snapshot(&path, vec![issue.clone()]);
+
+    pause_autopilot(&site, true);
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-5", &issue)],
+        std::slice::from_ref(&issue),
+    );
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pendingCount"], 1, "{view}");
+    assert_eq!(view["entries"], serde_json::json!([]), "nothing launched");
+    assert!(
+        !site.drain_pending_autopilot(),
+        "a retry while paused waits"
+    );
+    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 1);
+
+    pause_autopilot(&site, false);
+    site.drain_pending_autopilot();
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pendingCount"], 0, "{view}");
+    assert_eq!(view["entries"][0]["outcome"], "launched", "{view}");
+    wait_until_completed(&site.runner_for_repo(&repo.root).unwrap(), 5);
+}
+
 #[test]
 fn a_queued_plan_whose_item_is_past_the_end_of_a_full_list_still_launches() {
     let repo = TempRepo::new("autopilot-past-the-end");

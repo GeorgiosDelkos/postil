@@ -1401,7 +1401,7 @@ impl Site {
         }
         let settings = self.current_settings();
         let ap = settings.autopilot();
-        if !ap.enabled || self.autopilot.is_paused() || events.is_empty() {
+        if !ap.enabled || events.is_empty() {
             return;
         }
         let gh_user = self.ask_gh_before_launching(events, items, ap);
@@ -1409,9 +1409,12 @@ impl Site {
             .autopilot_lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if self.is_closing() || self.autopilot.is_paused() {
+        if self.is_closing() {
             return;
         }
+        // Paused, what a rule would launch is queued, to be checked again and launched once
+        // Autopilot is resumed (`drain_pending_autopilot`), not lost.
+        let paused = self.autopilot.is_paused();
         let max_concurrent = usize::from(ap.max_concurrent_pipelines.clamp(1, 4));
         let (mut total_active, mut active_repos) = self.active_pipeline_counts();
         let mut changed = false;
@@ -1458,6 +1461,10 @@ impl Site {
                             pipeline_id: None,
                         },
                     );
+                    self.autopilot.enqueue_pending(item.clone(), plan);
+                    changed = true;
+                }
+                RuleMatch::Launch(plan) if paused => {
                     self.autopilot.enqueue_pending(item.clone(), plan);
                     changed = true;
                 }
