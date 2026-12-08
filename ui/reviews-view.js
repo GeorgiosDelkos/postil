@@ -1341,8 +1341,13 @@ export function reviewsView({
       // The saved manual diff comments go with the review though the diff was never opened.
       // Not read, the review is not posted: it would go without them.
       const res = await fetch(`api/pr/draft-comments?number=${encodeURIComponent(pr.number)}`);
-      diffState.draftComments = await savedDraftComments(res);
-      diffState.draftsLoaded = true;
+      const saved = await savedDraftComments(res);
+      // The diff, opened meanwhile, may have read them first and had one added since: that
+      // list is the newer one.
+      if (!diffState.draftsLoaded) {
+        diffState.draftComments = saved;
+        diffState.draftsLoaded = true;
+      }
     }
     // Each with the commit it was written on: the server puts one written on another commit
     // than the review's in its body (src/github.rs, `partition_comments`).

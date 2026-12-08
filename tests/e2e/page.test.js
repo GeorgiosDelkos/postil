@@ -3335,6 +3335,58 @@ const GATE = {
   findings: [],
 };
 
+test("a follow-up typed on a pipeline outlives its thread being read again, and holds a quit", async (t) => {
+  const { page, api } = await openProject(t);
+  const note = await addNote(api, "Rename two.");
+  const done = {
+    ...GATE,
+    id: "R90",
+    title: "Tidy the slot lock",
+    humanGate: false,
+    status: "completed",
+    currentStage: 2,
+    stages: [
+      { kind: "plan", status: "completed", runId: "R90" },
+      { kind: "planJudge", status: "completed", runId: "R91" },
+    ],
+  };
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [done] }));
+  // The first read answers; those after it are held, as a read again after a run's change is
+  // while it runs.
+  const open = { state: "open", mode: "write", branch: "postil/R90", tip: "abc" };
+  const held = [];
+  await page.route(/api\/thread\?id=R90/, (route) =>
+    held.push(route) === 1 ? route.fulfill({ json: open }) : undefined,
+  );
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.evaluate(() => {
+    window.posted = [];
+    window.ipc.postMessage = (message) => window.posted.push(message);
+  });
+  await page.locator("#toggle-runs").click();
+  const view = page.locator("#runs-view");
+  await view.getByText("Tidy the slot lock").first().click();
+  const box = view.locator(".runs-followup-input");
+  await box.fill("Also rename the guard.");
+
+  // A run starts: every thread is read again, and this one's read is held.
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  for (let tries = 0; held.length < 2 && tries < 100; tries += 1) {
+    await page.evaluate(() => window.postil.runChanged());
+    await page.waitForTimeout(50);
+  }
+  assert.ok(held.length >= 2, "the thread was read again");
+  // Its record not known meanwhile, the draft is kept: a quit is still held.
+  await page.evaluate(() => window.postil.menu("quit"));
+  await page.getByText("Send or clear your draft in Runs before quitting.").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.posted), []);
+
+  await Promise.all(held.slice(1).map((route) => route.fulfill({ json: open })));
+  await box.waitFor();
+  assert.equal(await box.inputValue(), "Also rename the guard.");
+});
+
 test("a Plan Gate approved with instructions sends them, and its box no longer holds a quit", async (t) => {
   const { page } = await openProject(t, "plain");
   let pipeline = GATE;

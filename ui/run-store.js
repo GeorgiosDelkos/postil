@@ -240,7 +240,9 @@ export function runStore({ render, onChange, onLoaded, onError }) {
 
   // Reads the latest run, and what changed with it. A sync asked for while one runs makes it
   // read again when it ends, and resolves after that read, so a caller that awaits it acts on
-  // what the server says now.
+  // what the server says now. A read that fails resolves it too, not to leave the caller
+  // waiting on a server that may stay down: the failure is told (`onError`), the read tried
+  // again later, and what it then reads drawn (`onChange`).
   function sync() {
     if (fetching) {
       again = true;
