@@ -45,6 +45,24 @@ fn a_file_over_the_read_limit_is_refused_with_its_size_and_one_at_it_is_shown() 
     );
 }
 
+/// A named pipe would hold the read until something wrote to it, and the page worker with it.
+#[test]
+fn a_named_pipe_is_refused_without_waiting_for_a_writer() {
+    let repo = TempRepo::new("fifo");
+    let site = repo.site();
+    let made = std::process::Command::new("mkfifo")
+        .arg(repo.root.join("pipe"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    std::os::unix::fs::symlink("pipe", repo.root.join("to-pipe")).unwrap();
+    for path in ["pipe", "to-pipe"] {
+        let (status, body) = get(&site, &format!("postil://localhost/api/file?path={path}"));
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{path}: {body}");
+        assert!(body.contains(path), "{body}");
+    }
+}
+
 #[test]
 fn file_outside_the_repository_is_refused() {
     let repo = TempRepo::new("outside");
@@ -55,6 +73,10 @@ fn file_outside_the_repository_is_refused() {
         "src%2F..%2F..%2Fsecret",
         "%2Fetc%2Fpasswd",
         "",
+        // git's own files: a remote's address may hold a token.
+        ".git%2Fconfig",
+        ".GIT%2Fconfig",
+        "sub%2F.git%2Fconfig",
     ] {
         let (status, body) = get(&site, &format!("postil://localhost/api/file?path={path}"));
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
@@ -67,8 +89,19 @@ fn missing_file_and_missing_parameter_are_errors_with_a_message() {
     let site = repo.site();
 
     let (status, body) = get(&site, "postil://localhost/api/file?path=nope.rs");
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(body.contains("nope.rs"), "{body}");
+
+    // There, but not text to show: a folder, a file that is not UTF-8.
+    repo.write("src/a.rs", "fn a() {}\n");
+    fs::write(repo.root.join("bytes.bin"), [0xff, 0xfe, 0x00]).unwrap();
+    for path in ["src", "bytes.bin"] {
+        let (status, body) = get(&site, &format!("postil://localhost/api/file?path={path}"));
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{path}: {body}");
+    }
+    // A path the system cannot take as written.
+    let (status, body) = get(&site, "postil://localhost/api/file?path=a%00b");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 
     let (status, _) = get(&site, "postil://localhost/api/file");
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -313,6 +346,8 @@ fn open_in_editor_hands_a_file_of_the_repository_to_the_editor_and_nothing_outsi
         ("missing.rs", "file not found"),
         ("src", "not a regular file"),
         ("link.txt", "path escapes repository"),
+        (".git/config", "invalid repo path"),
+        ("sub/.Git/config", "invalid repo path"),
     ] {
         let (status, body) = open(serde_json::json!({ "path": path }));
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");

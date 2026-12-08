@@ -27,7 +27,8 @@ pub enum Error {
         /// What `git` wrote to standard error.
         stderr: String,
     },
-    /// The page asked for a path that is not a plain relative path inside the repository.
+    /// The page asked for a path that is not a plain relative path inside the repository, or
+    /// one in git's own `.git`.
     OutsideRepository {
         /// The path as the page sent it.
         path: String,

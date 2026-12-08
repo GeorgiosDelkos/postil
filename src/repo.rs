@@ -116,7 +116,7 @@ const MAX_SEARCH_MATCHES: usize = 200;
 /// read (the system's regex library, or PCRE's "command line, '…'") or a path it refuses,
 /// rather than the repository (a corrupt or locked index, a missing object).
 fn names_the_query(stderr: &str) -> bool {
-    const ABOUT_THE_QUERY: [&str; 12] = [
+    const ABOUT_THE_QUERY: [&str; 13] = [
         "command line",
         "expression",
         "repetition",
@@ -129,6 +129,8 @@ fn names_the_query(stderr: &str) -> bool {
         "regex",
         "unmatched",
         "pathspec",
+        // A path filter that climbs out: "'../x' is outside repository at …".
+        "outside repository",
     ];
     let said = stderr.to_ascii_lowercase();
     ABOUT_THE_QUERY.iter().any(|word| said.contains(word))
@@ -1529,16 +1531,23 @@ impl Repo {
         } else {
             &["diff", "--no-ext-diff", "--no-color"]
         };
-        let diff = git(&self.root, args)?;
-        let size = diff.len() as u64;
-        if size > MAX_READ {
+        // Read up to the limit only: a diff of a large rewritten file is not held whole.
+        let Some(read) = git_capped(&self.root, args)? else {
             return Err(Error::BadRequest(format!(
-                "the working tree's diff is {} MB, over the {} MB limit: open the changed \
-                 files one by one",
-                size.div_ceil(1_000_000),
+                "the working tree's diff is over the {} MB limit: open the changed files one \
+                 by one",
                 MAX_READ / 1_000_000
             )));
-        }
+        };
+        let diff = read
+            .and_then(|bytes| {
+                String::from_utf8(bytes)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+            })
+            .map_err(|source| Error::Git {
+                command: args.join(" "),
+                stderr: format!("its output could not be read: {source}"),
+            })?;
         Ok(diff)
     }
 
@@ -1594,6 +1603,18 @@ impl Repo {
         file: &str,
     ) -> Result<(String, Option<(SystemTime, u64)>)> {
         let path = self.inside(file)?;
+        // A named pipe (or a link to one) would hold the open until something writes to it,
+        // and the page worker with it: only a file or a folder (refused as one below) is
+        // opened. A device or socket is no text to show either.
+        if let Ok(meta) = fs::metadata(&path)
+            && !meta.is_file()
+            && !meta.is_dir()
+        {
+            return Err(Error::Read {
+                path,
+                source: io::Error::new(io::ErrorKind::InvalidData, "not a regular file"),
+            });
+        }
         let opened = File::open(&path).map_err(|source| Error::Read {
             path: path.clone(),
             source,
@@ -1662,41 +1683,18 @@ impl Repo {
         check_object_id("commit", commit)?;
         let path = self.inside(file)?;
         let object = format!("{commit}:{file}");
-        let args = ["show", "--no-color", "--no-textconv", object.as_str()].map(OsStr::new);
-        let mut child = git_command(&self.root, Search::Here)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(Error::SpawnGit)?;
-        // At most one byte past the limit is read, as `Repo::read` reads a file, so a large
-        // blob is refused without holding it. git's error output is a line or two, which the
-        // pipe holds while stdout is read.
-        let stdout = child.stdout.take().expect("stdout is piped above");
-        let mut bytes = Vec::new();
-        let read = stdout.take(MAX_READ + 1).read_to_end(&mut bytes);
-        if bytes.len() as u64 > MAX_READ {
-            // git is still writing the rest: stopped, as nothing more of it is read. Its exit
-            // status says nothing once it is killed.
-            drop(child.kill());
-            drop(child.wait());
+        let args = ["show", "--no-color", "--no-textconv", object.as_str()];
+        let Some(read) = git_capped(&self.root, &args)? else {
             // The blob's size is not read: one past the limit is the floor, as for `read`.
             return Err(Error::FileTooLarge {
                 path,
                 bytes: MAX_READ + 1,
             });
-        }
-        let output = child.wait_with_output().map_err(Error::SpawnGit)?;
-        if !output.status.success() {
-            return Err(Error::Git {
-                command: args.map(OsStr::to_string_lossy).join(" "),
-                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-            });
-        }
-        if let Err(source) = read {
-            return Err(Error::Read { path, source });
-        }
+        };
+        let bytes = read.map_err(|source| Error::Read {
+            path: path.clone(),
+            source,
+        })?;
         String::from_utf8(bytes).map_err(|error| Error::Read {
             path,
             source: io::Error::new(io::ErrorKind::InvalidData, error.utf8_error()),
@@ -1854,12 +1852,17 @@ impl Repo {
     /// The path comes from the page. It must be written as git writes paths: names joined by
     /// single `/`, none of them `.` or `..`, with no leading or trailing `/`. So it cannot
     /// climb above the root or be absolute, and each file or folder has one spelling, the one
-    /// a note stores and a prompt shows.
+    /// a note stores and a prompt shows. No name is `.git` in any case (the file system is
+    /// not case-sensitive): git's own files, such as a remote's address with its token in
+    /// `.git/config`, are no part of the repository's files.
     pub(crate) fn inside(&self, file: &str) -> Result<PathBuf> {
         let plain = !file.is_empty()
-            && file
-                .split('/')
-                .all(|name| !name.is_empty() && name != "." && name != "..");
+            && file.split('/').all(|name| {
+                !name.is_empty()
+                    && name != "."
+                    && name != ".."
+                    && !name.eq_ignore_ascii_case(".git")
+            });
         if !plain {
             return Err(Error::OutsideRepository {
                 path: file.to_owned(),
@@ -1965,6 +1968,39 @@ fn check_object_id(kind: &str, id: &str) -> Result<()> {
 }
 
 /// Runs `git` in `dir` and returns what it printed.
+/// Runs git with `args` in `dir`, reading at most [`MAX_READ`] bytes of its output: `None`
+/// when it wrote more (git is then stopped), else the bytes it wrote, or the error reading them.
+/// git's own errors are [`Error::Git`].
+fn git_capped(dir: &Path, args: &[&str]) -> Result<Option<io::Result<Vec<u8>>>> {
+    let mut child = git_command(dir, Search::Here)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(Error::SpawnGit)?;
+    // At most one byte past the limit is read, as `Repo::read` reads a file. git's error
+    // output is a line or two, which the pipe holds while stdout is read.
+    let stdout = child.stdout.take().expect("stdout is piped above");
+    let mut bytes = Vec::new();
+    let read = stdout.take(MAX_READ + 1).read_to_end(&mut bytes);
+    if bytes.len() as u64 > MAX_READ {
+        // git is still writing the rest: stopped, as nothing more of it is read. Its exit
+        // status says nothing once it is killed.
+        drop(child.kill());
+        drop(child.wait());
+        return Ok(None);
+    }
+    let output = child.wait_with_output().map_err(Error::SpawnGit)?;
+    if !output.status.success() {
+        return Err(Error::Git {
+            command: args.join(" "),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        });
+    }
+    Ok(Some(read.map(|_| bytes)))
+}
+
 fn git(dir: &Path, args: &[&str]) -> Result<String> {
     run_git(dir, None, args)
 }

@@ -391,6 +391,12 @@ The app runs the `git` binary. No libgit2, no gitoxide.
   (`GIT_INDEX_FILE`). This captures the whole working tree, untracked files included, as one tree
   hash, and touches neither the real index nor the working tree.
 - Changes after a run: the same snapshot again, then `git diff <before> <after>`.
+- Reading a file the page names: a path written as git writes it (no `.` or `..`, not
+  absolute) and with no name `.git` in any case, so git's own files (a remote's address with its
+  token, in `.git/config`) stay out; a named pipe, device or socket is refused before it is
+  opened, as a pipe would hold the page worker until something wrote to it. At most 20 MB is
+  read, of a file or of the working tree's diff. A missing file answers 404; a folder or a file
+  that is not UTF-8, 422.
 
 No file watcher. The open file is re-read when a tool call that names it completes, when a run
 ends, and when the window regains focus.
