@@ -1881,7 +1881,8 @@ impl Repo {
     /// climb above the root or be absolute, and each file or folder has one spelling, the one
     /// a note stores and a prompt shows. No name is `.git` in any case (the file system is
     /// not case-sensitive): git's own files, such as a remote's address with its token in
-    /// `.git/config`, are no part of the repository's files.
+    /// `.git/config`, are no part of the repository's files. Nor is a link that resolves into
+    /// them, though other links are followed wherever they point.
     pub(crate) fn inside(&self, file: &str) -> Result<PathBuf> {
         let plain = !file.is_empty()
             && file.split('/').all(|name| {
@@ -1895,7 +1896,25 @@ impl Repo {
                 path: file.to_owned(),
             });
         }
-        Ok(self.root.join(file))
+        let full = self.root.join(file);
+        // A link may lead into git's own files all the same (`x -> .git`, committed in a
+        // clone). Only a path whose real place differs from its name is looked into further.
+        if let Ok(real) = fs::canonicalize(&full)
+            && real != full
+            && self.is_git_files(&real)
+        {
+            return Err(Error::OutsideRepository {
+                path: file.to_owned(),
+            });
+        }
+        Ok(full)
+    }
+
+    /// Whether `real`, a resolved path, is in this working tree's git directory or the one
+    /// every worktree shares.
+    fn is_git_files(&self, real: &Path) -> bool {
+        let under = |dir: &Path| fs::canonicalize(dir).is_ok_and(|dir| real.starts_with(dir));
+        under(&self.git_dir) || self.common_dir().is_ok_and(under)
     }
 }
 
