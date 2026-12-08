@@ -1270,15 +1270,11 @@ impl HubManager {
         item.memories_checked = memories_checked;
 
         // The file's lock only when the list is to change (the repository to be selected): it
-        // may wait, as long as another window holds it, and making an issue need not. Taken
-        // first, as nothing else is held meanwhile. Found to be needed only once the list is
-        // read again under the other locks (another window unselected the repository), it is
-        // taken and the list read again: a save without it could undo the other's change.
-        self.follow_file();
-        let mut needs_select = lock(&self.inner)
-            .repos
-            .iter()
-            .any(|r| r.path == key_used && !r.selected);
+        // may wait as long as another window holds it, and making an issue need not. Whether
+        // it must is known only once the list is read again under the other locks; then they
+        // are let go, the file's lock taken first, as the lock order has it, and all done
+        // again under it: a save without it could undo the other window's change.
+        let mut needs_select = false;
         let (held, writing, to_save, added) = loop {
             let held = if needs_select { self.lock_file() } else { None };
             let writing = lock(&self.cache_writes);
