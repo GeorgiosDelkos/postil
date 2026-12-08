@@ -162,8 +162,9 @@ impl RunUsage {
     }
 
     /// Latest known cumulative session cost for a follow-up that reuses this session. When
-    /// only per-turn costs (`direct_cost`) were reported, advances `cost_baseline` by this
-    /// turn's cost so a later `usage_update` on the same session cannot count it again.
+    /// only per-turn costs (`direct_cost`) were reported, `cost_baseline` plus this turn's
+    /// cost: the follow-up takes it as its baseline, so a later `usage_update` on the same
+    /// session cannot count this turn again. Changes nothing.
     fn session_cost(&self) -> Option<UsageCost> {
         if let Some(cost) = &self.cost {
             return Some(cost.clone());
@@ -785,7 +786,8 @@ impl Run {
                     state.entries.push(entry);
                 }
                 // A torn last line, or a newer build's entry kind: the rest of the run is still
-                // worth showing.
+                // worth showing. A line another window is writing reads as torn until it ends,
+                // which its next read shows.
                 Err(error) => {
                     state.problem.get_or_insert_with(|| {
                         format!(
@@ -1148,7 +1150,8 @@ impl RunState {
     /// call's whole output with every update, and kept, an execute call that streams would
     /// hold each copy in memory, in the log and in the page's view: each up to
     /// [`MAX_OUTPUT`], and different each time while its output grows. The update that ends
-    /// the call keeps its output, so the call ends showing all of it that the log keeps.
+    /// the call keeps its output, or, with none, is given the newest one left out, so the call
+    /// ends showing its last output as far as the log keeps it.
     fn without_repeated_output(&mut self, mut entry: Entry) -> Entry {
         let digest = |output: &[Output]| {
             use std::hash::{Hash as _, Hasher as _};
@@ -1171,9 +1174,12 @@ impl RunState {
         };
         match &mut entry {
             Entry::Tool { id, output, .. } => {
+                // Sent again for a call already shown: its output counts toward the same bound.
+                let before = self.outputs.get(id).map_or(0, |recorded| recorded.bytes);
                 let recorded = Recorded {
                     digest: Some(digest(output)),
-                    bytes: size(output),
+                    bytes: before.saturating_add(size(output)),
+                    held: None,
                 };
                 self.outputs.insert(id.clone(), recorded);
             }
@@ -1190,11 +1196,25 @@ impl RunState {
                     Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
                 );
                 let recorded = self.outputs.entry(id.clone()).or_default();
-                if recorded.digest == Some(new) || (!ends && recorded.bytes >= MAX_CALL_OUTPUT) {
+                if recorded.digest == Some(new) {
                     *output = None;
+                    recorded.held = None;
+                } else if !ends && recorded.bytes >= MAX_CALL_OUTPUT {
+                    recorded.held = output.take();
                 } else {
                     recorded.digest = Some(new);
                     recorded.bytes = recorded.bytes.saturating_add(size(shown));
+                    recorded.held = None;
+                }
+            }
+            Entry::ToolUpdate {
+                id,
+                output: output @ None,
+                status: Some(ToolCallStatus::Completed | ToolCallStatus::Failed),
+                ..
+            } => {
+                if let Some(held) = self.outputs.get_mut(id).and_then(|r| r.held.take()) {
+                    *output = Some(held);
                 }
             }
             _ => {}
@@ -1913,12 +1933,14 @@ const MAX_OUTPUT: usize = 64 * 1024;
 /// ([`RunState::without_repeated_output`]): sixteen updates at [`MAX_OUTPUT`].
 const MAX_CALL_OUTPUT: usize = 16 * MAX_OUTPUT;
 
-/// A tool call's output as last recorded: its digest, and the bytes of output the call has
-/// recorded in all.
+/// A tool call's output as last recorded: its digest, the bytes of output the call has
+/// recorded in all, and the newest output left out past [`MAX_CALL_OUTPUT`], which the update
+/// that ends the call is given when it carries none.
 #[derive(Default)]
 struct Recorded {
     digest: Option<u64>,
     bytes: usize,
+    held: Option<Vec<Output>>,
 }
 
 /// `text` cut to [`MAX_OUTPUT`] bytes on a character boundary, with a note of its length.
@@ -2607,6 +2629,38 @@ mod tests {
             "{}",
             &text[text.len() - 64..]
         );
+    }
+
+    /// A call past [`MAX_CALL_OUTPUT`] that ends with its status alone ends showing its last
+    /// output, not the one it had at the bound.
+    #[test]
+    fn a_call_past_the_bound_that_ends_with_no_output_shows_its_last() {
+        let temp = crate::testing::TempDir::new("run-bound-status-end");
+        let run = create(&runs_in(&temp), "p");
+        let root = temp.path();
+        let update = |json: serde_json::Value| {
+            let update: SessionUpdate = serde_json::from_value(json).unwrap();
+            run.record_event(Event::Update(update), None, None, root);
+        };
+        let text = |text: &str| serde_json::json!([{ "type": "content", "content": { "type": "text", "text": text } }]);
+        update(serde_json::json!({
+            "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run", "kind": "execute",
+        }));
+        for round in 0..40 {
+            let shown = format!("round {round} {}", "x".repeat(MAX_OUTPUT / 2));
+            update(serde_json::json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "t1", "content": text(&shown),
+            }));
+        }
+        update(serde_json::json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed",
+        }));
+        let state = run.state();
+        let calls = state.tool_calls();
+        let [Output::Text { text }] = calls[0].1 else {
+            panic!("{:?}", calls[0].1);
+        };
+        assert!(text.starts_with("round 39 "), "{}", &text[..16]);
     }
 
     /// As for text, so for an edit's diff whose sides grow: counted by both sides and the

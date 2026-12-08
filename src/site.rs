@@ -3395,11 +3395,10 @@ impl Site {
             .and_then(|p| Some((p.head_oid?, p.pr_diff?)));
         let search_path = self.agents.wait();
         let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
-        let mut detail = crate::github::pr_detail(&gh, repo.root(), &search_path, number)?;
-        let reviewed_oid = reviewed.map(|(oid, diff)| {
-            detail.diff = diff.to_string();
-            oid
+        let (reviewed_oid, diff) = reviewed.map_or((None, None), |(oid, diff)| {
+            (Some(oid), Some(diff.to_string()))
         });
+        let detail = crate::github::pr_detail(&gh, repo.root(), &search_path, number, diff)?;
         Ok(to_json(&PrDiffDetail {
             detail,
             reviewed_oid,

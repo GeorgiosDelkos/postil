@@ -1072,22 +1072,27 @@ fn parse_conversation_pr_comments(val: &Value) -> Vec<GhPrComment> {
 }
 
 /// Fetches full pull request detail (metadata, unified diff, CI checks, and comments) for the
-/// manual PR diff viewer.
+/// manual PR diff viewer. With `diff` given, the diff a review read, it is the detail's, and
+/// GitHub's is not asked for: it would be thrown away, and GitHub refuses one past 300 files.
 ///
 /// # Errors
 ///
 /// [`Error::GitHub`] when `gh` fails or returns unreadable JSON, for the pull request or its
-/// diff. The inline review comments failing is not one: the detail carries why, in
-/// `comments_error`, so the diff is still shown.
+/// diff when asked for. The inline review comments failing is not one: the detail carries why,
+/// in `comments_error`, so the diff is still shown.
 pub(crate) fn pr_detail(
     program: &Path,
     dir: &Path,
     search_path: &OsStr,
     number: u64,
+    diff: Option<String>,
 ) -> Result<GhPrDetail> {
     let num = number.to_string();
     let (view_res, diff_res, comments) = std::thread::scope(|scope| {
-        let diff_handle = scope.spawn(move || pr_diff(program, dir, search_path, number));
+        let diff_handle = scope.spawn(move || match diff {
+            Some(diff) => Ok(diff),
+            None => pr_diff(program, dir, search_path, number),
+        });
         let inline_handle =
             scope.spawn(move || fetch_inline_pr_comments(program, dir, search_path, number));
         let args = [
@@ -3378,7 +3383,7 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
             "",
             0,
         );
-        let detail = pr_detail(&gh.program(), gh.dir(), search(), 9).unwrap();
+        let detail = pr_detail(&gh.program(), gh.dir(), search(), 9, None).unwrap();
         assert_eq!((detail.title.as_str(), detail.is_draft), ("T", true));
         assert_eq!(detail.diff, ONE_HUNK);
         let ids: Vec<&str> = detail.comments.iter().map(|c| c.id.as_str()).collect();
@@ -3393,7 +3398,7 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
         // The inline comments not read: the diff is still shown, and the detail says why they
         // are missing, not a list that reads as having none.
         gh.answer("api---paginate", "", "gh: HTTP 502\n", 1);
-        let detail = pr_detail(&gh.program(), gh.dir(), search(), 9).unwrap();
+        let detail = pr_detail(&gh.program(), gh.dir(), search(), 9, None).unwrap();
         assert_ne!(detail.diff, "");
         assert!(detail.comments.iter().all(|c| !c.is_review_comment));
         assert!(detail.comments_error.unwrap().contains("502"));
@@ -3422,8 +3427,17 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
             1
         );
 
-        gh.answer("pr-diff", "", "gh: HTTP 404\n", 1);
-        assert!(pr_detail(&gh.program(), gh.dir(), search(), 9).is_err());
+        gh.answer("pr-diff", "", "gh: HTTP 406\n", 1);
+        assert!(pr_detail(&gh.program(), gh.dir(), search(), 9, None).is_err());
+        // The diff a review read is not asked for again: GitHub's refusal does not matter.
+        let detail = pr_detail(
+            &gh.program(),
+            gh.dir(),
+            search(),
+            9,
+            Some(ONE_HUNK.to_owned()),
+        );
+        assert_eq!(detail.unwrap().diff, ONE_HUNK);
     }
 
     #[test]
