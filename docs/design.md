@@ -1225,12 +1225,12 @@ engineer turns on one by one.
   (`Site::runner_for_repo` and an open are serialized).
 - **What Autopilot did** is kept in `<config dir>/autopilot-history.json` (version 3, which
   added the wait for the signed-in user; versions 1 and 2 are read as they are), newest first,
-  at most 200 entries: each launch, skip, deferral, dropped plan or failure, with why. A deferral that
-  repeats the one before it is not written again, so a queued plan retried every 30 seconds does
-  not push the launches out of the history. Two Postil processes write the one file: each write,
-  under `autopilot-history.lock`, reads back what the other wrote, so neither drops the other's
-  entries, and a launch either made counts for both. Notifications (off, high-signal only, or all) batch
-  a sync's events into one macOS notification.
+  at most 200 entries: each launch, skip, deferral, dropped plan or failure, with why. A
+  deferral that repeats the one before it is not written again, so a queued plan retried every
+  30 seconds does not push the launches out of the history. Two Postil processes write the one
+  file: each write, under `autopilot-history.lock`, reads back what the other wrote, so neither
+  drops the other's entries, and a launch either made counts for both. Notifications (off,
+  high-signal only, or all) batch a sync's events into one macOS notification.
 - **A pipeline's gate and its stops.** Approve, Revise and Retry start the next stage only
   while the pipeline is still running at that stage: one stopped or discarded meanwhile stays
   so, and a launch that fails puts the pipeline back only if nothing else changed it. Retry is
