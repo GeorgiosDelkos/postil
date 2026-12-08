@@ -8,7 +8,7 @@
 // never drop focus, caret position, or scroll offsets.
 
 import { fillMarkdown } from "./dialog-parts.js";
-import { agentLogoIcon, el, postilCheckbox, uiIcon, webUrl } from "./dom.js";
+import { actOnSecondClick, agentLogoIcon, el, postilCheckbox, uiIcon, webUrl } from "./dom.js";
 import {
   AUTO_SYNC_INTERVAL_MS,
   HUB_PANE_DEFAULTS,
@@ -31,7 +31,7 @@ import {
   stepHubPane,
 } from "./hub.js";
 import { BIG_STEP, STEP } from "./panes.js";
-import { checkState, isFailingCheck, isPassingCheck } from "./runs-overview.js";
+import { checkTone, isFailingCheck } from "./runs-overview.js";
 import {
   modelReports,
   modelSelect,
@@ -42,6 +42,8 @@ import {
 } from "./settings-controls.js";
 
 const POLL_SYNC_MS = 1000;
+// How often the Hub looks again while only Autopilot launches wait to start.
+const POLL_DEFERRED_MS = 10_000;
 const HUB_LAYOUT_KEY = "postil.hub.layout";
 
 function sentenceCase(text) {
@@ -103,6 +105,9 @@ export function hubView({
 }) {
   const ui = {
     shown: false,
+    // A quiet reload after a run changed is under way, and another is owed after it.
+    refreshing: false,
+    refreshAgain: false,
     data: null,
     autopilot: null,
     recent: [],
@@ -218,6 +223,27 @@ export function hubView({
     }
   }
 
+  /**
+   * Reloads the Hub quietly after a run changed: as a background load (a failure says nothing,
+   * the recent projects are kept), one at a time, and one more after it for every nudge that
+   * came while it ran, however many. A run streaming output nudges many times a second.
+   */
+  async function refreshInBackground() {
+    if (ui.refreshing) {
+      ui.refreshAgain = true;
+      return;
+    }
+    ui.refreshing = true;
+    try {
+      do {
+        ui.refreshAgain = false;
+        await load({ background: true });
+      } while (ui.refreshAgain && ui.shown);
+    } finally {
+      ui.refreshing = false;
+    }
+  }
+
   async function markEventsRead(id = null) {
     try {
       const updated = await fetchJson("api/hub/events/read", {
@@ -254,9 +280,10 @@ export function hubView({
 
   // Background sync is now owned by the Rust Hub scheduler; keep a light focus refresh so
   // returning to the window shows any updates that landed while unfocused.
+  // Coming back to the window fires both events at once: a load already under way serves both.
   function maybeRefreshOnFocus() {
-    if (!ui.shown || document.hidden) return;
-    void load({ background: true });
+    if (!ui.shown || document.hidden || ui.refreshing) return;
+    void refreshInBackground();
   }
 
   document.addEventListener("visibilitychange", maybeRefreshOnFocus);
@@ -266,8 +293,17 @@ export function hubView({
     clearTimeout(ui.pollTimer);
     const hasRunning = Boolean(ui.data?.items?.some((item) => item.pipeline?.status === "running"));
     const scanning = Boolean(ui.data?.ghScanning);
-    if (ui.shown && (ui.data?.syncing || hasRunning || scanning)) {
-      const base = scanning ? 400 : ui.data?.syncing ? POLL_SYNC_MS : 1500;
+    // Launches Autopilot put off (no free slot, or a quota window) start on the server's own
+    // clock: a slow poll shows them start.
+    const deferred = ui.autopilot?.enabled && !ui.autopilot.paused && ui.autopilot.pendingCount > 0;
+    if (ui.shown && (ui.data?.syncing || hasRunning || scanning || deferred)) {
+      const base = scanning
+        ? 400
+        : ui.data?.syncing
+          ? POLL_SYNC_MS
+          : hasRunning
+            ? 1500
+            : POLL_DEFERRED_MS;
       const delay = Math.min(base * 2 ** Math.min(ui.pollFailures, 5), 15000);
       ui.pollTimer = setTimeout(() => {
         void load({ background: true });
@@ -275,6 +311,7 @@ export function hubView({
     }
   }
 
+  /** Discards a pipeline's Plan Gate. Resolves to whether it was discarded. */
   async function discardGate(item, pipe) {
     try {
       const updatedHub = await fetchJson("api/lane/gate/discard", {
@@ -285,11 +322,18 @@ export function hubView({
       ui.data = updatedHub;
       syncPoll();
       render();
+      return true;
     } catch (error) {
       onError(String(error?.message ?? error));
+      return false;
     }
   }
 
+  /**
+   * Adds, removes or selects repositories. A load started meanwhile wins the data, as it is
+   * newer; an error is reported all the same, as nothing else will. Resolves to whether the
+   * change was made.
+   */
   async function mutateRepo(payload) {
     const seq = ++ui.loadSeq;
     try {
@@ -297,14 +341,44 @@ export function hubView({
         method: "POST",
         body: JSON.stringify(payload),
       });
-      if (seq !== ui.loadSeq) return;
-      ui.data = next;
-      syncPoll();
-      render();
+      if (seq === ui.loadSeq) {
+        ui.data = next;
+        syncPoll();
+        render();
+      }
+      return true;
     } catch (error) {
-      if (seq !== ui.loadSeq) return;
       onError(String(error.message ?? error));
+      return false;
     }
+  }
+
+  /**
+   * Opens the item `ev` is about, selecting its repository first when it is not (the Hub sends
+   * only selected repositories' items), and marks the event read once the item is shown. An
+   * item gone since (closed, merged) leaves the event as it was.
+   */
+  async function openEvent(ev) {
+    const find = () =>
+      (ui.data?.items ?? []).find(
+        (it) => it.repoPath === ev.repoPath && it.kind === ev.kind && it.number === ev.number,
+      );
+    let match = find();
+    const repo = (ui.data?.repos ?? []).find((r) => r.path === ev.repoPath);
+    if (!match && repo && !repo.selected) {
+      if (!(await mutateRepo({ action: "select", path: repo.path, selected: true }))) return;
+      match = find();
+    }
+    if (!match) {
+      onError(`#${ev.number} is no longer in ${ev.repoName}'s list.`);
+      return;
+    }
+    ui.kind = match.kind;
+    ui.priority = "all";
+    ui.query = "";
+    if (ui.dom) ui.dom.searchInput.value = "";
+    selectItem(match);
+    void markEventsRead(ev.id);
   }
 
   function visibleItems() {
@@ -464,10 +538,20 @@ export function hubView({
           repo: item.repoPath,
         }),
       });
-      await load({ sync: true });
+      // Ready now, though the sync that reads it back is still to come: drawn so at once, so
+      // the button does not come back to mark it ready again. A new object, as each item's
+      // redraw check is kept by object.
+      if (ui.data?.items) {
+        const key = itemKey(item);
+        ui.data = {
+          ...ui.data,
+          items: ui.data.items.map((it) => (itemKey(it) === key ? { ...it, isDraft: false } : it)),
+        };
+        render();
+      }
+      void load({ sync: true });
     } catch (error) {
       onError(String(error?.message ?? error));
-    } finally {
       button.disabled = false;
       button.textContent = prev;
     }
@@ -921,6 +1005,7 @@ export function hubView({
         ui.selectedKey = key;
         ui.chosenLane = selected.recommendedLane;
         ui.baseLane = selected.recommendedLane;
+        ui.prMode = "review";
         ui.customStages = null;
         ui.humanGate = settingsView?.settings?.lanes?.hardHumanGate ?? true;
       }
@@ -948,6 +1033,7 @@ export function hubView({
       ui.autopilot?.enabled ?? false,
       ui.autopilot?.paused ?? false,
       ui.autopilot?.activeCount ?? 0,
+      ui.autopilot?.pendingCount ?? 0,
       ui.autopilot?.entries?.length ?? 0,
       ui.data?.unreadEvents ?? 0,
       (ui.data?.events ?? []).slice(0, 6).map((e) => [e.id, e.read]),
@@ -964,6 +1050,7 @@ export function hubView({
       selected ? itemDigest(selected) : null,
       ui.chosenLane,
       ui.baseLane,
+      ui.prMode,
       ui.customStages,
       ui.humanGate,
       ui.stagePreview,
@@ -1150,8 +1237,12 @@ export function hubView({
       dom.autopilotLabel.textContent = "Autopilot: Paused";
       dom.autopilotBtn.title = `Click to resume Autopilot (${ap.entries?.length ?? 0} logged actions)`;
     } else {
+      const counts = [
+        ap.activeCount > 0 ? `${ap.activeCount} active` : "",
+        ap.pendingCount > 0 ? `${ap.pendingCount} waiting` : "",
+      ].filter(Boolean);
       dom.autopilotLabel.textContent =
-        ap.activeCount > 0 ? `Autopilot · ${ap.activeCount} active` : "Autopilot: Active";
+        counts.length > 0 ? `Autopilot · ${counts.join(", ")}` : "Autopilot: Active";
       dom.autopilotBtn.title = `Click to pause Autopilot (${ap.entries?.length ?? 0} logged actions)`;
     }
 
@@ -1194,19 +1285,7 @@ export function hubView({
           el("span", "hub-event-title", `${ev.repoName} #${ev.number} · ${ev.title}`),
           el("span", "hub-event-meta", formatAge(ev.timestamp)),
         );
-        row.addEventListener("click", () => {
-          const match = (ui.data?.items ?? []).find(
-            (it) => it.repoPath === ev.repoPath && it.kind === ev.kind && it.number === ev.number,
-          );
-          if (match) {
-            ui.kind = match.kind;
-            ui.priority = "all";
-            ui.query = "";
-            if (ui.dom) ui.dom.searchInput.value = "";
-            selectItem(match);
-          }
-          void markEventsRead(ev.id);
-        });
+        row.addEventListener("click", () => void openEvent(ev));
         list.append(row);
       }
       dom.eventsStrip.replaceChildren(head, list);
@@ -1530,14 +1609,7 @@ export function hubView({
         const ciList = el("div", "runs-findings-list");
         for (const chk of item.checks) {
           const stateText = chk.conclusion || chk.status || "PENDING";
-          const upper = checkState(chk);
-          const chkTone = isFailingCheck(chk)
-            ? "failed"
-            : isPassingCheck(chk)
-              ? "done"
-              : upper === "CANCELLED" || upper === "ACTION_REQUIRED"
-                ? "idle"
-                : "working";
+          const chkTone = checkTone(chk);
           const row = el("div", "hub-mem-hit");
           row.append(
             el("span", `run-entry-status tone-${chkTone}`, stateText.toLowerCase()),
@@ -1610,7 +1682,20 @@ export function hubView({
         const discardBtn = el("button", "button hub-roster-reset", "Discard Gate");
         discardBtn.type = "button";
         discardBtn.title = `Stop ${pipe.id} and unlock launching a new run`;
-        discardBtn.addEventListener("click", () => void discardGate(item, pipe));
+        actOnSecondClick(discardBtn, {
+          arm: () => {
+            discardBtn.textContent = "Confirm Discard";
+          },
+          disarm: () => {
+            discardBtn.textContent = "Discard Gate";
+          },
+          act: () => {
+            discardBtn.disabled = true;
+            void discardGate(item, pipe).then((ok) => {
+              if (!ok) discardBtn.disabled = false;
+            });
+          },
+        });
         activeHeadRight.append(discardBtn);
       }
       activeHead.append(activeHeadRight);
@@ -1755,6 +1840,7 @@ export function hubView({
           const active = (ui.prMode ?? "review") === m.id;
           const opt = el("button", `hub-lane-opt${active ? " active" : ""}`, m.label);
           opt.type = "button";
+          opt.setAttribute("aria-pressed", String(active));
           opt.addEventListener("click", () => {
             if (ui.prMode === m.id) return;
             ui.prMode = m.id;
@@ -1997,7 +2083,7 @@ export function hubView({
       return repos.find((r) => r.exists)?.path ?? null;
     },
     refresh: () => {
-      if (ui.shown) void load();
+      if (ui.shown) void refreshInBackground();
     },
     syncBadge,
     renderMemory: () => {

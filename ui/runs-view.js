@@ -23,13 +23,13 @@ import { keptQuestion } from "./question-form.js";
 import {
   RUNS_PANE_DEFAULTS,
   checkState,
+  checkTone,
   collectAttentionItems,
   collectRunThreads,
   collectSessionSummary,
   dragRunsPane,
   filterRunsAndPipelines,
   fitRunsPanes,
-  isFailingCheck,
   isPipelineActive,
   pullWorkText,
   resetRunsPane,
@@ -1739,13 +1739,8 @@ export function runsView({
         let hasFailing = false;
         for (const chk of extras.checks) {
           const upper = checkState(chk);
-          const failed = isFailingCheck(chk);
-          if (failed) hasFailing = true;
-          const tone = failed
-            ? "failed"
-            : upper === "SUCCESS" || upper === "NEUTRAL" || upper === "SKIPPED"
-              ? "done"
-              : "working";
+          const tone = checkTone(chk);
+          if (tone === "failed") hasFailing = true;
           const row = el("div", "hub-mem-hit");
           row.append(
             el("span", `run-entry-status tone-${tone}`, upper.toLowerCase()),

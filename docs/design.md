@@ -1249,8 +1249,10 @@ engineer turns on one by one.
   settled on, so a push that runs them again is no recovery, and a failure at a new commit is
   a failure again. A check still queued or requested counts as running, so one that fails
   while others run fails with them once they end, and the fix sees every failure. A check
-  waiting on a deployment's approval does not hold a failure back, nor, once the pull request
-  has been untouched for an hour, does one that never started (a runner offline). A run
+  waiting on a deployment's approval does not hold a failure back. One queued for a runner
+  that never comes (offline) does, until it is cancelled or runs. While another job of the
+  failed check's workflow run waits, `gh` gives no log for that run, so a fix may start with
+  no excerpt and reads the failure from the checks alone. A run
   cancelled (most often for a newer push) or awaiting a maintainer's approval fails nothing. A
   pull request first seen with its checks failing is opened and failing. A pull request
   whose checks failed has its failed Actions log fetched in the background, its last 40
@@ -1283,7 +1285,9 @@ engineer turns on one by one.
   new commit (which plans its own) or is a draft again, a CI fix once the commit changed or the
   checks pass, an issue's plan once the rule no longer picks the issue. A comment or a label
   alone drops nothing, as no new event would plan the work again. Autopilot can be paused from
-  the Hub; the sync goes on, and the queue waits until it is resumed. A plan that waits wakes
+  the Hub; the sync goes on, and the queue waits until it is resumed. The Hub's Autopilot button
+  counts the launches active and waiting, and while any wait the page looks again every 10
+  seconds, so one that starts shows without a reload. A plan that waits wakes
   the scheduler, as does resuming, so it is tried again on the scheduler's thread, within 30
   seconds rather than after a whole sync interval; the request that resumes never waits for
   a launch under way. Once the window closes, nothing more is launched, and a sync that

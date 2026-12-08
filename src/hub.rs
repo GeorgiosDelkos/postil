@@ -1491,7 +1491,7 @@ impl HubManager {
                     // An excerpt stored while this sync fetched was not in the items it
                     // started from: keep it for a pull request at the same head.
                     carry_ci_excerpts(&state.items, &mut items);
-                    carry_settled_checks(&state.items, &mut items, now_secs());
+                    carry_settled_checks(&state.items, &mut items);
                     let ts = now_secs();
                     let prev_items = std::mem::replace(&mut state.items, items.clone());
                     let had_synced = state.has_synced_once;
@@ -1934,22 +1934,11 @@ pub(crate) fn evaluate_pr(
 
 /// Gives each pull request of `items` whose checks have not settled since (running, or none)
 /// what `prev` holds of how they last settled ([`HubItem::settled_checks`]).
-fn carry_settled_checks(prev: &[HubItem], items: &mut [HubItem], now: u64) {
+fn carry_settled_checks(prev: &[HubItem], items: &mut [HubItem]) {
     for item in items
         .iter_mut()
         .filter(|item| item.kind == WorkKind::PullRequest && item.settled_checks.is_none())
     {
-        // A check failed beside one that has not ended in [`STALE_PENDING_SECS`], with the
-        // pull request untouched since (a run queued for a runner that is offline): failing,
-        // rather than held back until that run ends, which it may never.
-        if item.checks_state.as_deref() == Some("pending")
-            && item.checks.iter().any(github::GhCheck::is_failing)
-            && untouched_for(item, STALE_PENDING_SECS, now)
-        {
-            item.checks_state = Some("failing".to_owned());
-            item.settled_checks = SettledChecks::of(Some("failing"), item.head_oid.as_ref());
-            continue;
-        }
         item.settled_checks = prev
             .iter()
             .find(|old| old.kind == WorkKind::PullRequest && old.number == item.number)
@@ -3011,43 +3000,10 @@ mod tests {
         let issue = evaluate_issue("/r", "o/r", sample_issue(1, "t", &[]), vec![], &[]);
         // Running again at a new head: kept. Passing: its own. Another number's: not given.
         let mut items = vec![pr(1, "b", "pending"), pr(2, "c", "passing"), pr(3, "d", "")];
-        let now = 100_000;
-        carry_settled_checks(&[failed.clone(), issue], &mut items, now);
+        carry_settled_checks(&[failed, issue], &mut items);
         assert_eq!(items[0].settled_checks.as_ref(), Some(&settled));
         assert_eq!(items[1].settled_checks.as_ref().unwrap().state, "passing");
         assert_eq!(items[2].settled_checks, None);
-
-        // A check failed beside one stuck in a queue: failing once the pull request has been
-        // untouched for an hour (at 1970-01-02T03:46:40Z), held back before.
-        let failure = github::GhCheck {
-            name: "test".to_owned(),
-            status: "COMPLETED".to_owned(),
-            conclusion: "FAILURE".to_owned(),
-            details_url: String::new(),
-            workflow_name: String::new(),
-        };
-        for (updated, settles) in [
-            ("1970-01-02T02:46:40Z", true),
-            ("1970-01-02T02:46:41Z", false),
-        ] {
-            let mut stuck = pr(1, "b", "pending");
-            stuck.checks = vec![failure.clone()];
-            stuck.updated_at = updated.to_owned();
-            let mut items = vec![stuck];
-            carry_settled_checks(std::slice::from_ref(&failed), &mut items, now);
-            let state = items[0].settled_checks.as_ref().map(|s| s.head_oid.clone());
-            if settles {
-                assert_eq!(items[0].checks_state.as_deref(), Some("failing"));
-                assert_eq!(state, Some(Some("b".to_owned())), "the new head's failure");
-            } else {
-                assert_eq!(items[0].checks_state.as_deref(), Some("pending"));
-                assert_eq!(
-                    state,
-                    Some(Some("a".to_owned())),
-                    "the last settled, carried"
-                );
-            }
-        }
     }
 
     #[test]
