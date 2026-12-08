@@ -2335,6 +2335,8 @@ mod tests {
         fs::write(dir.path().join("binary"), [0xff, 0xfe]).unwrap();
         let too_large = usize::try_from(MAX_READ + 1).expect("20 MB fits in usize");
         fs::write(dir.path().join("large"), vec![b'x'; too_large]).unwrap();
+        // Exactly the limit is read whole.
+        fs::write(dir.path().join("full"), vec![b'x'; too_large - 1]).unwrap();
         let tree = repo.snapshot().unwrap();
         fs::write(dir.path().join("a.txt"), "now\n").unwrap();
 
@@ -2347,6 +2349,7 @@ mod tests {
         assert!(not_text, "{binary:?}");
         let large = repo.read_at(&tree, "large").unwrap_err();
         assert!(matches!(large, Error::FileTooLarge { .. }), "{large:?}");
+        assert_eq!(repo.read_at(&tree, "full").unwrap().len() as u64, MAX_READ);
         let missing = repo.read_at(&tree, "gone.txt").unwrap_err();
         assert!(matches!(missing, Error::Git { .. }), "{missing:?}");
         let outside = repo.read_at(&tree, "../a.txt").unwrap_err();
