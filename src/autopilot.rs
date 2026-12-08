@@ -17,14 +17,15 @@ use crate::hub::{HubEvent, HubEventKind, HubItem, HubManager, Priority};
 use crate::lane::{Lane, WorkKind};
 use crate::settings::{AutopilotSettings, NotificationLevel};
 
-/// 2 added [`AutopilotOutcome::DroppedPending`]: a build that knows only version 1 would fail
-/// to read an entry with it, and start over with its `Launched` entries lost, launching them
-/// again. Version 1 files are read as they are, being of the same shape.
 /// The count in each history entry's id, one for the process across managers (a test makes
 /// several), so no two entries of one process share an id.
 static ENTRY_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Version 3 added [`AutopilotOutcome::DeferredUnknownUser`], which version 2 cannot read.
+/// The history file's version. 2 added [`AutopilotOutcome::DroppedPending`]: a build that
+/// knows only version 1 would fail to read an entry with it, and start over with its
+/// `Launched` entries lost, launching them again. Version 1 files are read as they are, being
+/// of the same shape. 3 added [`AutopilotOutcome::DeferredUnknownUser`], which version 2
+/// cannot read.
 const HISTORY_VERSION: u32 = 3;
 
 /// The most CI fixes Autopilot launches for one pull request. A fix pushes, and a push that
@@ -346,20 +347,23 @@ impl AutopilotManager {
     /// reads.
     pub(crate) fn record(&self, item: &HubItem, rec: AutopilotRecord) {
         let now = now_secs();
+        // The same deferral again records nothing (`repeats`).
+        if repeats(&lock(&self.state), item, &rec) {
+            return;
+        }
+        // The file's lock is waited for, and the file read, before `state` is locked: a second
+        // Postil writing it would otherwise hold every call on this manager (and the window's
+        // close, behind `autopilot_lock`) for as long as it took.
+        let newer_file = lock(&self.state).newer_file;
+        let disk = self.file.as_ref().filter(|_| !newer_file).map(|file| {
+            // Another process (a second Postil) writes the file too: under its lock, what it
+            // wrote since is read back in, so neither write drops the other's entries, and
+            // its launches count here as already made.
+            let held = crate::files::lock(&file.with_extension("lock")).ok();
+            (file, held, load_history(file))
+        });
         let mut state = lock(&self.state);
-        if rec.outcome.is_deferral()
-            && state
-                .entries
-                .iter()
-                .find(|e| {
-                    e.rule == rec.rule
-                        && e.repo_path == item.repo_path
-                        && e.kind == item.kind
-                        && e.number == item.number
-                        && e.revision == item.revision
-                })
-                .is_some_and(|latest| latest.outcome == rec.outcome)
-        {
+        if repeats(&state, item, &rec) {
             return;
         }
         let seq = ENTRY_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -383,13 +387,8 @@ impl AutopilotManager {
             state.entries.truncate(MAX_HISTORY_ENTRIES);
         }
         if !state.newer_file
-            && let Some(file) = &self.file
+            && let Some((file, held, (on_disk, newer))) = disk
         {
-            // Another process (a second Postil) writes the file too: under its lock, what it
-            // wrote since is read back in, so neither write drops the other's entries, and
-            // its launches count here as already made.
-            let held = crate::files::lock(&file.with_extension("lock")).ok();
-            let (on_disk, newer) = load_history(file);
             if newer {
                 state.newer_file = true;
                 return;
@@ -961,6 +960,23 @@ fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+/// Whether `rec` is a deferral the history holds already as the latest entry for its rule
+/// and item revision: recorded again, a deferral each sync re-raises would fill the history.
+fn repeats(state: &HistoryState, item: &HubItem, rec: &AutopilotRecord) -> bool {
+    rec.outcome.is_deferral()
+        && state
+            .entries
+            .iter()
+            .find(|e| {
+                e.rule == rec.rule
+                    && e.repo_path == item.repo_path
+                    && e.kind == item.kind
+                    && e.number == item.number
+                    && e.revision == item.revision
+            })
+            .is_some_and(|latest| latest.outcome == rec.outcome)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
