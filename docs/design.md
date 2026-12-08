@@ -1674,6 +1674,14 @@ aarch64-apple-darwin -e normal,build`), and `cargo deny check` passes with no ne
 Typed bindings were chosen over raw `msg_send!` by the owner on 2026-11-25 so the compiler checks
 the selectors and argument types.
 
+Two limits, known and left as they are. The first hold of Right Option asks macOS for the
+microphone and speech permissions; the prompt takes the window's focus, which ends the hold
+(a key released in another window is never seen), so that hold records nothing and the next
+one does. And a recognition request is replaced every 55 s and after a 600 ms pause, the old
+one cancelled rather than finished: words spoken just before the swap and not yet reported
+can be lost, and the seam's de-duplication can take a word said twice ("that that") for the
+overlap.
+
 ## Decisions
 
 Decided:
