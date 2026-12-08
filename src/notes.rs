@@ -1064,6 +1064,10 @@ impl Review {
                 return Err(invalid(format!("note id {} is used twice", note.id)));
             }
         }
+        // Above every id in the file: an older file has no next id (read as 0), and one
+        // edited by hand may hold a higher note. Saturates: an add past the last id fails.
+        let highest = review.notes.iter().map(|note| note.id.0).max().unwrap_or(0);
+        review.next_id = review.next_id.max(highest.saturating_add(1));
         Ok(review)
     }
 
