@@ -40,11 +40,11 @@ use crate::thread::{self, Mode, PullRequest, PullState, State, Thread};
 
 /// The longest title a pull request takes from a note, in characters: GitHub shows about this
 /// much in a list. Arbitrary.
-const TITLE_LENGTH: usize = 72;
+pub(super) const TITLE_LENGTH: usize = 72;
 
 /// The longest body, in characters. GitHub refuses a description over 65,536; this leaves
 /// room for the line after it.
-const BODY_LENGTH: usize = 60_000;
+pub(super) const BODY_LENGTH: usize = 60_000;
 
 /// How many of the base branch's commits the remote lacks a refusal lists. Arbitrary: enough
 /// to recognise them.
@@ -156,13 +156,13 @@ impl Runner {
             )));
         }
         let opening = self.check_opening(id)?;
-        // Requests run one at a time on the request thread, and a job only clears its work or
-        // marks it failed, so the work found absent above is still absent. Checked in every
-        // build: breaking it would push and open a pull request twice.
-        assert!(
-            self.start_pull_work(id, PullWork::Opening),
-            "no work under way for {id}, checked above"
-        );
+        // Several page workers serve requests, so another Open may have started its work since
+        // the check above: this one is refused rather than push and open a second time.
+        if !self.start_pull_work(id, PullWork::Opening) {
+            return Err(Error::BadRequest(format!(
+                "the pull request of {id} is being opened or read"
+            )));
+        }
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
         self.spawn_pull_work(id, move |search_path| {
@@ -178,7 +178,7 @@ impl Runner {
             let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
             runner
                 .repo
-                .push_branch(&remote, &thread.branch, search_path)?;
+                .push_branch(&remote, &tip, &thread.branch, search_path)?;
             let new = NewPullRequest {
                 base: &base,
                 head: &thread.branch,
@@ -309,7 +309,11 @@ impl Runner {
             let (state, is_draft) =
                 github::state(&program, runner.repo.root(), search_path, &pull.url)?;
             thread::update(&runner.repo, &thread_id, |stored| {
-                if let Some(stored) = &mut stored.pull_request {
+                // A merge or push recorded while `gh` was asked is newer than its answer: only
+                // a record still in the state this read started from takes it.
+                if let Some(stored) = &mut stored.pull_request
+                    && stored.state == pull.state
+                {
                     stored.state = state;
                     if let Some(draft) = is_draft {
                         stored.is_draft = Some(draft);
@@ -362,6 +366,15 @@ impl Runner {
                     thread.branch
                 )));
             }
+            // A pull request's head is never the branch it merges into: a record that says so
+            // (edited by hand) would push the thread's commits there unreviewed.
+            if let Some(target) = pr.target_ref.as_deref()
+                && thread.base.as_deref() == Some(target)
+            {
+                return Err(Error::BadRequest(format!(
+                    "refusing to push {id} to {target}, the branch its pull request merges into"
+                )));
+            }
             let remote = if let Some(base) = thread.base.as_deref()
                 && let Some(upstream) = self.repo.upstream(base)?
             {
@@ -371,11 +384,9 @@ impl Runner {
                     Error::BadRequest("no git remote is configured for this repository".to_owned())
                 })?
             };
-            let tip = if thread.state == State::Open {
-                thread::check(&self.repo, home, &thread)?
-            } else {
-                thread.tip.clone()
-            };
+            // An evicted thread's too: its branch holds the commits the engineer made past
+            // the tip before it was evicted, which the push sends.
+            let tip = thread::check(&self.repo, home, &thread)?;
             (thread, tip, remote, held)
         };
         if !self.start_pull_work(id, PullWork::Pushing) {
@@ -394,7 +405,7 @@ impl Runner {
             let _lock = held_lock;
             runner
                 .repo
-                .push_branch_to(&remote, &thread.branch, &target_ref, search_path)?;
+                .push_commit_to(&remote, &tip, &target_ref, search_path)?;
             thread::update(&runner.repo, &thread_id, |stored| {
                 stored.tip.clone_from(&tip);
                 if let Some(pr) = &mut stored.pull_request {

@@ -1144,10 +1144,7 @@ pub(crate) fn parse_pr_verdicts(reply: &str) -> std::collections::HashMap<String
         });
         // A numbered list's `1.` or `1)`.
         let numbered = line.trim_start_matches(|c: char| c.is_ascii_digit());
-        let line = match numbered.strip_prefix(['.', ')']) {
-            Some(rest) if numbered.len() < line.len() => rest,
-            _ => line,
-        };
+        let line = numbered.strip_prefix(['.', ')']).unwrap_or(line);
         let line = line.trim_matches(markup);
         let digits = line.strip_prefix(['F', 'f']).map_or(0, |rest| {
             rest.bytes().take_while(u8::is_ascii_digit).count()

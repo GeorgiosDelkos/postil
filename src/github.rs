@@ -659,30 +659,57 @@ pub(crate) fn pr_diff(
     run(program, dir, search_path, &args, None)
 }
 
-/// The commit pull request `number` is at now, as `gh` finds it: in the repository `gh` works
-/// on in `dir`, the one [`pr_diff`] reads. `None` when GitHub gives none.
+/// Where a pull request's head is, as `gh` finds it ([`pr_head`]).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct PrHead {
+    /// The commit it is at; `None` when GitHub gives none.
+    pub(crate) oid: Option<String>,
+    /// Its branch's name, in the repository it comes from; `None` when GitHub gives none.
+    pub(crate) branch: Option<String>,
+    /// True when it comes from another repository (a fork): its branch is not one of this
+    /// repository's, so pushing a branch of that name here would not update it.
+    pub(crate) from_fork: bool,
+}
+
+/// Where pull request `number`'s head is now, as `gh` finds it: in the repository `gh` works
+/// on in `dir`, the one [`pr_diff`] reads.
 ///
 /// # Errors
 ///
 /// [`Error::GitHub`] when `gh` fails or its answer cannot be read.
-pub(crate) fn pr_head_oid(
+pub(crate) fn pr_head(
     program: &Path,
     dir: &Path,
     search_path: &OsStr,
     number: u64,
-) -> Result<Option<String>> {
+) -> Result<PrHead> {
     let num = number.to_string();
-    let args = ["pr", "view", &num, "--json", "headRefOid"];
+    let args = [
+        "pr",
+        "view",
+        &num,
+        "--json",
+        "headRefOid,headRefName,isCrossRepository",
+    ];
     let out = run(program, dir, search_path, &args, None)?;
     let val: Value = serde_json::from_str(&out).map_err(|error| Error::GitHub {
         command: "gh pr view".to_owned(),
         message: format!("its answer could not be read: {error}"),
     })?;
-    Ok(val
-        .get("headRefOid")
-        .and_then(Value::as_str)
-        .filter(|oid| !oid.is_empty())
-        .map(str::to_owned))
+    let text = |key| {
+        val.get(key)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    Ok(PrHead {
+        oid: text("headRefOid"),
+        branch: text("headRefName"),
+        from_fork: val
+            .get("isCrossRepository")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
 }
 
 fn validate_pr_target(target: &str) -> Result<&str> {
