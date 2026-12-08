@@ -750,6 +750,20 @@ fn a_citation_of_too_many_bytes_and_a_reply_quoting_too_much_are_unverified() {
     assert!(read.quoted <= MAX_QUOTED);
 }
 
+/// A snippet that fills what the reply may still quote exactly is found; one byte more is not.
+#[test]
+fn a_snippet_may_fill_the_reply_s_quota_exactly() {
+    let text = "fn a() {}\n";
+    let cached = CachedFileLines::new(text.to_owned());
+    let cited = || cite("a", at(1, 1), Some("fn a() {}"));
+    assert!(placed(&check_cached(cited(), &cached, 9)).is_some());
+    let over = check_cached(cited(), &cached, 8);
+    assert!(
+        matches!(&over.detail, RefDetail::Unverified { reason: Some(why) } if why.contains("4 MiB")),
+        "{over:?}"
+    );
+}
+
 /// A line that moved is found by one read of its file, and a line that is there twice, or not
 /// at all, is not found.
 #[test]
@@ -1487,11 +1501,27 @@ fn a_reply_s_edges_citations_and_diagrams_are_capped() {
     first["anchors"] = (0..25)
         .map(|n| json!({"path": format!("missing{n}.rs")}))
         .collect();
-    let edges: Vec<serde_json::Value> = (0..900)
-        .map(|n| json!({"from": "a", "to": "b", "label": format!("e{n}")}))
+    // 850 edges, each between its own pair of 30 nodes: 50 past the cap.
+    let mut nodes = vec![first];
+    nodes.extend((1..30).map(|n| plain_node(&format!("n{n}"), None)));
+    let key = |n: usize| {
+        if n == 0 {
+            "a".to_owned()
+        } else {
+            format!("n{n}")
+        }
+    };
+    let edges: Vec<serde_json::Value> = (0..30)
+        .flat_map(|from| {
+            (0..30)
+                .filter(move |&to| to != from)
+                .map(move |to| (from, to))
+        })
+        .take(850)
+        .map(|(from, to)| json!({"from": key(from), "to": key(to), "label": "uses"}))
         .collect();
     let mut diagrams = vec![json!({"kind": "architecture", "title": "A",
-        "nodes": [first, plain_node("b", None)], "edges": edges})];
+        "nodes": nodes, "edges": edges})];
     diagrams.extend((0..24).map(|n| {
         json!({"kind": "user_flow", "title": format!("U{n}"),
                "nodes": [plain_node("u", None), plain_node("v", None)]})
@@ -1508,16 +1538,8 @@ fn a_reply_s_edges_citations_and_diagrams_are_capped() {
 
     assert_eq!(analysis.diagrams.len(), 20, "the first 20 the reply gave");
     let architecture = &analysis.diagrams[0];
-    assert!(
-        architecture.edges.len() <= 800,
-        "{}",
-        architecture.edges.len()
-    );
-    assert!(
-        architecture.dropped.edges >= 100,
-        "{:?}",
-        architecture.dropped
-    );
+    assert_eq!(architecture.edges.len(), 800);
+    assert_eq!(architecture.dropped.edges, 50, "{:?}", architecture.dropped);
     assert_eq!(
         architecture.dropped.nodes,
         5 * 2,
@@ -1595,7 +1617,16 @@ fn a_deeper_of_an_uncovered_path_again_replaces_its_diagram() {
     let mut analysis = empty();
     let reply =
         || json!({"diagrams": [{"kind": "architecture", "nodes": [plain_node("x", None)]}]});
-    for (run, of) in [(1, "vendor/a"), (2, "vendor/b"), (3, "vendor/a")] {
+    // The Architecture an Analyze drew, at the top level too, is not one of them.
+    merge::merge_into(
+        &mut analysis,
+        &replied(&reply()),
+        &worktree,
+        1,
+        &asked(AnalysisKind::Analyze, None, &[]),
+    )
+    .unwrap();
+    for (run, of) in [(2, "vendor/a"), (3, "vendor/b"), (4, "vendor/a")] {
         merge::merge_into(
             &mut analysis,
             &replied(&reply()),
@@ -1610,7 +1641,10 @@ fn a_deeper_of_an_uncovered_path_again_replaces_its_diagram() {
         .iter()
         .map(|diagram| (diagram.id.0, diagram.of.as_deref()))
         .collect();
-    assert_eq!(drawn, [(2, Some("vendor/b")), (3, Some("vendor/a"))]);
+    assert_eq!(
+        drawn,
+        [(1, None), (3, Some("vendor/b")), (4, Some("vendor/a"))]
+    );
 }
 
 /// A deleted diagram's id, and a deleted node's, is not given again: a Deeper or Update asked
