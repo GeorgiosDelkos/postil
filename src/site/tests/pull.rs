@@ -597,8 +597,26 @@ fn a_merge_that_would_clean_up_commits_its_pull_request_lacks_is_refused_until_t
         "the branch keeps the commit"
     );
 
+    // Without cleanup nothing is deleted, so nothing waits on a push: this merge goes to gh,
+    // which fails it.
+    fs::write(gh.join("fail"), "").unwrap();
+    let keep = serde_json::json!({ "thread": "R1", "method": "squash", "cleanup": false });
+    let (status, body) = ask_with(&site, "pr/merge", &keep);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let failed = settled(&site, &nudges, "R1");
+    assert_eq!(failed["pullRequestWork"]["kind"], "failed", "{failed}");
+    fs::remove_file(gh.join("fail")).unwrap();
+
     assert_eq!(ask(&site, "pr/push", "R1").0, StatusCode::OK);
     settled(&site, &nudges, "R1");
+    // A failure before does not hold a merge back.
+    fs::write(gh.join("fail"), "").unwrap();
+    assert_eq!(ask_with(&site, "pr/merge", &keep).0, StatusCode::OK);
+    assert_eq!(
+        settled(&site, &nudges, "R1")["pullRequestWork"]["kind"],
+        "failed"
+    );
+    fs::remove_file(gh.join("fail")).unwrap();
     let (status, body) = ask_with(&site, "pr/merge", &request);
     assert_eq!(status, StatusCode::OK, "{body}");
     let record = settled(&site, &nudges, "R1");
