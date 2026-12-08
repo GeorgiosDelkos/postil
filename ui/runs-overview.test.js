@@ -11,6 +11,7 @@ import {
   filterRunsAndPipelines,
   fitRunsPanes,
   isFailingCheck,
+  isPassingCheck,
   pullWorkText,
   resetRunsPane,
   stepRunsPane,
@@ -164,19 +165,19 @@ test("collectSessionSummary and filterRunsAndPipelines handle filters and search
   assert.equal(filterRunsAndPipelines({ pipelines, threads, query: "auth" }).pipelines.length, 1);
 });
 
-test("a check fails in the states the server offers the agent fix for, ACTION_REQUIRED too", () => {
-  for (const conclusion of [
-    "FAILURE",
-    "error",
-    "TIMED_OUT",
-    "CANCELLED",
-    "ACTION_REQUIRED",
-    "STARTUP_FAILURE",
-  ]) {
+test("a check fails in the states the server offers the agent fix for", () => {
+  for (const conclusion of ["FAILURE", "error", "TIMED_OUT", "STARTUP_FAILURE"]) {
     assert.equal(isFailingCheck({ conclusion, status: "COMPLETED" }), true, conclusion);
+    assert.equal(isPassingCheck({ conclusion, status: "COMPLETED" }), false, conclusion);
   }
-  for (const conclusion of ["SUCCESS", "NEUTRAL", "SKIPPED"]) {
+  for (const conclusion of ["SUCCESS", "NEUTRAL", "skipped"]) {
     assert.equal(isFailingCheck({ conclusion }), false, conclusion);
+    assert.equal(isPassingCheck({ conclusion }), true, conclusion);
+  }
+  // Cancelled (most often for a newer push), or awaiting a maintainer's approval: neither.
+  for (const conclusion of ["CANCELLED", "ACTION_REQUIRED"]) {
+    assert.equal(isFailingCheck({ conclusion, status: "COMPLETED" }), false, conclusion);
+    assert.equal(isPassingCheck({ conclusion, status: "COMPLETED" }), false, conclusion);
   }
   // No conclusion yet: the status decides, and with neither it is pending.
   assert.equal(checkState({ conclusion: "", status: "in_progress" }), "IN_PROGRESS");

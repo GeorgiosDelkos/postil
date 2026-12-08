@@ -182,10 +182,29 @@ impl GhCheck {
         } else {
             self.conclusion.as_str()
         };
-        matches!(
-            state,
-            "FAILURE" | "ERROR" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE"
-        )
+        CheckOutcome::of(state) == CheckOutcome::Failed
+    }
+}
+
+/// What a check's conclusion (or a commit status's state) says about the pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CheckOutcome {
+    Failed,
+    Pending,
+    Passed,
+    /// Says nothing either way: a run cancelled (most often for a newer push), one waiting
+    /// for a maintainer to approve it (`ACTION_REQUIRED`), or a state GitHub adds.
+    Neither,
+}
+
+impl CheckOutcome {
+    fn of(state: &str) -> Self {
+        match state {
+            "FAILURE" | "ERROR" | "TIMED_OUT" | "STARTUP_FAILURE" => Self::Failed,
+            "PENDING" | "IN_PROGRESS" | "QUEUED" | "EXPECTED" => Self::Pending,
+            "SUCCESS" | "NEUTRAL" | "SKIPPED" => Self::Passed,
+            _ => Self::Neither,
+        }
     }
 }
 
@@ -554,9 +573,10 @@ fn parse_events_etag_response(raw: &str) -> EtagCheck {
     EtagCheck::Changed(etag)
 }
 
-/// How many open issues, and how many open pull requests, a sync lists: the newest, as `gh`
-/// lists them newest first. A repository with more has its oldest left out, which the Hub's
-/// events take into account ([`crate::hub::events::diff_items`]).
+/// How many open issues, and how many open pull requests, a sync keeps track of: the newest,
+/// as `gh` lists them newest first. A repository with more has its oldest left out, which the
+/// Hub's events take into account ([`crate::hub::events::diff_items`]). One more is asked for,
+/// so a list longer than this is known to be cut, and one of exactly this many to be whole.
 pub(crate) const LIST_LIMIT: usize = 100;
 
 /// Lists up to [`LIST_LIMIT`] open issues for the repository in `dir` via `gh issue list`.
@@ -565,7 +585,7 @@ pub(crate) const LIST_LIMIT: usize = 100;
 ///
 /// [`Error::GitHub`] when `gh` fails or returns unreadable JSON.
 pub(crate) fn list_issues(program: &Path, dir: &Path, search_path: &OsStr) -> Result<Vec<GhIssue>> {
-    let limit = LIST_LIMIT.to_string();
+    let limit = (LIST_LIMIT + 1).to_string();
     let args = [
         "issue",
         "list",
@@ -589,7 +609,7 @@ pub(crate) fn list_issues(program: &Path, dir: &Path, search_path: &OsStr) -> Re
 ///
 /// [`Error::GitHub`] when `gh` fails or returns unreadable JSON.
 pub(crate) fn list_prs(program: &Path, dir: &Path, search_path: &OsStr) -> Result<Vec<GhPr>> {
-    let limit = LIST_LIMIT.to_string();
+    let limit = (LIST_LIMIT + 1).to_string();
     let args = [
         "pr",
         "list",
@@ -1823,8 +1843,7 @@ fn summarize_checks(rollup: Option<&Value>) -> String {
     if items.is_empty() {
         return String::new();
     }
-    let mut saw_pending = false;
-    let mut saw_pass = false;
+    let (mut saw_pending, mut saw_failure, mut saw_pass) = (false, false, false);
     for entry in items {
         let non_empty = |key: &str| {
             entry
@@ -1842,18 +1861,19 @@ fn summarize_checks(rollup: Option<&Value>) -> String {
         let state = non_empty("conclusion")
             .or_else(|| non_empty("state"))
             .unwrap_or("");
-        match state {
-            "FAILURE" | "ERROR" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED"
-            | "STARTUP_FAILURE" => {
-                return "failing".to_owned();
-            }
-            "PENDING" | "IN_PROGRESS" | "QUEUED" | "EXPECTED" => saw_pending = true,
-            "SUCCESS" | "NEUTRAL" | "SKIPPED" => saw_pass = true,
-            _ => {}
+        match CheckOutcome::of(state) {
+            CheckOutcome::Failed => saw_failure = true,
+            CheckOutcome::Pending => saw_pending = true,
+            CheckOutcome::Passed => saw_pass = true,
+            CheckOutcome::Neither => {}
         }
     }
+    // Failing only once the checks settle: one that fails while others run is reported with
+    // them all, so a fix sees every failure and its log is of a finished run.
     if saw_pending {
         "pending".to_owned()
+    } else if saw_failure {
+        "failing".to_owned()
     } else if saw_pass {
         "passing".to_owned()
     } else {
@@ -2065,6 +2085,33 @@ mod tests {
         assert_eq!(summarize_checks(Some(&statuses)), "pending");
         let passed = serde_json::json!([{ "state": "SUCCESS" }]);
         assert_eq!(summarize_checks(Some(&passed)), "passing");
+        // A failure while another check runs is not settled yet; once it ends, it fails.
+        let failed_early = serde_json::json!([
+            { "conclusion": "FAILURE", "status": "COMPLETED" },
+            { "conclusion": "", "status": "IN_PROGRESS" }
+        ]);
+        assert_eq!(summarize_checks(Some(&failed_early)), "pending");
+        let failed = serde_json::json!([
+            { "conclusion": "FAILURE", "status": "COMPLETED" },
+            { "conclusion": "SUCCESS", "status": "COMPLETED" }
+        ]);
+        assert_eq!(summarize_checks(Some(&failed)), "failing");
+        // A run cancelled, or one awaiting a maintainer's approval, fails nothing.
+        for conclusion in ["CANCELLED", "ACTION_REQUIRED"] {
+            let checks = serde_json::json!([
+                { "conclusion": conclusion, "status": "COMPLETED" },
+                { "conclusion": "SUCCESS", "status": "COMPLETED" }
+            ]);
+            assert_eq!(summarize_checks(Some(&checks)), "passing", "{conclusion}");
+            let check = GhCheck {
+                name: String::new(),
+                status: "COMPLETED".to_owned(),
+                conclusion: conclusion.to_owned(),
+                details_url: String::new(),
+                workflow_name: String::new(),
+            };
+            assert!(!check.is_failing(), "{conclusion}");
+        }
     }
 
     #[test]

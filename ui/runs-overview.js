@@ -263,15 +263,14 @@ export function filterRunsAndPipelines({
   };
 }
 
-/** States a CI check fails in: `GhCheck::is_failing` (src/github.rs) offers the agent fix for these. */
-const FAILING_CHECK_STATES = new Set([
-  "FAILURE",
-  "ERROR",
-  "TIMED_OUT",
-  "CANCELLED",
-  "ACTION_REQUIRED",
-  "STARTUP_FAILURE",
-]);
+/**
+ * States a CI check fails in: `CheckOutcome` (src/github.rs) offers the agent fix for these. A
+ * run cancelled, or awaiting a maintainer's approval (ACTION_REQUIRED), fails nothing.
+ */
+const FAILING_CHECK_STATES = new Set(["FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE"]);
+
+/** States a CI check passed in, as the server counts them. */
+const PASSING_CHECK_STATES = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
 
 /**
  * A check's state as GitHub reports it, upper case: its conclusion once it has one, else its
@@ -284,6 +283,11 @@ export function checkState(check) {
 /** Whether a check failed, as the server counts it. */
 export function isFailingCheck(check) {
   return FAILING_CHECK_STATES.has(checkState(check));
+}
+
+/** Whether a check passed, as the server counts it. */
+export function isPassingCheck(check) {
+  return PASSING_CHECK_STATES.has(checkState(check));
 }
 
 // What a thread's pull request work under way is doing (`PullWork` in src/run/pull.rs), in

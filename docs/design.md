@@ -1203,7 +1203,8 @@ engineer turns on one by one.
   so the Hub shows something at once after a restart; one an older Postil wrote is let go,
   and the sync that replaces it, as a repository's first, makes no events. Events (a new issue, a pull request whose
   checks failed or recovered, one approved, merged or closed) are kept in
-  `<config dir>/hub-events.json`, the newest 200, with what was read. Each Postil makes its
+  `<config dir>/hub-events.json`, the newest 200, with what was read; a start numbers new ones
+  on from the highest kept, so no id repeats one stored. Each Postil makes its
   own events from its own syncs, and the last to save is what the next start reads.
 - **The sync** runs on a scheduler thread of its own, at the interval the settings give
   (`autopilot.syncIntervalSecs`, 30 to 3600 s, 120 by default), four repositories at a time,
@@ -1222,7 +1223,8 @@ engineer turns on one by one.
   repository with no item yet has no check, only full fetches. Checks that wait only on a
   deployment's approval, which can take days, are left to the next full fetch as drafts are.
   Each list holds the newest 100 open issues and the newest 100 open pull requests; an older one
-  past the end of a full list is neither closed nor opened by it. An issue created here and not
+  past the end of a full list is neither closed nor opened by it. One more is asked for, so a
+  repository with exactly 100 has a whole list, and the one that closes is closed. An issue created here and not
   listed yet does not count toward a list's length.
   A failed sync keeps the last snapshot, says why, and waits 2, 4, 8, then 15 minutes before
   the next try. A clock moved back counts the repository as due rather than stalling it. An
@@ -1231,10 +1233,15 @@ engineer turns on one by one.
   it otherwise (a clock set back since it was made ends that wait). Left out past that, it is
   taken as closed. A repository removed after it was picked for a sync is not synced.
 - **A new snapshot** is compared with the last one, item by item, and the differences become
-  events. The first sync of a repository makes none: everything would be new. A pull
+  events. The first sync of a repository makes none: everything would be new. Nor does the
+  first after it is added again: its last snapshot shows at once, but what changed while it
+  was not monitored is not news. A pull
   request's checks fail or recover when they settle: a run under way keeps the state they last
   settled on, so a push that runs them again is no recovery, and a failure at a new commit is
-  a failure again. A check still waiting, queued or requested counts as running. A pull request
+  a failure again. A check still waiting, queued or requested counts as running, so one that
+  fails while others run fails with them once they end, and the fix sees every failure. A run
+  cancelled (most often for a newer push) or awaiting a maintainer's approval fails nothing. A
+  pull request first seen with its checks failing is opened and failing. A pull request
   whose checks failed has its failed Actions log fetched in the background, its last 40
   non-blank lines (at most 2400 bytes) kept with the item for the agent that fixes it.
 - **The rules** (Settings, "Proactive Hub & Autopilot"), all off by default: review a pull

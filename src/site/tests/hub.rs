@@ -742,7 +742,7 @@ fn a_queued_plan_whose_item_is_past_the_end_of_a_full_list_still_launches() {
     enable_autopilot(&site, &[]);
     let path = repo.root.to_string_lossy().into_owned();
     // The Hub's list is full, and newer than the queued issue: it may be open past its end.
-    let listed: Vec<_> = (0..crate::github::LIST_LIMIT as u64)
+    let listed: Vec<_> = (0..=crate::github::LIST_LIMIT as u64)
         .map(|n| {
             let mut item = sample_auto_issue(&path, n + 1, "Listed");
             item.created_at = format!("2026-12-{:02}T10:00:00Z", n % 27 + 2);

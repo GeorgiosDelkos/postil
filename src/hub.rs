@@ -3,7 +3,7 @@
 
 pub(crate) mod events;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -585,8 +585,10 @@ impl HubManager {
                 sync_generation: 0,
                 newer_file,
                 seen,
+                // Ids go on from the highest kept, so none repeats one stored, whatever the
+                // clock did since (`ev-<time>-<seq>`).
+                event_seq: events.highest_seq(),
                 events,
-                event_seq: 0,
             })),
             on_events: Arc::new(Mutex::new(None)),
             scheduler: Arc::new(SchedulerControl::default()),
@@ -852,8 +854,10 @@ impl HubManager {
         let canonical = repo.root().to_string_lossy().into_owned();
         let cached = load_repo_cache(&repo);
         {
+            let _held = self.lock_file();
             let mut inner = lock(&self.inner);
-            let _held = self.reread_locked(&mut inner);
+            self.reread(&mut inner);
+            let listed = inner.repos.iter().any(|r| r.path == canonical);
             if let Some(existing) = inner.repos.iter_mut().find(|r| r.path == canonical) {
                 existing.selected = true;
             } else {
@@ -877,7 +881,9 @@ impl HubManager {
                         generation: 0,
                         last_synced: Some(cache.synced_at),
                         error: None,
-                        has_synced_once: true,
+                        // Shown at once; but added again (removed, maybe long ago), its first
+                        // sync is a first, and raises no events for all that changed since.
+                        has_synced_once: listed,
                         consecutive_errors: 0,
                         next_retry_at: 0,
                         events_etag: cache.events_etag,
@@ -894,8 +900,9 @@ impl HubManager {
     /// Removes `path` from the monitored list.
     pub(crate) fn remove_repo(&self, path: &str) {
         let canonical = canonical_or_raw(path);
+        let _held = self.lock_file();
         let mut inner = lock(&self.inner);
-        let _held = self.reread_locked(&mut inner);
+        self.reread(&mut inner);
         inner
             .repos
             .retain(|r| r.path != path && r.path != canonical);
@@ -914,8 +921,9 @@ impl HubManager {
     /// Selects or unselects `path` for the active priority queue filter.
     pub(crate) fn set_selected(&self, path: &str, selected: bool) {
         let canonical = canonical_or_raw(path);
+        let _held = self.lock_file();
         let mut inner = lock(&self.inner);
-        let _held = self.reread_locked(&mut inner);
+        self.reread(&mut inner);
         if let Some(repo) = inner
             .repos
             .iter_mut()
@@ -932,8 +940,9 @@ impl HubManager {
 
     /// Selects or unselects all monitored repositories.
     pub(crate) fn set_all_selected(&self, selected: bool) {
+        let _held = self.lock_file();
         let mut inner = lock(&self.inner);
-        let _held = self.reread_locked(&mut inner);
+        self.reread(&mut inner);
         for repo in &mut inner.repos {
             repo.selected = selected;
         }
@@ -1196,10 +1205,12 @@ impl HubManager {
         let mut item = evaluate_issue(&key_used, &repo_name, created, memories, &components);
         item.memories_checked = memories_checked;
 
+        // Taken first: the file's lock may wait, and nothing else is held meanwhile.
+        let _held = self.lock_file();
         let writing = lock(&self.cache_writes);
         let to_save = {
             let mut inner = lock(&self.inner);
-            let _held = self.reread_locked(&mut inner);
+            self.reread(&mut inner);
             // Removed from the Hub while GitHub made the issue: it is made, and kept nowhere
             // here, as a state put back would outlive the repository's removal and stand in
             // for its cache if it were added again.
@@ -1667,28 +1678,41 @@ impl HubManager {
         })
     }
 
-    /// Takes `hub.json`'s lock for a change to the monitored list, and reads the list in again
-    /// when another Postil wrote it since: the change is made to the list as it is now, so
-    /// neither process's save drops a repository the other added, or brings back one it
-    /// removed. Held until the change is saved ([`Self::save_locked`]).
-    fn reread_locked(&self, inner: &mut Inner) -> Option<std::fs::File> {
+    /// Takes `hub.json`'s lock for a change to the monitored list, held until the change is
+    /// saved ([`Self::save_locked`]). Taken before [`Self::inner`], so its wait (another Postil
+    /// saving) holds up nothing else here. `None` with no file, or when the lock cannot be
+    /// had: the change is then made all the same, as one Postil alone would.
+    fn lock_file(&self) -> Option<std::fs::File> {
         let file = self.file.as_deref()?;
+        crate::files::lock(&file.with_extension("lock")).ok()
+    }
+
+    /// Reads the monitored list in again when another Postil wrote `hub.json` since this one
+    /// last read or wrote it, under its lock ([`Self::lock_file`]): a change is made to the
+    /// list as it is now, so neither process's save drops a repository the other added, or
+    /// brings back one it removed. What this one kept for a repository no longer listed goes.
+    fn reread(&self, inner: &mut Inner) {
+        let Some(file) = self.file.as_deref() else {
+            return;
+        };
         if inner.newer_file {
-            return None;
+            return;
         }
-        let held = crate::files::lock(&file.with_extension("lock")).ok();
         let stamp = crate::repo::FileStamp::at(file);
         // Gone is no change: a list read back as empty would drop every repository.
-        if stamp.is_some() && stamp != inner.seen {
-            let (repos, newer) = load_monitored(file);
-            if newer {
-                inner.newer_file = true;
-            } else {
-                inner.repos = repos;
-                inner.seen = stamp;
-            }
+        if stamp.is_none() || stamp == inner.seen {
+            return;
         }
-        held
+        let (repos, newer) = load_monitored(file);
+        if newer {
+            inner.newer_file = true;
+            return;
+        }
+        inner.repos = repos;
+        inner.seen = stamp;
+        let listed: HashSet<String> = inner.repos.iter().map(|r| r.path.clone()).collect();
+        inner.by_path.retain(|path, _| listed.contains(path));
+        inner.repo_cache.retain(|path, _| listed.contains(path));
     }
 
     fn save_locked(&self, inner: &mut Inner) {
@@ -2522,7 +2546,28 @@ mod tests {
                 .collect()
         };
 
+        // A start goes on from the highest event id kept, so none repeats a stored one.
+        let mut seq = 41;
+        let mut store = EventStore::default();
+        store.push_many(events::diff_items(
+            &[],
+            &[evaluate_issue(
+                "/b",
+                "o/b",
+                sample_issue(1, "t", &[]),
+                vec![],
+                &[],
+            )],
+            1,
+            &mut seq,
+        ));
+        store.save(&dir.path().join("hub-events.json"));
+        assert_eq!(lock(&manager().inner).event_seq, 42);
+
         one.add_repo(&root, false).unwrap();
+        lock(&one.inner)
+            .by_path
+            .insert("/a".to_owned(), RepoSyncState::default());
         // The second removes one: the first's addition stays.
         two.remove_repo("/a");
         assert_eq!(
@@ -2533,6 +2578,10 @@ mod tests {
         one.set_all_selected(false);
         let expected = [("/b".to_owned(), false), (added.clone(), false)];
         assert_eq!(paths(&one), expected);
+        assert!(
+            !lock(&one.inner).by_path.contains_key("/a"),
+            "what was kept for the removed one goes with it"
+        );
         assert_eq!(paths(&manager()), expected, "as saved");
         // One repository at a time too, and a file that is gone is no change.
         two.set_selected(&added, true);
@@ -3598,6 +3647,47 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
         assert_eq!(*lock(&slots.taken), 0, "every slot given back");
     }
 
+    /// Waits until `fake`'s repository is synced and no sync is under way.
+    fn synced(fake: &Fake) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            {
+                let inner = lock(&fake.hub.inner);
+                if inner
+                    .by_path
+                    .get(&fake.repo)
+                    .is_some_and(|s| !s.syncing && s.has_synced_once)
+                {
+                    return;
+                }
+            }
+            assert!(std::time::Instant::now() < deadline, "{:?}", fake.calls());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_repository_added_again_shows_its_last_snapshot_and_makes_no_events_for_the_gap() {
+        let fake = Fake::new("hub-added-again");
+        fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
+        fake.answer("issues", &issues(&[1]), "", 0);
+        fake.answer("prs", "[]", "", 0);
+        fake.hub.add_repo(Path::new(&fake.repo), false).unwrap();
+        synced(&fake);
+        fake.hub.remove_repo(&fake.repo);
+
+        // Weeks later: #1 closed, #2 opened. Added again, the old snapshot shows at once.
+        fake.answer("issues", &issues(&[2]), "", 0);
+        fake.hub.add_repo(Path::new(&fake.repo), false).unwrap();
+        synced(&fake);
+        assert!(fake.hub.find_item(&fake.repo, WorkKind::Issue, 2).is_some());
+        assert!(fake.hub.find_item(&fake.repo, WorkKind::Issue, 1).is_none());
+        assert!(
+            fake.events.try_recv().is_err(),
+            "a first sync raises no events"
+        );
+    }
+
     #[test]
     fn one_repository_s_sync_runs_on_a_thread_of_its_own_and_ends() {
         let fake = Fake::new("hub-sync-one");
@@ -3638,7 +3728,7 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
             item.created_at = created.to_owned();
             item
         };
-        let full: Vec<HubItem> = (0..github::LIST_LIMIT as u64)
+        let full: Vec<HubItem> = (0..=github::LIST_LIMIT as u64)
             .map(|n| issue(n + 1, &format!("2026-12-{:02}", n % 28 + 2)))
             .collect();
         hub.seed_snapshot("/r", full);
