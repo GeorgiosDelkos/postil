@@ -29,7 +29,7 @@ use std::fmt;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -103,6 +103,9 @@ pub(crate) struct Run {
     /// Where a summary record is appended once this run finishes, when configured.
     usage: Option<LedgerSink>,
     state: Mutex<RunState>,
+    /// Told when git work in the run's worktree that others wait for ends
+    /// ([`Run::wait_while`]).
+    git_done: Condvar,
 }
 
 /// What the agent reported about a live run's usage, kept in memory until the run ends.
@@ -209,6 +212,15 @@ pub(super) struct RunState {
     /// reader thread, a forced Stop, a close), so only it commits: two `git commit`s in one
     /// worktree at once would fail on its index lock. Not logged.
     pub(super) after_claimed: bool,
+    /// While the caller that claimed the snapshot after the run takes it. Another that would
+    /// end the run waits for it ([`Run::wait_while`]): ended first, the run would let go of
+    /// its thread's lock with git still committing in the worktree, and drop the snapshot.
+    /// Not logged.
+    pub(super) after_busy: bool,
+    /// While a read-only run's worktree is checked and put back (`run.rs`,
+    /// `undo_read_only`): the turn's end and a forced Stop or a close may both ask, and two
+    /// at once in one worktree would fail on git's index lock. Not logged.
+    pub(super) undo_busy: bool,
     /// Set by the first caller that ends the run while it holds the thread's lock for work
     /// after the agent's turn: an analysis run's merge (`run.rs`, `finish_analysis`), a forced
     /// Stop, or a close ([`Run::claim_end`]). The others leave the end to it: a forced Stop
@@ -698,6 +710,7 @@ impl Run {
             file,
             usage,
             state: Mutex::new(RunState::new(header, Some(log), Some(lock))),
+            git_done: Condvar::new(),
         })
     }
 
@@ -803,11 +816,32 @@ impl Run {
             file: file.to_owned(),
             usage: None,
             state: Mutex::new(state),
+            git_done: Condvar::new(),
         }))
     }
 
     pub(super) fn state(&self) -> MutexGuard<'_, RunState> {
         lock(&self.state)
+    }
+
+    /// The run's state once `busy` no longer holds of it: waits for the git work in its
+    /// worktree that another caller does ([`RunState::after_busy`], [`RunState::undo_busy`]),
+    /// which that caller ends with [`Run::git_ended`].
+    pub(super) fn wait_while(&self, busy: impl Fn(&RunState) -> bool) -> MutexGuard<'_, RunState> {
+        let mut state = self.state();
+        while busy(&state) {
+            state = self
+                .git_done
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        state
+    }
+
+    /// Ends git work others may wait for: `end` clears its flag, and every waiter looks again.
+    pub(super) fn git_ended(&self, end: impl FnOnce(&mut RunState)) {
+        end(&mut self.state());
+        self.git_done.notify_all();
     }
 
     /// Records the underlying model id reported by the agent's session, when known.
@@ -1130,6 +1164,8 @@ impl RunState {
             cancel_requested: false,
             cancel_asked: None,
             after_claimed: false,
+            after_busy: false,
+            undo_busy: false,
             end_claimed: false,
             unmarked: None,
             model: None,
@@ -2042,6 +2078,30 @@ fn json_line<T: Serialize>(value: &T) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_caller_waits_for_git_work_another_does_in_the_run_s_worktree() {
+        use std::sync::Arc;
+        let temp = crate::testing::TempDir::new("run-wait-while");
+        let run = Arc::new(create(&runs_in(&temp), "p"));
+        run.state().after_busy = true;
+        let (done, waited) = std::sync::mpsc::channel();
+        let waiter = Arc::clone(&run);
+        let handle = std::thread::spawn(move || {
+            let state = waiter.wait_while(|state| state.after_busy);
+            done.send(state.after_claimed).unwrap();
+        });
+        assert!(
+            waited.recv_timeout(Duration::from_millis(100)).is_err(),
+            "still waiting"
+        );
+        run.git_ended(|state| {
+            state.after_claimed = true;
+            state.after_busy = false;
+        });
+        assert_eq!(waited.recv_timeout(Duration::from_secs(5)), Ok(true));
+        handle.join().unwrap();
+    }
 
     /// What a run of note N1 by agent "Fake" opens with.
     fn opening(prompt: &str) -> Opening<'static> {

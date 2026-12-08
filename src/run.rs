@@ -35,19 +35,22 @@
 //! thread's lock under the slots ([`Run::create`]), and only tries each for a moment; ending
 //! or forgetting a thread takes the thread's lock first and the slots after, and does so only
 //! while the thread is not busy in this window, when no launch there can come until that
-//! request is answered: only a request starts a run in an idle thread. Eviction ([`room`]),
-//! on another run's start thread, takes an idle thread's lock first and the slots after too:
-//! a launch there meanwhile cannot take that lock, and is refused as during an ending, and a
-//! launch holding the slots only tries the lock for a moment, so neither waits on the other
-//! for long. No snapshot is taken
-//! under a run's state. The slots are held around the agent's calls that answer, cancel and
-//! prompt (`auto_answer`, [`Runner::cancel`], `begin`), and around git in a thread's
-//! worktree: the commit before a run (`add`, `diff --cached`, `commit`, `rev-parse`, tens of
-//! milliseconds on a medium repository, as a snapshot is), and a read-only run's check and
-//! undo as its turn ends (`status`, `branch`, `rev-parse`, `checkout -B`, `clean`), each after
-//! the few `rev-parse` calls that open the worktree ([`thread::open`]). Every page request, and
-//! every other thread's agent events, wait for those: one lock for all threads keeps the lock
-//! order above, and costs milliseconds.
+//! request is answered: only a request starts a run in an idle thread, or a pipeline's next
+//! stage, which counts as busy while its pipeline runs (`Runner::thread_busy`). Eviction
+//! ([`room`]), on another run's start thread, takes an idle thread's lock first and the slots
+//! after too: a launch there meanwhile cannot take that lock, and is refused as during an
+//! ending, and a launch holding the slots only tries the lock for a moment, so neither waits
+//! on the other for long. No snapshot is taken under a run's state. The slots are held around
+//! the agent's calls that answer, cancel and prompt (`auto_answer`, [`Runner::cancel`],
+//! `begin`), and around the commit before a run in a thread's worktree (`add`, `diff
+//! --cached`, `commit`, `rev-parse`, tens of milliseconds on a medium repository, as a
+//! snapshot is), after the few `rev-parse` calls that open the worktree ([`thread::open`]).
+//! Every page request, and every other thread's agent events, wait for those: one lock for all
+//! threads keeps the lock order above, and costs milliseconds. A read-only run's check and
+//! undo as its turn ends (`status`, `branch`, `rev-parse`, `checkout -B`, `clean`) and the
+//! snapshot after a run run with no slots held; a forced Stop or a close that asks for either
+//! meanwhile waits for it to end ([`Run::wait_while`]), so two never run at once in one
+//! worktree, and the run does not end under them.
 //!
 //! `review.lock` (inside `notes.rs`) and `analysis.lock` (inside `analysis.rs`) are the
 //! innermost locks: whatever holds one reads and writes files only, and takes no slots,
@@ -1747,6 +1750,9 @@ impl Runner {
         let reuse = matches!(worktree, Worktree::Made)
             && matches!(conversation, Conversation::Kept)
             && slots.has_live_agent(&id, &agent);
+        if matches!(conversation, Conversation::Kept) && !reuse {
+            return Err(self.kept_agent_lost(&run, slots));
+        }
         // A fresh agent may take the place of another thread's idle one.
         let evicted = if reuse {
             Held::None
@@ -2354,7 +2360,7 @@ impl Runner {
         // read as another window's. Not busy, nothing in this window takes that lock until
         // this request is answered (only a request starts a run in an idle thread), so the
         // slots are free to take again under it below.
-        if self.slots().by_thread.get(id).is_some_and(Slot::busy) {
+        if self.thread_busy(id) {
             return Err(Error::TurnRunning);
         }
         let _lock = hold_thread_lock(&self.repo.runs_dir(), id)?;
@@ -2702,12 +2708,7 @@ impl Runner {
             // A thread busy in this window waits for a delete after it is done: its run holds
             // the thread's lock, or is about to. Not busy, no run of this window takes that
             // lock until this request is answered (module docs, "Threads and locks").
-            if self
-                .slots()
-                .by_thread
-                .get(&thread.id)
-                .is_some_and(Slot::busy)
-            {
+            if self.thread_busy(&thread.id) {
                 continue;
             }
             match hold_thread_lock(&dir, &thread.id) {
@@ -2755,6 +2756,14 @@ impl Runner {
         // Released only now, so no window starts a run in a thread being forgotten.
         drop(locks);
         first_error.map_or(Ok(()), Err)
+    }
+
+    /// Whether thread `id` is busy in this window ([`Slot::busy`]), or runs a pipeline between
+    /// two stages, whose next one starts with no request ([`Runner::runs_pipeline_in`]). The
+    /// slots are let go before the pipelines are asked: the two are never held together.
+    fn thread_busy(&self, id: &str) -> bool {
+        let busy = self.slots().by_thread.get(id).is_some_and(Slot::busy);
+        busy || self.runs_pipeline_in(id)
     }
 
     /// Whether this window has a run under way, a review between two stages, whose next
@@ -2846,8 +2855,7 @@ impl Runner {
             let generation = pending.generation;
             let id = pending.thread.id.clone();
             let run_id = pending.run.state().header.id.clone();
-            if !runner.ready_for_agent(&mut pending) {
-                runner.fail_pipeline_run(&id, &run_id, "worktree preparation failed".to_owned());
+            if !runner.readied(&mut pending, &run_id) {
                 return (runner.notify)();
             }
             let failed = |error: &Error| {
@@ -2991,7 +2999,7 @@ impl Runner {
     /// whether the agent is to start: not when the worktree could not be made, nor when the run
     /// was stopped or the project closed meanwhile; the run then ends here, saying why, and
     /// with it the thread's lock.
-    fn make_for(&self, pending: &Pending) -> bool {
+    fn make_for(&self, pending: &Pending) -> Readiness {
         let id = &pending.thread.id;
         let made = self.make_worktree(pending);
         let (gone, closed) = {
@@ -3018,15 +3026,16 @@ impl Runner {
                     reason: StopReason::Cancelled,
                 }
             });
-            return false;
+            return Readiness::Stopped;
         }
         let tip = match made {
             Ok(tip) => tip,
             Err(error) => {
+                let error = error_chain(&error);
                 pending.run.record(Entry::Failed {
-                    error: error_chain(&error),
+                    error: error.clone(),
                 });
-                return false;
+                return Readiness::Failed(format!("its worktree could not be made: {error}"));
             }
         };
         let before = match (&pending.worktree, tip) {
@@ -3039,23 +3048,62 @@ impl Runner {
         if let Some(before) = before {
             pending.run.record_snapshot(Point::Before, before);
         }
-        true
+        Readiness::Ready
+    }
+
+    /// Ends `run`, a follow-up or a memory draft for the thread's kept agent, which ended, or
+    /// whose thread another window evicted, after it was chosen, lets go of `slots`, and
+    /// returns the error to answer with. Its prompt was written for that agent, which knows
+    /// the thread so far: a fresh one given it would start from a bare line. Sent again, it
+    /// goes to a fresh agent, told the thread.
+    fn kept_agent_lost(&self, run: &Run, slots: MutexGuard<'_, Slots>) -> Error {
+        let error = Error::BadRequest(
+            "the thread's agent ended, or another window made room in its place, before this \
+             reached it: send it again, to a new agent told the thread so far"
+                .to_owned(),
+        );
+        run.record(Entry::Failed {
+            error: error.to_string(),
+        });
+        drop(slots);
+        (self.notify)();
+        error
+    }
+
+    /// [`Runner::ready_for_agent`], and whether the agent is to start. When it is not, the
+    /// pipeline whose stage run `run_id` is stops, when the run was stopped or the project
+    /// closed meanwhile, as the Stop or the close would have it, or fails, saying why.
+    fn readied(&self, pending: &mut Pending, run_id: &str) -> bool {
+        match self.ready_for_agent(pending) {
+            Readiness::Ready => true,
+            Readiness::Stopped => {
+                self.stop_running_pipeline(&pending.thread.id);
+                false
+            }
+            Readiness::Failed(error) => {
+                self.fail_pipeline_run(&pending.thread.id, run_id, error);
+                false
+            }
+        }
     }
 
     /// Readies `pending` on its start thread, before its agent starts: makes its worktree when
     /// it is still to be made ([`Runner::make_for`]), then, for a review's first stage with
     /// team memory on, recalls the review's memories ([`Runner::recall_for_review`]). Returns
     /// whether the agent is to start, as `make_for` does.
-    fn ready_for_agent(&self, pending: &mut Pending) -> bool {
-        if !matches!(pending.worktree, Worktree::Made) && !self.make_for(pending) {
-            return false;
+    fn ready_for_agent(&self, pending: &mut Pending) -> Readiness {
+        if !matches!(pending.worktree, Worktree::Made) {
+            let ready = self.make_for(pending);
+            if ready != Readiness::Ready {
+                return ready;
+            }
         }
         if let Some(snapshots) = pending.review_recall.take()
             && pending.memory == TeamMemory::On
         {
             self.recall_for_review(pending, &snapshots);
         }
-        true
+        Readiness::Ready
     }
 
     /// Recalls the team memories the review whose first stage is `pending` checks the work
@@ -3261,18 +3309,21 @@ impl Runner {
     /// Records the snapshot after `run`, in `thread`, as its turn ends: only while it is live,
     /// has the one before and not yet one after, so an agent that exits after its run ended
     /// adds none. The first caller claims it under the run's state, so a forced Stop and the
-    /// turn's end arriving together commit once.
+    /// turn's end arriving together commit once; the other waits for that commit, so the run
+    /// it then ends has its snapshot, and lets go of its worktree only once git is done.
     fn record_end_snapshot(&self, run: &Run, thread: Option<&Thread>) {
         let Some(thread) = thread else {
             return;
         };
         let wanted = {
-            let mut state = run.state();
+            // One that another caller takes is waited for: the run is ended after it.
+            let mut state = run.wait_while(|state| state.after_busy);
             let wanted = state.live()
                 && !state.after_claimed
                 && state.snapshot(Point::Before).is_some()
                 && state.snapshot(Point::After).is_none();
             state.after_claimed |= wanted;
+            state.after_busy = wanted;
             wanted
         };
         if wanted {
@@ -3280,6 +3331,7 @@ impl Runner {
                 Ok(commit) => run.record_snapshot(Point::After, commit),
                 Err(error) => no_snapshot(run, &error),
             }
+            run.git_ended(|state| state.after_busy = false);
         }
     }
 
@@ -3407,6 +3459,16 @@ impl fmt::Debug for Runner {
             .field("slots", &*self.slots())
             .finish_non_exhaustive()
     }
+}
+
+/// Whether a run's agent is to start once its worktree is ready ([`Runner::make_for`]).
+#[derive(Debug, PartialEq, Eq)]
+enum Readiness {
+    Ready,
+    /// Stopped, or the project closed, while the worktree was made.
+    Stopped,
+    /// The worktree could not be made: why, as its pipeline's stage says it.
+    Failed(String),
 }
 
 /// An agent's event, on its reader thread: recorded in the current run unless the agent
@@ -3729,6 +3791,15 @@ fn undo_if_live(runner: &Runner, run: &Run, thread: Option<&Thread>) {
 /// cannot be asked counts as changed. Runs git in the worktree, opened by [`thread::open`]:
 /// `status`, `branch`, `rev-parse`, and the reset when needed.
 fn undo_read_only(runner: &Runner, run: &Run, thread: Option<&Thread>) -> Option<String> {
+    // The turn's end and a forced Stop or a close may both ask: one at a time.
+    run.wait_while(|state| state.undo_busy).undo_busy = true;
+    let undone = undo_read_only_now(runner, run, thread);
+    run.git_ended(|state| state.undo_busy = false);
+    undone
+}
+
+/// [`undo_read_only`], once no other caller undoes in the worktree.
+fn undo_read_only_now(runner: &Runner, run: &Run, thread: Option<&Thread>) -> Option<String> {
     // Who changed files: a proposing reviewer, by its place in the review, or the agent of a
     // read-only run: a run of a thread that only reads, or a memory draft in any thread.
     let reviewer = {

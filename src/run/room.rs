@@ -28,7 +28,7 @@ use crate::error::{Error, Result, error_chain};
 #[cfg(test)]
 use crate::run::lock;
 use crate::run::log::hold_thread_lock;
-use crate::run::{Held, Runner, Slot};
+use crate::run::{Held, Runner};
 use crate::thread::{self, State, Thread, Trashed};
 
 /// The most worktrees Postil keeps for one repository: Codex's default (Cursor keeps 20). One
@@ -174,12 +174,7 @@ impl Runner {
     /// window's slots are asked before the lock too, which would otherwise keep a thread
     /// running here waiting out the lock's patience.
     fn take_idle(&self, home: &Path, other: &Thread) -> Taken {
-        let busy_here = || {
-            self.slots()
-                .by_thread
-                .get(&other.id)
-                .is_some_and(Slot::busy)
-        };
+        let busy_here = || self.thread_busy(&other.id);
         if busy_here() {
             return Taken::Kept("at work in this window".to_owned());
         }

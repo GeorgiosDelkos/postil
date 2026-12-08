@@ -1132,6 +1132,14 @@ impl Runner {
             .any(|p| p.status == PipelineStatus::Running && runs_here(p))
     }
 
+    /// Whether a pipeline this process runs is running in thread `thread`, whose id it has: its
+    /// next stage starts on the reader thread of the one that ended, with no request.
+    pub(super) fn runs_pipeline_in(&self, thread: &str) -> bool {
+        lock(&self.pipelines)
+            .get(thread)
+            .is_some_and(|p| p.status == PipelineStatus::Running && runs_here(p))
+    }
+
     /// Whether any pipeline this process runs is under way: running, or waiting at its Plan
     /// Gate. A project with one is kept open: closed, its gate would no longer count toward
     /// Autopilot's limit of one pipeline per repository.
@@ -3178,6 +3186,31 @@ mod tests {
         let summary = read_pipelines_summary(&file);
         let r1 = summary.iter().find(|p| p.id == "R1").unwrap();
         assert_eq!(r1.status, PipelineStatus::Stopped);
+    }
+
+    /// A pipeline between two stages holds no run, but its next stage starts in its thread
+    /// with no request: the thread is not ended, forgotten or evicted meanwhile.
+    #[test]
+    fn a_running_pipeline_s_thread_counts_as_busy_between_its_stages() {
+        let dir = TempDir::new("pipeline-thread-busy");
+        let runner = runner(&dir);
+        insert(
+            &runner,
+            sample("R1", WorkKind::Issue, PipelineStatus::Running, &HARD),
+        );
+        insert(
+            &runner,
+            sample("R2", WorkKind::Issue, PipelineStatus::AwaitingGate, &HARD),
+        );
+        assert!(runner.runs_pipeline_in("R1"));
+        assert!(
+            !runner.runs_pipeline_in("R2"),
+            "a gate starts nothing unasked"
+        );
+        assert!(!runner.runs_pipeline_in("R3"));
+        // What ending, forgetting and evicting a thread ask.
+        assert!(runner.thread_busy("R1"));
+        assert!(!runner.thread_busy("R2"));
     }
 
     /// Another window posted the review after this one read the file, and quit: posting from a
