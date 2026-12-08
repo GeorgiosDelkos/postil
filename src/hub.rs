@@ -2624,19 +2624,28 @@ mod tests {
         };
         let mut pr = issue("/a", 2);
         pr.kind = WorkKind::PullRequest;
-        hub.seed_snapshot("/a", vec![issue("/a", 1), pr]);
+        let mut urgent = issue("/a", 1);
+        urgent.priority_score = pr.priority_score.saturating_add(10);
+        hub.seed_snapshot("/a", vec![pr, urgent]);
         hub.seed_snapshot("/b", vec![issue("/b", 3)]);
         hub.set_selected("/b", false);
+        assert!(!hub.view().syncing);
+        // A sync under way anywhere, an unselected repository's too, shows.
+        lock(&hub.inner).by_path.get_mut("/b").unwrap().syncing = true;
         let view = hub.view();
+        assert!(view.syncing);
         let counts: Vec<(&str, usize, usize, bool)> = view
             .repos
             .iter()
             .map(|r| (r.path.as_str(), r.open_issues, r.open_prs, r.selected))
             .collect();
         assert_eq!(counts, [("/a", 1, 1, true), ("/b", 1, 0, false)]);
-        let mut shown: Vec<u64> = view.items.iter().map(|i| i.number).collect();
-        shown.sort_unstable();
-        assert_eq!(shown, [1, 2], "only the selected repository's");
+        let shown: Vec<u64> = view.items.iter().map(|i| i.number).collect();
+        assert_eq!(
+            shown,
+            [1, 2],
+            "only the selected repository's, the highest priority first"
+        );
     }
 
     fn synced_state(last_synced: u64) -> RepoSyncState {
