@@ -59,7 +59,11 @@ async function newPage(t) {
   page.on("console", (message) => {
     if (message.type() === "error") said.push(`console: ${message.text()}`);
   });
-  page.on("pageerror", (error) => said.push(`thrown: ${error.message}`));
+  // With where it was thrown: a fetch that fails says only "Load failed".
+  page.on("pageerror", (error) => {
+    const where = (error.stack ?? "").split("\n").slice(0, 4).join(" | ");
+    said.push(`thrown: ${error.message}${where ? ` at ${where}` : ""}`);
+  });
   page.on("response", async (response) => {
     if (response.status() < 400) return;
     const body = await response.text().catch(() => "");
@@ -615,7 +619,9 @@ test("the run's dialog shows its branch, and Apply ends the thread once the run 
       const run = await api("api/run?id=R1").catch((why) => String(why));
       t.diagnostic(`thread: ${JSON.stringify(thread)}`);
       t.diagnostic(`run: ${run?.status ?? run}`);
-      t.diagnostic(`dialog: ${(await detail.innerHTML().catch(() => "")).slice(0, 2000)}`);
+      const branch = detail.locator(".run-thread");
+      const drawn = (await branch.count()) > 0 ? await branch.first().innerHTML() : "(none)";
+      t.diagnostic(`branch section: ${drawn}`);
       throw error;
     });
   await explained(detail.getByRole("button", { name: "Apply", disabled: false }).click());

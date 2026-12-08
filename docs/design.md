@@ -1400,11 +1400,15 @@ engineer turns on one by one.
   the commit it reviewed. The page's diff, where the engineer adds comments of their own, is
   that review's too, though the pull request was pushed to since (it says so then), so their
   comments and the review's are on the lines of one commit; a review recorded without its diff
-  shows the pull request's diff as it is now. A comment of theirs is saved with the commit of
-  the diff it was written on, and one written on another commit than the review's, such as
-  for an earlier review of the same pull request, is posted in the review's body, naming its
-  file and line, as that line may hold other code now. Its inline
-  comments go where the diff holds their lines, the rest into its body; one GitHub refuses
+  shows the pull request's diff as it is now. Each review's diff is kept apart in the page, as two
+  reviews of one pull request may have read different diffs. A comment of theirs is saved
+  (`pr-reviews/PR<n>.json`, version 2; version 1, without commits, is still read, and a newer
+  Postil's file is neither read nor written over) with the commit of the diff it was written
+  on, and one written on another commit than the review's, such as for an earlier review of
+  the same pull request, goes in the review's body, as that line may hold other code now. Its inline
+  comments go where the diff holds their lines, the rest into its body, under "Line comments",
+  each naming its file and line (and the commit, when not the review's); a comment its body
+  has no room for is counted there, and a saved one stays a draft; one GitHub refuses
   (422) is posted as a body alone. The body stays under GitHub's limit (60,000 characters of
   its 65,536): a summary too long is cut, and the findings that do not fit are left out whole
   and counted. A review with no words of its own is sent with a line saying what it did

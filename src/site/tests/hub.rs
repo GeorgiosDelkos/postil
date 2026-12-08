@@ -302,6 +302,47 @@ fn pr_draft_comments_round_trip_and_clear() {
 }
 
 #[test]
+fn pr_draft_comments_keep_their_commit_and_a_newer_postil_s_are_left_alone() {
+    let repo = TempRepo::new("pr-draft-versions");
+    repo.write("a.txt", "hello\n");
+    let (site, _nudges) = run_site(&repo, "echo");
+    let draft_url = "postil://localhost/api/pr/draft-comments?number=7";
+    let file = site
+        .repo()
+        .unwrap()
+        .postil_dir()
+        .join("pr-reviews/PR7.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+
+    // Saved before drafts kept a commit: read still.
+    let old = r#"{"version":1,"comments":[{"path":"a.txt","line":1,"side":"RIGHT","body":"old"}]}"#;
+    fs::write(&file, old).unwrap();
+    assert_eq!(get_json(&site, draft_url)[0]["body"], "old");
+
+    let save = serde_json::json!({
+        "number": 7,
+        "comments": [{ "path": "a.txt", "line": 1, "side": "RIGHT", "body": "new", "commit": "abc" }],
+    })
+    .to_string();
+    let (status, body) = post(&site, "postil://localhost/api/pr/draft-comments", &save);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(get_json(&site, draft_url)[0]["commit"], "abc");
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved["version"], 2, "{saved}");
+
+    // A newer Postil's: neither read as none nor written over.
+    let newer = r#"{"version":3,"comments":[],"more":true}"#;
+    fs::write(&file, newer).unwrap();
+    let (status, body) = get(&site, draft_url);
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("saved by a newer Postil"), "{body}");
+    let (status, body) = post(&site, "postil://localhost/api/pr/draft-comments", &save);
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), newer);
+}
+
+#[test]
 fn search_working_diff_and_file_status_routes_work() {
     let repo = TempRepo::new("search-and-working-diff");
     repo.write("src/demo.rs", "fn needle_target() {}\nfn other() {}\n");

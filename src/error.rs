@@ -333,6 +333,12 @@ pub enum Error {
         /// The id as asked for.
         commit: String,
     },
+    /// A pull request's draft review comments were saved by a newer Postil, whose file this
+    /// one cannot read: written over, they would be lost.
+    NewerPrDrafts {
+        /// The pull request's number.
+        number: u64,
+    },
     /// A pull request's draft review comments could not be saved or cleared.
     WritePrDrafts {
         /// `<git dir>/postil/pr-reviews/PR<n>.json`.
@@ -703,6 +709,11 @@ impl fmt::Display for Error {
                 "the repository has no commit {commit} (it may be gone since a history was \
                  rewritten)"
             ),
+            Self::NewerPrDrafts { number } => write!(
+                f,
+                "the draft comments of PR #{number} were saved by a newer Postil: add them \
+                 there, or update this one"
+            ),
             Self::WritePrDrafts { path, .. } => write!(
                 f,
                 "cannot save the pull request's draft comments to {} (check that the git \
@@ -912,6 +923,7 @@ impl std::error::Error for Error {
             | Self::PipelineConflict(_)
             | Self::PipelineActive(_)
             | Self::PipelineOwnerBusy
+            | Self::NewerPrDrafts { .. }
             | Self::ReviewNotRecorded { .. }
             | Self::ColonInPath { .. }
             | Self::ReadThreads { .. }

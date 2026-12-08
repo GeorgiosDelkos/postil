@@ -15,7 +15,7 @@ import {
   resetReviewsPane,
   stepReviewsPane,
   movedSinceReview,
-  placeDraftComments,
+  draftsLeftOut,
   shownCommit,
 } from "./reviews-overview.js";
 
@@ -179,23 +179,16 @@ test("the diff section says when the pull request moved on since its review", ()
   );
 });
 
-test("a saved diff comment written on another commit than the review's goes in its body", () => {
-  const drafts = [
-    { path: "a.rs", line: 3, side: "LEFT", body: "here", commit: "abc1234567" },
-    { path: "b.rs", line: 9, body: "older", commit: "0ld0000000" },
-    { path: "c.rs", line: 1, body: "saved before drafts kept a commit" },
-  ];
-  assert.deepEqual(placeDraftComments(drafts, "abc1234567"), {
-    inline: [
-      { path: "a.rs", line: 3, side: "LEFT", body: "here" },
-      { path: "c.rs", line: 1, side: "RIGHT", body: "saved before drafts kept a commit" },
-    ],
-    earlier: ["- `b.rs:9` (on 0ld0000): older"],
-  });
-  // A review with no head recorded: every comment goes inline, as before.
-  assert.equal(placeDraftComments(drafts, null).inline.length, 3);
-  assert.deepEqual(placeDraftComments(), { inline: [], earlier: [] });
+test("the saved diff comments the review body had no room for stay drafts", () => {
+  const sent = [{ body: "a" }, { body: "b" }, { body: "c" }];
+  // Two findings came first: the drafts are comments 2 to 4; 0 is a finding left out.
+  assert.deepEqual(draftsLeftOut(sent, 2, [0, 3, 4]), [{ body: "b" }, { body: "c" }]);
+  assert.deepEqual(draftsLeftOut(sent, 2, []), []);
+  assert.deepEqual(draftsLeftOut(sent, 2, undefined), [], "an older server says nothing");
+  assert.deepEqual(draftsLeftOut(), []);
+});
 
+test("a comment is saved with the commit of the diff it was written on", () => {
   assert.equal(shownCommit({ headOid: "new", reviewedOid: "old" }), "old");
   assert.equal(shownCommit({ headOid: "new" }), "new");
   assert.equal(shownCommit(null), null);
