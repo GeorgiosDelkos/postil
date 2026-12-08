@@ -50,6 +50,30 @@ before(async () => {
 });
 after(() => browser?.close());
 
+// A page for test `t`, closed after it, with the page's script. What the page said went wrong
+// (an error it logged or threw, a request the server refused) is shown with the test's result,
+// so a wait that times out says why.
+async function newPage(t) {
+  const page = await browser.newPage();
+  const said = [];
+  page.on("console", (message) => {
+    if (message.type() === "error") said.push(`console: ${message.text()}`);
+  });
+  page.on("pageerror", (error) => said.push(`thrown: ${error.message}`));
+  page.on("response", async (response) => {
+    if (response.status() < 400) return;
+    const body = await response.text().catch(() => "");
+    said.push(`${response.status()} ${new URL(response.url()).pathname}: ${body.slice(0, 300)}`);
+  });
+  t.after(() => {
+    for (const line of said) t.diagnostic(line);
+    return page.close();
+  });
+  page.setDefaultTimeout(WAIT);
+  await page.addInitScript(init);
+  return page;
+}
+
 // A new project on the bridge, `src/a.rs`, `b.rs` and `c.rs` in a fresh repository (or `files`,
 // a map of path to text, instead), open in a new page, its agent in the fake agent's
 // `scenario`. `api` calls its routes from the test, as the page does. `route` is the bridge's
@@ -58,10 +82,7 @@ async function openProject(t, scenario = "flood", route = "new", { files } = {})
   const body = JSON.stringify({ scenario, files });
   const created = await fetch(new URL(route, bridge), { method: "POST", body });
   const site = new URL((await created.json()).base, bridge);
-  const page = await browser.newPage();
-  t.after(() => page.close());
-  page.setDefaultTimeout(WAIT);
-  await page.addInitScript(init);
+  const page = await newPage(t);
   await page.goto(site.href);
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
   const api = async (path, options) => {
@@ -1290,10 +1311,7 @@ async function closedAfterFinish(wizard) {
 test("the startup wizard opens on first launch, saves settings, and stays closed on reload", async (t) => {
   const created = await fetch(new URL("new-fresh", bridge), { method: "POST" });
   const site = new URL((await created.json()).base, bridge);
-  const page = await browser.newPage();
-  t.after(() => page.close());
-  page.setDefaultTimeout(WAIT);
-  await page.addInitScript(init);
+  const page = await newPage(t);
   await page.goto(site.href);
 
   const wizard = page.locator("#wizard");
@@ -1334,10 +1352,7 @@ test("the startup wizard opens on first launch, saves settings, and stays closed
 test("Skip on the first run saves the defaults with the installed agents turned on", async (t) => {
   const created = await fetch(new URL("new-fresh-antigravity", bridge), { method: "POST" });
   const site = new URL((await created.json()).base, bridge);
-  const page = await browser.newPage();
-  t.after(() => page.close());
-  page.setDefaultTimeout(WAIT);
-  await page.addInitScript(init);
+  const page = await newPage(t);
   await page.goto(site.href);
 
   const wizard = page.locator("#wizard");
@@ -1375,10 +1390,7 @@ test("Skip on the first run turns team memory on only when hippius-mem is ready"
     const body = JSON.stringify({ memory });
     const created = await fetch(new URL("new-fresh-memory", bridge), { method: "POST", body });
     const site = new URL((await created.json()).base, bridge);
-    const page = await browser.newPage();
-    t.after(() => page.close());
-    page.setDefaultTimeout(WAIT);
-    await page.addInitScript(init);
+    const page = await newPage(t);
     await page.goto(site.href);
 
     const wizard = page.locator("#wizard");
@@ -1393,10 +1405,7 @@ test("Skip on the first run turns team memory on only when hippius-mem is ready"
 test("a wizard whose save is refused starts over from the file another window wrote", async (t) => {
   const created = await fetch(new URL("new-fresh", bridge), { method: "POST" });
   const site = new URL((await created.json()).base, bridge);
-  const page = await browser.newPage();
-  t.after(() => page.close());
-  page.setDefaultTimeout(WAIT);
-  await page.addInitScript(init);
+  const page = await newPage(t);
   await page.goto(site.href);
 
   const wizard = page.locator("#wizard");
