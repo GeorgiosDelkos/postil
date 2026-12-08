@@ -233,6 +233,10 @@ pub(crate) struct HubRepoView {
 }
 
 /// Reply to `GET /api/hub`.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent flags the page reads from the reply's JSON"
+)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct HubView {
@@ -246,6 +250,10 @@ pub(crate) struct HubView {
     pub(crate) events: Vec<HubEvent>,
     /// Count of unread change events for top-bar badges and inbox strips.
     pub(crate) unread_events: usize,
+    /// `hub.json` was written by a newer Postil: this one neither reads nor saves it, so a
+    /// change to the list here lasts only until it closes.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) list_not_saved: bool,
 }
 
 /// The repository's events check ([`github::check_repo_events_etag`]), sending `etag`. `gh api`
@@ -820,6 +828,7 @@ impl HubManager {
     /// backoff window has elapsed, using conditional `ETag` (`304 Not Modified`) checks to avoid
     /// unnecessary full issue/PR fetches.
     pub(crate) fn sync_due(&self, interval_secs: u64, use_memory: bool) {
+        self.follow_file();
         let due_paths: Vec<String> = {
             let inner = lock(&self.inner);
             // Under the lock, as in `next_due_wait`.
@@ -887,10 +896,10 @@ impl HubManager {
         let repo = Arc::new(Repo::open(path)?);
         let canonical = repo.root().to_string_lossy().into_owned();
         let cached = load_repo_cache(&repo);
-        {
-            let _held = self.lock_file();
+        let added = {
+            let held = self.lock_file();
             let mut inner = lock(&self.inner);
-            self.reread(&mut inner);
+            let added = self.reread(&mut inner);
             let listed = inner.repos.iter().any(|r| r.path == canonical);
             if let Some(existing) = inner.repos.iter_mut().find(|r| r.path == canonical) {
                 existing.selected = true;
@@ -924,8 +933,10 @@ impl HubManager {
                         last_full_fetch: None,
                     });
             }
-            self.save_locked(&mut inner);
-        }
+            self.save_locked(&mut inner, held.as_ref());
+            added
+        };
+        self.hydrate(added);
         self.sync_repo(&canonical, use_memory);
         self.wake_scheduler();
         Ok(())
@@ -934,9 +945,9 @@ impl HubManager {
     /// Removes `path` from the monitored list.
     pub(crate) fn remove_repo(&self, path: &str) {
         let canonical = canonical_or_raw(path);
-        let _held = self.lock_file();
+        let held = self.lock_file();
         let mut inner = lock(&self.inner);
-        self.reread(&mut inner);
+        let added = self.reread(&mut inner);
         inner
             .repos
             .retain(|r| r.path != path && r.path != canonical);
@@ -949,24 +960,29 @@ impl HubManager {
         {
             inner.events.save(file);
         }
-        self.save_locked(&mut inner);
+        self.save_locked(&mut inner, held.as_ref());
+        drop(inner);
+        drop(held);
+        self.hydrate(added);
     }
 
     /// Selects or unselects `path` for the active priority queue filter.
     pub(crate) fn set_selected(&self, path: &str, selected: bool) {
         let canonical = canonical_or_raw(path);
-        let _held = self.lock_file();
+        let held = self.lock_file();
         let mut inner = lock(&self.inner);
-        self.reread(&mut inner);
+        let added = self.reread(&mut inner);
         if let Some(repo) = inner
             .repos
             .iter_mut()
             .find(|r| r.path == path || r.path == canonical)
         {
             repo.selected = selected;
-            self.save_locked(&mut inner);
+            self.save_locked(&mut inner, held.as_ref());
         }
         drop(inner);
+        drop(held);
+        self.hydrate(added);
         if selected {
             self.wake_scheduler();
         }
@@ -974,14 +990,16 @@ impl HubManager {
 
     /// Selects or unselects all monitored repositories.
     pub(crate) fn set_all_selected(&self, selected: bool) {
-        let _held = self.lock_file();
+        let held = self.lock_file();
         let mut inner = lock(&self.inner);
-        self.reread(&mut inner);
+        let added = self.reread(&mut inner);
         for repo in &mut inner.repos {
             repo.selected = selected;
         }
-        self.save_locked(&mut inner);
+        self.save_locked(&mut inner, held.as_ref());
         drop(inner);
+        drop(held);
+        self.hydrate(added);
         if selected {
             self.wake_scheduler();
         }
@@ -1239,22 +1257,29 @@ impl HubManager {
         let mut item = evaluate_issue(&key_used, &repo_name, created, memories, &components);
         item.memories_checked = memories_checked;
 
-        // Taken first: the file's lock may wait, and nothing else is held meanwhile.
-        let _held = self.lock_file();
+        // The file's lock only when the list is to change (the repository to be selected): it
+        // may wait, as long as another window holds it, and making an issue need not. Taken
+        // first, as nothing else is held meanwhile.
+        let needs_select = lock(&self.inner)
+            .repos
+            .iter()
+            .any(|r| r.path == key_used && !r.selected);
+        let held = if needs_select { self.lock_file() } else { None };
         let writing = lock(&self.cache_writes);
-        let to_save = {
+        // `None` when the repository is no longer listed.
+        let (to_save, added) = 'kept: {
             let mut inner = lock(&self.inner);
-            self.reread(&mut inner);
+            let added = self.reread(&mut inner);
             // Removed from the Hub while GitHub made the issue: it is made, and kept nowhere
             // here, as a state put back would outlive the repository's removal and stand in
             // for its cache if it were added again.
             let Some(entry) = inner.repos.iter_mut().find(|r| r.path == key_used) else {
-                return Ok(item);
+                break 'kept (None, added);
             };
             // Selected, so the newly created issue is visible immediately.
             if !entry.selected {
                 entry.selected = true;
-                self.save_locked(&mut inner);
+                self.save_locked(&mut inner, held.as_ref());
             }
             let state = inner.by_path.entry(key_used.clone()).or_default();
             state.items.retain(|existing| {
@@ -1273,15 +1298,20 @@ impl HubManager {
             // A repository never synced is not made to look synced: its next sync stays due,
             // and no cache is written, which a restart would read as a whole snapshot of the
             // one issue made here (`has_synced_once`).
-            state
+            let to_save = state
                 .last_synced
-                .map(|ts| (ts, state.items.clone(), state.events_etag.clone()))
+                .map(|ts| (ts, state.items.clone(), state.events_etag.clone()));
+            (Some(to_save), added)
         };
-        if let Some((ts, items, etag)) = to_save {
-            save_repo_cache(&repo, ts, &items, etag);
+        if let Some(Some((ts, items, etag))) = &to_save {
+            save_repo_cache(&repo, *ts, items, etag.clone());
         }
         drop(writing);
-        (self.notify)();
+        drop(held);
+        self.hydrate(added);
+        if to_save.is_some() {
+            (self.notify)();
+        }
         Ok(item)
     }
 
@@ -1373,6 +1403,7 @@ impl HubManager {
             agents::ProgramLookup::Scanning => (false, true),
             agents::ProgramLookup::Missing => (false, false),
         };
+        self.follow_file();
         // Snapshot in-memory state under the lock, then perform git/fs checks unlocked.
         let snapshot: Vec<RepoSnapshot> = {
             let inner = lock(&self.inner);
@@ -1448,10 +1479,10 @@ impl HubManager {
 
         sort_by_priority(&mut items);
 
-        let (events, unread_events) = {
-            let inner = lock(&self.inner);
-            (inner.events.all(), inner.events.unread_count())
-        };
+        let inner = lock(&self.inner);
+        let (events, unread_events) = (inner.events.all(), inner.events.unread_count());
+        let list_not_saved = inner.newer_file;
+        drop(inner);
 
         HubView {
             repos,
@@ -1461,6 +1492,7 @@ impl HubManager {
             gh_scanning,
             events,
             unread_events,
+            list_not_saved,
         }
     }
 
@@ -1718,38 +1750,105 @@ impl HubManager {
     }
 
     /// Reads the monitored list in again when another Postil wrote `hub.json` since this one
-    /// last read or wrote it, under its lock ([`Self::lock_file`]): a change is made to the
-    /// list as it is now, so neither process's save drops a repository the other added, or
-    /// brings back one it removed. What this one kept for a repository no longer listed goes.
-    fn reread(&self, inner: &mut Inner) {
+    /// last read or wrote it: a change, under the file's lock ([`Self::lock_file`]), is made to
+    /// the list as it is now, so neither process's save drops a repository the other added, or
+    /// brings back one it removed. What this one kept for a repository no longer listed goes,
+    /// its events too, as the other removed them. Returns the repositories newly listed, whose
+    /// cached items [`Self::hydrate`] reads, outside the locks.
+    fn reread(&self, inner: &mut Inner) -> Vec<String> {
         let Some(file) = self.file.as_deref() else {
-            return;
+            return Vec::new();
         };
         if inner.newer_file {
-            return;
+            return Vec::new();
         }
         let stamp = crate::repo::FileStamp::at(file);
         // Gone is no change: a list read back as empty would drop every repository.
         if stamp.is_none() || stamp == inner.seen {
-            return;
+            return Vec::new();
         }
-        // A file that cannot be read (a hand edit gone wrong; its bytes are kept aside) is no
-        // change either, as one gone is: read as empty, it would drop every repository.
-        inner.repos = match load_versioned::<HubFile>(file, HUB_VERSION) {
+        // A file written unreadable while this one runs (a hand edit gone wrong; its bytes are
+        // kept aside) is no change either, as one gone is: this process still holds the list,
+        // and its next save writes it whole. (At start, with no list held, such a file is read
+        // as empty, as every Postil file is: `Stored::Nothing`.)
+        let repos = match load_versioned::<HubFile>(file, HUB_VERSION) {
             Stored::Current(hub) => hub.repos,
             Stored::Newer => {
                 inner.newer_file = true;
-                return;
+                return Vec::new();
             }
-            Stored::Nothing => return,
+            Stored::Nothing => return Vec::new(),
         };
+        let held: HashSet<String> = inner.repos.iter().map(|r| r.path.clone()).collect();
+        let listed: HashSet<String> = repos.iter().map(|r| r.path.clone()).collect();
+        let added = repos
+            .iter()
+            .filter(|r| !held.contains(&r.path))
+            .map(|r| r.path.clone())
+            .collect();
+        let mut events_dropped = false;
+        for gone in held.difference(&listed) {
+            events_dropped |= inner.events.retain_repo_removed(gone, gone);
+        }
+        if events_dropped && let Some(events_file) = &self.events_file {
+            inner.events.save(events_file);
+        }
+        inner.repos = repos;
         inner.seen = stamp;
-        let listed: HashSet<String> = inner.repos.iter().map(|r| r.path.clone()).collect();
         inner.by_path.retain(|path, _| listed.contains(path));
         inner.repo_cache.retain(|path, _| listed.contains(path));
+        added
     }
 
-    fn save_locked(&self, inner: &mut Inner) {
+    /// Picks up a change another Postil made to `hub.json` (see [`Self::reread`]): called as
+    /// the scheduler looks for work and as the Hub is shown, so a repository the other window
+    /// removed stops syncing here, and one it added starts. With no file lock: a save is a
+    /// rename, so the file read is one save or the next, never half of one.
+    fn follow_file(&self) {
+        let added = self.reread(&mut lock(&self.inner));
+        self.hydrate(added);
+    }
+
+    /// Opens each of `paths`, newly listed by another Postil, and shows its cached items, as
+    /// at start (`new`): read outside the locks, as opening runs `git`. Its first sync here is
+    /// no first, so what changed since the other's snapshot raises its events.
+    fn hydrate(&self, paths: Vec<String>) {
+        for path in paths {
+            let Ok(repo) = Repo::open(Path::new(&path)) else {
+                continue;
+            };
+            let repo = Arc::new(repo);
+            let cached = load_repo_cache(&repo);
+            let mut inner = lock(&self.inner);
+            if !inner.repos.iter().any(|r| r.path == path) {
+                continue;
+            }
+            inner
+                .repo_cache
+                .entry(path.clone())
+                .or_insert_with(|| Arc::clone(&repo));
+            if let Some(cache) = cached {
+                inner.by_path.entry(path).or_insert(RepoSyncState {
+                    items: cache.items,
+                    pending_created: Vec::new(),
+                    syncing: false,
+                    generation: 0,
+                    last_synced: Some(cache.synced_at),
+                    error: None,
+                    has_synced_once: true,
+                    consecutive_errors: 0,
+                    next_retry_at: 0,
+                    events_etag: cache.events_etag,
+                    last_full_fetch: None,
+                });
+            }
+        }
+    }
+
+    /// Saves the monitored list. `held` is the file's lock, if [`Self::lock_file`] got it: with
+    /// none (it waited too long), another Postil may have saved between this save and the stamp
+    /// taken after it, so none is kept, and the next change reads the file again.
+    fn save_locked(&self, inner: &mut Inner, held: Option<&std::fs::File>) {
         if inner.newer_file {
             return;
         }
@@ -1759,7 +1858,7 @@ impl HubManager {
             repos: inner.repos.clone(),
         };
         if save_json_relaxed(file, &stored).is_ok() {
-            inner.seen = crate::repo::FileStamp::at(file);
+            inner.seen = held.and_then(|_| crate::repo::FileStamp::at(file));
         }
     }
 }
@@ -2628,6 +2727,96 @@ mod tests {
             [("/b".to_owned(), true), (added, false)],
             "the first's list as it knew it, with its change"
         );
+    }
+
+    /// A window that changes nothing sees the other's changes to the list as it syncs or shows
+    /// the Hub: one added shows with its cached items, and one removed goes with its events.
+    #[test]
+    fn a_window_follows_the_other_s_changes_to_the_list() {
+        let dir = crate::testing::TempDir::new("hub-follow-file");
+        let file = dir.path().join("hub.json");
+        let manager = || {
+            let scanner = || crate::agents::Scanner::new(std::ffi::OsString::new);
+            HubManager::new(
+                Some(file.clone()),
+                scanner(),
+                crate::memory::Memory::new(scanner()),
+                Arc::new(|| {}),
+            )
+        };
+        save_json_relaxed(
+            &file,
+            &HubFile {
+                version: HUB_VERSION,
+                repos: vec![MonitoredRepo {
+                    path: "/b".to_owned(),
+                    selected: true,
+                    added_at: 1,
+                }],
+            },
+        )
+        .unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        let repo = Repo::init(&root).unwrap();
+        let added = repo.root().to_string_lossy().into_owned();
+        let cached = evaluate_issue(&added, "o/r", sample_issue(5, "t", &[]), vec![], &[]);
+        save_repo_cache(&repo, 7, std::slice::from_ref(&cached), None);
+        let (one, two) = (manager(), manager());
+        let mut seq = 0;
+        let from_b = events::diff_items(
+            &[],
+            &[evaluate_issue(
+                "/b",
+                "o/b",
+                sample_issue(1, "t", &[]),
+                vec![],
+                &[],
+            )],
+            1,
+            &mut seq,
+        );
+        lock(&two.inner).events.push_many(from_b);
+
+        one.add_repo(&root, false).unwrap();
+        let view = two.view();
+        assert_eq!(view.repos.len(), 2);
+        assert_eq!(view.items.len(), 1, "its cached items show at once");
+        {
+            let inner = lock(&two.inner);
+            let state = &inner.by_path[&added];
+            assert!(state.has_synced_once, "its next sync here is no first");
+            assert_eq!(state.last_synced, Some(7));
+        }
+
+        one.remove_repo("/b");
+        let view = two.view();
+        assert_eq!(view.repos.len(), 1);
+        assert!(view.events.is_empty(), "{:?}", view.events);
+        assert!(
+            EventStore::load(&dir.path().join("hub-events.json"))
+                .all()
+                .is_empty(),
+            "nor saved back"
+        );
+
+        // A newer Postil's file is neither read nor written, and the Hub says so.
+        std::fs::write(
+            &file,
+            format!(r#"{{"version":{},"repos":[]}}"#, HUB_VERSION + 1),
+        )
+        .unwrap();
+        let newer = std::fs::read(&file).unwrap();
+        assert!(two.view().list_not_saved);
+        two.set_selected(&added, false);
+        assert_eq!(std::fs::read(&file).unwrap(), newer);
+
+        // A save without the file's lock keeps no stamp, so the next change reads it again.
+        let third = manager();
+        let mut inner = lock(&third.inner);
+        inner.newer_file = false;
+        third.save_locked(&mut inner, None);
+        assert_eq!(inner.seen, None);
     }
 
     #[test]
@@ -3839,6 +4028,24 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
         assert!(load_repo_cache(&repo).is_none());
         save_repo_cache(&repo, 1, &[], None);
         assert_eq!(fs::read_to_string(cache_path(&repo)).unwrap(), newer);
+    }
+
+    /// A cache an older Postil wrote (version 2 kept fields since dropped) is let go: the Hub
+    /// starts with no snapshot for it, and the next save replaces it.
+    #[test]
+    fn an_older_postil_s_repository_cache_is_let_go() {
+        let fake = Fake::new("hub-cache-older");
+        let repo = Repo::open(Path::new(&fake.repo)).unwrap();
+        let older = format!(
+            r#"{{"version": {}, "syncedAt": 1, "items": []}}"#,
+            CACHE_VERSION - 1
+        );
+        fs::create_dir_all(cache_path(&repo).parent().unwrap()).unwrap();
+        fs::write(cache_path(&repo), older).unwrap();
+        assert!(load_repo_cache(&repo).is_none());
+        save_repo_cache(&repo, 9, &[], None);
+        let saved = load_repo_cache(&repo).unwrap();
+        assert_eq!((saved.version, saved.synced_at), (CACHE_VERSION, 9));
     }
 
     #[test]

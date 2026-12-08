@@ -1045,6 +1045,7 @@ export function hubView({
     const minuteBucket = Math.floor(Date.now() / 60_000);
     const reposDigest = JSON.stringify([
       ui.data?.repos ?? [],
+      Boolean(ui.data?.listNotSaved),
       ui.recent,
       settingsView?.memory ?? null,
     ]);
@@ -1126,6 +1127,15 @@ export function hubView({
   function renderReposContent(dom, settingsView) {
     const frag = document.createDocumentFragment();
     const repos = ui.data?.repos ?? [];
+    if (ui.data?.listNotSaved) {
+      frag.append(
+        el(
+          "div",
+          "hub-banner",
+          "A newer Postil wrote this list: changes made to it here last only until this window closes.",
+        ),
+      );
+    }
     if (repos.length > 0) {
       const allSelected = repos.every((r) => r.selected);
       const allRow = el("label", "hub-repo-all");
