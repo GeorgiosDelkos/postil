@@ -2200,9 +2200,10 @@ impl Site {
         let q = query_value(query, "q")
             .filter(|s| !s.is_empty())
             .ok_or_else(|| Error::BadRequest("expected ?q=<search-query>".to_owned()))?;
-        let case_sensitive = matches!(query_value(query, "case").as_deref(), Some("1" | "true"));
-        let regex = matches!(query_value(query, "regex").as_deref(), Some("1" | "true"));
-        let path_glob = query_value(query, "path");
+        // A filter that cannot be read is refused: dropping it would search what was not asked.
+        let case_sensitive = matches!(query_param(query, "case")?.as_deref(), Some("1" | "true"));
+        let regex = matches!(query_param(query, "regex")?.as_deref(), Some("1" | "true"));
+        let path_glob = query_param(query, "path")?;
         let repo = self.repo()?;
         let matches = repo.grep(&q, case_sensitive, regex, path_glob.as_deref())?;
         Ok(to_json(&serde_json::json!({ "matches": matches })))
@@ -2219,13 +2220,13 @@ impl Site {
         let repo = self.repo()?;
         let rel = request.path.trim();
         let rel_path = Path::new(rel);
-        let invalid_component = rel_path.components().any(|c| {
-            matches!(
-                c,
-                std::path::Component::ParentDir
-                    | std::path::Component::RootDir
-                    | std::path::Component::Prefix(_)
-            )
+        // git's own files are not the repository's, as for reading one (`Repo::inside`).
+        let invalid_component = rel_path.components().any(|c| match c {
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => true,
+            std::path::Component::Normal(name) => name.eq_ignore_ascii_case(".git"),
+            std::path::Component::CurDir => false,
         });
         if rel.is_empty() || invalid_component {
             return Err(Error::BadRequest(format!("invalid repo path {rel:?}")));
@@ -4506,6 +4507,17 @@ fn json_or_error(body: Result<Vec<u8>>) -> Reply {
         Err(error) => {
             // Every variant is listed so that a new one is a decision, not a silent 500.
             let status = match error {
+                // A file of the repository: by why it could not be read.
+                Error::Read { ref source, .. } => match source.kind() {
+                    std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
+                    // A folder, or a file that is not UTF-8 text: there, but not to show.
+                    std::io::ErrorKind::IsADirectory | std::io::ErrorKind::InvalidData => {
+                        StatusCode::UNPROCESSABLE_ENTITY
+                    }
+                    // A path the system refuses as written (a NUL in it).
+                    std::io::ErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
+                    _ => StatusCode::INTERNAL_SERVER_ERROR,
+                },
                 Error::OutsideRepository { .. }
                 | Error::InvalidNote(_)
                 | Error::BadRequest(_)
@@ -4560,7 +4572,6 @@ fn json_or_error(body: Result<Vec<u8>>) -> Reply {
                 | Error::ColonInPath { .. } => StatusCode::UNPROCESSABLE_ENTITY,
                 Error::SpawnGit(_)
                 | Error::Git { .. }
-                | Error::Read { .. }
                 | Error::Highlight { .. }
                 | Error::Window(_)
                 | Error::Webview(_)
@@ -4653,6 +4664,21 @@ fn bad_request(problem: &'static str) -> Reply {
 /// Returns `None` when the key is missing, an escape is malformed, or the decoded bytes are
 /// not UTF-8. `+` is kept as is: the page encodes with `encodeURIComponent`, which writes a
 /// space as `%20`.
+/// [`query_value`], with a value given but not percent-encoded UTF-8 an error, not as if
+/// it were not given.
+fn query_param(query: &str, key: &str) -> Result<Option<String>> {
+    let given = query.split('&').any(|pair| {
+        pair.strip_prefix(key)
+            .is_some_and(|rest| rest.starts_with('='))
+    });
+    match query_value(query, key) {
+        None if given => Err(Error::BadRequest(format!(
+            "the query's {key} is not percent-encoded UTF-8"
+        ))),
+        value => Ok(value),
+    }
+}
+
 fn query_value(query: &str, key: &str) -> Option<String> {
     let encoded = query
         .split('&')

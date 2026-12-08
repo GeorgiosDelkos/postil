@@ -322,6 +322,28 @@ fn search_working_diff_and_file_status_routes_work() {
     assert_eq!(matches[0]["path"], "src/demo.rs");
     assert_eq!(matches[0]["line"], 1);
 
+    // Filters: the path one narrows the search; one that climbs out, or cannot be read, is
+    // the request's mistake, not a failed search of everything.
+    let search = get_json(
+        &site,
+        "postil://localhost/api/search?q=NEEDLE_TARGET&case=1&path=src",
+    );
+    assert_eq!(search["matches"].as_array().unwrap().len(), 0, "{search}");
+    let search = get_json(
+        &site,
+        "postil://localhost/api/search?q=needle&path=notes.txt",
+    );
+    assert_eq!(search["matches"].as_array().unwrap().len(), 0, "{search}");
+    for query in [
+        "q=needle&path=..%2Fx",
+        "q=needle&path=%2Fetc",
+        "q=needle&path=%zz",
+        "q=needle&regex=%ff",
+    ] {
+        let (status, body) = get(&site, &format!("postil://localhost/api/search?{query}"));
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
+    }
+
     let diff = get_json(&site, "postil://localhost/api/working-diff");
     assert!(
         diff["diff"]
