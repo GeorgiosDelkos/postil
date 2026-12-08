@@ -278,6 +278,14 @@ test("a review's finding shows beside its line, unfolds its hunk as eyes, and on
   await changes.locator(".changes-step-number", { hasText: /^Step 1 of 1$/ }).waitFor();
   assert.equal(await changes.locator(".changes-finding").count(), 0, "no review yet");
   await api("api/run/review", { method: "POST", body: JSON.stringify({ of: "R1" }) });
+  // The review is run R2: once it ended, the page has only to read it, not wait for the agent.
+  const reviewDeadline = Date.now() + WAIT;
+  for (;;) {
+    const response = await fetch(new URL("api/run?id=R2", page.url()));
+    if (response.ok && (await response.json()).status === "ended") break;
+    assert.ok(Date.now() < reviewDeadline, "the review R2 did not end");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
 
   await page.locator("#run .run-entry").click();
   // The run's dialog lists the findings once the page holds the review.
