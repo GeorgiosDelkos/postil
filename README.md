@@ -233,12 +233,16 @@ cargo test --locked --all-features   # Rust tests, and the page's tests through 
 node --test ui/*.test.js             # the page's tests alone
 npx --yes oxlint@1.93.0 --deny-warnings ui/ tests/e2e/ tests/fake-agent.mjs
 npx --yes oxfmt@0.78.0 --check 'ui/**/*.js' 'tests/e2e/*.js' tests/fake-agent.mjs
+shellcheck scripts/*.sh              # 0.11.0
+actionlint                           # 1.7.12
+zizmor --offline .github/workflows   # 1.29.0
 ```
 
 These are CI's commands, at the versions CI pins.
 
 [prek](https://github.com/j178/prek) (`cargo install --locked prek`)
-runs CI's lints (rustfmt, clippy, rustdoc, oxlint, oxfmt) on every commit from
+runs CI's lints (rustfmt, clippy, rustdoc, oxlint, oxfmt, shellcheck, actionlint, zizmor) on
+every commit from
 `.pre-commit-config.yaml`, once `prek install` has been run in the clone.
 
 The Rust tests run end to end: they drive the app's HTTP routes against real git repositories

@@ -1,4 +1,4 @@
-# deny.toml: cargo-deny policy. Copy to the repo root; ci/deny.yml runs `cargo deny check`
+# deny.toml: cargo-deny policy. .github/workflows/deny.yml runs `cargo deny check`
 # (blocking, never continue-on-error). Vulnerable and unmaintained crates are denied by
 # cargo-deny's defaults; yanked and unsound are set explicitly below because their defaults
 # are weaker (warn, and direct dependencies only).

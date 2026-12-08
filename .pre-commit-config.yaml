@@ -44,3 +44,23 @@ repos:
         language: system
         files: '^(ui/.*\.js|tests/e2e/.*\.js|tests/fake-agent\.mjs|\.oxfmtrc\.json)$'
         pass_filenames: false
+      # The scripts and workflows, as check.yml's `workflows` job checks them.
+      - id: shellcheck
+        name: shellcheck
+        entry: shellcheck
+        language: system
+        # The scripts changed, as their names: a hook's entry is not run by a shell, so a glob
+        # in it would reach shellcheck unexpanded.
+        files: '^scripts/.*\.sh$'
+      - id: actionlint
+        name: actionlint
+        entry: actionlint
+        language: system
+        files: '^\.github/workflows/.*\.yml$'
+        pass_filenames: false
+      - id: zizmor
+        name: zizmor --offline
+        entry: zizmor --offline .github/workflows
+        language: system
+        files: '^\.github/workflows/.*\.yml$'
+        pass_filenames: false

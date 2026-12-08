@@ -213,7 +213,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/run.rs` | Runs: the prompt, the agent kept between runs. |
 | `src/run/log.rs` | The run log: a run in memory and its file on disk. |
 | `src/usage/ledger.rs`, `src/usage/quota.rs` | The usage ledger (`usage.jsonl`) and its totals; the providers' account quotas, probed on demand. |
-| `src/highlight.rs` | tree-sitter highlighting: a file becomes lines of styled tokens. A file over 2 MB, or one that takes over 1.5 s to color (a minified script, whose names the JavaScript grammar resolves in quadratic time), comes back as plain lines. |
+| `src/highlight.rs` | tree-sitter highlighting: a file becomes lines of styled tokens. A file over 2 MB, or one that takes over 1.5 s to color (a minified script, whose names the JavaScript grammar resolves in quadratic time), comes back as plain lines. The 1.5 s count the parse, which is not cut short itself, and the clock is read every 256 events. |
 | `src/definitions.rs` | Jump to definition: an index from a name to where it is defined, built from the grammars' tags queries on a thread per open project (`index-definitions`), which parses a pass of eight or more files on up to eight scoped threads. |
 | `ui/index.html`, `ui/app.css`, `ui/app.js` | The page. `app.css` holds the two palettes as CSS variables; `app.js` holds the page's state and wires the views. |
 | `ui/code-view.js`, `ui/file-list.js`, `ui/notes-tray.js`, `ui/context-menu.js`, `ui/welcome.js`, `ui/dividers.js` | One view each: the code pane with its selection, composer, and the map's stripes and chips, the file tree, the tray's notes and the send step, the right-click menu, the welcome screen, the pane dividers. |
@@ -234,7 +234,8 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/run/pull.rs`, `src/github.rs` | A thread's pull request: opening, pushing, readying and merging it, fixing its CI and answering its review comments, through `gh`. |
 | `src/run/pipeline.rs`, `src/lane.rs` | Lane pipelines: the stages of an issue's or a pull request's work, the agents and models each stage gets from the capability tiers, the Plan Gate, and `pipelines.json`. |
 | `src/hub.rs`, `src/hub/events.rs`, `src/autopilot.rs` | The Hub and Autopilot ("The Hub and Autopilot"): monitored repositories, the sync scheduler, events, and the rules that launch pipelines. |
-| `src/standards.rs`, `src/skills.rs` | What every prompt that writes or judges code carries: the engineering standards block and the repository's guidance ("The prompt"); the agent's own skills to load. |
+| `src/standards.rs`, `src/skills.rs` | What every prompt that writes or judges code carries: the engineering standards block and the repository's guidance ("The prompt"); the agent's own skills to load, named only from the commands the agent lists whose names are
+letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the same name. |
 | `src/models.rs` | The models each agent offers, asked of the agent itself. |
 | `src/usage.rs`, `src/usage/scanner.rs` | Usage statistics combining the ledger, the quotas and the agents' own session transcripts on disk, which the scanner reads. |
 | `src/acp.rs` | The ACP client: starting an agent, opening a session, sending prompts and passing on what it reports, over `wire.rs` and `connection.rs`. |
@@ -492,8 +493,8 @@ own guidance files that exist (`AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `doc
 and the like) and its quality-gate configs (`clippy.toml`, `.oxlintrc.json`,
 `.pre-commit-config.yaml`), for the agent to read itself. A repository can add rules of its
 own in `.postil/rules.md`: its first 4 KiB is quoted in a fence under `Project engineering
-rules (.postil/rules.md):`. The file must be a regular file inside the repository, so a link
-out of it or a named pipe is skipped. A follow-up quotes earlier turns without the block
+rules (.postil/rules.md):`. The file must be a regular file inside the repository and outside
+its `.git`, so a link out of it, a link to git's own files, or a named pipe is skipped. A follow-up quotes earlier turns without the block
 (`standards::strip_block`), and only from prompts Postil wrote, so an engineer's own text that
 starts the same way is kept.
 
@@ -1371,8 +1372,9 @@ partway, or a session file that is there but could not be read, is counted but n
 skipping sessions started inside
 `~/.postil` so Postil runs are never counted twice. A Claude session's subagents
 (`<session>/subagents/*.jsonl`) count as more of that session, unless the session was read
-from its `cost-state` line, whose totals already hold them (with or without a cost). A parser
-that panics ends the scan, and the next query starts another. It is separate from the
+from its `cost-state` line, whose totals already hold them (with or without a cost). In a debug
+build a parser that panics ends the scan, and the next query starts another; the release build
+aborts on a panic (`panic = "abort"` in `Cargo.toml`), so there it ends the app. It is separate from the
 run logs, so deleting notes keeps the history, and it spans projects. Each line carries
 `version` 1; a reader skips lines of another version and lines that do not parse, and an
 append after a torn last line starts on a new line, so a crash loses at most that line. The
