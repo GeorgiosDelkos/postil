@@ -90,14 +90,17 @@ fn pull_request_url(text: &str) -> Option<String> {
 ///
 /// # Errors
 ///
-/// [`Error::GitHub`] with `gh`'s message, or for a state it does not know.
+/// [`Error::BadRequest`] when `url` is not one of this repository's pull requests (the
+/// record is a file a hand edit can change); [`Error::GitHub`] with `gh`'s message, or for a
+/// state it does not know.
 pub(crate) fn state(
     program: &Path,
     dir: &Path,
     search_path: &OsStr,
     url: &str,
 ) -> Result<(PullState, Option<bool>)> {
-    let args = ["pr", "view", url, "--json", "state,isDraft"];
+    let target = pr_target_here(program, dir, search_path, url)?;
+    let args = ["pr", "view", &target, "--json", "state,isDraft"];
     let printed = run(program, dir, search_path, &args, None)?;
     let trimmed = printed.trim();
     if trimmed.starts_with('{') {
@@ -2309,6 +2312,12 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
     fn state_reads_json_or_a_bare_word_and_refuses_one_it_does_not_know() {
         let gh = FakeGh::new("gh-state");
         let url = "https://github.com/o/r/pull/7";
+        gh.answer("repo-view", "https://github.com/o/r\n", "", 0);
+        // A hand-edited record is not followed to another repository, nor read as a flag.
+        for other in ["https://github.com/o/other/pull/7", "--repo=o/other"] {
+            let refused = state(&gh.program(), gh.dir(), search(), other);
+            assert!(matches!(refused, Err(Error::BadRequest(_))), "{refused:?}");
+        }
         gh.answer("pr-view", r#"{"state":"MERGED","isDraft":false}"#, "", 0);
         let read = state(&gh.program(), gh.dir(), search(), url).unwrap();
         assert_eq!(read, (PullState::Merged, Some(false)));
@@ -2319,6 +2328,17 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
         assert!(state(&gh.program(), gh.dir(), search(), url).is_err());
         gh.answer("pr-view", "{not json", "", 0);
         assert!(state(&gh.program(), gh.dir(), search(), url).is_err());
+        assert!(
+            !gh.calls()
+                .iter()
+                .any(|call| call.starts_with("pr") && call.contains("other")),
+            "{:?}",
+            gh.calls()
+        );
+        assert!(
+            gh.calls()
+                .contains(&"pr view 7 --json state,isDraft".to_owned())
+        );
     }
 
     #[test]

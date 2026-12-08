@@ -651,6 +651,60 @@ fn wait_until_completed(runner: &crate::run::Runner, number: u64) {
 }
 
 #[test]
+fn a_ci_fix_waits_while_the_signed_in_user_is_unknown_and_is_skipped_once_it_is_another() {
+    let repo = TempRepo::new("autopilot-unknown-user");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    let mut settings = get_json(&site, SETTINGS)["settings"].clone();
+    settings["autopilot"] = serde_json::json!({
+        "enabled": true,
+        "syncIntervalSecs": 120,
+        "notifications": "off",
+        "maxConcurrentPipelines": 1,
+        "quotaPauseThresholdPercent": 80,
+        "autoReviewPrs": false,
+        "autoPlanHighPriorityIssues": false,
+        "autoFixMyFailingCi": true,
+        "ignoreLabels": [],
+    });
+    let (status, reply) = save(&site, &settings.to_string());
+    assert_eq!(status, StatusCode::OK, "{reply}");
+
+    let path = repo.root.to_string_lossy().into_owned();
+    let mut pr = sample_auto_issue(&path, 7, "Speed up the sync");
+    pr.kind = WorkKind::PullRequest;
+    pr.url = "https://github.com/org/bg-b/pull/7".to_owned();
+    pr.head_oid = Some("abc123".to_owned());
+    pr.checks_state = Some("failing".to_owned());
+    pr.author = "alice".to_owned();
+    site.hub.seed_snapshot(&path, vec![pr.clone()]);
+    let mut failed = sample_opened_event("ev-ci", &pr);
+    failed.event_kind = crate::hub::HubEventKind::PrCiFailed;
+
+    // Offline: nobody known, so the fix waits rather than being taken for another's.
+    site.autopilot.set_gh_user("github.com", None);
+    site.process_autopilot_events(std::slice::from_ref(&failed), std::slice::from_ref(&pr));
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pendingCount"], 1, "{view}");
+    assert_eq!(
+        view["entries"][0]["outcome"], "deferredUnknownUser",
+        "{view}"
+    );
+    // Still not known: it keeps waiting, and the history does not grow.
+    assert!(site.drain_pending_autopilot(), "still waits");
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pendingCount"], 1, "{view}");
+    assert_eq!(view["entries"].as_array().unwrap().len(), 1, "{view}");
+
+    // Known, and someone else: passed over, and the queue lets it go.
+    site.autopilot.set_gh_user("github.com", Some("bob"));
+    assert!(!site.drain_pending_autopilot(), "nothing waits");
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pendingCount"], 0, "{view}");
+    assert_eq!(view["entries"][0]["outcome"], "skippedNotMyPr", "{view}");
+}
+
+#[test]
 fn autopilot_runner_pool_launches_background_repo_pipeline_and_enforces_caps() {
     let repo_a = TempRepo::new("autopilot-open-a");
     repo_a.write("a.txt", "open repo\n");

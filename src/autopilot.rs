@@ -20,7 +20,12 @@ use crate::settings::{AutopilotSettings, NotificationLevel};
 /// 2 added [`AutopilotOutcome::DroppedPending`]: a build that knows only version 1 would fail
 /// to read an entry with it, and start over with its `Launched` entries lost, launching them
 /// again. Version 1 files are read as they are, being of the same shape.
-const HISTORY_VERSION: u32 = 2;
+/// The count in each history entry's id, one for the process across managers (a test makes
+/// several), so no two entries of one process share an id.
+static ENTRY_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Version 3 added [`AutopilotOutcome::DeferredUnknownUser`], which version 2 cannot read.
+const HISTORY_VERSION: u32 = 3;
 const MAX_HISTORY_ENTRIES: usize = 200;
 const MAX_PENDING_ENTRIES: usize = 16;
 const MAX_CI_EXCERPT_LINES: usize = 40;
@@ -54,6 +59,9 @@ pub(crate) enum AutopilotOutcome {
     Launched,
     DeferredQuota,
     DeferredConcurrency,
+    /// A CI fix waiting until the signed-in `gh` user is known (offline, or not signed in
+    /// yet): whether the pull request is theirs cannot be told before.
+    DeferredUnknownUser,
     SkippedDuplicate,
     SkippedActivePipeline,
     SkippedIgnoredLabel,
@@ -67,7 +75,10 @@ pub(crate) enum AutopilotOutcome {
 impl AutopilotOutcome {
     /// Whether the plan waits in the pending queue for a slot or quota window.
     pub(crate) fn is_deferral(self) -> bool {
-        matches!(self, Self::DeferredQuota | Self::DeferredConcurrency)
+        matches!(
+            self,
+            Self::DeferredQuota | Self::DeferredConcurrency | Self::DeferredUnknownUser
+        )
     }
 }
 
@@ -140,6 +151,34 @@ pub(crate) fn pending_still_applies(
     }
 }
 
+/// Whose pull request an item is, for a CI fix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Authorship {
+    Mine,
+    Theirs,
+    /// The signed-in user is not known (offline, or not signed in yet): no answer either way.
+    Unknown,
+}
+
+/// Whose pull request `item` is, with `current_user` the signed-in `gh` user if known.
+pub(crate) fn authorship(item: &HubItem, current_user: Option<&str>) -> Authorship {
+    match current_user {
+        None => Authorship::Unknown,
+        Some(me) if !me.is_empty() && item.author.eq_ignore_ascii_case(me) => Authorship::Mine,
+        Some(_) => Authorship::Theirs,
+    }
+}
+
+/// What is recorded of a CI fix not made, for a pull request someone else wrote.
+pub(crate) fn not_my_pr(item: &HubItem) -> AutopilotRecord {
+    AutopilotRecord {
+        rule: AutopilotRule::FixFailingCi,
+        outcome: AutopilotOutcome::SkippedNotMyPr,
+        detail: format!("PR author `{}` is not current GitHub user", item.author),
+        pipeline_id: None,
+    }
+}
+
 /// Concrete pipeline launch planned by [`evaluate_event`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AutopilotPlan {
@@ -154,6 +193,12 @@ pub(crate) struct AutopilotPlan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RuleMatch {
     Launch(AutopilotPlan),
+    /// To be queued as a deferral, and tried again ([`AutopilotOutcome::is_deferral`]).
+    Defer {
+        plan: AutopilotPlan,
+        outcome: AutopilotOutcome,
+        detail: String,
+    },
     Skip {
         rule: AutopilotRule,
         outcome: AutopilotOutcome,
@@ -192,7 +237,6 @@ pub(crate) struct AutopilotRecord {
 struct HistoryState {
     entries: Vec<AutopilotEntry>,
     pending: Vec<PendingAutopilot>,
-    seq: u64,
     newer_file: bool,
     /// The login `gh` is signed in as, by host.
     gh_users: HashMap<String, GhUserCache>,
@@ -224,7 +268,6 @@ impl AutopilotManager {
             state: Arc::new(Mutex::new(HistoryState {
                 entries,
                 pending: Vec::new(),
-                seq: 0,
                 newer_file,
                 gh_users: HashMap::new(),
             })),
@@ -275,9 +318,10 @@ impl AutopilotManager {
         {
             return;
         }
-        state.seq = state.seq.saturating_add(1);
+        let seq = ENTRY_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
         let entry = AutopilotEntry {
-            id: format!("ap-{now}-{}", state.seq),
+            // The process's id too: two processes write one file, each counting from 1.
+            id: format!("ap-{now}-{}-{seq}", std::process::id()),
             timestamp: now,
             repo_path: item.repo_path.clone(),
             repo_name: item.repo_name.clone(),
@@ -297,11 +341,29 @@ impl AutopilotManager {
         if !state.newer_file
             && let Some(file) = &self.file
         {
+            // Another process (a second Postil) writes the file too: under its lock, what it
+            // wrote since is read back in, so neither write drops the other's entries, and
+            // its launches count here as already made.
+            let held = crate::files::lock(&file.with_extension("lock")).ok();
+            let (on_disk, newer) = load_history(file);
+            if newer {
+                state.newer_file = true;
+                return;
+            }
+            let ours: HashSet<String> = state.entries.iter().map(|e| e.id.clone()).collect();
+            let theirs = on_disk.into_iter().filter(|e| !ours.contains(&e.id));
+            state.entries.extend(theirs);
+            // Newest first; stable, so one second's entries keep their order.
+            state
+                .entries
+                .sort_by_key(|e| std::cmp::Reverse(e.timestamp));
+            state.entries.truncate(MAX_HISTORY_ENTRIES);
             let stored = HistoryFile {
                 version: HISTORY_VERSION,
                 entries: state.entries.clone(),
             };
             drop(save_json_relaxed(file, &stored));
+            drop(held);
         }
     }
 
@@ -319,10 +381,23 @@ impl AutopilotManager {
         if duplicate {
             return;
         }
-        if state.pending.len() >= MAX_PENDING_ENTRIES {
-            state.pending.remove(0);
-        }
+        let dropped = (state.pending.len() >= MAX_PENDING_ENTRIES).then(|| state.pending.remove(0));
         state.pending.push(PendingAutopilot { item, plan });
+        drop(state);
+        // Recorded, so the history does not end on a deferral that will never launch.
+        if let Some(dropped) = dropped {
+            self.record(
+                &dropped.item,
+                AutopilotRecord {
+                    rule: dropped.plan.rule,
+                    outcome: AutopilotOutcome::DroppedPending,
+                    detail: format!(
+                        "Dropped: {MAX_PENDING_ENTRIES} plans already waited, and this was the oldest"
+                    ),
+                    pipeline_id: None,
+                },
+            );
+        }
     }
 
     /// Whether any deferred plan waits in the queue.
@@ -344,6 +419,17 @@ impl AutopilotManager {
             pending_count: state.pending.len(),
             entries: state.entries.clone(),
         }
+    }
+
+    /// Sets what [`Self::cached_gh_user`] answers for `host`: `login`, or no user, found just
+    /// now (so not asked again for [`GH_USER_RETRY`]).
+    #[cfg(test)]
+    pub(crate) fn set_gh_user(&self, host: &str, login: Option<&str>) {
+        let cache = login.map_or_else(
+            || GhUserCache::Unavailable(std::time::Instant::now()),
+            |login| GhUserCache::Found(login.to_owned()),
+        );
+        lock(&self.state).gh_users.insert(host.to_owned(), cache);
     }
 
     /// Returns the login `gh` is signed in as on `host` (`gh api user`), asked once a host, and
@@ -417,22 +503,34 @@ pub(crate) fn evaluate_event(
                     detail: format!("Suppressed by label `{label}`"),
                 });
             }
-            let is_mine = current_user
-                .is_some_and(|me| !me.is_empty() && item.author.eq_ignore_ascii_case(me));
-            if !is_mine {
-                return Some(RuleMatch::Skip {
-                    rule: AutopilotRule::FixFailingCi,
-                    outcome: AutopilotOutcome::SkippedNotMyPr,
-                    detail: format!("PR author `{}` is not current GitHub user", item.author),
-                });
-            }
-            Some(RuleMatch::Launch(AutopilotPlan {
+            let plan = AutopilotPlan {
                 rule: AutopilotRule::FixFailingCi,
                 lane: Lane::Middle,
                 writable_pr: true,
                 human_gate: false,
                 reason: format!("CI failed on your PR #{}", item.number),
-            }))
+            };
+            Some(match authorship(item, current_user) {
+                Authorship::Mine => RuleMatch::Launch(plan),
+                Authorship::Theirs => {
+                    let AutopilotRecord {
+                        rule,
+                        outcome,
+                        detail,
+                        ..
+                    } = not_my_pr(item);
+                    RuleMatch::Skip {
+                        rule,
+                        outcome,
+                        detail,
+                    }
+                }
+                Authorship::Unknown => RuleMatch::Defer {
+                    plan,
+                    outcome: AutopilotOutcome::DeferredUnknownUser,
+                    detail: "Deferred: the signed-in GitHub user is not known yet".to_owned(),
+                },
+            })
         }
         HubEventKind::IssueOpened if item.kind == WorkKind::Issue => {
             evaluate_issue_opened(item, settings, ignored)
@@ -577,6 +675,26 @@ pub(crate) fn prefetch_ci_failures(
     );
 }
 
+/// The failed-log fetches under way, by repository, pull request, head and run, and the
+/// condition their ends signal.
+static CI_FETCHES: std::sync::LazyLock<(Mutex<HashSet<String>>, std::sync::Condvar)> =
+    std::sync::LazyLock::new(Default::default);
+
+/// A fetch under way, by its key in [`CI_FETCHES`]: dropped, it ends the fetch however it
+/// ended, and wakes whoever waits for it.
+struct Fetched(String);
+
+impl Drop for Fetched {
+    fn drop(&mut self) {
+        let (fetching, done) = &*CI_FETCHES;
+        lock(fetching).remove(&self.0);
+        done.notify_all();
+    }
+}
+
+/// How long a fetch waits for the same one under way: past `gh`'s own 45 s limit.
+const CI_FETCH_PATIENCE: std::time::Duration = std::time::Duration::from_secs(50);
+
 /// A failing pull request's CI run whose log explains the failure, at the head it ran on.
 struct CiTarget {
     repo_path: String,
@@ -603,13 +721,37 @@ impl CiTarget {
     }
 
     /// Fetches the failed jobs' log, keeps its tail, and stores it on the pull request while
-    /// that is still at the same head. `None` when `gh` fails or the log has no lines.
+    /// that is still at the same head. `None` when `gh` fails or the log has no lines. A fetch
+    /// of the same log under way (the prefetch, when a CI fix launches at once) is waited for
+    /// and its excerpt taken, rather than the log downloaded twice.
     fn fetch_and_cache(
         &self,
         gh: &Path,
         search_path: &std::ffi::OsStr,
         hub: &HubManager,
     ) -> Option<String> {
+        let key = format!(
+            "{}\0{}\0{}\0{}",
+            self.repo_path, self.number, self.head_oid, self.run_id
+        );
+        let (fetching, done) = &*CI_FETCHES;
+        {
+            let mut under_way = lock(fetching);
+            if under_way.contains(&key) {
+                let (under_way, _) = done
+                    .wait_timeout_while(under_way, CI_FETCH_PATIENCE, |under_way| {
+                        under_way.contains(&key)
+                    })
+                    .unwrap_or_else(PoisonError::into_inner);
+                drop(under_way);
+                return hub
+                    .find_item(&self.repo_path, WorkKind::PullRequest, self.number)
+                    .filter(|item| item.head_oid.as_deref() == Some(self.head_oid.as_str()))
+                    .and_then(|item| item.ci_failure_excerpt);
+            }
+            under_way.insert(key.clone());
+        }
+        let _fetched = Fetched(key);
         let raw = github::run_failed_log(gh, Path::new(&self.repo_path), search_path, &self.run_id)
             .ok()?;
         let excerpt = compact_ci_excerpt(&raw);
@@ -633,8 +775,10 @@ fn compact_ci_excerpt(raw: &str) -> String {
     if joined.len() <= MAX_CI_EXCERPT_BYTES {
         return joined;
     }
-    let start = joined.ceil_char_boundary(joined.len() - MAX_CI_EXCERPT_BYTES);
-    format!("…\n{}", &joined[start..])
+    // The mark that says the start was cut counts toward the limit too.
+    let mark = "…\n";
+    let start = joined.ceil_char_boundary(joined.len() - (MAX_CI_EXCERPT_BYTES - mark.len()));
+    format!("{mark}{}", &joined[start..])
 }
 
 /// Sends a single batched native macOS desktop notification for `events` matching `level`.
@@ -700,15 +844,18 @@ fn send_native_notification(title: &str, body: &str) {
 fn send_native_notification(_title: &str, _body: &str) {}
 
 fn load_history(file: &Path) -> (Vec<AutopilotEntry>, bool) {
-    let stored = match load_versioned::<HistoryFile>(file, HISTORY_VERSION) {
-        // Older: version 1, every entry of which version 2 reads. A version 2 file that does
-        // not parse reads as newer than 1 there: it is nothing, to be written over, as before.
-        Stored::Nothing => match load_versioned::<HistoryFile>(file, 1) {
+    // Older versions hold only entries this one reads. A file that does not parse as its own
+    // version reads as newer than an older one: it is nothing, to be written over, as before.
+    let mut stored = load_versioned::<HistoryFile>(file, HISTORY_VERSION);
+    for older in (1..HISTORY_VERSION).rev() {
+        if !matches!(stored, Stored::Nothing) {
+            break;
+        }
+        stored = match load_versioned::<HistoryFile>(file, older) {
             Stored::Newer => Stored::Nothing,
-            stored => stored,
-        },
-        stored => stored,
-    };
+            older => older,
+        };
+    }
     match stored {
         Stored::Current(mut stored) => {
             if stored.entries.len() > MAX_HISTORY_ENTRIES {
@@ -874,6 +1021,20 @@ mod tests {
                 ..
             })
         ));
+        // Not known (offline, not signed in yet): neither launched nor passed over for good.
+        assert!(matches!(
+            evaluate_event(&ev, &pr, &settings, None),
+            Some(RuleMatch::Defer {
+                plan: AutopilotPlan {
+                    rule: AutopilotRule::FixFailingCi,
+                    ..
+                },
+                outcome: AutopilotOutcome::DeferredUnknownUser,
+                ..
+            })
+        ));
+        assert!(AutopilotOutcome::DeferredUnknownUser.is_deferral());
+        assert_eq!(authorship(&pr, Some("")), Authorship::Theirs);
         assert!(matches!(
             evaluate_event(&ev, &pr, &settings, Some("Georgios")),
             Some(RuleMatch::Launch(AutopilotPlan {
@@ -955,7 +1116,18 @@ mod tests {
         let wide = "é".repeat(MAX_CI_EXCERPT_BYTES);
         let cut = compact_ci_excerpt(&wide);
         assert!(cut.starts_with("…\n"), "{cut}");
-        assert!(cut.len() <= MAX_CI_EXCERPT_BYTES + "…\n".len() + 1);
+        assert!(cut.len() <= MAX_CI_EXCERPT_BYTES, "{}", cut.len());
+        assert!(
+            cut.len() >= MAX_CI_EXCERPT_BYTES - 1,
+            "only a character's worth short"
+        );
+        let ascii = "x".repeat(MAX_CI_EXCERPT_BYTES + 1);
+        assert_eq!(compact_ci_excerpt(&ascii).len(), MAX_CI_EXCERPT_BYTES);
+        assert_eq!(
+            compact_ci_excerpt(&ascii[1..]),
+            ascii[1..],
+            "at the cap: whole"
+        );
         assert!(cut[4..].chars().all(|c| c == 'é'));
         assert_eq!(compact_ci_excerpt("\n  \n"), "");
     }
@@ -1011,7 +1183,24 @@ mod tests {
         let reread = AutopilotManager::new(Some(file.clone()));
         assert_eq!(reread.view(true, 0).entries.len(), MAX_HISTORY_ENTRIES);
 
-        // A version 1 file is read as it is, and written back as version 2.
+        // A version 2 file is read as it is too.
+        std::fs::write(
+            &file,
+            format!(
+                "{{\"version\": 2, \"entries\": [{}]}}",
+                serde_json::to_string(&reread.view(true, 0).entries[0]).unwrap()
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            AutopilotManager::new(Some(file.clone()))
+                .view(true, 0)
+                .entries
+                .len(),
+            1
+        );
+
+        // A version 1 file is read as it is, and written back as the current version.
         let entry = serde_json::to_string(&reread.view(true, 0).entries[0]).unwrap();
         std::fs::write(&file, format!("{{\"version\": 1, \"entries\": [{entry}]}}")).unwrap();
         let migrated = AutopilotManager::new(Some(file.clone()));
@@ -1043,6 +1232,100 @@ mod tests {
         assert_eq!(guarded.view(true, 0).entries.len(), 0);
         launched(&guarded, &pr, AutopilotOutcome::Launched);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
+    }
+
+    #[test]
+    fn a_ci_log_fetched_already_is_waited_for_not_downloaded_again() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = crate::testing::TempDir::new("autopilot-ci-once");
+        let gh = dir.path().join("gh");
+        let (calls, hold) = (dir.path().join("calls"), dir.path().join("hold"));
+        std::fs::write(&hold, "").unwrap();
+        std::fs::write(
+            &gh,
+            format!(
+                "#!/bin/sh\necho x >> '{}'\nwhile [ -f '{}' ]; do sleep 0.02; done\necho boom\n",
+                calls.display(),
+                hold.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let scanner = || crate::agents::Scanner::new(std::ffi::OsString::new);
+        let hub = HubManager::new(
+            None,
+            scanner(),
+            crate::memory::Memory::new(scanner()),
+            std::sync::Arc::new(|| {}),
+        );
+        let repo_path = dir.path().join("repo").to_string_lossy().into_owned();
+        std::fs::create_dir(&repo_path).unwrap();
+        let mut pr = sample_pr("alice", &[], false);
+        pr.repo_path.clone_from(&repo_path);
+        hub.seed_snapshot(&repo_path, vec![pr.clone()]);
+        let target = || CiTarget {
+            repo_path: repo_path.clone(),
+            number: pr.number,
+            head_oid: "sha1".to_owned(),
+            run_id: "9".to_owned(),
+        };
+        let search = std::ffi::OsString::from("/usr/bin:/bin");
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| target().fetch_and_cache(&gh, &search, &hub));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !calls.exists() {
+                assert!(std::time::Instant::now() < deadline, "gh never ran");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let second = scope.spawn(|| target().fetch_and_cache(&gh, &search, &hub));
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::fs::remove_file(&hold).unwrap();
+            assert_eq!(first.join().unwrap().as_deref(), Some("boom"));
+            assert_eq!(
+                second.join().unwrap().as_deref(),
+                Some("boom"),
+                "the first's"
+            );
+        });
+        let count = std::fs::read_to_string(&calls).unwrap().lines().count();
+        assert_eq!(count, 1, "downloaded once");
+        // Over: the next fetch downloads again.
+        assert_eq!(
+            target().fetch_and_cache(&gh, &search, &hub).as_deref(),
+            Some("boom")
+        );
+        assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 2);
+    }
+
+    #[test]
+    fn two_processes_writing_the_history_keep_each_other_s_entries() {
+        let dir = crate::testing::TempDir::new("autopilot-two-writers");
+        let file = dir.path().join("autopilot.json");
+        let (one, two) = (
+            AutopilotManager::new(Some(file.clone())),
+            AutopilotManager::new(Some(file.clone())),
+        );
+        let mut first = sample_pr("bob", &[], false);
+        first.number = 1;
+        let mut second = first.clone();
+        second.number = 2;
+        launched(&one, &first, AutopilotOutcome::Launched);
+        launched(&two, &second, AutopilotOutcome::Launched);
+        // The second writer read the first's launch back in, and knows it was made.
+        assert!(two.has_launched_revision(&first, AutopilotRule::ReviewPr));
+        let reread = AutopilotManager::new(Some(file.clone()));
+        let numbers: Vec<u64> = reread
+            .view(true, 0)
+            .entries
+            .iter()
+            .map(|e| e.number)
+            .collect();
+        assert_eq!(numbers.len(), 2, "{numbers:?}");
+        assert!(numbers.contains(&1) && numbers.contains(&2), "{numbers:?}");
+        // The first writes again: the second's entry stays, and nothing is doubled.
+        launched(&one, &first, AutopilotOutcome::Failed);
+        let reread = AutopilotManager::new(Some(file));
+        assert_eq!(reread.view(true, 0).entries.len(), 3);
     }
 
     #[test]
@@ -1291,5 +1574,19 @@ mod tests {
         assert!(mgr.has_pending());
         assert_eq!(mgr.take_pending().len(), 1);
         assert!(!mgr.has_pending());
+
+        // Full: the oldest gives way, and the history says so.
+        for number in 0..=MAX_PENDING_ENTRIES as u64 {
+            let mut pr = sample_pr("alice", &[], false);
+            pr.number = number + 1;
+            mgr.enqueue_pending(pr, plan(AutopilotRule::ReviewPr));
+        }
+        let waiting = mgr.take_pending();
+        assert_eq!(waiting.len(), MAX_PENDING_ENTRIES);
+        assert_eq!(waiting[0].item.number, 2, "the first queued went");
+        let entries = mgr.view(true, 0).entries;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].outcome, AutopilotOutcome::DroppedPending);
+        assert_eq!(entries[0].number, 1);
     }
 }
