@@ -851,7 +851,10 @@ patterns.
   Postil strips the worktree's path from them.
 - **Making it:** `git worktree add -b <branch> <path> <fork commit>` on the agent's start
   thread, before the agent starts there, with no hooks (`post-checkout` may install or build),
-  then `git submodule update --init` when `.gitmodules` exists (each fetched again, into the
+  one at a time per repository, across windows (a lock file, `<common git dir>/postil/
+  worktree-add.lock`): each add reads every other worktree's record, and one being added beside
+  it holds an empty `commondir` there for a moment, which git fails on. Then
+  `git submodule update --init` when `.gitmodules` exists (each fetched again, into the
   worktree's own git folder). A commit made inside a submodule lives only there: Apply leaves
   a submodule's change out, as `git apply` does without `--index`, and ending the thread
   deletes that folder, so such a commit must be pushed from the worktree first (not yet
