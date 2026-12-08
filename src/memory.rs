@@ -78,9 +78,12 @@
 //!   (Rescan, or Check in Settings). A server stopped for a timeout, another project, or the
 //!   window closing did not exit on its own and counts for nothing. A server that exited
 //!   while idle, found when the next request cannot be written to it, counts the same way,
-//!   and that request goes to the new server. A handshake that times out or is refused counts
-//!   as a death too, so a server that cannot start is not started again for every task. A
-//!   remember is never sent
+//!   and that request goes to the new server. A handshake that is refused counts as a death
+//!   too, so a server that cannot start is not started again for every task. A handshake or a
+//!   first call that runs out of [`FIRST_CALL_TIMEOUT`] cannot come twice within the window:
+//!   the second in a row, with no answer between, stops the server starting until a new check,
+//!   so a warmup that hangs (an unreachable bucket) does not hold every queued task for its
+//!   whole limit. A remember is never sent
 //!   again once its request went out: the server may have written it before it exited, so it
 //!   fails saying so, and the exit still counts.
 //! - A remember's answer is stored once the memory thread took it, whatever check ended
@@ -1551,7 +1554,10 @@ impl Memory {
         let mut restarted = false;
         loop {
             let (stderr, during_call) = match self.attempt(server, next, &mut call) {
-                Ok(found) => return Done::Found(found),
+                Ok(found) => {
+                    self.lock().calls.cold_timeouts = 0;
+                    return Done::Found(found);
+                }
                 Err(Failure::Done(done)) => return done,
                 Err(Failure::TimedOut(limit)) => {
                     self.stop(server.take());
@@ -1560,8 +1566,11 @@ impl Memory {
                         duration_words(limit)
                     ));
                 }
-                Err(Failure::CallTimedOut(limit)) => {
+                Err(Failure::CallTimedOut(limit, fresh)) => {
                     self.stop(server.take());
+                    if fresh && let Some(halted) = self.timed_out_cold(next.epoch) {
+                        return Done::Failed(halted);
+                    }
                     // Stopped mid-call, a save may have been written: saying so keeps the
                     // engineer from saving it a second time.
                     let written = if resend == Resend::Never {
@@ -1603,9 +1612,11 @@ impl Memory {
         next: &Next,
         call: &mut impl FnMut(&mut Server, Instant) -> std::result::Result<T, CallError>,
     ) -> std::result::Result<T, Failure<T>> {
-        let limit = match server {
-            Some(_) => self.call_timeout,
-            None => self.first_call_timeout,
+        let fresh = server.is_none();
+        let limit = if fresh {
+            self.first_call_timeout
+        } else {
+            self.call_timeout
         };
         let deadline = Instant::now() + limit;
         let failure = |error| match error {
@@ -1627,9 +1638,13 @@ impl Memory {
                     Some(error @ (CallError::Exited { .. } | CallError::NotSent { .. })) => {
                         failure(error)
                     }
-                    // A server that hangs or refuses its handshake counts as one that died, so
-                    // the second within the window halts it, rather than every task starting
-                    // one more and waiting out the first call's limit.
+                    // A handshake that hangs: the second in a row halts the server.
+                    Some(CallError::TimedOut) => match self.timed_out_cold(next.epoch) {
+                        None => failure(CallError::TimedOut),
+                        Some(halted) => Failure::Done(Done::Failed(halted)),
+                    },
+                    // A server that refuses its handshake counts as one that died, so the second
+                    // within the window halts it, rather than every task starting one more.
                     Some(error) => match self.died(next.epoch, "failed to start", "") {
                         Death::Restart => failure(error),
                         Death::Halted(halted) => Failure::Done(Done::Failed(halted)),
@@ -1643,7 +1658,7 @@ impl Memory {
             // Told apart from an exit or a timeout before the call: the request may have
             // reached the server.
             CallError::Exited { stderr } => Failure::CallExited(stderr),
-            CallError::TimedOut => Failure::CallTimedOut(limit),
+            CallError::TimedOut => Failure::CallTimedOut(limit, fresh),
             other => failure(other),
         })
     }
@@ -1780,6 +1795,28 @@ impl Memory {
         calls.health = Health::Halted(error.clone());
         calls.queue.clear();
         Death::Halted(error)
+    }
+
+    /// Counts a server that ran out of [`FIRST_CALL_TIMEOUT`] at its handshake or first call
+    /// (module docs): the second in a row halts it until a new check, and is the error to give.
+    fn timed_out_cold(&self, epoch: u64) -> Option<String> {
+        let mut inner = self.lock();
+        let calls = &mut inner.calls;
+        if calls.closed || calls.epoch != epoch {
+            return None;
+        }
+        calls.cold_timeouts += 1;
+        if calls.cold_timeouts < 2 {
+            return None;
+        }
+        let error = format!(
+            "{PROGRAM} did not answer within {} twice in a row on starting, and is not started \
+             again until Rescan in Settings",
+            duration_words(self.first_call_timeout)
+        );
+        calls.health = Health::Halted(error.clone());
+        calls.queue.clear();
+        Some(error)
     }
 
     /// Stores what a task found, unless the project changed while it ran.
@@ -2103,6 +2140,8 @@ struct Calls {
     health: Health,
     /// When the server last exited on its own (module docs).
     last_death: Option<Instant>,
+    /// Servers in a row that ran out of [`FIRST_CALL_TIMEOUT`] on starting (module docs).
+    cold_timeouts: u32,
     /// The running server's pid, while the memory thread has not reaped it.
     server: Option<u32>,
 }
@@ -2160,6 +2199,7 @@ impl Calls {
         self.epoch += 1;
         self.health = Health::Usable;
         self.last_death = None;
+        self.cold_timeouts = 0;
         self.clear_caches();
     }
 
@@ -2333,8 +2373,9 @@ enum Failure<T> {
     CallExited(String),
     /// No answer came within this limit, before the call was sent (at the start or handshake).
     TimedOut(Duration),
-    /// No answer came within this limit to the call, which the server may have run.
-    CallTimedOut(Duration),
+    /// No answer came within this limit to the call, which the server may have run; and
+    /// whether the server started for it.
+    CallTimedOut(Duration, bool),
     Done(Done<T>),
 }
 
