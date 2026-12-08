@@ -14,6 +14,7 @@ import {
   pruneStale,
   resetReviewsPane,
   stepReviewsPane,
+  movedSinceReview,
 } from "./reviews-overview.js";
 
 const makeNote = (id, overrides = {}) => ({
@@ -162,4 +163,16 @@ test("what was kept for reviews no longer listed goes, but not what the engineer
   assert.deepEqual([...map.keys()], ["R1", "R3"]);
   pruneStale(map, new Set());
   assert.deepEqual([...map.keys()], []);
+});
+
+test("the diff section says when the pull request moved on since its review", () => {
+  assert.equal(movedSinceReview(null), null);
+  assert.equal(movedSinceReview({ headOid: "abc1234567" }), null, "an older record");
+  assert.equal(movedSinceReview({ headOid: "abc1234567", reviewedOid: "abc1234567" }), null);
+  assert.equal(movedSinceReview({ reviewedOid: "abc1234567" }), null);
+  assert.equal(
+    movedSinceReview({ headOid: "def9876543", reviewedOid: "abc1234567" }),
+    "The pull request has new commits since this review: this is the diff the review read, " +
+      "at abc1234, and comments are posted on it.",
+  );
 });

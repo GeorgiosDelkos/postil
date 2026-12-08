@@ -124,6 +124,15 @@ export function runStore({ render, onChange, onLoaded, onError }) {
   // otherwise read the evicted one again, which evicts another the draw needs, and every read
   // draws again, without end. `forget` lets it be read once more, at the page's next refresh.
   const evicted = new Set();
+  // Which read of a run is its latest, by id: an older one's answer, or failure, is dropped.
+  // A run let go to be read again (`unask`) has none, so a read on its way then is dropped
+  // too: it was asked before what made the run's view stale.
+  const runAsk = new Map();
+  let runAsks = 0;
+  function unask(id) {
+    asked.delete(id);
+    runAsk.delete(id);
+  }
   function rememberOther(id, view) {
     others.delete(id);
     evicted.delete(id);
@@ -172,13 +181,13 @@ export function runStore({ render, onChange, onLoaded, onError }) {
     for (const id of others.keys()) {
       if (!valid.has(id)) {
         others.delete(id);
-        asked.delete(id);
+        unask(id);
       }
     }
     for (const id of failed.keys()) {
       if (!valid.has(id)) {
         failed.delete(id);
-        asked.delete(id);
+        unask(id);
       }
     }
     liveThreads = new Map((reply.live ?? []).map((live) => [live.id, live.thread]));
@@ -300,14 +309,20 @@ export function runStore({ render, onChange, onLoaded, onError }) {
     }
     if (asked.has(id)) return null;
     asked.add(id);
+    const ask = (runAsks += 1);
+    runAsk.set(id, ask);
+    const mine = () => runAsk.get(id) === ask;
     fetch(`api/run?id=${encodeURIComponent(id)}`)
       .then(async (response) => {
         if (!response.ok) throw new Error(await response.text());
-        rememberOther(id, await response.json());
+        const view = await response.json();
+        if (!mine()) return;
+        rememberOther(id, view);
         scheduleNotify(true);
       })
       // The run's card says why, and its notes say "Sent in R2": the tray stays usable.
       .catch((error) => {
+        if (!mine()) return;
         failed.set(id, String(error.message ?? error));
         scheduleNotify(false);
       });
@@ -317,20 +332,23 @@ export function runStore({ render, onChange, onLoaded, onError }) {
   // Lets run `id` be read again if the cache let it go: the engineer opened it, once, so no
   // draw can turn this into a loop. A run still held, or still being read, is left as it is.
   function want(id) {
-    if (evicted.delete(id)) asked.delete(id);
+    if (evicted.delete(id)) unask(id);
   }
 
   // Drops the older runs that may still change, and reads the list again: the page's
   // refresh, when another window may have moved on. Only an ended or failed run is final; a
-  // run another window is running reads from its log as unfinished.
+  // run another window is running reads from its log as unfinished. A read on its way was
+  // asked before the refresh: it is dropped, and the run read again.
   function forget() {
     for (const [id, view] of others) {
       if (view.status === "ended" || view.status === "failed") continue;
       others.delete(id);
-      asked.delete(id);
+      unask(id);
     }
-    for (const id of failed.keys()) asked.delete(id);
-    for (const id of evicted) asked.delete(id);
+    // The rest asked for and not held: failed, evicted, or still being read, from before.
+    for (const id of asked) {
+      if (!others.has(id)) unask(id);
+    }
     evicted.clear();
     failed.clear();
     forgetThreads();
@@ -342,6 +360,7 @@ export function runStore({ render, onChange, onLoaded, onError }) {
     others.clear();
     evicted.clear();
     asked.clear();
+    runAsk.clear();
     failed.clear();
     forgetThreads();
     listStale = true;

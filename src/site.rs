@@ -3347,13 +3347,39 @@ impl Site {
         Ok(to_json(&outcome))
     }
 
+    /// Replies to `GET /api/pr/diff?number=<n>[&pipeline=<id>]`: the pull request as GitHub
+    /// has it now, and, for review `pipeline` of it, the diff that review read in place of
+    /// the current one, with `reviewedOid`, the commit it was at. A review is posted against
+    /// that commit and folds its comments by that diff (`Runner::submit_pr_review`): the
+    /// engineer's comments are placed on the same lines as the review's, though the pull
+    /// request moved on since. Without the review's diff and commit (an older record), the
+    /// current diff, and no `reviewedOid`.
     fn pr_diff_detail(&self, query: &str) -> Result<Vec<u8>> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PrDiffDetail {
+            #[serde(flatten)]
+            detail: crate::github::GhPrDetail,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            reviewed_oid: Option<String>,
+        }
         let number = parse_pr_number_query(query)?;
-        let repo = self.repo()?;
+        let (repo, runner) = self.repo_and_runner()?;
+        let reviewed = query_value(query, "pipeline")
+            .and_then(|id| runner.pipeline(&id))
+            .filter(|p| p.kind == WorkKind::PullRequest && p.number == number)
+            .and_then(|p| Some((p.head_oid?, p.pr_diff?)));
         let search_path = self.agents.wait();
         let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
-        let detail = crate::github::pr_detail(&gh, repo.root(), &search_path, number)?;
-        Ok(to_json(&detail))
+        let mut detail = crate::github::pr_detail(&gh, repo.root(), &search_path, number)?;
+        let reviewed_oid = reviewed.map(|(oid, diff)| {
+            detail.diff = diff.to_string();
+            oid
+        });
+        Ok(to_json(&PrDiffDetail {
+            detail,
+            reviewed_oid,
+        }))
     }
 
     fn pr_checks(&self, query: &str) -> Result<Vec<u8>> {

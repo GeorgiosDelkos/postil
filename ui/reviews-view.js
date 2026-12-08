@@ -32,6 +32,7 @@ import {
   draftsLeftAfterPost,
   filterReviews,
   fitReviewsPanes,
+  movedSinceReview,
   postedButNotRecorded,
   pruneStale,
   resetReviewsPane,
@@ -1104,13 +1105,20 @@ export function reviewsView({
         // the diff is ever opened, and the post must not take its empty list for them.
         draftsLoaded: false,
         composer: null, // `{ path, line, side, text }`
+        // The review the diff was read for (`togglePrDiff`).
+        pipeline: null,
       };
       ui.prDiffs.set(number, st);
     }
     return st;
   }
 
-  async function togglePrDiff(number) {
+  // The diff of `pr`, review `pr.id` of pull request `pr.number`: the one that review read,
+  // which its comments are posted against, though the pull request moved on since
+  // (`reviewedOid`, src/site.rs `pr_diff_detail`). One read for another review of the same
+  // pull request is read again.
+  async function togglePrDiff(pr) {
+    const { number } = pr;
     const st = prDiffStateFor(number);
     if (st.open) {
       st.open = false;
@@ -1119,14 +1127,20 @@ export function reviewsView({
       return;
     }
     st.open = true;
+    if (st.detail && st.pipeline !== pr.id && !st.loading) {
+      st.detail = null;
+      st.composer = null;
+    }
     if (!st.detail && !st.loading) {
       st.loading = true;
       st.error = null;
+      st.pipeline = pr.id;
       ui.detailDigest = null;
       render();
       try {
+        const query = `number=${encodeURIComponent(number)}&pipeline=${encodeURIComponent(pr.id)}`;
         const [diffRes, draftRes] = await Promise.all([
-          fetch(`api/pr/diff?number=${encodeURIComponent(number)}`),
+          fetch(`api/pr/diff?${query}`),
           fetch(`api/pr/draft-comments?number=${encodeURIComponent(number)}`),
         ]);
         if (!diffRes.ok) throw new Error(await diffRes.text());
@@ -1342,6 +1356,8 @@ export function reviewsView({
       sec.append(el("div", "hub-banner", `Could not load PR diff: ${diffState.error}`));
       return sec;
     }
+    const moved = movedSinceReview(diffState.detail);
+    if (moved) sec.append(el("p", "hub-insp-hint", moved));
     const files = parsePatch(diffState.detail?.diff ?? "");
     if (files.length === 0) {
       sec.append(el("p", "hub-insp-hint", "No changed files in this PR diff."));
@@ -1543,7 +1559,7 @@ export function reviewsView({
     const actions = el("div", "runs-detail-actions");
     const diffBtn = el("button", "button", diffState.open ? "Hide PR Diff" : "View PR Diff");
     diffBtn.type = "button";
-    diffBtn.addEventListener("click", () => void togglePrDiff(pr.number));
+    diffBtn.addEventListener("click", () => void togglePrDiff(pr));
     actions.append(diffBtn);
     if (webUrl(pr.url)) {
       const ghLink = el("a", "button", "GitHub ↗");
