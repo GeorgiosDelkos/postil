@@ -1139,7 +1139,12 @@ pub(crate) fn submit_pr_review(
 
     let (inline, folded) = partition_comments(review.comments, review.diff, review.commit_id);
     let (combined_body, left) = append_folded_comments(review.body, &folded, review.commit_id);
-    let left_out = indexes_of(review.comments, &folded[folded.len() - left..]);
+    // What a post of `inline` inline, and `folded` in the body, did.
+    let outcome = |inline_posted| PrReviewOutcome {
+        inline_posted,
+        folded_into_body: folded.len() - left,
+        left_out: indexes_of(review.comments, &folded[folded.len() - left..]),
+    };
     // GitHub requires a body with a comment or a request for changes, inline comments or not.
     let combined_body = posted_body(review.verdict, &combined_body).to_owned();
 
@@ -1151,11 +1156,7 @@ pub(crate) fn submit_pr_review(
             review.verdict,
             posted_body(review.verdict, &combined_body),
         )?;
-        return Ok(PrReviewOutcome {
-            inline_posted: 0,
-            folded_into_body: folded.len() - left,
-            left_out,
-        });
+        return Ok(outcome(0));
     }
 
     let repo = resolve_repo(program, dir, search_path)?;
@@ -1173,11 +1174,7 @@ pub(crate) fn submit_pr_review(
         "-",
     ];
     match run(program, dir, search_path, &args, Some(&input)) {
-        Ok(_) => Ok(PrReviewOutcome {
-            inline_posted: inline.len(),
-            folded_into_body: folded.len() - left,
-            left_out,
-        }),
+        Ok(_) => Ok(outcome(inline.len())),
         Err(Error::GitHub { message, .. })
             if message.contains("HTTP 422") || message.contains("Unprocessable Entity") =>
         {
@@ -1199,11 +1196,7 @@ pub(crate) fn submit_pr_review(
         }
         Err(error) => {
             settle(Err(error), landing.as_ref(), review.verdict, &combined_body)?;
-            Ok(PrReviewOutcome {
-                inline_posted: inline.len(),
-                folded_into_body: folded.len() - left,
-                left_out,
-            })
+            Ok(outcome(inline.len()))
         }
     }
 }
@@ -2214,6 +2207,27 @@ mod tests {
         // With no commit to compare, every comment is placed by the diff alone.
         assert_eq!(partition_comments(&comments, Some(diff), None).0.len(), 4);
 
+        // A range names its first line too; a start that is no start is left out.
+        let ranged = |start| PrReviewComment {
+            start_line: start,
+            line: 5,
+            ..on(None, PrCommentSide::Right, "r")
+        };
+        let lines: Vec<String> = [Some(3), Some(0), Some(5), Some(6), None]
+            .into_iter()
+            .map(|start| folded_line(&ranged(start), None))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "- **`x.rs:3-5`**: r\n",
+                "- **`x.rs:5`**: r\n",
+                "- **`x.rs:5`**: r\n",
+                "- **`x.rs:5`**: r\n",
+                "- **`x.rs:5`**: r\n",
+            ]
+        );
+
         let (body, left) = append_folded_comments("S", &folded, Some("abc1234567"));
         assert_eq!(left, 0);
         assert_eq!(
@@ -3151,6 +3165,56 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
             submit_pr_review(&gh.program(), gh.dir(), search(), &review),
             Err(Error::BadRequest(_))
         ));
+    }
+
+    #[test]
+    fn a_review_whose_body_has_no_room_tells_which_comments_were_left_out() {
+        let gh = FakeGh::new("gh-review-left-out");
+        gh.answer("repo-view", "https://github.com/o/r\n", "", 0);
+        gh.answer("api-repos_o_r_pulls_9_reviews", "{}", "", 0);
+        let long = "x".repeat(MAX_REVIEW_BODY);
+        // The first is on the diff; the 40 after it are not, and only some fit in the room
+        // the cut body keeps.
+        let comments: Vec<PrReviewComment> = std::iter::once(comment("src/a.rs", 2, "inline"))
+            .chain((0..40).map(|n| comment("src/a.rs", 40 + n, &"w".repeat(100))))
+            .collect();
+        let review = PrReviewSubmission {
+            number: 9,
+            verdict: PrReviewVerdict::Comment,
+            body: &long,
+            comments: &comments,
+            commit_id: Some("abc"),
+            diff: Some(ONE_HUNK),
+        };
+        let posted = submit_pr_review(&gh.program(), gh.dir(), search(), &review).unwrap();
+        let left = posted.left_out.len();
+        assert!(left > 0 && left < 40, "{posted:?}");
+        assert_eq!(posted.inline_posted, 1);
+        assert_eq!(posted.folded_into_body, 40 - left);
+        assert_eq!(posted.left_out, (41 - left..41).collect::<Vec<_>>());
+
+        // With none inline, the review is a body alone, and says the same.
+        let folded_only = PrReviewSubmission {
+            comments: &comments[1..],
+            ..review
+        };
+        let posted = submit_pr_review(&gh.program(), gh.dir(), search(), &folded_only).unwrap();
+        assert_eq!(posted.inline_posted, 0);
+        assert_eq!(posted.folded_into_body, 40 - left);
+        assert_eq!(posted.left_out, (40 - left..40).collect::<Vec<_>>());
+
+        // GitHub refuses the inline one: all go in the body, as many as fit.
+        gh.answer(
+            "api-repos_o_r_pulls_9_reviews",
+            "",
+            "gh: Unprocessable Entity (HTTP 422)\n",
+            1,
+        );
+        let posted = submit_pr_review(&gh.program(), gh.dir(), search(), &review).unwrap();
+        let left = posted.left_out.len();
+        assert_eq!(posted.inline_posted, 0);
+        assert_eq!(posted.folded_into_body, 41 - left);
+        assert_eq!(posted.left_out, (41 - left..41).collect::<Vec<_>>());
     }
 
     #[test]
