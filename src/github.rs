@@ -1456,17 +1456,12 @@ const CUT_NOTE: &str = "\n\n(The review goes on past GitHub's limit; the rest is
 /// fit are left out whole, the body saying how many.
 fn append_folded_comments(body: &str, folded: &[&PrReviewComment]) -> String {
     let trimmed = body.trim();
-    let mut text = String::new();
-    let mut length = 0usize;
     // Room is kept for the notes of what was cut and left out.
-    for ch in trimmed.chars().take(MAX_REVIEW_BODY - 1_000) {
-        text.push(ch);
-        length += 1;
-    }
+    let mut text: String = trimmed.chars().take(MAX_REVIEW_BODY - 1_000).collect();
     if text.len() < trimmed.len() {
         text.push_str(CUT_NOTE);
-        length = text.chars().count();
     }
+    let length = text.chars().count();
     if folded.is_empty() {
         return text;
     }
@@ -2247,6 +2242,28 @@ diff --git a/src/lib.rs b/src/lib.rs
             "{}",
             &body[body.len() - 80..]
         );
+        // A long summary, not cut, leaves room for fewer: 50,000 characters and 2,000 a finding.
+        let summary = "s".repeat(50_000);
+        let body = append_folded_comments(&summary, &folded);
+        assert!(body.chars().count() <= MAX_REVIEW_BODY);
+        assert_eq!(body.matches("- **`").count(), 4);
+        assert!(body.ends_with("- (36 more findings did not fit in the review)\n"));
+        // To the character: a finding that ends the body at the limit fits, one more does not.
+        let sized = |body_length: usize| PrReviewComment {
+            path: "src/lib.rs".to_owned(),
+            line: 1,
+            start_line: None,
+            side: PrCommentSide::Right,
+            body: "x".repeat(body_length),
+        };
+        let fixed = "S\n\n### Additional Findings\n- **`src/lib.rs:1`**: \n".len();
+        let exact = sized(MAX_REVIEW_BODY - fixed);
+        let body = append_folded_comments("S", &[&exact]);
+        assert_eq!(body.chars().count(), MAX_REVIEW_BODY);
+        assert!(!body.contains("did not fit"));
+        let over = sized(MAX_REVIEW_BODY - fixed + 1);
+        let body = append_folded_comments("S", &[&over]);
+        assert!(body.ends_with("- (1 more finding did not fit in the review)\n"));
         // Every finding that fits, and no note, when all do.
         let body = append_folded_comments("Summary", &folded[..3]);
         assert_eq!(body.matches("- **`").count(), 3);
@@ -3052,7 +3069,7 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
         gh.answer("repo-view", "https://github.com/o/r\n", "", 0);
         gh.answer(
             "api---paginate",
-            r#"[{"id":1,"body":"one","path":"src/a.rs","line":2,"user":{"login":"x"}}]
+            r#"[{"id":1,"body":"one","path":"src/a.rs","line":2,"original_line":2,"user":{"login":"x"}}]
                [{"id":2,"body":"two","original_line":5},{"id":3,"body":""}]"#,
             "",
             0,

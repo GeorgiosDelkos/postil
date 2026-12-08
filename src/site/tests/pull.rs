@@ -577,6 +577,80 @@ fn merge_records_the_merge_and_with_cleanup_ends_the_thread_and_its_branch() {
     }
 }
 
+/// Comments chosen on the pull request are asked of the thread's agent as a follow-up, each
+/// with its place: one on code changed since is said to be on an older version of the file.
+#[test]
+fn pull_request_comments_are_asked_with_their_places_and_an_outdated_one_says_so() {
+    let (_repo, site, nudges, _gh, _bare) = published("pull-address");
+    sent(&site, &nudges, "one");
+    let request = serde_json::json!({
+        "latestRun": "R1",
+        "comments": [
+            { "id": "rc-1", "author": "ann", "body": "Rename this.", "path": "a.txt", "line": 1 },
+            { "id": "rc-2", "author": "", "body": "Was off.", "path": "a.txt", "line": 40,
+              "outdated": true },
+            { "id": "ic-0", "author": "bo", "body": "Thanks." },
+        ],
+    });
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/thread/address-comments",
+        &request.to_string(),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let run = wait_for_run(&site, &nudges, "R2");
+    let prompt = run["prompt"].as_str().unwrap();
+    assert!(prompt.contains("1. **@ann** (a.txt:1):\n"), "{prompt}");
+    assert!(
+        prompt.contains("2. **@reviewer** (a.txt:40 of an older version of the file):\n"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("3. **@bo**:\n"), "{prompt}");
+
+    let none = serde_json::json!({ "latestRun": "R2", "comments": [] });
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/thread/address-comments",
+        &none.to_string(),
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("select at least one"), "{body}");
+}
+
+/// A pull request merged by its number or address, as the Hub would: only at the head the
+/// caller saw, when it names one, and only one of this repository's.
+#[test]
+fn a_pull_request_merged_directly_is_merged_at_the_head_seen_and_only_here() {
+    let (_repo, site, _nudges, gh, _bare) = published("pull-merge-direct");
+    let merge =
+        |body: serde_json::Value| post(&site, "postil://localhost/api/pr/merge", &body.to_string());
+    let (status, body) = merge(serde_json::json!({ "target": "7", "headOid": "abc123" }));
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, r#"{"ok":true}"#);
+    let (status, body) = merge(serde_json::json!({ "target": "8", "method": "rebase" }));
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let calls = fs::read_to_string(gh.join("calls")).unwrap();
+    assert!(
+        calls.contains("pr merge 7 --squash --match-head-commit abc123\n"),
+        "{calls}"
+    );
+    assert!(calls.contains("pr merge 8 --rebase\n"), "{calls}");
+
+    let (status, body) = merge(serde_json::json!({
+        "target": "https://github.com/someone/else/pull/7",
+    }));
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, _) = merge(serde_json::json!({ "target": " " }));
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        fs::read_to_string(gh.join("calls"))
+            .unwrap()
+            .matches("pr merge")
+            .count(),
+        2
+    );
+}
+
 #[test]
 fn a_merge_that_would_clean_up_commits_its_pull_request_lacks_is_refused_until_they_are_pushed() {
     let (repo, site, nudges, gh, _bare) = published("pull-merge-unpushed");

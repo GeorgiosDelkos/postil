@@ -232,13 +232,21 @@ pub(crate) fn add(repo: &Repo, new: NewNote) -> Result<Review> {
 /// when the shown text cannot be placed in the file any more.
 pub(crate) fn check_new(repo: &Repo, mut new: NewNote) -> Result<CheckedNote> {
     let body = new.body.trim();
-    if body.is_empty() {
-        return Err(Error::InvalidNote("the note has no text".to_owned()));
+    check_body(body)?;
+    // The prompt names a note's place on one line, and the run finds it sent by that line.
+    if new.path.contains(['\n', '\r']) {
+        return Err(Error::InvalidNote(
+            "a note cannot be on a path with a line break in its name".to_owned(),
+        ));
     }
+    // The snippet as sent, when its `\r`s are taken off below: a file's last line with no
+    // newline keeps a `\r` it ends with, as `str::lines` and the page read it.
+    let mut as_sent = None;
     if let Target::Lines { snippet, .. } = &mut new.target {
         // A file with CRLF endings: a snippet taken from a diff keeps each line's `\r`, which
         // the file's lines, read as `str::lines` reads them, do not.
         if snippet.contains('\r') {
+            as_sent = Some(snippet.clone());
             *snippet = snippet
                 .split('\n')
                 .map(|line| line.strip_suffix('\r').unwrap_or(line))
@@ -259,9 +267,15 @@ pub(crate) fn check_new(repo: &Repo, mut new: NewNote) -> Result<CheckedNote> {
     let target = match new.target {
         Target::Lines { lines, snippet } => {
             let (text, stamp) = repo.read_with_stamp(&new.path)?;
-            let lines = locate(&text, &snippet, lines).ok_or_else(|| Error::NoteTextChanged {
-                path: new.path.clone(),
-            })?;
+            let (lines, snippet) = locate(&text, &snippet, lines)
+                .map(|found| (found, snippet))
+                .or_else(|| {
+                    let raw = as_sent?;
+                    locate(&text, &raw, lines).map(|found| (found, raw))
+                })
+                .ok_or_else(|| Error::NoteTextChanged {
+                    path: new.path.clone(),
+                })?;
             read_cache = Some((stamp, text));
             Target::Lines { lines, snippet }
         }
@@ -355,9 +369,7 @@ fn save_note(
         let current_stamp = repo
             .inside(&path)
             .ok()
-            .and_then(|full| fs::metadata(full).ok())
-            .filter(fs::Metadata::is_file)
-            .and_then(|meta| meta.modified().ok().map(|modified| (modified, meta.len())));
+            .and_then(|full| crate::repo::FileStamp::at(&full));
         if current_stamp == Some(stamp) {
             pre_read.insert(path.clone(), Some(text));
         }
@@ -388,7 +400,7 @@ pub(crate) struct CheckedNote {
     body: String,
     /// Cached file text and `(modified, len)` stamp from [`check_new`] so [`save_note`] skips
     /// re-reading the same file when unchanged.
-    read_cache: Option<(Option<(std::time::SystemTime, u64)>, String)>,
+    read_cache: Option<(Option<crate::repo::FileStamp>, String)>,
 }
 
 impl CheckedNote {
@@ -459,10 +471,27 @@ pub(crate) fn reopen(repo: &Repo, id: &str) -> Result<Review> {
 /// [`Error::InvalidNote`] for a blank body, and as [`delete`].
 pub(crate) fn edit(repo: &Repo, id: &str, body: &str) -> Result<Review> {
     let body = body.trim();
+    check_body(body)?;
+    change_note(repo, id, |note| body.clone_into(&mut note.body))
+}
+
+/// The most bytes of a note's text: far past what a person writes, and short of a paste of a
+/// whole file, which every read of the notes and every prompt would carry.
+const MAX_BODY: usize = 64 * 1024;
+
+/// Refuses a note's text, trimmed, when it is blank or over [`MAX_BODY`].
+fn check_body(body: &str) -> Result<()> {
     if body.is_empty() {
         return Err(Error::InvalidNote("the note has no text".to_owned()));
     }
-    change_note(repo, id, |note| body.clone_into(&mut note.body))
+    if body.len() > MAX_BODY {
+        return Err(Error::InvalidNote(format!(
+            "a note's text can be at most {} KiB; this is {} KiB",
+            MAX_BODY / 1024,
+            body.len().div_ceil(1024)
+        )));
+    }
+    Ok(())
 }
 
 /// Changes note `id` with `change` and saves, under the lock.
@@ -919,10 +948,15 @@ struct RawNewNote {
 struct NoteId(u32);
 
 impl NoteId {
-    /// Reads `N` and a positive number, as `Display` writes it.
+    /// Reads `N` and a positive number, as `Display` writes it: no leading zero, so one note
+    /// has one id, which run logs and threads name as text (`N01` is not `N1` to them).
     fn parse(text: &str) -> Option<Self> {
         text.strip_prefix('N')
-            .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+            .filter(|digits| {
+                !digits.is_empty()
+                    && !digits.starts_with('0')
+                    && digits.bytes().all(|b| b.is_ascii_digit())
+            })
             .and_then(|digits| digits.parse().ok())
             .filter(|&number| number > 0)
             .map(Self)
@@ -1303,12 +1337,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_note_s_text_is_taken_up_to_its_limit() {
+        assert!(check_body(&"x".repeat(MAX_BODY)).is_ok());
+        assert!(check_body(&"x".repeat(MAX_BODY + 1)).is_err());
+        assert!(check_body("").is_err());
+    }
+
+    #[test]
     fn note_ids_read_only_n_and_a_positive_number() {
         let parse = |json: &str| serde_json::from_str::<NoteId>(json).ok();
         assert_eq!(parse("\"N1\""), Some(NoteId(1)));
         assert_eq!(parse("\"N42\""), Some(NoteId(42)));
         for bad in [
-            "\"N0\"", "\"N\"", "\"N+1\"", "\"1\"", "\"n1\"", "\"N1x\"", "1",
+            "\"N0\"", "\"N01\"", "\"N\"", "\"N+1\"", "\"1\"", "\"n1\"", "\"N1x\"", "1",
         ] {
             assert_eq!(parse(bad), None, "{bad}");
         }

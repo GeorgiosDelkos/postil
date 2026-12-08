@@ -210,8 +210,14 @@ fn bad_note_requests_are_refused_and_nothing_is_written() {
         (new_note("a.txt", 0, 1, "x", "b"), "1-based"),
         (new_note("a.txt", 2, 1, "y", "b"), "1-based"),
         (new_note("a.txt", 1, 1, "x", " \n"), "no text"),
+        (
+            new_note("a.txt", 1, 1, "x", &"é".repeat(32 * 1024 + 1)),
+            "at most 64 KiB; this is 65 KiB",
+        ),
         (new_note("a.txt", 1, 2, "x", "b"), "does not have 2 lines"),
         (new_note("../a.txt", 1, 1, "x", "b"), "inside"),
+        (new_note("a\ntxt", 1, 1, "x", "b"), "line break"),
+        (new_note("a.txt\r", 1, 1, "x", "b"), "line break"),
         (
             r#"{"path":"a.txt","lines":{"start":1,"end":1},"snippet":"x"}"#.to_owned(),
             "body",
@@ -279,7 +285,14 @@ fn a_note_s_text_is_edited_in_place_and_a_blank_or_unknown_one_is_refused() {
     assert!(fs::read_to_string(&file).unwrap().contains("\"second\""));
 
     let before = fs::read_to_string(&file).unwrap();
+    let long = serde_json::json!({ "body": "x".repeat(64 * 1024 + 1) }).to_string();
     for (uri, body, status, why) in [
+        (
+            format!("{NOTES}?id=N1"),
+            long.as_str(),
+            StatusCode::BAD_REQUEST,
+            "at most 64 KiB",
+        ),
         (
             format!("{NOTES}?id=N1"),
             r#"{"body": "   "}"#,
@@ -441,6 +454,8 @@ fn changing_a_missing_or_malformed_id_says_so_and_changes_nothing() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     for (uri, status) in [
         (format!("{NOTES}/resolve?id=N9"), StatusCode::NOT_FOUND),
+        // One note has one id: `N01` is not N1, as the runs and threads naming it read it.
+        (format!("{NOTES}/resolve?id=N01"), StatusCode::BAD_REQUEST),
         (format!("{NOTES}/reopen?id=nine"), StatusCode::BAD_REQUEST),
         (format!("{NOTES}/resolve"), StatusCode::BAD_REQUEST),
     ] {
@@ -927,6 +942,15 @@ fn a_note_from_a_diff_of_a_file_with_crlf_endings_is_placed_and_kept_without_the
     let review: serde_json::Value = serde_json::from_str(&reply).unwrap();
     assert_eq!(review["notes"][0]["snippet"], "two\nthree");
     assert_eq!(anchors(&review), [anchor("N1", 2, 3, "found")]);
+
+    // A last line with no newline keeps the `\r` it ends with, as the page shows it.
+    repo.write("b.txt", "one\r\ntwo\r");
+    let request = new_note("b.txt", 2, 2, "two\r", "On the last.");
+    let (status, reply) = post(&site, NOTES, &request);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let review: serde_json::Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(review["notes"][1]["snippet"], "two\r");
+    assert_eq!(anchors(&review)[1], anchor("N2", 2, 2, "found"));
 }
 
 #[test]

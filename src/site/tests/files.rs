@@ -18,6 +18,30 @@ fn file_comes_back_as_lines_of_tokens() {
     assert_eq!(view["lines"][1][0], serde_json::json!(["k", "fn"]));
 }
 
+/// A file saved by renaming a new one over it, with the same length and, as a volume with
+/// times in whole seconds leaves it, the same time: shown as it is now, not from the cache.
+#[test]
+fn a_file_replaced_with_the_same_length_and_time_is_read_again() {
+    let repo = TempRepo::new("file-same-stamp");
+    repo.write("a.rs", "fn a() {}\n");
+    let site = repo.site();
+    let url = "postil://localhost/api/file?path=a.rs";
+    let text = |site: &Site| get_json(site, url)["lines"][0].to_string();
+    assert!(text(&site).contains("\"a\""), "{}", text(&site));
+    let path = repo.root.join("a.rs");
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let new = repo.root.join("a.rs.new");
+    fs::write(&new, "fn b() {}\n").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&new)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    fs::rename(&new, &path).unwrap();
+    assert!(text(&site).contains("\"b\""), "{}", text(&site));
+}
+
 #[test]
 fn a_file_over_the_read_limit_is_refused_with_its_size_and_one_at_it_is_shown() {
     let repo = TempRepo::new("file-too-large");
