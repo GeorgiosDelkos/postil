@@ -1373,8 +1373,9 @@ partway, or a session file that is there but could not be read, is counted but n
 skipping sessions started inside
 `~/.postil` so Postil runs are never counted twice. A Claude session's subagents
 (`<session>/subagents/*.jsonl`) count as more of that session, unless the session was read
-from its `cost-state` line, whose totals already hold them (with or without a cost). A parser
-that panics ends the scan, and the next query starts another. It is separate from the
+from its `cost-state` line, whose totals already hold them (with or without a cost). In a debug
+build a parser that panics ends the scan, and the next query starts another; the release build
+aborts on a panic (`panic = "abort"` in `Cargo.toml`), so there it ends the app. It is separate from the
 run logs, so deleting notes keeps the history, and it spans projects. Each line carries
 `version` 1; a reader skips lines of another version and lines that do not parse, and an
 append after a torn last line starts on a new line, so a crash loses at most that line. The

@@ -2,6 +2,8 @@
 name = "postil"
 version = "0.1.0"
 edition = "2024"
+# The toolchain rust-toolchain.toml pins: raise both together.
+rust-version = "1.100"
 publish = false
 license = "MIT"
 repository = "https://github.com/GeorgiosDelkos/postil"
@@ -131,9 +133,9 @@ unused_extern_crates = "warn"
 unused_import_braces = "warn"
 # [ref] Edition 2024 default; pinned so 2021 crates get it too.
 static_mut_refs = "deny"
-# [ref] Declare every custom cfg, so a typo in a cfg name warns. Add the crate's own
-# (`<crate>_unstable`, CI-only cfgs) to this list.
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)', 'cfg(fuzzing)', 'cfg(coverage_nightly)'] }
+# [ref] Declare every custom cfg, so a typo in a cfg name warns. The crate uses none of its own
+# yet: add one here with its first use.
+unexpected_cfgs = { level = "warn", check-cfg = [] }
 
 [lints.rustdoc]
 broken_intra_doc_links = "deny"

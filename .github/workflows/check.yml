@@ -18,7 +18,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}-${{ github.event.pull_request.draft }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.draft }}
   cancel-in-progress: true
 name: check
 jobs:
@@ -86,3 +86,25 @@ jobs:
         run: npx --yes oxlint@1.93.0 --deny-warnings ui/ tests/e2e/ tests/fake-agent.mjs
       - name: oxfmt --check
         run: npx --yes oxfmt@0.78.0 --check 'ui/**/*.js' 'tests/e2e/*.js' tests/fake-agent.mjs
+  # The shell scripts and the workflows, which hold the release path and its secrets: a
+  # quoting or injection mistake there would otherwise merge with every other check green.
+  # The versions are the pre-commit hooks'.
+  workflows:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    name: scripts and workflows
+    # A hang ends here, not at GitHub's 6 h: it takes well under a minute.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # tag=v2.90.5
+        with:
+          tool: shellcheck@0.11.0,actionlint@1.7.12
+      - name: shellcheck
+        run: shellcheck scripts/*.sh
+      - name: actionlint
+        run: actionlint
+      - name: zizmor
+        run: pipx run zizmor==1.29.0 --offline .github/workflows

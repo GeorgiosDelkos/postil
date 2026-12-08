@@ -138,7 +138,8 @@ impl SessionScanner {
         let spawned = std::thread::Builder::new()
             .name("usage-session-scan".to_owned())
             .spawn(move || {
-                // Ends the scan even when a parser panics: the next query starts another.
+                // Ends the scan even when a parser panics (in a debug build and the tests: a
+                // release build aborts), so the next query starts another.
                 let _ended = ScanEnded(&shared);
                 let mut cache = std::mem::take(&mut lock(&shared).cache);
                 let scanned = scan_home(&home, &mut cache);
