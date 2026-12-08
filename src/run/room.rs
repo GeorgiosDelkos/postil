@@ -39,14 +39,15 @@ pub(crate) const MAX_WORKTREES: usize = 15;
 /// of a Tauri app.
 pub(crate) const FLOOR: u64 = 20_000_000_000;
 
-/// The bounds a test sets in place of the real ones: the disk a test runs on has hundreds of GB
-/// free, and fifteen worktrees take long to make.
+/// The bounds a test sets in place of the real ones: fifteen worktrees take long to make, and
+/// the disk a test runs on may have less than [`FLOOR`] free, a developer's or a CI runner's.
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct TestDisk {
     /// The most worktrees, in place of [`MAX_WORKTREES`].
     pub(crate) max_worktrees: Option<usize>,
-    /// Measures the free space in place of the volume.
+    /// Measures the free space in place of the volume. Without it a test's volume is not
+    /// measured, and counts as having room: a run of the tests must not fail for a full disk.
     pub(crate) free_space: Option<Box<dyn Fn() -> u64 + Send>>,
 }
 
@@ -250,9 +251,14 @@ impl Runner {
     /// measures.
     fn free_space(&self, home: &Path) -> Option<u64> {
         #[cfg(test)]
-        if let Some(measure) = &lock(&self.test_disk).free_space {
-            return Some(measure());
+        {
+            let _ = home;
+            return lock(&self.test_disk)
+                .free_space
+                .as_ref()
+                .map(|measure| measure());
         }
+        #[cfg(not(test))]
         thread::available_space(&self.repo, home)
     }
 
