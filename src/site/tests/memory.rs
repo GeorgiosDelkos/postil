@@ -1484,14 +1484,15 @@ fn servers_of(run: &serde_json::Value) -> serde_json::Value {
 
 /// Waits until run `id` has ended or failed, and returns it.
 fn run_ended(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) -> serde_json::Value {
+    let deadline = Instant::now() + 3 * WAIT;
     loop {
         let run = get_json(site, &format!("{RUN}?id={id}"));
         if ["ended", "failed"].contains(&run["status"].as_str().unwrap_or("")) {
             return run;
         }
-        nudges
-            .recv_timeout(WAIT)
-            .unwrap_or_else(|_| panic!("no change while waiting for {id}: {run}"));
+        nudged(nudges, deadline, || {
+            format!("no change while waiting for {id}: {run}")
+        });
     }
 }
 
@@ -1652,10 +1653,11 @@ fn the_forced_update_gets_it_too() {
     assert_eq!(status, StatusCode::OK, "{body}");
     run_ended(&site, &nudges, "R1");
     // The check refuses an update while the analysis's thread is still open.
+    let deadline = Instant::now() + 3 * WAIT;
     while super::threads::thread(&site, "R1")["state"] == "open" {
-        nudges
-            .recv_timeout(WAIT)
-            .expect("the analysis's thread ends with its run");
+        nudged(&nudges, deadline, || {
+            "the analysis's thread ends with its run".to_owned()
+        });
     }
 
     // A commit that changes a cited line (src/a.rs line 2) starts the forced update.
@@ -2729,6 +2731,7 @@ fn set_reviewing_agent(site: &Site, scenario: &str, reviewers: usize) {
 
 /// Waits until run `id`, which may not exist yet, has ended or failed, and returns it.
 fn stage_ended(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) -> serde_json::Value {
+    let deadline = Instant::now() + 3 * WAIT;
     loop {
         let (status, body) = get(site, &format!("{RUN}?id={id}"));
         if status == StatusCode::OK {
@@ -2737,9 +2740,9 @@ fn stage_ended(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) -> serde_json
                 return run;
             }
         }
-        nudges
-            .recv_timeout(WAIT)
-            .unwrap_or_else(|_| panic!("no change while waiting for {id}: {status} {body}"));
+        nudged(nudges, deadline, || {
+            format!("no change while waiting for {id}: {status} {body}")
+        });
     }
 }
 

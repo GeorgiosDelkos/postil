@@ -1225,7 +1225,8 @@ engineer turns on one by one.
   the next try. A clock moved back counts the repository as due rather than stalling it. An
   issue created from the Hub shows at once, and is kept in the list until a full fetch lists
   it, or for 5 minutes: a sync already under way, or GitHub's list lagging behind, would drop
-  it otherwise. Left out past that, it is taken as closed.
+  it otherwise (a clock set back since it was made ends that wait). Left out past that, it is
+  taken as closed. A repository removed after it was picked for a sync is not synced.
 - **A new snapshot** is compared with the last one, item by item, and the differences become
   events. The first sync of a repository makes none: everything would be new. A pull
   request's checks fail or recover when they settle: a run under way keeps the state they last

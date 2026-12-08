@@ -511,6 +511,7 @@ fn analyze(site: &Site, body: &serde_json::Value) -> String {
 
 /// Waits until analysis run `id` has ended and its thread with it, and returns the run.
 fn analyzed(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) -> serde_json::Value {
+    let deadline = Instant::now() + 3 * WAIT;
     loop {
         let run = get_json(site, &format!("{RUN}?id={id}"));
         let over = ["ended", "failed"].contains(&run["status"].as_str().unwrap_or(""));
@@ -518,22 +519,23 @@ fn analyzed(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) -> serde_json::V
         if over && thread["state"] != "open" {
             return run;
         }
-        nudges
-            .recv_timeout(WAIT)
-            .unwrap_or_else(|_| panic!("no change while waiting for {id} to end: {run} {thread}"));
+        nudged(nudges, deadline, || {
+            format!("no change while waiting for {id} to end: {run} {thread}")
+        });
     }
 }
 
 /// Waits until run `id` is under way, its agent started.
 fn under_way(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) {
+    let deadline = Instant::now() + 3 * WAIT;
     loop {
         let run = get_json(site, &format!("{RUN}?id={id}"));
         if ["running", "waiting"].contains(&run["status"].as_str().unwrap_or("")) {
             return;
         }
-        nudges
-            .recv_timeout(WAIT)
-            .unwrap_or_else(|_| panic!("no change while waiting for {id} to run: {run}"));
+        nudged(nudges, deadline, || {
+            format!("no change while waiting for {id} to run: {run}")
+        });
     }
 }
 
@@ -1771,14 +1773,15 @@ fn a_failed_update_is_not_started_twice_for_one_commit() {
 
 /// Waits, nudge by nudge, until run `id` is live no more.
 fn not_live(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) {
+    let deadline = Instant::now() + 3 * WAIT;
     loop {
         let live = get_json(site, RUNS)["live"].clone();
         if !live.as_array().unwrap().iter().any(|run| run["id"] == id) {
             return;
         }
-        nudges
-            .recv_timeout(WAIT)
-            .unwrap_or_else(|_| panic!("no change while waiting for {id} to end: {live}"));
+        nudged(nudges, deadline, || {
+            format!("no change while waiting for {id} to end: {live}")
+        });
     }
 }
 

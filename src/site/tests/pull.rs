@@ -100,15 +100,16 @@ fn ask(site: &Site, route: &str, id: &str) -> (StatusCode, String) {
 
 /// Thread `id` once this window is done with its pull request, nudge by nudge.
 fn settled(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) -> serde_json::Value {
+    let deadline = Instant::now() + 3 * WAIT;
     loop {
         let record = thread(site, id);
         let work = &record["pullRequestWork"];
         if work.is_null() || work["kind"] == "failed" {
             return record;
         }
-        nudges
-            .recv_timeout(WAIT)
-            .unwrap_or_else(|_| panic!("the pull request work never ended: {record}"));
+        nudged(nudges, deadline, || {
+            format!("the pull request work never ended: {record}")
+        });
     }
 }
 
@@ -195,14 +196,13 @@ fn reading_the_state_again_keeps_the_last_failure_shown() {
     fs::remove_file(gh.join("fail")).unwrap();
     fs::write(gh.join("state"), "MERGED\n").unwrap();
     assert_eq!(ask(&site, "pr/state", "R1").0, StatusCode::OK);
+    let deadline = Instant::now() + 3 * WAIT;
     let record = loop {
         let record = thread(&site, "R1");
         if record["pullRequest"]["state"] == "merged" {
             break record;
         }
-        nudges
-            .recv_timeout(WAIT)
-            .unwrap_or_else(|_| panic!("never read again: {record}"));
+        nudged(&nudges, deadline, || format!("never read again: {record}"));
     };
     assert_eq!(record["pullRequestWork"]["error"], error, "{record}");
 }
@@ -734,14 +734,15 @@ fn opening_records_the_commit_it_pushed_past_the_thread_s_tip() {
 
 /// Run `id` of the open project once it has ended or failed.
 fn run_done(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) -> serde_json::Value {
+    let deadline = Instant::now() + 3 * WAIT;
     loop {
         let run = get_json(site, &format!("{RUN}?id={id}"));
         if ["ended", "failed"].contains(&run["status"].as_str().unwrap_or("")) {
             return run;
         }
-        nudges
-            .recv_timeout(WAIT)
-            .unwrap_or_else(|_| panic!("no change while waiting for {id}: {run}"));
+        nudged(nudges, deadline, || {
+            format!("no change while waiting for {id}: {run}")
+        });
     }
 }
 
