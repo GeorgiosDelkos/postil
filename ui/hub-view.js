@@ -1275,7 +1275,9 @@ export function hubView({
       ].filter(Boolean);
       dom.autopilotLabel.textContent =
         counts.length > 0 ? `Autopilot · ${counts.join(", ")}` : "Autopilot: Active";
-      dom.autopilotBtn.title = `Click to pause Autopilot (${ap.entries?.length ?? 0} logged actions)`;
+      // Active counts every pipeline running in this window, the engineer's own too, as the
+      // limit on running pipelines does.
+      dom.autopilotBtn.title = `Click to pause Autopilot (${ap.entries?.length ?? 0} logged actions). Active counts every pipeline running here, yours too.`;
     }
 
     dom.syncBtn.disabled = syncing || (ui.data?.repos?.length ?? 0) === 0;

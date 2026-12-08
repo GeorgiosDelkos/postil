@@ -707,7 +707,8 @@ pub(crate) fn issue_review_task(task: &TaskContext, inputs: &ImplementInputs<'_>
     text
 }
 
-/// The approved plan, the accepted proposals and the engineer's extra instructions.
+/// The approved plan, the accepted proposals, the CI failure the run fixes, and the engineer's
+/// extra instructions.
 fn write_implement_inputs(text: &mut String, inputs: &ImplementInputs<'_>) {
     if let Some(doc) = inputs.plan {
         text.push_str("Approved implementation plan:\n\n");
