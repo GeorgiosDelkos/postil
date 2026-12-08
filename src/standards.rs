@@ -147,11 +147,16 @@ impl RepoGuidance {
 /// The real path of `.postil/rules.md` under `root`, when it is a regular file inside the
 /// repository. Not a FIFO or a device, whose `open` can block for good (and discovery runs
 /// with the runner's slots held); not a link out of the repository, which would put a file
-/// from elsewhere on the disk, `~/.aws/credentials` say, into the prompt.
+/// from elsewhere on the disk, `~/.aws/credentials` say, into the prompt; nor into git's own
+/// `.git`, whose `config` may hold a remote's address with its token (`Repo::inside`).
 fn rules_file(root: &Path) -> Option<std::path::PathBuf> {
     let real = std::fs::canonicalize(root.join(CUSTOM_RULES_PATH)).ok()?;
-    let inside = std::fs::canonicalize(root).is_ok_and(|root| real.starts_with(root));
-    (inside && std::fs::metadata(&real).is_ok_and(|meta| meta.is_file())).then_some(real)
+    let root = std::fs::canonicalize(root).ok()?;
+    let within = real.strip_prefix(&root).ok()?;
+    let in_git = within
+        .components()
+        .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"));
+    (!in_git && std::fs::metadata(&real).is_ok_and(|meta| meta.is_file())).then_some(real)
 }
 
 /// Reads at most [`MAX_CUSTOM_RULES_BYTES`] + 1 bytes from `.postil/rules.md` and caps the
@@ -475,6 +480,16 @@ mod tests {
         assert_eq!(
             RepoGuidance::discover(&repo).custom_rules.as_deref(),
             Some("Shared rule.")
+        );
+        fs::remove_file(&rules).unwrap();
+
+        // Into git's own files, in any case: a remote's token is no rule.
+        fs::create_dir_all(repo.join(".GIT")).unwrap();
+        fs::write(repo.join(".GIT/config"), "url = https://token@host/r\n").unwrap();
+        std::os::unix::fs::symlink("../.GIT/config", &rules).unwrap();
+        assert!(
+            RepoGuidance::discover(&repo).is_empty(),
+            "a link into .git is not read"
         );
     }
 

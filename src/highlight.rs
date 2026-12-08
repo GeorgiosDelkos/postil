@@ -39,8 +39,10 @@ pub(crate) const MAX_HIGHLIGHTED: usize = 2_000_000;
 /// large ordinary file takes.
 const HIGHLIGHT_BUDGET: Duration = Duration::from_millis(1500);
 
-/// How many highlight events pass between two looks at the clock.
-const EVENTS_PER_CHECK: u32 = 4096;
+/// How many highlight events pass between two looks at the clock. Few: with a locals query
+/// one event can scan every definition in scope, so 4,096 of them could run far past the
+/// budget, and a look at the clock costs tens of nanoseconds.
+const EVENTS_PER_CHECK: u32 = 256;
 
 /// A run of text and the CSS class the page gives it. The class is empty for plain text.
 pub(crate) type Token<'a> = (&'static str, &'a str);
@@ -394,14 +396,16 @@ impl Highlighter {
             };
             HIGHLIGHTER.with(|cell| {
                 let mut highlighter = cell.borrow_mut();
+                // The budget counts the parse, which `highlight` does whole before it returns.
+                let started = Instant::now();
                 let events = highlighter
                     .highlight(configuration, text.as_bytes(), None, None, |_| None)
                     .map_err(failed)?;
 
                 // Captures nest (a string inside a macro call); the innermost one colors the text.
                 let mut open: Vec<&'static str> = Vec::new();
-                let started = Instant::now();
-                let mut until_check = EVENTS_PER_CHECK;
+                // The first event is checked: a parse that took the budget ends it at once.
+                let mut until_check = 1;
                 for event in events {
                     until_check -= 1;
                     if until_check == 0 {
