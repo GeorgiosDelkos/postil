@@ -1026,6 +1026,10 @@ mod tests {
                 r#"["Claude", "Claude"]"#,
                 Some(r#""Claude" is enabled twice"#),
             ),
+            (
+                r#"["Antigravity", "Antigravity"]"#,
+                Some(r#""Antigravity" is enabled twice"#),
+            ),
         ] {
             let text = format!(
                 r#"{{"version": 2, "settings": {{"enabledAgents": {enabled},
