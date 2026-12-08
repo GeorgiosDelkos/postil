@@ -2058,15 +2058,13 @@ fn git_capped(dir: &Path, args: &[&str]) -> Result<Option<io::Result<Vec<u8>>>> 
     let stderr = child.stderr.take().expect("stderr is piped above");
     let (read, bytes, stderr) = std::thread::scope(|scope| {
         let message = scope.spawn(move || read_stderr(stderr));
-        // At most one byte past the limit is read, as `Repo::read` reads a file.
+        // At most one byte past the limit is read, as `Repo::read` reads a file. The pipe is
+        // closed once read (`take` owns it): git, over the limit or after a failed read, ends
+        // at its next write (`SIGPIPE`) rather than block on a pipe nobody reads, and the
+        // stderr thread, which waits for it to end, ends with it. Its exit status then says
+        // nothing.
         let mut bytes = Vec::new();
         let read = stdout.take(MAX_READ + 1).read_to_end(&mut bytes);
-        // Over the limit, or the read failed: git is still writing the rest, which nothing
-        // reads, so it is stopped (the stderr thread waits for it to end). Its exit status
-        // then says nothing.
-        if read.is_err() || bytes.len() as u64 > MAX_READ {
-            drop(child.kill());
-        }
         (read, bytes, message.join().unwrap_or_default())
     });
     let status = child.wait().map_err(Error::SpawnGit)?;
