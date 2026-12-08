@@ -3073,10 +3073,10 @@ mod tests {
         // A discard of a finished pipeline drops its thread and keeps it finished.
         runner.discard_pipeline("R1").unwrap();
         for id in ["R1", "R2"] {
-            assert_eq!(
-                runner.pipeline(id).unwrap().status,
-                PipelineStatus::Completed
-            );
+            let kept = runner.pipeline(id).unwrap();
+            assert_eq!(kept.status, PipelineStatus::Completed);
+            // Each its own copy from the file, not another's.
+            assert_eq!(kept.id, id);
         }
         let saved = read_pipelines_summary(&file);
         assert!(saved.iter().all(|p| p.status == PipelineStatus::Completed));

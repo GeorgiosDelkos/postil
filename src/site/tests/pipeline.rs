@@ -250,6 +250,18 @@ fn a_read_only_stage_that_edits_fails_with_what_was_put_back() {
     );
 }
 
+/// A stage whose agent fails says why in the agent's words.
+#[test]
+fn a_stage_the_agent_fails_says_what_the_agent_said() {
+    let repo = TempRepo::new("lane-agent-fails");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "refuse-prompt");
+    let id = start(&site, &issue("hard", 35, true));
+    let failed = wait_for_pipeline(&site, &nudges, &id, "failed");
+    let error = failed["stages"][0]["error"].as_str().unwrap_or_default();
+    assert!(error.contains("model overloaded"), "{failed}");
+}
+
 #[test]
 fn stopping_a_pipeline_s_run_stops_the_pipeline_and_a_retry_runs_the_stage_again() {
     let repo = TempRepo::new("lane-stop-retry");
