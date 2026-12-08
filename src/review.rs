@@ -28,7 +28,7 @@ use serde_json::Value;
 use crate::notes;
 use crate::report::{self, Report, Risk, Step};
 use crate::skills;
-use crate::standards;
+use crate::standards::{self, fence_for};
 
 /// Where a review run stands: it reviews run `of` as reviewer `reviewer` (from 1) of `reviewers`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,22 +246,12 @@ impl MemoryBlock {
     }
 }
 
-/// The length of the longest run of backticks in `text`, 0 with none.
 /// `text` on one line: each run of line breaks and other control characters becomes a space.
 pub(crate) fn one_line(text: &str) -> String {
     text.split(char::is_control)
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-/// A fence that `text` cannot close: one backtick longer than its longest run, at least three.
-fn fence_for(text: &str) -> String {
-    "`".repeat(longest_backtick_run(text).max(2) + 1)
-}
-
-fn longest_backtick_run(text: &str) -> usize {
-    text.split(|c| c != '`').map(str::len).max().unwrap_or(0)
 }
 
 impl fmt::Debug for MemoryBlock {
@@ -762,8 +752,8 @@ mod tests {
             "right after the end line: {prompt}"
         );
         assert_eq!(prompt.matches(MEMORY_END).count(), 1);
-        assert_eq!(longest_backtick_run("a ``` b ```` c"), 4);
-        assert_eq!(longest_backtick_run("none"), 0);
+        assert_eq!(fence_for("a ``` b ```` c"), "`````");
+        assert_eq!(fence_for("none"), "```");
     }
 
     /// A reviewer may make an id up, quote one from a memory's text, or give another type: the

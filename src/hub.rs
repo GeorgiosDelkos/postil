@@ -421,6 +421,9 @@ pub(crate) struct HubManager {
     /// How many repositories sync at once, across every call that starts syncs: the
     /// scheduler's, Sync all, and one repository's.
     sync_slots: Arc<SyncSlots>,
+    /// Held from taking a repository's items to writing them to its cache, so a write taken
+    /// from older items never lands after one taken from newer.
+    cache_writes: Arc<Mutex<()>>,
 }
 
 /// The most repositories that sync at once ([`HubManager::sync_slots`]).
@@ -569,6 +572,7 @@ impl HubManager {
             on_events: Arc::new(Mutex::new(None)),
             scheduler: Arc::new(SchedulerControl::default()),
             sync_slots: Arc::new(SyncSlots::default()),
+            cache_writes: Arc::new(Mutex::new(())),
         }
     }
 
@@ -717,6 +721,7 @@ impl HubManager {
         excerpt: String,
     ) {
         let canonical = canonical_or_raw(repo_path);
+        let writing = lock(&self.cache_writes);
         let to_save = {
             let mut inner = lock(&self.inner);
             let key = if inner.by_path.contains_key(&canonical) {
@@ -745,6 +750,7 @@ impl HubManager {
         if let Ok(repo) = Repo::open(Path::new(&to_save.0)) {
             save_repo_cache(&repo, to_save.1, &to_save.2, to_save.3);
         }
+        drop(writing);
         (self.notify)();
     }
 
@@ -1059,6 +1065,7 @@ impl HubManager {
         let mut updated = re_score_item(existing, memories, &components);
         updated.memories_checked = memories_checked;
 
+        let writing = lock(&self.cache_writes);
         let to_save = {
             let mut inner = lock(&self.inner);
             inner.by_path.get_mut(&key_used).map(|state| {
@@ -1086,6 +1093,7 @@ impl HubManager {
         if let Some((ts, items_snapshot, etag)) = to_save {
             save_repo_cache(&repo, ts, &items_snapshot, etag);
         }
+        drop(writing);
         (self.notify)();
         Ok(updated)
     }
@@ -1158,6 +1166,7 @@ impl HubManager {
         let mut item = evaluate_issue(&key_used, &repo_name, created, memories, &components);
         item.memories_checked = memories_checked;
 
+        let writing = lock(&self.cache_writes);
         let to_save = {
             let mut inner = lock(&self.inner);
             // Removed from the Hub while GitHub made the issue: it is made, and kept nowhere
@@ -1195,6 +1204,7 @@ impl HubManager {
         if let Some((ts, items, etag)) = to_save {
             save_repo_cache(&repo, ts, &items, etag);
         }
+        drop(writing);
         (self.notify)();
         Ok(item)
     }
@@ -1384,6 +1394,7 @@ impl HubManager {
 
     fn run_sync(&self, path: &str, generation: u64, use_memory: bool, force: bool) {
         let result = self.fetch_repo_items(path, use_memory, force);
+        let writing = lock(&self.cache_writes);
         let (cache_to_write, emitted_events, items_snapshot) = {
             let mut inner = lock(&self.inner);
             let Some(state) = inner.by_path.get_mut(path) else {
@@ -1453,6 +1464,7 @@ impl HubManager {
         {
             save_repo_cache(&repo, ts, &items, etag);
         }
+        drop(writing);
         if !emitted_events.is_empty()
             && let Some(listener) = lock(&self.on_events).clone()
         {

@@ -1446,6 +1446,23 @@ impl Site {
                     );
                     changed = true;
                 }
+                RuleMatch::Defer {
+                    plan,
+                    outcome,
+                    detail,
+                } => {
+                    self.autopilot.record(
+                        item,
+                        AutopilotRecord {
+                            rule: plan.rule,
+                            outcome,
+                            detail,
+                            pipeline_id: None,
+                        },
+                    );
+                    self.autopilot.enqueue_pending(item.clone(), plan);
+                    changed = true;
+                }
                 RuleMatch::Launch(plan) => {
                     if self.try_launch_autopilot(
                         item,
@@ -1532,6 +1549,26 @@ impl Site {
             } else {
                 entry.item.clone()
             };
+            // A CI fix queued until the signed-in user was known: asked again (at most every
+            // few minutes, `cached_gh_user`), and queued again while it is still not.
+            if entry.plan.rule == autopilot::AutopilotRule::FixFailingCi {
+                let me = crate::github::url_host(&item.url).and_then(|host| {
+                    self.autopilot
+                        .cached_gh_user(&self.agents, Path::new(&item.repo_path), host)
+                });
+                match autopilot::authorship(&item, me.as_deref()) {
+                    autopilot::Authorship::Mine => {}
+                    autopilot::Authorship::Theirs => {
+                        self.autopilot.record(&item, autopilot::not_my_pr(&item));
+                        changed = true;
+                        continue;
+                    }
+                    autopilot::Authorship::Unknown => {
+                        self.autopilot.enqueue_pending(item, entry.plan);
+                        continue;
+                    }
+                }
+            }
             if self.try_launch_autopilot(
                 &item,
                 &entry.plan,

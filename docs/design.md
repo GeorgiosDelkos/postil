@@ -1196,20 +1196,25 @@ engineer turns on one by one.
   Hard lane, stopping at its Plan Gate for the engineer; fix the failing CI of a pull request
   the signed-in `gh` user wrote, the only rule that pushes; and implement an issue that carries
   the label the engineer names, in the Easy lane. An item with a label from the ignore list is
-  passed over, and so is a revision a rule has already launched for.
+  passed over, and so is a revision a rule has already launched for. A CI fix while the
+  signed-in user cannot be read (offline, or before `gh auth login`) waits in the queue, asked
+  again at most every 5 minutes, rather than be passed over as someone else's.
 - **The limits.** At most `maxConcurrentPipelines` (1 to 4, 2 by default) pipelines run at once
   across every repository, one per repository. A launch while one of its agents has used
   `quotaPauseThresholdPercent` (10 to 100, 80 by default) of its quota window waits too: by
   the last reading the page's polls left, which counts only when under 15 minutes old and only
   for windows that have not reset since, so a page hidden for hours neither holds Autopilot back
-  nor lets it past a limit on old numbers. A launch that waits is queued, at most 16, and tried again every 30 seconds while any waits. One
-  is dropped once its repository is no longer monitored, its item is gone (closed, merged),
+  nor lets it past a limit on old numbers. A launch that waits is queued, at most 16 (a 17th
+  drops the oldest, which the history records), and tried again every 30 seconds while any
+  waits. One is dropped once its repository is no longer monitored, its item is gone (closed, merged),
   carries a label from the ignore list, or no longer calls for it: a review once the PR has a
   new commit (which plans its own) or is a draft again, a CI fix once the commit changed or the
   checks pass, an issue's plan once the rule no longer picks the issue. A comment or a label
   alone drops nothing, as no new event would plan the work again. Autopilot can be paused from
   the Hub; the sync goes on, and the queue waits until it is resumed. Once the window closes,
-  nothing more is launched.
+  nothing more is launched. The queue and the pause are the window's own, in memory: a
+  restart starts unpaused, with nothing queued, and what waited is planned again only by a new
+  event for its item.
 - **Where its pipelines run.** In the open project when the item is in it, else in a project
   kept in the background: opened without a window of its own, with no symbol index. A project
   the engineer switches away from during a run, choosing to keep it running, goes there too
@@ -1217,11 +1222,14 @@ engineer turns on one by one.
   background holds 8; past that, an idle one is closed to make room, and a busy one never is, as
   closing it would stop its runs: the background then holds more. A repository has one runner,
   whichever way it was opened (`Site::runner_for_repo` and an open are serialized).
-- **What Autopilot did** is kept in `<config dir>/autopilot-history.json`, newest first, at most
-  200 entries: each launch, skip, deferral, dropped plan or failure, with why. A deferral that
-  repeats the one before it is not written again, so a queued plan retried every 30 seconds does
-  not push the launches out of the history. Notifications (off, high-signal only, or all) batch
-  a sync's events into one macOS notification.
+- **What Autopilot did** is kept in `<config dir>/autopilot-history.json` (version 3, which
+  added the wait for the signed-in user; versions 1 and 2 are read as they are), newest first,
+  at most 200 entries: each launch, skip, deferral, dropped plan or failure, with why. A
+  deferral that repeats the one before it is not written again, so a queued plan retried every
+  30 seconds does not push the launches out of the history. Two Postil processes write the one
+  file: each write, under `autopilot-history.lock`, reads back what the other wrote, so neither
+  drops the other's entries, and a launch either made counts for both. Notifications (off,
+  high-signal only, or all) batch a sync's events into one macOS notification.
 - **A pipeline's gate and its stops.** Approve, Revise and Retry start the next stage only
   while the pipeline is still running at that stage: one stopped or discarded meanwhile stays
   so, and a launch that fails puts the pipeline back only if nothing else changed it. Retry is
@@ -1242,8 +1250,11 @@ engineer turns on one by one.
   window posts one review of a pull request at a time: a second, from another dialog, is
   refused (409) until the first ends. A review posted whose pipeline could not be saved as
   having sent it says so (500, "do not send it again"), as it would be offered again after a
-  restart. A pull request named by URL, to merge, mark ready or read the checks of, must be
-  one of the repository's own: `gh` follows a URL to whatever repository it names.
+  restart. A pull request named by URL, to merge, mark ready, or read the state or checks of,
+  must be one of the repository's own: `gh` follows a URL to whatever repository it names. One
+  that names the repository by an old name counts, when GitHub follows that name here (a
+  rename or a transfer). A merge that cleans up the thread is refused while the thread has commits its
+  pull request does not, which the cleanup would delete: Push Updates first.
 - **Where pipelines are kept** is `<git dir>/postil/pipelines.json`, a pull request's diff
   beside it in `pipelines/<id>.diff`. Every active pipeline is kept, and the newest 200 that
   finished; older ones are dropped, from memory too, with their diffs as the file is saved
