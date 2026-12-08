@@ -186,6 +186,31 @@ export function itemKey(item) {
   return `${item.repoPath}::${item.kind}::${item.number}`;
 }
 
+/**
+ * `hub` with each pull request in `marked` (item keys of those marked ready on this page) still
+ * drawn ready: a load that started before the sync that reads it back serves the snapshot from
+ * before. A key whose item a snapshot has ready, or has no longer, is taken out of `marked`.
+ * Returns `hub` itself when nothing is marked.
+ */
+export function keepMarkedReady(hub, marked) {
+  if (marked.size === 0 || !hub?.items) return hub;
+  const listed = new Set();
+  const items = hub.items.map((it) => {
+    const key = itemKey(it);
+    listed.add(key);
+    if (!marked.has(key)) return it;
+    if (!it.isDraft) {
+      marked.delete(key);
+      return it;
+    }
+    return { ...it, isDraft: false };
+  });
+  for (const key of marked) {
+    if (!listed.has(key)) marked.delete(key);
+  }
+  return { ...hub, items };
+}
+
 // Resizable pane widths for the 3-pane Hub shell (Monitored Repos, Priority Queue, Inspector).
 // Kept pure here so `node --test` tests them alongside `ui/panes.js`.
 export const HUB_PANE_DEFAULTS = { repos: 248, inspector: 520 };

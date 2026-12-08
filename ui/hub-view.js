@@ -23,6 +23,7 @@ import {
   formatAge,
   groupByPriority,
   itemKey,
+  keepMarkedReady,
   laneLabel,
   laneSummary,
   memoryBackendSummary,
@@ -131,6 +132,13 @@ export function hubView({
     badgeInFlight: false,
     lastBadgeMs: 0,
     loadSeq: 0,
+    // Bumped by a pause or resume: a load that started before it does not put the old state back.
+    autopilotSeq: 0,
+    // Pull requests marked ready here, by item key, until a snapshot reads them back ready.
+    markedReady: new Set(),
+    // Pipelines whose Plan Gate is being discarded ("repo\npipeline"): their button stays off
+    // through a redraw.
+    discarding: new Set(),
     layout: loadHubLayout(),
     dragging: null,
     dom: null,
@@ -178,6 +186,7 @@ export function hubView({
 
   async function load({ sync = false, background = false } = {}) {
     const seq = ++ui.loadSeq;
+    const autopilotSeq = ui.autopilotSeq;
     if (sync) ui.lastAutoSyncMs = Date.now();
     try {
       const hubPromise = fetchJson(
@@ -196,9 +205,9 @@ export function hubView({
       ]);
       if (seq !== ui.loadSeq) return;
       ui.pollFailures = 0;
-      ui.data = hub;
+      ui.data = keepMarkedReady(hub, ui.markedReady);
       ui.recent = recent;
-      ui.autopilot = autopilot;
+      if (autopilotSeq === ui.autopilotSeq) ui.autopilot = autopilot;
       onUnreadChange?.(hub.unreadEvents ?? 0);
       const latestRepoSync = (hub.repos ?? []).reduce(
         (max, r) => Math.max(max, r.lastSynced ? r.lastSynced * 1000 : 0),
@@ -295,7 +304,12 @@ export function hubView({
     const scanning = Boolean(ui.data?.ghScanning);
     // Launches Autopilot put off (no free slot, or a quota window) start on the server's own
     // clock: a slow poll shows them start.
-    const deferred = ui.autopilot?.enabled && !ui.autopilot.paused && ui.autopilot.pendingCount > 0;
+    // Not while the window is hidden: coming back to it loads anyway.
+    const deferred =
+      !document.hidden &&
+      ui.autopilot?.enabled &&
+      !ui.autopilot.paused &&
+      ui.autopilot.pendingCount > 0;
     if (ui.shown && (ui.data?.syncing || hasRunning || scanning || deferred)) {
       const base = scanning
         ? 400
@@ -331,8 +345,8 @@ export function hubView({
 
   /**
    * Adds, removes or selects repositories. A load started meanwhile wins the data, as it is
-   * newer; an error is reported all the same, as nothing else will. Resolves to whether the
-   * change was made.
+   * newer; an error is reported all the same, as nothing else will. Resolves to the Hub the
+   * server replied with, or null when the change failed.
    */
   async function mutateRepo(payload) {
     const seq = ++ui.loadSeq;
@@ -346,31 +360,34 @@ export function hubView({
         syncPoll();
         render();
       }
-      return true;
+      return next;
     } catch (error) {
       onError(String(error.message ?? error));
-      return false;
+      return null;
     }
   }
 
   /**
    * Opens the item `ev` is about, selecting its repository first when it is not (the Hub sends
-   * only selected repositories' items), and marks the event read once the item is shown. An
-   * item gone since (closed, merged) leaves the event as it was.
+   * only selected repositories' items), and marks the event read. An item gone since (closed,
+   * merged) is said so, and its event is read all the same: nothing more is to come of it.
    */
   async function openEvent(ev) {
-    const find = () =>
-      (ui.data?.items ?? []).find(
+    const find = (hub) =>
+      (hub?.items ?? []).find(
         (it) => it.repoPath === ev.repoPath && it.kind === ev.kind && it.number === ev.number,
       );
-    let match = find();
+    let match = find(ui.data);
     const repo = (ui.data?.repos ?? []).find((r) => r.path === ev.repoPath);
     if (!match && repo && !repo.selected) {
-      if (!(await mutateRepo({ action: "select", path: repo.path, selected: true }))) return;
-      match = find();
+      // The reply, not `ui.data`: a load started meanwhile may hold the data, from before.
+      const next = await mutateRepo({ action: "select", path: repo.path, selected: true });
+      if (!next) return;
+      match = find(next);
     }
     if (!match) {
       onError(`#${ev.number} is no longer in ${ev.repoName}'s list.`);
+      void markEventsRead(ev.id);
       return;
     }
     ui.kind = match.kind;
@@ -541,12 +558,9 @@ export function hubView({
       // Ready now, though the sync that reads it back is still to come: drawn so at once, so
       // the button does not come back to mark it ready again. A new object, as each item's
       // redraw check is kept by object.
-      if (ui.data?.items) {
-        const key = itemKey(item);
-        ui.data = {
-          ...ui.data,
-          items: ui.data.items.map((it) => (itemKey(it) === key ? { ...it, isDraft: false } : it)),
-        };
+      ui.markedReady.add(itemKey(item));
+      if (ui.data) {
+        ui.data = keepMarkedReady(ui.data, ui.markedReady);
         render();
       }
       void load({ sync: true });
@@ -817,10 +831,13 @@ export function hubView({
         return;
       }
       try {
-        ui.autopilot = await fetchJson("api/autopilot/pause", {
+        const next = await fetchJson("api/autopilot/pause", {
           method: "POST",
           body: JSON.stringify({ paused: !ui.autopilot.paused }),
         });
+        ui.autopilotSeq += 1;
+        ui.autopilot = next;
+        syncPoll();
         render();
       } catch (error) {
         onError(String(error?.message ?? error));
@@ -1051,6 +1068,7 @@ export function hubView({
       ui.chosenLane,
       ui.baseLane,
       ui.prMode,
+      [...ui.discarding],
       ui.customStages,
       ui.humanGate,
       ui.stagePreview,
@@ -1679,8 +1697,10 @@ export function hubView({
         el("span", `hub-lane-chip lane-${pipe.lane}`, `${laneLabel(pipe.lane)} Lane`),
       );
       if (pipe.status === "awaitingGate") {
+        const discardKey = `${item.repoPath}\n${pipe.id}`;
         const discardBtn = el("button", "button hub-roster-reset", "Discard Gate");
         discardBtn.type = "button";
+        discardBtn.disabled = ui.discarding.has(discardKey);
         discardBtn.title = `Stop ${pipe.id} and unlock launching a new run`;
         actOnSecondClick(discardBtn, {
           arm: () => {
@@ -1690,9 +1710,13 @@ export function hubView({
             discardBtn.textContent = "Discard Gate";
           },
           act: () => {
-            discardBtn.disabled = true;
+            // Drawn off (its key is in the redraw check) until the request settles: a redraw
+            // meanwhile draws it off too, and one after a failure draws it on.
+            ui.discarding.add(discardKey);
+            render();
             void discardGate(item, pipe).then((ok) => {
-              if (!ok) discardBtn.disabled = false;
+              ui.discarding.delete(discardKey);
+              if (!ok) render();
             });
           },
         });
