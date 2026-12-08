@@ -2398,7 +2398,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
 
-    fn sample_issue(number: u64, title: &str, labels: &[&str]) -> GhIssue {
+    pub(super) fn sample_issue(number: u64, title: &str, labels: &[&str]) -> GhIssue {
         GhIssue {
             number,
             title: title.to_owned(),
@@ -2413,7 +2413,7 @@ mod tests {
         }
     }
 
-    fn test_manager() -> HubManager {
+    pub(super) fn test_manager() -> HubManager {
         let scanner = || crate::agents::Scanner::new(std::ffi::OsString::new);
         HubManager::new(
             None,
@@ -3467,6 +3467,60 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
             .expect("a slot freed lets it run");
         fifth.join().unwrap();
         assert_eq!(*lock(&slots.taken), 0, "every slot given back");
+    }
+
+    #[test]
+    fn one_repository_s_sync_runs_on_a_thread_of_its_own_and_ends() {
+        let fake = Fake::new("hub-sync-one");
+        fake.hub.sync_repo(&fake.repo, false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let state = loop {
+            {
+                let inner = lock(&fake.hub.inner);
+                let state = &inner.by_path[&fake.repo];
+                if !state.syncing {
+                    break (state.last_synced, state.error.clone());
+                }
+            }
+            assert!(std::time::Instant::now() < deadline, "the sync never ended");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert!(state.0.is_some() || state.1.is_some(), "it ran: {state:?}");
+        assert!(!fake.calls().is_empty(), "gh was asked");
+    }
+
+    #[test]
+    fn an_item_missing_past_the_end_of_a_full_list_may_still_be_open() {
+        let hub = super::tests::test_manager();
+        let issue = |number: u64, created: &str| {
+            let mut item = evaluate_issue(
+                "/r",
+                "r",
+                super::tests::sample_issue(number, "t", &[]),
+                Vec::new(),
+                &[],
+            );
+            item.created_at = created.to_owned();
+            item
+        };
+        let full: Vec<HubItem> = (0..github::LIST_LIMIT as u64)
+            .map(|n| issue(n + 1, &format!("2026-12-{:02}", n % 28 + 2)))
+            .collect();
+        hub.seed_snapshot("/r", full);
+        assert!(
+            hub.may_be_past_the_end("/r", &issue(500, "2026-12-01")),
+            "older than the oldest"
+        );
+        assert!(
+            !hub.may_be_past_the_end("/r", &issue(501, "2026-12-30")),
+            "newer: it is gone"
+        );
+        assert!(!hub.may_be_past_the_end("/elsewhere", &issue(500, "2026-12-01")));
+        hub.seed_snapshot("/r", vec![issue(1, "2026-12-05")]);
+        assert!(
+            !hub.may_be_past_the_end("/r", &issue(500, "2026-12-01")),
+            "not a full list"
+        );
     }
 
     /// A cache a newer Postil wrote is not written over.

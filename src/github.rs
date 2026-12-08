@@ -2443,6 +2443,25 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
             gh.calls()
                 .contains(&"api repos/old/r --hostname github.com --jq .html_url".to_owned())
         );
+        // An answer that is not a repository's address is no answer.
+        for answer in [
+            "https://github.com/o/r/x\n",
+            "https://github.com//r\n",
+            "https://github.com/o/\n",
+        ] {
+            gh.answer("api-repos_old_r", answer, "", 0);
+            let refused = pr_merge(
+                &gh.program(),
+                gh.dir(),
+                search(),
+                moved,
+                MergeMethod::Rebase,
+            );
+            assert!(
+                matches!(refused, Err(Error::BadRequest(_))),
+                "{answer}: {refused:?}"
+            );
+        }
         let other = "https://github.com/o/elsewhere/pull/12";
         let refused = pr_merge(
             &gh.program(),
