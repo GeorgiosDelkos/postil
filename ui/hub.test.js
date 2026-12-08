@@ -15,6 +15,7 @@ import {
   formatAge,
   groupByPriority,
   itemKey,
+  keepMarkedReady,
   laneLabel,
   laneSummary,
   memoryBackendSummary,
@@ -201,4 +202,23 @@ test("parseIssueLabels trims, skips empties, and deduplicates case-insensitively
 test("countItemsByKind counts issues and pull requests separately", () => {
   assert.deepEqual(countItemsByKind(ITEMS), { issue: 2, pullRequest: 1 });
   assert.deepEqual(countItemsByKind([]), { issue: 0, pullRequest: 0 });
+});
+
+test("a pull request marked ready stays drawn ready until a snapshot has it ready", () => {
+  const pr = (number, isDraft) => ({ repoPath: "/r", kind: "pullRequest", number, isDraft });
+  const marked = new Set([itemKey(pr(1)), itemKey(pr(2)), itemKey(pr(3))]);
+  // An old snapshot: #1 still a draft there, #2 ready already, #3 gone.
+  const hub = { repos: [], items: [pr(1, true), pr(2, false), pr(4, true)] };
+  const kept = keepMarkedReady(hub, marked);
+  assert.deepEqual(
+    kept.items.map((it) => it.isDraft),
+    [false, false, true],
+  );
+  assert.equal(hub.items[0].isDraft, true, "the snapshot itself is left as it was");
+  assert.deepEqual([...marked], [itemKey(pr(1))]);
+  // The sync's snapshot has #1 ready: nothing is marked any more, and the Hub is served as is.
+  keepMarkedReady({ items: [pr(1, false)] }, marked);
+  assert.equal(marked.size, 0);
+  const later = { items: [pr(1, true)] };
+  assert.equal(keepMarkedReady(later, marked), later);
 });
