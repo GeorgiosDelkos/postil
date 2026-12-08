@@ -246,6 +246,10 @@ pub(crate) struct GhPrDetail {
     pub(crate) diff: String,
     pub(crate) checks: Vec<GhCheck>,
     pub(crate) comments: Vec<GhPrComment>,
+    /// Why the inline review comments could not be read, when they could not: the diff is still
+    /// shown, and `comments` then holds only the conversation's, not a list read as complete.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) comments_error: Option<String>,
 }
 
 /// Merge strategy for [`pr_merge`].
@@ -369,6 +373,11 @@ pub(crate) struct PrReviewOutcome {
     /// of it, as it would have passed GitHub's limit: posted nowhere, so a draft among them
     /// is kept.
     pub(crate) left_out: Vec<usize>,
+    /// Why the review, posted, could not be recorded as sent by the pipeline that made it:
+    /// sent again, it would be posted twice. Told with the rest of the outcome, so the drafts
+    /// left out of it are still kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) not_recorded: Option<String>,
 }
 
 /// Overall review verdict submitted to GitHub.
@@ -1040,7 +1049,9 @@ fn parse_conversation_pr_comments(val: &Value) -> Vec<GhPrComment> {
 ///
 /// # Errors
 ///
-/// [`Error::GitHub`] when `gh` fails or returns unreadable JSON.
+/// [`Error::GitHub`] when `gh` fails or returns unreadable JSON, for the pull request or its
+/// diff. The inline review comments failing is not one: the detail carries why, in
+/// `comments_error`, so the diff is still shown.
 pub(crate) fn pr_detail(
     program: &Path,
     dir: &Path,
@@ -1080,7 +1091,10 @@ pub(crate) fn pr_detail(
             .to_owned()
     };
     let diff = diff_res?;
-    let mut comments = comments?;
+    let (mut comments, comments_error) = match comments {
+        Ok(comments) => (comments, None),
+        Err(e) => (Vec::new(), Some(e.to_string())),
+    };
     comments.extend(parse_conversation_pr_comments(&val));
     let checks = parse_checks(val.get("statusCheckRollup"));
     Ok(GhPrDetail {
@@ -1096,6 +1110,7 @@ pub(crate) fn pr_detail(
         diff,
         checks,
         comments,
+        comments_error,
     })
 }
 
@@ -1144,6 +1159,7 @@ pub(crate) fn submit_pr_review(
         inline_posted,
         folded_into_body: folded.len() - left,
         left_out: indexes_of(review.comments, &folded[folded.len() - left..]),
+        not_recorded: None,
     };
     // GitHub requires a body with a comment or a request for changes, inline comments or not.
     let combined_body = posted_body(review.verdict, &combined_body).to_owned();
@@ -1192,6 +1208,7 @@ pub(crate) fn submit_pr_review(
                 inline_posted: 0,
                 folded_into_body: review.comments.len() - left,
                 left_out: indexes_of(review.comments, &all_refs[all_refs.len() - left..]),
+                not_recorded: None,
             })
         }
         Err(error) => {
@@ -3113,6 +3130,7 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
                 inline_posted: 1,
                 folded_into_body: 1,
                 left_out: Vec::new(),
+                not_recorded: None,
             }
         );
         let sent: Value = serde_json::from_str(&gh.stdin("api-repos_o_r_pulls_9_reviews")).unwrap();
@@ -3343,9 +3361,15 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
         assert!(detail.comments[1].outdated);
         assert!(!detail.comments[0].outdated);
 
-        // The inline comments not read: an error, not a detail that reads as having none.
+        assert_eq!(detail.comments_error, None);
+
+        // The inline comments not read: the diff is still shown, and the detail says why they
+        // are missing, not a list that reads as having none.
         gh.answer("api---paginate", "", "gh: HTTP 502\n", 1);
-        assert!(pr_detail(&gh.program(), gh.dir(), search(), 9).is_err());
+        let detail = pr_detail(&gh.program(), gh.dir(), search(), 9).unwrap();
+        assert_ne!(detail.diff, "");
+        assert!(detail.comments.iter().all(|c| !c.is_review_comment));
+        assert!(detail.comments_error.unwrap().contains("502"));
         assert!(pr_comments(&gh.program(), gh.dir(), search(), 9).is_err());
         // Nor a list that a page GitHub sent as an error cut short.
         gh.answer(

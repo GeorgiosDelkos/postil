@@ -86,14 +86,6 @@ export function shownCommit(detail) {
 }
 
 /**
- * Whether a failed review post (its HTTP `status` and `message`) says the review was posted
- * but not recorded: it is on GitHub, and posting again would post it twice.
- */
-export function postedButNotRecorded(status, message) {
-  return status === 500 && String(message ?? "").includes("do not send it again");
-}
-
-/**
  * The diff comments still to send after a post that sent `sent`: those added while it was
  * posted. The same objects, so two comments alike are told apart.
  */

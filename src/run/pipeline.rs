@@ -1711,8 +1711,9 @@ impl Runner {
     /// [`Error::BadRequest`] when `request` names no pull request, or a pipeline that is not
     /// this repository's review of PR `number`; [`Error::PipelineConflict`] while a review of
     /// it is being posted from this window already; [`Error::NoGh`] or [`Error::GitHub`] when
-    /// `gh` is missing or fails; [`Error::ReviewNotRecorded`] when the review was posted but
-    /// its pipeline could not be saved as having sent it.
+    /// `gh` is missing or fails. A review posted but whose pipeline could not be saved as having
+    /// sent it is no error: it is on GitHub, and its outcome says so in `not_recorded`
+    /// ([`Error::ReviewNotRecorded`]'s message), with the comments left out of it.
     pub(crate) fn submit_pr_review(
         &self,
         request: &SubmitPrReviewRequest,
@@ -1757,7 +1758,7 @@ impl Runner {
         };
         let search_path = self.agents.wait();
         let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
-        let outcome = github::submit_pr_review(
+        let mut outcome = github::submit_pr_review(
             &gh,
             self.repo.root(),
             &search_path,
@@ -1788,10 +1789,12 @@ impl Runner {
                 .is_some_and(|pipeline| pipeline.pr_review_submitted.is_some());
             drop(map);
             if !(recorded && saved && kept) {
-                (self.notify)();
-                return Err(Error::ReviewNotRecorded {
-                    number: request.number,
-                });
+                outcome.not_recorded = Some(
+                    Error::ReviewNotRecorded {
+                        number: request.number,
+                    }
+                    .to_string(),
+                );
             }
         }
         (self.notify)();
