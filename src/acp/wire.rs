@@ -126,6 +126,8 @@ where
 pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
 /// JSON-RPC's code for params the receiver cannot read.
 pub(crate) const INVALID_PARAMS: i64 = -32602;
+/// JSON-RPC's code for a request that is not a valid one: here, one whose id is already open.
+pub(crate) const INVALID_REQUEST: i64 = -32600;
 
 /// `initialize` params.
 #[derive(Debug, Serialize)]

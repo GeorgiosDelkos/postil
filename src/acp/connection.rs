@@ -909,8 +909,9 @@ enum Line {
     /// A reply to a request the agent waits on: read, as the agent waits for it, before the
     /// turn that asked goes on, let alone ends.
     Reply,
-    /// A message that gets no answer and that the agent does not wait on: a cancel, or a
-    /// request answered `cancelled`, which may cross the end of a turn on the wire.
+    /// A message that gets no answer and that the agent does not wait on: a cancel, a request
+    /// answered `cancelled`, or a reply between turns, which may cross the end of a turn, or
+    /// the next prompt, on the wire.
     Unanswered,
 }
 
@@ -1044,6 +1045,8 @@ impl<F: FnMut(Event)> Reader<F> {
                     "a line longer than {LINE_LIMIT} bytes, skipped: {}",
                     excerpt(&start)
                 )));
+                // The buffer grew to the limit: a kept agent would hold it until its next line.
+                line = Vec::new();
                 continue;
             }
             // Bytes that are not UTF-8 (a file's Latin-1 text in a diff) are read as U+FFFD, so
@@ -1305,11 +1308,26 @@ impl<F: FnMut(Event)> Reader<F> {
     /// cancelled, while the turn is being cancelled (the request crossed the cancel on the
     /// wire) or when there is no turn: a kept agent's request between turns belongs to no run,
     /// so no run would show it, and the next turn would wait on an answer nobody can give.
+    /// A request whose id is one still open is refused: its answer could not say which of the
+    /// two it answers, nor a `$/cancel_request` which it withdraws.
     fn open(&mut self, open: Open) -> Option<usize> {
         let mut state = lock(&self.shared.state);
         if state.cancelling || state.turn.is_none() {
             drop(state);
             self.outbox.send(cancelled(&open).into()).ok();
+            return None;
+        }
+        if state.requests.values().any(|held| held.id == open.id) {
+            drop(state);
+            let problem = format!("a second request with the open id {}, refused", open.id);
+            self.answer(
+                &open.id,
+                RpcError {
+                    code: wire::INVALID_REQUEST,
+                    message: problem.clone(),
+                },
+            );
+            self.emit(Event::Unreadable(problem));
             return None;
         }
         let number = state.next_request;
@@ -1348,7 +1366,13 @@ impl<F: FnMut(Event)> Reader<F> {
                 lock(&self.shared.state).available_commands = Some(available_commands);
                 self.shared.commands_ready.notify_all();
             }
-            Ok(params) => self.emit(Event::Update(params.update)),
+            // A turn's updates come before its reply (ACP): one between turns belongs to no
+            // run, and the next run, started meanwhile, would show it as its own.
+            Ok(params) => {
+                if lock(&self.shared.state).turn.is_some() {
+                    self.emit(Event::Update(params.update));
+                }
+            }
             Err(error) => self.emit(Event::Unreadable(format!(
                 "an unreadable session update: {error}"
             ))),
@@ -1383,12 +1407,17 @@ impl<F: FnMut(Event)> Reader<F> {
 
     fn answer(&self, id: &Value, error: RpcError) {
         let line = response::<()>(id, Outcome::Error(error));
+        // A reply between turns is one no turn waits on: it may cross the next prompt on the
+        // wire, as a line that gets no answer does. Decided here, as it is queued: the next
+        // prompt may set its turn before the writer gets to the reply.
+        let kind = if lock(&self.shared.state).turn.is_some() {
+            Line::Reply
+        } else {
+            Line::Unanswered
+        };
         // Fails only once the writer is gone, when the agent has exited and the reader is
         // about to see the end of its output.
-        drop(self.outbox.send(Outgoing {
-            line,
-            kind: Line::Reply,
-        }));
+        drop(self.outbox.send(Outgoing { line, kind }));
     }
 
     /// Delivers an event, unless the agent was dropped.
@@ -1932,13 +1961,40 @@ mod tests {
         said(&events);
         said(&events);
         assert!(matches!(next(&events), Event::TurnEnded(_)));
-        // The request came before this, and no event of it.
-        assert_eq!(said(&events), "after the turn");
+        // The request and an update came before this, and no event of either.
+        match next(&events) {
+            Event::Unreadable(problem) => assert!(problem.contains("not json"), "{problem}"),
+            other => panic!("expected the marker line, got {other:?}"),
+        }
         agent.prompt(&[text("y")]).unwrap();
         said(&events);
         said(&events);
         assert_eq!(said(&events), "between turns: cancelled");
         assert!(matches!(next(&events), Event::TurnEnded(_)));
+    }
+
+    #[test]
+    fn a_second_request_with_an_open_id_is_refused_and_the_first_stays_open() {
+        let (agent, events) = start("same-id").unwrap();
+        agent.prompt(&[text("x")]).unwrap();
+        assert_eq!(said(&events), "got x");
+        assert_eq!(said(&events), "prompt 1");
+        let first = match next(&events) {
+            Event::Permission(first) => first,
+            other => panic!("expected the first request, got {other:?}"),
+        };
+        match next(&events) {
+            Event::Unreadable(problem) => {
+                assert!(
+                    problem.contains("second request with the open id 500"),
+                    "{problem}"
+                );
+            }
+            other => panic!("expected the refusal, got {other:?}"),
+        }
+        assert_eq!(said(&events), "the second: -32600");
+        assert!(matches!(next(&events), Event::TurnEnded(_)));
+        drop(first);
     }
 
     #[test]
@@ -2014,6 +2070,33 @@ mod tests {
         said(&events);
         let Event::Unreadable(what) = next(&events) else {
             panic!("expected the error reported as unreadable");
+        };
+        assert!(what.starts_with("an error answering no request"), "{what}");
+        assert_eq!(said(&events), "still working");
+        assert!(matches!(
+            next(&events),
+            Event::TurnEnded(TurnEnd::Stopped { .. })
+        ));
+    }
+
+    #[test]
+    fn an_error_with_a_null_id_after_a_reply_between_turns_leaves_the_next_turn_running() {
+        let (agent, events) = start("null-id-after-reply-between-turns").unwrap();
+        agent.prompt(&[text("x")]).unwrap();
+        said(&events);
+        said(&events);
+        assert!(matches!(next(&events), Event::TurnEnded(_)));
+        let Event::Unreadable(marker) = next(&events) else {
+            panic!("expected the marker line");
+        };
+        assert!(marker.contains("not json"), "{marker}");
+        // The app answered the request between turns: the next prompt does not stand alone.
+        agent.prompt(&[text("y")]).unwrap();
+        said(&events);
+        said(&events);
+        let what = match next(&events) {
+            Event::Unreadable(what) => what,
+            other => panic!("expected the error reported as unreadable, got {other:?}"),
         };
         assert!(what.starts_with("an error answering no request"), "{what}");
         assert_eq!(said(&events), "still working");

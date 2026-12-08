@@ -403,8 +403,8 @@ since 2026-07-20 and changes how a turn ends; the app does not negotiate it.
 | app to agent | `session/new` | `cwd` is the run's worktree. `mcpServers` holds hippius-mem in the stdio form when team memory is on and Ready, else it is empty; an agent that refuses the server is asked once more with none (docs/review-assist.md, "Agents get it"). The reply's model id (`models.currentModelId`, or Grok's `_meta`) is kept for the usage ledger. |
 | app to agent | `session/prompt` | The notes. The response's `stopReason` ends the turn; its token counts (`usage`, or Grok's `_meta.usage`) and per-turn cost (Grok's `_meta.usage.costUsdTicks`) go to the usage ledger. |
 | app to agent | `session/cancel` | `Esc`. Every pending permission request is answered `cancelled`, every open question `cancel`. |
-| agent to app | `session/update` | `agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`, `plan`, and `usage_update` (context fill and the session's cumulative cost, for the usage ledger, never shown in the run panel). Other kinds, and kinds or enum values newer than the pinned schema, are ignored or read as "other". |
-| agent to app | `session/request_permission` | Answered at once with the allow option (once, else always). With none, it waits for the engineer. |
+| agent to app | `session/update` | Shown only during a turn: ACP sends a turn's updates before its reply, and one between turns belongs to no run. `agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`, `plan`, and `usage_update` (context fill and the session's cumulative cost, for the usage ledger, never shown in the run panel). Other kinds, and kinds or enum values newer than the pinned schema, are ignored or read as "other". |
+| agent to app | `session/request_permission` | Answered at once with the allow option (once, else always); in a run that only reads, a tool call that is not a read, search, fetch or think is answered with the reject option instead. With no such option, it waits for the engineer. A request between turns is answered cancelled, and one whose id is already open is refused. |
 | agent to app | `elicitation/create`, `session/create_elicitation` | A question as a form; the reply is `accept` with the form's values, `decline` (skipped), or `cancel`. Unstable in ACP; the first name is the schema's at the pinned commit, the second Claude's adapter's. A URL question is refused. |
 | agent to app | `$/cancel_request` | The agent withdraws a request; an open question closes unanswered. |
 
@@ -432,9 +432,10 @@ app does not serve (`fs/*`, `terminal/*`, anything newer) are answered "method n
 and notifications it does not know (Grok's `_x.ai/...`, Claude's `_auth/...`) are ignored.
 `src/acp/wire.rs` names the schema commit the types were written from.
 
-Every permission request is allowed, whatever the tool call: the owner decided on 2026-11-23
-that runs go without permission prompts, and that only the agent's questions stop for the
-engineer. A request is allowed once when the agent offers that, else always; one with no
+Every permission request of a run that may write is allowed, whatever the tool call: the owner
+decided on 2026-11-23 that runs go without permission prompts, and that only the agent's
+questions stop for the engineer. A run that only reads (an ask, an analysis, a memory draft)
+has its reads, searches, fetches and thinking allowed, and every other tool call rejected. A request is allowed once when the agent offers that, else always; one with no
 allow option waits, as before. Postil advertises form questions because Claude's adapter
 otherwise sends its questions (`AskUserQuestion`) as permission requests, which auto-allow
 would wave through unanswered (checked in claude-agent-acp at 130fbbc, `src/v1/acp-agent.ts`).

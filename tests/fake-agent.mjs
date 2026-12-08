@@ -21,13 +21,18 @@ import { createInterface } from "node:readline";
 
 const [scenario, ...extra] = process.argv.slice(2);
 
-const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+const send = (message) =>
+  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
 const update = (update) => send({ method: "session/update", params: { sessionId: "S1", update } });
 // Each call is a message of its own, with an id as Claude's adapter sends.
 let messages = 0;
 const say = (text) => {
   messages += 1;
-  update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text }, messageId: `m${messages}` });
+  update({
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text },
+    messageId: `m${messages}`,
+  });
 };
 
 // The answer to a request the "between-turns" scenario sends after its first turn.
@@ -117,10 +122,19 @@ const MODELS = [
 ];
 const configOptions = (current) => [
   { id: "model", name: "Use the model", category: "model", type: "boolean", currentValue: true },
-  { id: "model", name: "Model", category: "model", type: "select", currentValue: current, options: MODELS },
+  {
+    id: "model",
+    name: "Model",
+    category: "model",
+    type: "select",
+    currentValue: current,
+    options: MODELS,
+  },
 ];
 const offered = (value) =>
-  MODELS.some((option) => option.value === value || option.options?.some((each) => each.value === value));
+  MODELS.some(
+    (option) => option.value === value || option.options?.some((each) => each.value === value),
+  );
 // The model the app set with `session/set_config_option`; the first message of each turn
 // names it, so a test sees that it was set before the prompt.
 let model = null;
@@ -157,12 +171,20 @@ function analysisReply(text) {
           title: "System",
           nodes: [
             // Right where it says.
-            node("page", "component", "Page", [cite("src/a.rs", 2, 2, "one();")], { group: "proc" }),
+            node("page", "component", "Page", [cite("src/a.rs", 2, 2, "one();")], {
+              group: "proc",
+            }),
             // Shifted: its first line is on line 3, named by the worktree's absolute path. Its
             // label is over the limit, and its group names no node.
-            node("worker", "component", "W".repeat(70), [cite(`${process.cwd()}/src/b.rs`, 1, 2, "fn two() {")], {
-              group: "nowhere",
-            }),
+            node(
+              "worker",
+              "component",
+              "W".repeat(70),
+              [cite(`${process.cwd()}/src/b.rs`, 1, 2, "fn two() {")],
+              {
+                group: "nowhere",
+              },
+            ),
             // Wrong: no line reads so.
             node("store", "store", "Store", [cite("src/a.rs", 1, 1, "no such line")]),
             // A key used twice.
@@ -170,12 +192,22 @@ function analysisReply(text) {
             node("proc", "boundary", "Process", [{ path: "src" }]),
           ],
           edges: [
-            { from: "page", to: "worker", label: "calls", anchor: cite("src/a.rs", 2, 2, "one();") },
+            {
+              from: "page",
+              to: "worker",
+              label: "calls",
+              anchor: cite("src/a.rs", 2, 2, "one();"),
+            },
             { from: "page", to: "ghost", label: "to no node", anchor: null },
             { from: "worker", to: "worker", label: "to itself", anchor: null },
           ],
         },
-        { kind: "user_flow", title: "User Flow", nodes: [node("note", "component", "Note", [{ path: "src/a.rs" }])], edges: [] },
+        {
+          kind: "user_flow",
+          title: "User Flow",
+          nodes: [node("note", "component", "Note", [{ path: "src/a.rs" }])],
+          edges: [],
+        },
       ],
     };
   }
@@ -197,7 +229,9 @@ function analysisReply(text) {
   if (text.startsWith("Trace one behavior")) {
     // In step order, which is neither the keys' order nor the edges': the last step loops back
     // to the first, as a retry does.
-    const steps = ["send", "check", "apply"].map((key) => node(key, "component", key, [{ path: "src/a.rs" }]));
+    const steps = ["send", "check", "apply"].map((key) =>
+      node(key, "component", key, [{ path: "src/a.rs" }]),
+    );
     return {
       diagrams: [
         {
@@ -227,7 +261,10 @@ function analysisReply(text) {
   const nodes = [{ ...added, summary: "S".repeat(200) }];
   const edges = [{ from: "added", to: "ghost", label: "to no node", anchor: null }];
   if (first) {
-    nodes.push({ ...node(null, "component", "Renewed", [cite("src/a.rs", 1, 1, "fn a() {")]), id: first });
+    nodes.push({
+      ...node(null, "component", "Renewed", [cite("src/a.rs", 1, 1, "fn a() {")]),
+      id: first,
+    });
     edges.push({ from: "added", to: first, label: "new", anchor: null });
   }
   if (healthy.length) nodes.push({ ...node(null, "component", "Hijacked", []), id: healthy[0] });
@@ -356,10 +393,21 @@ async function prompt(id, params) {
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "ask-withdraw": {
-      const url = await ask("elicitation/create", { mode: "url", sessionId: "S1", message: "Sign in", url: "https://example.com", elicitationId: "e1" });
+      const url = await ask("elicitation/create", {
+        mode: "url",
+        sessionId: "S1",
+        message: "Sign in",
+        url: "https://example.com",
+        elicitationId: "e1",
+      });
       say(`url answered ${url.error?.code}`);
       // A form with no fields has nothing to show.
-      const empty = await ask("elicitation/create", { mode: "form", sessionId: "S1", message: "OK?", requestedSchema: { type: "object", properties: {} } });
+      const empty = await ask("elicitation/create", {
+        mode: "form",
+        sessionId: "S1",
+        message: "OK?",
+        requestedSchema: { type: "object", properties: {} },
+      });
       say(`empty form answered ${empty.error?.code}`);
       // Asked, then withdrawn before anyone answered: the agent no longer needs it.
       const withdrawn = nextId;
@@ -412,11 +460,17 @@ async function prompt(id, params) {
           ],
         });
         say(`read ${read.result.outcome.optionId}`);
-        say(`saw the edit: ${blocks[0].includes("src/a.rs, before:\n```\na\n```\nafter:\n```\nb\n```")}`);
+        say(
+          `saw the edit: ${blocks[0].includes("src/a.rs, before:\n```\na\n```\nafter:\n```\nb\n```")}`,
+        );
         // The fix quotes a fence, as a fix that shows a block does: the findings still read.
-        say('Found one.\n\n```json\n[{"note": "N1", "path": "a.txt", "line": 1, "finding": "a is too short", "fix": "say more, as ```json [] ``` does"}]\n```');
+        say(
+          'Found one.\n\n```json\n[{"note": "N1", "path": "a.txt", "line": 1, "finding": "a is too short", "fix": "say more, as ```json [] ``` does"}]\n```',
+        );
       } else {
-        say(`judged: ${blocks[0].includes("F1 [N1] a.txt:1: a is too short") ? "saw F1" : "no F1"}`);
+        say(
+          `judged: ${blocks[0].includes("F1 [N1] a.txt:1: a is too short") ? "saw F1" : "no F1"}`,
+        );
         say("F1: accepted - said more");
       }
       return send({ id, result: { stopReason: "end_turn" } });
@@ -450,7 +504,9 @@ async function prompt(id, params) {
         options,
       });
       say(`read ${read.result.outcome.optionId}`);
-      say('It returns early.\n\n```json\n{"checks": [{"command": "cargo test", "result": "passed"}]}\n```');
+      say(
+        'It returns early.\n\n```json\n{"checks": [{"command": "cargo test", "result": "passed"}]}\n```',
+      );
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "review-memory":
@@ -460,8 +516,14 @@ async function prompt(id, params) {
       // diff. The proposer names a memory the fake hippius-mem recalls (mem_01A) and one no
       // recall gave.
       if (blocks[0].includes("Do not change any file")) {
-        const finding = (note, path, line, text, fix, memory) =>
-          ({ note, path, line, finding: text, fix, memory });
+        const finding = (note, path, line, text, fix, memory) => ({
+          note,
+          path,
+          line,
+          finding: text,
+          fix,
+          memory,
+        });
         const findings = [
           finding("N1", "a.txt", 1, "a.txt is read eagerly", "read it lazily", "mem_01A"),
           finding(null, "b.txt", null, "b.txt is new", null, "mem_01NOTGIVEN"),
@@ -491,7 +553,14 @@ async function prompt(id, params) {
       return send({ id, result: { stopReason: "end_turn" } });
     case "reviewer-edits":
       // A proposer that edits without asking: no permission request reaches Postil.
-      update({ sessionUpdate: "tool_call", toolCallId: "x1", title: "Edit a.txt", kind: "edit", status: "completed", content: [{ type: "diff", path: `${process.cwd()}/a.txt`, oldText: "a", newText: "z" }] });
+      update({
+        sessionUpdate: "tool_call",
+        toolCallId: "x1",
+        title: "Edit a.txt",
+        kind: "edit",
+        status: "completed",
+        content: [{ type: "diff", path: `${process.cwd()}/a.txt`, oldText: "a", newText: "z" }],
+      });
       say("```json\n[]\n```");
       return send({ id, result: { stopReason: "end_turn" } });
     case "reviewer-writes":
@@ -589,9 +658,28 @@ async function prompt(id, params) {
       // Two commands and a report that claims three checks (ui/run.js, `evidence`): one
       // passed as claimed, one that exited non-zero as Grok ends it (completed) though the
       // report says passed, and one the log never shows.
-      update({ sessionUpdate: "tool_call", toolCallId: "c1", title: "cargo test", kind: "execute", status: "completed", rawInput: { command: "cargo test" }, rawOutput: { exit_code: 0 } });
-      update({ sessionUpdate: "tool_call", toolCallId: "c2", title: "cargo clippy", kind: "execute", status: "completed", rawInput: { command: "cargo clippy" }, rawOutput: { exit_code: 101 } });
-      const checks = ["cargo test", "cargo clippy", "cargo doc"].map((command) => ({ command, result: "passed" }));
+      update({
+        sessionUpdate: "tool_call",
+        toolCallId: "c1",
+        title: "cargo test",
+        kind: "execute",
+        status: "completed",
+        rawInput: { command: "cargo test" },
+        rawOutput: { exit_code: 0 },
+      });
+      update({
+        sessionUpdate: "tool_call",
+        toolCallId: "c2",
+        title: "cargo clippy",
+        kind: "execute",
+        status: "completed",
+        rawInput: { command: "cargo clippy" },
+        rawOutput: { exit_code: 101 },
+      });
+      const checks = ["cargo test", "cargo clippy", "cargo doc"].map((command) => ({
+        command,
+        result: "passed",
+      }));
       say(`N1: done\n\n\`\`\`json\n${JSON.stringify({ steps: [], checks })}\n\`\`\``);
       return send({ id, result: { stopReason: "end_turn" } });
     }
@@ -614,29 +702,115 @@ async function prompt(id, params) {
       // 2026-11-25 through Postil's own connection. c1 as Claude's adapter: the kind only on
       // the call, whose input is empty; the command in updates, then a blank one, which keeps
       // it; output that happens to start like a failure.
-      update({ sessionUpdate: "tool_call", toolCallId: "c1", title: "Terminal", kind: "execute", status: "pending", rawInput: {} });
-      update({ sessionUpdate: "tool_call_update", toolCallId: "c1", title: "cargo test", rawInput: { command: "cargo test" } });
-      update({ sessionUpdate: "tool_call_update", toolCallId: "c1", rawInput: { command: "cargo  test", description: "Run the tests" } });
+      update({
+        sessionUpdate: "tool_call",
+        toolCallId: "c1",
+        title: "Terminal",
+        kind: "execute",
+        status: "pending",
+        rawInput: {},
+      });
+      update({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "c1",
+        title: "cargo test",
+        rawInput: { command: "cargo test" },
+      });
+      update({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "c1",
+        rawInput: { command: "cargo  test", description: "Run the tests" },
+      });
       update({ sessionUpdate: "tool_call_update", toolCallId: "c1", rawInput: { command: "  " } });
-      update({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed", rawOutput: "Exit code 3\nis what the test printed" });
+      update({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "c1",
+        status: "completed",
+        rawOutput: "Exit code 3\nis what the test printed",
+      });
       // c2 as Grok: no kind on the call, then the kind and input on an update; exit_code 0
       // while it runs; a failure that ends as completed.
-      update({ sessionUpdate: "tool_call", toolCallId: "c2", title: "run_terminal_command", rawInput: { command: "cargo build" } });
-      update({ sessionUpdate: "tool_call_update", toolCallId: "c2", kind: "execute", title: "Execute `cargo build`", rawInput: { variant: "Bash", command: "cargo build" } });
-      update({ sessionUpdate: "tool_call_update", toolCallId: "c2", status: "in_progress", rawOutput: { exit_code: 0 } });
-      update({ sessionUpdate: "tool_call_update", toolCallId: "c2", status: "completed", rawOutput: { exit_code: 101 } });
+      update({
+        sessionUpdate: "tool_call",
+        toolCallId: "c2",
+        title: "run_terminal_command",
+        rawInput: { command: "cargo build" },
+      });
+      update({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "c2",
+        kind: "execute",
+        title: "Execute `cargo build`",
+        rawInput: { variant: "Bash", command: "cargo build" },
+      });
+      update({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "c2",
+        status: "in_progress",
+        rawOutput: { exit_code: 0 },
+      });
+      update({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "c2",
+        status: "completed",
+        rawOutput: { exit_code: 101 },
+      });
       // c3 as Claude's adapter when a command fails; a command too long to keep whole.
-      update({ sessionUpdate: "tool_call", toolCallId: "c3", title: "Terminal", kind: "execute", status: "pending", rawInput: {} });
+      update({
+        sessionUpdate: "tool_call",
+        toolCallId: "c3",
+        title: "Terminal",
+        kind: "execute",
+        status: "pending",
+        rawInput: {},
+      });
       // Two-byte characters, so byte 4096 falls inside one.
-      update({ sessionUpdate: "tool_call_update", toolCallId: "c3", rawInput: { command: `echo ${"é".repeat(2600)}` } });
-      update({ sessionUpdate: "tool_call_update", toolCallId: "c3", status: "failed", rawOutput: "Exit code 2\nno" });
+      update({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "c3",
+        rawInput: { command: `echo ${"é".repeat(2600)}` },
+      });
+      update({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "c3",
+        status: "failed",
+        rawOutput: "Exit code 2\nno",
+      });
       // c4 reported whole in one call: kind, command and exit code together, a success.
-      update({ sessionUpdate: "tool_call", toolCallId: "c4", title: "make", kind: "execute", status: "completed", rawInput: { command: "make" }, rawOutput: { exit_code: 0 } });
+      update({
+        sessionUpdate: "tool_call",
+        toolCallId: "c4",
+        title: "make",
+        kind: "execute",
+        status: "completed",
+        rawInput: { command: "make" },
+        rawOutput: { exit_code: 0 },
+      });
       // A read whose input has a command field, before and after: not an execute call.
-      update({ sessionUpdate: "tool_call", toolCallId: "r1", title: "Read a.txt", kind: "read", status: "pending", rawInput: { command: "read", path: "a.txt" } });
-      update({ sessionUpdate: "tool_call_update", toolCallId: "r1", status: "completed", rawInput: { command: "read" }, rawOutput: { exit_code: 1 } });
+      update({
+        sessionUpdate: "tool_call",
+        toolCallId: "r1",
+        title: "Read a.txt",
+        kind: "read",
+        status: "pending",
+        rawInput: { command: "read", path: "a.txt" },
+      });
+      update({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "r1",
+        status: "completed",
+        rawInput: { command: "read" },
+        rawOutput: { exit_code: 1 },
+      });
       // An edit after the first check.
-      update({ sessionUpdate: "tool_call", toolCallId: "e1", title: "Edit a.txt", kind: "edit", status: "completed", content: [{ type: "diff", path: `${process.cwd()}/a.txt`, oldText: "a", newText: "b" }] });
+      update({
+        sessionUpdate: "tool_call",
+        toolCallId: "e1",
+        title: "Edit a.txt",
+        kind: "edit",
+        status: "completed",
+        content: [{ type: "diff", path: `${process.cwd()}/a.txt`, oldText: "a", newText: "b" }],
+      });
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "reject-only": {
@@ -651,11 +825,29 @@ async function prompt(id, params) {
     }
     case "stream": {
       // An edit, then one reply streamed in parts, slowly enough to act on the panel meanwhile.
-      update({ sessionUpdate: "tool_call", toolCallId: "t1", title: "Edit src/a.rs", kind: "edit", status: "pending", locations: [{ path: file, line: 1 }] });
-      update({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed", content: [{ type: "diff", path: file, oldText: "one\ntwo\nthree\n", newText: "one\n2\nthree\n" }] });
+      update({
+        sessionUpdate: "tool_call",
+        toolCallId: "t1",
+        title: "Edit src/a.rs",
+        kind: "edit",
+        status: "pending",
+        locations: [{ path: file, line: 1 }],
+      });
+      update({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "t1",
+        status: "completed",
+        content: [
+          { type: "diff", path: file, oldText: "one\ntwo\nthree\n", newText: "one\n2\nthree\n" },
+        ],
+      });
       for (let part = 0; part < 40; part += 1) {
         await new Promise((resolve) => setTimeout(resolve, 300));
-        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `part ${part} ` }, messageId: "reply" });
+        update({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: `part ${part} ` },
+          messageId: "reply",
+        });
       }
       return send({ id, result: { stopReason: "end_turn" } });
     }
@@ -667,16 +859,38 @@ async function prompt(id, params) {
       // part. 3000 parts (a minute) bound a run nobody stops.
       const note = blocks.join("\n").match(/\[(N\d+)\]/)?.[1];
       if (!note) throw new Error("flood: the prompt names no note");
-      update({ sessionUpdate: "tool_call", toolCallId: "t1", title: "Edit src/a.rs", kind: "edit", status: "pending", locations: [{ path: file, line: 1 }] });
+      update({
+        sessionUpdate: "tool_call",
+        toolCallId: "t1",
+        title: "Edit src/a.rs",
+        kind: "edit",
+        status: "pending",
+        locations: [{ path: file, line: 1 }],
+      });
       // Made for real, so the run's changes have lines (`GET api/run/changes`).
       writeFileSync(file, "one\n2\nthree\n");
-      update({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed", content: [{ type: "diff", path: file, oldText: "one\ntwo\nthree\n", newText: "one\n2\nthree\n" }] });
-      update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `[${note}]: ` }, messageId: "reply" });
+      update({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "t1",
+        status: "completed",
+        content: [
+          { type: "diff", path: file, oldText: "one\ntwo\nthree\n", newText: "one\n2\nthree\n" },
+        ],
+      });
+      update({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: `[${note}]: ` },
+        messageId: "reply",
+      });
       let stopped = false;
       onCancel.then(() => (stopped = true));
       for (let part = 0; part < 3000 && !stopped; part += 1) {
         await new Promise((resolve) => setTimeout(resolve, 20));
-        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `part ${part} ` }, messageId: "reply" });
+        update({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: `part ${part} ` },
+          messageId: "reply",
+        });
       }
       return send({ id, result: { stopReason: stopped ? "cancelled" : "end_turn" } });
     }
@@ -686,7 +900,9 @@ async function prompt(id, params) {
       say(`\`\`\`json\n${JSON.stringify(analysisReply(blocks[0]), null, 2)}\n\`\`\``);
       return send({ id, result: { stopReason: "end_turn" } });
     case "analysis-empty":
-      say('Nothing to draw.\n\n```json\n{"diagrams": [{"kind": "architecture", "title": "None", "nodes": [], "edges": []}]}\n```');
+      say(
+        'Nothing to draw.\n\n```json\n{"diagrams": [{"kind": "architecture", "title": "None", "nodes": [], "edges": []}]}\n```',
+      );
       return send({ id, result: { stopReason: "end_turn" } });
     case "analysis-edits":
       // An Analyzer that edits without asking, then replies with diagrams that would read.
@@ -758,8 +974,12 @@ async function prompt(id, params) {
       say("cut \ud83d");
       process.stdout.write(
         Buffer.concat([
-          Buffer.from('{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S1","update":'),
-          Buffer.from('{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"caf'),
+          Buffer.from(
+            '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S1","update":',
+          ),
+          Buffer.from(
+            '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"caf',
+          ),
           Buffer.from([0xe9]),
           Buffer.from('"}}}}\n'),
         ]),
@@ -777,11 +997,32 @@ async function prompt(id, params) {
       if (prompts === 1) {
         send({ id, result: { stopReason: "end_turn" } });
         lateAnswer = permission("t9");
-        // Read after the request, so a test that waits for it prompts again only then.
-        return say("after the turn");
+        // An update after the turn, which belongs to no run; then a line that is not JSON,
+        // which the app reports whatever the turn, read after both, so a test that waits for
+        // it prompts again only then.
+        say("after the turn");
+        return process.stdout.write("not json: the request and the update were read\n");
       }
       say(`between turns: ${(await lateAnswer).result.outcome.outcome}`);
       return send({ id, result: { stopReason: "end_turn" } });
+    case "same-id": {
+      // Two permission requests with one id, as a buggy agent might send: the second is
+      // refused, and the first stays open until the turn ends.
+      const request = {
+        id: 500,
+        method: "session/request_permission",
+        params: {
+          sessionId: "S1",
+          toolCall: { toolCallId: "t1", title: "Edit src/a.rs", kind: "edit" },
+          options: [{ optionId: "once", name: "Allow", kind: "allow_once" }],
+        },
+      };
+      const reply = answered(500);
+      send(request);
+      send(request);
+      say(`the second: ${(await reply).error?.code}`);
+      return send({ id, result: { stopReason: "end_turn" } });
+    }
     case "long-line":
       // A line of exactly the line limit the tests build with (`LINE_LIMIT` in
       // src/acp/connection.rs, 1 MiB), newline included, which is read whole; then 1.5 MiB
@@ -817,6 +1058,18 @@ async function prompt(id, params) {
         return send({ id, result: { stopReason: "end_turn" } });
       }
       // The error answers that `cancelled`, though the agent reads the next prompt first.
+      send({ id: null, error: { code: -32700, message: "Parse error" } });
+      say("still working");
+      return send({ id, result: { stopReason: "end_turn" } });
+    case "null-id-after-reply-between-turns":
+      if (prompts === 1) {
+        send({ id, result: { stopReason: "end_turn" } });
+        // A request between turns that the app answers "method not found", and then a line
+        // that is not JSON, which tells the test both were read.
+        send({ id: 900, method: "fs/read_text_file", params: { sessionId: "S1", path: "/x" } });
+        return process.stdout.write("not json: the request was read\n");
+      }
+      // The error answers that reply, though the agent reads the next prompt first.
       send({ id: null, error: { code: -32700, message: "Parse error" } });
       say("still working");
       return send({ id, result: { stopReason: "end_turn" } });
@@ -902,7 +1155,10 @@ const handle = (line) => {
       // An agent whose configuration forbids MCP servers from the client refuses a session
       // that names any, as the schema lets it; "refuse-sessions" refuses every session.
       if (scenario === "refuse-servers" && message.params.mcpServers.length > 0) {
-        return send({ id: message.id, error: { code: -32602, message: "MCP servers are disabled" } });
+        return send({
+          id: message.id,
+          error: { code: -32602, message: "MCP servers are disabled" },
+        });
       }
       if (scenario === "refuse-sessions") {
         return send({ id: message.id, error: { code: -32602, message: "no sessions today" } });
@@ -921,15 +1177,24 @@ const handle = (line) => {
       }
       send({ method: "_auth/status_update", params: { authStatus: { kind: "account" } } });
       if (scenario === "no-config") {
-        return send({ id: message.id, result: { sessionId: "S1", models: { currentModelId: "m" } } });
+        return send({
+          id: message.id,
+          result: { sessionId: "S1", models: { currentModelId: "m" } },
+        });
       }
       // No `models`, as Claude's adapter sends none: the model in effect is read from the
       // model select alone.
-      return send({ id: message.id, result: { sessionId: "S1", configOptions: configOptions("m") } });
+      return send({
+        id: message.id,
+        result: { sessionId: "S1", configOptions: configOptions("m") },
+      });
     case "session/set_config_option": {
       const { configId, value } = message.params;
       if (scenario === "no-config" || configId !== "model" || !offered(value)) {
-        return send({ id: message.id, error: { code: -32602, message: `no option ${configId}=${value}` } });
+        return send({
+          id: message.id,
+          error: { code: -32602, message: `no option ${configId}=${value}` },
+        });
       }
       model = value;
       return send({ id: message.id, result: { configOptions: configOptions(value) } });
