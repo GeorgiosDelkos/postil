@@ -195,7 +195,7 @@ pub(crate) fn resolve_stages(
     kind: WorkKind,
 ) -> Result<Vec<ResolvedStage>> {
     let pick = |tier: CapabilityTier,
-                avoid: Option<&AgentChoice>|
+                avoid: &[&AgentChoice]|
      -> Result<(AgentChoice, CapabilityTier, bool)> {
         let pool = tier_pool(settings, tier)?;
         let (index, diverse) = pick_from_pool(&pool, avoid);
@@ -207,7 +207,7 @@ pub(crate) fn resolve_stages(
                 tier: CapabilityTier,
                 read_only: bool,
                 reviewer_index: usize,
-                avoid: Option<&AgentChoice>|
+                avoid: &[&AgentChoice]|
      -> Result<ResolvedStage> {
         let (choice, tier, diverse) = pick(tier, avoid)?;
         Ok(ResolvedStage {
@@ -230,7 +230,7 @@ pub(crate) fn resolve_stages(
             } else {
                 CapabilityTier::Standard
             };
-            Ok(vec![make(StageKind::Implement, tier, false, 0, None)?])
+            Ok(vec![make(StageKind::Implement, tier, false, 0, &[])?])
         }
         (Lane::Easy, WorkKind::PullRequest) => {
             let tier = if settings.has_tier(CapabilityTier::Fast) {
@@ -238,7 +238,7 @@ pub(crate) fn resolve_stages(
             } else {
                 CapabilityTier::Standard
             };
-            Ok(vec![make(StageKind::ReviewPropose, tier, true, 0, None)?])
+            Ok(vec![make(StageKind::ReviewPropose, tier, true, 0, &[])?])
         }
         (Lane::Middle, WorkKind::Issue) => {
             let implement = make(
@@ -246,7 +246,7 @@ pub(crate) fn resolve_stages(
                 CapabilityTier::Standard,
                 false,
                 0,
-                None,
+                &[],
             )?;
             let rev_tier = if settings.has_tier(CapabilityTier::Standard) {
                 CapabilityTier::Standard
@@ -258,14 +258,14 @@ pub(crate) fn resolve_stages(
                 rev_tier,
                 true,
                 0,
-                Some(&implement.choice),
+                &[&implement.choice],
             )?;
             let judge = make(
                 StageKind::ReviewJudge,
                 CapabilityTier::Standard,
                 false,
                 0,
-                Some(&review.choice),
+                &[&review.choice],
             )?;
             Ok(vec![implement, review, judge])
         }
@@ -275,7 +275,7 @@ pub(crate) fn resolve_stages(
                 CapabilityTier::Standard,
                 true,
                 0,
-                None,
+                &[],
             )?;
             let judge_tier = if settings.has_tier(CapabilityTier::Frontier) {
                 CapabilityTier::Frontier
@@ -287,25 +287,25 @@ pub(crate) fn resolve_stages(
                 judge_tier,
                 true,
                 0,
-                Some(&review.choice),
+                &[&review.choice],
             )?;
             Ok(vec![review, judge])
         }
         (Lane::Hard, WorkKind::Issue) => {
-            let plan = make(StageKind::Plan, CapabilityTier::Frontier, true, 0, None)?;
+            let plan = make(StageKind::Plan, CapabilityTier::Frontier, true, 0, &[])?;
             let plan_judge = make(
                 StageKind::PlanJudge,
                 CapabilityTier::Frontier,
                 true,
                 0,
-                Some(&plan.choice),
+                &[&plan.choice],
             )?;
             let implement = make(
                 StageKind::Implement,
                 CapabilityTier::Frontier,
                 false,
                 0,
-                None,
+                &[],
             )?;
             let rev1_tier = if settings.has_tier(CapabilityTier::Standard) {
                 CapabilityTier::Standard
@@ -317,47 +317,47 @@ pub(crate) fn resolve_stages(
                 rev1_tier,
                 true,
                 1,
-                Some(&implement.choice),
+                &[&implement.choice],
             )?;
             let rev2 = make(
                 StageKind::ReviewPropose,
                 CapabilityTier::Frontier,
                 true,
                 2,
-                Some(&rev1.choice),
+                &[&implement.choice, &rev1.choice],
             )?;
             let judge = make(
                 StageKind::ReviewJudge,
                 CapabilityTier::Frontier,
                 false,
                 0,
-                Some(&rev2.choice),
+                &[&rev2.choice],
             )?;
             Ok(vec![plan, plan_judge, implement, rev1, rev2, judge])
         }
         (Lane::Custom, kind) => resolve_stages(settings, Lane::Middle, kind),
         (Lane::Hard, WorkKind::PullRequest) => {
-            let ctx = make(StageKind::Plan, CapabilityTier::Frontier, true, 0, None)?;
+            let ctx = make(StageKind::Plan, CapabilityTier::Frontier, true, 0, &[])?;
             let rev1 = make(
                 StageKind::ReviewPropose,
                 CapabilityTier::Frontier,
                 true,
                 1,
-                None,
+                &[],
             )?;
             let rev2 = make(
                 StageKind::ReviewPropose,
                 CapabilityTier::Frontier,
                 true,
                 2,
-                Some(&rev1.choice),
+                &[&rev1.choice],
             )?;
             let synth = make(
                 StageKind::ReviewJudge,
                 CapabilityTier::Frontier,
                 true,
                 0,
-                Some(&rev2.choice),
+                &[&rev2.choice],
             )?;
             Ok(vec![ctx, rev1, rev2, synth])
         }
@@ -446,23 +446,35 @@ fn tier_pool(
     Ok(pool)
 }
 
-/// Picks from `pool`, which is never empty, preferring a different agent name than `avoid`,
-/// then a different model, then the first entry. Returns the entry's index, and whether it
-/// differs from `avoid`.
-fn pick_from_pool(
-    pool: &[(AgentChoice, CapabilityTier)],
-    avoid: Option<&AgentChoice>,
-) -> (usize, bool) {
-    let Some(avoid) = avoid else {
+/// Picks from `pool`, which is never empty, for a stage that checks `avoid[0]`'s work and
+/// should differ from every agent in `avoid`. In order, it prefers:
+/// 1. an agent none of them is;
+/// 2. an agent other than the checked stage's, and a model none of them runs;
+/// 3. an agent other than the checked stage's;
+/// 4. a model none of them runs;
+/// 5. a model other than the checked stage's;
+/// 6. the first entry.
+///
+/// Returns the entry's index, and whether it differs from the checked stage.
+fn pick_from_pool(pool: &[(AgentChoice, CapabilityTier)], avoid: &[&AgentChoice]) -> (usize, bool) {
+    let Some(checked) = avoid.first() else {
         return (0, false);
     };
-    if let Some(other_agent) = pool.iter().position(|(c, _)| c.name != avoid.name) {
-        return (other_agent, true);
-    }
-    if let Some(other_model) = pool.iter().position(|(c, _)| c.model != avoid.model) {
-        return (other_model, true);
-    }
-    (0, false)
+    let other_agent = |c: &AgentChoice, a: &AgentChoice| c.name != a.name;
+    let other_model = |c: &AgentChoice, a: &AgentChoice| c.name != a.name || c.model != a.model;
+    let preferences: [&dyn Fn(&AgentChoice) -> bool; 5] = [
+        &|c| avoid.iter().all(|a| other_agent(c, a)),
+        &|c| other_agent(c, checked) && avoid.iter().all(|a| other_model(c, a)),
+        &|c| other_agent(c, checked),
+        &|c| avoid.iter().all(|a| other_model(c, a)),
+        &|c| other_model(c, checked),
+    ];
+    preferences
+        .iter()
+        .find_map(|prefers| pool.iter().position(|(c, _)| prefers(c)))
+        .map_or((0, false), |index| {
+            (index, other_model(&pool[index].0, checked))
+        })
 }
 
 /// Heuristically classifies a model ID string into a [`CapabilityTier`] for UI suggestions.
@@ -1118,18 +1130,25 @@ fn unique_ids(mut proposals: Vec<PlanProposal>) -> Vec<PlanProposal> {
 /// Parses per-finding verdicts (`F1: accepted ...` / `F2: rejected ...`) emitted by a PR
 /// Synthesis Judge. Returns a map of uppercase finding id -> `accepted`.
 ///
-/// The markdown a judge may wrap a verdict in is read through: a list marker, bold or code
-/// around the id or the whole line (`**F1:** rejected`, `` `F2: rejected` ``), and text between
-/// the id and the colon that leads to the verdict (`F5 (a.rs:3): rejected`). A finding left
+/// The markdown a judge may wrap a verdict in is read through: a list's bullet or number, a
+/// heading's `#` or a quote's `>`, bold or code around the id or the whole line (`**F1:**
+/// rejected`, `` `F2: rejected` ``), and text between the id and the colon that leads to the
+/// verdict (`F5 (a.rs:3): rejected`). A finding left
 /// without a verdict is kept, so a verdict missed here keeps a finding the judge rejected.
 pub(crate) fn parse_pr_verdicts(reply: &str) -> std::collections::HashMap<String, bool> {
     let markup = |c: char| matches!(c, '*' | '`' | '_') || c.is_whitespace();
     let mut verdicts = std::collections::HashMap::new();
     for line in reply.lines() {
-        let line = line
-            .trim()
-            .trim_start_matches(['-', '*', '•'])
-            .trim_matches(markup);
+        let line = line.trim_start_matches(|c: char| {
+            matches!(c, '-' | '*' | '•' | '+' | '#' | '>') || c.is_whitespace()
+        });
+        // A numbered list's `1.` or `1)`.
+        let numbered = line.trim_start_matches(|c: char| c.is_ascii_digit());
+        let line = match numbered.strip_prefix(['.', ')']) {
+            Some(rest) if numbered.len() < line.len() => rest,
+            _ => line,
+        };
+        let line = line.trim_matches(markup);
         let digits = line.strip_prefix(['F', 'f']).map_or(0, |rest| {
             rest.bytes().take_while(u8::is_ascii_digit).count()
         });
@@ -1266,7 +1285,9 @@ mod tests {
 
         assert_eq!(stages[3].kind, StageKind::ReviewPropose);
         assert_eq!(stages[4].kind, StageKind::ReviewPropose);
-        assert_ne!(stages[3].agent, stages[4].agent);
+        // The second reviewer is neither the implementer's agent nor the first reviewer's model.
+        assert_ne!(stages[4].agent, stages[2].agent);
+        assert_ne!(stages[4].model, stages[3].model);
         assert!(stages[4].diverse);
         assert_eq!(stages[5].kind, StageKind::ReviewJudge);
         assert!(!stages[5].read_only);
@@ -1368,12 +1389,27 @@ mod tests {
             "F: rejected\n",
             "F8 is accepted: maybe\n",
             "Fix: rejected\n",
+            "1. F9: rejected\n",
+            "2) **F10**: rejected\n",
+            "+ F11: rejected\n",
+            "### F12: rejected\n",
+            "> F13: accepted\n",
+            "3 F14: rejected\n",
         ));
-        let expected: std::collections::HashMap<String, bool> =
-            [("F3", false), ("F4", false), ("F5", false), ("F6", true)]
-                .into_iter()
-                .map(|(id, accepted)| (id.to_owned(), accepted))
-                .collect();
+        let expected: std::collections::HashMap<String, bool> = [
+            ("F3", false),
+            ("F4", false),
+            ("F5", false),
+            ("F6", true),
+            ("F9", false),
+            ("F10", false),
+            ("F11", false),
+            ("F12", false),
+            ("F13", true),
+        ]
+        .into_iter()
+        .map(|(id, accepted)| (id.to_owned(), accepted))
+        .collect();
         assert_eq!(verdicts, expected);
         assert_eq!(crate::standards::fence_for("normal diff"), "```");
         assert_eq!(crate::standards::fence_for("contains ``` fence"), "````");
@@ -1611,25 +1647,51 @@ mod tests {
         let codex = choice("Codex", None);
 
         assert_eq!(
-            pick_from_pool(&pool(std::slice::from_ref(&claude_a)), None),
+            pick_from_pool(&pool(std::slice::from_ref(&claude_a)), &[]),
             (0, false)
         );
         assert_eq!(
             pick_from_pool(
-                &pool(&[claude_a.clone(), claude_b.clone(), codex]),
-                Some(&claude_a)
+                &pool(&[claude_a.clone(), claude_b.clone(), codex.clone()]),
+                &[&claude_a]
             ),
             (2, true),
             "another agent beats another model of the same agent"
         );
         assert_eq!(
-            pick_from_pool(&pool(&[claude_a.clone(), claude_b]), Some(&claude_a)),
+            pick_from_pool(&pool(&[claude_a.clone(), claude_b.clone()]), &[&claude_a]),
             (1, true)
         );
         assert_eq!(
-            pick_from_pool(&pool(std::slice::from_ref(&claude_a)), Some(&claude_a)),
+            pick_from_pool(&pool(std::slice::from_ref(&claude_a)), &[&claude_a]),
             (0, false),
             "no other: the same one, said so"
+        );
+
+        // A second reviewer checks the implementer's work (`claude_a`) after a first reviewer
+        // (`codex`): neither agent again if it can, and never the implementer's own model.
+        let gemini = choice("Gemini", None);
+        let codex_o3 = choice("Codex", Some("o3"));
+        let all = [claude_a.clone(), codex.clone(), codex_o3.clone(), gemini];
+        assert_eq!(pick_from_pool(&pool(&all), &[&claude_a, &codex]), (3, true));
+        let no_gemini = [claude_a.clone(), codex.clone(), codex_o3];
+        assert_eq!(
+            pick_from_pool(&pool(&no_gemini), &[&claude_a, &codex]),
+            (2, true),
+            "another of the first reviewer's models beats the implementer's agent"
+        );
+        assert_eq!(
+            pick_from_pool(
+                &pool(&[claude_a.clone(), codex.clone()]),
+                &[&claude_a, &codex]
+            ),
+            (1, true),
+            "the first reviewer again beats the implementer"
+        );
+        assert_eq!(
+            pick_from_pool(&pool(&[claude_a.clone(), claude_b]), &[&claude_a, &codex]),
+            (1, true),
+            "the implementer's agent, but not its model"
         );
     }
 

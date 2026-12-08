@@ -629,7 +629,8 @@ pub(crate) const ASK_RULES: &str = "Answer from the files in this repository as 
 ///
 /// # Errors
 ///
-/// As [`current`], and [`Error::InvalidNote`] for an id that is not `N` and a number.
+/// As [`current`], and [`Error::BadRequest`] when `ids` is empty, names a note twice, or holds
+/// an id that is not `N` and a number.
 pub(crate) fn listed(repo: &Repo, ids: &[String]) -> Result<String> {
     let wanted = parse_ids(ids)?;
     let mut review = Review::load(&repo.review_file())?;

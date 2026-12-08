@@ -290,10 +290,12 @@ pub(crate) fn make(repo: &Repo, thread: &Thread) -> Result<Vec<String>> {
     Ok(skipped)
 }
 
-/// Clones the folder `from` to `to` in one call. When that fails for another reason than a
-/// volume without clones, copies it with `cp -c -R`, which clones file by file. A volume
-/// that cannot clone at all (another volume, HFS+, exFAT, a network share) is refused: a full
-/// copy of a build folder on every send costs the disk this is meant to save.
+/// Clones the folder `from` to `to` in one call. A volume that cannot clone at all (another
+/// volume, HFS+, exFAT, a network share that says so) is refused: a full copy of a build
+/// folder on every send costs the disk this is meant to save. When the clone fails for another
+/// reason, copies it with `cp -c -R`, which clones file by file and copies in full only a file
+/// it cannot clone. A share that reports a missing clone feature with another error is copied
+/// in full.
 fn clone_or_copy(from: &Path, to: &Path) -> io::Result<()> {
     match clone_folder(from, to) {
         Ok(()) => return Ok(()),

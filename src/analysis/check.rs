@@ -48,8 +48,8 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use super::{
-    Analysis, CodeRef, CommitId, DiagramKind, Planned, RefDetail, VerifiedState, cited_paths,
-    covered, folders_above, has_architecture, load, lock, place_at, prompt, save,
+    Analysis, CodeRef, CommitId, Diagram, DiagramKind, Planned, RefDetail, VerifiedState,
+    cited_paths, covered, folders_above, has_architecture, load, lock, place_at, prompt, save,
 };
 use crate::error::Result;
 use crate::repo::{Change, ChangedPath, Repo};
@@ -233,7 +233,7 @@ fn fork_of_architecture(repo: &Repo, analysis: &Analysis) -> Result<Option<Commi
     let Some(newest) = analysis
         .diagrams
         .iter()
-        .filter(|diagram| diagram.kind == DiagramKind::Architecture && diagram.parent.is_none())
+        .filter(|diagram| diagram.maps_files())
         .max_by_key(|diagram| diagram.run.0)
     else {
         return Ok(None);
@@ -276,10 +276,7 @@ fn touched_paths(analysis: &Analysis, changes: &[ChangedPath]) -> HashSet<String
 /// The files `changes` adds that no verified reference covers, when there is a top-level
 /// Architecture diagram, which places them; none otherwise.
 fn added_off_the_map(analysis: &Analysis, changes: &[ChangedPath]) -> Vec<String> {
-    let maps_files = analysis
-        .diagrams
-        .iter()
-        .any(|diagram| diagram.kind == DiagramKind::Architecture && diagram.parent.is_none());
+    let maps_files = analysis.diagrams.iter().any(Diagram::maps_files);
     if !maps_files {
         return Vec::new();
     }

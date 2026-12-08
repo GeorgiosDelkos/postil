@@ -1670,6 +1670,25 @@ fn a_new_file_starts_an_update() {
     assert_eq!(top["nodes"][4]["anchors"][0]["path"], "tools/new.rs");
 }
 
+/// A Deeper diagram of a path no node covers is at the top level, but it maps that path only:
+/// a file added elsewhere is not one it should place, so it starts no update.
+#[test]
+fn a_new_file_starts_no_update_of_a_diagram_of_one_path() {
+    let repo = analyzed_repo("forced-new-file-of-path");
+    let (site, nudges) = run_site(&repo, "analysis");
+    let first = analyze(&site, &serde_json::json!({ "kind": "deeper", "of": "src" }));
+    analyzed(&site, &nudges, &first);
+    let analysis = get_json(&site, ANALYSIS);
+    assert_eq!(diagram(&analysis, "D1")["of"], "src", "{analysis}");
+    fs::create_dir(repo.root.join("tools")).unwrap();
+    repo.write("tools/new.rs", "fn new() {}\n");
+    repo.commit();
+
+    assert_eq!(check(&site), serde_json::json!({ "state": "untouched" }));
+    assert_eq!(checked(&repo), head(&repo));
+    assert_eq!(run_ids(&site), serde_json::json!([first]), "no run");
+}
+
 #[test]
 fn a_deleted_cited_file_starts_an_update() {
     let (repo, site, nudges) = analyzed_site("forced-deleted-file");

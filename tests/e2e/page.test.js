@@ -139,6 +139,50 @@ test("one click on Stop stops a run that streams (JS1)", async (t) => {
   assert.equal(run.status, "ended");
 });
 
+test("Stop in the Runs view keeps the focus when the detail is drawn again", async (t) => {
+  const { page, api } = await openProject(t);
+  const note = await addNote(api, "Rename two.");
+  await startRun(page, api, [note]);
+  await page.locator("#toggle-runs").click();
+  const view = page.locator("#runs-view");
+  await view.locator('[data-focus-key^="card:run:"]').first().click();
+  await view.getByRole("button", { name: "Stop", exact: true }).focus();
+  await page.evaluate(() => {
+    window.drawnTitle = document.querySelector("#runs-view .runs-detail-title-group");
+  });
+  // The note the run is on changes: the detail, which lists it, is drawn anew.
+  await api(`api/notes?id=${note.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ body: "Rename two, and three." }),
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForFunction(() => !window.drawnTitle.isConnected);
+  const focused = await page.evaluate(() => document.activeElement?.textContent ?? "");
+  assert.equal(focused, "Stop");
+});
+
+test("a question's field in the Runs view keeps the focus when the detail is drawn again", async (t) => {
+  const { page, api } = await openProject(t, "ask-number");
+  const note = await addNote(api, "Count them.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await page.locator("#toggle-runs").click();
+  const view = page.locator("#runs-view");
+  await view.locator('[data-focus-key^="card:run:"]').first().click();
+  const why = view.locator("form.question").getByLabel("Why");
+  await why.fill("it is");
+  await page.evaluate(() => {
+    window.drawnTitle = document.querySelector("#runs-view .runs-detail-title-group");
+  });
+  await api(`api/notes?id=${note.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ body: "Count them all." }),
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForFunction(() => !window.drawnTitle.isConnected);
+  await page.keyboard.type(" late");
+  assert.equal(await why.inputValue(), "it is late");
+});
+
 test("the note dialog keeps its scroll and its two-click Delete while its run streams (JS2)", async (t) => {
   const { page, api } = await openProject(t);
   // Long enough that the dialog's body scrolls.
@@ -284,6 +328,86 @@ test("a repository change that fails while a sync is shown keeps polling", async
   const deadline = Date.now() + 10_000;
   while (hits < 3 && Date.now() < deadline) await page.waitForTimeout(100);
   assert.ok(hits >= 3, `polled ${hits} times`);
+});
+
+test("a pull request marked ready stays ready when a reply from before its sync comes back, and a mode chosen keeps the focus", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const pr = {
+    repoPath: "/r",
+    repoName: "r",
+    kind: "pullRequest",
+    number: 7,
+    title: "Draft change",
+    body: "",
+    url: "https://github.com/o/r/pull/7",
+    labels: [],
+    assignees: [],
+    author: "someone",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+    isDraft: true,
+    checks: [],
+    additions: 1,
+    deletions: 0,
+    changedFiles: 1,
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+  };
+  const event = {
+    id: "E1",
+    timestamp: 1,
+    repoPath: "/r",
+    repoName: "r",
+    kind: "pullRequest",
+    number: 7,
+    title: "Draft change",
+    url: pr.url,
+    revision: "1",
+    read: false,
+  };
+  // Every reply is the snapshot from before the sync that reads the pull request back.
+  const stale = (hub) => ({
+    ...hub,
+    repos: [{ path: "/r", name: "r", lastSynced: 1 }],
+    items: [pr],
+    events: [event],
+    unreadEvents: 1,
+  });
+  let real = null;
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    real = await response.json();
+    await route.fulfill({ response, json: stale(real) });
+  });
+  await page.route("**/api/hub/sync", (route) => route.fulfill({ json: stale(real) }));
+  await page.route("**/api/pr/ready", (route) => route.fulfill({ json: {} }));
+  await page.route("**/api/hub/events/read", (route) =>
+    route.fulfill({ json: { ...stale(real), events: [], unreadEvents: 0 } }),
+  );
+  await page.locator("#toggle-hub").click();
+  const hub = page.locator("#hub");
+  await hub.getByRole("radio", { name: /PRs/ }).click();
+  const ready = hub.getByRole("button", { name: "Mark Ready for Review" });
+  await ready.click();
+  await ready.waitFor({ state: "detached" });
+
+  await hub.getByRole("button", { name: "Mark all read" }).click();
+  await hub.getByRole("button", { name: "Mark all read" }).waitFor({ state: "hidden" });
+  assert.equal(await ready.count(), 0, "drawn ready, not as a draft to mark again");
+
+  // A mode chosen with the keyboard draws the inspector anew; the focus stays on the mode.
+  await hub.getByRole("button", { name: "Fix & Ready PR (Writable)" }).focus();
+  await page.keyboard.press("Enter");
+  await hub.locator('[data-focus-key="pr-mode:fix"][aria-pressed="true"]').waitFor();
+  const focused = await page.evaluate(() => document.activeElement?.dataset?.focusKey ?? null);
+  assert.equal(focused, "pr-mode:fix");
 });
 
 test("Esc with Changes open and the focus elsewhere closes Changes, not the run (JS5)", async (t) => {
