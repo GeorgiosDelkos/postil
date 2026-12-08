@@ -1506,7 +1506,7 @@ impl Site {
                     .find_item(&entry.item.repo_path, entry.item.kind, entry.item.number)
                 {
                     Some(now) if autopilot::pending_still_applies(&entry, &now, ap) => now,
-                    // Missing only because a full list (the newest 100) left it out: it may be
+                    // Missing only because a full list (the newest 101) left it out: it may be
                     // open still, so it goes as it was when deferred, as with no snapshot.
                     None if self
                         .hub

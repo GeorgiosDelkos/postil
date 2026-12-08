@@ -916,6 +916,24 @@ fn as_version_6_wrote_it(site: &Site) {
 }
 
 #[test]
+fn a_file_from_version_6_gives_no_deleted_id_again_once_read() {
+    let repo = TempRepo::new("notes-v6-next-id");
+    repo.write("a.txt", "x\ny\n");
+    let site = repo.site();
+    post_note(&site, "a.txt", 1, 1, "one");
+    post_note(&site, "a.txt", 2, 2, "two");
+    as_version_6_wrote_it(&site);
+    // Read as version 6 by the delete, which saves the next id it reads: after N2.
+    let (status, body) = delete(&site, &format!("{NOTES}?id=N2"));
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let review = post_note(&site, "a.txt", 2, 2, "again");
+    assert_eq!(
+        anchors(&review),
+        [anchor("N1", 1, 1, "found"), anchor("N3", 2, 2, "found")]
+    );
+}
+
+#[test]
 fn a_new_note_that_took_a_deleted_note_s_id_is_not_marked_sent_by_the_old_run() {
     let repo = TempRepo::new("notes-reused-id");
     repo.write("a.txt", "one\ntwo\n");

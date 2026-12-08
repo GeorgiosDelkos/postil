@@ -1228,9 +1228,11 @@ engineer turns on one by one.
   deployment's approval, which can take days, are left to the next full fetch as drafts are,
   and so are checks still pending on a pull request untouched for an hour (a run queued for
   a runner that is offline).
-  Each list holds the newest 100 open issues and the newest 100 open pull requests; an older one
-  past the end of a full list is neither closed nor opened by it. One more is asked for, so a
-  repository with exactly 100 has a whole list, and the one that closes is closed. An issue
+  Each list asks for the newest 101 open issues and the newest 101 open pull requests: a list
+  of 101 is taken as cut short, and an older one past its end is neither closed nor opened by
+  it, while a repository with exactly 100 has a whole list, and the one that closes is closed.
+  A cache written by an older Postil, whose lists held 100, is let go, so the first sync after
+  the upgrade, as any first sync, makes no events. An issue
   created here and not listed yet does not count toward a list's length.
   A failed sync keeps the last snapshot, says why, and waits 2, 4, 8, then 15 minutes before
   the next try. A clock moved back counts the repository as due rather than stalling it. An
@@ -1245,8 +1247,10 @@ engineer turns on one by one.
   was not monitored is not news. A pull
   request's checks fail or recover when they settle: a run under way keeps the state they last
   settled on, so a push that runs them again is no recovery, and a failure at a new commit is
-  a failure again. A check still waiting, queued or requested counts as running, so one that
-  fails while others run fails with them once they end, and the fix sees every failure. A run
+  a failure again. A check still queued or requested counts as running, so one that fails
+  while others run fails with them once they end, and the fix sees every failure. A check
+  waiting on a deployment's approval does not hold a failure back, nor, once the pull request
+  has been untouched for an hour, does one that never started (a runner offline). A run
   cancelled (most often for a newer push) or awaiting a maintainer's approval fails nothing. A
   pull request first seen with its checks failing is opened and failing. A pull request
   whose checks failed has its failed Actions log fetched in the background, its last 40
@@ -1261,7 +1265,9 @@ engineer turns on one by one.
   again at most every 5 minutes, rather than be passed over as someone else's. A pull request
   gets at most 3 CI fixes, as far back as the history goes: a fix that does not work pushes a
   new commit whose CI fails again, and each failure would otherwise launch another fix. The
-  fourth is recorded as skipped, for the engineer to look at.
+  fourth is recorded as skipped, for the engineer to look at. The history keeps the newest
+  200 entries of every repository together, so on a busy Hub a pull request's fixes can fall
+  out of it, and its count starts again.
 - **The limits.** At most `maxConcurrentPipelines` (1 to 4, 2 by default) pipelines run at once
   across every repository, one per repository. Every pipeline under way counts, the
   engineer's own included, and so does one stopped at its Plan Gate: it holds its worktree

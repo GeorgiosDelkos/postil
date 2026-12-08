@@ -1836,6 +1836,9 @@ fn summarize_checks(rollup: Option<&Value>) -> String {
         return String::new();
     }
     let (mut saw_pending, mut saw_failure, mut saw_pass) = (false, false, false);
+    // Pending on someone's approval (a deployment's protection rule): it may wait for days,
+    // and hides no failure meanwhile.
+    let mut saw_waiting = false;
     for entry in items {
         let non_empty = |key: &str| {
             entry
@@ -1846,8 +1849,12 @@ fn summarize_checks(rollup: Option<&Value>) -> String {
         // A check run that has not completed is pending, whatever its status says (`QUEUED`,
         // `IN_PROGRESS`, `WAITING` on a deployment's approval, `REQUESTED`, or one GitHub adds):
         // counted as passed, it would let the Hub skip the fetch that sees it fail.
-        if non_empty("status").is_some_and(|status| status != "COMPLETED") {
-            saw_pending = true;
+        if let Some(status) = non_empty("status").filter(|status| *status != "COMPLETED") {
+            if status == "WAITING" {
+                saw_waiting = true;
+            } else {
+                saw_pending = true;
+            }
             continue;
         }
         let state = non_empty("conclusion")
@@ -1861,11 +1868,14 @@ fn summarize_checks(rollup: Option<&Value>) -> String {
         }
     }
     // Failing only once the checks settle: one that fails while others run is reported with
-    // them all, so a fix sees every failure and its log is of a finished run.
+    // them all, so a fix sees every failure and its log is of a finished run. A check that
+    // waits on an approval is not running, and does not hold a failure back.
     if saw_pending {
         "pending".to_owned()
     } else if saw_failure {
         "failing".to_owned()
+    } else if saw_waiting {
+        "pending".to_owned()
     } else if saw_pass {
         "passing".to_owned()
     } else {
@@ -2088,6 +2098,12 @@ mod tests {
             { "conclusion": "SUCCESS", "status": "COMPLETED" }
         ]);
         assert_eq!(summarize_checks(Some(&failed)), "failing");
+        // Beside a check that waits on an approval only, a failure is a failure now.
+        let failed_waiting = serde_json::json!([
+            { "conclusion": "FAILURE", "status": "COMPLETED" },
+            { "conclusion": "", "status": "WAITING" }
+        ]);
+        assert_eq!(summarize_checks(Some(&failed_waiting)), "failing");
         // A run cancelled, or one awaiting a maintainer's approval, fails nothing.
         for conclusion in ["CANCELLED", "ACTION_REQUIRED"] {
             let checks = serde_json::json!([
