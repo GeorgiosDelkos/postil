@@ -1339,22 +1339,20 @@ impl Runner {
             let diff = github::pr_diff(&gh, self.repo.root(), &search_path, request.number)?;
             // The head `gh` gives for the pull request whose diff that is. The default remote
             // need not be the repository `gh` finds it in (a fork's own PR of the same number),
-            // so its fetched head counts only when it is that one.
+            // so its fetched head is not taken: the fetch serves to bring gh's head in, and
+            // that head is used once it is here, whatever the remote gave.
             let gh_head = github::pr_head_oid(&gh, self.repo.root(), &search_path, request.number)
                 .ok()
                 .flatten();
             let local = |oid: &str| self.repo.resolve_commit(oid).ok().flatten();
             let resolved_pr_head = match gh_head {
-                Some(head) => match fetched {
-                    Some(fetched) if fetched == head => Some(fetched),
-                    _ => Some(local(&head).ok_or_else(|| {
-                        Error::BadRequest(format!(
-                            "PR #{} is at {head}, which the default remote did not give: fetch \
-                             the pull request's head, then start again",
-                            request.number
-                        ))
-                    })?),
-                },
+                Some(head) => Some(local(&head).ok_or_else(|| {
+                    Error::BadRequest(format!(
+                        "PR #{} is at {head}, which the default remote did not give: fetch the \
+                         pull request's head, then start again",
+                        request.number
+                    ))
+                })?),
                 None => fetched.or_else(|| request.head_oid.as_deref().and_then(local)),
             };
             let fork = resolved_pr_head.clone().ok_or_else(|| {
@@ -3637,6 +3635,23 @@ mod tests {
     }
 
     #[test]
+    fn only_a_pipeline_under_way_in_this_process_is_active() {
+        let dir = TempDir::new("pipeline-active");
+        let runner = runner(&dir);
+        insert(
+            &runner,
+            sample("R1", WorkKind::Issue, PipelineStatus::Completed, &HARD[..1]),
+        );
+        insert(&runner, running("R2", std::process::id() + 3));
+        assert!(
+            !runner.has_active_pipeline(),
+            "one done, one another process's"
+        );
+        insert(&runner, gated("R3"));
+        assert!(runner.has_active_pipeline(), "a gate waiting here");
+    }
+
+    #[test]
     fn closing_stops_only_the_pipelines_this_process_runs() {
         let dir = TempDir::new("pipeline-close");
         let runner = runner(&dir);
@@ -3762,6 +3777,13 @@ mod tests {
         write_file(&runner.repo.pipelines_file(), &[gated("R9")]);
         assert_eq!(runner.thread_of_pipeline_run("R9-1").as_deref(), Some("R9"));
         assert_eq!(runner.thread_of_pipeline_run("R8"), None);
+        // And once that file changed again, the newer one is read, not the one cached.
+        write_file(&runner.repo.pipelines_file(), &[gated("R10")]);
+        assert_eq!(
+            runner.thread_of_pipeline_run("R10-1").as_deref(),
+            Some("R10")
+        );
+        assert_eq!(runner.thread_of_pipeline_run("R9-1"), None);
         assert_eq!(
             runner.pipeline_commit_label("R1-0").as_deref(),
             Some("Issue #7 — stage 0 (Split the slot lock)")

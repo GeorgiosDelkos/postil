@@ -1398,11 +1398,11 @@ engineer turns on one by one.
   not one waiting at its gate: the run stopped then is a follow-up the engineer asked. A pull
   request's review is of its head as fetched (`pull/<n>/head`) next to its diff, so the code
   reviewed and the lines commented on are of one commit; the Hub's last-synced head serves
-  only when the fetch fails. The fetched head counts only when it is the one `gh` gives for
-  the pull request: the default remote may be another repository (a fork) with a pull request
-  of the same number. Else the review is of `gh`'s head, when the repository has it, and
-  refused when it does not. A CI failure read at an older head than a run starts from is not
-  told to its agent. A pull
+  only when the fetch fails. When `gh` gives the pull request's head, the review is of that
+  head, once the fetch brought it in or the repository had it already, and is refused when
+  the repository does not have it: the default remote may be another repository (a fork)
+  with a pull request of the same number, so what it gave is not taken in its place. A CI
+  failure read at an older head than a run starts from is not told to its agent. A pull
   request review is submitted only for the pipeline that reviewed that pull request, against
   the commit it reviewed. The page's diff, where the engineer adds comments of their own, is
   that review's too, though the pull request was pushed to since (it says so then), so their
