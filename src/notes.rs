@@ -424,8 +424,8 @@ pub(crate) struct CheckedNote {
     target: Target,
     /// Trimmed, never blank.
     body: String,
-    /// Cached file text and `(modified, len)` stamp from [`check_new`] so [`save_note`] skips
-    /// re-reading the same file when unchanged.
+    /// Cached file text and its stamp ([`crate::repo::FileStamp`]: modified, length, inode)
+    /// from [`check_new`], so [`save_note`] skips reading the same file again when unchanged.
     read_cache: Option<(Option<crate::repo::FileStamp>, String)>,
 }
 
@@ -691,13 +691,13 @@ impl Prompt {
     }
 }
 
-/// Marks the notes `ids` sent in `run`, whose prompt is `prompt`, and saves. The mark comes
-/// when the agent takes the turn, which can be seconds after the send. A note deleted
-/// meanwhile is skipped: the run it went to is under way, and the engineer removed it. So is
-/// a note the prompt does not quote by its id and path: a new note that took a deleted one's
-/// id (ids follow the highest one there is) was never sent. A note resolved meanwhile stays
-/// resolved, the engineer's word being later than the send, and records `run`: the agent did
-/// get it, so its dialog shows this run and a reopen makes it sent in this run.
+/// Marks the notes `ids` sent in `run`, whose prompt is `prompt`, and saves. The mark comes when
+/// the agent takes the turn, which can be seconds after the send. A note deleted meanwhile is
+/// skipped: the run it went to is under way, and the engineer removed it. So is a note the prompt
+/// does not quote by its id and path: one that took a deleted one's id (a hand edit; Postil never
+/// gives an id twice, `nextId`) was never sent. A note resolved meanwhile stays resolved, the
+/// engineer's word being later than the send, and records `run`: the agent did get it, so its
+/// dialog shows this run and a reopen makes it sent in this run.
 ///
 /// # Errors
 ///
@@ -1079,14 +1079,6 @@ impl Review {
         })
     }
 
-    /// Places every line note by [`locate`] in its file as it is now, and finds every file
-    /// and folder note's path. `read` holds the files read already, by path, `None` for one
-    /// that cannot be read; the others are read here.
-    ///
-    /// Reads each file and splits it into lines once, however many notes it has: splitting it
-    /// again for each note took 17 ms of a `GET /api/notes` with 200 notes on ten files of
-    /// 5000 lines, 2 ms once split. Then compares every position in the file with each of its
-    /// notes' snippets. A file or folder note costs one `lstat`, and reads nothing.
     /// Yields `(path, is_line_note)` for every note in the review, for cache validation.
     pub(crate) fn referenced_targets(&self) -> impl Iterator<Item = (&str, bool)> {
         self.notes.iter().map(|note| {
@@ -1097,6 +1089,14 @@ impl Review {
         })
     }
 
+    /// Places every line note by [`locate`] in its file as it is now, and finds every file
+    /// and folder note's path. `read` holds the files read already, by path, `None` for one
+    /// that cannot be read; the others are read here.
+    ///
+    /// Reads each file and splits it into lines once, however many notes it has: splitting it
+    /// again for each note took 17 ms of a `GET /api/notes` with 200 notes on ten files of
+    /// 5000 lines, 2 ms once split. Then compares every position in the file with each of its
+    /// notes' snippets. A file or folder note costs one `lstat`, and reads nothing.
     fn relocate(&mut self, repo: &Repo, read: HashMap<String, Option<String>>) {
         self.relocate_filtered(repo, read, None);
     }
