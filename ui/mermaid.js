@@ -163,6 +163,9 @@ function splitFlowChain(line) {
       continue;
     }
     if (parenDepth > 0 || bracketDepth > 0 || braceDepth > 0) continue;
+    // Within a run of blanks only its first can start a connector, every pattern taking the
+    // run whole: tried at each, a long run is read again from each, which grows as its square.
+    if (i - 1 > segStart && /\s/.test(ch) && /\s/.test(line[i - 1])) continue;
 
     const rest = line.slice(i);
     const labeled = rest.match(labeledRe);
@@ -497,6 +500,12 @@ function measureNode(node) {
   return { width, height };
 }
 
+// The largest flowchart laid out by dagre, on the page's one thread: its time grows much faster
+// than the graph (1.3 s for 310 nodes, 36 s for 1,200, measured 2026-12-08). Past it, a block
+// of Markdown anyone wrote (an issue, a memory) is drawn with the simple layout below.
+const DAGRE_MAX_NODES = 150;
+const DAGRE_MAX_EDGES = 400;
+
 function layoutFlowchart(parsed, dagre) {
   const boxes = new Map();
   const routes = [];
@@ -505,7 +514,8 @@ function layoutFlowchart(parsed, dagre) {
     sizes.set(node.id, measureNode(node));
   }
 
-  if (dagre?.graphlib?.Graph && dagre?.layout) {
+  const small = parsed.nodes.size <= DAGRE_MAX_NODES && parsed.edges.length <= DAGRE_MAX_EDGES;
+  if (small && dagre?.graphlib?.Graph && dagre?.layout) {
     try {
       const g = new dagre.graphlib.Graph({ compound: false, multigraph: true });
       g.setGraph({
@@ -554,7 +564,7 @@ function layoutFlowchart(parsed, dagre) {
     }
   }
 
-  // Fallback layout when dagre is not available.
+  // Fallback layout when dagre is not available, or the graph is past its limit.
   const horizontal = parsed.direction === "LR" || parsed.direction === "RL";
   let cursor = 20;
   for (const node of parsed.nodes.values()) {

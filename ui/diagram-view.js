@@ -2,8 +2,9 @@
 // pane left of the code, with pan, zoom, search, the keyboard, and the dialog a node opens
 // (docs/review-assist.md, "What the engineer sees"). ui/diagram.js has the rules.
 //
-// The layout library, dagre (ui/vendor/dagre.LICENSE), is loaded by a script element the first
-// time the map opens, so a window that never opens it never loads it. Every label, summary and
+// The layout library, dagre (ui/vendor/dagre.LICENSE), is loaded by one script element the first
+// time the map opens or a Markdown flowchart is drawn (mermaid.js, `loadDagre`), so a window that
+// does neither never loads it. Every label, summary and
 // detail is an agent's text: it is set as text, and the detail through the Markdown subset
 // (dialog-parts.js, `fillMarkdown`), never as HTML.
 
@@ -34,6 +35,7 @@ import {
   zoomAt,
 } from "./diagram.js";
 import { actOnSecondClick, backButton, closeButton, el, isComposing } from "./dom.js";
+import { loadDagre } from "./mermaid.js";
 import { parsePatch } from "./patch.js";
 import { isLive } from "./run.js";
 import { formatSlot } from "./settings.js";
@@ -41,7 +43,6 @@ import { formatSlot } from "./settings.js";
 const SVG = "http://www.w3.org/2000/svg";
 
 // The served path of the layout library (src/site.rs, `PAGE`).
-const DAGRE_SRC = "vendor/dagre.min.js";
 
 // A click's pan to a node, in ms: as the side panes move (docs/design.md, "Motion").
 const GLIDE_MS = 160;
@@ -254,19 +255,10 @@ export function diagramView({
     }
     if (loading) return loading;
     view.dagre = "loading";
-    loading = new Promise((resolve) => {
-      const script = document.createElement("script");
-      script.src = DAGRE_SRC;
-      const done = () => {
-        view.dagre = window.dagre ? "ready" : "failed";
-        if (!window.dagre) script.remove();
-        loading = null;
-        resolve();
-        render();
-      };
-      script.addEventListener("load", done);
-      script.addEventListener("error", done);
-      document.head.append(script);
+    loading = loadDagre().then((dagre) => {
+      view.dagre = dagre ? "ready" : "failed";
+      loading = null;
+      render();
     });
     render();
     return loading;
@@ -1728,11 +1720,13 @@ export function diagramView({
     if (!drawn || event.button !== 0 || event.target.closest("[data-node-id], .map-zoom")) return;
     stopGlide();
     body.setPointerCapture(event.pointerId);
-    panning = { x: event.clientX, y: event.clientY, from: transform() };
+    panning = { x: event.clientX, y: event.clientY, from: transform(), id: drawn.diagram.id };
     body.classList.add("panning");
   });
   body.addEventListener("pointermove", (event) => {
-    if (!panning) return;
+    // A redraw while the button is down (a run ended) may have put a card, or another
+    // diagram, in its place: the drag pans only the diagram it started on.
+    if (!panning || drawn?.diagram.id !== panning.id) return;
     const { from } = panning;
     setTransform({
       ...from,
