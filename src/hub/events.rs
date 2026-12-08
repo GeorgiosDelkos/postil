@@ -262,6 +262,13 @@ fn list_cut(items: &[HubItem]) -> ListCut<'_> {
     })
 }
 
+/// Whether `item`, missing from `items`, a repository's snapshot, may still be open past the
+/// end of one of its lists that `gh` cut at [`crate::github::LIST_LIMIT`]: then its absence
+/// says nothing about it being closed.
+pub(crate) fn may_be_past_the_end(items: &[HubItem], item: &HubItem) -> bool {
+    past_the_end(&list_cut(items), item)
+}
+
 /// Whether `item` may be open past the end of a list `cut` describes: no newer than its oldest.
 fn past_the_end(cut: &ListCut<'_>, item: &HubItem) -> bool {
     cut.iter().any(|(kind, oldest)| {
@@ -301,7 +308,9 @@ pub(crate) fn diff_items(
             Some(old) => match item.kind {
                 WorkKind::PullRequest => diff_pr_transition(old, item, now, seq, &mut out),
                 WorkKind::Issue => {
-                    if old.revision != item.revision {
+                    // One made here, not listed by `gh` until now, was built from what was
+                    // sent: its revision differs from the list's without anything changing.
+                    if old.revision != item.revision && !old.created_here {
                         out.push(make_event(item, HubEventKind::IssueUpdated, now, seq));
                     }
                 }
@@ -469,6 +478,18 @@ mod tests {
             ..issue(limit + 1)
         });
         assert!(kinds(&full, &padded).contains(&(1, HubEventKind::IssueClosed)));
+
+        // What Autopilot's queue asks of a snapshot: #1 may be open past the end of the full
+        // list it fell off, #50 missing from among newer ones may not, nor #3 from a short one.
+        assert!(may_be_past_the_end(&pushed, &issue(1)));
+
+        // An issue made here, listed by `gh` for the first time, was not updated.
+        let mut made = issue(5);
+        made.created_here = true;
+        made.revision = String::new();
+        assert_eq!(kinds(&[made], &[issue(5)]), []);
+        assert!(!may_be_past_the_end(&closed, &issue(50)));
+        assert!(!may_be_past_the_end(&list(&mut (4..=10)), &issue(3)));
     }
 
     /// CI's events compare the checks as they last settled: a run between two snapshots is

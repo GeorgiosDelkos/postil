@@ -649,13 +649,49 @@ fn pr_target_here(program: &Path, dir: &Path, search_path: &OsStr, target: &str)
         )));
     };
     let here = resolve_repo(program, dir, search_path)?;
-    if !here.host.eq_ignore_ascii_case(host) || !here.slug.eq_ignore_ascii_case(&slug) {
+    let same = |slug: &str| here.slug.eq_ignore_ascii_case(slug);
+    let ours = here.host.eq_ignore_ascii_case(host)
+        && (same(&slug)
+            || renamed_to(program, dir, search_path, host, &slug).is_some_and(|now| same(&now)));
+    if !ours {
         return Err(Error::BadRequest(format!(
             "PR {trimmed} is not one of this repository's ({}/{})",
             here.host, here.slug
         )));
     }
     Ok(number.to_string())
+}
+
+/// What repository `slug` on `host` is called now (`owner/name`), when GitHub answers for it:
+/// a pull request's address keeps the name its repository had when it was opened, and GitHub
+/// follows a renamed or transferred repository's old name to its new one.
+fn renamed_to(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    host: &str,
+    slug: &str,
+) -> Option<String> {
+    let plain = slug.split('/').all(|part| {
+        !part.is_empty()
+            && !part.starts_with(['-', '.'])
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    });
+    if !plain || slug.matches('/').count() != 1 {
+        return None;
+    }
+    let path = format!("repos/{slug}");
+    let args = ["api", &path, "--hostname", host, "--jq", ".html_url"];
+    let url = run(program, dir, search_path, &args, None).ok()?;
+    let url = url.trim();
+    let now = url_host(url).filter(|now| now.eq_ignore_ascii_case(host))?;
+    let rest = &url[url.find(now)? + now.len()..];
+    let mut parts = rest.trim_start_matches('/').split('/');
+    let (owner, name) = (parts.next()?, parts.next()?);
+    (!owner.is_empty() && !name.is_empty() && parts.next().is_none())
+        .then(|| format!("{owner}/{name}"))
 }
 
 /// Marks draft pull request `url` ready for review (`gh pr ready`).
@@ -2362,6 +2398,49 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
     }
 
     #[test]
+    fn a_pull_request_of_a_renamed_repository_is_still_its_own() {
+        let gh = FakeGh::new("gh-renamed");
+        gh.answer("repo-view", "https://github.com/o/r\n", "", 0);
+        // A pull request opened before its repository was renamed or moved still names the
+        // old repository; GitHub's answer for the old name is what decides.
+        gh.answer("api-repos_old_r", "https://github.com/o/r\n", "", 0);
+        gh.answer(
+            "api-repos_o_elsewhere",
+            "https://github.com/o/other\n",
+            "",
+            0,
+        );
+        let moved = "https://github.com/old/r/pull/12";
+        pr_merge(
+            &gh.program(),
+            gh.dir(),
+            search(),
+            moved,
+            MergeMethod::Rebase,
+        )
+        .unwrap();
+        assert!(
+            gh.calls()
+                .contains(&"api repos/old/r --hostname github.com --jq .html_url".to_owned())
+        );
+        let other = "https://github.com/o/elsewhere/pull/12";
+        let refused = pr_merge(
+            &gh.program(),
+            gh.dir(),
+            search(),
+            other,
+            MergeMethod::Rebase,
+        );
+        assert!(matches!(refused, Err(Error::BadRequest(_))), "{refused:?}");
+        // A name that could be read as a flag or a path is never asked about.
+        let calls = gh.calls().len();
+        let odd = "https://github.com/-x/r/pull/12";
+        let refused = pr_merge(&gh.program(), gh.dir(), search(), odd, MergeMethod::Rebase);
+        assert!(matches!(refused, Err(Error::BadRequest(_))), "{refused:?}");
+        assert_eq!(gh.calls().len(), calls + 1, "only the repository view ran");
+    }
+
+    #[test]
     fn ready_merge_and_checks_take_only_a_number_or_a_pull_request_url() {
         let gh = FakeGh::new("gh-targets");
         for bad in [
@@ -2421,8 +2500,10 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
             gh.calls(),
             [
                 "pr ready 12",
-                // Asked of the two that name a repository, and of the one taken.
+                // Asked of the two that name a repository, and of the one taken; another
+                // repository on the same host is asked about in case it was renamed.
                 "repo view --json url --jq .url",
+                "api repos/o/other --hostname github.com --jq .html_url",
                 "repo view --json url --jq .url",
                 "repo view --json url --jq .url",
                 "pr merge 12 --rebase",
