@@ -502,10 +502,28 @@ pub(crate) struct TaskContext {
 }
 
 /// Builds the Stage 1 (`Plan`) prompt for Hard Lane issue implementation (read-only).
+/// Writes what the server found of the CI failure a run fixes (`PipelineRun::ci_context`,
+/// fenced as data by whoever made it) under a heading of its own: the repository's text, never
+/// given as the engineer's.
+fn write_ci_context(text: &mut String, ci_context: Option<&str>) {
+    if let Some(ci) = ci_context
+        && !ci.trim().is_empty()
+    {
+        writeln!(
+            text,
+            "The CI failure to fix, as read from the repository's checks:\n{}\n",
+            ci.trim()
+        )
+        .expect("writing to String cannot fail");
+    }
+}
+
+/// Builds the Plan prompt; `ci_context` is the CI failure a writable PR run is to fix.
 pub(crate) fn plan_prompt(
     task: &TaskContext,
     memories: &MemoryBlock,
     revision_feedback: Option<&str>,
+    ci_context: Option<&str>,
 ) -> String {
     let mut text = String::from(
         "You are the Lead Architect planning an implementation for this repository. Do not edit \
@@ -515,6 +533,7 @@ pub(crate) fn plan_prompt(
     if !memories.is_empty() {
         text.push_str(memories.as_str());
     }
+    write_ci_context(&mut text, ci_context);
     if let Some(feedback) = revision_feedback {
         writeln!(
             text,
@@ -715,16 +734,7 @@ fn write_implement_inputs(text: &mut String, inputs: &ImplementInputs<'_>) {
         }
         write_fenced(text, proposals.trim_end());
     }
-    if let Some(ci) = inputs.ci_context
-        && !ci.trim().is_empty()
-    {
-        writeln!(
-            text,
-            "The CI failure to fix, as read from the repository's checks:\n{}\n",
-            ci.trim()
-        )
-        .expect("writing to String cannot fail");
-    }
+    write_ci_context(text, inputs.ci_context);
     if let Some(extra) = inputs.extra_instructions
         && !extra.trim().is_empty()
     {
@@ -1443,6 +1453,18 @@ mod tests {
             let none = prompt(blank, None);
             assert!(!none.contains("The CI failure"), "{none}");
         }
+        // The planner of a CI fix is told it too, before the engineer's feedback.
+        let plan = plan_prompt(
+            &task,
+            &MemoryBlock::default(),
+            Some("Smaller."),
+            Some("```\n- ci / test: FAILURE\n```"),
+        );
+        assert!(
+            plan.contains(&format!("{ci}Revision feedback from the engineer")),
+            "{plan}"
+        );
+        assert!(!plan_prompt(&task, &MemoryBlock::default(), None, None).contains("CI failure"));
     }
 
     #[test]

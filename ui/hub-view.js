@@ -496,11 +496,10 @@ export function hubView({
   }
 
   /**
-   * Starts `lane` on `item`. `fixCi` asks for a writable PR run that fixes its failing CI: the
-   * server then tells the agent the failure as the Hub read it, apart from `extraInstructions`,
-   * which are the engineer's.
+   * Starts `lane` on `item`. A writable PR run is told its failing CI by the server, as the Hub
+   * read it, apart from `extraInstructions`, which are the engineer's.
    */
-  async function startSelected(item, lane, { extraInstructions = null, fixCi = false } = {}) {
+  async function startSelected(item, lane, extraInstructions = null) {
     if (ui.launching) return;
     ui.launching = true;
     render();
@@ -530,7 +529,6 @@ export function hubView({
       if (extraInstructions) {
         payload.extraInstructions = extraInstructions;
       }
-      if (fixCi && writablePr) payload.fixCi = true;
       if (lane === "custom") {
         payload.baseLane = ui.baseLane ?? "middle";
         if (ui.customStages?.length) {
@@ -1617,10 +1615,11 @@ export function hubView({
         fixCiBtn.disabled = ui.launching;
         fixCiBtn.addEventListener("click", () => {
           ui.prMode = "fix";
-          void startSelected(item, "easy", {
-            extraInstructions: `Fix the failing CI checks on PR #${item.number}, and verify locally with tests and lints so the PR is ready to merge.`,
-            fixCi: true,
-          });
+          void startSelected(
+            item,
+            "easy",
+            `Fix the failing CI checks on PR #${item.number}, and verify locally with tests and lints so the PR is ready to merge.`,
+          );
         });
         quickBar.append(fixCiBtn);
       }

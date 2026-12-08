@@ -1291,7 +1291,6 @@ fn a_ci_fix_with_no_log_is_told_the_failing_checks() {
         let request = crate::site::build_autopilot_request(&pr, plan, false, log);
         // The repository's text, never put among the engineer's instructions.
         assert_eq!(request.extra_instructions, None);
-        assert_eq!(request.fix_ci, plan.writable_pr);
         request.ci_context
     };
     assert!(told(&plan, Some("boom")).unwrap().contains("boom"));
@@ -1317,16 +1316,18 @@ fn a_ci_fix_with_no_log_is_told_the_failing_checks() {
     assert_eq!(crate::site::failing_checks_for_prompt(&pr), None);
 }
 
-/// The page's Fix CI asks with `fixCi`: the server tells the agent the failure as the Hub read
-/// it, apart from the engineer's words, and takes no failure text from the page.
+/// A run that pushes to a pull request whose checks fail is told the failure as the Hub read
+/// it, apart from the engineer's words: the log when it is for the commit the run starts from,
+/// else the failing checks, and nothing once no check fails. A page cannot send one.
 #[test]
-fn a_ci_fix_from_the_page_is_told_the_failure_the_hub_read() {
+fn a_writable_pr_run_is_told_the_ci_failure_the_hub_read() {
     let repo = TempRepo::new("lane-fix-ci-context");
     repo.write("a.txt", "a\n");
     let (site, _nudges) = run_site(&repo, "echo");
     let path = repo.root.to_string_lossy().into_owned();
     let mut pr = sample_auto_issue(&path, 7, "Speed up the sync");
     pr.kind = WorkKind::PullRequest;
+    pr.head_oid = Some("aaa".to_owned());
     pr.checks = vec![crate::github::GhCheck {
         name: "test".to_owned(),
         status: "COMPLETED".to_owned(),
@@ -1335,7 +1336,7 @@ fn a_ci_fix_from_the_page_is_told_the_failure_the_hub_read() {
         workflow_name: "ci".to_owned(),
     }];
     site.hub.seed_snapshot(&path, vec![pr.clone()]);
-    let request = |fix_ci: bool, writable_pr: bool, body: &str| {
+    let request = |writable_pr: bool, body: &str, head: Option<&str>| {
         let mut request: crate::run::pipeline::StartPipelineRequest =
             serde_json::from_value(serde_json::json!({
                 "lane": "easy",
@@ -1343,8 +1344,8 @@ fn a_ci_fix_from_the_page_is_told_the_failure_the_hub_read() {
                 "number": 7,
                 "title": "Speed up the sync",
                 "body": body,
+                "headOid": head,
                 "writablePr": writable_pr,
-                "fixCi": fix_ci,
                 "extraInstructions": "Fix the failing CI checks on PR #7.",
             }))
             .unwrap();
@@ -1357,19 +1358,30 @@ fn a_ci_fix_from_the_page_is_told_the_failure_the_hub_read() {
     };
     // With no log read, the failing checks; a body sent along does not keep the Hub unasked.
     for body in ["", "As the page shows it."] {
-        let told = request(true, true, body).unwrap();
+        let told = request(true, body, None).unwrap();
         assert!(told.contains("- ci / test: FAILURE\n"), "{told}");
     }
-    assert_eq!(request(false, true, ""), None);
-    assert_eq!(request(true, false, ""), None);
-    // Once the Hub read the failing job's log, the log.
+    assert_eq!(request(false, "", None), None, "a read-only review");
+    // Once the Hub read the failing job's log, the log, unless the run starts from another
+    // commit than the one it was read for.
     pr.ci_failure_excerpt = Some("error: boom".to_owned());
-    site.hub.seed_snapshot(&path, vec![pr]);
-    let told = request(true, true, "").unwrap();
+    site.hub.seed_snapshot(&path, vec![pr.clone()]);
+    for head in [None, Some("aaa")] {
+        let told = request(true, "", head).unwrap();
+        assert!(
+            told.contains("error: boom") && !told.contains("ci / test"),
+            "{told}"
+        );
+    }
+    let told = request(true, "", Some("bbb")).unwrap();
     assert!(
-        told.contains("error: boom") && !told.contains("ci / test"),
+        told.contains("ci / test") && !told.contains("boom"),
         "{told}"
     );
+    // Run again and passed: nothing to fix, and the old log is not sent.
+    pr.checks[0].conclusion = "SUCCESS".to_owned();
+    site.hub.seed_snapshot(&path, vec![pr]);
+    assert_eq!(request(true, "", None), None);
 
     // The failure is the server's to tell: a page cannot send one.
     let forged = serde_json::json!({

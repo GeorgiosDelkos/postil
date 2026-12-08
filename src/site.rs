@@ -3185,16 +3185,19 @@ impl Site {
     /// Fills in from the Hub's cached item what a start request left out (the page sends only
     /// what it shows), and for a CI fix, what the Hub read of the failure (`ci_context`).
     fn fill_start_request(&self, request: &mut StartPipelineRequest, root: &str, use_memory: bool) {
-        // A CI fix is told the failure as the Hub last read it; what a request says of it is
-        // not read (`ci_context` is the server's).
-        let cached = (request.body.is_empty() || request.fix_ci)
+        // A run that pushes to a pull request is told its CI failure as the Hub last read it;
+        // a request cannot say what it is (`ci_context` is the server's).
+        let cached = (request.body.is_empty() || request.writable_pr)
             .then(|| self.hub.find_item(root, request.kind, request.number))
             .flatten();
-        if request.fix_ci
-            && request.writable_pr
+        if request.writable_pr
             && let Some(cached) = &cached
         {
-            request.ci_context = ci_context_for(cached, cached.ci_failure_excerpt.as_deref());
+            request.ci_context = ci_context_for(
+                cached,
+                cached.ci_failure_excerpt.as_deref(),
+                request.head_oid.as_deref(),
+            );
         }
         // Hydrate body/labels/memories from Hub cache when the caller passes only minimal fields.
         if request.body.is_empty()
@@ -4458,13 +4461,23 @@ fn failing_checks_for_prompt(item: &crate::hub::HubItem) -> Option<String> {
     ))
 }
 
-/// What a run that fixes `item`'s CI is told of the failure: the failing job's log when one was
-/// read, else the failing checks; `None` when neither is known.
-fn ci_context_for(item: &crate::hub::HubItem, excerpt: Option<&str>) -> Option<String> {
-    excerpt.map_or_else(
-        || failing_checks_for_prompt(item),
-        |e| Some(ci_log_for_prompt(e)),
-    )
+/// What a run that pushes to `item` is told of its CI failure: the failing job's log when one
+/// was read for the commit the run starts from (`head`, when the request names one), else the
+/// failing checks; `None` while no check fails (a job run again that passed), as an old log
+/// would send the agent after a failure that is gone.
+fn ci_context_for(
+    item: &crate::hub::HubItem,
+    excerpt: Option<&str>,
+    head: Option<&str>,
+) -> Option<String> {
+    if !item.checks.iter().any(crate::github::GhCheck::is_failing) {
+        return None;
+    }
+    let same_head = head.is_none_or(|head| item.head_oid.as_deref() == Some(head));
+    excerpt
+        .filter(|_| same_head)
+        .map(ci_log_for_prompt)
+        .or_else(|| failing_checks_for_prompt(item))
 }
 
 fn build_autopilot_request(
@@ -4493,12 +4506,11 @@ fn build_autopilot_request(
         base_lane: None,
         stage_overrides: Vec::new(),
         extra_instructions: None,
-        fix_ci: plan.writable_pr,
         // With no log (`gh` gives none while another job of the run still waits), the failing
         // checks at least, by name, for the agent to look into.
         ci_context: plan
             .writable_pr
-            .then(|| ci_context_for(item, ci_excerpt))
+            .then(|| ci_context_for(item, ci_excerpt, None))
             .flatten(),
         writable_pr: plan.writable_pr,
         is_draft: (item.kind == WorkKind::PullRequest).then_some(item.is_draft),

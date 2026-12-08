@@ -525,6 +525,16 @@ impl std::fmt::Debug for HubManager {
     }
 }
 
+/// Where [`HubManager::create_issue`] left the issue it made.
+enum Kept {
+    /// Kept with its repository's items; and the repository's cache to write, if it was synced.
+    Listed(Option<(u64, Vec<HubItem>, Option<String>)>),
+    /// The repository is no longer listed: kept nowhere.
+    Unlisted,
+    /// The repository must be selected, and the file's lock was not held: try again with it.
+    LockFirst,
+}
+
 impl HubManager {
     /// Creates a new Hub manager backed by `<config dir>/hub.json` when `file` is `Some`.
     pub(crate) fn new(
@@ -1008,6 +1018,7 @@ impl HubManager {
     /// Triggers a forced background GitHub + `hippius-mem` sync for all monitored repositories,
     /// bounded to at most 4 concurrent worker threads so large repo lists never flood `gh` or OS.
     pub(crate) fn sync_all(&self, use_memory: bool) {
+        self.follow_file();
         let paths: Vec<String> = lock(&self.inner)
             .repos
             .iter()
@@ -1071,6 +1082,7 @@ impl HubManager {
 
     /// Triggers a background sync for one monitored repository.
     pub(crate) fn sync_repo(&self, path: &str, use_memory: bool) {
+        self.follow_file();
         let generation = {
             let mut inner = lock(&self.inner);
             if !inner.syncable(path) {
@@ -1259,60 +1271,88 @@ impl HubManager {
 
         // The file's lock only when the list is to change (the repository to be selected): it
         // may wait, as long as another window holds it, and making an issue need not. Taken
-        // first, as nothing else is held meanwhile.
-        let needs_select = lock(&self.inner)
+        // first, as nothing else is held meanwhile. Found to be needed only once the list is
+        // read again under the other locks (another window unselected the repository), it is
+        // taken and the list read again: a save without it could undo the other's change.
+        self.follow_file();
+        let mut needs_select = lock(&self.inner)
             .repos
             .iter()
             .any(|r| r.path == key_used && !r.selected);
-        let held = if needs_select { self.lock_file() } else { None };
-        let writing = lock(&self.cache_writes);
-        // `None` when the repository is no longer listed.
-        let (to_save, added) = 'kept: {
-            let mut inner = lock(&self.inner);
-            let added = self.reread(&mut inner);
-            // Removed from the Hub while GitHub made the issue: it is made, and kept nowhere
-            // here, as a state put back would outlive the repository's removal and stand in
-            // for its cache if it were added again.
-            let Some(entry) = inner.repos.iter_mut().find(|r| r.path == key_used) else {
-                break 'kept (None, added);
-            };
-            // Selected, so the newly created issue is visible immediately.
-            if !entry.selected {
-                entry.selected = true;
-                self.save_locked(&mut inner, held.as_ref());
+        let (held, writing, to_save, added) = loop {
+            let held = if needs_select { self.lock_file() } else { None };
+            let writing = lock(&self.cache_writes);
+            let (to_save, added) = self.keep_created(&key_used, &item, needs_select, held.as_ref());
+            if matches!(to_save, Kept::LockFirst) {
+                // Unselected meanwhile: again, with the file's lock.
+                drop(writing);
+                drop(held);
+                self.hydrate(added);
+                needs_select = true;
+                continue;
             }
-            let state = inner.by_path.entry(key_used.clone()).or_default();
-            state.items.retain(|existing| {
-                !(existing.kind == WorkKind::Issue && existing.number == item.number)
-            });
-            let created = HubItem {
-                created_here: true,
-                ..item.clone()
-            };
-            state.items.push(created.clone());
-            // Only issues are created here, so the number alone names one.
-            state
-                .pending_created
-                .retain(|(existing, _)| existing.number != item.number);
-            state.pending_created.push((created, now_secs()));
-            // A repository never synced is not made to look synced: its next sync stays due,
-            // and no cache is written, which a restart would read as a whole snapshot of the
-            // one issue made here (`has_synced_once`).
-            let to_save = state
-                .last_synced
-                .map(|ts| (ts, state.items.clone(), state.events_etag.clone()));
-            (Some(to_save), added)
+            break (held, writing, to_save, added);
         };
-        if let Some(Some((ts, items, etag))) = &to_save {
+        if let Kept::Listed(Some((ts, items, etag))) = &to_save {
             save_repo_cache(&repo, *ts, items, etag.clone());
         }
         drop(writing);
         drop(held);
         self.hydrate(added);
-        if to_save.is_some() {
+        if matches!(to_save, Kept::Listed(_)) {
             (self.notify)();
         }
         Ok(item)
+    }
+
+    /// Keeps `item`, an issue just made in `key`, with its repository's items under the locks
+    /// [`Self::create_issue`] holds, and selects the repository when it is not: only when
+    /// `may_select` (the file's lock was asked for), else [`Kept::LockFirst`]. Returns where it
+    /// was kept, and the repositories the list read again newly holds.
+    fn keep_created(
+        &self,
+        key: &str,
+        item: &HubItem,
+        may_select: bool,
+        held: Option<&std::fs::File>,
+    ) -> (Kept, Vec<String>) {
+        let mut inner = lock(&self.inner);
+        let added = self.reread(&mut inner);
+        // Removed from the Hub while GitHub made the issue: it is made, and kept
+        // nowhere here, as a state put back would outlive the repository's removal and
+        // stand in for its cache if it were added again.
+        let Some(entry) = inner.repos.iter_mut().find(|r| r.path == key) else {
+            return (Kept::Unlisted, added);
+        };
+        // Selected, so the newly created issue is visible immediately.
+        if !entry.selected {
+            if !may_select {
+                return (Kept::LockFirst, added);
+            }
+            entry.selected = true;
+            self.save_locked(&mut inner, held);
+        }
+        let state = inner.by_path.entry(key.to_owned()).or_default();
+        state.items.retain(|existing| {
+            !(existing.kind == WorkKind::Issue && existing.number == item.number)
+        });
+        let created = HubItem {
+            created_here: true,
+            ..item.clone()
+        };
+        state.items.push(created.clone());
+        // Only issues are created here, so the number alone names one.
+        state
+            .pending_created
+            .retain(|(existing, _)| existing.number != item.number);
+        state.pending_created.push((created, now_secs()));
+        // A repository never synced is not made to look synced: its next sync stays due,
+        // and no cache is written, which a restart would read as a whole snapshot of the
+        // one issue made here (`has_synced_once`).
+        let to_save = state
+            .last_synced
+            .map(|ts| (ts, state.items.clone(), state.events_etag.clone()));
+        (Kept::Listed(to_save), added)
     }
 
     /// Whether `repo_path` is one of the repositories the Hub monitors.
@@ -1498,6 +1538,9 @@ impl HubManager {
 
     fn run_sync(&self, path: &str, generation: u64, use_memory: bool, force: bool) {
         let result = self.fetch_repo_items(path, use_memory, force);
+        // Before the events are saved: a repository the other window removed meanwhile has its
+        // events dropped first, not written back.
+        self.follow_file();
         let writing = lock(&self.cache_writes);
         let (cache_to_write, emitted_events, items_snapshot) = {
             let mut inner = lock(&self.inner);
@@ -1805,13 +1848,25 @@ impl HubManager {
     /// removed stops syncing here, and one it added starts. With no file lock: a save is a
     /// rename, so the file read is one save or the next, never half of one.
     fn follow_file(&self) {
-        let added = self.reread(&mut lock(&self.inner));
+        let (changed, added) = {
+            let mut inner = lock(&self.inner);
+            let seen = inner.seen;
+            let added = self.reread(&mut inner);
+            (inner.seen != seen, added)
+        };
         self.hydrate(added);
+        // A repository gone, with its events, or one come: a page waiting for a push reads.
+        if changed {
+            (self.notify)();
+        }
     }
 
     /// Opens each of `paths`, newly listed by another Postil, and shows its cached items, as
-    /// at start (`new`): read outside the locks, as opening runs `git`. Its first sync here is
-    /// no first, so what changed since the other's snapshot raises its events.
+    /// at start (`new`): read outside the locks, as opening runs `git`. A cache taken since the
+    /// repository was listed makes its first sync here no first, so what changed since raises
+    /// events; an older one (a repository added again, its cache from before) is shown but
+    /// not trusted, as in [`Self::add_repo`]. A sync that started meanwhile, from nothing, is
+    /// given the cache too, as it reads what it started from only once it ends.
     fn hydrate(&self, paths: Vec<String>) {
         for path in paths {
             let Ok(repo) = Repo::open(Path::new(&path)) else {
@@ -1820,28 +1875,29 @@ impl HubManager {
             let repo = Arc::new(repo);
             let cached = load_repo_cache(&repo);
             let mut inner = lock(&self.inner);
-            if !inner.repos.iter().any(|r| r.path == path) {
+            let Some(added_at) = inner
+                .repos
+                .iter()
+                .find(|r| r.path == path)
+                .map(|r| r.added_at)
+            else {
                 continue;
-            }
+            };
             inner
                 .repo_cache
                 .entry(path.clone())
                 .or_insert_with(|| Arc::clone(&repo));
-            if let Some(cache) = cached {
-                inner.by_path.entry(path).or_insert(RepoSyncState {
-                    items: cache.items,
-                    pending_created: Vec::new(),
-                    syncing: false,
-                    generation: 0,
-                    last_synced: Some(cache.synced_at),
-                    error: None,
-                    has_synced_once: true,
-                    consecutive_errors: 0,
-                    next_retry_at: 0,
-                    events_etag: cache.events_etag,
-                    last_full_fetch: None,
-                });
+            let Some(cache) = cached else {
+                continue;
+            };
+            let state = inner.by_path.entry(path).or_default();
+            if state.has_synced_once || state.last_synced.is_some() || !state.items.is_empty() {
+                continue;
             }
+            state.has_synced_once = cache.synced_at >= added_at;
+            state.items = cache.items;
+            state.last_synced = Some(cache.synced_at);
+            state.events_etag = cache.events_etag;
         }
     }
 
@@ -2782,12 +2838,42 @@ mod tests {
         let view = two.view();
         assert_eq!(view.repos.len(), 2);
         assert_eq!(view.items.len(), 1, "its cached items show at once");
-        {
-            let inner = lock(&two.inner);
+        let trusted = |hub: &HubManager| {
+            let inner = lock(&hub.inner);
             let state = &inner.by_path[&added];
-            assert!(state.has_synced_once, "its next sync here is no first");
-            assert_eq!(state.last_synced, Some(7));
-        }
+            (state.has_synced_once, state.last_synced, state.items.len())
+        };
+        // Its cache is from before it was added (an old one, of a repository added again):
+        // shown, but its first sync here raises no events for all since.
+        assert_eq!(trusted(&two), (false, Some(7), 1));
+        // One taken since it was added is trusted; and a sync that started from nothing
+        // meanwhile is given it, as it reads what it started from only once it ends.
+        let later = lock(&two.inner)
+            .repos
+            .iter()
+            .find(|r| r.path == added)
+            .unwrap()
+            .added_at;
+        save_repo_cache(&repo, later, std::slice::from_ref(&cached), None);
+        lock(&two.inner)
+            .by_path
+            .insert(added.clone(), RepoSyncState::default());
+        two.hydrate(vec![added.clone()]);
+        assert_eq!(trusted(&two), (true, Some(later), 1));
+        // State a sync already set is left as it is.
+        lock(&two.inner)
+            .by_path
+            .get_mut(&added)
+            .unwrap()
+            .items
+            .clear();
+        lock(&two.inner)
+            .by_path
+            .get_mut(&added)
+            .unwrap()
+            .last_synced = Some(1);
+        two.hydrate(vec![added.clone()]);
+        assert_eq!(trusted(&two), (true, Some(1), 0));
 
         one.remove_repo("/b");
         let view = two.view();
@@ -2799,8 +2885,38 @@ mod tests {
                 .is_empty(),
             "nor saved back"
         );
+    }
 
-        // A newer Postil's file is neither read nor written, and the Hub says so.
+    /// A newer Postil's `hub.json` is neither read nor written, and the Hub says so; a save
+    /// whose lock waited too long keeps no stamp, so the next change reads the file again.
+    #[test]
+    fn a_newer_postil_s_list_is_left_alone_and_an_unlocked_save_is_read_again() {
+        let dir = crate::testing::TempDir::new("hub-newer-list");
+        let file = dir.path().join("hub.json");
+        let manager = || {
+            let scanner = || crate::agents::Scanner::new(std::ffi::OsString::new);
+            HubManager::new(
+                Some(file.clone()),
+                scanner(),
+                crate::memory::Memory::new(scanner()),
+                Arc::new(|| {}),
+            )
+        };
+        save_json_relaxed(
+            &file,
+            &HubFile {
+                version: HUB_VERSION,
+                repos: vec![MonitoredRepo {
+                    path: "/b".to_owned(),
+                    selected: true,
+                    added_at: 1,
+                }],
+            },
+        )
+        .unwrap();
+        let two = manager();
+        assert!(!two.view().list_not_saved);
+        let added = "/b".to_owned();
         std::fs::write(
             &file,
             format!(r#"{{"version":{},"repos":[]}}"#, HUB_VERSION + 1),
@@ -3756,6 +3872,89 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
             !inner.by_path.contains_key(&fake.repo),
             "no state outlives the removal"
         );
+    }
+
+    /// The other window unselected the repository while GitHub made the issue: selecting it
+    /// again changes the list, so it waits for the file's lock and keeps the other's change.
+    #[test]
+    fn an_issue_made_for_a_repository_unselected_elsewhere_selects_it_under_the_lock() {
+        let mut fake = Fake::new("hub-create-unselected");
+        let file = fake.dir.path().join("config/hub.json");
+        let scanner = || {
+            let path = fake.path.clone();
+            crate::agents::Scanner::new(move || path.clone())
+        };
+        fake.hub = HubManager::new(
+            Some(file.clone()),
+            scanner(),
+            crate::memory::Memory::new(scanner()),
+            Arc::new(|| {}),
+        );
+        let listed = |path: &str, selected: bool| MonitoredRepo {
+            path: path.to_owned(),
+            selected,
+            added_at: 1,
+        };
+        lock(&fake.hub.inner).repos.push(listed(&fake.repo, true));
+        fake.answer(
+            "create",
+            "Creating issue\nhttps://github.com/o/r/issues/9\n",
+            "",
+            0,
+        );
+        fake.answer("view", "", "gh: HTTP 502\n", 1);
+        let bin = fake.dir.path().join("bin");
+        fs::write(bin.join("create.hold"), "").unwrap();
+        std::thread::scope(|scope| {
+            let made = scope.spawn(|| {
+                fake.hub.create_issue(
+                    &fake.repo,
+                    &github::NewIssue {
+                        title: "Crash",
+                        body: "",
+                        labels: &[],
+                    },
+                    false,
+                )
+            });
+            while !bin.join("create.started").exists() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            // The other window: it unselected the repository, and is in the middle of a change
+            // that adds another, holding the lock.
+            let other = crate::files::lock(&file.with_extension("lock")).unwrap();
+            let save = |repos| {
+                save_json_relaxed(
+                    &file,
+                    &HubFile {
+                        version: HUB_VERSION,
+                        repos,
+                    },
+                )
+                .unwrap();
+            };
+            save(vec![listed(&fake.repo, false)]);
+            fs::remove_file(bin.join("create.hold")).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            save(vec![listed(&fake.repo, false), listed("/x", true)]);
+            drop(other);
+            assert_eq!(made.join().unwrap().unwrap().number, 9);
+        });
+        let saved: HubFile = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(
+            saved.repos,
+            [listed(&fake.repo, true), listed("/x", true)],
+            "selected again, and the other's addition kept"
+        );
+        // Found unselected with no lock asked for: nothing is kept or saved yet, to be done
+        // again under the lock.
+        lock(&fake.hub.inner).repos[0].selected = false;
+        let before = fs::read(&file).unwrap();
+        let item = lock(&fake.hub.inner).by_path[&fake.repo].items[0].clone();
+        let (kept, _) = fake.hub.keep_created(&fake.repo, &item, false, None);
+        assert!(matches!(kept, Kept::LockFirst));
+        assert!(!lock(&fake.hub.inner).repos[0].selected);
+        assert_eq!(fs::read(&file).unwrap(), before);
     }
 
     #[test]
