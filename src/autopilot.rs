@@ -465,6 +465,20 @@ impl AutopilotManager {
         !lock(&self.state).pending.is_empty()
     }
 
+    /// The repository and host of each queued CI fix: whose signed-in user a retry asks for,
+    /// so the asking can be done before Autopilot's lock is taken.
+    pub(crate) fn pending_ci_fix_hosts(&self) -> Vec<(String, String)> {
+        lock(&self.state)
+            .pending
+            .iter()
+            .filter(|p| p.plan.rule == AutopilotRule::FixFailingCi)
+            .filter_map(|p| {
+                let host = github::url_host(&p.item.url)?;
+                Some((p.item.repo_path.clone(), host.to_owned()))
+            })
+            .collect()
+    }
+
     /// Drains all currently queued deferred plans so the caller can attempt to launch them.
     pub(crate) fn take_pending(&self) -> Vec<PendingAutopilot> {
         std::mem::take(&mut lock(&self.state).pending)
@@ -668,23 +682,28 @@ fn ignored_label_match(item: &HubItem, ignore_labels: &[String]) -> Option<Strin
         .cloned()
 }
 
-/// Synchronously fetches and caches the failed GitHub Actions log tail for `item` if one is not
-/// already cached. Used right before launching a `FixFailingCi` autopilot pipeline so the fix
-/// agent always receives the failure excerpt on the first `PrCiFailed` transition.
+/// The failed GitHub Actions log tail kept for `item` at its head, on the item or in the Hub's
+/// snapshot; asks nothing of GitHub. A CI fix launches with this, as the launch holds
+/// Autopilot's lock, which closing the window waits on.
+pub(crate) fn cached_ci_failure_excerpt(hub: &HubManager, item: &HubItem) -> Option<String> {
+    item.ci_failure_excerpt.clone().or_else(|| {
+        hub.find_item(&item.repo_path, item.kind, item.number)
+            .filter(|i| i.head_oid == item.head_oid)
+            .and_then(|i| i.ci_failure_excerpt)
+    })
+}
+
+/// Fetches and caches the failed GitHub Actions log tail for `item` if none is kept
+/// ([`cached_ci_failure_excerpt`]), waiting for `gh` (and for the same fetch under way). Run
+/// before Autopilot's lock is taken, so a CI fix launches with the log on the first
+/// `PrCiFailed` transition, and closing the window never waits for `gh`.
 pub(crate) fn fetch_ci_failure_excerpt_sync(
     agents: &Scanner,
     hub: &HubManager,
     item: &HubItem,
 ) -> Option<String> {
-    if let Some(existing) = &item.ci_failure_excerpt {
-        return Some(existing.clone());
-    }
-    if let Some(cached) = hub
-        .find_item(&item.repo_path, item.kind, item.number)
-        .filter(|i| i.head_oid == item.head_oid)
-        .and_then(|i| i.ci_failure_excerpt)
-    {
-        return Some(cached);
+    if let Some(kept) = cached_ci_failure_excerpt(hub, item) {
+        return Some(kept);
     }
     let target = CiTarget::of(item)?;
     let search_path = agents.wait();
