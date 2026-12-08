@@ -400,7 +400,11 @@ const BACKGROUND_POOL: usize = 8;
 /// Takes an idle project out of a full background pool, for the caller to close once the pool's
 /// lock is released. `None` when there is room, or when every project in it is busy.
 fn evict_idle_when_full(bg: &mut std::collections::HashMap<PathBuf, Project>) -> Option<Project> {
-    evict_when_full(bg, |project| project.runner.busy())
+    // A pipeline waiting at its gate is no run, but it keeps its project: closed, the gate
+    // would leave Autopilot's count, and a second pipeline could start in that repository.
+    evict_when_full(bg, |project| {
+        project.runner.busy() || project.runner.has_active_pipeline()
+    })
 }
 
 /// [`evict_idle_when_full`] over any pool: takes out an entry `busy` says is not, once the
@@ -476,9 +480,10 @@ pub(crate) struct Site {
     autopilot: AutopilotManager,
     /// Serializes `process_autopilot_events` and `drain_pending_autopilot` across the Hub's
     /// sync threads and the page's workers, so the global and per-repo caps cannot be raced.
-    /// Held across a launch, which may fetch a CI log with `gh` and open a worktree: counting
-    /// and launching must be one step, and a launch is rare. The cost accepted: a pause from
-    /// the page waits for a launch under way to finish.
+    /// Held across a launch, which may fetch a pull request with `gh` and open a worktree:
+    /// counting and launching must be one step, and a launch is rare. The cost accepted: a
+    /// pause from the page waits for a launch under way to finish. Closing the window does not
+    /// ([`Site::shutdown`]).
     autopilot_lock: Mutex<()>,
     /// Set by [`Site::shutdown`]: the background services then start nothing more.
     closing: AtomicBool,
@@ -1285,6 +1290,12 @@ impl Site {
                 .unwrap_or_else(PoisonError::into_inner);
             if let Some(existing) = bg.get(&root) {
                 return Ok(Arc::clone(&existing.runner));
+            }
+            // Checked under the pool's lock, which `shutdown` drains it under after it sets
+            // `closing`: a runner made now would be one nothing closes, its agents outliving
+            // the window.
+            if self.is_closing() {
+                return Err(Error::BadRequest("the window is closing".to_owned()));
             }
             let evicted = evict_idle_when_full(&mut bg);
             let repo_arc = Arc::new(repo);
@@ -3257,6 +3268,7 @@ impl Site {
                 cached.ci_failure_excerpt.as_deref(),
                 request.head_oid.as_deref(),
             );
+            request.ci_context_head.clone_from(&cached.head_oid);
         }
         // Hydrate body/labels/memories from Hub cache when the caller passes only minimal fields.
         if request.body.is_empty()
@@ -4370,18 +4382,14 @@ impl Site {
     /// agents), the model probes and the memory server. Called when the window closes, not
     /// left to the last `Arc`'s drop: a background service holding the site for a moment
     /// (the Hub's scheduler draining Autopilot's queue) would otherwise drop it after the app
-    /// has exited, and the agents would outlive it. Waits for a launch Autopilot has under
-    /// way, so it opens no project after the projects are closed. Runs once; later calls,
-    /// and the drop, do nothing.
+    /// has exited, and the agents would outlive it. A launch Autopilot has under way is not
+    /// waited for (it may be fetching a pull request over a slow network): once `closing` is
+    /// set no project is opened for it ([`Site::runner_for_repo`]), and a runner closed here
+    /// starts no run. Runs once; later calls, and the drop, do nothing.
     pub(crate) fn shutdown(&self) {
         if self.closing.swap(true, Ordering::AcqRel) {
             return;
         }
-        drop(
-            self.autopilot_lock
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
         self.hub.stop_scheduler();
         if let Some(project) = self
             .project
@@ -4621,6 +4629,7 @@ fn build_autopilot_request(
             .writable_pr
             .then(|| ci_context_for(item, ci_excerpt, None))
             .flatten(),
+        ci_context_head: item.head_oid.clone(),
         writable_pr: plan.writable_pr,
         is_draft: (item.kind == WorkKind::PullRequest).then_some(item.is_draft),
     }
@@ -4816,11 +4825,6 @@ fn bad_request(problem: &'static str) -> Reply {
     reply(StatusCode::BAD_REQUEST, "text/plain", problem.as_bytes())
 }
 
-/// Finds `key` in a URL query string and percent-decodes its value.
-///
-/// Returns `None` when the key is missing, an escape is malformed, or the decoded bytes are
-/// not UTF-8. `+` is kept as is: the page encodes with `encodeURIComponent`, which writes a
-/// space as `%20`.
 /// [`query_value`], with a value given but not percent-encoded UTF-8 an error, not as if
 /// it were not given.
 fn query_param(query: &str, key: &str) -> Result<Option<String>> {
@@ -4836,6 +4840,11 @@ fn query_param(query: &str, key: &str) -> Result<Option<String>> {
     }
 }
 
+/// Finds `key` in a URL query string and percent-decodes its value.
+///
+/// Returns `None` when the key is missing, an escape is malformed, or the decoded bytes are
+/// not UTF-8. `+` is kept as is: the page encodes with `encodeURIComponent`, which writes a
+/// space as `%20`.
 fn query_value(query: &str, key: &str) -> Option<String> {
     let encoded = query
         .split('&')
