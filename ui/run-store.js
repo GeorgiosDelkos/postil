@@ -30,6 +30,17 @@ export function runStore({ render, onChange, onLoaded, onError }) {
   // The latest read of each thread, by a number that only grows.
   const threadAsk = new Map();
   let threadAsks = 0;
+  // Forgets thread `id`'s record, and with it any read of it on its way: that read was asked
+  // before the change that made it stale, so its answer is dropped, though none newer was asked.
+  function forgetThread(id) {
+    threads.delete(id);
+    threadAsk.delete(id);
+  }
+  // The same for every thread, after a change to which ones is not known.
+  function forgetThreads() {
+    threads.clear();
+    threadAsk.clear();
+  }
   let fetching = false;
   let again = false;
   // The passes under way, which a sync asked for while they run waits for too.
@@ -208,7 +219,7 @@ export function runStore({ render, onChange, onLoaded, onError }) {
       liveViews.delete(id);
       rememberOther(id, view);
       asked.add(id);
-      threads.clear();
+      forgetThreads();
       listStale = true;
       ended = true;
     }
@@ -253,11 +264,11 @@ export function runStore({ render, onChange, onLoaded, onError }) {
         const liveEnded = await followLive(previous);
         // A run that started or ended changed its thread: the worktree was made (`skipped`),
         // its tip moved, or a run elsewhere ended it.
-        if (previous?.id !== run?.id || previous?.status !== run?.status) threads.clear();
+        if (previous?.id !== run?.id || previous?.status !== run?.status) forgetThreads();
         // A pull request being opened or read is done when the server nudges: read again.
         for (const [id, record] of threads) {
           const work = record?.pullRequestWork;
-          if (work && work.kind !== "failed") threads.delete(id);
+          if (work && work.kind !== "failed") forgetThread(id);
         }
         notifySync(previous, liveEnded);
       } while (again);
@@ -322,7 +333,7 @@ export function runStore({ render, onChange, onLoaded, onError }) {
     for (const id of evicted) asked.delete(id);
     evicted.clear();
     failed.clear();
-    threads.clear();
+    forgetThreads();
     listStale = true;
   }
 
@@ -332,7 +343,7 @@ export function runStore({ render, onChange, onLoaded, onError }) {
     evicted.clear();
     asked.clear();
     failed.clear();
-    threads.clear();
+    forgetThreads();
     listStale = true;
     return sync();
   }
@@ -361,7 +372,7 @@ export function runStore({ render, onChange, onLoaded, onError }) {
         // Asked again after a while, not at the next draw: draws come with every update,
         // and a server that keeps failing would be asked, and toast, on each.
         setTimeout(() => {
-          if (mine() && threads.get(id) === undefined) threads.delete(id);
+          if (mine() && threads.get(id) === undefined) forgetThread(id);
           render();
         }, THREAD_RETRY_MS);
       });
@@ -373,7 +384,7 @@ export function runStore({ render, onChange, onLoaded, onError }) {
   function endThread(id, ending) {
     return post(`api/thread/${ending}`, { thread: id }).then(
       () => {
-        threads.delete(id);
+        forgetThread(id);
         render();
         return true;
       },
@@ -389,7 +400,7 @@ export function runStore({ render, onChange, onLoaded, onError }) {
   function openPullRequest(id) {
     return post("api/thread/pr", { thread: id }).then(
       () => {
-        threads.delete(id);
+        forgetThread(id);
         render();
         return true;
       },
@@ -408,7 +419,7 @@ export function runStore({ render, onChange, onLoaded, onError }) {
       const state = record?.pullRequest?.state;
       if (!state || state === "merged") continue;
       post("api/thread/pr/state", { thread: id }).then(
-        () => threads.delete(id),
+        () => forgetThread(id),
         // A failure shows in the thread as `pullRequestWork`; nothing more to say here.
         () => {},
       );
