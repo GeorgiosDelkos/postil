@@ -1148,8 +1148,17 @@ Cursor's CLI (`cursor-agent`) had no ACP mode on 2026-11-22, so it is not in the
 An agent is installed when its program is on the search path: the login shell's `PATH`, then
 the app's own. An app opened from the Dock gets launchd's short `PATH`, which misses
 `~/.local/bin`, Homebrew and nvm, so the login shell is asked once, on a background thread,
-with a 5 second limit (`$SHELL -i -l -c`). The settings dialog has Rescan for an agent
-installed while the app runs.
+with a 5 second limit (`$SHELL -i -l -c`). `/opt/homebrew/bin` and `/usr/local/bin` come last,
+for a shell that did not answer. Only absolute folders are kept: an empty or relative entry
+means the folder a program runs in, for an agent its worktree, where a program committed to
+the repository would run in place of `node` or `git`. The settings dialog has Rescan for an
+agent installed while the app runs.
+
+An agent gets that search path and otherwise the app's own environment, less the variables
+that would point its git at another repository (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`,
+`GIT_INDEX_FILE`). Started from a terminal, the app has that terminal's variables, API keys
+included, and so do its agents; started from the Dock it has launchd's, so a key exported only
+in a shell's start-up file does not reach them.
 
 The settings (`~/.config/postil/settings.json`, below) keep which agents are turned on, the
 custom agents, the agent notes are sent to, and the reviewers: an ordered list of agents, the
@@ -1663,6 +1672,14 @@ macOS dependency tree (116 to 118, measured 2026-11-27 with `cargo tree --target
 aarch64-apple-darwin -e normal,build`), and `cargo deny check` passes with no new exception.
 Typed bindings were chosen over raw `msg_send!` by the owner on 2026-11-25 so the compiler checks
 the selectors and argument types.
+
+Two limits, known and left as they are. The first hold of Right Option asks macOS for the
+microphone and speech permissions; the prompt takes the window's focus, which ends the hold
+(a key released in another window is never seen), so that hold records nothing and the next
+one does. And a recognition request is replaced every 55 s and after a 600 ms pause, the old
+one cancelled rather than finished: words spoken just before the swap and not yet reported
+can be lost, and the seam's de-duplication can take a word said twice ("that that") for the
+overlap.
 
 ## Decisions
 
