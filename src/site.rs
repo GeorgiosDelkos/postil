@@ -4738,6 +4738,7 @@ fn status_of(error: &Error) -> StatusCode {
         | Error::WriteSettings { .. }
         | Error::WriteRun { .. }
         | Error::CopyIndex { .. }
+        | Error::ReadWorkingTree { .. }
         | Error::WriteFolders { .. }
         | Error::WritePrDrafts { .. }
         | Error::WriteLayout { .. }
