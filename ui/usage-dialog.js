@@ -4,7 +4,7 @@
 // Polls while the agent scan or any live provider quota probe is in flight, and redraws only
 // when the reply changes so focus and scroll position stay put.
 
-import { agentLogoIcon, asCloseButton, el } from "./dom.js";
+import { agentLogoIcon, asCloseButton, el, radioArrowKeys } from "./dom.js";
 import {
   formatCost,
   formatCredits,
@@ -206,13 +206,16 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     const node = el("div", "segmented");
     node.setAttribute("role", "radiogroup");
     node.setAttribute("aria-label", ariaLabel);
+    const radios = [];
     for (const [value, label, disabled] of options) {
       const option = button(label, `${key}-${value}`, () => choose(value), "segment");
       option.setAttribute("role", "radio");
       option.setAttribute("aria-checked", String(value === current));
       option.disabled = Boolean(disabled);
+      radios.push(option);
       node.append(option);
     }
+    radioArrowKeys(radios);
     return node;
   }
 

@@ -387,3 +387,32 @@ export function keepClicksAcrossRedraws(root = document) {
     true,
   );
 }
+
+// The keys that move between the radios of a group, as the ARIA radio group pattern has them:
+// the next radio, the previous one, the first and the last.
+const RADIO_STEPS = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+
+// Makes `radios` (the buttons of one role="radiogroup", in order) move with the arrow keys, as
+// a radio group does: an arrow focuses and chooses the next or previous radio, wrapping round,
+// Home and End the first and the last; a disabled radio is passed over. A key with a modifier
+// is left to the browser.
+export function radioArrowKeys(radios) {
+  for (const radio of radios) {
+    radio.addEventListener("keydown", (event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const enabled = radios.filter((each) => !each.disabled);
+      if (enabled.length === 0) return;
+      let next;
+      if (event.key === "Home") next = enabled[0];
+      else if (event.key === "End") next = enabled.at(-1);
+      else if (event.key in RADIO_STEPS) {
+        const at = enabled.indexOf(radio);
+        const from = at === -1 ? 0 : at;
+        next = enabled[(from + RADIO_STEPS[event.key] + enabled.length) % enabled.length];
+      } else return;
+      event.preventDefault();
+      next.focus();
+      if (next !== radio) next.click();
+    });
+  }
+}

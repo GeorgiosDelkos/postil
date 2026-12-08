@@ -184,6 +184,7 @@ own: if a run fails at start, run the agent's command in a terminal once.
 | `Cmd-Enter`          | Save a note; in a dialog, send it or save the edit                             |
 | `Cmd-Shift-Enter`    | Open the send step; press again to send                                        |
 | `Esc`                | Stop the run; close a dialog, find bar, send step, or overlay view             |
+| Arrow keys, `Home` / `End` | In a set of choices (Issues / PRs, a setting's options, a time range), choose the next, previous, first or last |
 | `Right Option` (hold)| On-device voice dictation / voice commands                                     |
 | `Cmd-Shift-U`        | Usage and live provider quotas                                                 |
 | `Cmd-,`              | Settings                                                                       |

@@ -3,7 +3,7 @@
 // markup and rules (settings.js) so settings look and behave identically in both places.
 
 import { contextMenu } from "./context-menu.js";
-import { agentLogoIcon, el } from "./dom.js";
+import { agentLogoIcon, el, radioArrowKeys } from "./dom.js";
 import { agentState } from "./settings.js";
 
 // How long a dialog waits before asking again while the agent scan runs. Arbitrary: short
@@ -50,13 +50,16 @@ export function settingRow(label, hint, control) {
 export function segmented(key, options, current, choose, { disabled = false } = {}) {
   const node = el("div", "segmented");
   node.setAttribute("role", "radiogroup");
+  const radios = [];
   for (const [value, label] of options) {
     const option = controlButton(label, `${key}-${value}`, () => choose(value), "segment");
     option.setAttribute("role", "radio");
     option.setAttribute("aria-checked", String(value === current));
     option.disabled = disabled;
+    radios.push(option);
     node.append(option);
   }
+  radioArrowKeys(radios);
   return node;
 }
 
