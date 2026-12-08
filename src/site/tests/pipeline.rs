@@ -234,6 +234,22 @@ fn discarding_a_plan_gate_stops_the_pipeline_for_good() {
     assert_ne!(next, id);
 }
 
+/// A read-only stage that edits fails the pipeline, and the stage says why: the run's notice
+/// of what was put back, not a bare "did not complete".
+#[test]
+fn a_read_only_stage_that_edits_fails_with_what_was_put_back() {
+    let repo = TempRepo::new("lane-planner-edits");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-planner-edits");
+    let id = start(&site, &issue("hard", 34, true));
+    let failed = wait_for_pipeline(&site, &nudges, &id, "failed");
+    let error = failed["stages"][0]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("the agent changed files, though it may only read"),
+        "{failed}"
+    );
+}
+
 #[test]
 fn stopping_a_pipeline_s_run_stops_the_pipeline_and_a_retry_runs_the_stage_again() {
     let repo = TempRepo::new("lane-stop-retry");

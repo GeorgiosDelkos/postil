@@ -9,11 +9,13 @@
 //! folds them into the call. A run id is claimed by creating its file, so two windows on one
 //! working tree never share one.
 //!
-//! Each entry is one `write` to a file opened for appending, and nothing is synced: the log
-//! is a record for the engineer, and a crash costs at most its last lines, while syncing on
-//! every streamed message part would cost a disk flush each. After a failed write the log
-//! is not written again, so a torn line can only be the last one, and the run says the log
-//! is incomplete.
+//! Entries go whole to a file opened for appending, and nothing is synced: the log is a record
+//! for the engineer, and a crash costs at most its last lines, while syncing on every streamed
+//! message part would cost a disk flush each. The parts of a message or a thought, which
+//! stream a few words at a time, are buffered (8 KiB) and go out with the next other entry,
+//! which is written at once; the buffer holds whole lines only, so another window reading a
+//! live run sees whole entries, just later. After a failed write the log is not written again,
+//! so a torn line can only be the last one, and the run says the log is incomplete.
 //!
 //! The app never rewrites a log. It reads logs to show runs, and deletes one with the last of
 //! its notes (`Runner::delete_runs_without_notes`). `runs/active.lock` also holds the highest
@@ -226,9 +228,9 @@ pub(super) struct RunState {
     /// kind (Claude's adapter names it only on the call, Grok only on an update), and only an
     /// execute call's command is kept ([`entry_of`]).
     kinds: HashMap<String, ToolKind>,
-    /// A digest of each tool call's output as last recorded, by call id: see
+    /// Each tool call's output as last recorded, by call id: see
     /// [`RunState::without_repeated_output`]. Only of this process's own run.
-    outputs: HashMap<String, u64>,
+    outputs: HashMap<String, Recorded>,
     /// Why the log is incomplete, the notes were not marked sent, or a review stopped here.
     pub(super) problem: Option<String>,
     /// Why the agent started without team memory, when the run was the one to say so
@@ -619,7 +621,17 @@ impl Run {
         // `runs/active.lock`, held here, and the highest log on disk counts, so the number is
         // free until the file below claims it.
         let used = last_run(&mut active).map_err(error(&active_path))?;
-        let number = highest_run(dir).map_err(error(dir))?.max(used) + 1;
+        // Checked: the file can say anything, and wrapping to R0 would give a used number.
+        let number = highest_run(dir)
+            .map_err(error(dir))?
+            .max(used)
+            .checked_add(1)
+            .ok_or_else(|| {
+                error(&active_path)(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "no run number is left after the highest given",
+                ))
+            })?;
         let id = format!("R{number}");
         let Opening {
             agent,
@@ -1131,9 +1143,12 @@ impl RunState {
     }
 
     /// `entry` with a tool update's output left out when it repeats what the call last
-    /// showed: an update without one leaves the call's as it is, here and on the page. Agents
-    /// may send a call's whole output with every update, and kept, an execute call that
-    /// streams would hold each copy in memory, in the log and in the page's view.
+    /// showed, or when the call, not yet done, has recorded [`MAX_CALL_OUTPUT`] already: an
+    /// update without one leaves the call's as it is, here and on the page. Agents may send a
+    /// call's whole output with every update, and kept, an execute call that streams would
+    /// hold each copy in memory, in the log and in the page's view: each up to
+    /// [`MAX_OUTPUT`], and different each time while its output grows. The update that ends
+    /// the call keeps its output, so the call ends showing all of it that the log keeps.
     fn without_repeated_output(&mut self, mut entry: Entry) -> Entry {
         let digest = |output: &[Output]| {
             use std::hash::{Hash as _, Hasher as _};
@@ -1141,23 +1156,69 @@ impl RunState {
             output.hash(&mut hasher);
             hasher.finish()
         };
+        let size = |output: &[Output]| -> usize {
+            output
+                .iter()
+                .map(|output| match output {
+                    Output::Text { text } => text.len(),
+                    Output::Diff {
+                        path,
+                        old_text,
+                        new_text,
+                    } => path.len() + old_text.as_ref().map_or(0, String::len) + new_text.len(),
+                })
+                .sum()
+        };
         match &mut entry {
             Entry::Tool { id, output, .. } => {
-                self.outputs.insert(id.clone(), digest(output));
+                let recorded = Recorded {
+                    digest: Some(digest(output)),
+                    bytes: size(output),
+                };
+                self.outputs.insert(id.clone(), recorded);
             }
             Entry::ToolUpdate {
                 id,
                 output: output @ Some(_),
+                status,
                 ..
             } => {
-                let new = digest(output.as_deref().unwrap_or_default());
-                if self.outputs.insert(id.clone(), new) == Some(new) {
+                let shown = output.as_deref().unwrap_or_default();
+                let new = digest(shown);
+                let ends = matches!(
+                    status,
+                    Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
+                );
+                let recorded = self.outputs.entry(id.clone()).or_default();
+                if recorded.digest == Some(new) || (!ends && recorded.bytes >= MAX_CALL_OUTPUT) {
                     *output = None;
+                } else {
+                    recorded.digest = Some(new);
+                    recorded.bytes = recorded.bytes.saturating_add(size(shown));
                 }
             }
             _ => {}
         }
         entry
+    }
+
+    /// Why the run did not end well, in its own words: what Postil put back after a read-only
+    /// run edited files, or else the error it failed with. `None` for one that ended well or
+    /// was stopped.
+    pub(super) fn failure(&self) -> Option<String> {
+        self.entries
+            .iter()
+            .rev()
+            .find_map(|entry| match entry {
+                Entry::Undone { text } => Some(text.clone()),
+                _ => None,
+            })
+            .or_else(|| {
+                self.entries.iter().rev().find_map(|entry| match entry {
+                    Entry::Failed { error } => Some(error.clone()),
+                    _ => None,
+                })
+            })
     }
 
     /// The agent's reply: its message parts joined, a blank line between messages.
@@ -1848,6 +1909,18 @@ fn places(locations: Vec<Location>, root: &Path) -> Vec<Place> {
 /// go into a reviewer's prompt. Arbitrary: far above an edit a person reviews.
 const MAX_OUTPUT: usize = 64 * 1024;
 
+/// The most bytes of output one tool call records before it ends, over all its updates
+/// ([`RunState::without_repeated_output`]): sixteen updates at [`MAX_OUTPUT`].
+const MAX_CALL_OUTPUT: usize = 16 * MAX_OUTPUT;
+
+/// A tool call's output as last recorded: its digest, and the bytes of output the call has
+/// recorded in all.
+#[derive(Default)]
+struct Recorded {
+    digest: Option<u64>,
+    bytes: usize,
+}
+
 /// `text` cut to [`MAX_OUTPUT`] bytes on a character boundary, with a note of its length.
 fn capped(text: String) -> String {
     if text.len() <= MAX_OUTPUT {
@@ -1962,6 +2035,25 @@ mod tests {
     /// A run of note N1 by agent "Fake", in a new thread, in the runs directory `dir`.
     fn create(dir: &Path, prompt: &str) -> Run {
         Run::create(dir, InThread::New, None, |_| Ok(opening(prompt))).unwrap()
+    }
+
+    /// The highest number a hand edit could leave is refused, not wrapped to `R0`, and the
+    /// file keeps it.
+    #[test]
+    fn no_run_is_numbered_past_the_last_number() {
+        let dir = crate::testing::TempDir::new("run-number-overflow");
+        fs::write(dir.path().join("active.lock"), u64::MAX.to_string()).unwrap();
+        let error = Run::create(dir.path(), InThread::New, None, |_| Ok(opening("p")))
+            .err()
+            .unwrap();
+        assert!(
+            matches!(&error, Error::WriteRun { source, .. } if source.kind() == io::ErrorKind::InvalidData),
+            "{error}"
+        );
+        assert_eq!(run_numbers(dir.path()).unwrap(), Vec::<u64>::new());
+        fs::write(dir.path().join("active.lock"), (u64::MAX - 1).to_string()).unwrap();
+        let run = create(dir.path(), "p");
+        assert_eq!(run.state().header.id, format!("R{}", u64::MAX));
     }
 
     #[test]
@@ -2434,6 +2526,70 @@ mod tests {
             "{problem}"
         );
         drop(fs::remove_dir_all(dir.parent().unwrap()));
+    }
+
+    /// An execute call whose output keeps growing records it until [`MAX_CALL_OUTPUT`], then
+    /// only its status, and its end with all of its output the log keeps.
+    #[test]
+    fn a_call_s_growing_output_is_recorded_to_a_bound_and_then_at_its_end() {
+        let temp = crate::testing::TempDir::new("run-growing-output");
+        let run = create(temp.path(), "p");
+        let root = temp.path();
+        let update = |json: serde_json::Value| {
+            let update: SessionUpdate = serde_json::from_value(json).unwrap();
+            run.record_event(Event::Update(update), None, None, root);
+        };
+        let text = |text: &str| serde_json::json!([{ "type": "content", "content": { "type": "text", "text": text } }]);
+        update(serde_json::json!({
+            "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run", "kind": "execute",
+        }));
+        let mut so_far = String::new();
+        for _ in 0..40 {
+            so_far.push_str(&"x".repeat(MAX_OUTPUT / 4));
+            update(serde_json::json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "t1", "content": text(&so_far),
+            }));
+        }
+        so_far.push_str("end");
+        update(serde_json::json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "t1", "content": text(&so_far),
+            "status": "completed",
+        }));
+        let state = run.state();
+        let sizes: Vec<usize> = state
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::ToolUpdate {
+                    output: Some(output),
+                    ..
+                } => Some(
+                    output
+                        .iter()
+                        .map(|o| serde_json::to_string(o).unwrap().len())
+                        .sum(),
+                ),
+                _ => None,
+            })
+            .collect();
+        let kept: usize = sizes.iter().sum();
+        assert!(
+            kept < MAX_CALL_OUTPUT + 2 * MAX_OUTPUT + 1024,
+            "{kept} bytes in {} updates",
+            sizes.len()
+        );
+        // Kept until the bound, so a call that streams is seen growing for a while.
+        assert!(sizes.len() > 16, "{sizes:?}");
+        let calls = state.tool_calls();
+        let [Output::Text { text }] = calls[0].1 else {
+            panic!("{:?}", calls[0].1);
+        };
+        assert!(text.contains("bytes in all"), "the end is the last, cut");
+        assert!(
+            text.contains(&format!("({} bytes", so_far.len())),
+            "{}",
+            &text[text.len() - 64..]
+        );
     }
 
     #[test]

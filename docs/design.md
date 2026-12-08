@@ -438,7 +438,9 @@ How the app reads what an agent writes, beyond the schema:
   as U+FFFD instead of failing the whole message, and bytes that are not UTF-8 read as U+FFFD
   too, which the run reports.
 - A tool update that repeats its call's output is logged without it, so a call streaming its
-  whole output with every update keeps one copy.
+  whole output with every update keeps one copy. Output that keeps growing is logged until the
+  call has logged 1 MiB of it in all; then its updates keep their status only, and the update
+  that ends the call logs its output whatever the total, so the call ends showing it.
 
 The app does not set a mode (`session/set_mode`): the agent's default applies. Requests the
 app does not serve (`fs/*`, `terminal/*`, anything newer) are answered "method not found",
@@ -1299,8 +1301,9 @@ engineer turns on one by one.
 - **Where pipelines are kept** is `<git dir>/postil/pipelines.json`, a pull request's diff
   beside it in `pipelines/<id>.diff`. Every active pipeline is kept, and the newest 200 that
   finished; older ones are dropped, from memory too, with their diffs as the file is saved
-  (their threads stay; their stages' run logs, which name no notes, go at the next sweep of
-  logs without notes, as a note is deleted). Two Postil processes on one repository share the file: a
+  (their run logs, which name no notes, go at the next sweep of logs without notes, as a note
+  is deleted, and with the first its thread, as any run's: its worktree is freed and its branch
+  deleted unless it holds work Postil did not commit, as `thread::forget` keeps). Two Postil processes on one repository share the file: a
   save, under its lock, keeps the pipelines the other process started, and its copy of those it
   runs. Of a pipeline both hold, this process's copy wins if it owns the pipeline, or if the
   file's copy is as this process last read or wrote it and the file's owner has quit (a
