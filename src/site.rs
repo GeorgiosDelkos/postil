@@ -481,9 +481,10 @@ pub(crate) struct Site {
     /// Serializes `process_autopilot_events` and `drain_pending_autopilot` across the Hub's
     /// sync threads and the page's workers, so the global and per-repo caps cannot be raced.
     /// Held across a launch, which may fetch a pull request with `gh` and open a worktree:
-    /// counting and launching must be one step, and a launch is rare. The cost accepted: a
-    /// pause from the page waits for a launch under way to finish. Closing the window does not
-    /// ([`Site::shutdown`]).
+    /// counting and launching must be one step, and a launch is rare. A pause from the page
+    /// does not wait for it: each launch reads the pause just before it starts, so one under
+    /// way finishes and the rest of its batch is queued. Closing the window does not wait
+    /// either ([`Site::shutdown`]).
     autopilot_lock: Mutex<()>,
     /// Set by [`Site::shutdown`]: the background services then start nothing more.
     closing: AtomicBool,
@@ -1433,9 +1434,13 @@ impl Site {
         if self.is_closing() {
             return;
         }
-        // Paused, what a rule would launch is queued, to be checked again and launched once
-        // Autopilot is resumed (`drain_pending_autopilot`), not lost.
-        let paused = self.autopilot.is_paused();
+        // Read again: asking gh, and waiting for the lock, may have taken long enough for a
+        // rule to be turned off.
+        let settings = self.current_settings();
+        let ap = settings.autopilot();
+        if !ap.enabled {
+            return;
+        }
         let max_concurrent = usize::from(ap.max_concurrent_pipelines.clamp(1, 4));
         let (mut total_active, mut active_repos) = self.active_pipeline_counts();
         let mut changed = false;
@@ -1485,7 +1490,10 @@ impl Site {
                     self.autopilot.enqueue_pending(item.clone(), plan);
                     changed = true;
                 }
-                RuleMatch::Launch(plan) if paused => {
+                // Paused, even while this batch launched, what a rule would launch is queued, to
+                // be checked again and launched once Autopilot is resumed
+                // (`drain_pending_autopilot`), not lost.
+                RuleMatch::Launch(plan) if self.autopilot.is_paused() => {
                     self.autopilot.enqueue_pending(item.clone(), plan);
                     changed = true;
                 }
@@ -1567,32 +1575,13 @@ impl Site {
                     },
                 );
             };
-            let item = if !self.hub.is_monitored(&entry.item.repo_path) {
-                drop_plan("Dropped: the repository is no longer monitored");
-                changed = true;
-                continue;
-            } else if self.hub.has_snapshot(&entry.item.repo_path) {
-                match self
-                    .hub
-                    .find_item(&entry.item.repo_path, entry.item.kind, entry.item.number)
-                {
-                    Some(now) if autopilot::pending_still_applies(&entry, &now, ap) => now,
-                    // Missing only because a full list (the newest 101) left it out: it may be
-                    // open still, so it goes as it was when deferred, as with no snapshot.
-                    None if self
-                        .hub
-                        .may_be_past_the_end(&entry.item.repo_path, &entry.item) =>
-                    {
-                        entry.item.clone()
-                    }
-                    _ => {
-                        drop_plan("Dropped: the item is gone or no longer calls for this");
-                        changed = true;
-                        continue;
-                    }
+            let item = match self.pending_item_now(&entry, ap) {
+                Ok(item) => item,
+                Err(detail) => {
+                    drop_plan(detail);
+                    changed = true;
+                    continue;
                 }
-            } else {
-                entry.item.clone()
             };
             // A CI fix queued until the signed-in user was known: asked again (at most every
             // few minutes, `cached_gh_user`), and queued again while it is still not.
@@ -1614,6 +1603,11 @@ impl Site {
                     }
                 }
             }
+            // Paused while this drain launched: the rest waits for the resume.
+            if self.autopilot.is_paused() {
+                self.autopilot.enqueue_pending(item, entry.plan);
+                continue;
+            }
             if self.try_launch_autopilot(
                 &item,
                 &entry.plan,
@@ -1629,6 +1623,40 @@ impl Site {
             (self.notify)();
         }
         self.autopilot.has_pending()
+    }
+
+    /// The item a queued plan `entry` launches on: as the Hub holds it now, or as it was queued
+    /// when the Hub cannot say (no snapshot yet, or a full list left it out); or why the plan is
+    /// dropped: its repository is no longer monitored, or its item is gone or no longer calls
+    /// for it ([`autopilot::pending_still_applies`]: its rule turned off, a label to ignore).
+    fn pending_item_now(
+        &self,
+        entry: &autopilot::PendingAutopilot,
+        ap: &crate::settings::AutopilotSettings,
+    ) -> std::result::Result<crate::hub::HubItem, &'static str> {
+        let queued = &entry.item;
+        if !self.hub.is_monitored(&queued.repo_path) {
+            return Err("Dropped: the repository is no longer monitored");
+        }
+        let now = if self.hub.has_snapshot(&queued.repo_path) {
+            match self
+                .hub
+                .find_item(&queued.repo_path, queued.kind, queued.number)
+            {
+                Some(now) => now,
+                // Missing only because a full list (the newest 101) left it out: it may be
+                // open still, so it goes as it was when deferred, as with no snapshot.
+                None if self.hub.may_be_past_the_end(&queued.repo_path, queued) => queued.clone(),
+                None => return Err("Dropped: the item is gone or no longer calls for this"),
+            }
+        } else {
+            queued.clone()
+        };
+        if autopilot::pending_still_applies(entry, &now, ap) {
+            Ok(now)
+        } else {
+            Err("Dropped: the item is gone or no longer calls for this")
+        }
     }
 
     fn autopilot_quota_block(

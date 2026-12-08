@@ -427,7 +427,20 @@ export function freshAgent(turn) {
 // built again only when this changes, so while the agent writes its step cards, Changes and
 // Review keep their clicks and its follow-up box keeps the focus.
 export function threadKey(thread) {
-  return JSON.stringify(thread.map(turnShown));
+  return JSON.stringify(thread.map(shownOnce));
+}
+
+// A turn no longer live never changes, and is the same object while the store holds it: its
+// part of the key is worked out once, not again for each chunk a later turn streams.
+const endedShown = new WeakMap();
+function shownOnce(turn) {
+  if (isLive(turn)) return turnShown(turn);
+  let shown = endedShown.get(turn);
+  if (shown === undefined) {
+    shown = turnShown(turn);
+    endedShown.set(turn, shown);
+  }
+  return shown;
 }
 
 function turnShown(turn) {

@@ -4334,6 +4334,43 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
         );
     }
 
+    /// Another window listed the repository and synced it since: its cache counts, and the
+    /// first sync here raises events for what changed after it.
+    #[test]
+    fn a_repository_another_window_listed_and_synced_trusts_that_cache() {
+        let fake = Fake::new("hub-synced-elsewhere");
+        fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
+        fake.answer("issues", &issues(&[2]), "", 0);
+        fake.answer("prs", "[]", "", 0);
+        let repo = Repo::open(Path::new(&fake.repo)).unwrap();
+        let key = canonical_or_raw(&fake.repo);
+        let old = evaluate_issue(
+            &key,
+            "r",
+            serde_json::from_value(serde_json::json!({
+                "number": 1,
+                "title": "Issue 1",
+                "url": "https://github.com/o/r/issues/1",
+            }))
+            .unwrap(),
+            Vec::new(),
+            &[],
+        );
+        save_repo_cache(&repo, now_secs(), &[old], None);
+        lock(&fake.hub.inner).repos.push(MonitoredRepo {
+            path: key,
+            selected: true,
+            added_at: 100,
+        });
+
+        fake.hub.add_repo(Path::new(&fake.repo), false).unwrap();
+        synced(&fake);
+        assert!(
+            fake.events.try_recv().is_ok(),
+            "#1 closed and #2 opened since that sync"
+        );
+    }
+
     /// At a start, a repository's cache from before it was last added is shown, but not
     /// counted as synced: its first sync raises no events for all that changed since. One from
     /// after it is.
@@ -4692,11 +4729,12 @@ esac"#,
         };
         assert!(draft(5) && draft(6));
 
+        // Only the one named, by number, though an earlier draft is listed first.
+        fake.hub.mark_ready(&fake.repo, "6");
+        assert!(draft(5) && !draft(6));
         fake.hub
             .mark_ready(&fake.repo, "https://github.com/o/r/pull/5");
-        assert!(!draft(5) && draft(6));
-        fake.hub.mark_ready(&fake.repo, "6");
-        assert!(!draft(6));
+        assert!(!draft(5));
         let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
         assert!(cached.items.iter().all(|item| !item.is_draft));
     }

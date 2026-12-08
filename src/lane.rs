@@ -502,7 +502,6 @@ pub(crate) struct TaskContext {
     pub(crate) diff: Option<String>,
 }
 
-/// Builds the Stage 1 (`Plan`) prompt for Hard Lane issue implementation (read-only).
 /// Writes what the server found of the CI failure a run fixes (`PipelineRun::ci_context`,
 /// fenced as data by whoever made it) under a heading of its own: the repository's text, never
 /// given as the engineer's.
@@ -519,7 +518,8 @@ fn write_ci_context(text: &mut String, ci_context: Option<&str>) {
     }
 }
 
-/// Builds the Plan prompt; `ci_context` is the CI failure a writable PR run is to fix.
+/// Builds the Stage 1 (`Plan`) prompt, read-only; `ci_context` is the CI failure a writable PR
+/// run is to fix.
 pub(crate) fn plan_prompt(
     task: &TaskContext,
     memories: &MemoryBlock,

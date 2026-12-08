@@ -409,7 +409,8 @@ export function reviewsView({
     });
     ui.selected = resolveSelection(filtered, data);
 
-    renderListPane(data, filtered);
+    // A card drawn again keeps the focus it had (Enter on it redraws the list).
+    keepFocus(viewEl, () => renderListPane(data, filtered));
     keepFocus(viewEl, () => renderDetailPane(data));
   }
 
@@ -594,6 +595,7 @@ export function reviewsView({
     const selected = ui.selected?.kind === "pr" && ui.selected.id === pr.id;
     const card = el("button", `runs-card${selected ? " selected" : ""}`);
     card.type = "button";
+    card.dataset.focusKey = `card:pr:${pr.id}`;
     const top = el("div", "runs-card-top");
     const left = el("span", "runs-card-id-group");
     left.append(
@@ -619,6 +621,7 @@ export function reviewsView({
     const selected = ui.selected?.kind === "agent" && ui.selected.id === item.id;
     const card = el("button", `runs-card${selected ? " selected" : ""}`);
     card.type = "button";
+    card.dataset.focusKey = `card:agent:${item.id}`;
     const top = el("div", "runs-card-top");
     const left = el("span", "runs-card-id-group");
     left.append(
@@ -658,6 +661,7 @@ export function reviewsView({
     const row = el("div", `reviews-note-row${selected ? " selected" : ""}`);
     const btn = el("button", `runs-card reviews-note-card${selected ? " selected" : ""}`);
     btn.type = "button";
+    btn.dataset.focusKey = `card:note:${note.id}`;
     const top = el("div", "runs-card-top");
     const left = el("span", "runs-card-id-group");
     const said = card.outdated ? `${card.status.label} · outdated` : card.status.label;
@@ -1148,6 +1152,8 @@ export function reviewsView({
         draftsLoaded: false,
         // `{ pipeline, path, line, side, text }`: shown only on that review's diff.
         composer: null,
+        // The last save of `draftComments` asked (`persistPrDraftComments`): the next waits.
+        saving: Promise.resolve(),
       };
       ui.prDiffs.set(number, st);
     }
@@ -1245,17 +1251,24 @@ export function reviewsView({
     }).catch(() => {});
   }
 
-  async function persistPrDraftComments(number, comments) {
+  function persistPrDraftComments(number, comments) {
     const st = prDiffStateFor(number);
     st.draftComments = comments;
     ui.detailDigest = null;
     render();
+    // One save at a time, each of the comments as they are when it is sent: two quick changes
+    // saved at once could land in either order, and the older list be kept.
+    st.saving = st.saving.then(() => saveDraftComments(number, st));
+    return st.saving;
+  }
+
+  async function saveDraftComments(number, st) {
     // The comments stay in memory either way, and Submit sends them; what a failed save
     // loses is the draft across a restart, so the engineer hears of it.
     try {
       const response = await fetch("api/pr/draft-comments", {
         method: "POST",
-        body: JSON.stringify({ number, comments }),
+        body: JSON.stringify({ number, comments: st.draftComments }),
       });
       if (!response.ok) throw new Error((await response.text()) || `HTTP ${response.status}`);
     } catch (error) {
@@ -1520,6 +1533,7 @@ export function reviewsView({
             const comp = el("div", "reviews-pr-diff-composer");
             const area = el("textarea", "field");
             area.rows = 2;
+            area.dataset.focusKey = `diff-comment:${pr.id}:${file.path}:${lineNum}:${side}`;
             area.placeholder = `Comment on ${file.path}:${lineNum} (${side})…`;
             area.value = diffState.composer.text;
             area.addEventListener("input", () => {
@@ -1709,6 +1723,7 @@ export function reviewsView({
         if (draft.editingFinding === f.id) {
           const area = el("textarea", "field");
           area.rows = 3;
+          area.dataset.focusKey = `finding-edit:${pr.id}:${f.id}`;
           area.value = currentText;
           area.addEventListener("input", () => {
             draft.edits.set(f.id, area.value);

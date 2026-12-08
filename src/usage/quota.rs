@@ -1,7 +1,8 @@
 //! On-demand background probes for live provider account quotas and rate-limit windows.
 //!
 //! Each probe runs on a short-lived thread; every subprocess it starts has a hard timeout,
-//! and its process group is killed when done, matching `agents::Scanner`. Results are cached
+//! and its process group is killed once its output ends or at the timeout, matching
+//! `agents::Scanner` (`run_timed`). Results are cached
 //! briefly in memory so reopening the Usage dialog does not spam provider endpoints, and
 //! nothing runs while the dialog is closed. Secrets (OAuth tokens) are piped to
 //! `/usr/bin/curl` over stdin (`--config -`), never passed in process arguments.
@@ -43,6 +44,10 @@ const ERROR_CACHE_TTL: Duration = Duration::from_secs(60);
 /// the page's polls keep it current while it shows, and numbers from a page hidden since are
 /// not trusted.
 const GATE_MAX_AGE: Duration = Duration::from_mins(15);
+
+/// How far ahead of the clock a report's time may be and still be trusted by the gate: a step
+/// back that small (an NTP correction) is not a clock gone back. Arbitrary.
+const CLOCK_SKEW: Duration = Duration::from_mins(1);
 
 /// Minimum cooldown after a provider returns HTTP 429 (rate-limited).
 const RATE_LIMIT_CACHE_TTL: Duration = Duration::from_mins(5);
@@ -294,9 +299,12 @@ impl QuotaPoller {
                 entry.last_ok.as_ref()
             };
             let Some(report) = report.filter(|report| {
-                report
-                    .fetched_at
-                    .is_some_and(|at| now.saturating_sub(at) <= GATE_MAX_AGE.as_secs())
+                // One fetched "later" than now was read before the clock went back: how old it is
+                // is unknown, so it is not trusted, past a minute's skew.
+                report.fetched_at.is_some_and(|at| {
+                    at <= now.saturating_add(CLOCK_SKEW.as_secs())
+                        && now.saturating_sub(at) <= GATE_MAX_AGE.as_secs()
+                })
             }) else {
                 continue;
             };
@@ -903,12 +911,12 @@ fn refresh_claude_credentials(creds: &mut ClaudeCredentials) -> Result<(), Refre
                     "Could not refresh Claude session (unreadable OAuth reply)".to_owned(),
                 )
             })?;
-            let replaced = creds.refresh_token.clone();
+            let mut unsaved = lock(unsaved_sign_in());
+            let replaced = stored_token(unsaved.as_ref(), creds);
             apply_claude_refresh(creds, &refreshed);
             // Written back so Claude Code and later probes share the rotated refresh token. The
             // old one is spent: when the write fails, the new sign-in is kept here until it is
             // saved, or the next probe would refresh with a token the server has revoked.
-            let mut unsaved = lock(unsaved_sign_in());
             *unsaved = persist_claude_credentials(creds)
                 .is_err()
                 .then(|| replaced.map(|replaced| (replaced, creds.clone())))
@@ -1024,6 +1032,22 @@ fn persist_claude_credentials(creds: &ClaudeCredentials) -> Result<(), String> {
 fn unsaved_sign_in() -> &'static Mutex<Option<(String, ClaudeCredentials)>> {
     static UNSAVED: Mutex<Option<(String, ClaudeCredentials)>> = Mutex::new(None);
     &UNSAVED
+}
+
+/// The refresh token the store holds for `creds` about to be refreshed: their own, unless they
+/// are the unsaved sign-in, taken up in place of what the store holds, which is then the token
+/// that one replaced. Kept as the token a new unsaved sign-in replaced, so a second refresh
+/// whose write fails too is still taken up ([`take_up_unsaved_sign_in`]).
+fn stored_token(
+    unsaved: Option<&(String, ClaudeCredentials)>,
+    creds: &ClaudeCredentials,
+) -> Option<String> {
+    match unsaved {
+        Some((replaced, held)) if held.refresh_token == creds.refresh_token => {
+            Some(replaced.clone())
+        }
+        _ => creds.refresh_token.clone(),
+    }
 }
 
 /// Takes the refreshed sign-in in `unsaved` in place of `creds`, read from the store, when the
@@ -2373,6 +2397,10 @@ fn run_timed(
             let read_result = child.stdout.take().map_or(Ok(0), |out| {
                 out.take(MAX_PROBE_STDOUT_BYTES).read_to_end(&mut stdout)
             });
+            // What it left running in its group goes too, before it is reaped (so its pid, the
+            // group's id, cannot have been reused). A helper that holds the output open is only
+            // reached at the timeout.
+            agents::kill_group(pid);
             let result = read_result.and_then(|_| {
                 child.wait().map(|status| Output {
                     status,
@@ -3049,6 +3077,37 @@ mod tests {
     }
 
     #[test]
+    fn a_second_refresh_of_an_unsaved_sign_in_is_kept_for_the_token_the_store_still_holds() {
+        let creds = |refresh: &str| ClaudeCredentials {
+            access_token: format!("at-{refresh}"),
+            refresh_token: Some(refresh.to_owned()),
+            expires_at_ms: None,
+            plan: None,
+            raw_json: Value::Null,
+            source: ClaudeCredentialSource::File(PathBuf::from("/nowhere")),
+        };
+        // The store holds rt0; rt1 replaced it and was not saved.
+        let slot = ("rt0".to_owned(), creds("rt1"));
+        // Taken up, rt1 is refreshed again: the store still holds rt0, not rt1.
+        assert_eq!(
+            stored_token(Some(&slot), &creds("rt1")).as_deref(),
+            Some("rt0")
+        );
+        // A sign-in read from the store replaces its own token.
+        assert_eq!(
+            stored_token(Some(&slot), &creds("rt0")).as_deref(),
+            Some("rt0")
+        );
+        assert_eq!(stored_token(None, &creds("rt5")).as_deref(), Some("rt5"));
+
+        // So the next probe, reading rt0 from the store, takes up rt2.
+        let mut slot = Some(("rt0".to_owned(), creds("rt2")));
+        let mut held = creds("rt0");
+        assert!(take_up_unsaved_sign_in(&mut slot, &mut held, |_| true));
+        assert_eq!(held.access_token, "at-rt2");
+    }
+
+    #[test]
     fn a_refresh_takes_a_sign_in_someone_else_refreshed_instead_of_spending_the_old_token() {
         let creds =
             |refresh: Option<&str>, access: &str, expires_at_ms: Option<u64>| ClaudeCredentials {
@@ -3595,6 +3654,30 @@ mod tests {
             !quoted.contains(['\n', '\r']),
             "a newline would start a new option"
         );
+    }
+
+    #[test]
+    fn a_probe_s_helper_left_in_its_group_ends_with_it() {
+        let output = run_timed(
+            Command::new("/bin/sh").args(["-c", "/bin/sleep 30 >/dev/null 2>&1 & echo $!"]),
+            None,
+            PROBE_TIMEOUT,
+        )
+        .unwrap();
+        let pid = String::from_utf8(output.stdout).unwrap();
+        let alive = || {
+            Command::new("/bin/kill")
+                .args(["-0", pid.trim()])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while alive() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(), "the helper {} still runs", pid.trim());
     }
 
     #[test]
@@ -4235,6 +4318,14 @@ mod tests {
                 .is_some()
         );
         assert_eq!(poller.max_used_percent_at(&["Claude"], 901 + limit), None);
+        // Fetched ten minutes "later" than now: the clock went back, and its age is unknown.
+        assert_eq!(poller.max_used_percent_at(&["Claude"], 900 - 600), None);
+        let skew = CLOCK_SKEW.as_secs();
+        assert!(
+            poller
+                .max_used_percent_at(&["Claude"], 900 - skew)
+                .is_some()
+        );
 
         // The gate reads as of now: a reading just fetched counts.
         let fresh = QuotaPoller::new(|_, _| QuotaReport {

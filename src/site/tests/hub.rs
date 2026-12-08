@@ -741,6 +741,7 @@ fn a_ci_fix_waits_while_the_signed_in_user_is_unknown_and_is_skipped_once_it_is_
     pr.url = "https://github.com/org/bg-b/pull/7".to_owned();
     pr.head_oid = Some("abc123".to_owned());
     pr.checks_state = Some("failing".to_owned());
+    pr.settled_checks = crate::hub::SettledChecks::of(Some("failing"), pr.head_oid.as_ref());
     pr.author = "alice".to_owned();
     site.hub.seed_snapshot(&path, vec![pr.clone()]);
     let mut failed = sample_opened_event("ev-ci", &pr);
@@ -816,7 +817,7 @@ fn a_queued_plan_whose_item_is_past_the_end_of_a_full_list_still_launches() {
     repo.write("a.txt", "a\n");
     repo.commit();
     let (site, _nudges) = run_site(&repo, "writes");
-    enable_autopilot(&site, &[]);
+    enable_autopilot(&site, &["wontfix"]);
     let path = repo.root.to_string_lossy().into_owned();
     // The Hub's list is full, and newer than the queued issue: it may be open past its end.
     let listed: Vec<_> = (0..=crate::github::LIST_LIMIT as u64)
@@ -835,16 +836,30 @@ fn a_queued_plan_whose_item_is_past_the_end_of_a_full_list_still_launches() {
         human_gate: false,
         reason: "queued".to_owned(),
     };
-    site.autopilot.enqueue_pending(queued, plan);
+    site.autopilot.enqueue_pending(queued, plan.clone());
+    // One past the end too, queued with a label to ignore: its rule passes it over still.
+    let mut ignored = sample_auto_issue(&path, 501, "Fix typo in footer");
+    ignored.labels.push("wontfix".to_owned());
+    site.autopilot.enqueue_pending(ignored, plan);
     site.drain_pending_autopilot();
     let view = get_json(&site, AUTOPILOT);
-    assert!(
+    let outcome = |number: u64| {
         view["entries"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|e| e["number"] == 500 && e["outcome"] == "launched"),
+            .find(|e| e["number"] == number)
+            .map(|e| e["outcome"].clone())
+    };
+    assert_eq!(
+        outcome(500),
+        Some(serde_json::json!("launched")),
         "launched, not dropped as gone: {view}"
+    );
+    assert_eq!(
+        outcome(501),
+        Some(serde_json::json!("droppedPending")),
+        "{view}"
     );
     let runner = site.runner_for_repo(&repo.root).unwrap();
     wait_until_completed(&runner, 500);
