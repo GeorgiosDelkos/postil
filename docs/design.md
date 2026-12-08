@@ -1221,14 +1221,17 @@ engineer turns on one by one.
   items were found on (`--hostname`, which `gh api` needs for GitHub Enterprise, and so does
   the signed-in user that the CI-fix rule asks for), the newest item's should they name two; a
   repository with no item yet has no check, only full fetches. Checks that wait only on a
-  deployment's approval, which can take days, are left to the next full fetch as drafts are.
+  deployment's approval, which can take days, are left to the next full fetch as drafts are,
+  and so are checks still pending on a pull request untouched for an hour (a run queued for
+  a runner that is offline).
   Each list holds the newest 100 open issues and the newest 100 open pull requests; an older one
   past the end of a full list is neither closed nor opened by it. One more is asked for, so a
-  repository with exactly 100 has a whole list, and the one that closes is closed. An issue created here and not
-  listed yet does not count toward a list's length.
+  repository with exactly 100 has a whole list, and the one that closes is closed. An issue
+  created here and not listed yet does not count toward a list's length.
   A failed sync keeps the last snapshot, says why, and waits 2, 4, 8, then 15 minutes before
   the next try. A clock moved back counts the repository as due rather than stalling it. An
-  issue created from the Hub shows at once, and is kept in the list until a full fetch lists
+  issue created from the Hub raises no event, as the engineer made it, so no Autopilot rule
+  takes it up. It shows at once, and is kept in the list until a full fetch lists
   it, or for 5 minutes: a sync already under way, or GitHub's list lagging behind, would drop
   it otherwise (a clock set back since it was made ends that wait). Left out past that, it is
   taken as closed. A repository removed after it was picked for a sync is not synced.

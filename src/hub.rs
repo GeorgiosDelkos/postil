@@ -369,7 +369,9 @@ impl RepoSyncState {
     /// report (checks still running, mergeability GitHub has not computed yet). A draft marked
     /// ready is not reported either, and is left to the next full fetch: drafts can stay drafts
     /// for weeks, and holding the shortcut off for them would hold it off for good. So, for the
-    /// same reason, are checks that wait only on a deployment's approval.
+    /// same reason, are checks that wait only on a deployment's approval, and checks still
+    /// pending on a pull request untouched for [`STALE_PENDING_SECS`] (a run queued for a
+    /// runner that is offline): the full fetch sees them end within [`FULL_REFRESH_SECS`].
     fn etag_shortcut_allowed(&self, now: u64) -> bool {
         let fresh = self
             .last_full_fetch
@@ -378,10 +380,22 @@ impl RepoSyncState {
             && !self.items.iter().any(|item| {
                 item.kind == WorkKind::PullRequest
                     && ((item.checks_state.as_deref() == Some("pending")
-                        && !awaits_only_approval(item))
+                        && !awaits_only_approval(item)
+                        && !untouched_for(item, STALE_PENDING_SECS, now))
                         || item.mergeable.as_deref() == Some("UNKNOWN"))
             })
     }
+}
+
+/// How long a pull request's checks may stay pending, with nothing else about it changing,
+/// before the Hub stops holding the events shortcut off for them.
+const STALE_PENDING_SECS: u64 = 3600;
+
+/// Whether `item` was last updated on GitHub at least `secs` before `now`. Not when its time
+/// cannot be read, or is ahead of `now`.
+fn untouched_for(item: &HubItem, secs: u64, now: u64) -> bool {
+    crate::usage::quota::parse_rfc3339_secs(&item.updated_at)
+        .is_some_and(|updated| updated <= now && now - updated >= secs)
 }
 
 /// Whether every check of `item` that has not finished waits on someone's approval
@@ -2808,6 +2822,18 @@ mod tests {
         assert!(!state.etag_shortcut_allowed(now));
         state.items = vec![pr("passing", "UNKNOWN")];
         assert!(!state.etag_shortcut_allowed(now));
+        // Pending on a pull request untouched for an hour: a run stuck in a queue, left to the
+        // next full fetch. Touched within it, or at a time ahead of now, it still holds it off.
+        let mut stuck = pr("pending", "MERGEABLE");
+        for (updated, allowed) in [
+            ("1970-01-02T02:46:40Z", true),
+            ("1970-01-02T02:46:41Z", false),
+            ("1970-01-02T04:00:00Z", false),
+        ] {
+            stuck.updated_at = updated.to_owned();
+            state.items = vec![stuck.clone()];
+            assert_eq!(state.etag_shortcut_allowed(now), allowed, "{updated}");
+        }
         // Checks that wait only on a deployment's approval may wait for days: left to the next
         // full fetch, as a draft is. One still running beside them is not.
         let check = |status: &str| github::GhCheck {
