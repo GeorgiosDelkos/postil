@@ -338,10 +338,7 @@ fn read_replies(stdout: impl Read, replies: &SyncSender<Reply>) {
                 _ => continue,
             }
         };
-        // One long reply does not keep its buffer for the server's life.
-        if line.capacity() > 1 << 20 {
-            line = Vec::new();
-        }
+        release_if_large(&mut line);
         if replies.send(reply).is_err() {
             return;
         }
@@ -350,6 +347,17 @@ fn read_replies(stdout: impl Read, replies: &SyncSender<Reply>) {
 
 /// Keeps the last [`STDERR_TAIL`] bytes of `stderr` in `tail`. Reading also keeps the server
 /// from blocking on a full pipe.
+/// The most a line buffer keeps between replies, in bytes. Arbitrary: far above a recall's.
+const KEPT_BUFFER: usize = 1 << 20;
+
+/// Frees `line`'s buffer when a long reply grew it past [`KEPT_BUFFER`]: one long reply does
+/// not keep it for the server's life.
+fn release_if_large(line: &mut Vec<u8>) {
+    if line.capacity() > KEPT_BUFFER {
+        *line = Vec::new();
+    }
+}
+
 fn keep_tail(mut stderr: impl Read, tail: &Mutex<Vec<u8>>) {
     let mut buffer = [0; 4096];
     loop {
@@ -586,6 +594,9 @@ mod tests {
         output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n");
         output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n");
         output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"result\":{}}\n");
+        // A number that is no request's id names none, and is no answer to the one waiting.
+        output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":-1,\"result\":{}}\n");
+        output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":1.5,\"result\":{}}\n");
         output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":null,\"result\":{}}\n");
         output.extend_from_slice(
             b"{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"parse error\"}}\n",
@@ -595,8 +606,10 @@ mod tests {
             b' ',
         );
         output.extend_from_slice(b"\n{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"a\":1}}\n");
+        // The last line, which the output's end ends instead of a line break, is still read.
+        output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":2}");
         let replies = replies_to(&output);
-        assert_eq!(replies.len(), 3, "{replies:?}");
+        assert_eq!(replies.len(), 4, "{replies:?}");
         assert!(
             matches!(&replies[0], Reply { id: None, result: Err(CallError::Refused(m)) } if m == "parse error"),
             "{replies:?}"
@@ -609,5 +622,41 @@ mod tests {
             matches!(&replies[2], Reply { id: Some(7), result: Ok(v) } if v["a"] == 1),
             "{replies:?}"
         );
+        assert!(
+            matches!(&replies[3], Reply { id: Some(8), result: Ok(v) } if *v == 2),
+            "{replies:?}"
+        );
+    }
+
+    #[test]
+    fn a_long_reply_s_buffer_is_freed_and_an_ordinary_one_kept() {
+        for (capacity, kept) in [(KEPT_BUFFER + 1, false), (KEPT_BUFFER, true), (64, true)] {
+            let mut line = Vec::with_capacity(capacity);
+            let had = line.capacity();
+            release_if_large(&mut line);
+            assert_eq!(line.capacity() == had, kept, "{capacity}");
+        }
+    }
+
+    /// A server that answers each request first with a reply to another id, then its own.
+    #[test]
+    fn a_reply_to_another_request_is_not_taken_for_this_one_s() {
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            r#"while read -r line; do
+                 id=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+                 printf '{"jsonrpc":"2.0","id":%s,"result":"stale"}\n' "$((id + 100))"
+                 printf '{"jsonrpc":"2.0","id":%s,"result":"mine"}\n' "$id"
+               done"#,
+        ]);
+        let mut server = Server::spawn(command).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        for _ in 0..2 {
+            let answer = server
+                .request("ping", &serde_json::json!({}), deadline)
+                .unwrap();
+            assert_eq!(answer, "mine");
+        }
     }
 }
