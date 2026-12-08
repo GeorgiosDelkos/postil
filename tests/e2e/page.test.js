@@ -607,8 +607,19 @@ test("the run's dialog shows its branch, and Apply ends the thread once the run 
 
   await api("api/run/cancel", { method: "POST", body: JSON.stringify({ run: "R1" }) });
   await page.locator("#run-header .stop").waitFor({ state: "detached" });
-  await detail.getByRole("button", { name: "Apply", disabled: false }).click();
-  await detail.locator(".run-thread-state").filter({ hasText: "Applied" }).waitFor();
+  // A wait that fails says what the dialog drew and what the server holds: it failed on CI
+  // only, and twice in ways that would not show again here.
+  const explained = (wait) =>
+    wait.catch(async (error) => {
+      const thread = await api("api/thread?id=R1").catch((why) => String(why));
+      const run = await api("api/run?id=R1").catch((why) => String(why));
+      t.diagnostic(`thread: ${JSON.stringify(thread)}`);
+      t.diagnostic(`run: ${run?.status ?? run}`);
+      t.diagnostic(`dialog: ${(await detail.innerHTML().catch(() => "")).slice(0, 2000)}`);
+      throw error;
+    });
+  await explained(detail.getByRole("button", { name: "Apply", disabled: false }).click());
+  await explained(detail.locator(".run-thread-state").filter({ hasText: "Applied" }).waitFor());
   const thread = await api("api/thread?id=R1");
   assert.equal(thread.state, "applied");
 });
