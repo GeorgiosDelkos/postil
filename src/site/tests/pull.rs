@@ -692,6 +692,43 @@ fn a_merge_that_would_clean_up_commits_its_pull_request_lacks_is_refused_until_t
     );
 }
 
+/// An evicted thread's branch keeps the commits the engineer made past its tip: Push sends
+/// them, and records the commit it sent, which a merge then names as the head.
+#[test]
+fn push_of_an_evicted_thread_records_the_commit_it_sent() {
+    let (_repo, site, nudges, _gh, bare) = published("pull-push-evicted");
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    let opened = settled(&site, &nudges, "R1");
+    let branch = opened["branch"].as_str().unwrap().to_owned();
+    let worktree = PathBuf::from(opened["path"].as_str().unwrap());
+    fs::write(worktree.join("more.txt"), "more\n").unwrap();
+    git_out(&worktree, &["add", "more.txt"]);
+    git_out(&worktree, &["commit", "--quiet", "-m", "More"]);
+    let mine = git_out(&worktree, &["rev-parse", "HEAD"]);
+
+    // Another thread takes the only worktree there is room for.
+    site.runner().unwrap().set_test_disk(crate::run::TestDisk {
+        max_worktrees: Some(1),
+        ..crate::run::TestDisk::default()
+    });
+    sent(&site, &nudges, "two");
+    assert_eq!(settled(&site, &nudges, "R1")["state"], "evicted");
+
+    let (status, body) = ask(&site, "pr/push", "R1");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let record = settled(&site, &nudges, "R1");
+    assert_eq!(
+        record["pullRequest"]["lastPushed"],
+        mine.as_str(),
+        "{record}"
+    );
+    assert_eq!(
+        git_out(&bare, &["rev-parse", &format!("refs/heads/{branch}")]),
+        mine
+    );
+}
+
 #[test]
 fn opening_records_the_commit_it_pushed_past_the_thread_s_tip() {
     let (_repo, site, nudges, _gh, bare) = published("pull-open-past-tip");

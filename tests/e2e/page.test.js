@@ -183,6 +183,52 @@ test("a question's field in the Runs view keeps the focus when the detail is dra
   assert.equal(await why.inputValue(), "it is late");
 });
 
+test("a stage's run that cannot be read opens as why, not as the run shown before", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  await startRun(page, api, [await addNote(api, "One.")]);
+  // R1's dialog, drawn and closed.
+  await page.locator("#run .run-entry").first().click();
+  const detail = page.locator("#run-detail");
+  await detail.locator("#run-detail-title", { hasText: "R1" }).waitFor();
+  await detail.getByRole("button", { name: "Close" }).click();
+  await detail.waitFor({ state: "hidden" });
+
+  const pipeline = {
+    id: "R78",
+    lane: "easy",
+    kind: "issue",
+    number: 9,
+    title: "Tidy the slot lock",
+    humanGate: false,
+    useMemory: false,
+    status: "failed",
+    currentStage: 0,
+    stages: [
+      {
+        kind: "implement",
+        label: "Implementer",
+        agent: "Fake",
+        status: "failed",
+        runId: "R77",
+        index: 0,
+      },
+    ],
+    createdAt: 1,
+  };
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [pipeline] }));
+  await page.route(/api\/run\?id=R77$/, (route) =>
+    route.fulfill({ status: 404, body: "no run R77" }),
+  );
+  await page.evaluate(() => window.postil.runChanged());
+  await page.locator("#toggle-runs").click();
+  const view = page.locator("#runs-view");
+  await view.locator('[data-focus-key="card:pipeline:R78"]').click();
+  await view.locator(".runs-stage-card", { hasText: "R77" }).click();
+  await detail.getByText("no run R77").waitFor();
+  assert.equal(await detail.locator("#run-detail-title").textContent(), "R77");
+  assert.equal(await detail.getByText("One.").count(), 0, "not R1's");
+});
+
 test("the note dialog keeps its scroll and its two-click Delete while its run streams (JS2)", async (t) => {
   const { page, api } = await openProject(t);
   // Long enough that the dialog's body scrolls.
@@ -581,8 +627,16 @@ test("a note's remark on the code follows an edit and a delete of the note (JS18
   const dialog = page.locator("#note-dialog");
   await dialog.getByRole("button", { name: "Edit" }).click();
   await dialog.locator("textarea").fill("Second.");
+  // Escape keeps a changed text, and says to save or cancel it.
+  await dialog.locator("textarea").press("Escape");
+  await dialog.getByText("Save or cancel this edit before leaving it.").waitFor();
+  assert.equal(await dialog.locator("textarea").inputValue(), "Second.");
   await dialog.getByRole("button", { name: /Save/ }).click();
   await chip.filter({ hasText: "N1 · Second." }).waitFor();
+  // An unchanged one it leaves.
+  await dialog.getByRole("button", { name: "Edit" }).click();
+  await dialog.locator("textarea").press("Escape");
+  await dialog.locator("textarea").waitFor({ state: "detached" });
   assert.equal(await chip.count(), 1);
 
   await dialog.getByRole("button", { name: "Delete note" }).click();
@@ -607,6 +661,15 @@ test("Up and Down in the file filter move the highlight, and Enter opens that fi
   assert.deepEqual(await highlighted(), ["src/c.rs"], "the last stays highlighted");
   await filter.press("ArrowUp");
   assert.deepEqual(await highlighted(), ["src/b.rs"]);
+  // While an input method composes, its keys pick its candidate: the highlight stays, and
+  // Escape keeps the filter.
+  await filter.evaluate((box) => {
+    for (const key of ["ArrowDown", "Escape"]) {
+      box.dispatchEvent(new KeyboardEvent("keydown", { key, keyCode: 229, bubbles: true }));
+    }
+  });
+  assert.deepEqual(await highlighted(), ["src/b.rs"]);
+  assert.equal(await filter.inputValue(), "rs");
 
   await filter.press("Enter");
   await page.locator("#code-rows").filter({ hasText: "bee" }).waitFor();
@@ -980,6 +1043,29 @@ test("Usage button opens the usage report, switches filters, and Refresh settles
 
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
+});
+
+test("a usage range's request that fails after a newer one answered shows no error", async (t) => {
+  const { page } = await openProject(t);
+  await page.locator("#open-usage").click();
+  const dialog = page.locator("#usage");
+  await dialog.locator(".usage-summary").waitFor();
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  await page.route(/api\/usage\?.*range=24h/, async (route) => {
+    await held;
+    await route.fulfill({ status: 500, body: "the 24h read failed" });
+  });
+  const failed = page.waitForResponse(/api\/usage\?.*range=24h/);
+  const answered = page.waitForResponse(/api\/usage\?.*range=30d/);
+  await dialog.getByRole("radio", { name: "24h" }).click();
+  await dialog.getByRole("radio", { name: "30d" }).click();
+  await answered;
+  release();
+  await failed;
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  assert.equal(await dialog.getByText("the 24h read failed").count(), 0);
+  await dialog.getByRole("radio", { name: "30d", checked: true }).waitFor();
 });
 
 test("the Usage button's warning dot stays a dot beside the label", async (t) => {
@@ -1415,6 +1501,11 @@ test("a sent note's thread drafts the memory, and is free again once the draft e
     await dialog.locator(".remember-body").inputValue(),
     "The parser reads a.txt whole: keep it to one line.",
   );
+  // Typed in, the memory is kept from Escape, which says to save or cancel it.
+  await summary.fill("a.txt holds one line, on purpose");
+  await summary.press("Escape");
+  await dialog.getByText("Save or cancel this memory before closing.").waitFor();
+  assert.equal(await dialog.isVisible(), true);
   await dialog.locator(".remember-save").click();
   await dialog.waitFor({ state: "hidden" });
 

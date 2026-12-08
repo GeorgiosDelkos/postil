@@ -1245,7 +1245,7 @@ impl Runner {
     )]
     pub(crate) fn start_pipeline(
         self: &Arc<Self>,
-        request: StartPipelineRequest,
+        mut request: StartPipelineRequest,
         settings: &Settings,
     ) -> Result<PipelineRun> {
         if request.title.trim().is_empty() {
@@ -1365,9 +1365,30 @@ impl Runner {
             // need not be the repository `gh` finds it in (a fork's own PR of the same number),
             // so its fetched head is not taken: the fetch serves to bring gh's head in, and
             // that head is used once it is here, whatever the remote gave.
-            let gh_head = github::pr_head_oid(&gh, self.repo.root(), &search_path, request.number)
-                .ok()
-                .flatten();
+            let read_head = github::pr_head(&gh, self.repo.root(), &search_path, request.number);
+            if writable_pr {
+                // Fix & Ready pushes to the head's branch in this repository: of a fork's pull
+                // request, that would be another branch here (its `main` this one's), and the
+                // pull request would not change. The page's branch name is not taken either.
+                let head = read_head.as_ref().map_err(|error| {
+                    Error::BadRequest(format!(
+                        "could not read where PR #{}'s branch is, so Fix & Ready cannot push \
+                         to it: {error}",
+                        request.number
+                    ))
+                })?;
+                if head.from_fork {
+                    return Err(Error::BadRequest(format!(
+                        "PR #{} comes from a fork: Fix & Ready pushes to a branch of this \
+                         repository, which would not update it. Review it instead",
+                        request.number
+                    )));
+                }
+                if let Some(branch) = &head.branch {
+                    request.head_branch = Some(branch.clone());
+                }
+            }
+            let gh_head = read_head.ok().and_then(|head| head.oid);
             let local = |oid: &str| self.repo.resolve_commit(oid).ok().flatten();
             let resolved_pr_head = match gh_head {
                 Some(head) => Some(local(&head).ok_or_else(|| {
@@ -2413,13 +2434,20 @@ impl Runner {
         }
     }
 
-    /// Prefilled PR title and body when opening a draft PR from an Issue pipeline thread.
+    /// Prefilled PR title and body when opening a draft PR from an Issue pipeline thread. The
+    /// issue's title and the plan's summary are of any length: the title is cut on one line,
+    /// and the body to GitHub's limit, as a thread's notes are.
     pub(super) fn pipeline_pr_text(&self, thread_id: &str) -> Option<(String, String)> {
         let pipeline = self.pipeline(thread_id)?;
         if pipeline.kind != WorkKind::Issue {
             return None;
         }
-        let title = format!("{} (#{})", pipeline.title, pipeline.number);
+        let number = format!(" (#{})", pipeline.number);
+        let title: String = crate::review::one_line(&pipeline.title)
+            .chars()
+            .take(super::pull::TITLE_LENGTH.saturating_sub(number.chars().count()))
+            .collect();
+        let title = format!("{}{number}", title.trim_end());
         let mut body = format!(
             "Closes #{}\n\nImplemented in Postil ({} Lane, thread {}).\n",
             pipeline.number,
@@ -2428,6 +2456,10 @@ impl Runner {
         );
         if let Some(plan) = &pipeline.plan {
             body.push_str(&format!("\n### Summary\n{}\n", plan.summary));
+        }
+        if body.chars().count() > super::pull::BODY_LENGTH {
+            body = body.chars().take(super::pull::BODY_LENGTH).collect();
+            body.push_str("\n\n(The plan goes on; the rest is in Postil.)");
         }
         Some((title, body))
     }
@@ -3914,6 +3946,28 @@ mod tests {
 
         let listed: Vec<String> = runner.pipelines().into_iter().map(|p| p.id).collect();
         assert_eq!(listed, ["R7", "R1"], "newest first");
+
+        // A title of any length on one line, a summary of any length, within GitHub's limits.
+        let mut long = sample("R11", WorkKind::Issue, PipelineStatus::Running, &[]);
+        long.title = format!("Split\nthe {}", "lock ".repeat(40));
+        long.plan = runner.pipeline("R1").unwrap().plan.map(|mut plan| {
+            plan.summary = "x".repeat(super::super::pull::BODY_LENGTH);
+            plan
+        });
+        insert(&runner, long);
+        let (title, body) = runner.pipeline_pr_text("R11").unwrap();
+        assert_eq!(
+            title.chars().count(),
+            super::super::pull::TITLE_LENGTH,
+            "{title}"
+        );
+        assert!(
+            title.starts_with("Split the lock") && title.ends_with("lo (#7)"),
+            "{title}"
+        );
+        assert!(body.starts_with("Closes #7\n"), "{body}");
+        assert!(body.ends_with("(The plan goes on; the rest is in Postil.)"));
+        assert!(body.chars().count() < super::super::pull::BODY_LENGTH + 50);
     }
 
     #[test]

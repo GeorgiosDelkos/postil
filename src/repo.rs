@@ -983,7 +983,7 @@ impl Repo {
         Ok(log.lines().map(str::to_owned).collect())
     }
 
-    /// Pushes local branch `branch` to the branch of the same name on `remote`, with the login
+    /// Pushes `commit` to the branch named `branch` on `remote`, with the login
     /// shell's `search_path` as `PATH`: git runs the credential helpers the engineer set up
     /// (`gh auth git-credential`, `osxkeychain`) and their `pre-push` hook by it, and the app
     /// started from the Dock has a minimal `PATH`. The hook runs, unlike for Postil's own
@@ -996,25 +996,28 @@ impl Repo {
     pub(crate) fn push_branch(
         &self,
         remote: &str,
+        commit: &str,
         branch: &str,
         search_path: &OsStr,
     ) -> Result<()> {
-        self.push_branch_to(remote, branch, branch, search_path)
+        self.push_commit_to(remote, commit, branch, search_path)
     }
 
-    /// Pushes local `local_branch` to `remote`'s `remote_branch` (strict fast-forward).
+    /// Pushes `commit` to `remote`'s `remote_branch` (strict fast-forward). The commit, not a
+    /// local branch: what is recorded as pushed is what was, whatever a commit made on the
+    /// branch meanwhile moved it to.
     ///
     /// # Errors
     ///
     /// The git error, such as a non-fast-forward rejection or missing credential.
-    pub(crate) fn push_branch_to(
+    pub(crate) fn push_commit_to(
         &self,
         remote: &str,
-        local_branch: &str,
+        commit: &str,
         remote_branch: &str,
         search_path: &OsStr,
     ) -> Result<()> {
-        let refspec = format!("refs/heads/{local_branch}:refs/heads/{remote_branch}");
+        let refspec = format!("{commit}:refs/heads/{remote_branch}");
         let args = ["push", "--quiet", remote, refspec.as_str()].map(OsStr::new);
         let mut command = git_command(&self.root, Search::Here);
         command.args(args).env("PATH", search_path);

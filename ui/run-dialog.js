@@ -149,7 +149,9 @@ export function runDialog({
   function drawDetail() {
     if (!detail) return;
     const view = store.byId(detail.id);
-    if (!view) return;
+    // Not read yet, or not readable: said so, never the run drawn here before, whose buttons
+    // would act on it.
+    if (!view) return drawPlaceholder(store.failure(detail.id) ?? "Loading…");
     const steps = stepsOf(view);
     let stamp;
     let draw;
@@ -181,7 +183,7 @@ export function runDialog({
     } else if (detail.kind === "finding") {
       const review = reviewOf(view.id, store.knownViews());
       const finding = review?.findings.find((item) => item.id === detail.finding);
-      if (!finding) return;
+      if (!finding) return drawPlaceholder(`${detail.finding} is not in ${view.id}'s review.`);
       stamp = [
         `finding:${view.id}:${finding.id}`,
         JSON.stringify(finding),
@@ -190,7 +192,7 @@ export function runDialog({
       draw = () => findingDetail(view, finding);
     } else {
       const index = steps.findIndex((step) => step.key === detail.key);
-      if (index < 0) return;
+      if (index < 0) return drawPlaceholder(`This step is not in ${view.id}.`);
       const { item, index: itemIndex } = steps[index];
       // An answer as JSON, compared by its content: a question's is an object, and a fold
       // made from the whole run again (run.js, `foldRun`) builds a new one.
@@ -228,6 +230,17 @@ export function runDialog({
     typing?.focus();
     const body = detailEl.querySelector(".note-dialog-body");
     if (body && same) body.scrollTop = scroll;
+  }
+
+  // The dialog for `detail` with only `text` in it: why its run, finding or step is not shown.
+  function drawPlaceholder(text) {
+    const stamp = ["placeholder", detail.id, detail.kind, text];
+    if (detailDrawn && stamp.every((part, i) => part === detailDrawn[i])) return;
+    detailDrawn = stamp;
+    streamed = [];
+    const body = el("div", "note-dialog-body");
+    body.append(el("p", "run-detail-placeholder", text));
+    detailEl.replaceChildren(detailHeader(null, detail.id, ""), body);
   }
 
   function moveStep(by) {

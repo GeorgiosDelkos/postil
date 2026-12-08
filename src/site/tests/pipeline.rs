@@ -3,7 +3,8 @@
 //! revise and discard, a stop and a retry, and a pull request's review from its diff to its
 //! submission, through a fake `gh` first on the search path. The fake writes its arguments to
 //! `calls` beside it, a review's body to `body`, prints a diff for `pr diff`, and fails while a
-//! `fail` file is there.
+//! `fail` file is there; `pr view` gives the head in `head`, its branch in `branch`, and
+//! whether it is a fork's as `fork` says.
 
 use super::*;
 
@@ -26,7 +27,8 @@ case "$1 $2" in
 "pr diff")
   if [ -f "$dir/diff" ]; then cat "$dir/diff"; exit 0; fi
   printf 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\n' ;;
-"pr view") printf '{"number":12,"title":"Make a say b","headRefOid":"%s"}\n' "$(cat "$dir/head" 2>/dev/null)" ;;
+"pr view") printf '{"number":12,"title":"Make a say b","headRefOid":"%s","headRefName":"%s","isCrossRepository":%s}\n' \
+  "$(cat "$dir/head" 2>/dev/null)" "$(cat "$dir/branch" 2>/dev/null)" "$(cat "$dir/fork" 2>/dev/null || echo false)" ;;
 "repo view") echo https://github.com/org/repo ;;
 "api repos/org/repo/pulls/12/comments") echo '[]' ;;
 "pr review") cat > "$dir/body" ;;
@@ -618,6 +620,52 @@ fn a_pr_pipeline_that_cannot_get_its_diff_or_head_starts_nothing_and_holds_nothi
     // Neither left the PR reserved: once gh works, it starts.
     fs::remove_file(gh.join("fail")).unwrap();
     start(&site, &serde_json::from_str(&pr(&head)).unwrap());
+}
+
+/// Fix & Ready pushes to the head's branch in this repository: a fork's pull request is
+/// refused, and the branch pushed to is the one GitHub names, not the page's.
+#[test]
+fn a_writable_pr_from_a_fork_is_refused_and_one_here_pushes_to_its_own_branch() {
+    let repo = TempRepo::new("lane-writable-fork");
+    repo.write("a.txt", "a\n");
+    let gh = fake_gh(&repo);
+    let (site, _nudges) = site_with(&repo, "pipeline", std::slice::from_ref(&gh));
+    let head = git_out(&repo.root, &["rev-parse", "HEAD"]);
+    fs::write(gh.join("head"), &head).unwrap();
+    fs::write(gh.join("branch"), "feature/fix").unwrap();
+    let request = serde_json::json!({
+        "lane": "easy",
+        "kind": "pullRequest",
+        "number": 12,
+        "title": "Make a say b",
+        "url": "https://github.com/org/repo/pull/12",
+        "writablePr": true,
+        "headBranch": "main",
+        "headOid": head,
+    });
+
+    fs::write(gh.join("fork"), "true").unwrap();
+    let (status, body) = post(&site, LANE_START, &request.to_string());
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("PR #12 comes from a fork"), "{body}");
+    assert_eq!(get_json(&site, PIPELINES), serde_json::json!([]));
+
+    fs::write(gh.join("fork"), "false").unwrap();
+    let id = start(&site, &request);
+    let threads: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(repo.root.join(".git/postil/threads.json")).unwrap(),
+    )
+    .unwrap();
+    let thread = threads["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|thread| thread["id"] == id)
+        .unwrap_or_else(|| panic!("no thread {id}: {threads}"));
+    assert_eq!(
+        thread["pullRequest"]["targetRef"], "feature/fix",
+        "{thread}"
+    );
 }
 
 #[test]

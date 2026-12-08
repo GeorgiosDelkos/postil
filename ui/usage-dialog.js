@@ -115,11 +115,20 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     render();
   }
 
+  // Reads the view for the scope and range chosen. A reply, or a failure, to a request a newer
+  // one replaced is dropped: the range switched from 7d to 30d shows 30d, whichever answers
+  // last.
   async function fetchView(forceRefresh = false) {
     const token = ++ui.asked;
     const base = forceRefresh ? "api/usage/refresh" : "api/usage";
     const init = forceRefresh ? { method: "POST" } : undefined;
-    const view = await request(usageUrl(base, ui.scope, ui.range), init);
+    let view;
+    try {
+      view = await request(usageUrl(base, ui.scope, ui.range), init);
+    } catch (error) {
+      if (token === ui.asked) throw error;
+      return;
+    }
     if (token !== ui.asked) return;
     show(view);
   }
@@ -426,6 +435,9 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     async open() {
       if (dialogEl.open) return;
       ui.error = null;
+      // Each opening polls afresh: a probe that ran past the cap before does not keep this
+      // one from following it.
+      polls = 0;
       render();
       dialogEl.showModal();
       dialogEl.focus();
