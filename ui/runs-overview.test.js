@@ -11,6 +11,7 @@ import {
   filterRunsAndPipelines,
   fitRunsPanes,
   isFailingCheck,
+  pullWorkText,
   resetRunsPane,
   stepRunsPane,
 } from "./runs-overview.js";
@@ -181,4 +182,12 @@ test("a check fails in the states the server offers the agent fix for, ACTION_RE
   assert.equal(checkState({ conclusion: "", status: "in_progress" }), "IN_PROGRESS");
   assert.equal(checkState({}), "PENDING");
   assert.equal(isFailingCheck({}), false);
+});
+
+test("pull request work under way is said in words, and nothing else is", () => {
+  assert.equal(pullWorkText({ kind: "fixingCi" }), "Reading the failing checks and their logs…");
+  assert.equal(pullWorkText({ kind: "pushing" }), "Pushing the new commits…");
+  for (const work of [null, undefined, { kind: "failed", error: "x" }, { kind: "toString" }, {}]) {
+    assert.equal(pullWorkText(work), "", JSON.stringify(work));
+  }
 });

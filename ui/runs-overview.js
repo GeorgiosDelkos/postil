@@ -285,3 +285,17 @@ export function checkState(check) {
 export function isFailingCheck(check) {
   return FAILING_CHECK_STATES.has(checkState(check));
 }
+
+// What a thread's pull request work under way is doing (`PullWork` in src/run/pull.rs), in
+// words; "" for none, a failure (shown as an error) or a kind this page does not know.
+const PULL_WORK_TEXT = {
+  opening: "Pushing the branch and opening the pull request…",
+  pushing: "Pushing the new commits…",
+  updating: "Updating the pull request on GitHub…",
+  checking: "Reading the pull request's state…",
+  fixingCi: "Reading the failing checks and their logs…",
+};
+
+export function pullWorkText(work) {
+  return Object.hasOwn(PULL_WORK_TEXT, work?.kind ?? "") ? PULL_WORK_TEXT[work.kind] : "";
+}
