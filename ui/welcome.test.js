@@ -332,6 +332,9 @@ test("an open the question did not ask for drops it first, and its answers do no
   // starts, not once it fails, so the question is never back meanwhile to be answered.
   const other = welcome.requestProject("api/open", "/work/b");
   assert.deepEqual(dropped, ["/work/a"]);
+  // Nor left on screen meanwhile, to be clicked: the open may be held back without a redraw.
+  assert.equal(page.error().shown, false);
+  assert.deepEqual(page.error().actions, []);
   welcome.hide();
   saved();
   assert.equal(await other, false);

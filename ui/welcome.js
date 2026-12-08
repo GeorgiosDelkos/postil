@@ -7,14 +7,15 @@
 import { $, el, icon, showToast } from "./dom.js";
 import { folderIcon } from "./icons.js";
 
+// How long an open waits for what must be saved first (`beforeSwitch`).
+const SAVE_WAIT_MS = 2000;
+
 // `state` is the page's state: the screen reads `projectOpen` and `repo`, and sets
 // `switching` while a project opens. `guardDraft(action)` returns true when a draft must be
 // saved first (app.js); `leaveFocus()` ends focus mode; `beforeSwitch()` runs as a project
 // starts to open, and the open waits for what it returns; `codeEl` takes the focus when the
 // screen hides; `onQuestionDropped(path)` runs when the run question about opening `path` is
 // left unanswered.
-// How long an open waits for what must be saved first (`beforeSwitch`).
-const SAVE_WAIT_MS = 2000;
 
 export function welcomeScreen({
   state,
@@ -171,10 +172,14 @@ export function welcomeScreen({
 
   // Leaves the question standing, if one is, unanswered: it is not asked again, and what
   // waited on it is dropped.
+  // Its buttons go with it: one clicked after would answer a question no longer asked, the
+  // Hub's waiting launch already let go (`onQuestionDropped`).
   function dropQuestion() {
     if (asking === null) return;
     const path = asking;
     asking = null;
+    $("welcome-error").hidden = true;
+    $("welcome-error-actions").replaceChildren();
     onQuestionDropped(path);
   }
 
