@@ -2872,8 +2872,9 @@ impl Site {
         }
         let req: PauseRequest = parse_body(body, Error::BadRequest)?;
         self.autopilot.set_paused(req.paused);
+        // What waits is retried on the scheduler's thread, not here: a launch under way holds
+        // the Autopilot lock while `gh` fetches, and this request would wait for it.
         if !req.paused {
-            self.drain_pending_autopilot();
             self.wake_for_pending();
         }
         (self.notify)();
