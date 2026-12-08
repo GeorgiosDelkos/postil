@@ -1196,12 +1196,15 @@ engineer monitors, ranked by priority, each with the lane its work would take
 engineer turns on one by one.
 
 - **What is monitored** is `<config dir>/hub.json`: each repository's path and whether it is
-  selected. A repository's last snapshot of its items is kept in
+  selected. A second Postil writes it too: a change is made, under the file's lock, to the
+  list as the file holds it, so neither drops a repository the other added, nor brings back
+  one it removed. A repository's last snapshot of its items is kept in
   `<git dir>/postil/hub-cache.json` with the time it was taken and the events check's `ETag`,
   so the Hub shows something at once after a restart; one an older Postil wrote is let go,
   and the sync that replaces it, as a repository's first, makes no events. Events (a new issue, a pull request whose
   checks failed or recovered, one approved, merged or closed) are kept in
-  `<config dir>/hub-events.json`, the newest 200, with what was read.
+  `<config dir>/hub-events.json`, the newest 200, with what was read. Each Postil makes its
+  own events from its own syncs, and the last to save is what the next start reads.
 - **The sync** runs on a scheduler thread of its own, at the interval the settings give
   (`autopilot.syncIntervalSecs`, 30 to 3600 s, 120 by default), four repositories at a time,
   counted across the scheduler's syncs, Sync all and one repository's Sync together.

@@ -408,6 +408,8 @@ struct Inner {
     repo_cache: HashMap<String, Arc<Repo>>,
     sync_generation: u64,
     newer_file: bool,
+    /// `hub.json` as this process last read or wrote it: another Postil writes it too.
+    seen: Option<crate::repo::FileStamp>,
     events: EventStore,
     event_seq: u64,
 }
@@ -494,6 +496,8 @@ impl HubManager {
         memory: Memory,
         notify: Notify,
     ) -> Self {
+        // Stamped before the read: a write between the two is read again at the next change.
+        let seen = file.as_deref().and_then(crate::repo::FileStamp::at);
         let (repos, newer_file) = file.as_deref().map_or((Vec::new(), false), load_monitored);
         let mut by_path = HashMap::new();
         let mut repo_cache = HashMap::new();
@@ -580,6 +584,7 @@ impl HubManager {
                 repo_cache,
                 sync_generation: 0,
                 newer_file,
+                seen,
                 events,
                 event_seq: 0,
             })),
@@ -848,6 +853,7 @@ impl HubManager {
         let cached = load_repo_cache(&repo);
         {
             let mut inner = lock(&self.inner);
+            let _held = self.reread_locked(&mut inner);
             if let Some(existing) = inner.repos.iter_mut().find(|r| r.path == canonical) {
                 existing.selected = true;
             } else {
@@ -878,7 +884,7 @@ impl HubManager {
                         last_full_fetch: None,
                     });
             }
-            self.save_locked(&inner);
+            self.save_locked(&mut inner);
         }
         self.sync_repo(&canonical, use_memory);
         self.wake_scheduler();
@@ -889,6 +895,7 @@ impl HubManager {
     pub(crate) fn remove_repo(&self, path: &str) {
         let canonical = canonical_or_raw(path);
         let mut inner = lock(&self.inner);
+        let _held = self.reread_locked(&mut inner);
         inner
             .repos
             .retain(|r| r.path != path && r.path != canonical);
@@ -901,20 +908,21 @@ impl HubManager {
         {
             inner.events.save(file);
         }
-        self.save_locked(&inner);
+        self.save_locked(&mut inner);
     }
 
     /// Selects or unselects `path` for the active priority queue filter.
     pub(crate) fn set_selected(&self, path: &str, selected: bool) {
         let canonical = canonical_or_raw(path);
         let mut inner = lock(&self.inner);
+        let _held = self.reread_locked(&mut inner);
         if let Some(repo) = inner
             .repos
             .iter_mut()
             .find(|r| r.path == path || r.path == canonical)
         {
             repo.selected = selected;
-            self.save_locked(&inner);
+            self.save_locked(&mut inner);
         }
         drop(inner);
         if selected {
@@ -925,10 +933,11 @@ impl HubManager {
     /// Selects or unselects all monitored repositories.
     pub(crate) fn set_all_selected(&self, selected: bool) {
         let mut inner = lock(&self.inner);
+        let _held = self.reread_locked(&mut inner);
         for repo in &mut inner.repos {
             repo.selected = selected;
         }
-        self.save_locked(&inner);
+        self.save_locked(&mut inner);
         drop(inner);
         if selected {
             self.wake_scheduler();
@@ -1190,6 +1199,7 @@ impl HubManager {
         let writing = lock(&self.cache_writes);
         let to_save = {
             let mut inner = lock(&self.inner);
+            let _held = self.reread_locked(&mut inner);
             // Removed from the Hub while GitHub made the issue: it is made, and kept nowhere
             // here, as a state put back would outlive the repository's removal and stand in
             // for its cache if it were added again.
@@ -1199,7 +1209,7 @@ impl HubManager {
             // Selected, so the newly created issue is visible immediately.
             if !entry.selected {
                 entry.selected = true;
-                self.save_locked(&inner);
+                self.save_locked(&mut inner);
             }
             let state = inner.by_path.entry(key_used.clone()).or_default();
             state.items.retain(|existing| {
@@ -1657,7 +1667,31 @@ impl HubManager {
         })
     }
 
-    fn save_locked(&self, inner: &Inner) {
+    /// Takes `hub.json`'s lock for a change to the monitored list, and reads the list in again
+    /// when another Postil wrote it since: the change is made to the list as it is now, so
+    /// neither process's save drops a repository the other added, or brings back one it
+    /// removed. Held until the change is saved ([`Self::save_locked`]).
+    fn reread_locked(&self, inner: &mut Inner) -> Option<std::fs::File> {
+        let file = self.file.as_deref()?;
+        if inner.newer_file {
+            return None;
+        }
+        let held = crate::files::lock(&file.with_extension("lock")).ok();
+        let stamp = crate::repo::FileStamp::at(file);
+        // Gone is no change: a list read back as empty would drop every repository.
+        if stamp.is_some() && stamp != inner.seen {
+            let (repos, newer) = load_monitored(file);
+            if newer {
+                inner.newer_file = true;
+            } else {
+                inner.repos = repos;
+                inner.seen = stamp;
+            }
+        }
+        held
+    }
+
+    fn save_locked(&self, inner: &mut Inner) {
         if inner.newer_file {
             return;
         }
@@ -1666,7 +1700,9 @@ impl HubManager {
             version: HUB_VERSION,
             repos: inner.repos.clone(),
         };
-        drop(save_json_relaxed(file, &stored));
+        if save_json_relaxed(file, &stored).is_ok() {
+            inner.seen = crate::repo::FileStamp::at(file);
+        }
     }
 }
 
@@ -2442,6 +2478,72 @@ mod tests {
             crate::memory::Memory::new(scanner()),
             Arc::new(|| {}),
         )
+    }
+
+    #[test]
+    fn two_processes_changing_the_monitored_list_keep_each_other_s_changes() {
+        let dir = crate::testing::TempDir::new("hub-two-writers");
+        let file = dir.path().join("hub.json");
+        let manager = || {
+            let scanner = || crate::agents::Scanner::new(std::ffi::OsString::new);
+            HubManager::new(
+                Some(file.clone()),
+                scanner(),
+                crate::memory::Memory::new(scanner()),
+                Arc::new(|| {}),
+            )
+        };
+        let listed = |path: &str| MonitoredRepo {
+            path: path.to_owned(),
+            selected: true,
+            added_at: 1,
+        };
+        save_json_relaxed(
+            &file,
+            &HubFile {
+                version: HUB_VERSION,
+                repos: vec![listed("/a"), listed("/b")],
+            },
+        )
+        .unwrap();
+        let (one, two) = (manager(), manager());
+        let root = dir.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        let added = Repo::init(&root)
+            .unwrap()
+            .root()
+            .to_string_lossy()
+            .into_owned();
+        let paths = |hub: &HubManager| -> Vec<(String, bool)> {
+            lock(&hub.inner)
+                .repos
+                .iter()
+                .map(|r| (r.path.clone(), r.selected))
+                .collect()
+        };
+
+        one.add_repo(&root, false).unwrap();
+        // The second removes one: the first's addition stays.
+        two.remove_repo("/a");
+        assert_eq!(
+            paths(&two),
+            [("/b".to_owned(), true), (added.clone(), true)]
+        );
+        // The first changes them all: the second's removal stays.
+        one.set_all_selected(false);
+        let expected = [("/b".to_owned(), false), (added.clone(), false)];
+        assert_eq!(paths(&one), expected);
+        assert_eq!(paths(&manager()), expected, "as saved");
+        // One repository at a time too, and a file that is gone is no change.
+        two.set_selected(&added, true);
+        assert_eq!(paths(&manager())[1], (added.clone(), true));
+        std::fs::remove_file(&file).unwrap();
+        one.set_selected("/b", true);
+        assert_eq!(
+            paths(&manager()),
+            [("/b".to_owned(), true), (added, false)],
+            "the first's list as it knew it, with its change"
+        );
     }
 
     fn synced_state(last_synced: u64) -> RepoSyncState {
