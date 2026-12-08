@@ -601,7 +601,7 @@ test("a thread's read from before it changed here is dropped, though none was as
     await new Promise((resolve) => held.push(resolve));
     return new Response(JSON.stringify({ id: "R1", state: "open" }));
   });
-  const { store } = quietStore();
+  const { store, renders } = quietStore();
   store.thread("R1");
   await settle();
   // Applied while that read, started before, is on its way: what it answers is older.
@@ -611,11 +611,15 @@ test("a thread's read from before it changed here is dropped, though none was as
   assert.equal(store.thread("R1"), undefined, "read again, not the older answer");
   assert.equal(held.length, 1);
 
-  // The same for every thread at once, as a run's end changes its thread.
+  // The same for every thread at once, as the page's refresh does, which draws nothing
+  // itself: the dropped answer draws, so what shows the thread asks for it again.
   store.forget();
+  const drawn = renders();
   held.shift()();
   await settle();
+  assert.ok(renders() > drawn, "drawn once the older answer was dropped");
   assert.equal(store.thread("R1"), undefined);
+  assert.equal(held.length, 1, "asked again");
 });
 
 test("ending a thread or opening its pull request says whether it was taken", async (t) => {
