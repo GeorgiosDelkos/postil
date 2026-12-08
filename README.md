@@ -231,8 +231,8 @@ CARGO_BUILD_WARNINGS=deny cargo clippy --locked --all-targets --all-features
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked --all-features
 cargo test --locked --all-features   # Rust tests, and the page's tests through Node
 node --test ui/*.test.js             # the page's tests alone
-npx --yes oxlint@1.93.0 --deny-warnings ui/ tests/e2e/
-npx --yes oxfmt@0.78.0 --check 'ui/**/*.js' 'tests/e2e/*.js'
+npx --yes oxlint@1.93.0 --deny-warnings ui/ tests/e2e/ tests/fake-agent.mjs
+npx --yes oxfmt@0.78.0 --check 'ui/**/*.js' 'tests/e2e/*.js' tests/fake-agent.mjs
 ```
 
 These are CI's commands, at the versions CI pins.

@@ -34,13 +34,13 @@ repos:
         pass_filenames: false
       - id: oxlint
         name: oxlint --deny-warnings
-        entry: npx --yes oxlint@1.93.0 --deny-warnings ui/ tests/e2e/
+        entry: npx --yes oxlint@1.93.0 --deny-warnings ui/ tests/e2e/ tests/fake-agent.mjs
         language: system
-        files: '^(ui/.*\.js|tests/e2e/.*\.js|\.oxlintrc\.json)$'
+        files: '^(ui/.*\.js|tests/e2e/.*\.js|tests/fake-agent\.mjs|\.oxlintrc\.json)$'
         pass_filenames: false
       - id: oxfmt
         name: oxfmt --check
-        entry: npx --yes oxfmt@0.78.0 --check 'ui/**/*.js' 'tests/e2e/*.js'
+        entry: npx --yes oxfmt@0.78.0 --check 'ui/**/*.js' 'tests/e2e/*.js' tests/fake-agent.mjs
         language: system
-        files: '^(ui/.*\.js|tests/e2e/.*\.js|\.oxfmtrc\.json)$'
+        files: '^(ui/.*\.js|tests/e2e/.*\.js|tests/fake-agent\.mjs|\.oxfmtrc\.json)$'
         pass_filenames: false
