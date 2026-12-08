@@ -1257,6 +1257,13 @@ engineer turns on one by one.
   pull request first seen with its checks failing is opened and failing. A pull request
   whose checks failed has its failed Actions log fetched in the background, its last 40
   non-blank lines (at most 2400 bytes) kept with the item for the agent that fixes it.
+- **What a CI fix is told.** A fix Autopilot starts, or one from the Hub's Fix Failing CI
+  (`fixCi` on `/api/lane/start`), is given the failing job's log when the Hub has one, else
+  the failing checks, at most 30, each with its state and link. The server makes it from the
+  Hub's item; a start request cannot send it. Kept with the pipeline (`ciContext`) apart from
+  the engineer's instructions, it is fenced as data in the implementer's prompt under a
+  heading of its own, never as the engineer's words, and approving or revising the plan
+  leaves it as it was.
 - **The rules** (Settings, "Proactive Hub & Autopilot"), all off by default: review a pull
   request that is opened or updated and not a draft, read-only; plan a P0 or P1 issue, in the
   Hard lane, stopping at its Plan Gate for the engineer; fix the failing CI of a pull request

@@ -3144,6 +3144,7 @@ mod tests {
                 plan_judge: None,
                 accepted_proposals: Vec::new(),
                 extra_instructions: None,
+                ci_context: None,
                 revision_feedback: None,
                 findings: Vec::new(),
                 memories: Vec::new(),
