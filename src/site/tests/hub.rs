@@ -1518,19 +1518,7 @@ fn closing_the_window_does_not_wait_for_a_ci_fix_s_log() {
     site.autopilot.set_gh_user("github.com", Some("alice"));
 
     let path = repo.root.to_string_lossy().into_owned();
-    let mut pr = sample_auto_issue(&path, 7, "Speed up the sync");
-    pr.kind = WorkKind::PullRequest;
-    pr.url = "https://github.com/org/bg-b/pull/7".to_owned();
-    pr.author = "alice".to_owned();
-    pr.head_oid = Some("abc123".to_owned());
-    pr.checks_state = Some("failing".to_owned());
-    pr.checks = vec![crate::github::GhCheck {
-        name: "test".to_owned(),
-        status: "COMPLETED".to_owned(),
-        conclusion: "FAILURE".to_owned(),
-        details_url: "https://github.com/org/bg-b/actions/runs/42/job/1".to_owned(),
-        workflow_name: "test".to_owned(),
-    }];
+    let pr = failing_ci_pr(&path, 7);
     let mut failed = sample_opened_event("ev-ci", &pr);
     failed.event_kind = crate::hub::HubEventKind::PrCiFailed;
 
@@ -1602,4 +1590,127 @@ fn hub_events_that_come_in_after_shutdown_fetch_nothing() {
     site.handle_hub_events(std::slice::from_ref(&failed), std::slice::from_ref(&pr));
     std::thread::sleep(Duration::from_millis(500));
     assert!(!calls.exists(), "{:?}", fs::read_to_string(&calls));
+}
+
+/// Pull request `number` of alice's, at `path`, with its `test` check failing in run 42.
+fn failing_ci_pr(path: &str, number: u64) -> crate::hub::HubItem {
+    let mut pr = sample_auto_issue(path, number, "Speed up the sync");
+    pr.kind = WorkKind::PullRequest;
+    pr.url = format!("https://github.com/org/bg-b/pull/{number}");
+    pr.author = "alice".to_owned();
+    pr.head_oid = Some("abc123".to_owned());
+    pr.checks_state = Some("failing".to_owned());
+    pr.checks = vec![crate::github::GhCheck {
+        name: "test".to_owned(),
+        status: "COMPLETED".to_owned(),
+        conclusion: "FAILURE".to_owned(),
+        details_url: "https://github.com/org/bg-b/actions/runs/42/job/1".to_owned(),
+        workflow_name: "test".to_owned(),
+    }];
+    pr
+}
+
+/// A site with Autopilot's CI fixes on (`enabled` as given) and a `gh` that writes each call's
+/// arguments, a line each, to `calls` in the returned folder, answers `api user` with alice
+/// and `run view` with a failed log.
+fn site_logging_gh(repo: &TempRepo, enabled: bool) -> (Site, PathBuf) {
+    repo.write("a.txt", "a\n");
+    let gh = repo.home().join("test-gh");
+    fs::create_dir_all(&gh).unwrap();
+    fs::write(
+        gh.join("gh"),
+        "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$*\" >> \"$d/calls\"\n\
+         if [ \"$1 $2\" = \"api user\" ]; then echo alice; fi\n\
+         if [ \"$1 $2\" = \"run view\" ]; then echo 'error: the build broke'; fi\n",
+    )
+    .unwrap();
+    fs::set_permissions(gh.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let (site, _nudges) = super::pipeline::site_with(repo, "echo", std::slice::from_ref(&gh));
+    let mut settings = get_json(&site, SETTINGS)["settings"].clone();
+    settings["autopilot"]["enabled"] = serde_json::json!(enabled);
+    settings["autopilot"]["autoFixMyFailingCi"] = serde_json::json!(true);
+    let (status, reply) = save(&site, &settings.to_string());
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    (site, gh)
+}
+
+/// The calls `gh` was given, as [`site_logging_gh`] logs them.
+fn gh_calls(gh: &Path) -> String {
+    fs::read_to_string(gh.join("calls")).unwrap_or_default()
+}
+
+/// Holds Autopilot's lock while `work` runs on another thread, until `gh` was given a call
+/// containing `wanted`, which it must be before the lock; then pauses Autopilot, so nothing is
+/// launched (closing would wait for the lock), and lets the lock go.
+fn asks_gh_before_the_lock(site: &Site, gh: &Path, wanted: &str, work: impl FnOnce() + Send) {
+    std::thread::scope(|scope| {
+        let held = site.autopilot_lock.lock().unwrap();
+        let working = scope.spawn(work);
+        let deadline = Instant::now() + WAIT;
+        while !gh_calls(gh).contains(wanted) {
+            assert!(
+                Instant::now() < deadline,
+                "gh was not asked {wanted:?} before the lock: {:?}",
+                gh_calls(gh)
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        site.autopilot.set_paused(true);
+        drop(held);
+        working.join().unwrap();
+    });
+}
+
+#[test]
+fn a_ci_fix_s_log_is_read_before_autopilot_s_lock_for_the_pull_request_that_failed() {
+    let repo = TempRepo::new("autopilot-ci-log-before-lock");
+    let (site, gh) = site_logging_gh(&repo, true);
+    site.autopilot.set_gh_user("github.com", Some("alice"));
+    let path = repo.root.to_string_lossy().into_owned();
+    // Another pull request first, which did not fail: the log is read for the one that did.
+    let mut passing = failing_ci_pr(&path, 8);
+    passing.checks_state = Some("passing".to_owned());
+    passing.checks.clear();
+    let failing = failing_ci_pr(&path, 7);
+    let mut failed = sample_opened_event("ev-ci", &failing);
+    failed.event_kind = crate::hub::HubEventKind::PrCiFailed;
+    let items = [passing, failing];
+
+    asks_gh_before_the_lock(&site, &gh, "run view 42", || {
+        site.process_autopilot_events(std::slice::from_ref(&failed), &items);
+    });
+}
+
+#[test]
+fn a_queued_ci_fix_asks_gh_for_the_signed_in_user_before_autopilot_s_lock() {
+    let repo = TempRepo::new("autopilot-queued-user-before-lock");
+    let (site, gh) = site_logging_gh(&repo, true);
+    let path = repo.root.to_string_lossy().into_owned();
+    let plan = crate::autopilot::AutopilotPlan {
+        rule: crate::autopilot::AutopilotRule::FixFailingCi,
+        lane: crate::lane::Lane::Easy,
+        writable_pr: true,
+        human_gate: false,
+        reason: "queued".to_owned(),
+    };
+    site.autopilot
+        .enqueue_pending(failing_ci_pr(&path, 7), plan);
+
+    asks_gh_before_the_lock(&site, &gh, "api user --hostname github.com", || {
+        site.drain_pending_autopilot();
+    });
+}
+
+#[test]
+fn an_event_with_autopilot_off_asks_gh_nothing() {
+    let repo = TempRepo::new("autopilot-off-asks-nothing");
+    let (site, gh) = site_logging_gh(&repo, false);
+    let path = repo.root.to_string_lossy().into_owned();
+    let pr = failing_ci_pr(&path, 7);
+    let mut failed = sample_opened_event("ev-ci", &pr);
+    failed.event_kind = crate::hub::HubEventKind::PrCiFailed;
+
+    site.process_autopilot_events(std::slice::from_ref(&failed), std::slice::from_ref(&pr));
+    assert_eq!(gh_calls(&gh), "");
+    assert_eq!(get_json(&site, AUTOPILOT)["entries"], serde_json::json!([]));
 }
