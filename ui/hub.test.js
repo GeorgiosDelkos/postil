@@ -206,19 +206,40 @@ test("countItemsByKind counts issues and pull requests separately", () => {
 
 test("a pull request marked ready stays drawn ready until a snapshot has it ready", () => {
   const pr = (number, isDraft) => ({ repoPath: "/r", kind: "pullRequest", number, isDraft });
-  const marked = new Set([itemKey(pr(1)), itemKey(pr(2)), itemKey(pr(3))]);
-  // An old snapshot: #1 still a draft there, #2 ready already, #3 gone.
-  const hub = { repos: [], items: [pr(1, true), pr(2, false), pr(4, true)] };
-  const kept = keepMarkedReady(hub, marked);
+  const marked = new Map([
+    [itemKey(pr(1)), 100],
+    [itemKey(pr(2)), 100],
+    [itemKey(pr(3)), 100],
+  ]);
+  // An old snapshot, synced before the marks: #1 still a draft there, #2 ready already, #3
+  // left out (kept marked, as the snapshot says nothing of it yet).
+  const old = {
+    repos: [{ path: "/r", lastSynced: 90 }],
+    items: [pr(1, true), pr(2, false), pr(4, true)],
+  };
+  const kept = keepMarkedReady(old, marked);
   assert.deepEqual(
     kept.items.map((it) => it.isDraft),
     [false, false, true],
   );
-  assert.equal(hub.items[0].isDraft, true, "the snapshot itself is left as it was");
-  assert.deepEqual([...marked], [itemKey(pr(1))]);
+  assert.equal(old.items[0].isDraft, true, "the snapshot itself is left as it was");
+  assert.deepEqual([...marked.keys()], [itemKey(pr(1)), itemKey(pr(3))]);
   // The sync's snapshot has #1 ready: nothing is marked any more, and the Hub is served as is.
-  keepMarkedReady({ items: [pr(1, false)] }, marked);
-  assert.equal(marked.size, 0);
+  keepMarkedReady({ repos: [{ path: "/r", lastSynced: 90 }], items: [pr(1, false)] }, marked);
+  assert.deepEqual([...marked.keys()], [itemKey(pr(3))]);
   const later = { items: [pr(1, true)] };
-  assert.equal(keepMarkedReady(later, marked), later);
+  assert.equal(keepMarkedReady(later, new Map()), later);
+});
+
+test("a mark goes once its repository synced after it, though GitHub has it a draft again", () => {
+  const pr = (number, isDraft) => ({ repoPath: "/r::x", kind: "pullRequest", number, isDraft });
+  const marked = new Map([
+    [itemKey(pr(1)), 100],
+    [itemKey(pr(2)), 100],
+  ]);
+  // Synced after the marks: #1 turned back into a draft, #2 not listed.
+  const synced = { repos: [{ path: "/r::x", lastSynced: 101 }], items: [pr(1, true)] };
+  const shown = keepMarkedReady(synced, marked);
+  assert.equal(shown.items[0].isDraft, true, "a draft again, so Mark ready comes back");
+  assert.equal(marked.size, 0);
 });

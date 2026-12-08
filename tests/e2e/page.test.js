@@ -177,6 +177,55 @@ test("the note dialog keeps its scroll and its two-click Delete while its run st
   );
 });
 
+test("a read of the notes answered while a delete is on its way does not keep the note drawn", async (t) => {
+  const { page, api } = await openProject(t);
+  await addNote(api, "Rename two.");
+  await page.reload();
+  await page.locator("#notes .note").first().waitFor();
+  // The delete is held until the page has read the notes again, from before it was written.
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  await page.route(/api\/notes\?id=/, async (route) => {
+    if (route.request().method() !== "DELETE") return route.continue();
+    await held;
+    return route.continue();
+  });
+  const read = page.waitForResponse(
+    (response) => response.url().endsWith("/api/notes") && response.request().method() === "GET",
+  );
+  await page.locator("#notes .note").first().click();
+  const dialog = page.locator("#note-dialog");
+  await dialog.getByRole("button", { name: "Delete note" }).click();
+  await dialog.getByRole("button", { name: "Click again to delete" }).click();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await read;
+  // Drawn, the read's notes (the note still there) are the newest shown.
+  for (let frame = 0; frame < 2; frame += 1) {
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+  }
+  release();
+  // The delete's reply holds the notes as they are after it: drawn, though the read was
+  // asked after the delete was sent.
+  await page.locator("#notes .note").waitFor({ state: "detached" });
+  assert.deepEqual((await api("api/notes")).notes, []);
+});
+
+test("Escape in the Hub's filter clears it, then lets go of it, then leaves the Hub", async (t) => {
+  const { page } = await openProject(t, "plain");
+  await page.locator("#toggle-hub").click();
+  const hub = page.locator("#hub");
+  const filter = hub.getByRole("textbox", { name: "Filter issues" });
+  await filter.fill("lock");
+  await filter.press("Escape");
+  assert.equal(await filter.inputValue(), "", "cleared");
+  assert.equal(await hub.isVisible(), true);
+  await filter.press("Escape");
+  assert.equal(await filter.evaluate((box) => document.activeElement === box), false, "let go of");
+  assert.equal(await hub.isVisible(), true);
+  await page.keyboard.press("Escape");
+  await hub.waitFor({ state: "hidden" });
+});
+
 test("Esc with Changes open and the focus elsewhere closes Changes, not the run (JS5)", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
@@ -482,6 +531,47 @@ test("a right-click on a folder saves a note on it first, to send when chosen", 
   const run = await api("api/run");
   assert.deepEqual(run.notes, ["N1"]);
   assert.match(run.prompt, /\[N1\] src\/ \(folder\)\nSplit this module\.\n$/);
+});
+
+test("with Changes open, q on a file's row still asks about the file", async (t) => {
+  const { page, api } = await openProject(t);
+  await startRun(page, api, [await addNote(api, "Rename two.")]);
+  await page.locator("#run .run-entry").click();
+  await page.locator("#run-detail").getByRole("button", { name: "Changes" }).click();
+  await page.locator("#changes-view").waitFor();
+  // The changes view covers the code, not the file list beside it.
+  await page.locator('#files .dir[data-path="src"]').click();
+  await page.locator('#files .file[data-path="src/b.rs"]').focus();
+  await page.keyboard.press("q");
+  const dialog = page.locator("#path-note-dialog");
+  await dialog.locator(".note-dialog-where").filter({ hasText: "src/b.rs" }).waitFor();
+  assert.equal(await page.locator("#changes-view").isVisible(), true);
+});
+
+test("the find bar keeps its place when the file is read again", async (t) => {
+  const { page, api } = await openProject(t);
+  const { root } = await api("api/repo");
+  writeFileSync(join(root, "src/a.rs"), "x1\nx2\nx3\nx4\n");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await page.locator('#files .dir[data-path="src"]').click();
+  await page.locator('#files .file[data-path="src/a.rs"]').click();
+  await page.locator("#code-rows").filter({ hasText: "x4" }).waitFor();
+  await page.keyboard.press("Meta+f");
+  const find = page.locator("#code-find-input");
+  await find.fill("x");
+  await find.press("Enter");
+  await find.press("Enter");
+  const count = page.locator("#code-find-count");
+  await count.filter({ hasText: /^3 \/ 4$/ }).waitFor();
+
+  // An agent adds a match: the file is read again, and the find goes on from the line it
+  // was on (line 3), not back at the first, and the count says so.
+  writeFileSync(join(root, "src/a.rs"), "x0\nx1\nx2\nx3\nx4\n");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await page.locator("#code-rows").filter({ hasText: "x0" }).waitFor();
+  await count.filter({ hasText: /^3 \/ 5$/ }).waitFor();
+  await find.press("Enter");
+  await count.filter({ hasText: /^4 \/ 5$/ }).waitFor();
 });
 
 test("c on a file's row writes a note on the file, with Discard and Save note", async (t) => {
