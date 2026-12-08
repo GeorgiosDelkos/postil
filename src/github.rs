@@ -658,6 +658,32 @@ pub(crate) fn pr_diff(
     run(program, dir, search_path, &args, None)
 }
 
+/// The commit pull request `number` is at now, as `gh` finds it: in the repository `gh` works
+/// on in `dir`, the one [`pr_diff`] reads. `None` when GitHub gives none.
+///
+/// # Errors
+///
+/// [`Error::GitHub`] when `gh` fails or its answer cannot be read.
+pub(crate) fn pr_head_oid(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    number: u64,
+) -> Result<Option<String>> {
+    let num = number.to_string();
+    let args = ["pr", "view", &num, "--json", "headRefOid"];
+    let out = run(program, dir, search_path, &args, None)?;
+    let val: Value = serde_json::from_str(&out).map_err(|error| Error::GitHub {
+        command: "gh pr view".to_owned(),
+        message: format!("its answer could not be read: {error}"),
+    })?;
+    Ok(val
+        .get("headRefOid")
+        .and_then(Value::as_str)
+        .filter(|oid| !oid.is_empty())
+        .map(str::to_owned))
+}
+
 fn validate_pr_target(target: &str) -> Result<&str> {
     let trimmed = target.trim();
     let valid_num = trimmed.parse::<u64>().is_ok_and(|n| n >= 1);

@@ -1433,7 +1433,8 @@ engineer turns on one by one.
   is of the head Postil last pushed (`gh pr merge --match-head-commit`): commits someone else
   pushed since are not merged unseen, and `gh` says the head moved.
 - **Where pipelines are kept** is `<git dir>/postil/pipelines.json`, a pull request's diff
-  beside it in `pipelines/<id>.diff`. Every active pipeline is kept, and the newest 200 that
+  beside it in `pipelines/<id>.diff`. Every active pipeline is kept, each pull request's newest
+  review not yet posted (its findings would go unread), and the newest 200 others that
   finished; older ones are dropped, from memory too, with their diffs as the file is saved
   (their run logs, which name no notes, go at the next sweep of logs without notes, as a note
   is deleted, and with the first its thread, as any run's: its worktree is freed and its branch
@@ -1455,8 +1456,10 @@ engineer turns on one by one.
   anyway. A gate, retry, discard or review submission on a pipeline the other live process runs
   is refused (409) and named as that window's to act on: done here, that process's next save
   would undo it.
-- **Shutting down** waits for a launch under way, then stops the scheduler and every project's
-  runner: no pipeline starts once the window is closing. Pipelines another Postil process runs
+- **Shutting down** stops the scheduler and every project's runner, and waits for no launch
+  under way (it may be fetching a pull request over a slow network): once the window is
+  closing no project is opened for one, and a closed runner starts nothing, so no pipeline
+  starts. Pipelines another Postil process runs
   are left to it.
 
 ### Settings

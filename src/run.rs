@@ -196,6 +196,10 @@ pub(crate) struct Runner {
     pull_work: Mutex<HashMap<String, pull::PullWork>>,
     /// Persisted Lane pipelines (`Easy`, `Middle`, `Hard`), keyed by root thread id.
     pipelines: Mutex<HashMap<String, pipeline::PipelineRun>>,
+    /// The pipelines file's run ids, each with its pipeline's, as read at the stamp kept with
+    /// them ([`Runner::thread_of_pipeline_run`]): a run of no pipeline here is looked up in
+    /// the file, and is asked about on every view of its thread.
+    pipeline_runs_on_disk: Mutex<Option<pipeline::RunsOnDisk>>,
     /// Taken when this process first runs a pipeline here and held while this runner lives,
     /// so other windows read the pipelines it runs as running ([`pipeline::shared_owner_lock`]).
     owner: Mutex<Option<Arc<pipeline::OwnerLock>>>,
@@ -670,6 +674,7 @@ impl Runner {
             latest_on_disk: Mutex::new(None),
             pull_work: Mutex::default(),
             pipelines: Mutex::new(pipelines),
+            pipeline_runs_on_disk: Mutex::new(None),
             owner: Mutex::new(None),
             starting_pipelines: Mutex::new(HashSet::new()),
             submitting_reviews: Mutex::new(HashSet::new()),

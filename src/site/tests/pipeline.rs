@@ -178,6 +178,9 @@ fn revising_a_plan_gate_plans_again_with_the_feedback_and_gates_again() {
     let (site, nudges) = run_site(&repo, "pipeline");
     let id = start(&site, &issue("hard", 31, true));
     let gated = wait_for_pipeline(&site, &nudges, &id, "awaitingGate");
+    // No run, but a pipeline under way: its project is not closed to make room.
+    let runner = site.runner().unwrap();
+    assert!(runner.has_active_pipeline(), "a gate waiting is active");
     let first_runs: Vec<serde_json::Value> = gated["stages"].as_array().unwrap()[..2]
         .iter()
         .map(|stage| stage["runId"].clone())
@@ -353,6 +356,91 @@ fn a_pr_review_reviews_the_head_fetched_with_its_diff_not_the_hub_s() {
     let done = wait_for_pipeline(&site, &nudges, &id, "completed");
     assert_eq!(done["headOid"], pushed.as_str(), "{done}");
     drop(fs::remove_dir_all(&remote));
+}
+
+/// The default remote's PR #12 is not always the one `gh` reads the diff of (a fork's own PR
+/// of the same number): its head counts only when it is the head `gh` gives. Else the review
+/// is of `gh`'s head, when the repository has it, and refused when it does not.
+#[test]
+fn a_pr_review_takes_the_head_gh_gives_not_another_remote_s_pull_request() {
+    let repo = TempRepo::new("lane-pr-other-remote");
+    repo.write("a.txt", "a\n");
+    repo.commit();
+    let gh_head = git_out(&repo.root, &["rev-parse", "HEAD"]);
+    let remote = repo.root.with_extension("remote.git");
+    git_out(
+        &repo.root,
+        &["init", "--quiet", "--bare", remote.to_str().unwrap()],
+    );
+    git_out(
+        &repo.root,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    // The remote's own pull request #12, another commit.
+    git_out(&repo.root, &["checkout", "--quiet", "-b", "fork"]);
+    repo.write("a.txt", "fork\n");
+    repo.commit();
+    let fork_head = git_out(&repo.root, &["rev-parse", "HEAD"]);
+    git_out(
+        &repo.root,
+        &["push", "--quiet", "origin", "HEAD:refs/pull/12/head"],
+    );
+    git_out(&repo.root, &["checkout", "--quiet", "-"]);
+
+    let gh = fake_gh(&repo);
+    fs::write(gh.join("head"), &gh_head).unwrap();
+    let (site, nudges) = site_with(&repo, "pipeline", std::slice::from_ref(&gh));
+    let request = serde_json::json!({
+        "lane": "easy",
+        "kind": "pullRequest",
+        "number": 12,
+        "title": "Make a say b",
+    });
+    let id = start(&site, &request);
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    assert_eq!(done["headOid"], gh_head.as_str(), "{done}");
+    assert_ne!(done["headOid"], fork_head.as_str());
+
+    // `gh`'s head is in neither: refused, rather than reviewed at the remote's.
+    fs::write(gh.join("head"), "1234567890123456789012345678901234567890").unwrap();
+    let (status, body) = post(&site, LANE_START, &request.to_string());
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body.contains("which the default remote did not give"),
+        "{body}"
+    );
+    drop(fs::remove_dir_all(&remote));
+}
+
+/// A CI failure read at an older head than the run starts from (pushed to since) is let go:
+/// the failure may be gone, and the agent would be sent after it.
+#[test]
+fn a_ci_failure_read_at_another_head_than_the_run_starts_from_is_let_go() {
+    let repo = TempRepo::new("lane-ci-context-head");
+    repo.write("a.txt", "a\n");
+    repo.commit();
+    let head = git_out(&repo.root, &["rev-parse", "HEAD"]);
+    let gh = fake_gh(&repo);
+    fs::write(gh.join("head"), &head).unwrap();
+    let (site, nudges) = site_with(&repo, "pipeline", std::slice::from_ref(&gh));
+    let runner = site.runner().unwrap();
+    let settings = site.current_settings();
+    let started = |read_at: &str| {
+        let mut request: crate::run::pipeline::StartPipelineRequest =
+            serde_json::from_value(serde_json::json!({
+                "lane": "easy",
+                "kind": "pullRequest",
+                "number": 12,
+                "title": "Make a say b",
+            }))
+            .unwrap();
+        request.ci_context = Some("error: boom".to_owned());
+        request.ci_context_head = Some(read_at.to_owned());
+        let id = runner.start_pipeline(request, &settings).unwrap().id;
+        wait_for_pipeline(&site, &nudges, &id, "completed")
+    };
+    assert_eq!(started(&head)["ciContext"], "error: boom");
+    assert!(started("0123456789abcdef").get("ciContext").is_none());
 }
 
 /// For review `id` of PR #12, made at `head`: the diff `GET /api/pr/diff` shows.

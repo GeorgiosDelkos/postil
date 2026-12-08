@@ -310,6 +310,11 @@ pub(crate) struct StartPipelineRequest {
     /// see [`PipelineRun::ci_context`].
     #[serde(skip)]
     pub(crate) ci_context: Option<String>,
+    /// The pull request's head `ci_context` was read at, set with it. The run starts from the
+    /// head as it is when it starts, which a push since may have moved: the failure read at an
+    /// older one is then let go, as it may be gone, rather than sent after.
+    #[serde(skip)]
+    pub(crate) ci_context_head: Option<String>,
 }
 
 /// Request payload to approve a paused Hard Lane Plan Gate (`POST /api/lane/gate/approve`).
@@ -350,6 +355,37 @@ pub(crate) struct SubmitPrReviewRequest {
 struct PipelinesFile {
     version: u32,
     pipelines: Vec<PipelineRun>,
+}
+
+/// The run ids of the pipelines file, each with its pipeline's id, as read at `stamp`
+/// ([`Runner::thread_of_pipeline_run`]).
+#[derive(Debug)]
+pub(super) struct RunsOnDisk {
+    stamp: crate::repo::FileStamp,
+    owners: HashMap<String, String>,
+}
+
+/// Every run id of the pipelines in `file` (each pipeline's own, its stages', and those of
+/// its history), with its pipeline's id. Empty when the file cannot be read, or a newer
+/// Postil wrote it.
+fn runs_in(file: &Path) -> HashMap<String, String> {
+    let Stored::Current(stored) = load_versioned::<PipelinesFile>(file, PIPELINES_VERSION) else {
+        return HashMap::new();
+    };
+    let mut owners = HashMap::new();
+    for pipeline in stored.pipelines {
+        let stages = pipeline
+            .stages
+            .iter()
+            .filter_map(|stage| stage.run_id.clone());
+        for run in std::iter::once(pipeline.id.clone())
+            .chain(pipeline.history_run_ids.iter().cloned())
+            .chain(stages)
+        {
+            owners.entry(run).or_insert_with(|| pipeline.id.clone());
+        }
+    }
+    owners
 }
 
 /// The lock a Postil process holds for as long as its runner of the repository whose
@@ -473,21 +509,34 @@ impl Drop for OwnerLock {
 /// cannot be fooled by the pid's reuse after a crash or a restart. A lock found free is a
 /// crashed owner's, and its file is removed.
 fn other_owner_alive(file: &Path, pid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
     if pid == 0 || pid == std::process::id() {
         return false;
     }
     let path = owner_lock_file(file, pid);
-    let Ok(found) = fs::File::options().write(true).open(&path) else {
-        return false;
-    };
-    match found.try_lock() {
-        Err(fs::TryLockError::WouldBlock) => true,
-        Ok(()) => {
-            drop(fs::remove_file(&path));
-            false
+    // A file found unlocked may be one its owner let go of and removed after it was opened
+    // here, with a new one made at `path` since (the owner's next runner): only a file `path`
+    // still names says the owner is gone, and is removed; another is looked at in its place.
+    for _ in 0..OWNER_LOCK_TRIES {
+        let Ok(found) = fs::File::options().write(true).open(&path) else {
+            return false;
+        };
+        match found.try_lock() {
+            Err(fs::TryLockError::WouldBlock) => return true,
+            Err(fs::TryLockError::Error(_)) => return false,
+            Ok(()) => {}
         }
-        Err(fs::TryLockError::Error(_)) => false,
+        let (Ok(locked), Ok(named)) = (found.metadata(), fs::metadata(&path)) else {
+            // Nothing at `path` now: no owner holds it.
+            return false;
+        };
+        if (locked.dev(), locked.ino()) == (named.dev(), named.ino()) {
+            drop(fs::remove_file(&path));
+            return false;
+        }
     }
+    // A new file each time it was looked at: an owner making them is alive.
+    true
 }
 
 /// Advisory lock path alongside `<git dir>/postil/pipelines.json`.
@@ -725,10 +774,20 @@ fn save_pipelines_dropping(
             .then_with(|| b.id.cmp(&a.id))
     });
     // Newest first: every active pipeline is kept, and the newest finished ones up to the cap.
+    // So is each pull request's newest review not yet posted, beside the cap: pruned, its
+    // findings would go unread, with no word. An older one of the same pull request is
+    // superseded by it, and Autopilot reviews each push, so it counts as any other.
     let mut finished = 0usize;
     let mut pruned: Vec<String> = Vec::new();
+    let mut unposted: HashSet<u64> = HashSet::new();
     pipelines.retain(|p| {
         if p.status.is_active() {
+            return true;
+        }
+        let unposted_review = p.kind == WorkKind::PullRequest
+            && p.status == PipelineStatus::Completed
+            && p.pr_review_submitted.is_none();
+        if unposted_review && unposted.insert(p.number) {
             return true;
         }
         finished += 1;
@@ -1009,10 +1068,18 @@ impl Runner {
         if let Some(p) = lock(&self.pipelines).values().find(|p| owns(p)) {
             return Some(p.id.clone());
         }
-        read_pipelines_summary(&self.repo.pipelines_file())
-            .into_iter()
-            .find(|p| owns(p))
-            .map(|p| p.id)
+        // Most runs are no pipeline's: the file is read again only once it changed, and only
+        // for its run ids, with no other window's owner lock looked at.
+        let file = self.repo.pipelines_file();
+        let stamp = crate::repo::FileStamp::at(&file)?;
+        let mut cached = lock(&self.pipeline_runs_on_disk);
+        if cached.as_ref().is_none_or(|on_disk| on_disk.stamp != stamp) {
+            *cached = Some(RunsOnDisk {
+                stamp,
+                owners: runs_in(&file),
+            });
+        }
+        cached.as_ref()?.owners.get(run_id).cloned()
     }
 
     /// Concise git commit subject for a pipeline stage run (e.g. `Issue #42 — Implement`),
@@ -1047,6 +1114,15 @@ impl Runner {
         lock(&self.pipelines)
             .values()
             .any(|p| p.status == PipelineStatus::Running && runs_here(p))
+    }
+
+    /// Whether any pipeline this process runs is under way: running, or waiting at its Plan
+    /// Gate. A project with one is kept open: closed, its gate would no longer count toward
+    /// Autopilot's limit of one pipeline per repository.
+    pub(crate) fn has_active_pipeline(&self) -> bool {
+        lock(&self.pipelines)
+            .values()
+            .any(|p| p.status.is_active() && runs_here(p))
     }
 
     /// Marks every `Running` pipeline this process runs as `Stopped` when the project or app
@@ -1261,12 +1337,26 @@ impl Runner {
                         .ok()
                 });
             let diff = github::pr_diff(&gh, self.repo.root(), &search_path, request.number)?;
-            let resolved_pr_head = fetched.or_else(|| {
-                request
-                    .head_oid
-                    .as_deref()
-                    .and_then(|oid| self.repo.resolve_commit(oid).ok().flatten())
-            });
+            // The head `gh` gives for the pull request whose diff that is. The default remote
+            // need not be the repository `gh` finds it in (a fork's own PR of the same number),
+            // so its fetched head counts only when it is that one.
+            let gh_head = github::pr_head_oid(&gh, self.repo.root(), &search_path, request.number)
+                .ok()
+                .flatten();
+            let local = |oid: &str| self.repo.resolve_commit(oid).ok().flatten();
+            let resolved_pr_head = match gh_head {
+                Some(head) => match fetched {
+                    Some(fetched) if fetched == head => Some(fetched),
+                    _ => Some(local(&head).ok_or_else(|| {
+                        Error::BadRequest(format!(
+                            "PR #{} is at {head}, which the default remote did not give: fetch \
+                             the pull request's head, then start again",
+                            request.number
+                        ))
+                    })?),
+                },
+                None => fetched.or_else(|| request.head_oid.as_deref().and_then(local)),
+            };
             let fork = resolved_pr_head.clone().ok_or_else(|| {
                 Error::BadRequest(format!(
                     "could not resolve or fetch PR #{} head commit from the git remote",
@@ -1279,6 +1369,15 @@ impl Runner {
             let fork = self.repo.head()?.ok_or(Error::NoCommit)?;
             (None, request.head_oid, fork)
         };
+
+        // Read at another head than the run starts from (pushed to since), the failure may be
+        // gone: it is let go rather than sent after.
+        let ci_context = request.ci_context.filter(|_| {
+            request
+                .ci_context_head
+                .as_deref()
+                .is_none_or(|read_at| head_oid.as_deref() == Some(read_at))
+        });
 
         // Enrich with hippius-mem recalls only when team memory is explicitly enabled.
         let memories = if team_memory == TeamMemory::On {
@@ -1355,7 +1454,7 @@ impl Runner {
             plan_judge: None,
             accepted_proposals: Vec::new(),
             extra_instructions: request.extra_instructions,
-            ci_context: request.ci_context,
+            ci_context,
             revision_feedback: None,
             findings: Vec::new(),
             memories,
@@ -1845,7 +1944,6 @@ impl Runner {
         Ok(())
     }
 
-    /// [`held_elsewhere`] when another live Postil process owns `pipeline`.
     /// Refuses a start or retry for `key` while the pipelines file holds another active
     /// pipeline for it (`except` is the one retried): one another window started, which this
     /// one's list does not hold until it reopens. Read before this window's own check, so not
@@ -1898,6 +1996,7 @@ impl Runner {
         map.insert(id.to_owned(), theirs);
     }
 
+    /// [`held_elsewhere`] when another live Postil process owns `pipeline`.
     fn refuse_if_held_elsewhere(&self, pipeline: &PipelineRun) -> Result<()> {
         if pipeline
             .owner_pid
@@ -3142,6 +3241,11 @@ mod tests {
             let mut done = sample(&id, WorkKind::PullRequest, PipelineStatus::Completed, &[]);
             done.created_at = 100 + n as u64;
             done.pr_diff = Some(Arc::from("diff --git a/x b/x\n"));
+            done.pr_review_submitted = Some(PrSubmitted {
+                verdict: PrReviewVerdict::Comment,
+                comments_count: 0,
+                submitted_at: 1,
+            });
             map.insert(id, done);
         }
         // The oldest of all, but active: kept whatever its age.
@@ -3167,6 +3271,46 @@ mod tests {
         // Dropped from memory too, so no later save writes their diffs to remove them again.
         assert!(!map.contains_key("R0") && !map.contains_key("R1"));
         assert_eq!(map.len(), MAX_FINISHED_PIPELINES + 1);
+    }
+
+    /// Each pull request's newest review not yet posted is kept beside the cap, however old:
+    /// its findings would go unread. An older one of the same pull request is not.
+    #[test]
+    fn a_save_keeps_each_pull_request_s_newest_review_not_yet_posted() {
+        let dir = TempDir::new("pipeline-retention-unposted");
+        let file = dir.path().join("postil/pipelines.json");
+        let mut map = HashMap::new();
+        let review = |id: &str, number: u64, created_at: u64, posted: bool| {
+            let mut done = sample(id, WorkKind::PullRequest, PipelineStatus::Completed, &[]);
+            done.number = number;
+            done.created_at = created_at;
+            done.pr_review_submitted = posted.then_some(PrSubmitted {
+                verdict: PrReviewVerdict::Comment,
+                comments_count: 0,
+                submitted_at: 1,
+            });
+            done
+        };
+        // The oldest: PR #40's review, unposted, and an older one of PR #41 under a newer.
+        map.insert("U40".to_owned(), review("U40", 40, 1, false));
+        map.insert("U41-old".to_owned(), review("U41-old", 41, 2, false));
+        map.insert("U41".to_owned(), review("U41", 41, 3, false));
+        for n in 0..MAX_FINISHED_PIPELINES {
+            let id = format!("P{n}");
+            map.insert(
+                id.clone(),
+                review(&id, 1000 + n as u64, 100 + n as u64, true),
+            );
+        }
+
+        save_pipelines(&file, &mut map);
+        let saved: HashSet<String> = read_pipelines_summary(&file)
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        assert!(saved.contains("U40") && saved.contains("U41"), "kept");
+        assert!(!saved.contains("U41-old"), "superseded, and past the cap");
+        assert_eq!(saved.len(), MAX_FINISHED_PIPELINES + 2);
     }
 
     #[test]

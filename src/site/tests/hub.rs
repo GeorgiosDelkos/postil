@@ -1436,6 +1436,10 @@ fn a_writable_pr_run_is_told_the_ci_failure_the_hub_read() {
             request.extra_instructions.as_deref(),
             Some("Fix the failing CI checks on PR #7.")
         );
+        // With the head it was read at, for the start to check against its own.
+        if request.ci_context.is_some() {
+            assert_eq!(request.ci_context_head.as_deref(), Some("aaa"));
+        }
         request.ci_context
     };
     // With no log read, the failing checks; a body sent along does not keep the Hub unasked.
@@ -1584,6 +1588,36 @@ fn closing_the_window_does_not_wait_for_a_ci_fix_s_log() {
     });
     // Closed while the log was fetched: nothing was launched.
     assert_eq!(get_json(&site, AUTOPILOT)["entries"], serde_json::json!([]));
+}
+
+/// Closing the window does not wait for a launch Autopilot has under way (it may be fetching a
+/// pull request over a slow network): it holds Autopilot's lock, which closing no longer takes.
+/// No project is opened for a launch once the window is closing, so none is left unclosed.
+#[test]
+fn closing_waits_for_no_launch_and_opens_no_project_after() {
+    let repo = TempRepo::new("autopilot-close-launch");
+    let other = TempRepo::new("autopilot-close-other");
+    let (site, _nudges) = run_site(&repo, "echo");
+    let launching = site
+        .autopilot_lock
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let closing = Instant::now();
+    site.shutdown();
+    assert!(
+        closing.elapsed() < Duration::from_secs(2),
+        "closed in {:?}, waiting for the launch",
+        closing.elapsed()
+    );
+    drop(launching);
+    let late = site.runner_for_repo(&other.root);
+    assert!(matches!(late, Err(Error::BadRequest(_))), "{late:?}");
+    assert!(
+        site.background_projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    );
 }
 
 /// Events from a sync that ends as the window closes are let go: no CI log is fetched for them
