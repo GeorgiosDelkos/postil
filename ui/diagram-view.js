@@ -14,6 +14,7 @@ import {
   arrowTarget,
   breadcrumb,
   centreOn,
+  cutAt,
   checkFlowQuestion,
   childDiagram,
   clampTransform,
@@ -1529,7 +1530,7 @@ export function diagramView({
   }
 
   function shorten(text, length) {
-    return text.length > length ? `${text.slice(0, length - 1)}…` : text;
+    return text.length > length ? `${cutAt(text, length - 1)}…` : text;
   }
 
   // Rings the nodes the search matches and the node of the code pane's line.

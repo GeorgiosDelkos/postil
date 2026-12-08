@@ -14,6 +14,7 @@ import {
   postilCheckbox,
   statusIcon,
   uiIcon,
+  webUrl,
 } from "./dom.js";
 import { laneLabel } from "./hub.js";
 import { shortPlace } from "./note-place.js";
@@ -1590,7 +1591,7 @@ export function runsView({
         "md-link",
         `${prNumber ? `PR #${prNumber}` : "PR"} (${pr.state}${draftTag}) ↗`,
       );
-      link.href = pr.url;
+      link.href = webUrl(pr.url);
       link.rel = "noopener noreferrer";
       info.append(link);
     }
@@ -1750,9 +1751,9 @@ export function runsView({
             el("span", `run-entry-status tone-${tone}`, upper.toLowerCase()),
             el("span", "", chk.workflowName ? `${chk.workflowName} / ${chk.name}` : chk.name),
           );
-          if (chk.detailsUrl) {
+          if (webUrl(chk.detailsUrl)) {
             const link = el("a", "md-link", "Log ↗");
-            link.href = chk.detailsUrl;
+            link.href = webUrl(chk.detailsUrl);
             link.rel = "noopener noreferrer";
             link.style.marginLeft = "auto";
             row.append(link);

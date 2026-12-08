@@ -30,9 +30,8 @@ export function planGateView() {
       if (active) activeId = active.id;
       notifyChange();
     } catch {
-      if (seq !== syncSeq) return;
-      pipelines = [];
-      notifyChange();
+      // A failed read says nothing about the pipelines: the last list stays, and the next
+      // sync reads them again.
     }
   }
 

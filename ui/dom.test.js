@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { ARMED_FOR_MS, actOnSecondClick, isComposing, latestOnly } from "./dom.js";
+import { ARMED_FOR_MS, actOnSecondClick, isComposing, latestOnly, webUrl } from "./dom.js";
 
 // A button and its area as plain event targets, and a log of what the helper called.
 function setUp({ withArea }) {
@@ -110,4 +110,21 @@ test("a key of an input method's composition is told from a command", () => {
   assert.equal(isComposing({ isComposing: false, keyCode: 229 }), true);
   assert.equal(isComposing({ isComposing: false, keyCode: 27 }), false);
   assert.equal(isComposing({ keyCode: 13 }), false);
+});
+
+test("webUrl passes a web address and refuses one that would run in the page", () => {
+  assert.equal(webUrl("https://github.com/o/r/pull/1"), "https://github.com/o/r/pull/1");
+  assert.equal(webUrl("http://ci.example/job/2"), "http://ci.example/job/2");
+  for (const bad of [
+    "javascript:fetch('api/run')",
+    " JavaScript:alert(1)",
+    "data:text/html,<script>1</script>",
+    "api/run",
+    "",
+    null,
+    undefined,
+    42,
+  ]) {
+    assert.equal(webUrl(bad), "", String(bad));
+  }
 });

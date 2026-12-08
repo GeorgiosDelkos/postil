@@ -49,6 +49,23 @@ export function focusUnlessTyping(box) {
   if (!typing) box.focus();
 }
 
+/**
+ * `url` if it is a web address (http or https), else "". A link's address that came from
+ * GitHub (a CI check's log, a pull request) goes through this before it is an `href`: a
+ * `javascript:` one would run in the page, which can reach every `api/` route.
+ * @param {unknown} url
+ * @returns {string}
+ */
+export function webUrl(url) {
+  if (typeof url !== "string") return "";
+  try {
+    const { protocol } = new URL(url);
+    return protocol === "https:" || protocol === "http:" ? url : "";
+  } catch {
+    return "";
+  }
+}
+
 export function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;

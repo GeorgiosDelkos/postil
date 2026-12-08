@@ -300,7 +300,7 @@ const MAX_LINKS: usize = 32;
 /// After [`MAX_LINKS`] links it stops and returns the path it reached, still a link: the
 /// system then refuses that path with ELOOP ("too many levels of symbolic links") at the
 /// first use, so a cycle fails with the system's own message instead of looping here.
-fn follow_links(file: &Path) -> PathBuf {
+pub(crate) fn follow_links(file: &Path) -> PathBuf {
     let mut file = file.to_owned();
     for _ in 0..MAX_LINKS {
         // `readlink` fails with EINVAL on a path that is not a link and with ENOENT on a

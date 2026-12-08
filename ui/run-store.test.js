@@ -490,6 +490,7 @@ function quietStore(errors = []) {
 }
 
 test("a thread is read once, drawn when it arrives, and asked again after a failure", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const { reads } = fakeServer(t, { threads: { R1: { id: "R1", state: "open" } } });
   const { store, errors, renders } = quietStore();
 
@@ -505,11 +506,38 @@ test("a thread is read once, drawn when it arrives, and asked again after a fail
   assert.deepEqual(errors, ["no such thread"]);
   store.thread("R 2");
   await settle();
-  assert.equal(
-    reads.filter((url) => url === "api/thread?id=R%202").length,
-    2,
-    "asked again at the next draw that needs it, its id escaped",
-  );
+  const asked = () => reads.filter((url) => url === "api/thread?id=R%202").length;
+  assert.equal(asked(), 1, "not at every draw: a failing server would be asked on each");
+  t.mock.timers.tick(5000);
+  store.thread("R 2");
+  await settle();
+  assert.equal(asked(), 2, "asked again a while later, its id escaped");
+  assert.deepEqual(errors, ["no such thread", "no such thread"]);
+});
+
+test("a thread's older read that answers after a newer one is dropped", async (t) => {
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (!url.startsWith("api/thread")) return new Response("null");
+    reads += 1;
+    const state = reads === 1 ? "open" : "ended";
+    if (reads === 1) await held;
+    return new Response(JSON.stringify({ id: "R1", state }));
+  });
+  const { store } = quietStore();
+  store.thread("R1");
+  // The thread changed here (its run ended): its entry is dropped and read again.
+  store.forget();
+  store.thread("R1");
+  await settle();
+  assert.equal(store.thread("R1")?.state, "ended");
+  release();
+  await settle();
+  assert.equal(store.thread("R1")?.state, "ended", "the older answer did not replace it");
 });
 
 test("ending a thread or opening its pull request says whether it was taken", async (t) => {
@@ -570,4 +598,36 @@ test("answers and stops are posted for their run, and a refusal is reported", as
     ],
   );
   assert.deepEqual(errors, ["refused"]);
+});
+
+test("a sync asked for during another resolves only once the server was read again", async (t) => {
+  const asked = [];
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  let status = "running";
+  t.mock.method(globalThis, "fetch", async (url) => {
+    asked.push(url);
+    // What the server says as it is asked, though the first answer arrives later.
+    const reply =
+      url === "api/runs" ? { runs: ["R1"] } : { id: "R1", status, total: 0, entries: [] };
+    if (asked.length === 1) await held;
+    return new Response(JSON.stringify(reply));
+  });
+  const store = runStore({
+    render() {},
+    onChange() {},
+    onLoaded() {},
+    onError: (text) => assert.fail(text),
+  });
+
+  const first = store.sync();
+  // The server changes while the first read is under way; a caller asks to see it.
+  status = "ended";
+  const second = store.sync();
+  release();
+  await second;
+  assert.equal(store.run().status, "ended", "the second sync waited for the read after it");
+  await first;
 });
