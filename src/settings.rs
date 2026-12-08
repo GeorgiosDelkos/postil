@@ -26,8 +26,11 @@
 //!   whatever the case, built-in ones included, and a command of plain words (no quotes)
 //!   whose program is a name on the search path or an absolute path;
 //! - the enabled agents are known agents, each once;
-//! - the agent notes are sent to, the analyzer, and every reviewer, is an enabled agent. A
-//!   reviewer may be listed more than once: each entry is one independent review;
+//! - the agent notes are sent to, the analyzer, every reviewer, and every slot of a capability
+//!   tier (fast, standard, frontier), is an enabled agent. A reviewer may be listed more than
+//!   once: each entry is one independent review;
+//! - Autopilot syncs every 30 to 3600 s, runs 1 to 4 pipelines at once, and pauses at a quota
+//!   threshold of 10 to 100 %;
 //! - a slot's model, when set, is 1 to 200 characters with no space at either end and no
 //!   control character. Whether the agent offers it is checked when a run starts, against
 //!   the list the agent reports then (`acp`, `Starting::open_session`).
@@ -748,6 +751,9 @@ impl RawSettings {
         if custom_clash {
             return;
         }
+        // A file that lists both names lists one agent twice once renamed: kept once. Any other
+        // name listed twice is left for `TryFrom` to refuse, as the dialog does.
+        let renamed = self.enabled_agents.iter().any(|name| name == "Gemini");
         let mut upgraded = Vec::with_capacity(self.enabled_agents.len());
         for name in self.enabled_agents.drain(..) {
             let mapped = if name == "Gemini" {
@@ -755,7 +761,7 @@ impl RawSettings {
             } else {
                 name
             };
-            if !upgraded.contains(&mapped) {
+            if !(renamed && mapped == "Antigravity" && upgraded.contains(&mapped)) {
                 upgraded.push(mapped);
             }
         }
@@ -821,12 +827,18 @@ pub(crate) fn save(file: &Path, settings: &Settings, revision: &str) -> Result<(
     write(file, settings)
 }
 
-/// Writes the defaults to `file`, over whatever it holds.
+/// Writes the defaults to `file`, over whatever it holds, if it is still at `revision`, as
+/// the engineer saw it: a fix made since by hand or in another window is not reset unseen.
+/// A file that cannot be used is reset all the same: that is what Reset is for.
 ///
 /// # Errors
 ///
-/// [`Error::WriteSettings`] when the file cannot be written.
-pub(crate) fn reset(file: &Path) -> Result<()> {
+/// [`Error::SettingsChanged`] when the file is no longer at `revision`, and nothing is
+/// written; [`Error::WriteSettings`] when the file cannot be written.
+pub(crate) fn reset(file: &Path, revision: &str) -> Result<()> {
+    if read(file).1 != revision {
+        return Err(Error::SettingsChanged);
+    }
     write(file, &Settings::default())
 }
 
@@ -1005,5 +1017,32 @@ mod tests {
         assert!(custom.problem.is_none(), "{custom:?}");
         assert!(custom.settings.is_enabled("Gemini"));
         assert_eq!(custom.settings.default_agent().unwrap().name, "Gemini");
+
+        // Both names: one agent, once renamed. Another name listed twice is refused, as the
+        // dialog refuses it.
+        for (enabled, problem) in [
+            (r#"["Gemini", "Antigravity", "Claude"]"#, None),
+            (
+                r#"["Claude", "Claude"]"#,
+                Some(r#""Claude" is enabled twice"#),
+            ),
+        ] {
+            let text = format!(
+                r#"{{"version": 2, "settings": {{"enabledAgents": {enabled},
+                    "agent": {{ "name": "Claude", "model": null }}}}}}"#
+            );
+            fs::write(&file, text).unwrap();
+            let loaded = load(&file);
+            match problem {
+                None => {
+                    assert!(loaded.problem.is_none(), "{enabled}: {loaded:?}");
+                    assert!(loaded.settings.is_enabled("Antigravity"));
+                }
+                Some(problem) => {
+                    let said = loaded.problem.unwrap_or_default();
+                    assert!(said.contains(problem), "{enabled}: {said}");
+                }
+            }
+        }
     }
 }

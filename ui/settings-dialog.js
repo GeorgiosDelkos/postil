@@ -267,12 +267,16 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     return node;
   }
 
+  // Resets the file as the dialog shows it: changed since (by hand, or in another window),
+  // it is refused, and the dialog shows the file as it is now.
   async function resetSettings() {
     ui.confirmReset = false;
     try {
-      show(await fetchSettingsJson("api/settings/reset", { method: "POST" }));
+      const body = JSON.stringify({ revision: ui.view.revision });
+      show(await fetchSettingsJson("api/settings/reset", { method: "POST", body }));
     } catch (error) {
       fail(error);
+      await refresh().catch(() => {});
     }
   }
 
