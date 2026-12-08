@@ -1400,7 +1400,10 @@ engineer turns on one by one.
   the commit it reviewed. The page's diff, where the engineer adds comments of their own, is
   that review's too, though the pull request was pushed to since (it says so then), so their
   comments and the review's are on the lines of one commit; a review recorded without its diff
-  shows the pull request's diff as it is now. Its inline
+  shows the pull request's diff as it is now. A comment of theirs is saved with the commit of
+  the diff it was written on, and one written on another commit than the review's, such as
+  for an earlier review of the same pull request, is posted in the review's body, naming its
+  file and line, as that line may hold other code now. Its inline
   comments go where the diff holds their lines, the rest into its body; one GitHub refuses
   (422) is posted as a body alone. The body stays under GitHub's limit (60,000 characters of
   its 65,536): a summary too long is cut, and the findings that do not fit are left out whole

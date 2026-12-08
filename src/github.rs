@@ -352,6 +352,11 @@ pub(crate) struct PrReviewComment {
     #[serde(default)]
     pub(crate) side: PrCommentSide,
     pub(crate) body: String,
+    /// The commit whose diff the comment was written on, as the page saves a draft: one
+    /// written on another commit than the review's is posted in its body, where `line` cannot
+    /// point at other code. Never sent to GitHub ([`build_review_payload`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) commit: Option<String>,
 }
 
 /// Result of submitting a pull request review via [`submit_pr_review`].
@@ -2136,6 +2141,31 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_s_commit_is_kept_with_it_and_never_sent_to_github() {
+        let saved = r#"{"path":"x.rs","line":3,"side":"RIGHT","body":"c","commit":"abc"}"#;
+        let comment: PrReviewComment = serde_json::from_str(saved).unwrap();
+        assert_eq!(comment.commit.as_deref(), Some("abc"));
+        assert_eq!(
+            serde_json::to_value(&comment).unwrap()["commit"],
+            "abc",
+            "saved with the draft"
+        );
+        let review = PrReviewSubmission {
+            number: 1,
+            verdict: PrReviewVerdict::Comment,
+            body: "b",
+            comments: std::slice::from_ref(&comment),
+            commit_id: None,
+            diff: None,
+        };
+        let payload: Value =
+            serde_json::from_str(&build_review_payload(&review, &[&comment], "b".to_owned()))
+                .unwrap();
+        assert_eq!(payload["comments"][0]["path"], "x.rs", "{payload}");
+        assert!(payload["comments"][0].get("commit").is_none(), "{payload}");
+    }
+
+    #[test]
     fn a_range_s_start_must_be_in_the_hunk_and_one_that_is_no_start_is_left_out() {
         let diff = "--- a/x.rs\n+++ b/x.rs\n@@ -10,2 +10,3 @@\n a\n+b\n c\n";
         let at = |start| PrReviewComment {
@@ -2144,6 +2174,7 @@ mod tests {
             start_line: start,
             side: PrCommentSide::Right,
             body: "c".to_owned(),
+            commit: None,
         };
         let comments = [
             at(Some(10)),
@@ -2191,6 +2222,7 @@ diff --git a/gone.rs b/gone.rs
             start_line: None,
             side,
             body: "c".to_owned(),
+            commit: None,
         };
         let comments = [
             on("a/x.rs", 1, PrCommentSide::Right),
@@ -2243,6 +2275,7 @@ diff --git a/src/lib.rs b/src/lib.rs
                 start_line: Some(11),
                 side: PrCommentSide::Right,
                 body: "Good range".to_owned(),
+                commit: None,
             },
             PrReviewComment {
                 path: "src/lib.rs".to_owned(),
@@ -2250,6 +2283,7 @@ diff --git a/src/lib.rs b/src/lib.rs
                 start_line: None,
                 side: PrCommentSide::Left,
                 body: "Deleted line after -- comment".to_owned(),
+                commit: None,
             },
             PrReviewComment {
                 path: "src/lib.rs".to_owned(),
@@ -2257,6 +2291,7 @@ diff --git a/src/lib.rs b/src/lib.rs
                 start_line: None,
                 side: PrCommentSide::Right,
                 body: "Outside hunk".to_owned(),
+                commit: None,
             },
         ];
         let (inline, folded) = partition_comments(&comments, Some(diff));
@@ -2280,6 +2315,7 @@ diff --git a/src/lib.rs b/src/lib.rs
             start_line: None,
             side: PrCommentSide::Right,
             body: "é".repeat(2_000),
+            commit: None,
         };
         let findings: Vec<PrReviewComment> = (1..=40).map(finding).collect();
         let folded: Vec<&PrReviewComment> = findings.iter().collect();
@@ -2310,6 +2346,7 @@ diff --git a/src/lib.rs b/src/lib.rs
             start_line: None,
             side: PrCommentSide::Right,
             body: "x".repeat(body_length),
+            commit: None,
         };
         let fixed = "S\n\n### Additional Findings\n- **`src/lib.rs:1`**: \n".len();
         let exact = sized(MAX_REVIEW_BODY - fixed);
@@ -2928,6 +2965,7 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
             start_line: None,
             side: PrCommentSide::Right,
             body: body.to_owned(),
+            commit: None,
         }
     }
 

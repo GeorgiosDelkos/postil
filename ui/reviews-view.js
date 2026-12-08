@@ -33,9 +33,11 @@ import {
   filterReviews,
   fitReviewsPanes,
   movedSinceReview,
+  placeDraftComments,
   postedButNotRecorded,
   pruneStale,
   resetReviewsPane,
+  shownCommit,
   stepReviewsPane,
 } from "./reviews-overview.js";
 import { isAsk, isResolved, statusLine, statusWord, waitsToSend } from "./run.js";
@@ -1291,14 +1293,8 @@ export function reviewsView({
       diffState.draftsLoaded = true;
     }
     const sent = [...diffState.draftComments];
-    for (const c of sent) {
-      comments.push({
-        path: c.path,
-        line: c.line,
-        side: c.side || "RIGHT",
-        body: c.body,
-      });
-    }
+    const placed = placeDraftComments(sent, pr.headOid ?? null);
+    comments.push(...placed.inline);
     for (const note of eligibleNotes()) {
       if (!draft.included.has(note.id)) continue;
       comments.push({ path: note.path, line: note.lines.end, body: note.body });
@@ -1306,6 +1302,10 @@ export function reviewsView({
     let finalBody = draft.summary.trim();
     if (generalFindings.length > 0) {
       const section = `### Additional Findings\n${generalFindings.join("\n")}`;
+      finalBody = finalBody ? `${finalBody}\n\n${section}` : section;
+    }
+    if (placed.earlier.length > 0) {
+      const section = `### Comments on an earlier commit\n${placed.earlier.join("\n")}`;
       finalBody = finalBody ? `${finalBody}\n\n${section}` : section;
     }
 
@@ -1476,9 +1476,17 @@ export function reviewsView({
             addBtn.addEventListener("click", () => {
               const body = diffState.composer.text.trim();
               if (!body) return;
+              // Saved with the commit it was written on (`placeDraftComments`).
+              const commit = shownCommit(diffState.detail);
               const next = [
                 ...diffState.draftComments,
-                { path: file.path, line: lineNum, side, body },
+                {
+                  path: file.path,
+                  line: lineNum,
+                  side,
+                  body,
+                  ...(commit ? { commit } : {}),
+                },
               ];
               diffState.composer = null;
               void persistPrDraftComments(pr.number, next);

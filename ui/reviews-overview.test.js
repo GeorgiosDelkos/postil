@@ -15,6 +15,8 @@ import {
   resetReviewsPane,
   stepReviewsPane,
   movedSinceReview,
+  placeDraftComments,
+  shownCommit,
 } from "./reviews-overview.js";
 
 const makeNote = (id, overrides = {}) => ({
@@ -175,4 +177,26 @@ test("the diff section says when the pull request moved on since its review", ()
     "The pull request has new commits since this review: this is the diff the review read, " +
       "at abc1234, and comments are posted on it.",
   );
+});
+
+test("a saved diff comment written on another commit than the review's goes in its body", () => {
+  const drafts = [
+    { path: "a.rs", line: 3, side: "LEFT", body: "here", commit: "abc1234567" },
+    { path: "b.rs", line: 9, body: "older", commit: "0ld0000000" },
+    { path: "c.rs", line: 1, body: "saved before drafts kept a commit" },
+  ];
+  assert.deepEqual(placeDraftComments(drafts, "abc1234567"), {
+    inline: [
+      { path: "a.rs", line: 3, side: "LEFT", body: "here" },
+      { path: "c.rs", line: 1, side: "RIGHT", body: "saved before drafts kept a commit" },
+    ],
+    earlier: ["- `b.rs:9` (on 0ld0000): older"],
+  });
+  // A review with no head recorded: every comment goes inline, as before.
+  assert.equal(placeDraftComments(drafts, null).inline.length, 3);
+  assert.deepEqual(placeDraftComments(), { inline: [], earlier: [] });
+
+  assert.equal(shownCommit({ headOid: "new", reviewedOid: "old" }), "old");
+  assert.equal(shownCommit({ headOid: "new" }), "new");
+  assert.equal(shownCommit(null), null);
 });
