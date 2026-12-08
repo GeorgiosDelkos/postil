@@ -295,14 +295,14 @@ const changes = changesView({
     if (await code.openFile(path)) code.openComposer({ start: line - 1, end: line - 1 });
   },
   saveInlineNote: async ({ path, line, snippet, body }) => {
-    const number = ++notesAsked;
-    const response = await fetch("api/notes", {
-      method: "POST",
-      body: JSON.stringify({ path, lines: { start: line, end: line }, snippet, body }),
-    });
-    if (!response.ok) return await response.text();
-    const { notes } = await response.json();
-    if (applyNotes({ ok: true, body: notes, number })) redrawNotes();
+    const outcome = await noteChange(() =>
+      fetch("api/notes", {
+        method: "POST",
+        body: JSON.stringify({ path, lines: { start: line, end: line }, snippet, body }),
+      }),
+    );
+    if (!outcome.ok) return outcome.text;
+    if (outcome.taken) redrawNotes();
     showToast(`Saved note on ${path}:${line}`);
     return null;
   },
@@ -651,19 +651,19 @@ const reviewsMain = reviewsView({
           const tokens = data.lines?.[finding.line - 1];
           if (tokens !== undefined) {
             const snippet = lineText(tokens);
-            const number = ++notesAsked;
-            const save = await fetch("api/notes", {
-              method: "POST",
-              body: JSON.stringify({
-                path: finding.path,
-                lines: { start: finding.line, end: finding.line },
-                snippet,
-                body: noteBody,
+            const save = await noteChange(() =>
+              fetch("api/notes", {
+                method: "POST",
+                body: JSON.stringify({
+                  path: finding.path,
+                  lines: { start: finding.line, end: finding.line },
+                  snippet,
+                  body: noteBody,
+                }),
               }),
-            });
+            );
             if (save.ok) {
-              const { notes } = await save.json();
-              if (applyNotes({ ok: true, body: notes, number })) redrawNotes();
+              if (save.taken) redrawNotes();
               showToast(`Created note on ${finding.path}:${finding.line}`);
               return null;
             }
@@ -875,9 +875,9 @@ $("toggle-reviews").addEventListener("click", () => {
 // ---- Notes --------------------------------------------------------------------------------
 
 // The reply to `api/notes`: { ok, body }, the body the notes or the reason they failed.
-// Every notes reply is numbered as it is asked for, and one older than a reply already shown
-// is dropped: a run's updates read the notes again and again, and an older file must not be
-// painted over a newer one.
+// Every read of the notes is numbered as it is asked for, and a change's reply as it arrives
+// (`noteChange`); one older than a reply already shown is dropped: a run's updates read the
+// notes again and again, and an older file must not be painted over a newer one.
 let notesAsked = 0;
 let notesShown = 0;
 
@@ -902,15 +902,18 @@ async function loadNotes() {
   if (applyNotes(await fetchNotes())) redrawNotes();
 }
 
-// Sends a change whose reply holds every note (`send` makes the request), numbered as reads
-// are, so a read asked before it and answered after it cannot draw the notes as they were.
-// Resolves to `{ ok: true, taken }`, `taken` whether its notes were drawn, or to `{ ok:
-// false, text }` with the refusal.
+// Sends a change whose reply holds every note (`send` makes the request), and draws them.
+// Numbered as its reply arrives, not as it is sent: a read asked meanwhile may be answered
+// first, by another of the page's workers, from before the change was written, and numbered
+// later it would drop the change's own reply, the note shown as it was. A read answered after
+// this reply that held something newer is dropped instead; the next read shows it. Resolves
+// to `{ ok: true, taken }`, `taken` whether its notes were drawn, or to `{ ok: false, text }`
+// with the refusal.
 async function noteChange(send) {
-  const number = ++notesAsked;
   const response = await send();
   if (!response.ok) return { ok: false, text: await response.text() };
   const { notes } = await response.json();
+  const number = ++notesAsked;
   return { ok: true, taken: applyNotes({ ok: true, body: notes, number }) };
 }
 
@@ -951,16 +954,11 @@ function indexMarks() {
 // Stores a note on the whole file or folder at `path` (`target` "file" or "folder") and draws
 // the notes the reply holds. Resolves to null when stored, or the reason it was refused.
 async function addPathNote(path, target, body) {
-  // Numbered as a read is: a read sent before the save that answers after it holds the notes
-  // without this one, and `applyNotes` drops it instead of drawing it over them.
-  const number = ++notesAsked;
-  const response = await fetch("api/notes", {
-    method: "POST",
-    body: JSON.stringify({ path, target, body }),
-  });
-  if (!response.ok) return await response.text();
-  const { notes } = await response.json();
-  if (applyNotes({ ok: true, body: notes, number })) redrawNotes();
+  const outcome = await noteChange(() =>
+    fetch("api/notes", { method: "POST", body: JSON.stringify({ path, target, body }) }),
+  );
+  if (!outcome.ok) return outcome.text;
+  if (outcome.taken) redrawNotes();
   return null;
 }
 
@@ -968,14 +966,14 @@ async function addPathNote(path, target, body) {
 // default agent (src/run.rs, `Runner::ask`), and draws the notes the reply holds, the ask
 // among them. Resolves to null when asked, or the reason it was refused: nothing is saved then.
 async function askAboutPath(path, target, body) {
-  const number = ++notesAsked;
-  const response = await fetch("api/run/ask", {
-    method: "POST",
-    body: JSON.stringify({ note: { path, target, body } }),
-  });
-  if (!response.ok) return await response.text();
-  const { notes } = await response.json();
-  if (applyNotes({ ok: true, body: notes, number })) redrawNotes();
+  const outcome = await noteChange(() =>
+    fetch("api/run/ask", {
+      method: "POST",
+      body: JSON.stringify({ note: { path, target, body } }),
+    }),
+  );
+  if (!outcome.ok) return outcome.text;
+  if (outcome.taken) redrawNotes();
   await runs.sync();
   return null;
 }
@@ -989,11 +987,11 @@ async function makeNote(ask) {
   const note = onLines
     ? { path: ask.path, lines: ask.lines, snippet: ask.snippet, body: ask.body }
     : { path: ask.path, target: ask.target === "folder" ? "folder" : "file", body: ask.body };
-  const number = ++notesAsked;
-  const response = await fetch("api/notes", { method: "POST", body: JSON.stringify(note) });
-  if (!response.ok) return await response.text();
-  const { notes } = await response.json();
-  if (applyNotes({ ok: true, body: notes, number })) redrawNotes();
+  const outcome = await noteChange(() =>
+    fetch("api/notes", { method: "POST", body: JSON.stringify(note) }),
+  );
+  if (!outcome.ok) return outcome.text;
+  if (outcome.taken) redrawNotes();
   return null;
 }
 
@@ -1155,8 +1153,11 @@ const codeFindClose = $("code-find-close");
 let codeFindMatches = [];
 let codeFindIndex = 0;
 
-function computeCodeFindMatches() {
+// `keep`: the file was read again (a refresh), and the engineer is still where they were: the
+// find goes on from the match at or after the line last shown, not from the first.
+function computeCodeFindMatches({ keep = false } = {}) {
   const raw = codeFindInput?.value ?? "";
+  const was = keep ? codeFindMatches[codeFindIndex] : undefined;
   codeFindMatches = [];
   codeFindIndex = 0;
   if (!state.file || !raw) {
@@ -1183,9 +1184,13 @@ function computeCodeFindMatches() {
       codeFindMatches.push(i + 1);
     }
   }
+  if (was !== undefined && codeFindMatches.length > 0) {
+    const at = codeFindMatches.findIndex((line) => line >= was);
+    codeFindIndex = at === -1 ? codeFindMatches.length - 1 : at;
+  }
   if (codeFindCount) {
     codeFindCount.textContent = codeFindMatches.length
-      ? `1 / ${codeFindMatches.length}`
+      ? `${codeFindIndex + 1} / ${codeFindMatches.length}`
       : "0 matches";
   }
 }
@@ -1292,7 +1297,8 @@ window.addEventListener("keydown", (event) => {
     return;
   }
   if (hub.isShown()) {
-    // Escape in the filter box clears or ends what is typed there, as in Runs and Reviews.
+    // Escape in the filter box clears what is typed there, or lets go of the box
+    // (hub-view.js), as in Runs and Reviews.
     const typing = event.target.matches("input, textarea");
     if (event.key === "Escape" && !typing && state.projectOpen) hideHub();
     return;
@@ -1372,7 +1378,9 @@ window.addEventListener("keydown", (event) => {
       changeMap: map.showsChangeMap(),
       selection: Boolean(state.selection),
       live: runs.live(),
-      typing,
+      // A box of the changes view's own (its inline composer) is the view's: Escape there
+      // closes it, as anywhere in it.
+      typing: typing && !event.target.closest("#changes-view"),
     });
     if (action === "leave-focus") leaveFocus();
     else if (action === "close-composer") code.closeComposer({ save: false });
@@ -1381,23 +1389,38 @@ window.addEventListener("keydown", (event) => {
     else if (action === "leave-change-map") map.leaveChangeMap();
     else if (action === "clear-selection") code.clearSelection();
     else if (action === "stop") runs.stop();
-  } else if (state.send || changes.isOpen()) {
-    // The code is covered by the prompt, or by the changes view: no key acts on it. Cmd-C
-    // copies what is selected in the view, as the page would.
-  } else if (event.key === "c" && event.metaKey && !typing && state.file && state.selection) {
+  } else if (state.send) {
+    // The page is covered by the prompt: no key acts on what is behind it.
+  } else if (
+    event.key === "c" &&
+    event.metaKey &&
+    !typing &&
+    state.file &&
+    state.selection &&
+    !changes.isOpen()
+  ) {
+    // With the changes view over the code, Cmd-C copies what is selected in the view, as
+    // the page would.
     if (code.copyLines()) event.preventDefault();
-  } else if (event.key === "c" && !typing && !event.metaKey && !event.ctrlKey) {
-    event.preventDefault();
-    // On a row of the file list, a note on that whole file or folder.
+  } else if (
+    (event.key === "c" || event.key === "q") &&
+    !typing &&
+    !event.metaKey &&
+    !event.ctrlKey
+  ) {
+    const intent = event.key === "q" ? "ask" : "note";
+    // On a row of the file list, which the changes view leaves in sight, a note on (or a
+    // question about) that whole file or folder; else on the selected lines, unless the
+    // changes view covers them.
     const row = files.focusedRow();
-    if (row) pathNote.open(row.path, row.target);
-    else code.openComposer();
-  } else if (event.key === "q" && !typing && !event.metaKey && !event.ctrlKey) {
-    event.preventDefault();
-    // A question about the selected lines, or the file or folder of a row of the file list.
-    const row = files.focusedRow();
-    if (row) pathNote.open(row.path, row.target, { intent: "ask" });
-    else code.askOnSelection();
+    if (row) {
+      event.preventDefault();
+      pathNote.open(row.path, row.target, intent === "ask" ? { intent } : undefined);
+    } else if (!changes.isOpen()) {
+      event.preventDefault();
+      if (intent === "ask") code.askOnSelection();
+      else code.openComposer();
+    }
   }
 });
 
@@ -1780,7 +1803,7 @@ async function refresh() {
     code.showFile(path, file, { keepView: true });
     // Read again, the file may have moved its lines: matches found in the old text would
     // jump to the wrong lines, or past the end.
-    if (codeFindBar && !codeFindBar.hidden) computeCodeFindMatches();
+    if (codeFindBar && !codeFindBar.hidden) computeCodeFindMatches({ keep: true });
   } else indexNotes();
   tray.render();
   reviewsMain.render();

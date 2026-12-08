@@ -187,28 +187,36 @@ export function itemKey(item) {
 }
 
 /**
- * `hub` with each pull request in `marked` (item keys of those marked ready on this page) still
- * drawn ready: a load that started before the sync that reads it back serves the snapshot from
- * before. A key whose item a snapshot has ready, or has no longer, is taken out of `marked`.
- * Returns `hub` itself when nothing is marked.
+ * `hub` with each pull request in `marked` (item key to the time, in seconds, it was marked
+ * ready on this page) still drawn ready: a load that started before the sync that reads it
+ * back serves the snapshot from before. A mark goes once a snapshot has the item ready, or
+ * once its repository was synced after the mark, whatever that sync read: turned back into a
+ * draft on GitHub since, it is a draft again here, and Mark ready comes back. An item a
+ * snapshot leaves out keeps its mark until then. Returns `hub` itself when nothing is marked.
  */
 export function keepMarkedReady(hub, marked) {
   if (marked.size === 0 || !hub?.items) return hub;
-  const listed = new Set();
+  const syncedAt = new Map((hub.repos ?? []).map((repo) => [repo.path, repo.lastSynced ?? 0]));
+  const syncedSince = (key, item) =>
+    (syncedAt.get(item?.repoPath ?? repoPathOf(key)) ?? 0) > marked.get(key);
   const items = hub.items.map((it) => {
     const key = itemKey(it);
-    listed.add(key);
     if (!marked.has(key)) return it;
-    if (!it.isDraft) {
+    if (!it.isDraft || syncedSince(key, it)) {
       marked.delete(key);
       return it;
     }
     return { ...it, isDraft: false };
   });
-  for (const key of marked) {
-    if (!listed.has(key)) marked.delete(key);
+  for (const key of marked.keys()) {
+    if (syncedSince(key, null)) marked.delete(key);
   }
   return { ...hub, items };
+}
+
+// The repository path of an item key (`itemKey`): what is before its last two fields.
+function repoPathOf(key) {
+  return key.split("::").slice(0, -2).join("::");
 }
 
 // Resizable pane widths for the 3-pane Hub shell (Monitored Repos, Priority Queue, Inspector).

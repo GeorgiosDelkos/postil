@@ -143,7 +143,8 @@ export function hubView({
     // Bumped by a pause or resume: a load that started before it does not put the old state back.
     autopilotSeq: 0,
     // Pull requests marked ready here, by item key, until a snapshot reads them back ready.
-    markedReady: new Set(),
+    // Item key to when (seconds) it was marked ready here (`keepMarkedReady`).
+    markedReady: new Map(),
     // Pipelines whose Plan Gate is being discarded ("repo\npipeline"): their button stays off
     // through a redraw.
     discarding: new Set(),
@@ -570,7 +571,7 @@ export function hubView({
       // Ready now, though the sync that reads it back is still to come: drawn so at once, so
       // the button does not come back to mark it ready again. A new object, as each item's
       // redraw check is kept by object.
-      ui.markedReady.add(itemKey(item));
+      ui.markedReady.set(itemKey(item), Math.floor(Date.now() / 1000));
       if (ui.data) {
         ui.data = keepMarkedReady(ui.data, ui.markedReady);
         render();
@@ -876,6 +877,18 @@ export function hubView({
     searchInput.addEventListener("input", () => {
       ui.query = searchInput.value;
       render();
+    });
+    // Escape clears what is typed, and in an empty box lets go of it, so the next Escape
+    // leaves the Hub (app.js leaves a key typed in a box to the box).
+    searchInput.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      if (searchInput.value) {
+        searchInput.value = "";
+        ui.query = "";
+        render();
+      } else {
+        searchInput.blur();
+      }
     });
     searchWrap.append(searchInput);
 
