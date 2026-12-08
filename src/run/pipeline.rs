@@ -306,11 +306,8 @@ pub(crate) struct StartPipelineRequest {
     /// The engineer's instructions for the run, if any.
     #[serde(default)]
     pub(crate) extra_instructions: Option<String>,
-    /// For a writable PR run: fix its failing CI. The server then gives the agent the failing
-    /// job's log, or the failing checks, from the Hub (`ci_context`).
-    #[serde(default)]
-    pub(crate) fix_ci: bool,
-    /// Set by the server, never read from a request: see [`PipelineRun::ci_context`].
+    /// Set by the server for a writable PR run whose checks fail, never read from a request:
+    /// see [`PipelineRun::ci_context`].
     #[serde(skip)]
     pub(crate) ci_context: Option<String>,
 }
@@ -2193,6 +2190,7 @@ impl Runner {
                 &task,
                 &mem_block,
                 revision_feedback.or(pipeline.revision_feedback.as_deref()),
+                pipeline.ci_context.as_deref(),
             ),
             (WorkKind::Issue, StageKind::PlanJudge) => lane::plan_judge_prompt(
                 &task,

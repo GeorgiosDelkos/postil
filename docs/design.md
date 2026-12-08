@@ -1202,9 +1202,13 @@ engineer turns on one by one.
 - **What is monitored** is `<config dir>/hub.json`: each repository's path and whether it is
   selected. A second Postil writes it too: a change is made, under the file's lock, to the
   list as the file holds it, so neither drops a repository the other added, nor brings back
-  one it removed. Each also picks up the other's change as its scheduler looks for work and
-  as the Hub is shown: a repository the other removed stops syncing, and its events go; one
-  it added shows with its cached items, and its next sync raises the events since. A change
+  one it removed. Each also picks up the other's change before it syncs, when it shows the
+  Hub, and before it saves events: a repository the other removed stops syncing, and its
+  events go rather than be written back; one it added shows with its cached items, and the
+  page is told. A cache taken since the repository was added makes its next sync raise the
+  events since; an older one (a repository added again) is shown but makes that sync a
+  first, with none. A created issue selects its repository under the file's lock when the
+  other window unselected it meanwhile. A change
   whose lock waited too long (2 s) is saved all the same, and the next one reads the file
   again first. A file a newer Postil wrote is neither read nor written, and the Hub says that
   changes to the list last only until the window closes. One that cannot be parsed (its bytes
@@ -1269,13 +1273,15 @@ engineer turns on one by one.
   pull request first seen with its checks failing is opened and failing. A pull request
   whose checks failed has its failed Actions log fetched in the background, its last 40
   non-blank lines (at most 2400 bytes) kept with the item for the agent that fixes it.
-- **What a CI fix is told.** A fix Autopilot starts, or one from the Hub's Fix Failing CI
-  (`fixCi` on `/api/lane/start`), is given the failing job's log when the Hub has one, else
-  the failing checks, at most 30, each with its state and link. The server makes it from the
-  Hub's item; a start request cannot send it. Kept with the pipeline (`ciContext`) apart from
-  the engineer's instructions, it is fenced as data in the implementer's prompt under a
+- **What a CI fix is told.** A run that pushes to a pull request whose checks fail (one
+  Autopilot starts, the Hub's Fix Failing CI, or any writable PR run) is given the failing
+  job's log when the Hub has one for the commit the run starts from, else the failing checks,
+  at most 30, each with its state and link; nothing once no check fails, so a job run again
+  that passed sends no old log. The server makes it from the Hub's item; a start request
+  cannot send it. Kept with the pipeline (`ciContext`) apart from the engineer's
+  instructions, it is fenced as data in the planner's and the implementer's prompts under a
   heading of its own, never as the engineer's words, and approving or revising the plan
-  leaves it as it was.
+  leaves it as it was. An older Postil that rewrites the pipelines file drops it.
 - **The rules** (Settings, "Proactive Hub & Autopilot"), all off by default: review a pull
   request that is opened or updated and not a draft, read-only; plan a P0 or P1 issue, in the
   Hard lane, stopping at its Plan Gate for the engineer; fix the failing CI of a pull request
