@@ -821,15 +821,19 @@ fn update_one(diagram: &mut Diagram, raw: CheckedDiagram, outdated: &[NodeId]) -
                 dropped.nodes += 1;
                 continue;
             };
-            if diagram.nodes.len() >= MAX_NODES {
+            // No number left past the last one given (a hand-edited `lastNode`): not added.
+            let Some(after) = next
+                .checked_add(1)
+                .filter(|_| diagram.nodes.len() < MAX_NODES)
+            else {
                 dropped.nodes += 1;
                 continue;
-            }
+            };
             let id = NodeId {
                 diagram: diagram.id,
                 node: next,
             };
-            next += 1;
+            next = after;
             by_key.insert(key, id);
             diagram.nodes.push(node_of(id, node.body));
             id
@@ -929,6 +933,12 @@ fn join(
                         kept.from == from && kept.to == to && kept.label == edge.label
                     }) =>
             {
+                // As a first reply's edges are (`MAX_EDGES`): updates do not grow a diagram
+                // past it, each reply adding its own.
+                if diagram.edges.len() >= MAX_EDGES {
+                    dropped.edges += 1;
+                    continue;
+                }
                 diagram.edges.push(Edge {
                     from,
                     to,
