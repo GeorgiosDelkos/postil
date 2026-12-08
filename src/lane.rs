@@ -1401,6 +1401,31 @@ mod tests {
         };
         let pr_prompt = pr_review_prompt(&pr_task, &MemoryBlock::default(), Some(&plan));
         assert!(
+            pr_prompt
+                .contains("Pull request diff:\n```diff\ndiff --git a/src/a.rs b/src/a.rs\n```"),
+            "the diff, fenced: {pr_prompt}"
+        );
+        // A diff past the cap is cut on a character boundary, and says so; one with a fence of
+        // its own is quoted in a longer one; an empty one is left out.
+        let mut long = pr_task.clone();
+        long.diff = Some(format!("+```\n{}", "é".repeat(MAX_PROMPT_DIFF_BYTES)));
+        let long_prompt = pr_review_prompt(&long, &MemoryBlock::default(), None);
+        assert!(
+            long_prompt.contains("Pull request diff:\n````diff\n+```"),
+            "{long_prompt}"
+        );
+        assert!(
+            long_prompt.contains("(diff truncated from "),
+            "{long_prompt}"
+        );
+        let mut empty = pr_task.clone();
+        empty.diff = Some(" \n".to_owned());
+        let empty_prompt = pr_review_prompt(&empty, &MemoryBlock::default(), None);
+        assert!(
+            !empty_prompt.contains("Pull request diff:"),
+            "{empty_prompt}"
+        );
+        assert!(
             pr_prompt.contains("Architectural impact: Replace booleans with an explicit enum"),
             "{pr_prompt}"
         );

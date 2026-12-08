@@ -705,6 +705,46 @@ fn a_ci_fix_waits_while_the_signed_in_user_is_unknown_and_is_skipped_once_it_is_
 }
 
 #[test]
+fn a_queued_plan_whose_item_is_past_the_end_of_a_full_list_still_launches() {
+    let repo = TempRepo::new("autopilot-past-the-end");
+    repo.write("a.txt", "a\n");
+    repo.commit();
+    let (site, _nudges) = run_site(&repo, "writes");
+    enable_autopilot(&site, &[]);
+    let path = repo.root.to_string_lossy().into_owned();
+    // The Hub's list is full, and newer than the queued issue: it may be open past its end.
+    let listed: Vec<_> = (0..crate::github::LIST_LIMIT as u64)
+        .map(|n| {
+            let mut item = sample_auto_issue(&path, n + 1, "Listed");
+            item.created_at = format!("2026-12-{:02}T10:00:00Z", n % 27 + 2);
+            item
+        })
+        .collect();
+    site.hub.seed_snapshot(&path, listed);
+    let queued = sample_auto_issue(&path, 500, "Fix typo in tooltip");
+    let plan = crate::autopilot::AutopilotPlan {
+        rule: crate::autopilot::AutopilotRule::ImplementEasyIssue,
+        lane: crate::lane::Lane::Easy,
+        writable_pr: false,
+        human_gate: false,
+        reason: "queued".to_owned(),
+    };
+    site.autopilot.enqueue_pending(queued, plan);
+    site.drain_pending_autopilot();
+    let view = get_json(&site, AUTOPILOT);
+    assert!(
+        view["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["number"] == 500 && e["outcome"] == "launched"),
+        "launched, not dropped as gone: {view}"
+    );
+    let runner = site.runner_for_repo(&repo.root).unwrap();
+    wait_until_completed(&runner, 500);
+}
+
+#[test]
 fn autopilot_runner_pool_launches_background_repo_pipeline_and_enforces_caps() {
     let repo_a = TempRepo::new("autopilot-open-a");
     repo_a.write("a.txt", "open repo\n");
