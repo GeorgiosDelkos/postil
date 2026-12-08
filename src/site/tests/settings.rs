@@ -100,6 +100,53 @@ fn a_refused_save_names_the_broken_rule_and_nothing_else() {
 }
 
 #[test]
+fn a_tier_slot_must_be_enabled_and_autopilot_s_numbers_in_range() {
+    let repo = TempRepo::new("settings-refused-tiers");
+    let site = repo.empty_site();
+    let with = |field: &str, value: serde_json::Value| {
+        let mut settings = custom_settings();
+        settings[field] = value;
+        settings.to_string()
+    };
+    let cases = [
+        (
+            with(
+                "modelTiers",
+                serde_json::json!({ "fast": [{ "name": "Claude" }] }),
+            ),
+            "\"Claude\" cannot be assigned to the fast tier",
+        ),
+        (
+            with("autopilot", serde_json::json!({ "syncIntervalSecs": 29 })),
+            "syncIntervalSecs must be 30 to 3600, not 29",
+        ),
+        (
+            with(
+                "autopilot",
+                serde_json::json!({ "maxConcurrentPipelines": 5 }),
+            ),
+            "maxConcurrentPipelines must be 1 to 4, not 5",
+        ),
+        (
+            with(
+                "autopilot",
+                serde_json::json!({ "quotaPauseThresholdPercent": 9 }),
+            ),
+            "quotaPauseThresholdPercent must be 10 to 100, not 9",
+        ),
+    ];
+    for (body, expected) in cases {
+        let (status, reply) = save(&site, &body);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {reply}");
+        assert!(reply.contains(expected), "{body}: {reply}");
+    }
+    assert!(
+        !repo.config().join("settings.json").exists(),
+        "nothing written"
+    );
+}
+
+#[test]
 fn settings_that_break_a_rule_are_refused_and_nothing_is_written() {
     let repo = TempRepo::new("settings-refused");
     let site = repo.empty_site();
@@ -249,7 +296,27 @@ fn a_settings_file_that_cannot_be_used_is_kept_until_it_is_reset() {
         assert_eq!(fs::read_to_string(&file).unwrap(), text, "left as it was");
     }
 
+    // A reset of the file as it was before someone fixed it is refused, and writes nothing.
+    let reset = |revision: &str| {
+        let body = serde_json::json!({ "revision": revision }).to_string();
+        post(&site, "postil://localhost/api/settings/reset", &body)
+    };
+    let seen = get_json(&site, SETTINGS)["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let broken = fs::read_to_string(&file).unwrap();
+    let (status, reply) = reset("0000");
+    assert_eq!(status, StatusCode::CONFLICT, "{reply}");
+    assert!(
+        reply.contains("changed since this window read it"),
+        "{reply}"
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), broken, "left as it was");
     let (status, reply) = post(&site, "postil://localhost/api/settings/reset", "");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "no revision: {reply}");
+
+    let (status, reply) = reset(&seen);
     assert_eq!(status, StatusCode::OK, "{reply}");
     let view: serde_json::Value = serde_json::from_str(&reply).unwrap();
     assert_eq!(view["problem"], serde_json::Value::Null);

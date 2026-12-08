@@ -770,6 +770,14 @@ struct SaveSettings {
     settings: RawSettings,
 }
 
+/// The body of `POST /api/settings/reset`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResetSettings {
+    /// The revision of the settings file the engineer chose to reset.
+    revision: String,
+}
+
 /// The body of `POST /api/agents/models`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -2046,8 +2054,8 @@ impl Site {
                 _ => not_allowed("GET the settings or PUT new ones"),
             },
             "/api/settings/reset" => match *method {
-                Method::POST => json_or_error(self.reset_settings()),
-                _ => not_allowed("POST with no body"),
+                Method::POST => json_or_error(self.reset_settings(body)),
+                _ => not_allowed("POST the revision the reset starts from"),
             },
             path if path.starts_with("/api/agents/") => self.respond_agents(path, method, body),
             path if path == "/api/memory" || path.starts_with("/api/memory/") => {
@@ -4033,13 +4041,16 @@ impl Site {
         Ok(self.settings())
     }
 
-    /// The reply to `POST /api/settings/reset`: writes the defaults over the file.
-    fn reset_settings(&self) -> Result<Vec<u8>> {
+    /// The reply to `POST /api/settings/reset`: writes the defaults over the file, if it is
+    /// still at the revision the body names.
+    fn reset_settings(&self, body: &[u8]) -> Result<Vec<u8>> {
         let _saving = self
             .settings_lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        settings::reset(self.settings_file.as_deref().ok_or(Error::NoHome)?)?;
+        let request: ResetSettings = parse_body(body, Error::InvalidSettings)?;
+        let file = self.settings_file.as_deref().ok_or(Error::NoHome)?;
+        settings::reset(file, &request.revision)?;
         self.invalidate_settings_cache();
         Ok(self.settings())
     }

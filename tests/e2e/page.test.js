@@ -991,6 +991,33 @@ test("Settings lists the models the agent reports and saves one per slot", async
   assert.equal(await model("reviewer-model-1").inputValue(), "deep");
 });
 
+test("Reset leaves a settings file fixed since the dialog showed it broken", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const current = await api("api/settings");
+  const settings = { ...current.settings, tabWidth: 8 };
+  await api("api/settings", {
+    method: "PUT",
+    body: JSON.stringify({ revision: current.revision, settings }),
+  });
+  const fixed = readFileSync(current.file, "utf8");
+  writeFileSync(current.file, "{ broken");
+
+  await page.locator("#open-settings").click();
+  const dialog = page.locator("#settings");
+  await dialog.locator('[data-key="reset"]').click();
+  // Fixed by hand while the dialog asks: Reset no longer applies to the file it showed.
+  writeFileSync(current.file, fixed);
+  await dialog.locator('[data-key="reset-confirm"]').click();
+
+  await dialog
+    .locator(".settings-status.failed")
+    .filter({ hasText: "changed since this window read it" })
+    .waitFor();
+  await dialog.locator(".settings-problem").waitFor({ state: "detached" });
+  assert.equal(readFileSync(current.file, "utf8"), fixed, "the fix is kept");
+  assert.equal((await api("api/settings")).settings.tabWidth, 8);
+});
+
 test("Set up a trial vault shows what quickstart printed and turns team memory on", async (t) => {
   const { page, api } = await openProject(t, "plain", "new-memory");
   await page.locator("#open-settings").click();

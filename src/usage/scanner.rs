@@ -454,6 +454,37 @@ fn parse_claude_session(path: &Path, postil_dir: &Path, fallback_ts: u64) -> Vec
     parse_claude_transcript(path, &file_stem_id(path, "claude"), postil_dir, fallback_ts)
 }
 
+/// What every line of a Claude transcript is read for: its kind, its time, and the folder the
+/// session ran in. A field of another type than a string reads as absent, as `Value::as_str`
+/// would have it.
+#[derive(serde::Deserialize)]
+struct ClaudeLineHead<'a> {
+    #[serde(rename = "type", default, borrow, deserialize_with = "str_or_none")]
+    kind: Option<std::borrow::Cow<'a, str>>,
+    #[serde(default, borrow, deserialize_with = "str_or_none")]
+    timestamp: Option<std::borrow::Cow<'a, str>>,
+    #[serde(default, borrow, deserialize_with = "str_or_none")]
+    cwd: Option<std::borrow::Cow<'a, str>>,
+}
+
+/// A string field, or `None` for any other value, which is skipped without being kept.
+fn str_or_none<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<std::borrow::Cow<'de, str>>, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum StrOrOther<'a> {
+        Str(#[serde(borrow)] std::borrow::Cow<'a, str>),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(
+        match <StrOrOther<'_> as serde::Deserialize>::deserialize(deserializer)? {
+            StrOrOther::Str(text) => Some(text),
+            StrOrOther::Other(_) => None,
+        },
+    )
+}
+
 /// The records of one Claude transcript at `path`, under session id `session_id`.
 fn parse_claude_transcript(
     path: &Path,
@@ -463,12 +494,16 @@ fn parse_claude_transcript(
 ) -> Vec<LedgerRecord> {
     let mut acc = ClaudeAccum::default();
     let mut skipped = false;
-    for_each_jsonl_line(path, |entry| {
+    for_each_line(path, |line| {
+        // Most of a transcript's bytes are lines read only for their time: the user's prompts
+        // and tool results holding whole files. Their head is read with the rest skipped, not
+        // copied into a `Value`; a line that is not such an object is passed over, as one
+        // that does not parse.
+        let Ok(head) = serde_json::from_slice::<ClaudeLineHead<'_>>(line) else {
+            return true;
+        };
         if acc.cwd.is_empty()
-            && let Some(cwd) = entry
-                .get("cwd")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
+            && let Some(cwd) = head.cwd.as_deref().filter(|s| !s.is_empty())
         {
             acc.cwd = normalize_cwd(cwd);
             if should_skip_cwd(&acc.cwd, postil_dir) {
@@ -476,18 +511,19 @@ fn parse_claude_transcript(
                 return false;
             }
         }
-        if let Some(ts) = entry
-            .get("timestamp")
-            .and_then(Value::as_str)
-            .and_then(parse_rfc3339_secs)
-        {
+        if let Some(ts) = head.timestamp.as_deref().and_then(parse_rfc3339_secs) {
             acc.first_ts = Some(acc.first_ts.map_or(ts, |prev| prev.min(ts)));
             acc.last_ts = Some(acc.last_ts.map_or(ts, |prev| prev.max(ts)));
         }
-        match entry.get("type").and_then(Value::as_str) {
-            Some("cost-state") => acc.cost_state = Some(entry),
-            Some("assistant") => record_claude_assistant(&entry, &mut acc),
-            _ => {}
+        let kind = head.kind.as_deref();
+        if matches!(kind, Some("cost-state" | "assistant"))
+            && let Ok(entry) = serde_json::from_slice::<Value>(line)
+        {
+            if kind == Some("cost-state") {
+                acc.cost_state = Some(entry);
+            } else {
+                record_claude_assistant(&entry, &mut acc);
+            }
         }
         true
     });
@@ -1161,6 +1197,20 @@ fn for_each_jsonl_line_matching(
     mut keep: impl FnMut(&[u8]) -> bool,
     mut visit: impl FnMut(Value) -> bool,
 ) {
+    for_each_line(path, |line| {
+        if keep(line)
+            && let Ok(value) = serde_json::from_slice::<Value>(line)
+        {
+            return visit(value);
+        }
+        true
+    });
+}
+
+/// Calls `visit` with each line of the file at `path`, its newline kept, until it returns
+/// false. A line of [`MAX_LINE_BYTES`] or more is skipped whole. A file that cannot be read
+/// sets [`READ_FAILED`]; one gone since it was listed does not.
+fn for_each_line(path: &Path, mut visit: impl FnMut(&[u8]) -> bool) {
     let file = match File::open(path) {
         Ok(file) => file,
         Err(error) => {
@@ -1200,10 +1250,7 @@ fn for_each_jsonl_line_matching(
             }
             continue;
         }
-        if keep(&line)
-            && let Ok(value) = serde_json::from_slice::<Value>(&line)
-            && !visit(value)
-        {
+        if !visit(&line) {
             break;
         }
         // Release peak line buffer capacity after giant transcript entries so the scanner stays
@@ -1336,6 +1383,42 @@ mod tests {
     use super::*;
     use crate::testing::TempDir;
     use crate::usage::ledger::{CostTotal, Range, aggregate};
+
+    /// A line past [`MAX_LINE_BYTES`] is passed over whole and the next is read; a field of
+    /// another type than the string a line is read for counts as absent.
+    #[test]
+    fn a_claude_transcript_skips_an_over_long_line_and_a_field_of_another_type() {
+        let dir = TempDir::new("scanner-long-line");
+        let path = dir.path().join("s.jsonl");
+        let long = format!(
+            r#"{{"type":"user","timestamp":"2026-11-26T08:00:00Z","message":"{}"}}"#,
+            "x".repeat(MAX_LINE_BYTES)
+        );
+        let lines = [
+            r#"{"type":"user","cwd":5,"timestamp":"2026-11-26T09:00:00Z"}"#,
+            &long,
+            r#"{"type":"assistant","cwd":"/Users/me/repo","requestId":"r1","timestamp":"2026-11-26T10:00:00Z","message":{"model":"m","usage":{"input_tokens":3,"output_tokens":4}}}"#,
+            r#"{"type":7,"timestamp":"2026-11-26T11:00:00Z"}"#,
+            "[1, 2]",
+            r#"{"type":"assistant","requestId":"r2","timestamp":["no"],"message":{"model":"m","usage":{"input_tokens":5,"output_tokens":6}}}"#,
+        ];
+        fs::write(&path, lines.join("\n")).unwrap();
+
+        let records = parse_claude_transcript(&path, "s", Path::new("/none"), 0);
+
+        assert_eq!(records.len(), 1, "{records:?}");
+        let record = &records[0];
+        assert_eq!(
+            record.repo, "/Users/me/repo",
+            "the first cwd that is a string"
+        );
+        assert_eq!(record.tokens.total_tokens, Some(18));
+        // From 09:00 to 11:00: the over-long line's 08:00 is not read.
+        assert_eq!(
+            (record.started_at, record.ended_at),
+            (1_795_683_600, 1_795_690_800)
+        );
+    }
 
     fn seed_claude_and_codex_fixtures(root: &Path) {
         let claude_dir = root.join(".claude/projects/-Users-me-repo");
