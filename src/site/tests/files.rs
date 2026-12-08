@@ -420,3 +420,45 @@ fn open_in_editor_hands_a_file_of_the_repository_to_the_editor_and_nothing_outsi
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
+
+#[test]
+fn the_file_cache_keeps_the_most_recently_used_within_its_bounds() {
+    let temp = crate::testing::TempDir::new("file-cache-bounds");
+    let (one, two) = (temp.path().join("one"), temp.path().join("two"));
+    std::fs::write(&one, "1").unwrap();
+    std::fs::write(&two, "22").unwrap();
+    let stamp = FileStamp::at(&one).unwrap();
+    let other = FileStamp::at(&two).unwrap();
+    let json = |text: &str| -> Arc<[u8]> { Arc::from(text.as_bytes()) };
+    let mut cache = FileCache::default();
+
+    cache.insert("a".to_owned(), stamp, json("A"));
+    assert_eq!(cache.get("a", stamp).as_deref(), Some(&b"A"[..]));
+    assert!(cache.get("a", other).is_none(), "another stamp is a miss");
+    assert!(cache.get("b", stamp).is_none(), "another path is a miss");
+
+    // The same path again replaces its entry, counted once.
+    cache.insert("a".to_owned(), other, json("AA"));
+    assert_eq!(cache.entries.len(), 1);
+    assert_eq!(cache.total_bytes, 2);
+    assert!(cache.get("a", stamp).is_none(), "the old version is gone");
+
+    // An entry over the per-entry bound is not kept.
+    let big: Arc<[u8]> = vec![b'x'; FILE_CACHE_MAX_ENTRY_BYTES + 1].into();
+    cache.insert("big".to_owned(), stamp, big);
+    assert!(cache.get("big", stamp).is_none());
+
+    // Full: the least recently used goes first, and "a", read just now, stays.
+    for n in 1..FILE_CACHE_CAP {
+        cache.insert(format!("f{n}"), stamp, json("F"));
+    }
+    assert!(cache.get("a", other).is_some());
+    cache.insert("last".to_owned(), stamp, json("L"));
+    assert_eq!(cache.entries.len(), FILE_CACHE_CAP);
+    assert!(
+        cache.get("f1", stamp).is_none(),
+        "the oldest unread is evicted"
+    );
+    assert!(cache.get("a", other).is_some());
+    assert_eq!(cache.total_bytes, 2 + FILE_CACHE_CAP - 1);
+}

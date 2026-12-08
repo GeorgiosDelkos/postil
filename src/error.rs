@@ -309,6 +309,10 @@ pub enum Error {
     /// running, another pipeline active for the same item, or stopped meanwhile. The text says
     /// which.
     PipelineConflict(String),
+    /// A pipeline is already active for the item a start or retry names, in this window or in
+    /// the pipelines file (another window's). The text names it. Autopilot reads this as a
+    /// launch to skip, not a failure.
+    PipelineActive(String),
     /// This window could not take its owner lock on the repository's pipelines for now:
     /// another window was looking at it. A pipeline it started would read as gone to others.
     PipelineOwnerBusy,
@@ -690,7 +694,7 @@ impl fmt::Display for Error {
                 "the review was posted to PR #{number}, but Postil could not record it in \
                  .git/postil/pipelines.json: it is on GitHub, so do not send it again"
             ),
-            Self::PipelineConflict(text) => f.write_str(text),
+            Self::PipelineConflict(text) | Self::PipelineActive(text) => f.write_str(text),
             Self::PipelineOwnerBusy => f.write_str(
                 "another Postil window was checking this repository's pipelines: try again",
             ),
@@ -906,6 +910,7 @@ impl std::error::Error for Error {
             | Self::NoSuchCommit { .. }
             | Self::NoSuchPipeline { .. }
             | Self::PipelineConflict(_)
+            | Self::PipelineActive(_)
             | Self::PipelineOwnerBusy
             | Self::ReviewNotRecorded { .. }
             | Self::ColonInPath { .. }

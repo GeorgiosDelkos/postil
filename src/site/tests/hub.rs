@@ -766,6 +766,57 @@ fn a_queued_plan_whose_item_is_past_the_end_of_a_full_list_still_launches() {
     wait_until_completed(&runner, 500);
 }
 
+/// Another window started a pipeline for the item since this one read the file: Autopilot
+/// skips the launch, as for one active here, instead of recording a failure.
+#[test]
+fn autopilot_skips_an_item_another_window_has_a_pipeline_for() {
+    let repo_a = TempRepo::new("autopilot-other-open");
+    repo_a.write("a.txt", "open repo\n");
+    let repo_b = TempRepo::new("autopilot-other-bg");
+    repo_b.write("b.txt", "background repo\n");
+    repo_b.commit();
+    let (site, _nudges) = run_site(&repo_a, "writes");
+    enable_autopilot(&site, &[]);
+    let bg_path = repo_b.root.to_string_lossy().into_owned();
+    let first = sample_auto_issue(&bg_path, 101, "Fix typo in tooltip");
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-101", &first)],
+        std::slice::from_ref(&first),
+    );
+    let runner_b = site.runner_for_repo(&repo_b.root).unwrap();
+    wait_until_completed(&runner_b, 101);
+
+    // Another window's pipeline for #103, waiting at its gate, in the file only.
+    let file = Repo::open(&repo_b.root).unwrap().pipelines_file();
+    let mut stored: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let mut theirs = stored["pipelines"][0].clone();
+    theirs["id"] = serde_json::json!("R900");
+    theirs["number"] = serde_json::json!(103);
+    theirs["status"] = serde_json::json!("awaitingGate");
+    stored["pipelines"].as_array_mut().unwrap().push(theirs);
+    fs::write(&file, stored.to_string()).unwrap();
+
+    let item = sample_auto_issue(&bg_path, 103, "Fix typo in footer");
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-103", &item)],
+        std::slice::from_ref(&item),
+    );
+    let view = get_json(&site, AUTOPILOT);
+    let entry = view["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["number"] == 103)
+        .unwrap_or_else(|| panic!("#103 recorded: {view}"))
+        .clone();
+    assert_eq!(entry["outcome"], "skippedActivePipeline", "{entry}");
+    assert!(
+        entry["detail"].as_str().unwrap().contains("R900"),
+        "{entry}"
+    );
+}
+
 #[test]
 fn autopilot_runner_pool_launches_background_repo_pipeline_and_enforces_caps() {
     let repo_a = TempRepo::new("autopilot-open-a");
@@ -1160,4 +1211,60 @@ fn a_ci_log_quoted_for_the_fix_agent_cannot_close_its_fence() {
              ````\n{log}\n````"
         )
     );
+}
+
+#[test]
+fn autopilot_stops_fixing_ci_on_a_pull_request_after_its_last_try() {
+    let repo = TempRepo::new("autopilot-ci-fix-cap");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    let mut settings = get_json(&site, SETTINGS)["settings"].clone();
+    settings["autopilot"] = serde_json::json!({
+        "enabled": true,
+        "syncIntervalSecs": 120,
+        "notifications": "off",
+        "maxConcurrentPipelines": 1,
+        "quotaPauseThresholdPercent": 80,
+        "autoReviewPrs": false,
+        "autoPlanHighPriorityIssues": false,
+        "autoFixMyFailingCi": true,
+        "ignoreLabels": [],
+    });
+    let (status, reply) = save(&site, &settings.to_string());
+    assert_eq!(status, StatusCode::OK, "{reply}");
+
+    let path = repo.root.to_string_lossy().into_owned();
+    let mut pr = sample_auto_issue(&path, 7, "Speed up the sync");
+    pr.kind = WorkKind::PullRequest;
+    pr.url = "https://github.com/org/bg-b/pull/7".to_owned();
+    pr.checks_state = Some("failing".to_owned());
+    pr.author = "alice".to_owned();
+    // Each earlier fix pushed a new head, and CI failed on every one.
+    for n in 0..crate::autopilot::MAX_CI_FIXES {
+        pr.revision = format!("2026-11-0{}T10:00:00Z", n + 1);
+        site.autopilot.record(
+            &pr,
+            crate::autopilot::AutopilotRecord {
+                rule: crate::autopilot::AutopilotRule::FixFailingCi,
+                outcome: crate::autopilot::AutopilotOutcome::Launched,
+                detail: "fixing".to_owned(),
+                pipeline_id: Some(format!("P{n}")),
+            },
+        );
+    }
+    pr.revision = "2026-12-01T10:00:00Z".to_owned();
+    site.hub.seed_snapshot(&path, vec![pr.clone()]);
+    let mut failed = sample_opened_event("ev-ci-again", &pr);
+    failed.event_kind = crate::hub::HubEventKind::PrCiFailed;
+    site.autopilot.set_gh_user("github.com", Some("alice"));
+    site.process_autopilot_events(std::slice::from_ref(&failed), std::slice::from_ref(&pr));
+
+    let view = get_json(&site, AUTOPILOT);
+    let newest = &view["entries"][0];
+    assert_eq!(newest["outcome"], "skippedDuplicate", "{view}");
+    assert!(
+        newest["detail"].as_str().unwrap().contains("3 times"),
+        "{view}"
+    );
+    assert_eq!(view["pendingCount"], 0, "{view}");
 }
