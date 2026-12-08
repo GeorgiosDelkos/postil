@@ -96,6 +96,12 @@ export function codeView({
     state.wanted = path;
     const reply = await fetchFile(path);
     if (state.wanted !== path) return "superseded";
+    // A note begun on the open file while this one was read holds the pane, as one begun
+    // before: drawn over this file, it would be saved on it, at the other's lines.
+    if (state.composer) {
+      state.wanted = state.file?.path ?? null;
+      return "held";
+    }
     if (onlyFound && !reply.ok) {
       state.wanted = state.file?.path ?? null;
       // The file stays; an empty composer closed above must go from it too, or its node
@@ -1002,6 +1008,11 @@ export function codeView({
   // sends it at once to the default agent, which only reads.
   function openComposer(range = selectedRange(), { intent = "change", text = "" } = {}) {
     if (!range || state.composer) return;
+    // A line asked for by number (a diff's, of a file that has shrunk since) may be past the
+    // end: the note goes on the last line, as a composer past it would never be drawn.
+    const last = lineCount() - 1;
+    if (last < 0) return;
+    if (range.end > last) range = { start: Math.min(range.start, last), end: last };
     state.selection = { anchor: range.start, head: range.end };
 
     // The composer opens under the selection, so the selection must be on screen to see it.

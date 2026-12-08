@@ -183,8 +183,10 @@ pub(crate) struct Agent {
 impl Agent {
     /// Starts the agent's process. Its session is opened by [`Starting::open_session`].
     ///
-    /// `on_event` receives every [`Event`] from the start of the session on, on the agent's
-    /// reader thread, so it must not block for long: the agent's messages wait behind it.
+    /// `on_event` receives every [`Event`] from the moment the process starts, through
+    /// `initialize` and `session/new` ([`Event::Unreadable`], [`Event::Exited`]; a session
+    /// update outside a turn is dropped), on the agent's reader thread, so it must not block
+    /// for long: the agent's messages wait behind it.
     ///
     /// # Errors
     ///
@@ -1435,10 +1437,11 @@ impl<F: FnMut(Event)> Reader<F> {
     }
 }
 
-/// The writer thread: sends each queued line, until the agent stops reading or the
-/// [`Process`] is dropped. An agent that stops reading is noticed at the first write after its
-/// input is closed: a write made while it is still closing is taken into the pipe, and its turn
-/// then waits for the next one, such as the cancel of Stop.
+/// The writer thread: sends each queued line, until the agent stops reading or every sender of its
+/// queue is gone: the [`Process`]'s, and the reader's, which answers the agent's requests, so it
+/// ends once the agent's output does. An agent that stops reading is noticed at the first write
+/// after its input is closed: a write made while it is still closing is taken into the pipe, and
+/// its turn then waits for the next one, such as the cancel of Stop.
 #[derive(Debug)]
 struct Writer {
     shared: Arc<Shared>,
