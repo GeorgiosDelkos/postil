@@ -594,6 +594,13 @@ impl HubManager {
         for (path, repo, cached) in hydrated {
             repo_cache.insert(path.clone(), repo);
             if let Some(cached) = cached {
+                // A snapshot taken before the repository was last added (removed, maybe long
+                // ago) is shown, but its first sync is a first, and raises no events for all
+                // that changed since (`hydrate`).
+                let added_at = repos
+                    .iter()
+                    .find(|r| r.path == path)
+                    .map_or(0, |r| r.added_at);
                 by_path.insert(
                     path,
                     RepoSyncState {
@@ -603,7 +610,7 @@ impl HubManager {
                         generation: 0,
                         last_synced: Some(cached.synced_at),
                         error: None,
-                        has_synced_once: true,
+                        has_synced_once: cached.synced_at >= added_at,
                         consecutive_errors: 0,
                         next_retry_at: 0,
                         events_etag: cached.events_etag,
@@ -818,17 +825,18 @@ impl HubManager {
                 return;
             };
             slot.ci_failure_excerpt = Some(excerpt);
-            (
-                key,
-                state.last_synced.unwrap_or_else(now_secs),
-                state.items.clone(),
-                state.events_etag.clone(),
-            )
+            // A repository never synced writes no cache, which a restart would read as a whole
+            // snapshot (`keep_created`).
+            state
+                .last_synced
+                .map(|ts| (key, ts, state.items.clone(), state.events_etag.clone()))
         };
         // The handle kept for the repository: opening one runs `git`, which every other
         // repository's cache write would wait for.
-        if let Some(repo) = self.cached_repo(&to_save.0) {
-            save_repo_cache(&repo, to_save.1, &to_save.2, to_save.3);
+        if let Some((key, ts, items, etag)) = to_save
+            && let Some(repo) = self.cached_repo(&key)
+        {
+            save_repo_cache(&repo, ts, &items, etag);
         }
         drop(writing);
         (self.notify)();
@@ -870,7 +878,10 @@ impl HubManager {
             lock(&self.inner).repo_cache.remove(path);
             return None;
         }
-        if let Some(repo) = lock(&self.inner).repo_cache.get(path).cloned() {
+        // Read in a statement of its own: a guard made in the `if let` would be held through
+        // its body, which locks `inner` again.
+        let cached = lock(&self.inner).repo_cache.get(path).cloned();
+        if let Some(repo) = cached {
             if repo.postil_dir().parent().is_some_and(Path::exists) {
                 return Some(repo);
             }
@@ -1057,7 +1068,10 @@ impl HubManager {
             let spawned = std::thread::Builder::new()
                 .name("hub-sync".to_owned())
                 .spawn(move || {
-                    while let Some((path, generation)) = lock(&worker_queue).pop_front() {
+                    // Popped by a call of its own: a guard made in the `while let` would hold
+                    // the queue through each sync, and the workers would run one at a time.
+                    let next = || lock(&worker_queue).pop_front();
+                    while let Some((path, generation)) = next() {
                         let _slot = manager.sync_slots.take();
                         manager.run_sync(&path, generation, use_memory, force);
                     }
@@ -1067,7 +1081,8 @@ impl HubManager {
             }
         }
         if spawned_count == 0 {
-            while let Some((path, generation)) = lock(&queue).pop_front() {
+            let next = || lock(&queue).pop_front();
+            while let Some((path, generation)) = next() {
                 let mut inner = lock(&self.inner);
                 if let Some(entry) = inner.by_path.get_mut(&path)
                     && entry.generation == generation
@@ -1177,23 +1192,21 @@ impl HubManager {
                     .iter_mut()
                     .find(|i| i.kind == kind && i.number == number)
                 {
-                    // A sync that landed during the recall holds a newer revision: score that
-                    // one with the memories found, rather than put the older item back.
-                    if slot.revision != updated.revision {
-                        updated =
-                            re_score_item(slot.clone(), updated.memories.clone(), &components);
-                        updated.memories_checked = memories_checked;
-                    }
+                    // The item as it is now is scored with the memories found, not the copy
+                    // read before the recall: a sync may have landed meanwhile with a newer
+                    // revision, or a CI log been stored on it, which the copy would put back
+                    // without.
+                    updated = re_score_item(slot.clone(), updated.memories.clone(), &components);
+                    updated.memories_checked = memories_checked;
                     *slot = updated.clone();
                 }
-                (
-                    state.last_synced.unwrap_or_else(now_secs),
-                    state.items.clone(),
-                    state.events_etag.clone(),
-                )
+                // A repository never synced writes no cache (`keep_created`).
+                state
+                    .last_synced
+                    .map(|ts| (ts, state.items.clone(), state.events_etag.clone()))
             })
         };
-        if let Some((ts, items_snapshot, etag)) = to_save {
+        if let Some(Some((ts, items_snapshot, etag))) = to_save {
             save_repo_cache(&repo, ts, &items_snapshot, etag);
         }
         drop(writing);
@@ -1389,6 +1402,7 @@ impl HubManager {
         let state = inner.by_path.entry(path).or_default();
         state.items = items;
         state.has_synced_once = true;
+        state.last_synced.get_or_insert_with(now_secs);
     }
 
     /// Finds a cached Hub item by repo path, kind, and number.
@@ -4211,6 +4225,44 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
         );
     }
 
+    /// At a start, a repository's cache from before it was last added is shown, but not
+    /// counted as synced: its first sync raises no events for all that changed since. One from
+    /// after it is.
+    #[test]
+    fn a_start_trusts_a_cache_only_from_after_its_repository_was_added() {
+        let fake = Fake::new("hub-start-old-cache");
+        let repo = Repo::open(Path::new(&fake.repo)).unwrap();
+        let key = canonical_or_raw(&fake.repo);
+        let file = fake.dir.path().join("hub.json");
+        let start = |synced_at: u64| {
+            save_repo_cache(&repo, synced_at, &[], None);
+            save_json_relaxed(
+                &file,
+                &HubFile {
+                    version: HUB_VERSION,
+                    repos: vec![MonitoredRepo {
+                        path: key.clone(),
+                        selected: true,
+                        added_at: 100,
+                    }],
+                },
+            )
+            .unwrap();
+            let scanner = || crate::agents::Scanner::new(std::ffi::OsString::new);
+            let hub = HubManager::new(
+                Some(file.clone()),
+                scanner(),
+                crate::memory::Memory::new(scanner()),
+                Arc::new(|| {}),
+            );
+            let inner = lock(&hub.inner);
+            let state = &inner.by_path[&key];
+            (state.has_synced_once, state.last_synced)
+        };
+        assert_eq!(start(50), (false, Some(50)), "taken before the add");
+        assert_eq!(start(100), (true, Some(100)), "taken after it");
+    }
+
     /// Sync all syncs every monitored repository, a selected one or not, now.
     #[test]
     fn sync_all_syncs_every_monitored_repository() {
@@ -4364,6 +4416,70 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
         );
         let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
         assert_eq!(cached.items[0].priority_score, fresh_score);
+    }
+
+    /// A repository never synced is not made to look synced by what is stored on its items:
+    /// no cache is written, which a restart would read as a whole snapshot of them.
+    #[test]
+    fn a_repository_never_synced_writes_no_cache_when_an_item_is_scored_or_its_log_stored() {
+        let fake = Fake::new("hub-unsynced-cache");
+        let pr = evaluate_pr(
+            &fake.repo,
+            "r",
+            serde_json::from_str(
+                r#"{"number":5,"title":"Fix","url":"https://github.com/o/r/pull/5","headOid":"aaa","updatedAt":"2026-12-01T00:00:00Z"}"#,
+            )
+            .unwrap(),
+            Vec::new(),
+            &[],
+        );
+        fake.hub.seed_snapshot(&fake.repo, vec![pr]);
+        let key = canonical_or_raw(&fake.repo);
+        lock(&fake.hub.inner)
+            .by_path
+            .get_mut(&key)
+            .unwrap()
+            .last_synced = None;
+        let repo = Repo::open(Path::new(&fake.repo)).unwrap();
+
+        fake.hub
+            .set_ci_failure_excerpt(&fake.repo, 5, "aaa", "error: boom".to_owned());
+        fake.hub
+            .evaluate_item(&fake.repo, WorkKind::PullRequest, 5, false)
+            .unwrap();
+        assert!(
+            !cache_path(&repo).exists(),
+            "no cache for a repository never synced"
+        );
+        // Kept in memory all the same, and the log with it.
+        let item = fake
+            .hub
+            .find_item(&fake.repo, WorkKind::PullRequest, 5)
+            .unwrap();
+        assert_eq!(item.ci_failure_excerpt.as_deref(), Some("error: boom"));
+    }
+
+    /// A handle cached for a repository whose `.git` went (the folder kept) is let go and the
+    /// repository opened again, without the lookup waiting on a lock it holds itself.
+    #[test]
+    fn a_cached_repository_whose_git_folder_went_is_let_go_without_a_deadlock() {
+        let fake = Fake::new("hub-cached-gone");
+        fake.hub.seed_snapshot(&fake.repo, Vec::new());
+        let key = canonical_or_raw(&fake.repo);
+        assert!(fake.hub.cached_repo(&key).is_some());
+        fs::rename(
+            Path::new(&key).join(".git"),
+            fake.dir.path().join("git-moved"),
+        )
+        .unwrap();
+        let hub = fake.hub.clone();
+        let (done, finished) = mpsc::channel();
+        std::thread::spawn(move || done.send(hub.cached_repo(&key).is_none()).unwrap());
+        assert_eq!(
+            finished.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(true),
+            "the lookup ended, and found no repository"
+        );
     }
 
     #[test]
