@@ -287,7 +287,7 @@ struct SchedulerControl {
 }
 
 /// The longest the scheduler sleeps while its tick reports work still waiting.
-const PENDING_RETRY: Duration = Duration::from_secs(30);
+pub(crate) const PENDING_RETRY: Duration = Duration::from_secs(30);
 
 /// The longest backoff after a failed sync, in seconds.
 const MAX_BACKOFF_SECS: u64 = 900;
@@ -697,6 +697,13 @@ impl HubManager {
     pub(crate) fn wake_scheduler(&self) {
         *lock(&self.scheduler.wake_lock) = true;
         self.scheduler.wake_cv.notify_all();
+    }
+
+    /// Whether the scheduler was woken since this was last asked, clearing it: for tests with
+    /// no scheduler running to take the wake.
+    #[cfg(test)]
+    pub(crate) fn take_wake(&self) -> bool {
+        std::mem::take(&mut *lock(&self.scheduler.wake_lock))
     }
 
     /// Signals the background scheduler thread to exit cleanly.
