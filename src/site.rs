@@ -3415,7 +3415,7 @@ impl Site {
         let reviewed = query_value(query, "pipeline")
             .and_then(|id| runner.pipeline(&id))
             .filter(|p| p.kind == WorkKind::PullRequest && p.number == number)
-            .and_then(|p| Some((p.head_oid?, p.pr_diff?)));
+            .and_then(|p| Some((p.head_oid.clone()?, runner.pr_diff(&p)?)));
         let search_path = self.agents.wait();
         let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
         let (reviewed_oid, diff) = reviewed.map_or((None, None), |(oid, diff)| {

@@ -815,7 +815,10 @@ impl Process {
         timeout: Duration,
     ) -> Result<R> {
         let (sender, receiver) = mpsc::sync_channel(1);
-        let id = self.state().register(sender).ok_or_else(|| self.exited())?;
+        // Bound first: the guard, a temporary, would last to the end of the statement, and
+        // `exited` takes the stderr lock.
+        let registered = self.state().register(sender);
+        let id = registered.ok_or_else(|| self.exited())?;
         self.send_line(&request(id, method, params), Line::Request)?;
         match receiver.recv_timeout(timeout) {
             Ok(Ok(result)) => serde_json::from_value(result).map_err(|error| {

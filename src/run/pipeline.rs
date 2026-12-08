@@ -144,8 +144,9 @@ pub(crate) struct PipelineRun {
     /// GitHub review submission).
     #[serde(default)]
     pub(crate) head_oid: Option<String>,
-    /// Cached PR diff for PR review pipelines. Stored externally in `pipelines/<id>.diff` on
-    /// disk; kept in memory for prompt building and review submission. Never serialized: not
+    /// The PR diff of a PR review pipeline, held by the process that made it. Stored apart, in
+    /// `pipelines/<id>.diff`, which a load leaves on disk ([`Runner::pr_diff`] reads it for a
+    /// prompt, a review's submission or its diff on the page). Never serialized: not
     /// into `pipelines.json`, and not to the page, which does not read it. Shared, so the many
     /// copies of the pipeline list ([`Runner::pipelines`]) do not copy it. Read when present,
     /// as files written before the diffs moved out still hold it.
@@ -207,7 +208,8 @@ pub(crate) struct PipelineRun {
 }
 
 impl PipelineRun {
-    fn task_context(&self) -> TaskContext {
+    /// The task as the prompts give it, with `diff`, the PR's ([`Runner::pr_diff`]).
+    fn task_context(&self, diff: Option<&str>) -> TaskContext {
         TaskContext {
             kind: self.kind,
             number: self.number,
@@ -217,7 +219,7 @@ impl PipelineRun {
             labels: self.labels.clone(),
             base_branch: self.base_branch.clone(),
             head_branch: self.head_branch.clone(),
-            diff: self.pr_diff.as_deref().map(str::to_owned),
+            diff: diff.map(str::to_owned),
         }
     }
 
@@ -348,6 +350,11 @@ pub(crate) struct SubmitPrReviewRequest {
     pub(crate) body: String,
     #[serde(default)]
     pub(crate) comments: Vec<PrReviewComment>,
+    /// When the page last showed the pipeline's review posted (its `submittedAt`), or `None`
+    /// when it showed it unposted: one posted since, from another window, is not posted again
+    /// unseen.
+    #[serde(default)]
+    pub(crate) last_submitted_at: Option<u64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -553,6 +560,20 @@ fn pipeline_diff_file(file: &Path, id: &str) -> PathBuf {
         .join(format!("{id}.diff"))
 }
 
+/// The diff of `p`, a PR review: the one it holds, made in this process, else the one saved
+/// beside `file`, read when asked for rather than at load, as a long history of reviews would
+/// otherwise be held whole for every project open. `None` for an issue, or a diff not read.
+fn pr_diff_of(file: &Path, p: &PipelineRun) -> Option<Arc<str>> {
+    if p.kind != WorkKind::PullRequest {
+        return None;
+    }
+    p.pr_diff.clone().or_else(|| {
+        fs::read_to_string(pipeline_diff_file(file, &p.id))
+            .ok()
+            .map(Arc::from)
+    })
+}
+
 /// Marks a persisted `AwaitingGate` pipeline as `Stopped` on disk for a non-open monitored repo.
 /// Its thread is left: discarding it needs the project's runner, so it is discarded from that
 /// project, like any other thread.
@@ -662,11 +683,6 @@ pub(super) fn load_pipelines(file: &Path) -> HashMap<String, PipelineRun> {
                         }
                     }
                     changed = true;
-                }
-                if p.pr_diff.is_none() && p.kind == WorkKind::PullRequest {
-                    p.pr_diff = fs::read_to_string(pipeline_diff_file(file, &p.id))
-                        .ok()
-                        .map(Arc::from);
                 }
                 map.insert(p.id.clone(), p);
             }
@@ -1807,7 +1823,9 @@ impl Runner {
     ///
     /// [`Error::BadRequest`] when `request` names no pull request, or a pipeline that is not
     /// this repository's review of PR `number`; [`Error::PipelineConflict`] while a review of
-    /// it is being posted from this window already; [`Error::NoGh`] or [`Error::GitHub`] when
+    /// it is being posted from this window already, or when its record, read again from the
+    /// file (another window may have posted it), says it was posted at another time than the
+    /// page last showed; [`Error::NoGh`] or [`Error::GitHub`] when
     /// `gh` is missing or fails. A review posted but whose pipeline could not be saved as having
     /// sent it is no error: it is on GitHub, and its outcome says so in `not_recorded`
     /// ([`Error::ReviewNotRecorded`]'s message), with the comments left out of it.
@@ -1833,7 +1851,9 @@ impl Runner {
         let (commit_id, pr_diff) = match request.pipeline.as_deref() {
             None => (None, None),
             Some(pid) => {
-                let map = lock(&self.pipelines);
+                let mut map = lock(&self.pipelines);
+                // Another window may have posted it since this one read the file.
+                self.refresh_from_file(&mut map, pid);
                 // One no longer kept (finished, and pruned past the newest 200) is said to be
                 // gone, not to be another PR's review.
                 let pipeline = map
@@ -1850,7 +1870,18 @@ impl Runner {
                 // Its owner, another window still open, keeps its record: one sent from here
                 // would be dropped by that window's next save, and the review sent twice.
                 self.refuse_if_held_elsewhere(pipeline)?;
-                (pipeline.head_oid.clone(), pipeline.pr_diff.clone())
+                let posted = pipeline
+                    .pr_review_submitted
+                    .as_ref()
+                    .map(|s| s.submitted_at);
+                if posted != request.last_submitted_at {
+                    return Err(Error::PipelineConflict(format!(
+                        "the review of PR #{} was posted since this page showed it: look at it \
+                         again before posting",
+                        request.number
+                    )));
+                }
+                (pipeline.head_oid.clone(), self.pr_diff(pipeline))
             }
         };
         let search_path = self.agents.wait();
@@ -1992,6 +2023,11 @@ impl Runner {
             theirs.pr_diff.clone_from(&mine.pr_diff);
         }
         map.insert(id.to_owned(), theirs);
+    }
+
+    /// The diff `pipeline`, a PR review, was made on ([`pr_diff_of`]).
+    pub(crate) fn pr_diff(&self, pipeline: &PipelineRun) -> Option<Arc<str>> {
+        pr_diff_of(&self.repo.pipelines_file(), pipeline)
     }
 
     /// [`held_elsewhere`] when another live Postil process owns `pipeline`.
@@ -2277,7 +2313,7 @@ impl Runner {
         stage_index: usize,
         revision_feedback: Option<&str>,
     ) -> String {
-        let task = pipeline.task_context();
+        let task = pipeline.task_context(self.pr_diff(pipeline).as_deref());
         let mem_block = pipeline.memory_block();
         let stage = &pipeline.stages[stage_index];
         let effective_kind = if pipeline.writable_pr {
@@ -2342,7 +2378,7 @@ impl Runner {
         // edit and to recall memory are not theirs, and its memory block would come twice.
         let accepted = pipeline.accepted_proposal_items();
         let task = lane::issue_review_task(
-            &pipeline.task_context(),
+            &pipeline.task_context(self.pr_diff(pipeline).as_deref()),
             &lane::ImplementInputs {
                 plan: pipeline.plan.as_ref(),
                 accepted_proposals: &accepted,
@@ -3088,6 +3124,7 @@ mod tests {
                     verdict: PrReviewVerdict::Comment,
                     body: "Looks fine.".to_owned(),
                     comments: Vec::new(),
+                    last_submitted_at: None,
                 })
                 .unwrap_err(),
         ];
@@ -3141,6 +3178,46 @@ mod tests {
         let summary = read_pipelines_summary(&file);
         let r1 = summary.iter().find(|p| p.id == "R1").unwrap();
         assert_eq!(r1.status, PipelineStatus::Stopped);
+    }
+
+    /// Another window posted the review after this one read the file, and quit: posting from a
+    /// page that showed it unposted is refused, and one that showed that posting goes on.
+    #[test]
+    fn a_review_another_window_posted_since_the_page_showed_it_is_not_posted_again_unseen() {
+        let dir = TempDir::new("pipeline-posted-elsewhere");
+        let runner = runner(&dir);
+        let file = runner.repo.pipelines_file();
+        let mut review = sample("R1", WorkKind::PullRequest, PipelineStatus::Completed, &[]);
+        review.owner_pid = Some(std::process::id() + 6);
+        write_file(&file, std::slice::from_ref(&review));
+        for (_, pipeline) in load_pipelines(&file) {
+            insert(&runner, pipeline);
+        }
+        review.pr_review_submitted = Some(PrSubmitted {
+            verdict: github::PrReviewVerdict::Approve,
+            comments_count: 0,
+            submitted_at: 9,
+        });
+        write_file(&file, &[review]);
+
+        let submit = |last_submitted_at| {
+            runner.submit_pr_review(&SubmitPrReviewRequest {
+                pipeline: Some("R1".to_owned()),
+                number: 7,
+                verdict: PrReviewVerdict::Comment,
+                body: String::new(),
+                comments: Vec::new(),
+                last_submitted_at,
+            })
+        };
+        let error = submit(None).unwrap_err();
+        assert!(
+            matches!(&error, Error::PipelineConflict(m) if m.contains("posted since this page")),
+            "{error}"
+        );
+        // Shown posted, it may be posted again: it goes on as far as looking for gh.
+        let error = submit(Some(9)).unwrap_err();
+        assert!(matches!(error, Error::NoGh), "{error}");
     }
 
     /// Another window moved this window's stale copies on (approved the gate, retried the failure),
@@ -3822,6 +3899,7 @@ mod tests {
                 verdict: PrReviewVerdict::Comment,
                 body: String::new(),
                 comments: Vec::new(),
+                last_submitted_at: None,
             })
         };
         for (pipeline, number) in [(Some("R1"), 7), (Some("R2"), 8)] {
@@ -3974,7 +4052,7 @@ mod tests {
     }
 
     #[test]
-    fn a_save_moves_a_pr_diff_to_its_own_file_and_a_load_brings_it_back() {
+    fn a_save_moves_a_pr_diff_to_its_own_file_and_it_is_read_from_there() {
         let dir = TempDir::new("pipeline-diff");
         let file = dir.path().join("postil/pipelines.json");
         let json = serde_json::json!({
@@ -4031,8 +4109,9 @@ mod tests {
             "diff --git a/x b/x\n"
         );
         let loaded = load_pipelines(&file);
+        assert_eq!(loaded["P1"].pr_diff, None, "read only when asked for");
         assert_eq!(
-            loaded["P1"].pr_diff.as_deref(),
+            pr_diff_of(&file, &loaded["P1"]).as_deref(),
             Some("diff --git a/x b/x\n")
         );
         assert!(read_pipelines_summary(&file)[0].pr_diff.is_none());
