@@ -128,7 +128,8 @@ pub(crate) struct PendingAutopilot {
 /// Whether a deferred plan still applies to `now`, the Hub's current copy of its item, under
 /// `settings`. Each rule goes by what planned it, not by the item's revision: a comment, a
 /// label or a reaction moves the revision on, and no new event would plan the work again.
-/// - A CI fix: the same commit, with checks that still fail (a rerun can pass with none).
+/// - A CI fix: the same commit, whose checks last settled failing (a rerun can pass with none;
+///   one under way is not settled, and its failure on the same commit raises no new event).
 /// - A review: the same commit, not turned back into a draft. A new commit plans its own.
 /// - An issue's plan or implementation: the rule still picks the issue (its label, priority).
 ///
@@ -147,7 +148,9 @@ pub(crate) fn pending_still_applies(
         AutopilotRule::FixFailingCi => {
             settings.auto_fix_my_failing_ci
                 && same_commit
-                && now.checks_state.as_deref() == Some("failing")
+                && now.settled_checks.as_ref().is_some_and(|settled| {
+                    settled.state == "failing" && settled.head_oid == now.head_oid
+                })
         }
         AutopilotRule::ReviewPr => settings.auto_review_prs && same_commit && !now.is_draft,
         AutopilotRule::PlanIssue | AutopilotRule::ImplementEasyIssue => matches!(
@@ -293,9 +296,8 @@ impl AutopilotManager {
         self.paused.store(paused, Ordering::SeqCst);
     }
 
-    /// True if `rule` has already launched (or succeeded) for this exact `(repo, kind, number,
-    /// revision)`, in this process or another: the file's entries are read in first when it
-    /// changed.
+    /// True if `rule` has already launched for this exact `(repo, kind, number, revision)`, in
+    /// this process or another: the file's entries are read in first when it changed.
     pub(crate) fn has_launched_revision(&self, item: &HubItem, rule: AutopilotRule) -> bool {
         let mut state = lock(&self.state);
         self.merge_file(&mut state);
@@ -1569,6 +1571,7 @@ mod tests {
         let mut pr = sample_pr("alice", &[], false);
         pr.checks_state = Some("failing".to_owned());
         pr.head_oid = Some("abc".to_owned());
+        pr.settled_checks = crate::hub::SettledChecks::of(Some("failing"), pr.head_oid.as_ref());
         let pending = |item: &HubItem, rule| PendingAutopilot {
             item: item.clone(),
             plan: plan(rule),
@@ -1580,8 +1583,14 @@ mod tests {
 
         let mut passing = pr.clone();
         passing.checks_state = Some("passing".to_owned());
+        passing.settled_checks =
+            crate::hub::SettledChecks::of(Some("passing"), pr.head_oid.as_ref());
         assert!(applies(&review, &passing), "a review still applies");
         assert!(!applies(&fix, &passing), "a rerun passed");
+        // A rerun under way: the checks last settled failing, and the fix still stands.
+        let mut rerunning = pr.clone();
+        rerunning.checks_state = Some("pending".to_owned());
+        assert!(applies(&fix, &rerunning), "a rerun under way");
         // A comment moves the revision on, not the commit: no new event would plan either.
         let mut commented = pr.clone();
         commented.revision = format!("{}-new", pr.revision);
