@@ -912,8 +912,9 @@ export function codeView({
       return;
     }
     const reply = await response.json();
-    // An Escape during the parse: no further ask.
-    if (asked !== jumpAsked) return;
+    // An Escape during the parse: no further ask. A dialog opened while the index made the
+    // jump wait drops it too: the list would open over that dialog, or the code under it move.
+    if (asked !== jumpAsked || document.querySelector("dialog[open]")) return;
     if (reply.state === "building") {
       jumpRetry = setTimeout(() => askDefinitions(asked, name, from, line), DEFINITIONS_POLL_MS);
       return;

@@ -57,10 +57,15 @@ export function questionForm(question, agent, answer) {
     reply(questionContent(fields, values));
   });
   form.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && event.metaKey) {
+    if (event.key !== "Enter") return;
+    if (event.metaKey) {
       event.preventDefault();
       event.stopPropagation();
       form.requestSubmit();
+    } else if (event.target instanceof HTMLInputElement) {
+      // Plain Enter in a one-line input would submit the form the browser's way: the answer
+      // goes on Send answer or Cmd-Enter alone, never while a field is still being filled.
+      event.preventDefault();
     }
   });
   return form;
@@ -104,7 +109,12 @@ function fieldView(field, index, values) {
   }
   const input = field.kind === "text" ? el("textarea") : el("input");
   if (field.kind === "text") input.rows = 2;
-  else input.type = "number";
+  else {
+    input.type = "number";
+    // A number input steps by 1 unless told otherwise, and the browser refuses to submit
+    // another value: a fraction is let through only where the field asks for a number.
+    input.step = field.integer ? "1" : "any";
+  }
   input.className = "field question-input";
   input.setAttribute("aria-label", field.title);
   input.addEventListener("input", () => {

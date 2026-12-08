@@ -293,8 +293,9 @@ impl AutopilotManager {
         self.paused.store(paused, Ordering::SeqCst);
     }
 
-    /// True if `rule` has already launched (or succeeded) for this exact `(repo, kind, number, revision)`,
-    /// in this process or another: the file's entries are read in first when it changed.
+    /// True if `rule` has already launched (or succeeded) for this exact `(repo, kind, number,
+    /// revision)`, in this process or another: the file's entries are read in first when it
+    /// changed.
     pub(crate) fn has_launched_revision(&self, item: &HubItem, rule: AutopilotRule) -> bool {
         let mut state = lock(&self.state);
         self.merge_file(&mut state);

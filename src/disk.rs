@@ -15,8 +15,8 @@ use std::path::Path;
 ///
 /// # Errors
 ///
-/// When `path` cannot be made a file URL, Foundation's error, and a value that is not a
-/// number.
+/// When `path` cannot be made a file URL, Foundation's error, a value that is not a number,
+/// and neither key given a value: the volume cannot be measured, which is not 0 bytes free.
 #[cfg(target_os = "macos")]
 pub(crate) fn available(path: &Path) -> io::Result<u64> {
     use objc2_foundation::{NSArray, NSNumber, NSString, NSURL};

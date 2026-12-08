@@ -445,9 +445,9 @@ fn a_ci_failure_read_at_another_head_than_the_run_starts_from_is_let_go() {
 
 /// For review `id` of PR #12, made at `head`: the diff `GET /api/pr/diff` shows.
 fn the_diff_shown_is_the_one_the_review_read(site: &Site, gh: &Path, id: &str, head: &str) {
-    // The pull request was pushed to since: the page is shown the diff the review read, which its comments are
-    // posted against, and the commit it was at; asked for no review, or another PR's, the
-    // pull request as it is now.
+    // The pull request was pushed to since: the page is shown the diff the review read, which its
+    // comments are posted against, and the commit it was at; asked for no review, or another PR's,
+    // the pull request as it is now.
     fs::write(gh.join("head"), "f00d").unwrap();
     fs::write(
         gh.join("diff"),

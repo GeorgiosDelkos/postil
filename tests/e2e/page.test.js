@@ -926,6 +926,28 @@ test("a question from OpenCode shows its logo on the card that asks for an answe
   await page.locator("#run .run-card.needs").locator(logo).waitFor({ state: "attached" });
 });
 
+test("Enter in a question's number field sends nothing: the answer goes on Cmd-Enter", async (t) => {
+  const { page, api } = await openProject(t, "ask-number");
+  const note = await addNote(api, "Count them.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await page.locator("#tab-run").click();
+  await page.locator("#run .run-card.needs").click();
+  const form = page.locator("form.question");
+  await form.getByLabel("Count").fill("3");
+  await form.getByLabel("Count").press("Enter");
+  // A form submitted then would have its post on the way by the next frames.
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+  assert.equal(await form.locator('button[type="submit"]').isEnabled(), true, "not sent");
+  await form.getByLabel("Why").fill("it is late");
+  await form.getByLabel("Why").press("Meta+Enter");
+  await page
+    .getByText('answered {"action":"accept","content":{"count":3,"why":"it is late"}}')
+    .first()
+    .waitFor();
+});
+
 // Adds `name` as a reviewer in `dialog` as a user does: "+ Add reviewer", then the agent in the
 // menu it opens.
 async function addReviewer(dialog, name) {
@@ -1693,6 +1715,40 @@ test("Escape stops the page asking again while the index is building", async (t)
 
   assert.equal(asked.length, 1, asked.join("\n"));
   await page.locator("#crumbs b").filter({ hasText: "a.rs" }).waitFor();
+});
+
+test("a jump the index made wait is dropped once a dialog opened meanwhile", async (t) => {
+  const { page, asked } = await openDefinitions(t);
+  await openFile(page, "src/a.rs");
+  let opened;
+  const dialogUp = new Promise((resolve) => (opened = resolve));
+  await page.route(/api\/definitions\?/, async (route) => {
+    if (asked.length === 1) return route.fulfill({ json: { state: "building" } });
+    // The page asks again: the engineer opened Settings before the index answered.
+    await dialogUp;
+    return route.continue();
+  });
+
+  await token(page, 1, "helper").click({ modifiers: ["Meta"] });
+  const deadline = Date.now() + WAIT;
+  while (asked.length < 2) {
+    assert.ok(Date.now() < deadline, asked.join("\n"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  await page.locator("#open-settings").click();
+  await page.locator("#settings[open]").waitFor();
+  const answered = page.waitForResponse(/api\/definitions\?/);
+  opened();
+  await answered;
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+
+  await page.keyboard.press("Escape");
+  await page.locator("#settings").waitFor({ state: "hidden" });
+  await page.locator("#crumbs b").filter({ hasText: "a.rs" }).waitFor();
+  assert.equal(await page.locator("#crumbs b").filter({ hasText: "b.rs" }).count(), 0);
+  assert.equal(asked.length, 2, asked.join("\n"));
 });
 
 test("a definition written on disk is found after the window regains focus", async (t) => {

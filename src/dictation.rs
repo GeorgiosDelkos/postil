@@ -555,8 +555,9 @@ mod macos {
                         return;
                     };
                     stop_audio_capture(active);
-                    // SAFETY: `endAudio` is called on a valid `SFSpeechAudioBufferRecognitionRequest`
-                    // after the audio tap has been removed so no further buffers are appended.
+                    // SAFETY: `endAudio` is called on a valid
+                    // `SFSpeechAudioBufferRecognitionRequest` after the audio tap has been removed
+                    // so no further buffers are appended.
                     unsafe {
                         active.request.endAudio();
                     }

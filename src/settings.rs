@@ -170,7 +170,8 @@ pub(crate) struct AutopilotSettings {
     pub(crate) auto_plan_high_priority_issues: bool,
     /// Opt-in write rule: automatically fix failing CI on PRs authored by the current `gh` user.
     pub(crate) auto_fix_my_failing_ci: bool,
-    /// Opt-in write rule: automatically implement Easy-lane issues carrying this label as a draft PR.
+    /// Opt-in write rule: automatically implement Easy-lane issues carrying this label as a draft
+    /// PR.
     pub(crate) auto_implement_label: Option<String>,
     /// Labels that always suppress autopilot (case-insensitive).
     pub(crate) ignore_labels: Vec<String>,
@@ -775,8 +776,8 @@ impl RawSettings {
     }
 }
 
-/// Rewrites a version 1 file, as parsed, into version 2's shape, which the current version reads: the
-/// agent and each reviewer, plain names there, become slots with no model. Anything else is
+/// Rewrites a version 1 file, as parsed, into version 2's shape, which the current version reads:
+/// the agent and each reviewer, plain names there, become slots with no model. Anything else is
 /// left as it is, so a value of another type still fails the parse that follows, with serde's
 /// message.
 fn upgrade_v1(file: &mut Value) {

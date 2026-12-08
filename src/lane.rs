@@ -28,7 +28,8 @@ pub(crate) enum Lane {
     Easy,
     /// Standard task: main agent plus independent peer review.
     Middle,
-    /// Complex/high-risk task: 2 Frontier models plan + judge plan, then implement + >=2 reviews + final judge.
+    /// Complex/high-risk task: 2 Frontier models plan + judge plan, then implement + >=2 reviews +
+    /// final judge.
     Hard,
     /// Customized stage roster with per-stage agent/model overrides chosen from the Hub view.
     Custom,

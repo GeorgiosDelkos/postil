@@ -761,11 +761,33 @@ impl Repo {
     /// every file out, running the repository's smudge filters, so it takes as long as a
     /// checkout. Leaves this working tree's files, index and branch alone.
     ///
+    /// One add at a time per repository, across windows: each reads every other worktree's
+    /// record, and one being added beside it has its `commondir` file there empty for a moment,
+    /// which git fails on ("failed to read .../commondir"). A retry would not do: the failed
+    /// add may have made its new branch already.
+    ///
     /// # Errors
     ///
     /// The git error, such as a new branch whose name exists already, an existing branch that
-    /// is gone or checked out elsewhere, or `path` that exists and is not empty.
+    /// is gone or checked out elsewhere, or `path` that exists and is not empty;
+    /// [`Error::WriteWorktree`] when the lock file in the common git dir cannot be made.
     pub(crate) fn add_worktree(&self, path: &Path, checkout: Checkout<'_>) -> Result<()> {
+        let lock_path = self.common_dir()?.join("postil").join("worktree-add.lock");
+        let lock_error = |source| Error::WriteWorktree {
+            path: lock_path.clone(),
+            source,
+        };
+        fs::create_dir_all(lock_path.parent().expect("the lock is in a folder"))
+            .map_err(lock_error)?;
+        let lock = fs::File::options()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(lock_error)?;
+        // Waits as long as the other add takes, a checkout; released when `lock` is dropped,
+        // or its process ends.
+        lock.lock().map_err(lock_error)?;
         // No hooks: the checkout runs `post-checkout`, which may install or build, and the
         // worktree is Postil's, not a checkout the engineer made.
         // Absolute pointers between the worktree and git's record of it, whatever the
@@ -2372,6 +2394,43 @@ mod tests {
             matches!(&error, Error::Git { stderr, .. } if stderr.contains("not a git repository")),
             "{error:?}"
         );
+    }
+
+    /// Each `git worktree add` reads every other worktree's record, which one being added
+    /// beside it holds half written for a moment: started together, every add still succeeds.
+    #[test]
+    fn worktrees_added_at_once_are_all_made() {
+        let dir = TempDir::new("repo-worktrees-at-once");
+        let root = dir.path().join("repo");
+        fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "--quiet"]).unwrap();
+        fs::write(root.join("a.txt"), "one\n").unwrap();
+        let repo = Repo::open(&root).unwrap();
+        let fork = repo.commit_all("first").unwrap();
+        let fork = fork.as_str();
+        for round in 0..8 {
+            std::thread::scope(|scope| {
+                let adds: Vec<_> = (0..16)
+                    .map(|n| {
+                        let (repo, dir) = (&repo, &dir);
+                        scope.spawn(move || {
+                            let branch = format!("w{round}-{n}");
+                            let path = dir.path().join(&branch);
+                            repo.add_worktree(
+                                &path,
+                                Checkout::New {
+                                    branch: &branch,
+                                    fork,
+                                },
+                            )
+                        })
+                    })
+                    .collect();
+                for add in adds {
+                    add.join().unwrap().unwrap();
+                }
+            });
+        }
     }
 
     #[test]

@@ -1,13 +1,13 @@
 //! Copy-on-write clones of whole folders, which give a thread's worktree the engineer's build
 //! folders without copying them (docs/design.md, "Worktrees").
 //!
-//! One of the crate's two uses of `unsafe` (the other is `dictation.rs`'s `macos` module): a call to `clonefile(2)`, which clones a folder and
-//! everything in it in one system call. Measured on 2026-11-24 with a 4.4 GB, 193,000-file
-//! `target/`: 3 s, against 34 s for `cp -c -R`, which clones file by file, and no disk used
-//! until a block changes. The man page discourages cloning folders this way and points to
-//! `copyfile(3)`, which walks the tree as `cp` does; the caller falls back to `cp -c -R` when
-//! this call fails for another reason than a volume that cannot clone, and skips the folder
-//! when it cannot.
+//! One of the crate's two uses of `unsafe` (the other is `dictation.rs`'s `macos` module): a call
+//! to `clonefile(2)`, which clones a folder and everything in it in one system call. Measured on
+//! 2026-11-24 with a 4.4 GB, 193,000-file `target/`: 3 s, against 34 s for `cp -c -R`, which clones
+//! file by file, and no disk used until a block changes. The man page discourages cloning folders
+//! this way and points to `copyfile(3)`, which walks the tree as `cp` does; the caller falls back
+//! to `cp -c -R` when this call fails for another reason than a volume that cannot clone, and skips
+//! the folder when it cannot.
 #![cfg_attr(
     target_os = "macos",
     expect(

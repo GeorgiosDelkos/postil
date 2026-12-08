@@ -55,17 +55,17 @@
 //!
 //! The page's recalls, a memory's body and history, Refresh and Remember are calls to one
 //! hippius-mem MCP server per window (`client.rs`), started on the first call, in the open
-//! project's root for the reason doctor runs there. Every call runs on the thread named
-//! `memory`, which alone owns the server; the routes only queue a task and answer with what is
-//! known: the answer, or "pending", and the page asks again, after 250 ms and then less often,
-//! up to every 2 s (owner decision, 2026-11-26: no new nudge; `ui/memory.js`, `pollMemory`). The queue holds [`QUEUE_CAP`] tasks at most, each once; a full
-//! queue drops the oldest recall for a file that is no longer open, then the oldest other
-//! recall or read, and never a refresh or a remember. Answers are kept for the session, a
-//! failure only until it is read once, so asking again runs the call again. Refresh, a
-//! remember, a new check, a set up, a Rescan and another project drop them. A remember's own
-//! answer, and a refresh's ending, is read once, failed or not ([`Memory::remember`]), and
-//! dropped unread after [`UNREAD_LIMIT`], so a click long after cannot be answered with an
-//! older one's ending.
+//! project's root for the reason doctor runs there. Every call runs on the thread named `memory`,
+//! which alone owns the server; the routes only queue a task and answer with what is known: the
+//! answer, or "pending", and the page asks again, after 250 ms and then less often, up to every 2 s
+//! (owner decision, 2026-11-26: no new nudge; `ui/memory.js`, `pollMemory`). The queue holds
+//! [`QUEUE_CAP`] tasks at most, each once; a full queue drops the oldest recall for a file that is
+//! no longer open, then the oldest other recall or read, and never a refresh or a remember. Answers
+//! are kept for the session, a failure only until it is read once, so asking again runs the call
+//! again. Refresh, a remember, a new check, a set up, a Rescan and another project drop them. A
+//! remember's own answer, and a refresh's ending, is read once, failed or not
+//! ([`Memory::remember`]), and dropped unread after [`UNREAD_LIMIT`], so a click long after cannot
+//! be answered with an older one's ending.
 //!
 //! - The first call on a server that just started has [`FIRST_CALL_TIMEOUT`], its start
 //!   included, and every later one [`CALL_TIMEOUT`]. A call that runs out of its limit is
