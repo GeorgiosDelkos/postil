@@ -1249,8 +1249,10 @@ engineer turns on one by one.
   settled on, so a push that runs them again is no recovery, and a failure at a new commit is
   a failure again. A check still queued or requested counts as running, so one that fails
   while others run fails with them once they end, and the fix sees every failure. A check
-  waiting on a deployment's approval does not hold a failure back, nor, once the pull request
-  has been untouched for an hour, does one that never started (a runner offline). A run
+  waiting on a deployment's approval does not hold a failure back. One queued for a runner
+  that never comes (offline) does, until it is cancelled or runs. While another job of the
+  failed check's workflow run waits, `gh` gives no log for that run, so a fix may start with
+  no excerpt and reads the failure from the checks alone. A run
   cancelled (most often for a newer push) or awaiting a maintainer's approval fails nothing. A
   pull request first seen with its checks failing is opened and failing. A pull request
   whose checks failed has its failed Actions log fetched in the background, its last 40
