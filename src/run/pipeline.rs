@@ -622,6 +622,9 @@ pub(super) fn load_pipelines(file: &Path) -> HashMap<String, PipelineRun> {
 }
 
 /// Saves `map` to `file`, under its lock ([`save_pipelines_dropping`]); whether it was saved.
+/// A lock not had within [`files::LOCK_WAIT`] (another process stuck holding it) or not to be
+/// made saves without it: the write is still atomic and still merges the file's copy, and a
+/// save skipped instead would leave every later one waiting on that holder too.
 fn save_pipelines(file: &Path, map: &mut HashMap<String, PipelineRun>) -> bool {
     let _guard = files::lock(&pipelines_lock_file(file)).ok();
     save_pipelines_unlocked(file, map)
@@ -983,20 +986,24 @@ impl Runner {
     }
 
     /// Returns the root thread id if `run_id` is any stage of a pipeline (so `thread_of`
-    /// resolves stage runs `R2..Rn` back to the pipeline's root worktree thread `R1`).
+    /// resolves stage runs `R2..Rn` back to the pipeline's root worktree thread `R1`): this
+    /// window's pipelines first, then the file's, which holds those another window started
+    /// since this one read it.
     pub(super) fn thread_of_pipeline_run(&self, run_id: &str) -> Option<String> {
-        let guard = lock(&self.pipelines);
-        for p in guard.values() {
-            if p.id == run_id
+        let owns = |p: &PipelineRun| {
+            p.id == run_id
                 || p.history_run_ids.iter().any(|id| id == run_id)
                 || p.stages
                     .iter()
                     .any(|st| st.run_id.as_deref() == Some(run_id))
-            {
-                return Some(p.id.clone());
-            }
+        };
+        if let Some(p) = lock(&self.pipelines).values().find(|p| owns(p)) {
+            return Some(p.id.clone());
         }
-        None
+        read_pipelines_summary(&self.repo.pipelines_file())
+            .into_iter()
+            .find(|p| owns(p))
+            .map(|p| p.id)
     }
 
     /// Concise git commit subject for a pipeline stage run (e.g. `Issue #42 — Implement`),
@@ -1393,6 +1400,10 @@ impl Runner {
             if draft.stages[0].kind == StageKind::Implement {
                 draft.implement_run_id = Some(root_id.clone());
             }
+            // Saved here, under `runs/active.lock`, before the run's log is made: another
+            // window's sweep of logs without notes (`pipeline_run_ids`) then never finds the
+            // log before the file names it, at the cost of a run start in another window
+            // waiting out this save.
             {
                 let mut map = lock(&self.pipelines);
                 map.insert(root_id.clone(), draft.clone());
@@ -1455,6 +1466,7 @@ impl Runner {
     ) -> Result<PipelineRun> {
         let (prior, next_index) = {
             let mut map = lock(&self.pipelines);
+            self.refresh_from_file(&mut map, &request.pipeline);
             let pipeline = map
                 .get_mut(&request.pipeline)
                 .ok_or_else(|| Error::NoSuchPipeline {
@@ -1520,6 +1532,7 @@ impl Runner {
         }
         let prior = {
             let mut map = lock(&self.pipelines);
+            self.refresh_from_file(&mut map, &request.pipeline);
             let pipeline = map
                 .get_mut(&request.pipeline)
                 .ok_or_else(|| Error::NoSuchPipeline {
@@ -1596,6 +1609,7 @@ impl Runner {
             // In `start_pipeline`'s order, which holds both while it checks the same.
             let starting = lock(&self.starting_pipelines);
             let mut map = lock(&self.pipelines);
+            self.refresh_from_file(&mut map, pipeline_id);
             let pipeline = map.get(pipeline_id).ok_or_else(|| Error::NoSuchPipeline {
                 id: pipeline_id.to_owned(),
             })?;
@@ -1777,8 +1791,12 @@ impl Runner {
     /// [`Error::PipelineConflict`] when another live Postil process owns the pipeline: its
     /// next save would undo the discard, so it is that process's to make.
     pub(crate) fn discard_pipeline(self: &Arc<Self>, id: &str) -> Result<()> {
-        if let Some(pipeline) = lock(&self.pipelines).get(id) {
-            self.refuse_if_held_elsewhere(pipeline)?;
+        {
+            let mut map = lock(&self.pipelines);
+            self.refresh_from_file(&mut map, id);
+            if let Some(pipeline) = map.get(id) {
+                self.refuse_if_held_elsewhere(pipeline)?;
+            }
         }
         self.stop_pipeline(id);
         let live = {
@@ -1822,6 +1840,39 @@ impl Runner {
             ))),
             None => Ok(()),
         }
+    }
+
+    /// Takes the file's copy of pipeline `id` into `map` when another Postil process moved it
+    /// on since this one last read or wrote it ([`PipelineRun::seen`]), and this one does not
+    /// own it: a gate action then checks the pipeline as it is (approved, run on and finished in
+    /// another window, say), not as this window last saw it, which it would otherwise act on
+    /// and write back over the file.
+    fn refresh_from_file(&self, map: &mut HashMap<String, PipelineRun>, id: &str) {
+        let file = self.repo.pipelines_file();
+        let Some(mine) = map.get(id) else {
+            return;
+        };
+        if mine.owner_pid == Some(std::process::id()) {
+            return;
+        }
+        let _guard = files::lock(&pipelines_lock_file(&file)).ok();
+        let Stored::Current(stored) = load_versioned::<PipelinesFile>(&file, PIPELINES_VERSION)
+        else {
+            return;
+        };
+        let Some(mut theirs) = stored.pipelines.into_iter().find(|p| p.id == id) else {
+            return;
+        };
+        let print = fingerprint(&theirs);
+        if mine.seen == Some(print) {
+            return;
+        }
+        theirs.seen = Some(print);
+        // The diff is kept beside the file, not in it.
+        if theirs.pr_diff.is_none() {
+            theirs.pr_diff.clone_from(&mine.pr_diff);
+        }
+        map.insert(id.to_owned(), theirs);
     }
 
     fn refuse_if_held_elsewhere(&self, pipeline: &PipelineRun) -> Result<()> {
@@ -1900,9 +1951,13 @@ impl Runner {
         ended: &Arc<Run>,
         ended_well: bool,
     ) {
-        let (ended_id, reply_text) = {
+        // Not a pipeline's thread: most runs are not, and their reply is not read.
+        if !lock(&self.pipelines).contains_key(thread_id) {
+            return;
+        }
+        let (ended_id, reply_text, failure) = {
             let state = ended.state();
-            (state.header.id.clone(), state.reply())
+            (state.header.id.clone(), state.reply(), state.failure())
         };
 
         let (next_step, cleanup_read_only): (Option<usize>, bool) = {
@@ -1925,7 +1980,10 @@ impl Runner {
             if !ended_well {
                 pipeline.status = PipelineStatus::Failed;
                 pipeline.stages[current].status = StageStatus::Failed;
-                pipeline.stages[current].error = Some("stage did not complete cleanly".to_owned());
+                // The run's own account when it has one: a read-only stage whose edits were
+                // put back says so, and which files.
+                pipeline.stages[current].error =
+                    Some(failure.unwrap_or_else(|| "stage did not complete cleanly".to_owned()));
                 save_pipelines(&self.repo.pipelines_file(), &mut map);
                 (self.notify)();
                 return;
@@ -2960,6 +3018,60 @@ mod tests {
         assert_eq!(r1.status, PipelineStatus::Stopped);
     }
 
+    /// Another window moved this window's stale copies on (approved the gate, retried the failure), ran them and finished them, and
+    /// quit: a gate action here reads the file's copy, refuses, and writes nothing back.
+    #[test]
+    fn a_gate_action_on_a_stale_copy_checks_the_file_s_copy_first() {
+        let dir = TempDir::new("pipeline-stale-gate");
+        let runner = runner(&dir);
+        let file = runner.repo.pipelines_file();
+        let gone = std::process::id() + 6;
+        let mut gate = gated("R1");
+        gate.owner_pid = Some(gone);
+        let mut failed = running("R2", gone);
+        failed.status = PipelineStatus::Failed;
+        write_file(&file, &[gate.clone(), failed.clone()]);
+        for (_, pipeline) in load_pipelines(&file) {
+            insert(&runner, pipeline);
+        }
+
+        let mut done = gate;
+        done.status = PipelineStatus::Completed;
+        let mut retried = failed;
+        retried.status = PipelineStatus::Completed;
+        write_file(&file, &[done, retried]);
+
+        let errors = [
+            runner
+                .approve_pipeline_gate(ApproveGateRequest {
+                    pipeline: "R1".to_owned(),
+                    accepted_proposals: Vec::new(),
+                    extra_instructions: None,
+                })
+                .unwrap_err(),
+            runner
+                .revise_pipeline_gate(&ReviseGateRequest {
+                    pipeline: "R1".to_owned(),
+                    feedback: "more".to_owned(),
+                })
+                .unwrap_err(),
+            runner.retry_pipeline("R2").unwrap_err(),
+        ];
+        for error in errors {
+            assert!(matches!(error, Error::PipelineConflict(_)), "{error}");
+        }
+        // A discard of a finished pipeline drops its thread and keeps it finished.
+        runner.discard_pipeline("R1").unwrap();
+        for id in ["R1", "R2"] {
+            assert_eq!(
+                runner.pipeline(id).unwrap().status,
+                PipelineStatus::Completed
+            );
+        }
+        let saved = read_pipelines_summary(&file);
+        assert!(saved.iter().all(|p| p.status == PipelineStatus::Completed));
+    }
+
     #[test]
     fn a_gate_another_live_process_holds_is_not_discarded_from_here() {
         let dir = TempDir::new("pipeline-discard-elsewhere");
@@ -3468,6 +3580,10 @@ mod tests {
         }
         assert_eq!(runner.thread_of_pipeline_run("R1-1").as_deref(), Some("R1"));
         assert_eq!(runner.thread_of_pipeline_run("R0").as_deref(), Some("R1"));
+        assert_eq!(runner.thread_of_pipeline_run("R8"), None);
+        // Another window's, started since this one read the file.
+        write_file(&runner.repo.pipelines_file(), &[gated("R9")]);
+        assert_eq!(runner.thread_of_pipeline_run("R9-1").as_deref(), Some("R9"));
         assert_eq!(runner.thread_of_pipeline_run("R8"), None);
         assert_eq!(
             runner.pipeline_commit_label("R1-0").as_deref(),

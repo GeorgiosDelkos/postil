@@ -285,8 +285,13 @@ async function prompt(id, params) {
   say(`got ${blocks.join(" | ")}`);
   say(`prompt ${prompts}`);
   switch (scenario) {
-    case "pipeline": {
+    case "pipeline":
+    case "pipeline-planner-edits": {
       const promptText = blocks[0] ?? "";
+      // A planner, which may only read, that changes a file all the same.
+      if (scenario === "pipeline-planner-edits" && promptText.includes("Lead Architect")) {
+        writeFileSync(`${process.cwd()}/a.txt`, "planned\n");
+      }
       if (promptText.includes("You are an independent Principal Engineer judging")) {
         say(
           'Plan looks solid.\n\n```json\n{"verdict":"approve","summary":"Looks good.","proposals":[]}\n```',
