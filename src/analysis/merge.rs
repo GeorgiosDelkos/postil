@@ -498,9 +498,11 @@ fn apply(
                 // At the top level, it replaces the one an earlier Deeper drew of the same
                 // path, rather than stack another beside it.
                 made.of.clone_from(&asked.of);
-                analysis.diagrams.retain(|diagram| {
-                    diagram.parent.is_some() || diagram.of.is_none() || diagram.of != made.of
-                });
+                if made.of.is_some() {
+                    analysis
+                        .diagrams
+                        .retain(|diagram| diagram.parent.is_some() || diagram.of != made.of);
+                }
             }
             analysis.diagrams.push(made);
         }
