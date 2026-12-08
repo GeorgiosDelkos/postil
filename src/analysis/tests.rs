@@ -1915,3 +1915,35 @@ fn an_update_prompt_quotes_outdated_code_up_to_its_total() {
     );
     assert!(prompt.len() < 700 * 1024, "{}", prompt.len());
 }
+
+/// The budget is spent snippet by snippet, and one that fills what is left is still quoted.
+#[test]
+fn an_update_prompt_quotes_snippets_that_fill_its_total_exactly() {
+    let mut analysis = every_kind();
+    let top = &mut analysis.diagrams[0];
+    let half = "x".repeat(512 * 1024);
+    let mut outdated_ids = Vec::new();
+    for (n, node) in top.nodes.iter_mut().take(2).enumerate() {
+        node.anchors = vec![outdated(on_lines(&format!("part{n}.rs"), 1, 1, &half))];
+        outdated_ids.push(node.id);
+    }
+    assert_eq!(outdated_ids.len(), 2);
+    top.nodes[1]
+        .anchors
+        .push(outdated(on_lines("part2.rs", 1, 1, "y")));
+    let prompt = prompt::update_prompt(
+        &analysis,
+        |diagram| diagram.id == DiagramId(1),
+        &outdated_ids,
+        &[],
+    );
+    assert!(prompt.contains("part0.rs lines 1 to 1, which read:"));
+    assert!(
+        prompt.contains("part1.rs lines 1 to 1, which read:"),
+        "fills the total exactly"
+    );
+    assert!(
+        prompt.contains("part2.rs lines 1 to 1, not quoted here"),
+        "nothing is left"
+    );
+}
