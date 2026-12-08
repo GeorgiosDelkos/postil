@@ -1458,6 +1458,71 @@ fn autopilot_stops_fixing_ci_on_a_pull_request_after_its_last_try() {
     assert_eq!(view["pendingCount"], 0, "{view}");
 }
 
+/// A CI fix's log is fetched before Autopilot's lock is taken: closing the window, which waits
+/// on that lock, does not wait for `gh`.
+#[test]
+fn closing_the_window_does_not_wait_for_a_ci_fix_s_log() {
+    let repo = TempRepo::new("autopilot-ci-log-unlocked");
+    repo.write("a.txt", "a\n");
+    let gh = repo.home().join("test-gh");
+    fs::create_dir_all(&gh).unwrap();
+    fs::write(
+        gh.join("gh"),
+        "#!/bin/sh\nd=$(dirname \"$0\")\n\
+         if [ \"$1 $2\" = \"run view\" ]; then\n\
+         : > \"$d/started\"\nwhile [ -f \"$d/hold\" ]; do sleep 0.01; done\nfi\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(gh.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(gh.join("hold"), "").unwrap();
+    let (site, _nudges) = super::pipeline::site_with(&repo, "echo", std::slice::from_ref(&gh));
+    let mut settings = get_json(&site, SETTINGS)["settings"].clone();
+    settings["autopilot"]["enabled"] = serde_json::json!(true);
+    settings["autopilot"]["autoFixMyFailingCi"] = serde_json::json!(true);
+    let (status, reply) = save(&site, &settings.to_string());
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    site.autopilot.set_gh_user("github.com", Some("alice"));
+
+    let path = repo.root.to_string_lossy().into_owned();
+    let mut pr = sample_auto_issue(&path, 7, "Speed up the sync");
+    pr.kind = WorkKind::PullRequest;
+    pr.url = "https://github.com/org/bg-b/pull/7".to_owned();
+    pr.author = "alice".to_owned();
+    pr.head_oid = Some("abc123".to_owned());
+    pr.checks_state = Some("failing".to_owned());
+    pr.checks = vec![crate::github::GhCheck {
+        name: "test".to_owned(),
+        status: "COMPLETED".to_owned(),
+        conclusion: "FAILURE".to_owned(),
+        details_url: "https://github.com/org/bg-b/actions/runs/42/job/1".to_owned(),
+        workflow_name: "test".to_owned(),
+    }];
+    let mut failed = sample_opened_event("ev-ci", &pr);
+    failed.event_kind = crate::hub::HubEventKind::PrCiFailed;
+
+    std::thread::scope(|scope| {
+        let processing = scope.spawn(|| {
+            site.process_autopilot_events(std::slice::from_ref(&failed), std::slice::from_ref(&pr));
+        });
+        let deadline = Instant::now() + WAIT;
+        while !gh.join("started").exists() {
+            assert!(Instant::now() < deadline, "the log was never asked for");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let closing = Instant::now();
+        site.shutdown();
+        assert!(
+            closing.elapsed() < Duration::from_secs(2),
+            "closed in {:?}, waiting for gh",
+            closing.elapsed()
+        );
+        fs::remove_file(gh.join("hold")).unwrap();
+        processing.join().unwrap();
+    });
+    // Closed while the log was fetched: nothing was launched.
+    assert_eq!(get_json(&site, AUTOPILOT)["entries"], serde_json::json!([]));
+}
+
 /// Events from a sync that ends as the window closes are let go: no CI log is fetched for them
 /// (nor a notification shown, nor Autopilot asked).
 #[test]

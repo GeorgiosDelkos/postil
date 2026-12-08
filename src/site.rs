@@ -1353,15 +1353,49 @@ impl Site {
         (total, active_repos)
     }
 
+    /// What Autopilot needs of `gh` for `events`, asked before its lock is taken, as closing
+    /// the window waits on that lock and must not wait for `gh`: the signed-in user (returned,
+    /// for the CI-fix rule), and the failed job's log of each CI fix the events launch, which
+    /// the launch then reads from the Hub.
+    fn ask_gh_before_launching(
+        &self,
+        events: &[crate::hub::HubEvent],
+        items: &[crate::hub::HubItem],
+        ap: &crate::settings::AutopilotSettings,
+    ) -> Option<String> {
+        if !ap.auto_fix_my_failing_ci {
+            return None;
+        }
+        let gh_user = items.first().and_then(|it| {
+            let host = crate::github::url_host(&it.url)?;
+            self.autopilot
+                .cached_gh_user(&self.agents, Path::new(&it.repo_path), host)
+        });
+        for event in events {
+            if self.is_closing() {
+                break;
+            }
+            let Some(item) = items
+                .iter()
+                .find(|i| i.kind == event.kind && i.number == event.number)
+            else {
+                continue;
+            };
+            if let Some(RuleMatch::Launch(plan)) =
+                autopilot::evaluate_event(event, item, ap, gh_user.as_deref())
+                && plan.writable_pr
+            {
+                autopilot::fetch_ci_failure_excerpt_sync(&self.agents, &self.hub, item);
+            }
+        }
+        gh_user
+    }
+
     pub(crate) fn process_autopilot_events(
         &self,
         events: &[crate::hub::HubEvent],
         items: &[crate::hub::HubItem],
     ) {
-        let _guard = self
-            .autopilot_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
         if self.is_closing() {
             return;
         }
@@ -1370,15 +1404,14 @@ impl Site {
         if !ap.enabled || self.autopilot.is_paused() || events.is_empty() {
             return;
         }
-        let gh_user = if ap.auto_fix_my_failing_ci {
-            items.first().and_then(|it| {
-                let host = crate::github::url_host(&it.url)?;
-                self.autopilot
-                    .cached_gh_user(&self.agents, Path::new(&it.repo_path), host)
-            })
-        } else {
-            None
-        };
+        let gh_user = self.ask_gh_before_launching(events, items, ap);
+        let _guard = self
+            .autopilot_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.is_closing() || self.autopilot.is_paused() {
+            return;
+        }
         let max_concurrent = usize::from(ap.max_concurrent_pipelines.clamp(1, 4));
         let (mut total_active, mut active_repos) = self.active_pipeline_counts();
         let mut changed = false;
@@ -1460,6 +1493,15 @@ impl Site {
     /// now that a concurrency slot or quota window may have freed up. Returns whether plans
     /// still wait and Autopilot is on to retry them.
     pub(crate) fn drain_pending_autopilot(&self) -> bool {
+        // A queued CI fix's signed-in user, asked before the lock (see
+        // `process_autopilot_events`): the retry below then reads it from the cache.
+        for (repo, host) in self.autopilot.pending_ci_fix_hosts() {
+            if self.is_closing() {
+                return false;
+            }
+            self.autopilot
+                .cached_gh_user(&self.agents, Path::new(&repo), &host);
+        }
         let _guard = self
             .autopilot_lock
             .lock()
@@ -1670,8 +1712,10 @@ impl Site {
                 return true;
             }
         };
+        // Fetched before the lock, when the event came (`process_autopilot_events`); a launch
+        // from the queue goes with what is kept, else with the failing checks.
         let ci_excerpt = if plan.writable_pr {
-            autopilot::fetch_ci_failure_excerpt_sync(&self.agents, &self.hub, item)
+            autopilot::cached_ci_failure_excerpt(&self.hub, item)
         } else {
             item.ci_failure_excerpt.clone()
         };

@@ -1289,8 +1289,11 @@ engineer turns on one by one.
   links to a GitHub Actions run is fetched in the background, its last 40 non-blank lines (at
   most 2400 bytes) kept with the item. Third-party statuses have no log. While another job of
   that workflow run waits, `gh` gives no log for the run, so a fix may start with no excerpt.
-  An Autopilot CI fix with no log kept fetches it as it launches, waiting for `gh` (45 s at
-  most, or 50 s for a fetch already under way); closing the window waits for that launch.
+  When Autopilot's CI-fix rule takes up such an event, the log is fetched before the fix
+  launches, waiting for `gh` (45 s at most, or 50 s for a fetch already under way). That wait,
+  and asking `gh` for the signed-in user, come before Autopilot's lock is taken, so closing
+  the window never waits for `gh`. A fix launched later from the queue goes with the log kept,
+  else with the failing checks.
 - **What a CI fix is told.** A run that pushes to a pull request whose checks fail (one
   Autopilot starts, the Hub's Fix Failing CI, or any writable PR run) is given the failing
   job's log when the Hub has one for the commit the run starts from, else the failing checks,
