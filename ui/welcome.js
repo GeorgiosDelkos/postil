@@ -31,6 +31,12 @@ export function welcomeScreen({
     if (!guardDraft("opening another project")) window.ipc.postMessage("choose-folder");
   }
 
+  // An open ended without a reload: what waited for it goes now (`state.whenSettled`).
+  function settleSwitch() {
+    state.switching = false;
+    for (const waiting of (state.whenSettled ?? []).splice(0)) waiting();
+  }
+
   // Asks the Rust process to open `path` (`api/open`), or to make it a git repository first
   // (`api/init`). On success the page reloads into the project. A draft note would be lost by
   // the reload, so the composer keeps the focus instead. Opening another project during a run
@@ -38,12 +44,6 @@ export function welcomeScreen({
   // keeps it going, with its project, in the background; `{ stop: true }` stops it. Resolves
   // to true (reloading), "conflict" (the run question is showing), "busy" (another open is
   // under way, see `refuseWhileOpening`) or false (refused, or it failed). `answer` marks the
-  // An open ended without a reload: what waited for it goes now (`state.whenSettled`).
-  function settleSwitch() {
-    state.switching = false;
-    for (const waiting of (state.whenSettled ?? []).splice(0)) waiting();
-  }
-
   // question's own buttons: any other open leaves the question standing unanswered, dropped.
   async function requestProject(
     route,
@@ -77,6 +77,12 @@ export function welcomeScreen({
       location.reload();
       return true;
     }
+    // Read while this open still holds the switch: another begun meanwhile would have this
+    // one's answer drawn over its own.
+    const why =
+      response.status === 409
+        ? ""
+        : await response.text().catch((error) => `cannot open ${path}: ${error}`);
     settleSwitch();
     showWelcome();
     if (response.status === 409) {
@@ -100,7 +106,6 @@ export function welcomeScreen({
       label: "Make it a git repository",
       run: () => requestProject("api/init", path, { answer: true }),
     };
-    const why = await response.text().catch((error) => `cannot open ${path}: ${error}`);
     showWelcomeError(path, why, response.status === 422 ? [init] : []);
     return false;
   }

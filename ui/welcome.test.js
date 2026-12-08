@@ -376,3 +376,23 @@ test("what waited for an open goes once it is refused, and not once it opens", a
   assert.equal(page.reloads(), 1);
   assert.deepEqual(sent, [false], "the reload drops it: it would reach the next project");
 });
+
+test("a refusal whose reason is slow to read holds the switch until it is drawn", async () => {
+  setUp([]);
+  let release;
+  const body = new Promise((resolve) => (release = resolve));
+  globalThis.fetch = async (route) =>
+    route === "api/recent"
+      ? { ok: true, json: async () => [] }
+      : { ok: false, status: 422, text: () => body };
+  const state = { projectOpen: true, repo: { name: "here" }, switching: false, whenSettled: [] };
+  const welcome = await screen({ state });
+  const refused = welcome.requestProject("api/open", "/work/x");
+  // Let the refusal arrive; its reason is still being read.
+  for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+  assert.equal(state.switching, true, "the refused open still holds the switch");
+  assert.equal(await welcome.requestProject("api/open", "/work/y"), "busy");
+  release("not a repository");
+  assert.equal(await refused, false);
+  assert.equal(state.switching, false);
+});
