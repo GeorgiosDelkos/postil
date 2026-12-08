@@ -19,11 +19,13 @@
 //!
 //! # The file
 //!
-//! The analysis lives in `<git dir>/postil/analysis.json`, version 4. Version 3 stored `"data"`
-//! for what is now `user_flow` (read as [`DiagramKind::UserFlow`]); version 2 is version 3
-//! without `checked`, the commit the Architecture was last compared with ([`check`]), which
-//! reads as none; version 1 is version 2 without each diagram's `dropped`, which reads as
-//! nothing dropped. Reading it never writes it:
+//! The analysis lives in `<git dir>/postil/analysis.json`, version 5. Version 4 is version 5
+//! without `lastDiagram`, each diagram's `lastNode` and a Deeper diagram's `of`: the highest
+//! ids in the file stand for the first two, and a diagram of a path reads as of none. Version
+//! 3 stored `"data"` for what is now `user_flow` (read as [`DiagramKind::UserFlow`]); version
+//! 2 is version 3 without `checked`, the commit the Architecture was last compared with
+//! ([`check`]), which reads as none; version 1 is version 2 without each diagram's `dropped`,
+//! which reads as nothing dropped. Reading it never writes it:
 //! [`current`] places every verified reference where its code is now (`place`) on each read,
 //! whatever state the file stores for it, as notes are placed: a reference whose code is
 //! gone reads as outdated, and found again once the code is back. An unverified reference is
@@ -902,7 +904,7 @@ fn seen_by(repo: &Repo, analysis: &Analysis, scope: Option<DiagramId>) -> Result
         .diagrams
         .iter()
         .filter(|diagram| scope.is_none_or(|id| diagram.id == id))
-        .filter(|diagram| diagram.kind == DiagramKind::Architecture && diagram.parent.is_none())
+        .filter(|diagram| diagram.maps_files())
         .collect();
     if roots.is_empty() {
         return Ok(Vec::new());
@@ -1122,6 +1124,16 @@ struct Diagram {
     /// node number in the diagram then stands for it.
     #[serde(default, rename = "lastNode", skip_serializing_if = "is_zero")]
     last_node: u32,
+}
+
+impl Diagram {
+    /// True for the map of the repository's files: a top-level Architecture diagram that is
+    /// not of one path. It is the diagram an update places new files in, and the one whose
+    /// files the page lists as not on it. A Deeper diagram of a path no node covered is at the
+    /// top level too, but it maps only that path.
+    fn maps_files(&self) -> bool {
+        self.kind == DiagramKind::Architecture && self.parent.is_none() && self.of.is_none()
+    }
 }
 
 #[expect(

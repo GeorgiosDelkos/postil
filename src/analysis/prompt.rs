@@ -450,8 +450,7 @@ pub(super) fn update_prompt(
             .iter()
             .filter(|node| outdated.contains(&node.id))
             .collect();
-        let maps_files =
-            matches!(diagram.kind, DiagramKind::Architecture) && diagram.parent.is_none();
+        let maps_files = diagram.maps_files();
         let lists_files = maps_files && !new_files.is_empty();
         if stale.is_empty() && !lists_files {
             continue;
