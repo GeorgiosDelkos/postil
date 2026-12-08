@@ -3238,6 +3238,28 @@ endpoint = "https://s3.hippius.com"
     /// Two reviews of the same work each wait on their own answer, so each is queued; a full
     /// queue drops a page's recall to make room, never a review's.
     #[test]
+    fn the_kept_save_endings_stop_at_their_cap_oldest_first() {
+        let job = |n: usize| RememberJob {
+            note: None,
+            note_type: NoteType::Decision,
+            summary: format!("s{n}"),
+            body: String::new(),
+            repo: "global".to_owned(),
+            force: false,
+        };
+        let mut calls = Calls::default();
+        for n in 0..=REMEMBERED_CAP {
+            calls.insert_remembered(job(n), Err(String::new()));
+        }
+        // Kept again under the same key, an ending is not counted twice.
+        calls.insert_remembered(job(REMEMBERED_CAP), Err("again".to_owned()));
+        assert_eq!(calls.remembered.len(), REMEMBERED_CAP);
+        assert_eq!(calls.remembered_order.len(), REMEMBERED_CAP);
+        assert!(!calls.remembered.contains_key(&job(0)));
+        assert!(calls.remembered.contains_key(&job(1)));
+    }
+
+    #[test]
     fn every_review_s_recall_is_queued_and_never_dropped() {
         let review = |id| {
             let (reply, _answer) = mpsc::sync_channel(1);
