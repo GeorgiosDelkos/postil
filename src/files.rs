@@ -174,7 +174,7 @@ pub(crate) fn save_json_relaxed<T: Serialize>(file: &Path, value: &T) -> io::Res
          and the app's files have neither",
     );
     json.push(b'\n');
-    write_atomically_mode(file, &json, false)
+    write_atomically_mode(file, &json, false, 0o666)
 }
 
 /// Writes `bytes` to a temporary file beside `file`, syncs it, and renames it over `file`, so
@@ -202,12 +202,19 @@ pub(crate) fn save_json_relaxed<T: Serialize>(file: &Path, value: &T) -> io::Res
 /// process or another, never write into each other's; the last rename wins. A crash between
 /// creating the temporary and the rename leaves it behind; readers ignore it.
 pub(crate) fn write_atomically(file: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_atomically_mode(file, bytes, true)
+    write_atomically_mode(file, bytes, true, 0o666)
 }
 
-fn write_atomically_mode(file: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
+/// As [`write_atomically`], but a new file is the owner's alone (`0600`): for secrets, as an
+/// agent's sign-in tokens.
+pub(crate) fn write_private_atomically(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomically_mode(file, bytes, true, 0o600)
+}
+
+/// [`write_atomically`], syncing or not, and creating a new file with `new_mode`.
+fn write_atomically_mode(file: &Path, bytes: &[u8], sync: bool, new_mode: u32) -> io::Result<()> {
     let real = follow_links(file);
-    let written = replace(&real, bytes, sync);
+    let written = replace(&real, bytes, sync, new_mode);
     if real == file {
         return written;
     }
@@ -219,7 +226,7 @@ fn write_atomically_mode(file: &Path, bytes: &[u8], sync: bool) -> io::Result<()
 static WRITES: AtomicU64 = AtomicU64::new(0);
 
 /// [`write_atomically`] for a `file` that is not a link.
-fn replace(file: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
+fn replace(file: &Path, bytes: &[u8], sync: bool, new_mode: u32) -> io::Result<()> {
     let invalid = |problem| io::Error::new(io::ErrorKind::InvalidInput, problem);
     let dir = file
         .parent()
@@ -237,11 +244,11 @@ fn replace(file: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
         Err(error) => return Err(error),
     };
     // Access is checked when a file is opened, so the temporary is created with the old mode
-    // rather than narrowed after: another user cannot open it in between. `0o666` is what
-    // `File::create` uses for a new file.
+    // rather than narrowed after: another user cannot open it in between. `0o666`, the usual
+    // `new_mode`, is what `File::create` uses for a new file.
     let mode = permissions
         .as_ref()
-        .map_or(0o666, |permissions| permissions.mode() & 0o7777);
+        .map_or(new_mode, |permissions| permissions.mode() & 0o7777);
 
     // Creating the temporary claims its name. A leftover of a crashed process that had this
     // pid holds a name already, so the next one is taken: the leftover is never reused with
