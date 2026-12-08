@@ -59,6 +59,19 @@ export function collectReviewRuns({ knownViews = [] }) {
   return items;
 }
 
+// What the diff section says when the pull request moved on since its review (`detail` from
+// `GET api/pr/diff`, src/site.rs `pr_diff_detail`): the diff shown is the one the review read,
+// at `reviewedOid`, and the comments go on it. Null when it did not move, or is not known to.
+export function movedSinceReview(detail) {
+  const reviewed = detail?.reviewedOid;
+  const now = detail?.headOid;
+  if (!reviewed || !now || reviewed === now) return null;
+  return (
+    `The pull request has new commits since this review: this is the diff the review read, ` +
+    `at ${reviewed.slice(0, 7)}, and comments are posted on it.`
+  );
+}
+
 /**
  * Whether a failed review post (its HTTP `status` and `message`) says the review was posted
  * but not recorded: it is on GitHub, and posting again would post it twice.

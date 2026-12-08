@@ -515,6 +515,57 @@ test("a thread is read once, drawn when it arrives, and asked again after a fail
   assert.deepEqual(errors, ["no such thread", "no such thread"]);
 });
 
+test("a run's older read that answers after a newer one is dropped", async (t) => {
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.startsWith("api/runs")) return new Response(JSON.stringify({ runs: ["R1"] }));
+    if (!url.startsWith("api/run?id=")) return new Response("null");
+    reads += 1;
+    const status = reads === 1 ? "running" : "ended";
+    if (reads === 1) await held;
+    return new Response(JSON.stringify({ id: "R1", status }));
+  });
+  const { store } = quietStore();
+  store.byId("R1");
+  // The page's refresh, while the first read is on its way: R1 is read again.
+  store.forget();
+  store.byId("R1");
+  await settle();
+  assert.equal(store.byId("R1")?.status, "ended");
+  release();
+  await settle();
+  assert.equal(store.byId("R1")?.status, "ended", "the older answer did not replace it");
+
+  // Read again after a reload, while the older read fails: its failure is not kept.
+  reads = 0;
+  let fail;
+  const failing = new Promise((resolve) => {
+    fail = resolve;
+  });
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.startsWith("api/runs")) return new Response(JSON.stringify({ runs: ["R2"] }));
+    if (!url.startsWith("api/run?id=")) return new Response("null");
+    reads += 1;
+    if (reads === 1) {
+      await failing;
+      return new Response("gone", { status: 404 });
+    }
+    return new Response(JSON.stringify({ id: "R2", status: "ended" }));
+  });
+  store.byId("R2");
+  await store.reload();
+  store.byId("R2");
+  await settle();
+  fail();
+  await settle();
+  assert.equal(store.byId("R2")?.status, "ended");
+  assert.equal(store.failure?.("R2") ?? null, null);
+});
+
 test("a thread's older read that answers after a newer one is dropped", async (t) => {
   let release;
   const held = new Promise((resolve) => {

@@ -23,7 +23,12 @@ if [ -f "$dir/fail" ]; then
   exit 1
 fi
 case "$1 $2" in
-"pr diff") printf 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\n' ;;
+"pr diff")
+  if [ -f "$dir/diff" ]; then cat "$dir/diff"; exit 0; fi
+  printf 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\n' ;;
+"pr view") printf '{"number":12,"title":"Make a say b","headRefOid":"%s"}\n' "$(cat "$dir/head" 2>/dev/null)" ;;
+"repo view") echo https://github.com/org/repo ;;
+"api repos/org/repo/pulls/12/comments") echo '[]' ;;
 "pr review") cat > "$dir/body" ;;
 esac
 "#;
@@ -350,6 +355,36 @@ fn a_pr_review_reviews_the_head_fetched_with_its_diff_not_the_hub_s() {
     drop(fs::remove_dir_all(&remote));
 }
 
+/// For review `id` of PR #12, made at `head`: the diff `GET /api/pr/diff` shows.
+fn the_diff_shown_is_the_one_the_review_read(site: &Site, gh: &Path, id: &str, head: &str) {
+    // The pull request was pushed to since: the page is shown the diff the review read, which its comments are
+    // posted against, and the commit it was at; asked for no review, or another PR's, the
+    // pull request as it is now.
+    fs::write(gh.join("head"), "f00d").unwrap();
+    fs::write(
+        gh.join("diff"),
+        "diff --git a/c.txt b/c.txt\n--- a/c.txt\n+++ b/c.txt\n@@ -1 +1 @@\n-c\n+d\n",
+    )
+    .unwrap();
+    let shown = get_json(
+        site,
+        &format!("postil://localhost/api/pr/diff?number=12&pipeline={id}"),
+    );
+    assert_eq!(shown["headOid"], "f00d", "{shown}");
+    assert_eq!(shown["reviewedOid"], head, "{shown}");
+    assert!(shown["diff"].as_str().unwrap().contains("+b"), "{shown}");
+    for query in ["number=12".to_owned(), format!("number=13&pipeline={id}")] {
+        let now = get_json(site, &format!("postil://localhost/api/pr/diff?{query}"));
+        assert!(now.get("reviewedOid").is_none(), "{query}: {now}");
+        assert!(
+            now["diff"].as_str().unwrap().contains("+d"),
+            "{query}: {now}"
+        );
+    }
+    fs::remove_file(gh.join("diff")).unwrap();
+    fs::remove_file(gh.join("head")).unwrap();
+}
+
 #[test]
 fn a_pr_review_reviews_the_pr_s_head_and_submits_through_gh() {
     let repo = TempRepo::new("lane-pr-review");
@@ -377,6 +412,8 @@ fn a_pr_review_reviews_the_pr_s_head_and_submits_through_gh() {
         fs::read_to_string(diff).unwrap().contains("+b"),
         "the diff is kept beside the pipelines"
     );
+
+    the_diff_shown_is_the_one_the_review_read(&site, &gh, &id, &head);
 
     // Another PR's review cannot borrow this pipeline's commit and diff.
     let mut review = serde_json::json!({

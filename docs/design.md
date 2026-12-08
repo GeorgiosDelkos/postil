@@ -1396,7 +1396,11 @@ engineer turns on one by one.
   request's review is of its head as fetched (`pull/<n>/head`) next to its diff, so the code
   reviewed and the lines commented on are of one commit; the Hub's last-synced head serves
   only when the fetch fails. A pull
-  request review is submitted only for the pipeline that reviewed that pull request. Its inline
+  request review is submitted only for the pipeline that reviewed that pull request, against
+  the commit it reviewed. The page's diff, where the engineer adds comments of their own, is
+  that review's too, though the pull request was pushed to since (it says so then), so their
+  comments and the review's are on the lines of one commit; a review recorded without its diff
+  shows the pull request's diff as it is now. Its inline
   comments go where the diff holds their lines, the rest into its body; one GitHub refuses
   (422) is posted as a body alone. The body stays under GitHub's limit (60,000 characters of
   its 65,536): a summary too long is cut, and the findings that do not fit are left out whole
