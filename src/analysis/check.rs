@@ -226,27 +226,23 @@ fn store_checked(file: &Path, analysis: &mut Analysis, head: &CommitId) -> Resul
 
 /// The commit a file with no `checked` was last compared with: the fork of the thread of the
 /// newest top-level Architecture diagram's run, when that thread only read (an analysis run).
+/// None when it did not, or is gone: an older diagram's fork would be older than what the
+/// newest was drawn from, and start an Update for changes it already shows.
 fn fork_of_architecture(repo: &Repo, analysis: &Analysis) -> Result<Option<CommitId>> {
-    let mut tops = analysis
+    // Run numbers grow, so the highest is the newest.
+    let Some(newest) = analysis
         .diagrams
         .iter()
         .filter(|diagram| diagram.kind == DiagramKind::Architecture && diagram.parent.is_none())
-        .peekable();
-    if tops.peek().is_none() {
+        .max_by_key(|diagram| diagram.run.0)
+    else {
         return Ok(None);
-    }
-    let threads = thread::all(repo)?;
-    // Run numbers grow, so the highest is the newest.
-    Ok(tops
-        .filter_map(|diagram| {
-            let run = diagram.run.to_string();
-            let thread = threads
-                .iter()
-                .find(|thread| thread.id == run && thread.mode == Mode::Read)?;
-            Some((diagram.run.0, &thread.fork))
-        })
-        .max_by_key(|(number, _)| *number)
-        .and_then(|(_, fork)| CommitId::parse(fork)))
+    };
+    let run = newest.run.to_string();
+    Ok(thread::all(repo)?
+        .iter()
+        .find(|thread| thread.id == run && thread.mode == Mode::Read)
+        .and_then(|thread| CommitId::parse(&thread.fork)))
 }
 
 /// Every reference of the Architecture diagrams, of their nodes and their edges.

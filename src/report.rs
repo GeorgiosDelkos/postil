@@ -112,29 +112,42 @@ pub(crate) enum Claimed {
     Failed,
 }
 
+/// A json object with `steps` or `checks`, which [`read`] takes for the report: an object
+/// after it that has neither (a setting the reply quotes, say) does not hide it.
+struct ReportObject(Map<String, Value>);
+
+impl<'de> Deserialize<'de> for ReportObject {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let object = Map::deserialize(deserializer)?;
+        if object.contains_key("steps") || object.contains_key("checks") {
+            Ok(Self(object))
+        } else {
+            Err(serde::de::Error::custom(
+                "the json object has no steps and no checks",
+            ))
+        }
+    }
+}
+
 /// The report at the end of `reply`, from an agent that worked in `root`: the last json
-/// block that is an object, which must have `steps` or `checks`. Each step's path is made
+/// block that is an object with `steps` or `checks`. Each step's path is made
 /// relative to `root` as tool paths are, and a step whose path is gone covers the whole
 /// file. Asks the file system whether each step's path exists, and reads nothing else.
 ///
 /// # Errors
 ///
-/// Why no report can be read: no json block that is an object, or one with neither `steps`
-/// nor `checks`, or with either not a list.
+/// Why no report can be read: no json block that is an object with `steps` or `checks`, or
+/// either not a list in the last that is.
 pub(crate) fn read(reply: &str, root: &Path) -> Result<Report, String> {
     // A map and not a struct: serde reads a struct from an array too, by position.
-    let (object, span): (Map<String, Value>, _) = last_json_block_and_span(reply)?;
+    let (ReportObject(object), span) = last_json_block_and_span(reply)?;
+    // One of the two is there ([`ReportObject`]); the other, absent, is an empty list.
     let list = |key: &str| match object.get(key) {
-        None => Ok(None),
-        Some(Value::Array(items)) => Ok(Some(items.as_slice())),
+        None => Ok(&[][..]),
+        Some(Value::Array(items)) => Ok(items.as_slice()),
         Some(_) => Err(format!("the report's {key} are not a list")),
     };
-    let (steps, checks) = match (list("steps")?, list("checks")?) {
-        (None, None) => {
-            return Err("the reply's last json object has no steps and no checks".to_owned());
-        }
-        (steps, checks) => (steps.unwrap_or_default(), checks.unwrap_or_default()),
-    };
+    let (steps, checks) = (list("steps")?, list("checks")?);
 
     let mut cut = 0;
     let mut kept_steps = Vec::new();
@@ -436,6 +449,13 @@ mod tests {
         assert!(problem("```json\n{\"x\": 1}\n```").contains("no steps and no checks"));
         assert!(problem("```json\n{\"steps\": \"a\"}\n```").contains("steps are not a list"));
         assert!(problem("```json\n{\"checks\": {}}\n```").contains("checks are not a list"));
+        // A later object that is no report does not hide the one before it.
+        let reply = "```json\n{\"steps\": []}\n```\nI also set:\n```json\n{\"strict\": true}\n```";
+        assert!(
+            read(reply, dir.path()).is_ok(),
+            "{:?}",
+            read(reply, dir.path()).err()
+        );
         // An object with only one of the lists is a report.
         let report = read("```json\n{\"steps\": []}\n```", dir.path()).unwrap();
         assert_eq!((report.steps.len(), report.checks.len()), (0, 0));
