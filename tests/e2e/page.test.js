@@ -185,8 +185,14 @@ test("a question's field in the Runs view keeps the focus when the detail is dra
 
 test("a stage's run that cannot be read opens as why, not as the run shown before", async (t) => {
   const { page, api } = await openProject(t, "plain");
-  await startRun(page, api, [await addNote(api, "One.")]);
+  const note = await addNote(api, "One.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  for (let tries = 0; (await api("api/run"))?.status !== "ended"; tries += 1) {
+    assert.ok(tries < 200, "the run did not end");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
   // R1's dialog, drawn and closed.
+  await page.locator("#tab-run").click();
   await page.locator("#run .run-entry").first().click();
   const detail = page.locator("#run-detail");
   await detail.locator("#run-detail-title", { hasText: "R1" }).waitFor();
