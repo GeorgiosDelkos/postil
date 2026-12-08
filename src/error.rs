@@ -291,6 +291,13 @@ pub enum Error {
         /// The underlying I/O error.
         source: io::Error,
     },
+    /// The working tree's tracked changes could not be read into the index a three-way apply
+    /// merges through (a file git cannot read, a clean filter that failed): nothing was
+    /// applied, and the thread's patch is not at fault.
+    ReadWorkingTree {
+        /// What git said.
+        stderr: String,
+    },
     /// The git index could not be copied to the index a snapshot of the working tree is
     /// written through.
     CopyIndex {
@@ -687,6 +694,12 @@ impl fmt::Display for Error {
                 "cannot write the run log {} (check that the directory is writable)",
                 path.display()
             ),
+            Self::ReadWorkingTree { stderr } => write!(
+                f,
+                "cannot read the working tree's changes to merge the thread into them, so \
+                 nothing was applied: {}",
+                stderr.trim()
+            ),
             Self::CopyIndex { from, to, .. } => write!(
                 f,
                 "cannot copy the git index {} to {} for a snapshot of the working tree (check \
@@ -935,7 +948,8 @@ impl std::error::Error for Error {
             | Self::ReadThreads { .. }
             | Self::ThreadChanged { .. }
             | Self::NotAWorktree { .. }
-            | Self::ApplyConflict { .. } => None,
+            | Self::ApplyConflict { .. }
+            | Self::ReadWorkingTree { .. } => None,
         }
     }
 }

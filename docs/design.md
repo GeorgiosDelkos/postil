@@ -1040,7 +1040,10 @@ Built (`src/run/room.rs`).
 - **When a repository opens,** on a background thread: deletes left in its trash are
   finished, and each folder in its worktrees folder that no thread names is freed when it is a
   worktree of the repository that passes the safety check (a thread taken out of the record
-  by hand leaves one); any other folder is kept, untouched. Its branch stays. The folders are
+  by hand leaves one); any other folder is kept, untouched. A thread named in the record of
+  any working tree of the repository counts as named: each linked worktree keeps its own
+  record, and git's worktree records, which all share, cannot tell another window's thread
+  from a folder left behind. Its branch stays. The folders are
   listed before the record is read: a thread is written to the record before its worktree is
   made, so the folder of a thread being made is named there. No `git worktree prune`: it
   would drop the engineer's worktrees on a disk not mounted, and Postil drops git's record of

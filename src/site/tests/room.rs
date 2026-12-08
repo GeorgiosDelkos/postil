@@ -450,6 +450,33 @@ fn opening_a_project_frees_a_clean_worktree_no_thread_names_and_keeps_one_with_w
     );
 }
 
+/// A thread made by another window, open on a linked worktree of the same repository, is in
+/// that worktree's record, not this one's; git's worktree records are shared, so only that
+/// record tells it from a folder left behind. The sweep keeps it, and frees it once no
+/// working tree names it.
+#[test]
+fn a_sweep_keeps_a_thread_a_linked_worktree_of_the_repository_records() {
+    let (repo, site, _nudges, first) = written("room-sweep-linked");
+    let record = repo.root.join(".git/postil/threads.json");
+    let threads = fs::read_to_string(&record).unwrap();
+    drop(site);
+    repo.git(&["worktree", "add", "--detach", "linked"]);
+    let linked_record = repo.root.join(".git/worktrees/linked/postil/threads.json");
+    fs::create_dir_all(linked_record.parent().unwrap()).unwrap();
+    fs::write(&linked_record, threads).unwrap();
+    fs::write(&record, r#"{"version": 2, "threads": []}"#).unwrap();
+    // `<home>/worktrees/<repo>-<id>/r1`, home and the repository on one volume.
+    let home = first.ancestors().nth(3).unwrap();
+    let opened = crate::repo::Repo::open(&repo.root).unwrap();
+
+    crate::thread::sweep(&opened, home).unwrap();
+    assert!(first.is_dir(), "the linked worktree's thread is kept");
+
+    fs::write(&linked_record, r#"{"version": 2, "threads": []}"#).unwrap();
+    crate::thread::sweep(&opened, home).unwrap();
+    assert!(!first.exists(), "named by no working tree, it is freed");
+}
+
 #[test]
 fn a_thread_another_window_is_running_in_is_kept_and_a_send_past_the_cap_is_refused() {
     let (repo, site, nudges, first) = written("room-elsewhere");

@@ -565,7 +565,10 @@ pub(crate) fn sweep(repo: &Repo, home: &Path) -> Result<()> {
         .filter_map(|group| fs::read_dir(group.path()).ok())
         .flat_map(|entries| entries.flatten().map(|entry| entry.path()))
         .collect();
-    let named: HashSet<PathBuf> = all(repo)?.iter().map(|t| resolved(&t.path)).collect();
+    let named: HashSet<PathBuf> = in_every_working_tree(repo)?
+        .iter()
+        .map(|t| resolved(&t.path))
+        .collect();
     for path in folders {
         if named.contains(&resolved(&path)) {
             continue;
@@ -600,6 +603,29 @@ pub(crate) fn sweep(repo: &Repo, home: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The threads every working tree of `repo`'s repository records: its main one's and each
+/// linked worktree's (`<common git dir>/worktrees/<name>/postil`). Each keeps its own record,
+/// but git's worktree records are shared, so a thread of another window open on a linked
+/// worktree of the repository passes [`Repo::worktree_record`] here, and must count as named.
+///
+/// # Errors
+///
+/// As [`all`], for any working tree's record: one that cannot be read leaves its threads
+/// unknown, and none is swept.
+fn in_every_working_tree(repo: &Repo) -> Result<Vec<Thread>> {
+    let mut threads = all(repo)?;
+    let common = repo.common_dir()?;
+    let linked = fs::read_dir(common.join("worktrees"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path());
+    for git_dir in std::iter::once(common.to_owned()).chain(linked) {
+        threads.extend(read(&git_dir.join("postil").join("threads.json"))?.threads);
+    }
+    Ok(threads)
 }
 
 /// Milliseconds since the Unix epoch, for [`Thread::last_run`]: seconds would make two runs
