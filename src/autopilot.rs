@@ -1493,6 +1493,11 @@ mod tests {
         launched(&one, &other, AutopilotOutcome::Launched);
         assert_eq!(two.launches_for(&pr, AutopilotRule::ReviewPr), 2);
         assert_eq!(two.launches_for(&pr, AutopilotRule::FixFailingCi), 0);
+        // Only a CI fix runs out of tries, and only once it has had them all.
+        assert_eq!(two.out_of_tries(&pr, AutopilotRule::FixFailingCi), None);
+        launched(&one, &pr, AutopilotOutcome::Launched);
+        assert_eq!(two.launches_for(&pr, AutopilotRule::ReviewPr), MAX_CI_FIXES);
+        assert_eq!(two.out_of_tries(&pr, AutopilotRule::ReviewPr), None);
         let mut elsewhere = pr.clone();
         elsewhere.repo_path = "/elsewhere".to_owned();
         assert_eq!(two.launches_for(&elsewhere, AutopilotRule::ReviewPr), 0);
