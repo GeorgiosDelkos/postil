@@ -318,7 +318,7 @@ impl AutopilotManager {
         {
             return;
         }
-        let seq = ENTRY_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+        let seq = ENTRY_SEQ.fetch_add(1, Ordering::Relaxed);
         let entry = AutopilotEntry {
             // The process's id too: two processes write one file, each counting from 1.
             id: format!("ap-{now}-{}-{seq}", std::process::id()),
