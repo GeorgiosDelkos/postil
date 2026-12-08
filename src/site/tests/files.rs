@@ -90,7 +90,11 @@ fn a_named_pipe_is_refused_without_waiting_for_a_writer() {
 #[test]
 fn file_outside_the_repository_is_refused() {
     let repo = TempRepo::new("outside");
+    repo.write("a.txt", "a\n");
     let site = repo.site();
+    std::os::unix::fs::symlink(".git", repo.root.join("to-git")).unwrap();
+    std::os::unix::fs::symlink(".git/config", repo.root.join("to-config")).unwrap();
+    std::os::unix::fs::symlink("a.txt", repo.root.join("to-a")).unwrap();
 
     for path in [
         "..%2Fsecret",
@@ -101,10 +105,16 @@ fn file_outside_the_repository_is_refused() {
         ".git%2Fconfig",
         ".GIT%2Fconfig",
         "sub%2F.git%2Fconfig",
+        // Nor through a link to them, as a clone may hold.
+        "to-git%2Fconfig",
+        "to-config",
     ] {
         let (status, body) = get(&site, &format!("postil://localhost/api/file?path={path}"));
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
     }
+    // A link to a file of the repository is that file.
+    let view = get_json(&site, "postil://localhost/api/file?path=to-a");
+    assert_eq!(view["lines"].as_array().unwrap().len(), 1, "{view}");
 }
 
 #[test]

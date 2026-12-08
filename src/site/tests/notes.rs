@@ -240,6 +240,20 @@ fn bad_note_requests_are_refused_and_nothing_is_written() {
     let (status, reply) = post(&site, NOTES, &new_note("a.txt", 2, 3, "y\nz", "b"));
     assert_eq!(status, StatusCode::CONFLICT, "{reply}");
     assert!(reply.contains("select the lines again"), "{reply}");
+    // So did one deleted, no longer text, or grown past what is read since it was shown.
+    repo.write("binary.bin", "x\n");
+    fs::write(repo.root.join("binary.bin"), [0xff, 0xfe, b'\n']).unwrap();
+    repo.write("big.txt", "x\n");
+    let big = fs::File::options()
+        .write(true)
+        .open(repo.root.join("big.txt"))
+        .unwrap();
+    big.set_len(crate::repo::MAX_READ + 1).unwrap();
+    for path in ["gone.txt", "binary.bin", "big.txt"] {
+        let (status, reply) = post(&site, NOTES, &new_note(path, 1, 1, "x", "b"));
+        assert_eq!(status, StatusCode::CONFLICT, "{path}: {reply}");
+        assert!(reply.contains("select the lines again"), "{path}: {reply}");
+    }
     assert!(!site.repo().unwrap().review_file().exists());
 
     assert_eq!(put(&site, NOTES, "").0, StatusCode::METHOD_NOT_ALLOWED);

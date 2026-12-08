@@ -2034,25 +2034,38 @@ mod tests {
 
     /// A run of note N1 by agent "Fake", in a new thread, in the runs directory `dir`.
     fn create(dir: &Path, prompt: &str) -> Run {
+        assert!(
+            dir.ends_with("runs"),
+            "a test's runs folder is its own: {dir:?}"
+        );
         Run::create(dir, InThread::New, None, |_| Ok(opening(prompt))).unwrap()
+    }
+
+    /// A `runs` folder in `temp`: its thread locks go beside it, in `temp`, not in the
+    /// temporary directory every test shares, where two tests' `R1` would be one lock.
+    fn runs_in(temp: &crate::testing::TempDir) -> PathBuf {
+        let runs = temp.path().join("runs");
+        fs::create_dir_all(&runs).unwrap();
+        runs
     }
 
     /// The highest number a hand edit could leave is refused, not wrapped to `R0`, and the
     /// file keeps it.
     #[test]
     fn no_run_is_numbered_past_the_last_number() {
-        let dir = crate::testing::TempDir::new("run-number-overflow");
-        fs::write(dir.path().join("active.lock"), u64::MAX.to_string()).unwrap();
-        let error = Run::create(dir.path(), InThread::New, None, |_| Ok(opening("p")))
+        let temp = crate::testing::TempDir::new("run-number-overflow");
+        let dir = runs_in(&temp);
+        fs::write(dir.join("active.lock"), u64::MAX.to_string()).unwrap();
+        let error = Run::create(&dir, InThread::New, None, |_| Ok(opening("p")))
             .err()
             .unwrap();
         assert!(
             matches!(&error, Error::WriteRun { source, .. } if source.kind() == io::ErrorKind::InvalidData),
             "{error}"
         );
-        assert_eq!(run_numbers(dir.path()).unwrap(), Vec::<u64>::new());
-        fs::write(dir.path().join("active.lock"), (u64::MAX - 1).to_string()).unwrap();
-        let run = create(dir.path(), "p");
+        assert_eq!(run_numbers(&dir).unwrap(), Vec::<u64>::new());
+        fs::write(dir.join("active.lock"), (u64::MAX - 1).to_string()).unwrap();
+        let run = create(&dir, "p");
         assert_eq!(run.state().header.id, format!("R{}", u64::MAX));
     }
 
@@ -2230,6 +2243,10 @@ mod tests {
 
     /// A run like [`create`]'s whose usage record goes to `ledger`.
     fn create_with_ledger(dir: &Path, ledger: &Path) -> Run {
+        assert!(
+            dir.ends_with("runs"),
+            "a test's runs folder is its own: {dir:?}"
+        );
         let sink = LedgerSink {
             file: ledger.to_owned(),
             repo: "/repo".to_owned(),
@@ -2533,7 +2550,7 @@ mod tests {
     #[test]
     fn a_call_s_growing_output_is_recorded_to_a_bound_and_then_at_its_end() {
         let temp = crate::testing::TempDir::new("run-growing-output");
-        let run = create(temp.path(), "p");
+        let run = create(&runs_in(&temp), "p");
         let root = temp.path();
         let update = |json: serde_json::Value| {
             let update: SessionUpdate = serde_json::from_value(json).unwrap();
@@ -2597,7 +2614,7 @@ mod tests {
     #[test]
     fn a_call_s_growing_diff_is_recorded_to_a_bound() {
         let temp = crate::testing::TempDir::new("run-growing-diff");
-        let run = create(temp.path(), "p");
+        let run = create(&runs_in(&temp), "p");
         let root = temp.path();
         let update = |json: serde_json::Value| {
             let update: SessionUpdate = serde_json::from_value(json).unwrap();
@@ -2638,7 +2655,7 @@ mod tests {
     #[test]
     fn a_tool_update_that_repeats_its_call_s_output_is_kept_without_it() {
         let temp = crate::testing::TempDir::new("run-repeated-output");
-        let run = create(temp.path(), "p");
+        let run = create(&runs_in(&temp), "p");
         let root = temp.path();
         let update = |json: serde_json::Value| {
             let update: SessionUpdate = serde_json::from_value(json).unwrap();

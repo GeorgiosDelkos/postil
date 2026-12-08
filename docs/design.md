@@ -365,7 +365,8 @@ As built in milestone 2 (`src/notes.rs`):
   a new field, so a new version, left for when lost notes on repeated lines prove common.
 - **Adding a note:** the page sends the text it showed with the line numbers. When the file
   changed meanwhile, the note goes where that text is now (same rule), or the request fails
-  with 409 and the draft stays in the composer.
+  with 409 and the draft stays in the composer; so does one on a file deleted since, no
+  longer text, or grown past the 20 MB read.
 - The Rust process keeps only the last reply to `GET /api/notes`, served again while
   `review.json` and every file a note is on keep their time, length and inode (the inode
   tells a same-length edit apart within a volume's 1 or 2 s times: the review file is
@@ -398,7 +399,8 @@ The app runs the `git` binary. No libgit2, no gitoxide.
 - Changes after a run: the same snapshot again, then `git diff <before> <after>`.
 - Reading a file the page names: a path written as git writes it (no `.` or `..`, not
   absolute) and with no name `.git` in any case, so git's own files (a remote's address with its
-  token, in `.git/config`) stay out; a named pipe, device or socket is refused before it is
+  token, in `.git/config`) stay out, a link into them too (one that resolves into this
+  worktree's git directory or the shared one; other links are followed); a named pipe, device or socket is refused before it is
   opened, as a pipe would hold the page worker until something wrote to it. At most 20 MB is
   read, of a file or of the working tree's diff. A missing file answers 404; a folder or a file
   that is not UTF-8, 422.

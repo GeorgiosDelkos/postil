@@ -229,7 +229,8 @@ pub(crate) fn add(repo: &Repo, new: NewNote) -> Result<Review> {
 /// The error of reading the note's file; [`Error::InvalidNote`] for a blank body, a snippet
 /// that does not span its lines, or a path that is not a file or a folder as the note says;
 /// [`Error::OutsideRepository`] for a path that leaves the root; [`Error::NoteTextChanged`]
-/// when the shown text cannot be placed in the file any more.
+/// when the shown text cannot be placed in the file any more, or the file is gone, is no
+/// longer text, or is past the read limit.
 pub(crate) fn check_new(repo: &Repo, mut new: NewNote) -> Result<CheckedNote> {
     let body = new.body.trim();
     check_body(body)?;
@@ -266,7 +267,26 @@ pub(crate) fn check_new(repo: &Repo, mut new: NewNote) -> Result<CheckedNote> {
     let mut read_cache = None;
     let target = match new.target {
         Target::Lines { lines, snippet } => {
-            let (text, stamp) = repo.read_with_stamp(&new.path)?;
+            // A file gone, no longer text or grown past what is read changed since it was
+            // shown, as one whose lines moved did: the same 409, and the draft kept.
+            let (text, stamp) = repo
+                .read_with_stamp(&new.path)
+                .map_err(|error| match error {
+                    Error::Read { ref source, .. }
+                        if matches!(
+                            source.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
+                        ) =>
+                    {
+                        Error::NoteTextChanged {
+                            path: new.path.clone(),
+                        }
+                    }
+                    Error::FileTooLarge { .. } => Error::NoteTextChanged {
+                        path: new.path.clone(),
+                    },
+                    other => other,
+                })?;
             let (lines, snippet) = locate(&text, &snippet, lines)
                 .map(|found| (found, snippet))
                 .or_else(|| {
