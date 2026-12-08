@@ -809,8 +809,8 @@ impl Runner {
     /// [`Error::NoCommit`] in a repository with no commit; [`Error::NoHome`]; as
     /// [`thread::all`] for a record that cannot be read; as [`notes::check_new`] for the
     /// question; and as [`Runner::send`]: [`Error::TooManyRuns`], [`Error::RunElsewhere`], and
-    /// the errors that fail the run. Only those after the note is saved leave it, with its
-    /// failed run.
+    /// the errors that fail the run. Only those after its run is made leave the note, with
+    /// that failed run; one that leaves no run (its log cannot be begun) removes it again.
     pub(crate) fn ask(
         self: &Arc<Self>,
         agent: AgentChoice,
@@ -840,15 +840,28 @@ impl Runner {
             },
         };
         let mut saved = None;
-        self.launch(self.slots(), new, |run| {
+        let launched = self.launch(self.slots(), new, |run| {
             let ask = notes::save_ask(&self.repo, checked, run)?;
-            saved = Some(ask.review);
+            saved = Some((ask.id.clone(), run.to_owned(), ask.review));
             Ok(Content {
                 notes: vec![ask.id],
                 prompt: ask.prompt,
             })
-        })?;
-        Ok(saved.expect("launch succeeded, so Run::create called the content closure"))
+        });
+        if let Err(error) = launched {
+            // Saved, and then its run's log could not be begun (a full disk): no run holds the
+            // ask, and its number goes to the next run, which the ask would show as its own.
+            // It goes, as one refused before it was saved does.
+            if let Some((id, run, _)) = &saved
+                && !self.repo.runs_dir().join(format!("{run}.jsonl")).exists()
+            {
+                drop(notes::delete(&self.repo, id));
+            }
+            return Err(error);
+        }
+        let (_, _, review) =
+            saved.expect("launch succeeded, so Run::create called the content closure");
+        Ok(review)
     }
 
     /// Whether an analysis run of this window is under way, or its worktree is being made.
@@ -2323,7 +2336,7 @@ impl Runner {
     /// that fails then leaves an ended thread, whose worktree goes with its last note, and
     /// never an open one whose changes were applied already, which a second Apply would
     /// write again, unless the record itself cannot be written: the thread then stays open,
-    /// and the error says why.
+    /// and the error ([`Error::AppliedNotRecorded`]) says the changes were applied, and why.
     ///
     /// # Errors
     ///
@@ -2389,6 +2402,17 @@ impl Runner {
                 Ending::Apply | Ending::ApplyThreeWay => State::Applied,
                 Ending::Discard => State::Discarded,
             };
+        })
+        // The changes are in the working tree already: the error says so, not only why.
+        .map_err(|error| {
+            if applying {
+                Error::AppliedNotRecorded {
+                    thread: id.to_owned(),
+                    source: Box::new(error),
+                }
+            } else {
+                error
+            }
         })
         .and_then(|()| thread::free(&self.repo, home, &thread))
         .map(|trashed| {
@@ -2559,7 +2583,8 @@ impl Runner {
     ///
     /// The notes are read after the logs are listed. A log is created only once its notes are
     /// saved (`send` reads them for the prompt first), so every listed log's notes are seen:
-    /// another window's new note, even one given a freed id, keeps its new run.
+    /// another window's new note keeps its new run. (Ids are never given twice, `nextId`; a
+    /// hand edit may reuse one, and the same holds for it.)
     ///
     /// An analysis run carries no notes: its log goes once the run is over, in every window
     /// (its thread's lock is free), and no diagram of the analysis names it
@@ -3164,9 +3189,9 @@ impl Runner {
     /// A new thread whose worktree cannot be made goes from the record: it claims a branch that
     /// `git worktree add` may not have made, which a thread of another working tree of the
     /// repository may own, and deleting the thread's last note would delete it. An evicted
-    /// thread is marked open before its worktree is made, as a new thread is written to the
-    /// record before, so a crash leaves a record naming whatever was made; marked evicted
-    /// again when it cannot be made.
+    /// thread is marked open only once its worktree is made: a quit between the two leaves it
+    /// evicted with its worktree, which its next run takes back, and one whose worktree cannot
+    /// be made stays evicted.
     fn make_worktree(&self, pending: &Pending) -> Result<Option<String>> {
         #[cfg(test)]
         self.pass_making_gate();
