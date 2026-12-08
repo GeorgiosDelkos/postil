@@ -1344,8 +1344,10 @@ engineer turns on one by one.
 
   A change that only moves the item's revision (a comment, an unrelated label) drops nothing,
   as no new event would plan the work again. Autopilot can be paused from the Hub; the sync
-  goes on. Plans already queued wait until it resumes, but events that come while it is
-  paused, or off, are not acted on, then or later. Resuming wakes the scheduler, and the
+  goes on. While it is paused, what a rule would launch is queued (chosen by the owner on
+  2026-12-08), and the queue waits; once it is resumed, each is checked again as above and
+  launched within the limits. Events that come while Autopilot is off are not acted on, then
+  or later. Resuming wakes the scheduler, and the
   request that resumes never waits for a launch under way. Once the window closes, nothing
   more is launched, and a sync that ends then neither fetches CI logs nor notifies. The queue
   and the pause are the window's own, in memory: a restart starts unpaused, with nothing

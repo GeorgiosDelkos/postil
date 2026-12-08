@@ -1275,7 +1275,10 @@ export function hubView({
       dom.autopilotLabel.textContent = "Autopilot: Off";
       dom.autopilotBtn.title = "Configure proactive Hub & Autopilot rules in Settings";
     } else if (ap.paused) {
-      dom.autopilotLabel.textContent = "Autopilot: Paused";
+      dom.autopilotLabel.textContent =
+        ap.pendingCount > 0
+          ? `Autopilot: Paused · ${ap.pendingCount} waiting`
+          : "Autopilot: Paused";
       dom.autopilotBtn.title = `Click to resume Autopilot (${ap.entries?.length ?? 0} logged actions)`;
     } else {
       const counts = [
