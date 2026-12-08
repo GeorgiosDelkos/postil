@@ -4645,111 +4645,116 @@ fn parse_body<T: DeserializeOwned>(body: &[u8], error: fn(String) -> Error) -> R
     serde_json::from_slice(body).map_err(|problem| error(format!("unreadable request: {problem}")))
 }
 
+/// The status an error is answered with. Every variant is listed so that a new one is a
+/// decision, not a silent 500.
+fn status_of(error: &Error) -> StatusCode {
+    match error {
+        // A file of the repository: by why it could not be read.
+        Error::Read { source, .. } => match source.kind() {
+            std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
+            // A folder, or a file that is not UTF-8 text: there, but not to show.
+            std::io::ErrorKind::IsADirectory | std::io::ErrorKind::InvalidData => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
+            // A path the system refuses as written (a NUL in it).
+            std::io::ErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        },
+        Error::OutsideRepository { .. }
+        | Error::InvalidNote(_)
+        | Error::BadRequest(_)
+        | Error::NotAFolder { .. }
+        | Error::TooBroad { .. }
+        | Error::InvalidSettings(_) => StatusCode::BAD_REQUEST,
+        Error::NoteTextChanged { .. }
+        | Error::NoProject
+        | Error::RecordLocked { .. }
+        | Error::AnalysisLocked { .. }
+        | Error::AnalysisRefused(_)
+        | Error::SettingsLocked(_)
+        | Error::SettingsChanged
+        | Error::MemoryNotReady(_)
+        | Error::MemorySetupRunning
+        | Error::MemoryBusy
+        | Error::TurnRunning
+        | Error::RunElsewhere
+        | Error::TooManyRuns { .. }
+        | Error::TooManyWorktrees { .. }
+        | Error::PullRequestRefused(_)
+        | Error::RunInOpenProject
+        | Error::ThreadChanged { .. }
+        | Error::NotAWorktree { .. }
+        | Error::ApplyConflict { .. }
+        | Error::PipelineConflict(_)
+        | Error::PipelineActive(_)
+        | Error::PipelineOwnerBusy
+        | Error::NewerPrDrafts { .. } => StatusCode::CONFLICT,
+        Error::NoSuchNote { .. }
+        | Error::NoSuchRequest
+        | Error::NoSuchRun { .. }
+        | Error::NoSuchDiagram { .. }
+        | Error::NoSuchCommit { .. }
+        | Error::NoSuchPipeline { .. } => StatusCode::NOT_FOUND,
+        Error::DiskFull { .. } => StatusCode::INSUFFICIENT_STORAGE,
+        // The agent, the server behind this one, failed.
+        Error::AgentNotFound { .. }
+        | Error::StartAgent { .. }
+        | Error::AgentSilent { .. }
+        | Error::AgentExited { .. }
+        | Error::AgentRefused { .. }
+        | Error::AgentProtocol(_)
+        | Error::ModelNotOffered { .. }
+        | Error::ModelNotChoosable { .. }
+        | Error::NoGh
+        | Error::GitHub { .. } => StatusCode::BAD_GATEWAY,
+        // Well-formed requests for what cannot be done. The page tells a missing
+        // repository apart: it offers to make the folder one.
+        Error::NotARepository { .. }
+        | Error::FileTooLarge { .. }
+        | Error::NoCommit
+        | Error::ColonInPath { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+        Error::SpawnGit(_)
+        | Error::Git { .. }
+        | Error::Highlight { .. }
+        | Error::Window(_)
+        | Error::Webview(_)
+        | Error::SpawnWorker(_)
+        | Error::OpenEditor(_)
+        | Error::StartMemory(_)
+        | Error::NoScreen
+        | Error::BenchInterrupted
+        | Error::BenchTimedOut { .. }
+        | Error::ReadReview { .. }
+        | Error::ParseReview { .. }
+        | Error::InvalidReview { .. }
+        | Error::WriteReview { .. }
+        | Error::ReadAnalysis { .. }
+        | Error::ParseAnalysis { .. }
+        | Error::InvalidAnalysis { .. }
+        | Error::WriteAnalysis { .. }
+        | Error::TrashAnalysis { .. }
+        | Error::WriteRecent { .. }
+        | Error::ReviewNotRecorded { .. }
+        | Error::WriteSettings { .. }
+        | Error::WriteRun { .. }
+        | Error::CopyIndex { .. }
+        | Error::WriteFolders { .. }
+        | Error::WritePrDrafts { .. }
+        | Error::WriteLayout { .. }
+        | Error::ReadUsage { .. }
+        | Error::ReadRun { .. }
+        | Error::NoHome
+        | Error::WriteWorktree { .. }
+        | Error::ReadThreads { .. }
+        | Error::WriteThreads { .. } => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
 fn json_or_error(body: Result<Vec<u8>>) -> Reply {
     match body {
         Ok(body) => reply(StatusCode::OK, "application/json", body),
         Err(error) => {
-            // Every variant is listed so that a new one is a decision, not a silent 500.
-            let status = match error {
-                // A file of the repository: by why it could not be read.
-                Error::Read { ref source, .. } => match source.kind() {
-                    std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
-                    // A folder, or a file that is not UTF-8 text: there, but not to show.
-                    std::io::ErrorKind::IsADirectory | std::io::ErrorKind::InvalidData => {
-                        StatusCode::UNPROCESSABLE_ENTITY
-                    }
-                    // A path the system refuses as written (a NUL in it).
-                    std::io::ErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
-                    _ => StatusCode::INTERNAL_SERVER_ERROR,
-                },
-                Error::OutsideRepository { .. }
-                | Error::InvalidNote(_)
-                | Error::BadRequest(_)
-                | Error::NotAFolder { .. }
-                | Error::TooBroad { .. }
-                | Error::InvalidSettings(_) => StatusCode::BAD_REQUEST,
-                Error::NoteTextChanged { .. }
-                | Error::NoProject
-                | Error::RecordLocked { .. }
-                | Error::AnalysisLocked { .. }
-                | Error::AnalysisRefused(_)
-                | Error::SettingsLocked(_)
-                | Error::SettingsChanged
-                | Error::MemoryNotReady(_)
-                | Error::MemorySetupRunning
-                | Error::MemoryBusy
-                | Error::TurnRunning
-                | Error::RunElsewhere
-                | Error::TooManyRuns { .. }
-                | Error::TooManyWorktrees { .. }
-                | Error::PullRequestRefused(_)
-                | Error::RunInOpenProject
-                | Error::ThreadChanged { .. }
-                | Error::NotAWorktree { .. }
-                | Error::ApplyConflict { .. }
-                | Error::PipelineConflict(_)
-                | Error::PipelineActive(_)
-                | Error::PipelineOwnerBusy
-                | Error::NewerPrDrafts { .. } => StatusCode::CONFLICT,
-                Error::NoSuchNote { .. }
-                | Error::NoSuchRequest
-                | Error::NoSuchRun { .. }
-                | Error::NoSuchDiagram { .. }
-                | Error::NoSuchCommit { .. }
-                | Error::NoSuchPipeline { .. } => StatusCode::NOT_FOUND,
-                Error::DiskFull { .. } => StatusCode::INSUFFICIENT_STORAGE,
-                // The agent, the server behind this one, failed.
-                Error::AgentNotFound { .. }
-                | Error::StartAgent { .. }
-                | Error::AgentSilent { .. }
-                | Error::AgentExited { .. }
-                | Error::AgentRefused { .. }
-                | Error::AgentProtocol(_)
-                | Error::ModelNotOffered { .. }
-                | Error::ModelNotChoosable { .. }
-                | Error::NoGh
-                | Error::GitHub { .. } => StatusCode::BAD_GATEWAY,
-                // Well-formed requests for what cannot be done. The page tells a missing
-                // repository apart: it offers to make the folder one.
-                Error::NotARepository { .. }
-                | Error::FileTooLarge { .. }
-                | Error::NoCommit
-                | Error::ColonInPath { .. } => StatusCode::UNPROCESSABLE_ENTITY,
-                Error::SpawnGit(_)
-                | Error::Git { .. }
-                | Error::Highlight { .. }
-                | Error::Window(_)
-                | Error::Webview(_)
-                | Error::SpawnWorker(_)
-                | Error::OpenEditor(_)
-                | Error::StartMemory(_)
-                | Error::NoScreen
-                | Error::BenchInterrupted
-                | Error::BenchTimedOut { .. }
-                | Error::ReadReview { .. }
-                | Error::ParseReview { .. }
-                | Error::InvalidReview { .. }
-                | Error::WriteReview { .. }
-                | Error::ReadAnalysis { .. }
-                | Error::ParseAnalysis { .. }
-                | Error::InvalidAnalysis { .. }
-                | Error::WriteAnalysis { .. }
-                | Error::TrashAnalysis { .. }
-                | Error::WriteRecent { .. }
-                | Error::ReviewNotRecorded { .. }
-                | Error::WriteSettings { .. }
-                | Error::WriteRun { .. }
-                | Error::CopyIndex { .. }
-                | Error::WriteFolders { .. }
-                | Error::WritePrDrafts { .. }
-                | Error::WriteLayout { .. }
-                | Error::ReadUsage { .. }
-                | Error::ReadRun { .. }
-                | Error::NoHome
-                | Error::WriteWorktree { .. }
-                | Error::ReadThreads { .. }
-                | Error::WriteThreads { .. } => StatusCode::INTERNAL_SERVER_ERROR,
-            };
+            let status = status_of(&error);
             reply(status, "text/plain", error_chain(&error).into_bytes())
         }
     }
