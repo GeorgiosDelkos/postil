@@ -543,6 +543,12 @@ export function runStore({ render, onChange, onLoaded, onError }) {
     thread,
     endThread,
     openPullRequest,
+    // Thread `id` changed by a request made elsewhere (a pull request's merge, push or
+    // refresh): its record is read again when next drawn, and a read on its way is dropped.
+    refreshThread(id) {
+      forgetThread(id);
+      render();
+    },
     checkPullRequests,
     knownViews,
     run: () => run,

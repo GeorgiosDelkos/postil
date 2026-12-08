@@ -757,3 +757,23 @@ test("a sync asked for during another resolves only once the server was read aga
   assert.equal(store.run().status, "ended", "the second sync waited for the read after it");
   await first;
 });
+
+test("a thread changed by a pull request action is read again", async (t) => {
+  let state = "open";
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (!url.startsWith("api/thread")) return new Response("null");
+    return new Response(JSON.stringify({ id: "R1", state, pr: { state: "OPEN" } }));
+  });
+  const { store, renders } = quietStore();
+  store.thread("R1");
+  await settle();
+  assert.equal(store.thread("R1")?.pr.state, "OPEN");
+  // Merged elsewhere (`api/thread/pr/merge`): the record held says open until read again.
+  state = "ended";
+  const before = renders();
+  store.refreshThread("R1");
+  assert.ok(renders() > before, "drawn again");
+  assert.equal(store.thread("R1"), undefined, "not shown as it was");
+  await settle();
+  assert.equal(store.thread("R1")?.state, "ended");
+});

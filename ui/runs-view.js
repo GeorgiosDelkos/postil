@@ -397,7 +397,8 @@ export function runsView({
     });
     ui.selected = resolveSelection(filtered.pipelines, filtered.threads, pipelines, threads);
 
-    renderListPane(summary, attention, filtered);
+    // A card drawn again keeps the focus it had (Enter on it redraws the list).
+    keepFocus(viewEl, () => renderListPane(summary, attention, filtered));
     keepFocus(viewEl, () => renderDetailPane(pipelines, threads, liveRuns, knownViews));
     syncClock(liveRuns.length > 0);
   }
@@ -643,6 +644,7 @@ export function runsView({
     const selected = ui.selected?.kind === "pipeline" && ui.selected.id === pipeline.id;
     const card = el("button", `runs-card runs-pipeline-card${selected ? " selected" : ""}`);
     card.type = "button";
+    card.dataset.focusKey = `card:pipeline:${pipeline.id}`;
     if (pipeline.status === "running") card.classList.add("is-live");
     if (pipeline.status === "awaitingGate") card.classList.add("is-gate");
 
@@ -677,6 +679,7 @@ export function runsView({
     const selected = ui.selected?.kind === "run" && ui.selected.id === entry.id;
     const card = el("button", `runs-card runs-thread-card${selected ? " selected" : ""}`);
     card.type = "button";
+    card.dataset.focusKey = `card:run:${entry.id}`;
     if (entry.live) card.classList.add("is-live");
     if (entry.needsAttention) card.classList.add("is-gate");
 
@@ -768,12 +771,16 @@ export function runsView({
 
     const view = runs.byId(ui.selected.id);
     if (!view) {
-      const loadSig = `loading:${ui.selected.id}`;
+      // A read that failed says why, rather than loading for good.
+      const failure = runs.failure(ui.selected.id);
+      const loadSig = `loading:${ui.selected.id}:${failure ?? ""}`;
       if (ui.detailDigest === loadSig) return;
       ui.detailDigest = loadSig;
       detailHeader.replaceChildren(el("span", "hub-pane-title", ui.selected.id));
       detailFooter.hidden = true;
-      detailBody.replaceChildren(el("div", "empty", "Loading run…"));
+      detailBody.replaceChildren(
+        el("div", "empty", failure ? `Could not read the run: ${failure}` : "Loading run…"),
+      );
       return;
     }
     renderRunDetail(view, liveRuns, knownViews);
@@ -1213,6 +1220,7 @@ export function runsView({
       changeMapState(),
       ui.followSending.has(root.id),
       extrasSig,
+      reviewers(),
     ]);
     if (sig === ui.detailDigest) return;
     ui.detailDigest = sig;
@@ -1383,7 +1391,12 @@ export function runsView({
         reviewed: Boolean(review),
         names: reviewers(),
         busy: Boolean(busy),
-        start: () => void runs.startReview(latest.id),
+        // Drawn again once it is asked, failed or not: the button disabled itself on click.
+        start: () =>
+          void runs.startReview(latest.id).finally(() => {
+            ui.detailDigest = null;
+            render();
+          }),
         hintClass: "hub-insp-hint",
       });
       if (review) {
@@ -1554,15 +1567,16 @@ export function runsView({
     render();
   }
 
-  async function runThreadPrAction(threadId, route, payload) {
+  // Runs `act` for thread `threadId` with its actions disabled meanwhile, so a second click
+  // sends nothing; one while they are is dropped.
+  async function busyWhile(threadId, act) {
     const st = prExtrasFor(threadId);
     if (st.actionBusy) return;
     st.actionBusy = true;
     ui.detailDigest = null;
     render();
     try {
-      await runs.post(route, payload);
-      await runs.sync();
+      await act();
     } catch (error) {
       onError(String(error?.message ?? error));
     } finally {
@@ -1570,6 +1584,16 @@ export function runsView({
       ui.detailDigest = null;
       render();
     }
+  }
+
+  function runThreadPrAction(threadId, route, payload) {
+    return busyWhile(threadId, async () => {
+      await runs.post(route, payload);
+      // The thread's record says what the action changed (its pull request merged, pushed,
+      // or a 3-way Apply ending it): read again, as an Apply or Open PR has it.
+      runs.refreshThread(threadId);
+      await runs.sync();
+    });
   }
 
   function renderThreadBar(root, latest, record, busy) {
@@ -1606,7 +1630,10 @@ export function runsView({
       const applyBtn = el("button", "button primary", "Apply");
       applyBtn.type = "button";
       applyBtn.disabled = actionsDisabled;
-      applyBtn.addEventListener("click", () => void runs.endThread(root.id, "apply"));
+      applyBtn.addEventListener(
+        "click",
+        () => void busyWhile(root.id, () => runs.endThread(root.id, "apply")),
+      );
       btns.append(applyBtn);
 
       const threeWayBtn = el("button", "button", "3-Way Apply");
@@ -1627,7 +1654,10 @@ export function runsView({
         const prBtn = el("button", "button", "Open PR");
         prBtn.type = "button";
         prBtn.disabled = actionsDisabled;
-        prBtn.addEventListener("click", () => void runs.openPullRequest(root.id));
+        prBtn.addEventListener(
+          "click",
+          () => void busyWhile(root.id, () => runs.openPullRequest(root.id)),
+        );
         btns.append(prBtn);
       } else if (pr.state === "open") {
         const ahead = Boolean(pr.lastPushed && record.tip && pr.lastPushed !== record.tip);
@@ -1995,6 +2025,8 @@ export function runsView({
     revealDraft() {
       const holder = draftHolder();
       if (!holder) return;
+      // A run the cache let go holds a draft too: read again, as a click on it would.
+      if (holder.kind === "run") runs.want(holder.id);
       ui.selected = holder;
       ui.listDigest = null;
       ui.detailDigest = null;

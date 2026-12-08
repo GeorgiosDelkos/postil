@@ -3590,6 +3590,22 @@ test("a note edit in Reviews outlives leaving Reviews, and another note's Edit w
   assert.equal(await editor.inputValue(), "first note, reworded");
 });
 
+test("Enter on a list card keeps the focus on it once the list is drawn again", async (t) => {
+  const { page, api } = await openProject(t);
+  await addNote(api, "first note");
+  const { id: second } = await addNote(api, "second note");
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  const view = page.locator("#reviews-view");
+  await page.locator("#toggle-reviews").click();
+  const card = view.locator(`[data-focus-key="card:note:${second}"]`);
+  await card.focus();
+  await page.keyboard.press("Enter");
+  await view.locator(".reviews-note-card.selected").filter({ hasText: "second note" }).waitFor();
+  const focused = await page.evaluate(() => document.activeElement?.dataset?.focusKey ?? null);
+  assert.equal(focused, `card:note:${second}`);
+});
+
 const GATE = {
   ...PR_REVIEW,
   id: "R-gate",

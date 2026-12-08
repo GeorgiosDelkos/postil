@@ -126,6 +126,7 @@ export function runPanel({
     thread: store.thread,
     endThread: store.endThread,
     openPullRequest: store.openPullRequest,
+    refreshThread: store.refreshThread,
     answer: store.answer,
     post: store.post,
     onRender: (listener) => {
