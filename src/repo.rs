@@ -100,6 +100,9 @@ pub(crate) struct Repo {
     files_in_flight: Mutex<Option<Arc<InFlightFiles>>>,
     /// Bounded LRU cache of immutable commit tree file sets returned by [`Repo::files_at`].
     files_at_cache: Mutex<Vec<(String, Arc<HashSet<String>>)>>,
+    /// The git directory every worktree of this repository shares (`git rev-parse
+    /// --git-common-dir`), absolute, asked once: it does not change for a working tree.
+    common_dir: std::sync::OnceLock<PathBuf>,
     /// How many times a copy of the real index was started, for tests: git
     /// replaces the index file on every write, so nothing on disk tells a copy apart.
     #[cfg(test)]
@@ -190,6 +193,7 @@ impl Repo {
             memory_name_cache: Mutex::new(None),
             files_in_flight: Mutex::new(None),
             files_at_cache: Mutex::new(Vec::new()),
+            common_dir: std::sync::OnceLock::new(),
             #[cfg(test)]
             copies: AtomicU64::new(0),
         })
@@ -755,6 +759,19 @@ impl Repo {
         run_git_with(&self.root, Search::Here, None, &args, None).map(drop)
     }
 
+    /// The git directory every worktree of this repository shares, asked of git once.
+    fn common_dir(&self) -> Result<&Path> {
+        if let Some(dir) = self.common_dir.get() {
+            return Ok(dir);
+        }
+        let common = self.root.join(rev_parse_path(
+            &self.root,
+            Search::Here,
+            "--git-common-dir",
+        )?);
+        Ok(self.common_dir.get_or_init(|| common))
+    }
+
     /// The folder in which git keeps its record of the linked worktree at `path`
     /// (`<common git dir>/worktrees/<name>`): the one the worktree's `.git` file names, and
     /// whose own `gitdir` file names `path` back, as git checks; or, when the worktree's
@@ -771,8 +788,7 @@ impl Repo {
         let not_ours = || Error::NotAWorktree {
             path: path.to_owned(),
         };
-        let common = rev_parse_path(&self.root, Search::Here, "--git-common-dir")?;
-        let records = self.root.join(common).join("worktrees");
+        let records = self.common_dir()?.join("worktrees");
         let pointer = match fs::read_to_string(path.join(".git")) {
             Ok(pointer) => pointer,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
