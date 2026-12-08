@@ -2035,6 +2035,22 @@ fn a_version_2_analysis_is_compared_from_its_run_s_fork_or_else_from_head() {
     let mut old: serde_json::Value = serde_json::from_str(&stored(&repo).unwrap()).unwrap();
     old["version"] = 2.into();
     old.as_object_mut().unwrap().remove("checked");
+    // Newer than the Architecture, from runs no thread recorded: a flow, and an Architecture
+    // diagram under a node. Neither is the one compared from.
+    let top = old["diagrams"][0].clone();
+    let parent = top["nodes"][0]["id"].clone();
+    for (id, kind, run, parent) in [
+        ("D90", "flow", "R95", serde_json::Value::Null),
+        ("D91", "architecture", "R96", parent),
+    ] {
+        let copy = top.to_string().replace("\"D1.", &format!("\"{id}."));
+        let mut copy: serde_json::Value = serde_json::from_str(&copy).unwrap();
+        copy["id"] = id.into();
+        copy["kind"] = kind.into();
+        copy["run"] = run.into();
+        copy["parent"] = parent;
+        old["diagrams"].as_array_mut().unwrap().push(copy);
+    }
     fs::write(&file, old.to_string()).unwrap();
     repo.write("src/a.rs", "fn a() {\n    two();\n}\n");
     repo.commit();
