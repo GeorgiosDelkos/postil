@@ -3573,3 +3573,39 @@ fn a_page_asking_again_after_its_window_was_hidden_reads_the_save_and_never_writ
     site.memory.wait_idle();
     assert_eq!(calls(&bin).matches(r#""name":"refresh""#).count(), 1);
 }
+
+#[test]
+fn a_server_whose_warmup_hangs_twice_in_a_row_is_not_started_again_until_rescan() {
+    let repo = TempRepo::new("memory-cold-hang");
+    let bin = TempDir::new("memory-cold-hang-bin");
+    let dir = bin.path().display();
+    server(
+        &bin,
+        "hippius-mem 0.7.1",
+        &format!("  *'\"name\":\"recall\"'*) /bin/sleep 30 & echo $! >> {dir}/sleepers; wait ;;"),
+    );
+    // Each first call runs out of its limit, far apart from the last: no window holds two.
+    let site = server_site(&repo, &bin, |memory| {
+        memory
+            .with_first_call_timeout(Duration::from_millis(500))
+            .with_restart_window(Duration::from_millis(1))
+    });
+
+    let first = recall(&site, "a.rs");
+    assert!(
+        first["error"].as_str().unwrap().contains("did not answer"),
+        "{first}"
+    );
+    let second = recall(&site, "b.rs");
+    let error = second["error"].as_str().unwrap();
+    assert!(error.contains("twice in a row on starting"), "{second}");
+    // Not started again for the next ask.
+    assert_eq!(recall(&site, "c.rs")["error"], second["error"]);
+    assert_eq!(servers(&bin).len(), 2);
+    for sleeper in fs::read_to_string(bin.path().join("sleepers"))
+        .unwrap()
+        .lines()
+    {
+        wait_gone(sleeper.trim());
+    }
+}
