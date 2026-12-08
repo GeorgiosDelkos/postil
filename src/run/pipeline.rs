@@ -167,6 +167,11 @@ pub(crate) struct PipelineRun {
     pub(crate) accepted_proposals: Vec<String>,
     #[serde(default)]
     pub(crate) extra_instructions: Option<String>,
+    /// What the server found of a CI failure for a run that fixes it (the failing job's log, or
+    /// the failing checks), kept apart from the engineer's instructions: it is the repository's
+    /// text, and approving or revising the plan leaves it as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ci_context: Option<String>,
     /// The engineer's latest feedback from the Plan Gate (Revise), kept so a Plan stage that
     /// fails and is retried plans again with it rather than without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -298,9 +303,16 @@ pub(crate) struct StartPipelineRequest {
     /// Whether the target PR is currently a draft on GitHub (hydrated from Hub cache).
     #[serde(default)]
     pub(crate) is_draft: Option<bool>,
-    /// Optional focus instructions (e.g. failing CI summary or review goals) for writable PR runs.
+    /// The engineer's instructions for the run, if any.
     #[serde(default)]
     pub(crate) extra_instructions: Option<String>,
+    /// For a writable PR run: fix its failing CI. The server then gives the agent the failing
+    /// job's log, or the failing checks, from the Hub (`ci_context`).
+    #[serde(default)]
+    pub(crate) fix_ci: bool,
+    /// Set by the server, never read from a request: see [`PipelineRun::ci_context`].
+    #[serde(skip)]
+    pub(crate) ci_context: Option<String>,
 }
 
 /// Request payload to approve a paused Hard Lane Plan Gate (`POST /api/lane/gate/approve`).
@@ -1346,6 +1358,7 @@ impl Runner {
             plan_judge: None,
             accepted_proposals: Vec::new(),
             extra_instructions: request.extra_instructions,
+            ci_context: request.ci_context,
             revision_feedback: None,
             findings: Vec::new(),
             memories,
@@ -2196,6 +2209,7 @@ impl Runner {
                         plan: pipeline.plan.as_ref(),
                         accepted_proposals: &accepted,
                         extra_instructions: pipeline.extra_instructions.as_deref(),
+                        ci_context: pipeline.ci_context.as_deref(),
                         with_team_memory_hint: pipeline.use_memory,
                     },
                 )
@@ -2235,6 +2249,7 @@ impl Runner {
                 plan: pipeline.plan.as_ref(),
                 accepted_proposals: &accepted,
                 extra_instructions: pipeline.extra_instructions.as_deref(),
+                ci_context: pipeline.ci_context.as_deref(),
                 with_team_memory_hint: false,
             },
         );
@@ -2335,6 +2350,7 @@ mod tests {
             plan_judge: None,
             accepted_proposals: Vec::new(),
             extra_instructions: None,
+            ci_context: None,
             revision_feedback: None,
             findings: Vec::new(),
             memories: Vec::new(),
@@ -2603,6 +2619,7 @@ mod tests {
         }];
         pipeline.history_run_ids = vec!["R0".to_owned()];
         pipeline.extra_instructions = Some("Keep it small.".to_owned());
+        pipeline.ci_context = Some("```\n- ci / test: FAILURE\n```".to_owned());
         pipeline.pr_review_submitted = Some(PrSubmitted {
             verdict: PrReviewVerdict::RequestChanges,
             comments_count: 2,
@@ -3824,6 +3841,7 @@ mod tests {
             plan_judge: None,
             accepted_proposals: Vec::new(),
             extra_instructions: None,
+            ci_context: None,
             revision_feedback: None,
             findings: Vec::new(),
             memories: Vec::new(),

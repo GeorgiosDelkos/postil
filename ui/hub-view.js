@@ -495,7 +495,12 @@ export function hubView({
     }
   }
 
-  async function startSelected(item, lane, extraInstructions = null) {
+  /**
+   * Starts `lane` on `item`. `fixCi` asks for a writable PR run that fixes its failing CI: the
+   * server then tells the agent the failure as the Hub read it, apart from `extraInstructions`,
+   * which are the engineer's.
+   */
+  async function startSelected(item, lane, { extraInstructions = null, fixCi = false } = {}) {
     if (ui.launching) return;
     ui.launching = true;
     render();
@@ -525,6 +530,7 @@ export function hubView({
       if (extraInstructions) {
         payload.extraInstructions = extraInstructions;
       }
+      if (fixCi && writablePr) payload.fixCi = true;
       if (lane === "custom") {
         payload.baseLane = ui.baseLane ?? "middle";
         if (ui.customStages?.length) {
@@ -1039,6 +1045,7 @@ export function hubView({
     const minuteBucket = Math.floor(Date.now() / 60_000);
     const reposDigest = JSON.stringify([
       ui.data?.repos ?? [],
+      Boolean(ui.data?.listNotSaved),
       ui.recent,
       settingsView?.memory ?? null,
     ]);
@@ -1120,6 +1127,15 @@ export function hubView({
   function renderReposContent(dom, settingsView) {
     const frag = document.createDocumentFragment();
     const repos = ui.data?.repos ?? [];
+    if (ui.data?.listNotSaved) {
+      frag.append(
+        el(
+          "div",
+          "hub-banner",
+          "A newer Postil wrote this list: changes made to it here last only until this window closes.",
+        ),
+      );
+    }
     if (repos.length > 0) {
       const allSelected = repos.every((r) => r.selected);
       const allRow = el("label", "hub-repo-all");
@@ -1601,17 +1617,10 @@ export function hubView({
         fixCiBtn.disabled = ui.launching;
         fixCiBtn.addEventListener("click", () => {
           ui.prMode = "fix";
-          const summary = failingChecks
-            .map(
-              (c) =>
-                `- ${c.workflowName ? `${c.workflowName} / ` : ""}${c.name}: ${c.conclusion || c.status}`,
-            )
-            .join("\n");
-          void startSelected(
-            item,
-            "easy",
-            `Fix the failing CI checks on PR #${item.number}:\n${summary}\n\nVerify locally with tests/lints so the PR is ready to merge.`,
-          );
+          void startSelected(item, "easy", {
+            extraInstructions: `Fix the failing CI checks on PR #${item.number}, and verify locally with tests and lints so the PR is ready to merge.`,
+            fixCi: true,
+          });
         });
         quickBar.append(fixCiBtn);
       }

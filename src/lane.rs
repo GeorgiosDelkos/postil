@@ -642,6 +642,9 @@ pub(crate) struct ImplementInputs<'a> {
     pub(crate) plan: Option<&'a PlanDocument>,
     pub(crate) accepted_proposals: &'a [PlanProposal],
     pub(crate) extra_instructions: Option<&'a str>,
+    /// What the server found of the CI failure the run fixes, fenced as data by whoever made
+    /// it: the repository's text, never the engineer's (`PipelineRun::ci_context`).
+    pub(crate) ci_context: Option<&'a str>,
     pub(crate) with_team_memory_hint: bool,
 }
 
@@ -711,6 +714,16 @@ fn write_implement_inputs(text: &mut String, inputs: &ImplementInputs<'_>) {
                 .expect("writing to String cannot fail");
         }
         write_fenced(text, proposals.trim_end());
+    }
+    if let Some(ci) = inputs.ci_context
+        && !ci.trim().is_empty()
+    {
+        writeln!(
+            text,
+            "The CI failure to fix, as read from the repository's checks:\n{}\n",
+            ci.trim()
+        )
+        .expect("writing to String cannot fail");
     }
     if let Some(extra) = inputs.extra_instructions
         && !extra.trim().is_empty()
@@ -1377,6 +1390,7 @@ mod tests {
                 plan: None,
                 accepted_proposals: &[],
                 extra_instructions: None,
+                ci_context: None,
                 with_team_memory_hint: false,
             },
         );
@@ -1384,6 +1398,51 @@ mod tests {
             prompt.contains(&format!("Description:\n````\n{body}\n````\n")),
             "{prompt}"
         );
+    }
+
+    /// A CI fix is told the failure under a heading of its own, before the engineer's words:
+    /// the repository's checks and logs are never given as the engineer's instructions.
+    #[test]
+    fn a_ci_failure_is_told_apart_from_the_engineer_s_instructions() {
+        let task = TaskContext {
+            kind: WorkKind::Issue,
+            number: 1,
+            title: "t".to_owned(),
+            body: String::new(),
+            url: String::new(),
+            labels: Vec::new(),
+            base_branch: None,
+            head_branch: None,
+            diff: None,
+        };
+        let prompt = |ci_context, extra_instructions| {
+            issue_implement_prompt(
+                &task,
+                &MemoryBlock::default(),
+                &ImplementInputs {
+                    plan: None,
+                    accepted_proposals: &[],
+                    extra_instructions,
+                    ci_context,
+                    with_team_memory_hint: false,
+                },
+            )
+        };
+        let both = prompt(
+            Some("```\n- ci / test: FAILURE\n```\n"),
+            Some("Keep it small."),
+        );
+        let ci = "The CI failure to fix, as read from the repository's checks:\n\
+                  ```\n- ci / test: FAILURE\n```\n\n";
+        let engineer = "Additional instructions from the engineer:\nKeep it small.\n";
+        assert!(both.contains(&format!("{ci}{engineer}")), "{both}");
+        let alone = prompt(Some("```\n- ci / test: FAILURE\n```"), None);
+        assert!(alone.contains(ci), "{alone}");
+        assert!(!alone.contains("from the engineer"), "{alone}");
+        for blank in [None, Some(" \n")] {
+            let none = prompt(blank, None);
+            assert!(!none.contains("The CI failure"), "{none}");
+        }
     }
 
     #[test]
@@ -1438,6 +1497,7 @@ mod tests {
                 plan: Some(&plan),
                 accepted_proposals: &[],
                 extra_instructions: None,
+                ci_context: None,
                 with_team_memory_hint: false,
             },
         );
@@ -1612,6 +1672,7 @@ mod tests {
                 plan: Some(&full),
                 accepted_proposals: &[],
                 extra_instructions: None,
+                ci_context: None,
                 with_team_memory_hint: false,
             },
         );
@@ -1666,6 +1727,7 @@ mod tests {
                 plan: Some(&forged),
                 accepted_proposals: std::slice::from_ref(&proposal),
                 extra_instructions: None,
+                ci_context: None,
                 with_team_memory_hint: false,
             },
         );
