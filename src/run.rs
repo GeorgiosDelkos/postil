@@ -1069,6 +1069,20 @@ impl Runner {
             State::Evicted => {
                 let home = self.home.as_deref().ok_or(Error::NoHome)?;
                 thread::check_place(&self.repo, home, &thread)?;
+                if thread.path.is_dir() {
+                    // An eviction, or a remake, cut short with the worktree still there
+                    // ([`Runner::evict`]): taken back as it is, once it is known to be Postil's.
+                    thread::open(&self.repo, home, &thread)?;
+                    thread::update(&self.repo, id, |stored| {
+                        if stored.state == State::Evicted {
+                            stored.state = State::Open;
+                        }
+                    })?;
+                    return Ok(Thread {
+                        state: State::Open,
+                        ..thread
+                    });
+                }
                 return Ok(thread);
             }
             State::Open if thread.path.is_dir() => {
@@ -3155,16 +3169,22 @@ impl Runner {
         let remake = matches!(pending.worktree, Worktree::Remake { .. });
         let mark =
             |state: State| thread::update(&self.repo, &thread.id, |stored| stored.state = state);
+        // A remade thread is marked open once its worktree is there: a quit between the two
+        // leaves it evicted with its worktree, which its next run takes back
+        // ([`Runner::open_thread`]), never open with none.
         let made = self
             .free_disk(&thread.id)
-            .and_then(|()| if remake { mark(State::Open) } else { Ok(()) })
-            .and_then(|()| thread::make(&self.repo, thread));
+            .and_then(|()| thread::make(&self.repo, thread))
+            .and_then(|skipped| {
+                if remake {
+                    mark(State::Open)?;
+                }
+                Ok(skipped)
+            });
         let skipped = match made {
             Ok(skipped) => skipped,
             Err(error) => {
-                if remake {
-                    drop(mark(State::Evicted));
-                } else {
+                if !remake {
                     self.drop_new_thread(&thread.id);
                 }
                 return Err(error);

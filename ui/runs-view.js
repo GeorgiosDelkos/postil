@@ -30,6 +30,7 @@ import {
   fitRunsPanes,
   isFailingCheck,
   isPipelineActive,
+  pullWorkText,
   resetRunsPane,
   stepRunsPane,
 } from "./runs-overview.js";
@@ -1721,6 +1722,8 @@ export function runsView({
     if (record.pullRequestWork?.kind === "failed") {
       wrap.append(el("div", "hub-banner", `PR error: ${record.pullRequestWork.error}`));
     }
+    const doing = pullWorkText(record.pullRequestWork);
+    if (doing) wrap.append(el("div", "meta", doing));
 
     // Expandable CI Checks drawer + Fix Failing CI button
     if (pr?.state === "open" && extras.checksOpen) {

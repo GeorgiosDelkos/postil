@@ -25,7 +25,8 @@
 //!   agent from blocking on a full pipe.
 //!
 //! The caller's thread and the reader share one lock, over the requests in flight in both
-//! directions. Nothing is called while it is held: the event callback runs after it is
+//! directions; the writer takes it too, briefly, before each write and to mark the agent gone
+//! after a failed one. Nothing is called while it is held: the event callback runs after it is
 //! released.
 //!
 //! Dropping the [`Agent`] marks it closed and kills its process group; the reader then
