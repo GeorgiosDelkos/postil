@@ -149,6 +149,15 @@ impl EventStore {
         changed
     }
 
+    /// The highest sequence number among the kept events' ids (`ev-<time>-<seq>`), 0 for none.
+    pub(crate) fn highest_seq(&self) -> u64 {
+        self.events
+            .iter()
+            .filter_map(|ev| ev.id.rsplit_once('-')?.1.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0)
+    }
+
     /// Removes events belonging to a removed repository.
     pub(crate) fn retain_repo_removed(&mut self, raw: &str, canonical: &str) -> bool {
         let before = self.events.len();
@@ -255,7 +264,7 @@ fn list_cut(items: &[HubItem]) -> ListCut<'_> {
             .filter(|i| i.kind == kind && !i.created_here)
             .map(|i| i.created_at.as_str())
             .collect();
-        let oldest = (listed.len() >= crate::github::LIST_LIMIT)
+        let oldest = (listed.len() > crate::github::LIST_LIMIT)
             .then(|| listed.into_iter().min())
             .flatten();
         (kind, oldest)
@@ -304,6 +313,11 @@ pub(crate) fn diff_items(
                     WorkKind::PullRequest => HubEventKind::PrOpened,
                 };
                 out.push(make_event(item, kind, now, seq));
+                // Failed before it was first seen (between two syncs): no later snapshot can
+                // tell it, as each would compare one failure with the same failure.
+                if matches!(settled(item), Some(("failing", _))) {
+                    out.push(make_event(item, HubEventKind::PrCiFailed, now, seq));
+                }
             }
             Some(old) => match item.kind {
                 WorkKind::PullRequest => diff_pr_transition(old, item, now, seq, &mut out),
@@ -449,7 +463,8 @@ mod tests {
             item.created_at = format!("2026-11-28T{:02}:{:02}:00Z", number / 60, number % 60);
             item
         };
-        let limit = crate::github::LIST_LIMIT as u64;
+        // The length of a list `gh` cut: one past the limit, asked for to tell it from a whole one.
+        let limit = crate::github::LIST_LIMIT as u64 + 1;
         let list = |numbers: &mut dyn Iterator<Item = u64>| numbers.map(issue).collect::<Vec<_>>();
         let kinds = |prev: &[HubItem], next: &[HubItem]| {
             let mut seq = 0;
@@ -468,6 +483,12 @@ mod tests {
         // #50 closed: #1 is back on the list, not opened; #50, newer than the oldest, closed.
         let closed = list(&mut (1..=limit + 1).filter(|n| *n != 50));
         assert_eq!(kinds(&pushed, &closed), [(50, HubEventKind::IssueClosed)]);
+        // One of exactly the limit is whole: its oldest, gone, is closed.
+        let whole = list(&mut (1..limit));
+        assert_eq!(
+            kinds(&whole, &list(&mut (2..limit))),
+            [(1, HubEventKind::IssueClosed)]
+        );
         // A list that is not full is whole: what is missing from it is closed.
         let short = list(&mut (3..=10));
         assert!(kinds(&short, &list(&mut (4..=10))).contains(&(3, HubEventKind::IssueClosed)));
@@ -527,6 +548,35 @@ mod tests {
         // Checks never settled: nothing.
         let fresh = checks(make_pr(11, "sha1"), "pending", None);
         assert_eq!(kinds(&fresh, &fresh), []);
+        // First seen already failing: opened, and failing.
+        let mut seq = 0;
+        let first_seen = checks(make_pr(12, "sha1"), "failing", None);
+        let events: Vec<HubEventKind> = diff_items(&[], &[first_seen], 1, &mut seq)
+            .iter()
+            .map(|e| e.event_kind)
+            .collect();
+        assert_eq!(events, [HubEventKind::PrOpened, HubEventKind::PrCiFailed]);
+        let mut seq = 0;
+        let first_seen = checks(make_pr(12, "sha1"), "passing", None);
+        assert_eq!(diff_items(&[], &[first_seen], 1, &mut seq).len(), 1);
+    }
+
+    #[test]
+    fn the_highest_sequence_kept_is_read_from_the_ids() {
+        let mut store = EventStore::default();
+        assert_eq!(store.highest_seq(), 0);
+        let mut seq = 40;
+        store.push_many(diff_items(&[], &[make_issue(1, "a", "t")], 100, &mut seq));
+        let mut seq = 7;
+        store.push_many(diff_items(&[], &[make_issue(2, "b", "t")], 900, &mut seq));
+        assert_eq!(store.highest_seq(), 41, "the highest, not the newest");
+        // An id not in the form counts for nothing.
+        for ev in &mut store.events {
+            if ev.id.ends_with("-41") {
+                ev.id.push_str("-x");
+            }
+        }
+        assert_eq!(store.highest_seq(), 8);
     }
 
     #[test]

@@ -31,6 +31,7 @@ import {
   stepHubPane,
 } from "./hub.js";
 import { BIG_STEP, STEP } from "./panes.js";
+import { checkState, isFailingCheck, isPassingCheck } from "./runs-overview.js";
 import {
   modelReports,
   modelSelect,
@@ -1495,16 +1496,7 @@ export function hubView({
           item.checks?.length ? `CI Checks (${item.checks.length})` : "Pull Request Readiness",
         ),
       );
-      const failingChecks = (item.checks ?? []).filter((chk) => {
-        const upper = (chk.conclusion || chk.status || "").toUpperCase();
-        return (
-          upper === "FAILURE" ||
-          upper === "ERROR" ||
-          upper === "TIMED_OUT" ||
-          upper === "CANCELLED" ||
-          upper === "STARTUP_FAILURE"
-        );
-      });
+      const failingChecks = (item.checks ?? []).filter(isFailingCheck);
       const quickBar = el("div", "runs-thread-actions");
       if (failingChecks.length > 0 && !activePipe) {
         const fixCiBtn = el("button", "button primary", "Fix Failing CI with Agent");
@@ -1538,16 +1530,13 @@ export function hubView({
         const ciList = el("div", "runs-findings-list");
         for (const chk of item.checks) {
           const stateText = chk.conclusion || chk.status || "PENDING";
-          const upper = stateText.toUpperCase();
-          const chkTone =
-            upper === "FAILURE" ||
-            upper === "ERROR" ||
-            upper === "TIMED_OUT" ||
-            upper === "CANCELLED" ||
-            upper === "STARTUP_FAILURE"
-              ? "failed"
-              : upper === "SUCCESS" || upper === "NEUTRAL" || upper === "SKIPPED"
-                ? "done"
+          const upper = checkState(chk);
+          const chkTone = isFailingCheck(chk)
+            ? "failed"
+            : isPassingCheck(chk)
+              ? "done"
+              : upper === "CANCELLED" || upper === "ACTION_REQUIRED"
+                ? "idle"
                 : "working";
           const row = el("div", "hub-mem-hit");
           row.append(
