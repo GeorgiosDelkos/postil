@@ -377,6 +377,9 @@ fn a_thread_marked_evicted_whose_worktree_is_still_there_takes_it_back() {
         "kept\n",
         "the worktree as it was, not made again"
     );
+    // Taken back as open, the agent this window kept goes on: no thread so far retold.
+    let prompt = run["prompt"].as_str().unwrap();
+    assert!(!prompt.contains("R1 was asked"), "{prompt}");
 }
 
 #[test]

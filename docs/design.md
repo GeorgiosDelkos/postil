@@ -826,7 +826,11 @@ patterns.
   Postil strips the worktree's path from them.
 - **Making it:** `git worktree add -b <branch> <path> <fork commit>` on the agent's start
   thread, before the agent starts there, with no hooks (`post-checkout` may install or build),
-  then `git submodule update --init` when `.gitmodules` exists. When the engineer's checkout
+  then `git submodule update --init` when `.gitmodules` exists (each fetched again, into the
+  worktree's own git folder). A commit made inside a submodule lives only there: Apply leaves
+  a submodule's change out, as `git apply` does without `--index`, and ending the thread
+  deletes that folder, so such a commit must be pushed from the worktree first (not yet
+  checked). When the engineer's checkout
   is sparse, the worktree is too, with the same mode (cone or not) and patterns, and the
   files they leave out are never written: in a large monorepo the checkout is the slow part,
   and the disk. Git does this itself: `git worktree add`, run in the engineer's working tree
