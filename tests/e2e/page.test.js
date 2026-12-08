@@ -926,6 +926,28 @@ test("a question from OpenCode shows its logo on the card that asks for an answe
   await page.locator("#run .run-card.needs").locator(logo).waitFor({ state: "attached" });
 });
 
+test("Enter in a question's number field sends nothing: the answer goes on Cmd-Enter", async (t) => {
+  const { page, api } = await openProject(t, "ask-number");
+  const note = await addNote(api, "Count them.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await page.locator("#tab-run").click();
+  await page.locator("#run .run-card.needs").click();
+  const form = page.locator("form.question");
+  await form.getByLabel("Count").fill("3");
+  await form.getByLabel("Count").press("Enter");
+  // A form submitted then would have its post on the way by the next frames.
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+  assert.equal(await form.locator('button[type="submit"]').isEnabled(), true, "not sent");
+  await form.getByLabel("Why").fill("it is late");
+  await form.getByLabel("Why").press("Meta+Enter");
+  await page
+    .getByText('answered {"action":"accept","content":{"count":3,"why":"it is late"}}')
+    .first()
+    .waitFor();
+});
+
 // Adds `name` as a reviewer in `dialog` as a user does: "+ Add reviewer", then the agent in the
 // menu it opens.
 async function addReviewer(dialog, name) {

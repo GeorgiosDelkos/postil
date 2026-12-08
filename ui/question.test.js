@@ -104,6 +104,33 @@ test("the reply holds what was chosen or typed, and leaves skipped fields out", 
   );
 });
 
+test("an integer field leaves a fraction out, and a nullable field is read as its type", () => {
+  const fields = questionFields({
+    type: "object",
+    properties: {
+      count: { type: "integer" },
+      ratio: { type: "number" },
+      note: { type: ["string", "null"], title: "Note" },
+      level: { type: ["null", "integer"] },
+      shape: { type: ["object", "null"] },
+    },
+  });
+  assert.deepEqual(
+    fields.map((field) => [field.key, field.kind, field.integer]),
+    [
+      ["count", "number", true],
+      ["ratio", "number", false],
+      ["note", "text", undefined],
+      ["level", "number", true],
+    ],
+  );
+  assert.deepEqual(questionContent(fields, { count: "1.5", ratio: "1.5", note: " x " }), {
+    ratio: 1.5,
+    note: "x",
+  });
+  assert.deepEqual(questionContent(fields, { count: "3", level: "-2" }), { count: 3, level: -2 });
+});
+
 test("a run's question is open until it is answered, skipped, or closed", () => {
   const asked = { kind: "question", request: 3, message: "Which?", fields: claude, toolCall: null };
   const open = foldRun([asked]).items;

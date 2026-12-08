@@ -397,6 +397,23 @@ async function prompt(id, params) {
       say(`answered ${JSON.stringify(reply.result)}`);
       return send({ id, result: { stopReason: "end_turn" } });
     }
+    case "ask-number": {
+      // A number field beside a text field: Enter in the first is no answer yet.
+      const reply = await ask("elicitation/create", {
+        mode: "form",
+        sessionId: "S1",
+        message: "How many?",
+        requestedSchema: {
+          type: "object",
+          properties: {
+            count: { type: "integer", title: "Count" },
+            why: { type: "string", title: "Why" },
+          },
+        },
+      });
+      say(`answered ${JSON.stringify(reply.result)}`);
+      return send({ id, result: { stopReason: "end_turn" } });
+    }
     case "ask-withdraw": {
       const url = await ask("elicitation/create", {
         mode: "url",
