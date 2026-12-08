@@ -1763,8 +1763,13 @@ async function refresh() {
   if (state.composer || state.wanted !== path || generation !== refreshes) return;
 
   const prevFiles = state.repo?.files ?? null;
+  const prevStatus = state.repo?.fileStatus ?? {};
   const prevCounts = state.noteCountByPath;
-  const filesChanged = repo ? !sameStrings(prevFiles, repo.files) : false;
+  // A file edited outside, though listed already, changes its git status: the Changed count,
+  // the file's letter and the Diff button are drawn from it.
+  const filesChanged = repo
+    ? !sameStrings(prevFiles, repo.files) || !sameStatus(prevStatus, repo.fileStatus ?? {})
+    : false;
   if (repo) showRepo(repo);
   applyNotes(notes);
   const countsChanged = !sameCounts(prevCounts, state.noteCountByPath);
@@ -1785,6 +1790,11 @@ function sameStrings(a, b) {
   if (!a || !b || a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
   return true;
+}
+
+function sameStatus(a, b) {
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
 }
 
 function sameCounts(a, b) {

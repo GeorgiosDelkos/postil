@@ -3110,6 +3110,36 @@ test("a hunk a change map node opened stays whole when the changes are drawn aga
   await whole();
 });
 
+test("a note begun while another file is read keeps the file it was begun on", async (t) => {
+  const { page } = await openProject(t);
+  await page.locator('#files .dir[data-path="src"]').click();
+  await page.locator('#files .file[data-path="src/a.rs"]').click();
+  await page.locator("#crumbs b").filter({ hasText: "a.rs" }).waitFor();
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  await page.route(/api\/file\?path=src%2Fb\.rs/, async (route) => {
+    await held;
+    await route.continue();
+  });
+
+  // b.rs is asked for, and, before it comes, a note is begun on a.rs.
+  await page.locator('#files .file[data-path="src/b.rs"]').click();
+  await page.locator("#code-rows .ln .n").first().click();
+  await page.keyboard.press("c");
+  const textarea = page.locator(".composer textarea");
+  await textarea.fill("On a.");
+  const answered = page.waitForResponse(/api\/file\?path=src%2Fb\.rs/);
+  release();
+  await answered;
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+
+  await page.locator("#crumbs b").filter({ hasText: "a.rs" }).waitFor();
+  assert.equal(await page.locator("#crumbs b").filter({ hasText: "b.rs" }).count(), 0);
+  assert.equal(await textarea.inputValue(), "On a.");
+});
+
 test("dictation widget replaces partial text in place and keeps surrounding text", async (t) => {
   const { page } = await openProject(t);
   await page.locator('#files .dir[data-path="src"]').click();
@@ -3463,6 +3493,38 @@ test("a note being written in Changes keeps its text when the view is drawn agai
   assert.equal(await inline.count(), 1, "the draft is still there");
   assert.equal(await inline.locator("textarea").inputValue(), "Keep this.");
   await inline.locator(".composer-label").filter({ hasText: "Note on a.txt:1" }).waitFor();
+});
+
+test("a note written past the first page of a diff outlives a file ticked Viewed", async (t) => {
+  const lines = (prefix, count) =>
+    Array.from({ length: count }, (_, i) => `${prefix}${i + 1}\n`).join("");
+  const files = { "a.txt": "a\n", "big.txt": lines("b", 900) };
+  const { page, api } = await openProject(t, "plain", "new", { files });
+  const { root } = await api("api/repo");
+  // Every other line changed: one hunk of some 1,350 lines, past the 400 drawn at first.
+  const changed = Array.from({ length: 900 }, (_, i) => (i % 2 ? `b${i + 1}` : `c${i + 1}`));
+  writeFileSync(join(root, "big.txt"), `${changed.join("\n")}\n`);
+  writeFileSync(join(root, "a.txt"), "z\n");
+  // Edited outside: the window's next focus reads their status, which shows the Diff button.
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await page.locator("#btn-working-diff").click();
+  const changes = page.locator("#changes-view");
+  const big = changes.locator('.changes-file:has([data-path="big.txt"])');
+  await big.locator(".changes-more").click();
+  const number = big.locator('.changes-number.new[data-line="400"]');
+  await number.click();
+  const inline = changes.locator(".changes-inline-composer");
+  await inline.locator("textarea").fill("Keep this.");
+
+  await changes
+    .locator(".changes-file-head")
+    .filter({ hasText: "a.txt" })
+    .getByRole("checkbox", { name: "Viewed" })
+    .check();
+  await changes.locator(".changes-file-head input:checked").waitFor();
+  assert.equal(await inline.count(), 1, "the draft is still there");
+  assert.equal(await inline.locator("textarea").inputValue(), "Keep this.");
+  await number.waitFor();
 });
 
 test("a note edit in Reviews outlives leaving Reviews, and another note's Edit waits for it", async (t) => {

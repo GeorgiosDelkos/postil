@@ -1,8 +1,9 @@
 // The changes view: what a run, or a thread of runs, changed, shown in the code pane over the
 // open file (docs/design.md, "The changes view"). One unified diff per file, from the snapshot
 // before the first run to the one after the last (`GET api/run/changes`), with each note
-// beside the line its lines end on. A click on a line number of the new side opens that file
-// at that line with the composer, so the engineer writes the next note on the change itself.
+// beside the line its lines end on. A click on a line number of the new side opens a note
+// composer under that line, in the diff, so the engineer writes the next note on the change
+// itself; its "Open in file" writes it on the file instead.
 // ui/patch.js reads the diff.
 //
 // A single run with the author's report shows in Walkthrough order (docs/review-assist.md,
@@ -35,9 +36,11 @@ const INITIAL_LINE_BUDGET = 1200;
 // `viewEl` is the view's element. `setHeader(title, meta, controls)` fills the code pane's
 // header, `controls` being elements to show beside the meta; `notes()` gives the notes;
 // `noteCard(note)` builds a note's card, which opens its dialog; `addNote(path, line)` writes a
-// note on 1-based line `line` of `path`; `onError(text)` shows a failure; `onClose()` runs when
-// the view closes, to give the pane back to the file; `openMemory(id)` opens the team memory a
-// finding names.
+// note on 1-based line `line` of `path`, in the file; `saveInlineNote({ path, line, snippet,
+// body })` saves a note written in the diff and resolves to null, or why it was refused;
+// `onError(text)` shows a failure; `onClose()` runs when the view closes, to give the pane back
+// to the file; `openMemory(id)` opens the team memory a finding names; `backToRuns()` shows the
+// runs list, for the header's way back.
 export function changesView({
   viewEl,
   setHeader,
@@ -62,10 +65,13 @@ export function changesView({
   let diffMode = "unified";
   // Paths marked "Viewed" by the engineer in the current diff session.
   let viewedFiles = new Set();
-  // Active inline note composer inside the diff: `{ path, line, snippet, row } | null`.
+  // Active inline note composer inside the diff: `{ path, line, node } | null`.
   let inlineComposer = null;
   // The folded hunks a click opened, kept while the view shows the same changes.
   let opened = new Set();
+  // The lines "Show more" added to a file (`file:<path>`), a step (`step:<number>`) or the
+  // hunks no step names (`rest`), kept through a redraw while the view shows the same changes.
+  let grown = new Map();
   // The index of the current step among the drawn `.changes-step` sections.
   let current = 0;
   // The memories the findings name: patch matching memory-link elements in place as each
@@ -110,6 +116,7 @@ export function changesView({
     read = null;
     focus = null;
     opened = new Set();
+    grown = new Map();
     viewedFiles = new Set();
     current = 0;
     eyesFirst = false;
@@ -155,10 +162,15 @@ export function changesView({
     const scrollTarget = target;
     target = null;
     if (!scrollTarget) return;
+    // `n` and `p` go on from what was scrolled to: its step, or in Files order its hunk.
     const step = scrollTarget.closest(".changes-step");
     if (step) {
       current = steps().indexOf(step);
       markCurrent();
+    } else {
+      const block = scrollTarget.closest(".changes-hunk-block");
+      const blocks = [...viewEl.querySelectorAll(".changes-hunk-block")];
+      if (block) current = blocks.indexOf(block);
     }
     requestAnimationFrame(() => {
       if (!scrollTarget.isConnected) return;
@@ -174,9 +186,23 @@ export function changesView({
   }
 
   // Whether `focus` wants one of `entries` (`{ file, hunk }`): they are then drawn whole.
+  // Whether `entries` are drawn whole: they hold the hunk a change-map click scrolls to, or
+  // the line a note is being written on, which a redraw must not fold away with its draft.
   function holdsFocus(entries) {
-    return Boolean(focus) && entries.some(({ file, hunk }) => focus(file, hunk));
+    const draft = inlineComposer;
+    return entries.some(
+      ({ file, hunk }) =>
+        (focus && focus(file, hunk)) ||
+        (draft &&
+          hunk &&
+          file.path === draft.path &&
+          hunk.lines.some((line) => line.new === draft.line)),
+    );
   }
+
+  // The lines "Show more" added under `key` (`grown`), and one more page of them.
+  const grownBy = (key) => grown.get(key) ?? 0;
+  const grow = (key) => grown.set(key, grownBy(key) + LINES_SHOWN);
 
   // Whether any hunk in `entries` carries a placed note or finding: those files/steps are
   // exempt from collapsing under `INITIAL_LINE_BUDGET` so findings and notes are never hidden.
@@ -250,16 +276,21 @@ export function changesView({
         const entries = entriesOf(file);
         const focused = holdsFocus(entries);
         const marked = !focused && hasPlacedMarks(entries, marks);
-        const limit = focused
-          ? Infinity
-          : marked
-            ? LINES_SHOWN
-            : budget > 0
-              ? Math.min(LINES_SHOWN, budget)
-              : 0;
+        const limit =
+          (focused
+            ? Infinity
+            : marked
+              ? LINES_SHOWN
+              : budget > 0
+                ? Math.min(LINES_SHOWN, budget)
+                : 0) + grownBy(`file:${file.path}`);
         const total = file.hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0);
         parts.push(fileView(file, marks, risks, limit));
-        if (!focused && budget > 0) budget = Math.max(0, budget - Math.min(total, limit));
+        // A file ticked Viewed draws none of its lines, so it leaves them to the files below.
+        const viewed = viewedFiles.has(file.path);
+        if (!focused && !viewed && budget > 0) {
+          budget = Math.max(0, budget - Math.min(total, limit));
+        }
       }
     }
     const draft = inlineComposer;
@@ -411,10 +442,11 @@ export function changesView({
       ? [...named.filter(isEyes), ...named.filter((group) => !isEyes(group))]
       : named;
     let budget = INITIAL_LINE_BUDGET;
-    const takeLimit = (entries) => {
+    const takeLimit = (entries, key) => {
       if (holdsFocus(entries)) return Infinity;
       const marked = hasPlacedMarks(entries, marks);
-      const limit = marked ? LINES_SHOWN : budget > 0 ? Math.min(LINES_SHOWN, budget) : 0;
+      const limit =
+        (marked ? LINES_SHOWN : budget > 0 ? Math.min(LINES_SHOWN, budget) : 0) + grownBy(key);
       const total = entries.reduce((sum, entry) => sum + (entry.hunk?.lines.length ?? 0), 0);
       if (budget > 0) budget = Math.max(0, budget - Math.min(total, limit));
       return limit;
@@ -424,11 +456,11 @@ export function changesView({
         group,
         groups.length,
         { marks, findings: looseFindings.get(group) },
-        takeLimit(group.entries),
+        takeLimit(group.entries, `step:${group.number}`),
       ),
     );
     if (rest.length || restFindings.length) {
-      parts.push(restView(rest, marks, restFindings, takeLimit(rest)));
+      parts.push(restView(rest, marks, restFindings, takeLimit(rest, "rest")));
     }
     // A step that names no changed line is listed last, so a wrong report is visible.
     for (const group of empty) parts.push(stepView(group, groups.length, { marks, findings: [] }));
@@ -456,8 +488,10 @@ export function changesView({
     }
     if (findings.length) part.append(findingCards(findings));
     const risks = new Map(group.entries.map(({ hunk }) => [hunk, step.risk]));
-    const more = () =>
+    const more = () => {
+      grow(`step:${number}`);
       redraw(part, stepView(group, total, { marks, findings }, limit + LINES_SHOWN));
+    };
     part.append(...entriesView(group.entries, { marks, risks, limit, more }));
     return part;
   }
@@ -471,7 +505,10 @@ export function changesView({
     part.append(el("div", "changes-why", "No step of the report names these changes."));
     if (findings.length) part.append(findingCards(findings));
     const risks = new Map(entries.map(({ hunk }) => [hunk, "eyes"]));
-    const more = () => redraw(part, restView(entries, marks, findings, limit + LINES_SHOWN));
+    const more = () => {
+      grow("rest");
+      redraw(part, restView(entries, marks, findings, limit + LINES_SHOWN));
+    };
     part.append(...entriesView(entries, { marks, risks, limit, more }));
     return part;
   }
@@ -541,7 +578,10 @@ export function changesView({
       part.append(
         moreButton(
           total - used,
-          () => redraw(part, fileView(file, marks, risks, limit + LINES_SHOWN)),
+          () => {
+            grow(`file:${file.path}`);
+            redraw(part, fileView(file, marks, risks, limit + LINES_SHOWN));
+          },
           { collapsed: used === 0 },
         ),
       );
@@ -555,6 +595,8 @@ export function changesView({
     head.append(el("span", "changes-path", file.path));
     if (status) head.append(el("span", `changes-status ${file.status}`, status));
     head.append(el("span", "changes-stats", `+${file.added} -${file.removed}`));
+    // Files order alone folds a file ticked Viewed: Walkthrough order draws steps, not files.
+    if (order !== "files") return head;
     const viewedLabel = el("label", "changes-viewed");
     const checkbox = document.createElement("input");
     checkbox.type = "checkbox";
@@ -998,7 +1040,9 @@ export function changesView({
     closeInlineComposer();
     request += 1;
     shown = { from: "", to: "", run: null, rawTitle: title };
+    focus = null;
     opened = new Set();
+    grown = new Map();
     viewedFiles = new Set();
     cachedMarks = null;
     cachedGuide = null;
