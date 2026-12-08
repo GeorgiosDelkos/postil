@@ -233,12 +233,14 @@ async function withPage(answer, run) {
   }
 }
 
-// Runs `run({ asked, replies, page })` with `fetch` answering pending, a fake visible
-// document `page` (`page.hidden`, `page.show()` fires `visibilitychange`), and mock time.
+// Runs `run({ asked, replies, page, inits })` with `fetch` answering pending, a fake visible
+// document `page` (`page.hidden`, `page.show()` fires `visibilitychange`), and mock time;
+// `inits` holds each ask's fetch options.
 async function withPoll(run) {
   const previous = { document: globalThis.document, fetch: globalThis.fetch };
   const asked = [];
   const replies = [];
+  const inits = [];
   const listeners = new Set();
   const page = {
     hidden: false,
@@ -251,13 +253,14 @@ async function withPoll(run) {
     },
   };
   globalThis.document = page;
-  globalThis.fetch = async (url) => {
+  globalThis.fetch = async (url, init) => {
     asked.push(url);
+    inits.push(init);
     return { ok: true, json: async () => ({ state: "pending" }) };
   };
   mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
   try {
-    await run({ asked, replies, page });
+    await run({ asked, replies, page, inits });
   } finally {
     mock.timers.reset();
     globalThis.document = previous.document;
@@ -280,6 +283,24 @@ test("a pending answer is asked for again sooner first, then every 2 s", () =>
       assert.equal(asked.length, before + 1, `asked after ${wait} ms`);
     }
     assert.ok(replies.every((state) => state === "pending"));
+  }));
+
+test("only the first ask may start the work: every ask after it, after a hidden window too, says it asks again", () =>
+  withPoll(async ({ page, inits }) => {
+    pollMemory("api/memory/remember", { method: "POST", body: "{}", onReply: () => {} });
+    await settle();
+    mock.timers.tick(250);
+    await settle();
+    page.hidden = true;
+    mock.timers.tick(60_000);
+    await settle();
+    page.show();
+    await settle();
+    assert.ok(inits.length >= 3, `${inits.length} asks`);
+    assert.deepEqual(inits[0], { method: "POST", body: "{}" });
+    for (const init of inits.slice(1)) {
+      assert.deepEqual(init, { method: "POST", body: "{}", headers: { "X-Postil-Again": "1" } });
+    }
   }));
 
 test("an answer pending past the limit is said to have failed, and asking stops", () =>

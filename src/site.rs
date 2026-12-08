@@ -2769,14 +2769,14 @@ impl Site {
                 _ => not_allowed("POST {\"note\": \"N1\"}"),
             },
             "/api/memory/remember" => match *method {
-                Method::POST => json_or_error(self.memory_remember(request.body())),
+                Method::POST => json_or_error(self.memory_remember(request.body(), again(request))),
                 _ => not_allowed(
                     "POST {\"note\": \"N1\", \"noteType\": ..., \"summary\": ..., \"body\": ..., \
                      \"scope\": \"repo\" or \"global\"}",
                 ),
             },
             "/api/memory/refresh" => match *method {
-                Method::POST => json_or_error(self.memory_refresh()),
+                Method::POST => json_or_error(self.memory_refresh(again(request))),
                 _ => not_allowed("POST with no body"),
             },
             "/api/memory/check" => match *method {
@@ -2838,9 +2838,9 @@ impl Site {
         Ok(to_json(&self.memory.detail(MemoryId::parse(&id)?)?))
     }
 
-    fn memory_refresh(&self) -> Result<Vec<u8>> {
+    fn memory_refresh(&self, again: bool) -> Result<Vec<u8>> {
         self.repo()?;
-        Ok(to_json(&self.memory.refresh()?))
+        Ok(to_json(&self.memory.refresh(again)?))
     }
 
     /// The reply to `POST /api/memory/draft` (docs/review-assist.md, "Postil writes memory"):
@@ -2870,11 +2870,11 @@ impl Site {
 
     /// The reply to `POST /api/memory/remember`: the write, checked here and then queued for
     /// the memory thread ([`Memory::remember`]), as far as it is known.
-    fn memory_remember(&self, body: &[u8]) -> Result<Vec<u8>> {
+    fn memory_remember(&self, body: &[u8], again: bool) -> Result<Vec<u8>> {
         let request: RememberRequest = parse_body(body, Error::BadRequest)?;
         let repo = self.repo()?;
         let job = request.into_job(&repo)?;
-        Ok(to_json(&self.memory.remember(job)?))
+        Ok(to_json(&self.memory.remember(job, again)?))
     }
 
     fn memory_upgrade_s3(&self, body: &[u8]) -> Result<Vec<u8>> {
@@ -4773,6 +4773,12 @@ fn status_of(error: &Error) -> StatusCode {
         | Error::ReadThreads { .. }
         | Error::WriteThreads { .. } => StatusCode::INTERNAL_SERVER_ERROR,
     }
+}
+
+/// Whether `request` is a page asking again for work it already started (`ui/memory.js`,
+/// `pollMemory`, the `X-Postil-Again` header), which must not start it a second time.
+fn again(request: &Request<Vec<u8>>) -> bool {
+    request.headers().contains_key("x-postil-again")
 }
 
 fn json_or_error(body: Result<Vec<u8>>) -> Reply {

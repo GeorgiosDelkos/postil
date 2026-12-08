@@ -126,14 +126,17 @@ export const MEMORY_POLL_TIMEOUT_MS = 10 * 60_000;
 // MEMORY_POLL_MS, doubling up to MEMORY_POLL_MAX_MS), calling `onReply(reply)` with each answer,
 // pending ones included. A failed request is a failed answer, and so is no answer within
 // MEMORY_POLL_TIMEOUT_MS of asking. While the window is hidden it does not ask; shown again,
-// it asks at once, and the time starts over. Returns a function that stops asking; no
-// `onReply` comes after it.
+// it asks at once, and the time starts over. Every ask after the first carries the header
+// X-Postil-Again, so the server answers a save or refresh it already ran however long ago it
+// ended, and never runs it again (src/memory.rs, `Memory::remember`). Returns a function that
+// stops asking; no `onReply` comes after it.
 export function pollMemory(url, { method = "GET", body, onReply }) {
   let stopped = false;
   let inFlight = false;
   let timer = null;
   let delay = MEMORY_POLL_MS;
   let startedAt = Date.now();
+  let asked = false;
   const hasVisibility =
     typeof document !== "undefined" && typeof document.addEventListener === "function";
   const detachVisibility = () => {
@@ -168,7 +171,11 @@ export function pollMemory(url, { method = "GET", body, onReply }) {
     inFlight = true;
     let reply;
     try {
-      const response = await fetch(url, body === undefined ? { method } : { method, body });
+      const init = { method };
+      if (body !== undefined) init.body = body;
+      if (asked) init.headers = { "X-Postil-Again": "1" };
+      asked = true;
+      const response = await fetch(url, init);
       reply = response.ok
         ? await response.json()
         : { state: "failed", error: await response.text() };
