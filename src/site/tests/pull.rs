@@ -530,6 +530,24 @@ fn ready_takes_the_pull_request_out_of_draft() {
     assert!(calls.contains("pr ready 7"), "{calls}");
 }
 
+/// The Hub's "Mark Ready for Review" (`/api/pr/ready`), on a pull request by number.
+#[test]
+fn the_hub_marks_a_pull_request_ready_and_refuses_an_empty_target() {
+    let (_repo, site, _nudges, gh, _bare) = published("pull-ready-hub");
+    let ready = |body: &str| post(&site, "postil://localhost/api/pr/ready", body);
+    let (status, body) = ready(r#"{"target": "7"}"#);
+    assert_eq!((status, body.as_str()), (StatusCode::OK, r#"{"ok":true}"#));
+    let calls = fs::read_to_string(gh.join("calls")).unwrap();
+    assert!(calls.contains("pr ready 7"), "{calls}");
+
+    let (status, _) = ready(r#"{"target": " "}"#);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = get(&site, "postil://localhost/api/pr/ready");
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    let calls = fs::read_to_string(gh.join("calls")).unwrap();
+    assert_eq!(calls.matches("pr ready").count(), 1, "{calls}");
+}
+
 #[test]
 fn merge_records_the_merge_and_with_cleanup_ends_the_thread_and_its_branch() {
     let (repo, site, nudges, gh, _bare) = published("pull-merge");
