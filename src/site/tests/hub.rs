@@ -133,11 +133,14 @@ fn easy_lane_issue_runs_single_stage_and_completes() {
         "title": "Fix minor typo in README",
         "body": "Please fix typo.",
         "humanGate": false,
+        "memories": [{ "id": "mem_1", "summary": "Typos are fixed in place." }],
     })
     .to_string();
     let (status, body) = post(&site, LANE_START, &start_body);
     assert_eq!(status, StatusCode::OK, "{body}");
     let started: serde_json::Value = serde_json::from_str(&body).unwrap();
+    // Team memory is off: what the page sent of it is not given to the agent.
+    assert_eq!(started["memories"], serde_json::json!([]), "{started}");
     let pipeline_id = started["id"].as_str().unwrap().to_owned();
 
     let finished = wait_for_pipeline_status(&site, &nudges, &pipeline_id, "completed");
@@ -1311,6 +1314,10 @@ fn a_ci_fix_with_no_log_is_told_the_failing_checks() {
     assert!(told.contains("- ci / job 29: FAILURE"), "{told}");
     assert!(!told.contains("job 30"), "{told}");
     assert!(told.contains("\n…and 2 more\n"), "{told}");
+    // Exactly as many as are listed: all of them, and no "more".
+    pr.checks.truncate(30);
+    let told = crate::site::failing_checks_for_prompt(&pr).unwrap();
+    assert!(told.contains("job 29") && !told.contains("more"), "{told}");
 
     pr.checks.retain(|c| c.conclusion != "FAILURE");
     assert_eq!(crate::site::failing_checks_for_prompt(&pr), None);
