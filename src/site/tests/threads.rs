@@ -985,6 +985,33 @@ fn a_thread_record_that_cannot_be_written_fails_the_send() {
     );
 }
 
+/// Applied, and then the record cannot say so: the error says the changes are in the working
+/// tree, so the engineer does not apply them a second time, and the thread stays open.
+#[test]
+fn an_apply_whose_record_cannot_be_written_says_the_changes_are_in() {
+    if skip_as_root() {
+        return;
+    }
+    let (repo, site, _nudges, _worktree) = written("thread-applied-not-recorded");
+    let lock = repo.root.join(".git/postil/threads.lock");
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o444)).unwrap();
+
+    let (status, body) = end(&site, "apply", "R1");
+
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert!(
+        body.contains("are in your working tree") && body.contains("threads.lock"),
+        "{body}"
+    );
+    assert_eq!(thread(&site, "R1")["state"], "open");
+    assert_ne!(
+        git_out(&repo.root, &["status", "--porcelain"]),
+        "",
+        "applied"
+    );
+}
+
 #[test]
 fn deleting_a_note_keeps_a_branch_the_engineer_has_checked_out() {
     let (repo, site, _nudges, _worktree) = written("thread-branch-checked-out");

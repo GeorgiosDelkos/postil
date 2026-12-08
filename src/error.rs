@@ -329,6 +329,15 @@ pub enum Error {
         /// The pull request.
         number: u64,
     },
+    /// Apply wrote thread `thread`'s changes into the working tree, and then the thread could
+    /// not be recorded applied (`source`): it stays open, and applied again, its changes would
+    /// conflict with themselves.
+    AppliedNotRecorded {
+        /// The thread.
+        thread: String,
+        /// Why the record was not written.
+        source: Box<Self>,
+    },
     /// A pipeline was named that this project's runner does not have.
     NoSuchPipeline {
         /// The id as asked for.
@@ -713,6 +722,12 @@ impl fmt::Display for Error {
                 "the review was posted to PR #{number}, but Postil could not record it in \
                  .git/postil/pipelines.json: it is on GitHub, so do not send it again"
             ),
+            Self::AppliedNotRecorded { thread, .. } => write!(
+                f,
+                "the changes of thread {thread} are in your working tree, but Postil could not \
+                 record it applied, so it stays open: do not apply it again; Discard frees its \
+                 worktree"
+            ),
             Self::PipelineConflict(text) | Self::PipelineActive(text) => f.write_str(text),
             Self::PipelineOwnerBusy => f.write_str(
                 "another Postil window was checking this repository's pipelines: try again",
@@ -884,6 +899,7 @@ impl std::error::Error for Error {
             Self::ParseReview { source, .. } | Self::ParseAnalysis { source, .. } => Some(source),
             Self::Highlight { source, .. } => Some(source),
             Self::Window(source) => Some(source),
+            Self::AppliedNotRecorded { source, .. } => Some(source.as_ref()),
             Self::Webview(source) => Some(source),
             Self::Git { .. }
             | Self::OutsideRepository { .. }
