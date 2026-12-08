@@ -919,6 +919,11 @@ impl HubManager {
             }
             lock(&self.inner).repo_cache.remove(path);
         }
+        // A repository is listed by its root, where `.git` is (a folder, or a worktree's file):
+        // without one, no repository opens, and `git` is not run to say so on every poll.
+        if !folder.join(".git").exists() {
+            return None;
+        }
         let repo = Arc::new(Repo::open(folder).ok()?);
         let mut inner = lock(&self.inner);
         if inner.repos.iter().any(|r| r.path == path) {
