@@ -370,7 +370,11 @@ and edges, on each draw. Changed: whole diagrams, by an analysis run. A reposito
 of diagrams of tens of nodes, so every operation is a scan, as for notes. One reply is held to
 that: at most 20 diagrams kept, 200 nodes and 800 edges a diagram, 20 citations checked a
 node, 64 KiB a snippet and 4 MiB of snippets in all; what is past a cap is counted in the
-diagram's `dropped`, or kept unverified with the reason.
+diagram's `dropped`, or kept unverified with the reason. An update is held to the same
+diagram caps, the 800 edges included, however many replies add to it, and its prompt quotes
+at most 1 MiB of outdated code in all, naming the citations past that for the agent to read.
+The names in a prompt (labels, titles, paths, a new file's name) are put on one line each, and
+a node's detail in a fence it cannot close.
 
 ```rust
 /// `<git dir>/postil/analysis.json`, version 5.

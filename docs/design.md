@@ -1255,6 +1255,12 @@ engineer turns on one by one.
   file: each write, under `autopilot-history.lock`, reads back what the other wrote, so neither
   drops the other's entries, and a launch either made counts for both. Notifications (off,
   high-signal only, or all) batch a sync's events into one macOS notification.
+- **The Plan Judge's verdict.** It reads `approve` or `revise`, and anything else fails the
+  stage. Its `must` and `should` proposals are ticked by default and go to Implement; a
+  pipeline with no gate goes on to Implement whatever the verdict, carrying them. The plan and
+  the proposals are quoted in later prompts in a fence they cannot close, as the issue's body
+  is, and the item's title, labels and branches are put on one line each; a list or text the
+  agent writes as `null` reads as empty.
 - **A pipeline's gate and its stops.** Approve, Revise and Retry start the next stage only
   while the pipeline is still running at that stage: one stopped or discarded meanwhile stays
   so, and a launch that fails puts the pipeline back only if nothing else changed it. Retry is

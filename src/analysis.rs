@@ -248,10 +248,12 @@ pub(crate) fn node_labels(repo: &Repo) -> Vec<String> {
     let Ok(Some(loaded)) = load(&repo.analysis_file()) else {
         return Vec::new();
     };
+    // In the order first seen; a set for the repeats, as flows add diagrams without limit.
+    let mut seen = std::collections::HashSet::new();
     let mut names = Vec::new();
     for diagram in loaded.diagrams {
         for node in diagram.nodes {
-            if !node.label.is_empty() && !names.contains(&node.label) {
+            if !node.label.is_empty() && seen.insert(node.label.clone()) {
                 names.push(node.label);
             }
         }
