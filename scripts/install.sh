@@ -5,7 +5,7 @@
 #
 # Usage: scripts/install.sh [DIR], DIR being where to install instead. Quit Postil first: a
 # running copy keeps running the old build until it is quit. Needs what scripts/bundle.sh
-# needs, and macOS's `trash` and `ditto`. With POSTIL_SIGN_IDENTITY set, it signs (and with
+# needs, and macOS's `trash` (macOS 15 and later) and `ditto`. With POSTIL_SIGN_IDENTITY set, it signs (and with
 # POSTIL_NOTARY_PROFILE, notarizes) the bundle through scripts/sign.sh before installing it.
 set -euo pipefail
 
@@ -33,6 +33,13 @@ elif [[ -w /Applications ]]; then
   dest=/Applications
 else
   dest="$HOME/Applications"
+fi
+
+# `trash` is needed only once an app is there, after the build: a reinstall without it would
+# fail then, and leave the staged copy behind.
+if ! command -v trash >/dev/null; then
+  echo "scripts/install.sh needs macOS's trash command, macOS 15 and later" >&2
+  exit 2
 fi
 
 # A notary profile without a certificate would be ignored, and an unsigned app installed.
