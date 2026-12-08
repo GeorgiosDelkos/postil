@@ -328,6 +328,10 @@ impl NewSessionResult {
     /// The active model id, when the agent reported one: the model select's current value,
     /// else `models.currentModelId`, else `_meta`.
     pub(crate) fn current_model(&self) -> Option<String> {
+        // Each source blank is no answer: the next one is asked.
+        fn given(model: Option<&str>) -> Option<&str> {
+            model.map(str::trim).filter(|model| !model.is_empty())
+        }
         let from_config = self.model_config().and_then(|config| config.current);
         let from_models = self
             .models
@@ -343,12 +347,9 @@ impl NewSessionResult {
                 })
                 .and_then(Value::as_str)
         };
-        from_config
-            .as_deref()
-            .or(from_models)
-            .or_else(from_meta)
-            .map(str::trim)
-            .filter(|model| !model.is_empty())
+        given(from_config.as_deref())
+            .or_else(|| given(from_models))
+            .or_else(|| given(from_meta()))
             .map(str::to_owned)
     }
 }
@@ -438,13 +439,12 @@ fn u64_lenient(val: &Value) -> Option<u64> {
         .or_else(|| val.as_str()?.trim().parse::<u64>().ok())
 }
 
-/// Token counts reported on a `session/prompt` reply. Also the token part of a usage ledger
-/// record (`usage/ledger.rs`), which stores them as received.
+/// The token counts of a turn, in a `session/prompt` answer. Also the token part of a usage
+/// ledger record (`usage/ledger.rs`), which stores them as received.
 #[expect(
     clippy::struct_field_names,
     reason = "the fields are named as the protocol names them"
 )]
-/// The token counts of a turn, in a `session/prompt` answer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PromptUsage {
@@ -591,12 +591,11 @@ pub(crate) struct AvailableCommand {
     pub(crate) name: String,
 }
 
-/// A tool call the agent started.
+/// A `tool_call` session update: a tool the agent started.
 #[expect(
     clippy::struct_field_names,
     reason = "the fields are named as the protocol names them"
 )]
-/// A `tool_call` session update: a tool the agent started.
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 #[serde(rename_all = "camelCase")]
@@ -799,6 +798,28 @@ pub(crate) enum PermissionOutcome<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The model select's value, else `models`, else `_meta`; a blank one is passed over.
+    #[test]
+    fn the_current_model_is_the_first_source_that_names_one() {
+        let session = |config: &str, models: &str, meta: &str| -> NewSessionResult {
+            serde_json::from_value(serde_json::json!({
+                "sessionId": "S1",
+                "configOptions": [{
+                    "type": "select", "id": "model", "category": "model",
+                    "currentValue": config, "options": []
+                }],
+                "models": { "currentModelId": models },
+                "_meta": { "currentModelId": meta },
+            }))
+            .unwrap()
+        };
+        let current = |config, models, meta| session(config, models, meta).current_model();
+        assert_eq!(current(" opus ", "sonnet", "x").as_deref(), Some("opus"));
+        assert_eq!(current("", "sonnet", "x").as_deref(), Some("sonnet"));
+        assert_eq!(current("  ", " ", "grok-5").as_deref(), Some("grok-5"));
+        assert_eq!(current("", "", " "), None);
+    }
 
     #[test]
     fn malformed_usage_reads_as_unknown_and_never_loses_the_turn_or_update() {
