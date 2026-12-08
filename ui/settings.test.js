@@ -347,7 +347,17 @@ test("a text field redrawn while typed in keeps the caret or selection where it 
       this.selection = [start, end];
     }
   }
+  class FakeArea {
+    value = "bundle";
+    disabled = false;
+    selection = null;
+    focus() {}
+    setSelectionRange(start, end) {
+      this.selection = [start, end];
+    }
+  }
   globalThis.HTMLInputElement = FakeInput;
+  globalThis.HTMLTextAreaElement = FakeArea;
   globalThis.CSS = { escape: (text) => text };
   const input = new FakeInput();
   const dialog = { querySelector: () => input, focus() {} };
@@ -360,4 +370,19 @@ test("a text field redrawn while typed in keeps the caret or selection where it 
   assert.deepEqual(input.selection, [11, 11], "unknown: the end of what was typed");
   restoreDialogFocus(dialog, "autopilot-impl-label", { start: 40, end: 50 });
   assert.deepEqual(input.selection, [11, 11], "never past the text redrawn");
+
+  // A secret typed in, and an invite bundle pasted, keep theirs too; a checkbox has none.
+  input.type = "password";
+  restoreDialogFocus(dialog, "memory-secretAccessKey", { start: 2, end: 2 });
+  assert.deepEqual(input.selection, [2, 2]);
+  const area = new FakeArea();
+  restoreDialogFocus({ querySelector: () => area, focus() {} }, "memory-join-bundle", {
+    start: 3,
+    end: 4,
+  });
+  assert.deepEqual(area.selection, [3, 4]);
+  input.type = "checkbox";
+  input.selection = null;
+  restoreDialogFocus(dialog, "autopilot-enabled", { start: 1, end: 1 });
+  assert.equal(input.selection, null);
 });

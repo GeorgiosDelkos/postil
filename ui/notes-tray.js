@@ -62,6 +62,12 @@ export function notesTray({
         : `${count} notes`;
     renderSendBar();
     drawNoteDetail();
+    // Notes that could not be read are not shown as none, nor as the last ones read.
+    if (state.notesError) {
+      drawnNotes = null;
+      notesEl.replaceChildren(el("div", "empty", state.notesError));
+      return;
+    }
     if (count === 0) {
       drawnNotes = null;
       const empty = el("div", "empty", "Select lines, then press ");

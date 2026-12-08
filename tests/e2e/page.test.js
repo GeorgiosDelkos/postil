@@ -177,6 +177,28 @@ test("the note dialog keeps its scroll and its two-click Delete while its run st
   );
 });
 
+test("notes that failed to read show why until a read brings the same notes back", async (t) => {
+  const { page, api } = await openProject(t);
+  await addNote(api, "Rename two.");
+  await page.reload();
+  const card = page.locator("#notes .note");
+  await card.first().waitFor();
+  let failing = true;
+  await page.route("**/api/notes", (route) =>
+    failing && route.request().method() === "GET"
+      ? route.fulfill({ status: 500, body: "the review file is unreadable" })
+      : route.continue(),
+  );
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.locator("#notes").getByText("the review file is unreadable").waitFor();
+  assert.equal(await card.count(), 0);
+  // The notes read next are the ones drawn before the failure: they are drawn again.
+  failing = false;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await card.first().waitFor();
+  assert.equal(await page.locator("#notes").getByText("unreadable").count(), 0);
+});
+
 test("a read of the notes answered while a delete is on its way does not keep the note drawn", async (t) => {
   const { page, api } = await openProject(t);
   await addNote(api, "Rename two.");
@@ -1027,6 +1049,43 @@ test("Settings lists the models the agent reports and saves one per slot", async
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   assert.equal(await model("reviewer-model-1").inputValue(), "deep");
+});
+
+test("a settings read answered after a later save leaves that save on screen", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  // The read the dialog sends on opening is answered with the file as it was then, but only
+  // once the save after it has been answered.
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  let caught;
+  const read = new Promise((resolve) => (caught = resolve));
+  await page.route("**/api/settings", async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    const response = await route.fetch();
+    caught();
+    await held;
+    return route.fulfill({ response });
+  });
+  await page.locator("#open-settings").click();
+  const dialog = page.locator("#settings");
+  await read;
+  const saved = page.waitForResponse((response) => response.request().method() === "PUT");
+  await dialog.locator('[data-key="theme-dark"]').click();
+  await saved;
+  const answered = page.waitForResponse((response) => response.request().method() === "GET");
+  release();
+  await answered;
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  assert.equal(
+    await dialog.locator('[data-key="theme-dark"]').getAttribute("aria-checked"),
+    "true",
+  );
+  // The next change names the file as the save left it, so it is not refused.
+  const next = page.waitForResponse((response) => response.request().method() === "PUT");
+  await dialog.locator('[data-key="tab-8"]').click();
+  assert.equal((await next).status(), 200);
+  const { settings } = await api("api/settings");
+  assert.deepEqual([settings.theme, settings.tabWidth], ["dark", 8]);
 });
 
 test("Reset leaves a settings file fixed since the dialog showed it broken", async (t) => {
@@ -3560,9 +3619,39 @@ test("a note written past the first page of a diff outlives a file ticked Viewed
     .getByRole("checkbox", { name: "Viewed" })
     .check();
   await changes.locator(".changes-file-head input:checked").waitFor();
+  // The box drawn again in its place keeps the keyboard where it was.
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.viewed), "a.txt");
   assert.equal(await inline.count(), 1, "the draft is still there");
   assert.equal(await inline.locator("textarea").inputValue(), "Keep this.");
   await number.waitFor();
+});
+
+test("a note being written in the changes view holds them until it is saved or discarded", async (t) => {
+  const files = { "a.txt": "a\n", "b.txt": "b\n" };
+  const { page, api } = await openProject(t, "plain", "new", { files });
+  const { root } = await api("api/repo");
+  writeFileSync(join(root, "a.txt"), "z\n");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await page.locator("#btn-working-diff").click();
+  const changes = page.locator("#changes-view");
+  await changes.locator('.changes-number.new[data-line="1"]').click();
+  const inline = changes.locator(".changes-inline-composer");
+  await inline.locator("textarea").fill("Keep this.");
+
+  // Opening another file is refused, and the note says why.
+  await page.locator('#files .file[data-path="b.txt"]').click();
+  await inline.getByText("Save or discard this note before").waitFor();
+  assert.equal(await changes.isVisible(), true);
+  assert.equal(await inline.locator("textarea").inputValue(), "Keep this.");
+  // Escape outside the note shows it rather than dropping it.
+  await changes.focus();
+  await page.keyboard.press("Escape");
+  assert.equal(await inline.locator("textarea").inputValue(), "Keep this.");
+
+  // Taken to the file, the text goes with it.
+  await inline.getByRole("button", { name: "Open in file" }).click();
+  await page.locator(".composer textarea").waitFor();
+  assert.equal(await page.locator(".composer textarea").inputValue(), "Keep this.");
 });
 
 test("a note edit in Reviews outlives leaving Reviews, and another note's Edit waits for it", async (t) => {

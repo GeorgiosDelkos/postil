@@ -35,8 +35,8 @@ const INITIAL_LINE_BUDGET = 1200;
 
 // `viewEl` is the view's element. `setHeader(title, meta, controls)` fills the code pane's
 // header, `controls` being elements to show beside the meta; `notes()` gives the notes;
-// `noteCard(note)` builds a note's card, which opens its dialog; `addNote(path, line)` writes a
-// note on 1-based line `line` of `path`, in the file; `saveInlineNote({ path, line, snippet,
+// `noteCard(note)` builds a note's card, which opens its dialog; `addNote(path, line, text)`
+// writes a note on 1-based line `line` of `path`, in the file, starting from `text`; `saveInlineNote({ path, line, snippet,
 // body })` saves a note written in the diff and resolves to null, or why it was refused;
 // `onError(text)` shows a failure; `onClose()` runs when the view closes, to give the pane back
 // to the file; `openMemory(id)` opens the team memory a finding names; `backToRuns()` shows the
@@ -111,6 +111,7 @@ export function changesView({
       if (match || runChanged || viewEl.childElementCount === 0) focusOn(match);
       return;
     }
+    if (holdDraft("showing other changes")) return;
     closeInlineComposer();
     shown = { from, to, run };
     read = null;
@@ -361,8 +362,7 @@ export function changesView({
       const runsBtn = el("button", "button", "Back to Runs");
       runsBtn.type = "button";
       runsBtn.addEventListener("click", () => {
-        close();
-        backToRuns();
+        if (close()) backToRuns();
       });
       items.push(runsBtn);
     }
@@ -601,10 +601,17 @@ export function changesView({
     const checkbox = document.createElement("input");
     checkbox.type = "checkbox";
     checkbox.checked = viewedFiles.has(file.path);
+    checkbox.dataset.viewed = file.path;
     checkbox.addEventListener("change", () => {
       if (checkbox.checked) viewedFiles.add(file.path);
       else viewedFiles.delete(file.path);
       draw();
+      // The box ticked was drawn again: its replacement takes the focus, so the keyboard
+      // goes on from the same file.
+      const again = [...viewEl.querySelectorAll("input[data-viewed]")].find(
+        (node) => node.dataset.viewed === file.path,
+      );
+      (again ?? viewEl).focus({ preventScroll: true });
     });
     viewedLabel.append(checkbox, el("span", "", "Viewed"));
     head.append(viewedLabel);
@@ -870,8 +877,10 @@ export function changesView({
     viewEl.scrollTo({ top, behavior: reduce ? "auto" : "smooth" });
   }
 
+  // Closes the view. Not while a note is being written in it: it says so and returns false.
   function close() {
-    if (!shown) return;
+    if (!shown) return true;
+    if (holdDraft("leaving the changes")) return false;
     closeInlineComposer();
     shown = null;
     read = null;
@@ -883,6 +892,25 @@ export function changesView({
     viewEl.hidden = true;
     viewEl.replaceChildren();
     onClose();
+    return true;
+  }
+
+  // Whether the note being written in the view holds text, which closing it would lose.
+  function hasDraft() {
+    return Boolean(inlineComposer?.node.querySelector("textarea").value.trim());
+  }
+
+  // With a note being written in the view, shows it and says to save or discard it before
+  // `action`, and returns true; else false.
+  function holdDraft(action) {
+    if (!hasDraft()) return false;
+    const label = inlineComposer.node.querySelector(".composer-label");
+    label.textContent = `Save or discard this note before ${action}.`;
+    label.classList.add("failed");
+    const area = inlineComposer.node.querySelector("textarea");
+    area.scrollIntoView({ block: "nearest" });
+    area.focus();
+    return true;
   }
 
   function closeInlineComposer() {
@@ -893,6 +921,7 @@ export function changesView({
   }
 
   function openInlineComposer(anchorEl, path, line, snippet) {
+    if (holdDraft("writing another")) return;
     closeInlineComposer();
     const row = anchorEl.closest(".changes-line, .changes-split-row");
     if (!row || !saveInlineNote) {
@@ -908,10 +937,12 @@ export function changesView({
     const acts = el("div", "plan-gate-actions");
     const jumpBtn = el("button", "button", "Open in file");
     jumpBtn.type = "button";
+    // The text written so far goes with the note to the file.
     jumpBtn.addEventListener("click", () => {
+      const text = area.value;
       closeInlineComposer();
       close();
-      addNote(path, line);
+      addNote(path, line, text);
     });
     const cancelBtn = el("button", "button", "Cancel");
     cancelBtn.type = "button";
@@ -980,12 +1011,14 @@ export function changesView({
   });
 
   viewEl.addEventListener("keydown", (event) => {
-    if (event.target.closest("textarea, input")) return;
+    // Keys typed into a field are its own; a ticked box takes no text.
+    if (event.target.closest('textarea, input:not([type="checkbox"])')) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
+      // Pressed outside a note with text, it shows the note, where it discards it.
       if (inlineComposer) {
-        closeInlineComposer();
+        if (!holdDraft("closing it")) closeInlineComposer();
         return;
       }
       close();
@@ -1037,6 +1070,7 @@ export function changesView({
 
   // Opens a raw unified diff (such as `GET api/working-diff`) directly in Changes view.
   function showRawDiff(title, diffText) {
+    if (holdDraft("showing other changes")) return;
     closeInlineComposer();
     request += 1;
     shown = { from: "", to: "", run: null, rawTitle: title };
@@ -1056,5 +1090,14 @@ export function changesView({
     viewEl.focus();
   }
 
-  return { show, showRawDiff, close, step, currentTarget, isOpen: () => shown !== null };
+  return {
+    show,
+    showRawDiff,
+    close,
+    hasDraft,
+    holdDraft,
+    step,
+    currentTarget,
+    isOpen: () => shown !== null,
+  };
 }
