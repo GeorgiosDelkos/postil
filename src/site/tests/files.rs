@@ -334,8 +334,8 @@ fn every_vendor_file_is_served() {
     }
     assert_eq!(served, ["dagre.min.js"]);
     assert!(
-        include_str!("../../../ui/diagram-view.js").contains("\"vendor/dagre.min.js\""),
-        "the map loads the served path"
+        include_str!("../../../ui/mermaid.js").contains("\"vendor/dagre.min.js\""),
+        "the map and Markdown diagrams load the served path"
     );
 
     // The bytes are the release vendored, and the license file records their hash, so an
