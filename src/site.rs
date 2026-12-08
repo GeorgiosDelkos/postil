@@ -1583,6 +1583,33 @@ impl Site {
         })
     }
 
+    /// The runner of `item`'s repository, unless it cannot be opened or a pipeline for `item`
+    /// is already under way there: checked before the slower work of fetching CI logs.
+    fn autopilot_runner(
+        &self,
+        item: &crate::hub::HubItem,
+    ) -> std::result::Result<Arc<Runner>, (AutopilotOutcome, String)> {
+        let runner = self
+            .runner_for_repo(Path::new(&item.repo_path))
+            .map_err(|err| {
+                (
+                    AutopilotOutcome::Failed,
+                    format!("Could not open repo runner: {}", error_chain(&err)),
+                )
+            })?;
+        if runner
+            .pipelines()
+            .iter()
+            .any(|p| p.kind == item.kind && p.number == item.number && p.status.is_active())
+        {
+            return Err((
+                AutopilotOutcome::SkippedActivePipeline,
+                "Active pipeline already running for this item".to_owned(),
+            ));
+        }
+        Ok(runner)
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "internal helper sharing mutable concurrency counters across an event batch"
@@ -1610,6 +1637,10 @@ impl Site {
                 },
             );
         };
+        if let Some(why) = self.autopilot.out_of_tries(item, plan.rule) {
+            record_outcome(AutopilotOutcome::SkippedDuplicate, why, None);
+            return true;
+        }
         let repo_root = std::fs::canonicalize(&item.repo_path)
             .unwrap_or_else(|_| PathBuf::from(&item.repo_path));
         let defer = |detail: String| {
@@ -1629,29 +1660,13 @@ impl Site {
             record_outcome(outcome, detail, None);
             return true;
         }
-        let runner = match self.runner_for_repo(Path::new(&item.repo_path)) {
-            Ok(r) => r,
-            Err(err) => {
-                record_outcome(
-                    AutopilotOutcome::Failed,
-                    format!("Could not open repo runner: {}", error_chain(&err)),
-                    None,
-                );
+        let runner = match self.autopilot_runner(item) {
+            Ok(runner) => runner,
+            Err((outcome, detail)) => {
+                record_outcome(outcome, detail, None);
                 return true;
             }
         };
-        if runner
-            .pipelines()
-            .iter()
-            .any(|p| p.kind == item.kind && p.number == item.number && p.status.is_active())
-        {
-            record_outcome(
-                AutopilotOutcome::SkippedActivePipeline,
-                "Active pipeline already running for this item".to_owned(),
-                None,
-            );
-            return true;
-        }
         let ci_excerpt = if plan.writable_pr {
             autopilot::fetch_ci_failure_excerpt_sync(&self.agents, &self.hub, item)
         } else {
@@ -1678,6 +1693,12 @@ impl Site {
                     Some(pipeline.id),
                 );
             }
+            // Started meanwhile, here or in another window: made, so nothing to launch.
+            Err(Error::PipelineActive(why)) => record_outcome(
+                AutopilotOutcome::SkippedActivePipeline,
+                format!("Active pipeline already running for this item: {why}"),
+                None,
+            ),
             // Another window was checking the pipelines: a moment's wait, not a failure.
             Err(Error::PipelineOwnerBusy) => defer(
                 "Deferred: another Postil window was checking this repository's pipelines"
@@ -4514,6 +4535,7 @@ fn json_or_error(body: Result<Vec<u8>>) -> Reply {
                 | Error::NotAWorktree { .. }
                 | Error::ApplyConflict { .. }
                 | Error::PipelineConflict(_)
+                | Error::PipelineActive(_)
                 | Error::PipelineOwnerBusy => StatusCode::CONFLICT,
                 Error::NoSuchNote { .. }
                 | Error::NoSuchRequest

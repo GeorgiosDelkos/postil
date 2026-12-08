@@ -1151,7 +1151,7 @@ impl Runner {
         {
             let mut starting = lock(&self.starting_pipelines);
             if starting.contains(&key) {
-                return Err(Error::PipelineConflict(format!(
+                return Err(Error::PipelineActive(format!(
                     "A pipeline is already starting for #{}",
                     request.number,
                 )));
@@ -1159,7 +1159,7 @@ impl Runner {
             if let Some(existing) = lock(&self.pipelines).values().find(|p| {
                 p.kind == request.kind && p.number == request.number && p.status.is_active()
             }) {
-                return Err(Error::PipelineConflict(format!(
+                return Err(Error::PipelineActive(format!(
                     "Pipeline {} is already {} for #{}",
                     existing.id,
                     existing.status.label(),
@@ -1637,7 +1637,7 @@ impl Runner {
             // it since this one stopped holds it now.
             let key = (pipeline.kind, pipeline.number);
             if starting.contains(&key) {
-                return Err(Error::PipelineConflict(format!(
+                return Err(Error::PipelineActive(format!(
                     "A pipeline is already starting for #{}",
                     key.1
                 )));
@@ -1646,7 +1646,7 @@ impl Runner {
                 .values()
                 .find(|p| p.id != pipeline_id && (p.kind, p.number) == key && p.status.is_active())
             {
-                return Err(Error::PipelineConflict(format!(
+                return Err(Error::PipelineActive(format!(
                     "Pipeline {} is already {} for #{}",
                     other.id,
                     other.status.label(),
@@ -1842,7 +1842,7 @@ impl Runner {
         match on_disk.iter().find(|p| {
             Some(p.id.as_str()) != except && (p.kind, p.number) == key && p.status.is_active()
         }) {
-            Some(other) => Err(Error::PipelineConflict(format!(
+            Some(other) => Err(Error::PipelineActive(format!(
                 "Pipeline {} is already {} for #{}",
                 other.id,
                 other.status.label(),
@@ -3246,7 +3246,12 @@ mod tests {
                 assert!(matches!(error, Error::NoSuchPipeline { .. }), "{error}");
             } else {
                 assert!(
-                    matches!(error, Error::BadRequest(_) | Error::PipelineConflict(_)),
+                    matches!(
+                        error,
+                        Error::BadRequest(_)
+                            | Error::PipelineConflict(_)
+                            | Error::PipelineActive(_)
+                    ),
                     "{error}"
                 );
             }
@@ -3420,7 +3425,7 @@ mod tests {
 
         let error = runner.retry_pipeline("R1").unwrap_err();
         assert!(
-            matches!(&error, Error::PipelineConflict(why) if why.contains("R5")),
+            matches!(&error, Error::PipelineActive(why) if why.contains("R5")),
             "{error}"
         );
         release(held, &runner.repo.pipelines_file(), alive);

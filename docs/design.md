@@ -1240,7 +1240,10 @@ engineer turns on one by one.
   the label the engineer names, in the Easy lane. An item with a label from the ignore list is
   passed over, and so is a revision a rule has already launched for. A CI fix while the
   signed-in user cannot be read (offline, or before `gh auth login`) waits in the queue, asked
-  again at most every 5 minutes, rather than be passed over as someone else's.
+  again at most every 5 minutes, rather than be passed over as someone else's. A pull request
+  gets at most 3 CI fixes, as far back as the history goes: a fix that does not work pushes a
+  new commit whose CI fails again, and each failure would otherwise launch another fix. The
+  fourth is recorded as skipped, for the engineer to look at.
 - **The limits.** At most `maxConcurrentPipelines` (1 to 4, 2 by default) pipelines run at once
   across every repository, one per repository. A launch while one of its agents has used
   `quotaPauseThresholdPercent` (10 to 100, 80 by default) of its quota window waits too: by

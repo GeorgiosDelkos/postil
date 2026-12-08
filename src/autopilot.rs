@@ -26,6 +26,11 @@ static ENTRY_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 
 /// Version 3 added [`AutopilotOutcome::DeferredUnknownUser`], which version 2 cannot read.
 const HISTORY_VERSION: u32 = 3;
+
+/// The most CI fixes Autopilot launches for one pull request. A fix pushes, and a push that
+/// fails CI again is a new failure: without a limit, a fix that does not work would launch
+/// another fix after every push, for as long as nobody looked.
+pub(crate) const MAX_CI_FIXES: usize = 3;
 const MAX_HISTORY_ENTRIES: usize = 200;
 const MAX_PENDING_ENTRIES: usize = 16;
 const MAX_CI_EXCERPT_LINES: usize = 40;
@@ -238,6 +243,9 @@ struct HistoryState {
     entries: Vec<AutopilotEntry>,
     pending: Vec<PendingAutopilot>,
     newer_file: bool,
+    /// The history file as this process last read or wrote it: one that differs holds
+    /// another process's entries ([`AutopilotManager::merge_file`]).
+    seen: Option<crate::repo::FileStamp>,
     /// The login `gh` is signed in as, by host.
     gh_users: HashMap<String, GhUserCache>,
 }
@@ -261,6 +269,7 @@ impl std::fmt::Debug for AutopilotManager {
 
 impl AutopilotManager {
     pub(crate) fn new(file: Option<PathBuf>) -> Self {
+        let seen = file.as_deref().and_then(crate::repo::FileStamp::at);
         let (entries, newer_file) = file.as_deref().map_or((Vec::new(), false), load_history);
         Self {
             file,
@@ -269,6 +278,7 @@ impl AutopilotManager {
                 entries,
                 pending: Vec::new(),
                 newer_file,
+                seen,
                 gh_users: HashMap::new(),
             })),
         }
@@ -282,9 +292,11 @@ impl AutopilotManager {
         self.paused.store(paused, Ordering::SeqCst);
     }
 
-    /// True if `rule` has already launched (or succeeded) for this exact `(repo, kind, number, revision)`.
+    /// True if `rule` has already launched (or succeeded) for this exact `(repo, kind, number, revision)`,
+    /// in this process or another: the file's entries are read in first when it changed.
     pub(crate) fn has_launched_revision(&self, item: &HubItem, rule: AutopilotRule) -> bool {
-        let state = lock(&self.state);
+        let mut state = lock(&self.state);
+        self.merge_file(&mut state);
         state.entries.iter().any(|e| {
             e.outcome == AutopilotOutcome::Launched
                 && e.rule == rule
@@ -293,6 +305,38 @@ impl AutopilotManager {
                 && e.number == item.number
                 && e.revision == item.revision
         })
+    }
+
+    /// How many times `rule` launched for `item`'s pull request or issue, at any revision, in
+    /// this process or another (as far back as the history goes).
+    pub(crate) fn launches_for(&self, item: &HubItem, rule: AutopilotRule) -> usize {
+        let mut state = lock(&self.state);
+        self.merge_file(&mut state);
+        state
+            .entries
+            .iter()
+            .filter(|e| {
+                e.outcome == AutopilotOutcome::Launched
+                    && e.rule == rule
+                    && e.repo_path == item.repo_path
+                    && e.kind == item.kind
+                    && e.number == item.number
+            })
+            .count()
+    }
+
+    /// Why `rule` may not launch for `item` again, however new its revision: a pull request's
+    /// CI fixes stop at [`MAX_CI_FIXES`].
+    pub(crate) fn out_of_tries(&self, item: &HubItem, rule: AutopilotRule) -> Option<String> {
+        (rule == AutopilotRule::FixFailingCi && self.launches_for(item, rule) >= MAX_CI_FIXES).then(
+            || {
+                format!(
+                    "Skipped: Autopilot tried to fix CI on #{} {MAX_CI_FIXES} times already; it \
+                     is yours to look at",
+                    item.number
+                )
+            },
+        )
     }
 
     /// Appends an entry (newest first), caps to [`MAX_HISTORY_ENTRIES`], and persists to disk.
@@ -350,21 +394,37 @@ impl AutopilotManager {
                 state.newer_file = true;
                 return;
             }
-            let ours: HashSet<String> = state.entries.iter().map(|e| e.id.clone()).collect();
-            let theirs = on_disk.into_iter().filter(|e| !ours.contains(&e.id));
-            state.entries.extend(theirs);
-            // Newest first; stable, so one second's entries keep their order.
-            state
-                .entries
-                .sort_by_key(|e| std::cmp::Reverse(e.timestamp));
-            state.entries.truncate(MAX_HISTORY_ENTRIES);
+            merge_entries(&mut state.entries, on_disk);
             let stored = HistoryFile {
                 version: HISTORY_VERSION,
                 entries: state.entries.clone(),
             };
             drop(save_json_relaxed(file, &stored));
+            state.seen = crate::repo::FileStamp::at(file);
             drop(held);
         }
+    }
+
+    /// Reads in the entries another process wrote to the history file since this one last
+    /// read or wrote it, so its launches count here before this process writes anything.
+    fn merge_file(&self, state: &mut HistoryState) {
+        let Some(file) = &self.file else {
+            return;
+        };
+        if state.newer_file {
+            return;
+        }
+        let stamp = crate::repo::FileStamp::at(file);
+        if stamp.is_none() || stamp == state.seen {
+            return;
+        }
+        let (on_disk, newer) = load_history(file);
+        if newer {
+            state.newer_file = true;
+            return;
+        }
+        merge_entries(&mut state.entries, on_disk);
+        state.seen = stamp;
     }
 
     /// Enqueues a deferred Autopilot plan (deduplicated by `(repo, kind, number, revision, rule)`
@@ -843,6 +903,15 @@ fn send_native_notification(title: &str, body: &str) {
 #[cfg(not(all(target_os = "macos", not(test))))]
 fn send_native_notification(_title: &str, _body: &str) {}
 
+/// Adds to `entries` those of `on_disk` it lacks, newest first, to [`MAX_HISTORY_ENTRIES`].
+fn merge_entries(entries: &mut Vec<AutopilotEntry>, on_disk: Vec<AutopilotEntry>) {
+    let ours: HashSet<String> = entries.iter().map(|e| e.id.clone()).collect();
+    entries.extend(on_disk.into_iter().filter(|e| !ours.contains(&e.id)));
+    // Newest first; stable, so one second's entries keep their order.
+    entries.sort_by_key(|e| std::cmp::Reverse(e.timestamp));
+    entries.truncate(MAX_HISTORY_ENTRIES);
+}
+
 fn load_history(file: &Path) -> (Vec<AutopilotEntry>, bool) {
     // Older versions hold only entries this one reads. A file that does not parse as its own
     // version reads as newer than an older one: it is nothing, to be written over, as before.
@@ -1310,6 +1379,9 @@ mod tests {
         let mut second = first.clone();
         second.number = 2;
         launched(&one, &first, AutopilotOutcome::Launched);
+        // Before writing anything of its own, the second knows the first's launch.
+        assert!(two.has_launched_revision(&first, AutopilotRule::ReviewPr));
+        assert!(!two.has_launched_revision(&second, AutopilotRule::ReviewPr));
         launched(&two, &second, AutopilotOutcome::Launched);
         // The second writer read the first's launch back in, and knows it was made.
         assert!(two.has_launched_revision(&first, AutopilotRule::ReviewPr));
@@ -1400,6 +1472,33 @@ mod tests {
         );
         assert!(mgr.has_launched_revision(&pr, AutopilotRule::ReviewPr));
         assert!(!mgr.has_launched_revision(&pr, AutopilotRule::FixFailingCi));
+    }
+
+    #[test]
+    fn launches_are_counted_per_item_and_rule_across_revisions_and_processes() {
+        let dir = crate::testing::TempDir::new("autopilot-launch-count");
+        let file = dir.path().join("autopilot.json");
+        let (one, two) = (
+            AutopilotManager::new(Some(file.clone())),
+            AutopilotManager::new(Some(file)),
+        );
+        let mut pr = sample_pr("bob", &[], false);
+        let mut other = pr.clone();
+        other.number += 1;
+        for head in ["a", "b"] {
+            pr.revision = head.to_owned();
+            launched(&one, &pr, AutopilotOutcome::Launched);
+        }
+        launched(&one, &pr, AutopilotOutcome::Failed);
+        launched(&one, &other, AutopilotOutcome::Launched);
+        assert_eq!(two.launches_for(&pr, AutopilotRule::ReviewPr), 2);
+        assert_eq!(two.launches_for(&pr, AutopilotRule::FixFailingCi), 0);
+        let mut elsewhere = pr.clone();
+        elsewhere.repo_path = "/elsewhere".to_owned();
+        assert_eq!(two.launches_for(&elsewhere, AutopilotRule::ReviewPr), 0);
+        let mut issue = pr.clone();
+        issue.kind = WorkKind::Issue;
+        assert_eq!(two.launches_for(&issue, AutopilotRule::ReviewPr), 0);
     }
 
     fn plan(rule: AutopilotRule) -> AutopilotPlan {
