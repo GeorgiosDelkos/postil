@@ -7,7 +7,7 @@
 
 import { askWarning } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
-import { closeButton, el, icon } from "./dom.js";
+import { closeButton, el, icon, showToast } from "./dom.js";
 import { fileIcon, folderIcon } from "./icons.js";
 
 // `dialogEl` is the `<dialog>`. The callbacks:
@@ -15,8 +15,9 @@ import { fileIcon, folderIcon } from "./icons.js";
 // - `ask(path, target, body)` asks the question, and resolves as `add` does;
 // - `uncommitted(path, target)` resolves to the working tree's changes since the last commit
 //   (`GET api/run/uncommitted`), or null when they cannot be read;
-// - `openSend()` opens the tray's send step when `Cmd-Shift-Enter` is pressed with no draft.
-export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend }) {
+// - `openSend()` opens the tray's send step when `Cmd-Shift-Enter` is pressed with no draft;
+// - `report(text)` tells a refusal that came back once the dialog was closed (a toast).
+export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend, report = showToast }) {
   // The path, kind ("file" or "folder") and intent ("change" or "ask") of the note being
   // written, while the dialog is open.
   let writing = null;
@@ -123,7 +124,8 @@ export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend }) {
   }
 
   // Stores the note in the tray, or asks the question, and closes the dialog. A refusal is
-  // shown in the dialog, which stays open with the text.
+  // shown in the dialog, which stays open with the text; when the dialog was closed while the
+  // request ran, it is reported all the same, so the engineer does not take it as done.
   async function submit(input, why) {
     const current = writing;
     if (!current || current.saving) return;
@@ -144,8 +146,8 @@ export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend }) {
       current.saving = false;
     }
     if (failure) {
-      // The dialog may have been closed while the request ran; the text is gone with it.
       if (writing === current) fail(why, failure);
+      else report(`${asks ? "Not asked" : "Note not saved"}: ${failure}`);
       return;
     }
     if (writing === current) dialogEl.close();

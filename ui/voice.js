@@ -32,8 +32,9 @@ const NUMBER_WORDS = new Map([
 
 const TRAILING_PUNCT = /[.,!?;:"'()[\]{}]+$/;
 
-// Normalizes an utterance for command matching: lowercases, strips surrounding/sentence
-// punctuation, converts standalone number words to digits, and collapses whitespace.
+// Normalizes an utterance for command matching: lowercases, turns punctuation anywhere into a
+// space, converts standalone number words to digits, and collapses whitespace. "open app.js"
+// reads "open app js", which still finds app.js: the file search ignores spaces (ui/fuzzy.js).
 export function normalize(transcript) {
   if (typeof transcript !== "string") return "";
   const cleaned = transcript
@@ -179,21 +180,9 @@ export function command(transcript, context = {}) {
     );
   }
 
-  if (norm.startsWith("go to ")) {
-    const name = extractAfterPrefix(transcript, /^go\s+to\b[\s,.:;-]*/i)
-      .replace(TRAILING_PUNCT, "")
-      .trim();
-    if (!name) return null;
-    return (
-      blockedByDialog() ??
-      (context.projectOpen
-        ? { type: "goto", name, label: "Go to" }
-        : { type: "noop", reason: "No project open." })
-    );
-  }
-
-  if (norm.startsWith("goto ")) {
-    const name = extractAfterPrefix(transcript, /^goto\b[\s,.:;-]*/i)
+  // "Go to" or "goto": the name as said, its case and inner punctuation kept, for the index.
+  if (norm.startsWith("go to ") || norm.startsWith("goto ")) {
+    const name = extractAfterPrefix(transcript, /^go\s*to\b[\s,.:;-]*/i)
       .replace(TRAILING_PUNCT, "")
       .trim();
     if (!name) return null;

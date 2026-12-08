@@ -206,6 +206,33 @@ test("a save error keeps the dialog open with the draft and shows the reason", (
     );
   }));
 
+test("a refusal that comes back once the dialog was closed is reported, not dropped", () =>
+  withFakeDom(async () => {
+    const dialogEl = new FakeElement("dialog");
+    const reported = [];
+    let refuse;
+    let asked = 0;
+    const dialog = pathNoteDialog(dialogEl, {
+      ask: () => {
+        asked += 1;
+        return new Promise((resolve) => (refuse = resolve));
+      },
+      uncommitted: async () => null,
+      report: (text) => reported.push(text),
+    });
+
+    dialog.open("src/a.rs", "file", { intent: "ask" });
+    dialogEl.querySelector(".path-note-input").value = "Why two passes?";
+    dialogEl.querySelector(".path-note-save").click();
+    dialogEl.querySelector(".path-note-save").click();
+    assert.equal(asked, 1, "asked once while the first is on its way");
+    dialogEl.close();
+    refuse("no default agent is set");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    assert.deepEqual(reported, ["Not asked: no default agent is set"]);
+  }));
+
 // All the text under `node`, its children's in order.
 function textOf(node) {
   return [node.textContent, ...node.children.map(textOf)].join("");

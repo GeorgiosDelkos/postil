@@ -1717,6 +1717,40 @@ test("Escape stops the page asking again while the index is building", async (t)
   await page.locator("#crumbs b").filter({ hasText: "a.rs" }).waitFor();
 });
 
+test("a jump the index made wait is dropped once a dialog opened meanwhile", async (t) => {
+  const { page, asked } = await openDefinitions(t);
+  await openFile(page, "src/a.rs");
+  let opened;
+  const dialogUp = new Promise((resolve) => (opened = resolve));
+  await page.route(/api\/definitions\?/, async (route) => {
+    if (asked.length === 1) return route.fulfill({ json: { state: "building" } });
+    // The page asks again: the engineer opened Settings before the index answered.
+    await dialogUp;
+    return route.continue();
+  });
+
+  await token(page, 1, "helper").click({ modifiers: ["Meta"] });
+  const deadline = Date.now() + WAIT;
+  while (asked.length < 2) {
+    assert.ok(Date.now() < deadline, asked.join("\n"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  await page.locator("#open-settings").click();
+  await page.locator("#settings[open]").waitFor();
+  const answered = page.waitForResponse(/api\/definitions\?/);
+  opened();
+  await answered;
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+
+  await page.keyboard.press("Escape");
+  await page.locator("#settings").waitFor({ state: "hidden" });
+  await page.locator("#crumbs b").filter({ hasText: "a.rs" }).waitFor();
+  assert.equal(await page.locator("#crumbs b").filter({ hasText: "b.rs" }).count(), 0);
+  assert.equal(asked.length, 2, asked.join("\n"));
+});
+
 test("a definition written on disk is found after the window regains focus", async (t) => {
   const { page, api } = await openDefinitions(t);
   // Built before the files are written, so only the focus refresh can see them.
