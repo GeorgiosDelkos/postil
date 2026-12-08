@@ -152,8 +152,6 @@ pub(crate) struct GhIssue {
     pub(crate) created_at: String,
     #[serde(default)]
     pub(crate) updated_at: String,
-    #[serde(default)]
-    pub(crate) comments_count: usize,
 }
 
 /// Maximum bytes returned for a failed GitHub Actions check log so prompts stay bounded.
@@ -446,7 +444,7 @@ pub(crate) fn create_issue(
         "view",
         url.as_str(),
         "--json",
-        "number,title,body,url,labels,assignees,author,createdAt,updatedAt,comments",
+        "number,title,body,url,labels,assignees,author,createdAt,updatedAt",
     ];
     if let Ok(stdout) = run(program, dir, search_path, &view_args, None)
         && let Ok(raw) = serde_json::from_str::<Value>(&stdout)
@@ -470,7 +468,6 @@ pub(crate) fn create_issue(
         author: String::new(),
         created_at: String::new(),
         updated_at: String::new(),
-        comments_count: 0,
     })
 }
 
@@ -594,7 +591,7 @@ pub(crate) fn list_issues(program: &Path, dir: &Path, search_path: &OsStr) -> Re
         "--limit",
         &limit,
         "--json",
-        "number,title,body,url,labels,assignees,author,createdAt,updatedAt,comments",
+        "number,title,body,url,labels,assignees,author,createdAt,updatedAt",
     ];
     let stdout = run(program, dir, search_path, &args, None)?;
     parse_issues_json(&stdout).map_err(|message| Error::GitHub {
@@ -1699,10 +1696,6 @@ fn parse_issue_value(item: &Value) -> Option<GhIssue> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
-    let comments_count = item
-        .get("comments")
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len);
     Some(GhIssue {
         number,
         title,
@@ -1713,7 +1706,6 @@ fn parse_issue_value(item: &Value) -> Option<GhIssue> {
         author,
         created_at,
         updated_at,
-        comments_count,
     })
 }
 
@@ -2528,7 +2520,7 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
             "issue-view",
             r#"{"number":42,"title":"T","body":"B","url":"https://github.com/o/r/issues/42",
                 "labels":[{"name":"bug"}],"assignees":[{"login":"ann"}],
-                "author":{"login":"bo"},"createdAt":"c","updatedAt":"u","comments":[{},{}]}"#,
+                "author":{"login":"bo"},"createdAt":"c","updatedAt":"u"}"#,
             "",
             0,
         );
@@ -2539,10 +2531,7 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
             labels: &labels,
         };
         let issue = create_issue(&gh.program(), gh.dir(), search(), &new).unwrap();
-        assert_eq!(
-            (issue.number, issue.author.as_str(), issue.comments_count),
-            (42, "bo", 2)
-        );
+        assert_eq!((issue.number, issue.author.as_str()), (42, "bo"));
         assert_eq!(issue.assignees, ["ann"]);
         assert_eq!(
             gh.calls()[0],

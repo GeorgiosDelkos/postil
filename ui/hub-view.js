@@ -1590,14 +1590,7 @@ export function hubView({
       const desc = el("div", "hub-insp-section");
       const descHead = el("div", "hub-roster-head");
       descHead.append(el("div", "hub-subhead", "Description"));
-      const descMetaParts = [];
-      if (item.author) descMetaParts.push(`@${item.author}`);
-      if (item.commentsCount > 0) {
-        descMetaParts.push(`${item.commentsCount} comment${item.commentsCount === 1 ? "" : "s"}`);
-      }
-      if (descMetaParts.length) {
-        descHead.append(el("span", "hub-desc-meta", descMetaParts.join(" · ")));
-      }
+      if (item.author) descHead.append(el("span", "hub-desc-meta", `@${item.author}`));
       const descBody = el("div", "hub-insp-desc hub-prose");
       fillMarkdown(descBody, item.body.trim().slice(0, 12000));
       desc.append(descHead, descBody);

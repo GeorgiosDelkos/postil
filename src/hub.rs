@@ -90,8 +90,6 @@ pub(crate) struct HubItem {
     pub(crate) created_at: String,
     #[serde(default)]
     pub(crate) updated_at: String,
-    #[serde(default)]
-    pub(crate) comments_count: usize,
     // PR-specific metadata
     #[serde(default)]
     pub(crate) head_ref: Option<String>,
@@ -387,6 +385,18 @@ impl RepoSyncState {
     }
 }
 
+/// Sorts `items` highest priority score first, then P0 to P3, then the newest updated, then
+/// the highest number.
+fn sort_by_priority(items: &mut [HubItem]) {
+    items.sort_by(|a, b| {
+        b.priority_score
+            .cmp(&a.priority_score)
+            .then_with(|| a.priority.cmp(&b.priority))
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+            .then_with(|| b.number.cmp(&a.number))
+    });
+}
+
 /// How long a pull request's checks may stay pending, with nothing else about it changing,
 /// before the Hub stops holding the events shortcut off for them.
 const STALE_PENDING_SECS: u64 = 3600;
@@ -452,7 +462,9 @@ pub(crate) struct HubManager {
     /// scheduler's, Sync all, and one repository's.
     sync_slots: Arc<SyncSlots>,
     /// Held from taking a repository's items to writing them to its cache, so a write taken
-    /// from older items never lands after one taken from newer.
+    /// from older items never lands after one taken from newer. One for every repository, as
+    /// what it holds is short: the repository's handle comes from [`Self::cached_repo`], with
+    /// no `git` to run, and the write is of one snapshot.
     cache_writes: Arc<Mutex<()>>,
 }
 
@@ -789,7 +801,9 @@ impl HubManager {
                 state.events_etag.clone(),
             )
         };
-        if let Ok(repo) = Repo::open(Path::new(&to_save.0)) {
+        // The handle kept for the repository: opening one runs `git`, which every other
+        // repository's cache write would wait for.
+        if let Some(repo) = self.cached_repo(&to_save.0) {
             save_repo_cache(&repo, to_save.1, &to_save.2, to_save.3);
         }
         drop(writing);
@@ -1343,6 +1357,9 @@ impl HubManager {
             syncing: bool,
             last_synced: Option<u64>,
             error: Option<String>,
+            open_issues: usize,
+            open_prs: usize,
+            /// A selected repository's items; none for another, which shows only its counts.
             items: Vec<HubItem>,
         }
         let (gh_available, gh_scanning) = match self.agents.find_program("gh") {
@@ -1358,12 +1375,20 @@ impl HubManager {
                 .iter()
                 .map(|entry| {
                     let sync = inner.by_path.get(&entry.path);
+                    let all = sync.map_or(&[][..], |s| s.items.as_slice());
+                    let count = |kind| all.iter().filter(|i| i.kind == kind).count();
                     RepoSnapshot {
                         entry: entry.clone(),
                         syncing: sync.is_some_and(|s| s.syncing),
                         last_synced: sync.and_then(|s| s.last_synced),
                         error: sync.and_then(|s| s.error.clone()),
-                        items: sync.map_or_else(Vec::new, |s| s.items.clone()),
+                        open_issues: count(WorkKind::Issue),
+                        open_prs: count(WorkKind::PullRequest),
+                        items: if entry.selected {
+                            all.to_vec()
+                        } else {
+                            Vec::new()
+                        },
                     }
                 })
                 .collect()
@@ -1378,6 +1403,8 @@ impl HubManager {
             syncing,
             last_synced,
             error,
+            open_issues,
+            open_prs,
             items: repo_items,
         } in snapshot
         {
@@ -1395,14 +1422,6 @@ impl HubManager {
             let branch = opened.as_deref().and_then(|r| r.branch().ok());
             let memory_repo = opened.as_deref().and_then(Repo::memory_name);
             any_syncing |= syncing;
-            let open_issues = repo_items
-                .iter()
-                .filter(|i| i.kind == WorkKind::Issue)
-                .count();
-            let open_prs = repo_items
-                .iter()
-                .filter(|i| i.kind == WorkKind::PullRequest)
-                .count();
 
             repos.push(HubRepoView {
                 path: entry.path,
@@ -1418,19 +1437,10 @@ impl HubManager {
                 error,
             });
 
-            if entry.selected {
-                items.extend(repo_items);
-            }
+            items.extend(repo_items);
         }
 
-        // Sort highest priority score first, then P0..P3, then newest updated_at.
-        items.sort_by(|a, b| {
-            b.priority_score
-                .cmp(&a.priority_score)
-                .then_with(|| a.priority.cmp(&b.priority))
-                .then_with(|| b.updated_at.cmp(&a.updated_at))
-                .then_with(|| b.number.cmp(&a.number))
-        });
+        sort_by_priority(&mut items);
 
         let (events, unread_events) = {
             let inner = lock(&self.inner);
@@ -1516,7 +1526,7 @@ impl HubManager {
             }
         };
         if let Some((ts, items, etag)) = cache_to_write
-            && let Ok(repo) = Repo::open(Path::new(path))
+            && let Some(repo) = self.cached_repo(path)
         {
             save_repo_cache(&repo, ts, &items, etag);
         }
@@ -1831,7 +1841,6 @@ pub(crate) fn evaluate_issue(
         author: issue.author,
         created_at: issue.created_at,
         updated_at: issue.updated_at,
-        comments_count: issue.comments_count,
         head_ref: None,
         head_oid: None,
         base_ref: None,
@@ -1885,7 +1894,6 @@ pub(crate) fn evaluate_pr(
         author: pr.author,
         created_at: pr.created_at,
         updated_at: pr.updated_at,
-        comments_count: 0,
         head_ref: (!pr.head_ref.is_empty()).then_some(pr.head_ref),
         head_oid,
         base_ref: (!pr.base_ref.is_empty()).then_some(pr.base_ref),
@@ -2504,7 +2512,6 @@ mod tests {
             author: "alice".to_owned(),
             created_at: "2026-11-28T10:00:00Z".to_owned(),
             updated_at: "2026-11-28T11:00:00Z".to_owned(),
-            comments_count: 1,
         }
     }
 
@@ -2607,6 +2614,29 @@ mod tests {
             [("/b".to_owned(), true), (added, false)],
             "the first's list as it knew it, with its change"
         );
+    }
+
+    #[test]
+    fn the_view_counts_every_repository_s_items_and_lists_the_selected_ones() {
+        let hub = test_manager();
+        let issue = |path: &str, number: u64| {
+            evaluate_issue(path, "o/r", sample_issue(number, "t", &[]), vec![], &[])
+        };
+        let mut pr = issue("/a", 2);
+        pr.kind = WorkKind::PullRequest;
+        hub.seed_snapshot("/a", vec![issue("/a", 1), pr]);
+        hub.seed_snapshot("/b", vec![issue("/b", 3)]);
+        hub.set_selected("/b", false);
+        let view = hub.view();
+        let counts: Vec<(&str, usize, usize, bool)> = view
+            .repos
+            .iter()
+            .map(|r| (r.path.as_str(), r.open_issues, r.open_prs, r.selected))
+            .collect();
+        assert_eq!(counts, [("/a", 1, 1, true), ("/b", 1, 0, false)]);
+        let mut shown: Vec<u64> = view.items.iter().map(|i| i.number).collect();
+        shown.sort_unstable();
+        assert_eq!(shown, [1, 2], "only the selected repository's");
     }
 
     fn synced_state(last_synced: u64) -> RepoSyncState {
@@ -3805,7 +3835,6 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
             author: String::new(),
             created_at: String::new(),
             updated_at: "2026-12-01T00:00:00Z".to_owned(),
-            comments_count: 0,
         };
         let mut seeded = evaluate_issue(&fake.repo, "r", issue, Vec::new(), &[]);
         let fresh_score = seeded.priority_score;

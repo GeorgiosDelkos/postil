@@ -44,7 +44,8 @@ fn notes_are_stored_in_the_git_dir_and_survive_a_restart() {
         file.display()
     );
     let stored: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(stored["version"], 6);
+    assert_eq!(stored["version"], 7);
+    assert_eq!(stored["nextId"], 2);
     assert_eq!(stored["notes"], review["notes"]);
     assert_eq!(note["state"], serde_json::json!({ "kind": "open" }));
 
@@ -188,9 +189,10 @@ fn notes_written_into_the_file_by_hand_are_read_and_ids_continue_after_them() {
         [anchor("N5", 2, 2, "found"), anchor("N6", 1, 1, "found")]
     );
     // A version 1 file has no states or targets: its notes read as open and on lines, and
-    // the write that added N6 made it version 6.
+    // the write that added N6 made it version 7, the next id after it kept.
     let stored: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(stored["version"], 6);
+    assert_eq!(stored["version"], 7);
+    assert_eq!(stored["nextId"], 7);
     assert_eq!(
         stored["notes"][0]["state"],
         serde_json::json!({ "kind": "open" })
@@ -344,7 +346,7 @@ fn a_note_s_text_is_edited_in_place_and_a_blank_or_unknown_one_is_refused() {
 }
 
 #[test]
-fn a_deleted_note_is_gone_and_ids_above_the_highest_left_are_reused() {
+fn a_deleted_note_is_gone_and_its_id_is_never_given_again() {
     let repo = TempRepo::new("notes-delete");
     repo.write("a.txt", "x\ny\nz\n");
     let site = repo.site();
@@ -363,13 +365,16 @@ fn a_deleted_note_is_gone_and_ids_above_the_highest_left_are_reused() {
     let stored = fs::read_to_string(site.repo().unwrap().review_file()).unwrap();
     assert!(!stored.contains("\"N2\""), "{stored}");
 
-    // Once N3 is gone too, the highest left is N1: N2 is handed out again.
+    // Once N3, the highest, is gone too, the next note is N4: a page still holding N3 finds
+    // no note, not a newer one.
     delete(&site, &format!("{NOTES}?id=N3"));
     let review = post_note(&site, "a.txt", 2, 2, "again");
     assert_eq!(
         anchors(&review),
-        [anchor("N1", 1, 1, "found"), anchor("N2", 2, 2, "found")]
+        [anchor("N1", 1, 1, "found"), anchor("N4", 2, 2, "found")]
     );
+    let (status, body) = delete(&site, &format!("{NOTES}?id=N3"));
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
 
 #[test]
@@ -446,7 +451,7 @@ fn a_note_is_resolved_with_its_run_and_reopened_to_where_it_was() {
     );
     let stored: serde_json::Value =
         serde_json::from_slice(&fs::read(site.repo().unwrap().review_file()).unwrap()).unwrap();
-    assert_eq!(stored["version"], 6);
+    assert_eq!(stored["version"], 7);
 }
 
 #[test]
@@ -499,8 +504,8 @@ fn a_broken_review_file_is_reported_and_never_overwritten() {
     let cases = [
         ("{\"version\": 1, \"notes\": [", "cannot parse".to_owned()),
         (
-            r#"{"version": 7, "notes": []}"#,
-            "version 7, but this build of Postil reads versions 1 to 6".to_owned(),
+            r#"{"version": 8, "notes": []}"#,
+            "version 8, but this build of Postil reads versions 1 to 7".to_owned(),
         ),
         (r#"{"version": 0, "notes": []}"#, "version 0".to_owned()),
         (r#"{"notes": []}"#, "cannot parse".to_owned()),
@@ -898,6 +903,18 @@ fn a_file_or_folder_note_on_a_path_of_another_kind_or_none_is_refused() {
     assert!(!site.repo().unwrap().review_file().exists());
 }
 
+/// Rewrites the review file as version 6 wrote it, with no next id kept: its next note takes
+/// the highest id left plus one, a deleted note's id among them, as a file from before
+/// version 7 may already have done.
+fn as_version_6_wrote_it(site: &Site) {
+    let file = site.repo().unwrap().review_file();
+    let mut stored: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let fields = stored.as_object_mut().unwrap();
+    fields.remove("nextId");
+    fields.insert("version".to_owned(), 6.into());
+    fs::write(&file, stored.to_string()).unwrap();
+}
+
 #[test]
 fn a_new_note_that_took_a_deleted_note_s_id_is_not_marked_sent_by_the_old_run() {
     let repo = TempRepo::new("notes-reused-id");
@@ -909,6 +926,7 @@ fn a_new_note_that_took_a_deleted_note_s_id_is_not_marked_sent_by_the_old_run() 
     let prompt = "These are review notes.\n\n[N1] a.txt:1\n> one\none";
     let (status, body) = delete(&site, &format!("{NOTES}?id=N1"));
     assert_eq!(status, StatusCode::OK, "{body}");
+    as_version_6_wrote_it(&site);
     post_note(&site, "b.txt", 1, 1, "other");
 
     notes::mark_sent(&site.repo().unwrap(), &["N1".to_owned()], "R1", prompt).unwrap();
@@ -926,6 +944,7 @@ fn a_new_note_on_a_path_that_starts_the_deleted_note_s_path_is_not_marked_sent()
     let prompt = "These are review notes.\n\n[N1] a.txt:1\n> one\none";
     let (status, body) = delete(&site, &format!("{NOTES}?id=N1"));
     assert_eq!(status, StatusCode::OK, "{body}");
+    as_version_6_wrote_it(&site);
     post_note(&site, "a", 1, 1, "x");
 
     notes::mark_sent(&site.repo().unwrap(), &["N1".to_owned()], "R1", prompt).unwrap();
@@ -977,6 +996,7 @@ fn a_new_note_on_the_deleted_note_s_file_is_not_marked_sent_unless_its_lines_wer
     let prompt = "These are review notes.\n\n[N1] a.txt:1\n> one\nfix\n";
     let (status, body) = delete(&site, &format!("{NOTES}?id=N1"));
     assert_eq!(status, StatusCode::OK, "{body}");
+    as_version_6_wrote_it(&site);
     post_note(&site, "a.txt", 2, 3, "other");
 
     let mark = |prompt: &str| {

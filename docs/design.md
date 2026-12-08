@@ -352,6 +352,10 @@ As built in milestone 2 (`src/notes.rs`):
   (`mem_` and digits or capital letters, checked on every read), written only on a note that
   has one. An older file reads with none. Deleting the note leaves the memory. See
   `docs/review-assist.md`, "Postil writes memory".
+- **Version 7** adds `nextId`: the id the next note gets, above every id ever given, so a
+  deleted note's id is never given again, and a page still holding it finds no note (404)
+  rather than a newer one. An older file reads as its highest id plus one; a note written
+  into the file by hand with a higher id moves it past that note.
 - **Resolving a note** (`POST /api/notes/resolve?id=N1`) keeps the run it was sent in, so its
   dialog still shows what that run did; `POST /api/notes/reopen?id=N1` puts it back to sent in
   that run, or open when it was never sent. Only Reopen takes a note out of Resolved: a send
@@ -1635,8 +1639,8 @@ retired; the measured numbers above are the baseline to not regress.
    the window regains focus; lost notes stay in the tray, dashed and marked outdated, and are
    not drawn on code.
    Notes are deleted from the tray (× then Delete) or from the code's right-click menu, through
-   `DELETE /api/notes?id=N1`; the next note takes the highest id left plus one, so ids above
-   the highest remaining note are used again (`notes::delete`). A + on a hovered line number
+   `DELETE /api/notes?id=N1`; a deleted note's id is never given again (`nextId`, version
+   7; `notes::delete`). A + on a hovered line number
    adds a note on that line, as in GitHub's and GitLab's diff views. A note's text is edited in its dialog
    (Edit, then Save or Cmd-Enter; `PATCH /api/notes?id=N1 {body}`); its lines, snippet and
    state stay, and a run it was sent in keeps the text it got.

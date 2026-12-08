@@ -45,7 +45,9 @@
 //! a file or folder note has no `lines` or `snippet`. Version 5 added each note's `intent`
 //! (`change` or `ask`); an older file reads with every note a change. Version 6 added each
 //! note's `memory`, the id of the team memory remembered from it, written only when it has
-//! one; an older file reads with none. The next write makes an older file version 6. A path
+//! one; an older file reads with none. Version 7 added `nextId`, the id the next note gets,
+//! so a deleted note's id is never given again; an older file reads as its highest id plus
+//! one. The next write makes an older file version 7. A path
 //! in the file must be written as git writes paths
 //! (`Repo::kind`): one written another way (`./a.rs`, `src//a.rs`), which the page never sent,
 //! reads as lost.
@@ -79,7 +81,7 @@ use crate::standards;
 
 /// The format version this build writes. It reads this one and every older one; a file with
 /// a newer version is refused, not rewritten.
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 
 /// Reads the review file and places every note: a line note where its snippet is now, a file
 /// or folder note by whether its path is still there. Does not write.
@@ -370,13 +372,17 @@ fn save_note(
     let file = repo.review_file();
     let _lock = lock(&file)?;
     let mut review = Review::load(&file)?;
-    // The highest id plus one, not the count plus one: ids stay unique when someone removes
-    // a note by editing the file.
+    // The next id the file keeps, never one given before, and above the highest there: ids
+    // stay unique when someone adds a note by editing the file.
     let highest = review.notes.iter().map(|note| note.id.0).max().unwrap_or(0);
-    let id = highest.checked_add(1).ok_or_else(|| Error::InvalidReview {
+    let no_id_left = || Error::InvalidReview {
         path: file.clone(),
-        problem: format!("no note id is left after N{highest}"),
-    })?;
+        problem: format!("no note id is left after N{}", highest.max(review.next_id)),
+    };
+    let id = review
+        .next_id
+        .max(highest.checked_add(1).ok_or_else(no_id_left)?);
+    review.next_id = id.checked_add(1).ok_or_else(no_id_left)?;
 
     let CheckedNote {
         path,
@@ -432,10 +438,8 @@ impl CheckedNote {
 
 /// Deletes the note whose id is `id` (written `N1`), saves, and returns the other notes.
 ///
-/// The next note gets the highest id left plus one, so every id above the highest remaining
-/// note is free again, including ones deleted earlier; an id below it is not reused while
-/// that higher note remains. Never reusing any id would need the file to store the next id, a
-/// new field and so a new format version.
+/// Its id is not given again: the file keeps the next id ([`Review::next_id`]), so a page
+/// still holding the deleted note's id finds no note rather than a newer one.
 ///
 /// # Errors
 ///
@@ -788,6 +792,11 @@ fn parse_ids(ids: &[String]) -> Result<Vec<NoteId>> {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Review {
     version: u32,
+    /// The id the next note gets, unless a note's is as high (a hand edit): above every id
+    /// ever given, so a deleted note's id is never given again. Version 7 on; an older file
+    /// reads as the highest id plus one.
+    #[serde(rename = "nextId", default)]
+    next_id: u32,
     notes: Vec<Note>,
 }
 
@@ -1006,6 +1015,7 @@ impl Review {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(Self {
                     version: VERSION,
+                    next_id: 1,
                     notes: Vec::new(),
                 });
             }
@@ -1189,6 +1199,7 @@ impl fmt::Debug for Review {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Review")
             .field("version", &self.version)
+            .field("next_id", &self.next_id)
             .field("notes", &self.notes)
             .finish()
     }
@@ -1401,6 +1412,7 @@ mod tests {
         };
         let review = Review {
             version: VERSION,
+            next_id: 2,
             notes: vec![note],
         };
         let checked = CheckedNote {
@@ -1511,6 +1523,7 @@ mod tests {
         };
         let review = Review {
             version: VERSION,
+            next_id: 9,
             notes: vec![
                 note(1, "src/a.rs", lines(), NoteState::Open {}),
                 note(
@@ -1552,7 +1565,7 @@ mod tests {
             )
         };
         let expected = format!(
-            "{{\n  \"version\": 6,\n  \"notes\": [\n{},\n{},\n{},\n{},\n{},\n{},\n{}\n  ]\n}}\n",
+            "{{\n  \"version\": 7,\n  \"nextId\": 9,\n  \"notes\": [\n{},\n{},\n{},\n{},\n{},\n{},\n{}\n  ]\n}}\n",
             note_json(1, "src/a.rs", "lines", open, "change"),
             note_json(
                 2,
