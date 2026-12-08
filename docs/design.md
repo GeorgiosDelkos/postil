@@ -1200,126 +1200,157 @@ engineer monitors, ranked by priority, each with the lane its work would take
 engineer turns on one by one.
 
 - **What is monitored** is `<config dir>/hub.json`: each repository's path and whether it is
-  selected. A second Postil writes it too: a change is made, under the file's lock, to the
-  list as the file holds it, so neither drops a repository the other added, nor brings back
-  one it removed. Each also picks up the other's change before it syncs, when it shows the
-  Hub, and before it saves events: a repository the other removed stops syncing, and its
-  events go rather than be written back; one it added shows with its cached items, and the
-  page is told. A cache taken since the repository was added makes its next sync raise the
-  events since; an older one (a repository added again) is shown but makes that sync a
-  first, with none. A created issue selects its repository under the file's lock when the
-  other window unselected it meanwhile. A change
-  whose lock waited too long (2 s) is saved all the same, and the next one reads the file
-  again first. A file a newer Postil wrote is neither read nor written, and the Hub says that
-  changes to the list last only until the window closes. One that cannot be parsed (its bytes
-  are copied beside it) is read as empty at start, as every Postil file is, but while a
-  Postil runs it keeps the list it holds and writes it whole at its next change. A
-  repository's last snapshot of its items is kept in
-  `<git dir>/postil/hub-cache.json` with the time it was taken and the events check's `ETag`,
-  so the Hub shows something at once after a restart; one an older Postil wrote is let go,
-  and the sync that replaces it, as a repository's first, makes no events. Events (a new issue, a pull request whose
-  checks failed or recovered, one approved, merged or closed) are kept in
-  `<config dir>/hub-events.json`, the newest 200, with what was read; a start numbers new ones
-  on from the highest kept, so no id repeats one stored. Each Postil makes its
-  own events from its own syncs, and the last to save is what the next start reads.
+  selected. Only a selected repository has its items listed and is synced on the interval; an
+  unselected one shows its counts and is synced only by Sync all. Creating an issue from the
+  Hub selects its repository if it is not.
+- **Two windows share `hub.json`.** Every change is made under the file's lock (`hub.lock`,
+  waited on for at most 2 s) to the list as the file holds it, so neither window loses the
+  other's additions or brings back its removals. A change whose lock waited too long is saved
+  all the same, and the next one reads the file again first. Each window also reads the file
+  again before a sync, when the Hub is shown, and before it saves events:
+  - a repository the other removed stops syncing, and its events are dropped rather than
+    written back;
+  - one the other added shows with its cached items, and the page is told. Its next sync
+    raises the events since that cache only if the cache was taken after the repository was
+    added; an older one (a repository added again) makes that sync a first, with none.
+
+  Creating an issue takes the file's lock only when it must select the repository, and reads
+  the list again under it if the other window unselected it meanwhile. A file a newer Postil
+  wrote is neither read nor written, and the Hub says that changes to the list last only until
+  the window closes. One that cannot be parsed (its bytes are copied beside it) is read as
+  empty at start, as every Postil file is; while a Postil runs, it keeps the list it holds and
+  writes it whole at its next change.
+- **What is kept.** A repository's last snapshot of its items is kept in
+  `<git dir>/postil/hub-cache.json` (version 3), with the time it was taken and the events
+  check's `ETag`, so the Hub shows something at once after a restart. One an older Postil
+  wrote is let go, and the sync that replaces it, as a first sync, makes no events. Events are
+  kept in `<config dir>/hub-events.json`, the newest 200, with what was read: an issue opened,
+  updated or closed; a pull request opened, pushed to, marked ready for review, conflicting,
+  approved, with changes requested, whose checks failed or recovered, merged or closed. A start
+  numbers new ones on from the highest kept, so no id repeats one stored. Each window makes
+  its own events from its own syncs, and the last to save is what the next start reads.
 - **The sync** runs on a scheduler thread of its own, at the interval the settings give
   (`autopilot.syncIntervalSecs`, 30 to 3600 s, 120 by default), four repositories at a time,
-  counted across the scheduler's syncs, Sync all and one repository's Sync together.
-  It sleeps exactly until the next repository is due, and wakes early when one is added, a
-  sync is asked for, or the settings change; a wake that comes while it works is kept for its
-  next wait, never lost. Its first sync waits 3 seconds from the start, for the app and the
-  login shell's `PATH` to settle, and a wake from before it started does not cut that short. Each sync first asks GitHub for the repository's events with the
-  `ETag` it has (`gh api -i`); a `304 Not Modified` skips the issue and pull request lists.
-  That shortcut is taken only within 15 minutes of the last full fetch, and never while a pull
-  request's checks are pending or its mergeability is unknown, which change without an event.
-  A draft marked ready for review is not in the events feed either, but drafts can stay drafts
-  for weeks, which would end the shortcut for good: it is seen at the next full fetch, within
-  15 minutes, and its review waits until then. The check goes to the host the repository's
-  items were found on (`--hostname`, which `gh api` needs for GitHub Enterprise, and so does
-  the signed-in user that the CI-fix rule asks for), the newest item's should they name two; a
-  repository with no item yet has no check, only full fetches. Checks that wait only on a
-  deployment's approval, which can take days, are left to the next full fetch as drafts are,
-  and so are checks still pending on a pull request untouched for an hour (a run queued for
-  a runner that is offline). "Untouched" is by GitHub's `updatedAt`, which a check's run does
-  not move, so a run longer than an hour after the last push, or a clock an hour or more
-  ahead, counts too: the cost is a failure seen at the next full fetch (15 minutes) rather
-  than at once, never one missed.
-  Each list asks for the newest 101 open issues and the newest 101 open pull requests: a list
-  of 101 is taken as cut short, and an older one past its end is neither closed nor opened by
-  it, while a repository with exactly 100 has a whole list, and the one that closes is closed.
-  A cache written by an older Postil, whose lists held 100, is let go, so the first sync after
-  the upgrade, as any first sync, makes no events. An issue
-  created here and not listed yet does not count toward a list's length.
+  counted across the scheduler's syncs, Sync all and the sync a newly added repository starts.
+  It sleeps until the next repository is due; while a sync runs it looks again every 5
+  seconds, and while Autopilot's plans wait, every 30 seconds at most. It wakes early when a
+  repository is added or selected, the settings are saved, a plan is queued, or Autopilot is
+  resumed; a wake that comes while it works is kept for its next wait, never lost. Its first
+  sync waits 3 seconds from the start, for the app and the login shell's `PATH` to settle, and
+  a wake from before it started does not cut that short.
+- **The `ETag` shortcut.** Each of the scheduler's syncs first asks GitHub for the
+  repository's events with the `ETag` it has (`gh api -i`); a `304 Not Modified` skips the
+  issue and pull request lists. It is not taken:
+  - by Sync all or the sync an add starts, which always fetch in full;
+  - with no full fetch in the last 15 minutes, or none since the start;
+  - while a pull request's checks are pending or its mergeability is unknown, which change
+    without an event. Checks that wait only on a deployment's approval (which can take days)
+    do not count, nor do checks still pending on a pull request untouched for an hour (a run
+    queued for a runner that is offline). "Untouched" is by GitHub's `updatedAt`, which a
+    check's run does not move, so a run longer than an hour after the last push, or a clock an
+    hour or more ahead, counts too: a failure is then seen at the next full fetch rather than
+    at once, never missed.
+
+  A draft marked ready for review is not in the events feed either, but drafts can stay
+  drafts for weeks, which would end the shortcut for good: it is seen at the next full fetch,
+  within 15 minutes, and its review waits until then. The check goes to the host the
+  repository's items were found on (`--hostname`, which `gh api` needs for GitHub Enterprise,
+  as does the signed-in user that the CI-fix rule asks for), the newest item's should they
+  name two; a repository with no item yet has no check, only full fetches.
+- **The lists.** Each asks for the newest 101 open issues and the newest 101 open pull
+  requests. A list of 101 is taken as cut short: an older item past its end is neither closed
+  nor opened by it. A repository with exactly 100 has a whole list, and an item that leaves it
+  is closed. An issue created here and not listed yet does not count toward a list's length.
   A failed sync keeps the last snapshot, says why, and waits 2, 4, 8, then 15 minutes before
-  the next try. A clock moved back counts the repository as due rather than stalling it. An
-  issue created from the Hub raises no event, as the engineer made it, so no Autopilot rule
-  takes it up. It shows at once, and is kept in the list until a full fetch lists
-  it, or for 5 minutes: a sync already under way, or GitHub's list lagging behind, would drop
-  it otherwise (a clock set back since it was made ends that wait). Left out past that, it is
-  taken as closed. A repository removed after it was picked for a sync is not synced.
+  the next try. A clock moved back counts the repository as due rather than stalling it. A
+  repository removed after it was picked for a sync is not synced.
+- **Issues created from the Hub** raise no event, as the engineer made them, so no Autopilot
+  rule takes them up. One shows at once, and is kept in the list until a full fetch lists it,
+  or for 5 minutes: a sync already under way, or GitHub's list lagging behind, would drop it
+  otherwise (a clock set back since it was made ends that wait). Left out past that, it is
+  taken as closed.
+- **Ranking with team memory.** With triage (`lanes.autoTriage`) and team memory on, each new
+  or changed item is ranked with what `hippius-mem` recalls for it (3 memories, four items at a
+  time). A repository's first sync asks only for its 15 highest-scoring items, and a failed
+  recall leaves the rest to the next sync.
 - **A new snapshot** is compared with the last one, item by item, and the differences become
   events. The first sync of a repository makes none: everything would be new. Nor does the
   first after it is added again: its last snapshot shows at once, but what changed while it
-  was not monitored is not news. A pull
-  request's checks fail or recover when they settle: a run under way keeps the state they last
-  settled on, so a push that runs them again is no recovery, and a failure at a new commit is
-  a failure again. A check still queued or requested counts as running, so one that fails
-  while others run fails with them once they end, and the fix sees every failure. A check
-  waiting on a deployment's approval does not hold a failure back. One queued for a runner
-  that never comes (offline) does, until it is cancelled or runs. While another job of the
-  failed check's workflow run waits, `gh` gives no log for that run, so a fix may start with
-  no excerpt and reads the failure from the checks alone. A run
-  cancelled (most often for a newer push) or awaiting a maintainer's approval fails nothing. A
-  pull request first seen with its checks failing is opened and failing. A pull request
-  whose checks failed has its failed Actions log fetched in the background, its last 40
-  non-blank lines (at most 2400 bytes) kept with the item for the agent that fixes it.
+  was not monitored is not news. A pull request's checks fail or recover when they settle: a
+  run under way keeps the state they last settled on, so a push that runs them again is no
+  recovery, and a failure at a new commit is a failure again. A check still queued or
+  requested counts as running, so one that fails while others run fails with them once they
+  end, and the fix sees every failure. A check waiting on a deployment's approval does not
+  hold a failure back; one queued for a runner that never comes (offline) does, until it is
+  cancelled or runs. A run cancelled (most often for a newer push) or awaiting a maintainer's
+  approval fails nothing. A pull request first seen with its checks failing is opened and
+  failing.
+- **CI logs.** When a pull request's checks fail, the log of its first failing check that
+  links to a GitHub Actions run is fetched in the background, its last 40 non-blank lines (at
+  most 2400 bytes) kept with the item. Third-party statuses have no log. While another job of
+  that workflow run waits, `gh` gives no log for the run, so a fix may start with no excerpt.
+  An Autopilot CI fix with no log kept fetches it as it launches, waiting for `gh` (45 s at
+  most, or 50 s for a fetch already under way); closing the window waits for that launch.
 - **What a CI fix is told.** A run that pushes to a pull request whose checks fail (one
   Autopilot starts, the Hub's Fix Failing CI, or any writable PR run) is given the failing
   job's log when the Hub has one for the commit the run starts from, else the failing checks,
   at most 30, each with its state and link; nothing once no check fails, so a job run again
   that passed sends no old log. The server makes it from the Hub's item; a start request
   cannot send it. Kept with the pipeline (`ciContext`) apart from the engineer's
-  instructions, it is fenced as data in the planner's and the implementer's prompts under a
-  heading of its own, never as the engineer's words, and approving or revising the plan
-  leaves it as it was. An older Postil that rewrites the pipelines file drops it.
-- **The rules** (Settings, "Proactive Hub & Autopilot"), all off by default: review a pull
-  request that is opened or updated and not a draft, read-only; plan a P0 or P1 issue, in the
-  Hard lane, stopping at its Plan Gate for the engineer; fix the failing CI of a pull request
-  the signed-in `gh` user wrote, the only rule that pushes; and implement an issue that carries
-  the label the engineer names, in the Easy lane. An item with a label from the ignore list is
-  passed over, and so is a revision a rule has already launched for. A CI fix while the
-  signed-in user cannot be read (offline, or before `gh auth login`) waits in the queue, asked
-  again at most every 5 minutes, rather than be passed over as someone else's. A pull request
-  gets at most 3 CI fixes, as far back as the history goes: a fix that does not work pushes a
-  new commit whose CI fails again, and each failure would otherwise launch another fix. The
-  fourth is recorded as skipped, for the engineer to look at. The history keeps the newest
-  200 entries of every repository together, so on a busy Hub a pull request's fixes can fall
-  out of it, and its count starts again.
+  instructions, it is fenced as data in the planner's, the implementer's and the reviewers'
+  prompts under a heading of its own, never as the engineer's words, and approving or
+  revising the plan leaves it as it was. An older Postil that rewrites the pipelines file
+  drops it.
+- **The rules** (Settings, "Proactive Hub & Autopilot") sit behind a master switch, Autopilot
+  on, which is off by default, as is each rule. Rules act only on events:
+  - review a pull request when it is opened, pushed to or marked ready, and is not a draft,
+    read-only, in the Easy or Middle lane as the Hub recommends;
+  - plan a P0 or P1 issue when it is opened, in the Hard lane, stopping at its Plan Gate for
+    the engineer;
+  - implement an issue opened with the label the engineer names, when the Hub recommends the
+    Easy lane; this rule wins over planning;
+  - fix the failing CI of a pull request the signed-in `gh` user wrote, the only rule that
+    pushes.
+
+  An issue labelled after it was opened is not picked up. An item with a label from the ignore
+  list is passed over, and so is a revision a rule has already launched for. A CI fix while
+  the signed-in user cannot be read (offline, or before `gh auth login`) waits in the queue,
+  asked again at most every 5 minutes, rather than be passed over as someone else's. A pull
+  request gets at most 3 CI fixes, as far back as the history goes: a fix that does not work
+  pushes a new commit whose CI fails again, and each failure would otherwise launch another
+  fix. The fourth is recorded as skipped, for the engineer to look at. The history keeps the
+  newest 200 entries of every repository together, so on a busy Hub a pull request's fixes can
+  fall out of it, and its count starts again.
 - **The limits.** At most `maxConcurrentPipelines` (1 to 4, 2 by default) pipelines run at once
   across every repository, one per repository. Every pipeline under way counts, the
   engineer's own included, and so does one stopped at its Plan Gate: it holds its worktree
   until the engineer answers, and plans waiting there do not pile up faster than they are
-  read. A launch while one of its agents has used
-  `quotaPauseThresholdPercent` (10 to 100, 80 by default) of its quota window waits too: by
-  the last reading the page's polls left, which counts only when under 15 minutes old and only
-  for windows that have not reset since, so a page hidden for hours neither holds Autopilot back
-  nor lets it past a limit on old numbers. A launch that waits is queued, at most 16 (a 17th
-  drops the oldest, which the history records), and tried again every 30 seconds while any
-  waits. One is dropped once its repository is no longer monitored, its item is gone (closed, merged),
-  carries a label from the ignore list, or no longer calls for it: a review once the PR has a
-  new commit (which plans its own) or is a draft again, a CI fix once the commit changed or the
-  checks pass, an issue's plan once the rule no longer picks the issue. A comment or a label
-  alone drops nothing, as no new event would plan the work again. Autopilot can be paused from
-  the Hub; the sync goes on, and the queue waits until it is resumed. The Hub's Autopilot button
-  counts the launches active and waiting, and while any wait, Autopilot is not paused and the
-  window is shown, the page looks again every 10 seconds (less often after failed reads, to 15),
-  so one that starts shows without a reload. A plan that waits wakes
-  the scheduler, as does resuming, so it is tried again on the scheduler's thread, within 30
-  seconds rather than after a whole sync interval; the request that resumes never waits for
-  a launch under way. Once the window closes, nothing more is launched, and a sync that
-  ends then neither fetches CI logs nor notifies. The queue and the pause are the window's own, in memory: a
-  restart starts unpaused, with nothing queued, and what waited is planned again only by a new
-  event for its item.
+  read. A launch while one of its agents has used `quotaPauseThresholdPercent` (10 to 100, 80
+  by default) of its quota window waits too: by the last reading the page's polls left, which
+  counts only when under 15 minutes old and only for windows that have not reset since, so a
+  page hidden for hours neither holds Autopilot back nor lets it past a limit on old numbers.
+- **The queue.** A launch that waits is queued, at most 16 (a 17th drops the oldest, which the
+  history records), and tried again on the scheduler's thread every 30 seconds while any wait.
+  One is dropped once:
+  - its repository is no longer monitored, or its item is gone (closed, merged) or carries a
+    label from the ignore list;
+  - its rule was turned off;
+  - its item no longer calls for it: a review once the PR has a new commit (which plans its
+    own) or is a draft again, a CI fix once the commit changed or the checks pass, an issue's
+    plan once the rule no longer picks the issue (its label or priority changed).
+
+  A change that only moves the item's revision (a comment, an unrelated label) drops nothing,
+  as no new event would plan the work again. Autopilot can be paused from the Hub; the sync
+  goes on. Plans already queued wait until it resumes, but events that come while it is
+  paused, or off, are not acted on, then or later. Resuming wakes the scheduler, and the
+  request that resumes never waits for a launch under way. Once the window closes, nothing
+  more is launched, and a sync that ends then neither fetches CI logs nor notifies. The queue
+  and the pause are the window's own, in memory: a restart starts unpaused, with nothing
+  queued, and what waited is planned again only by a new event for its item.
+- **On the page.** The Hub's Autopilot button counts the pipelines running in this window (the
+  engineer's own too, as the limit does) and the launches waiting. While any wait, Autopilot is
+  not paused and the window is shown, the page looks again every 10 seconds (less often after
+  failed reads, to 15), so one that starts shows without a reload.
 - **Where its pipelines run.** In the open project when the item is in it, else in a project
   kept in the background: opened without a window of its own, with no symbol index. A project
   the engineer switches away from during a run, choosing to keep it running, goes there too
