@@ -5,7 +5,8 @@
 //! engineer adds others in the settings (`settings.rs`, `CustomAgent`).
 //!
 //! An agent is installed when its program is found on the search path. That path is the
-//! login shell's `PATH` followed by this process's: an app started from the Dock or Finder
+//! login shell's `PATH` followed by this process's, then `/opt/homebrew/bin` and
+//! `/usr/local/bin`, absolute folders only: an app started from the Dock or Finder
 //! gets launchd's short `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`), which leaves out
 //! `~/.local/bin`, Homebrew, nvm and the other places agents are installed, so the login
 //! shell is asked for the `PATH` a terminal would have.
@@ -260,13 +261,19 @@ pub(crate) fn search_path() -> OsString {
     // Finder/Dock if the login shell timed out or failed to print PATH.
     let fallback = Some(OsString::from("/opt/homebrew/bin:/usr/local/bin"));
     let parts = [login, own, fallback];
+    joined_absolute(parts.iter().flatten())
+}
+
+/// The folders of `paths`, each once and in order, leaving out every entry that is not an
+/// absolute path. An empty entry (a `PATH` ending in `:`) or a relative one (`./bin`,
+/// `node_modules/.bin`) means the current folder, which for an agent is the worktree: a program
+/// committed to the repository would run in place of `node` or `git`.
+fn joined_absolute<'a>(paths: impl Iterator<Item = &'a OsString>) -> OsString {
     let mut seen = HashSet::new();
     std::env::join_paths(
-        parts
-            .iter()
-            .flatten()
-            .flat_map(|path| std::env::split_paths(path))
-            .filter(|dir| seen.insert(dir.clone())),
+        paths
+            .flat_map(std::env::split_paths)
+            .filter(|dir| dir.is_absolute() && seen.insert(dir.clone())),
     )
     .expect("split_paths never yields a part holding `:`, the one thing join_paths refuses")
 }
@@ -330,6 +337,11 @@ fn login_shell_path(shell: &Path, timeout: Duration) -> Option<OsString> {
 /// gone, which is fine. Run as a command because signalling a group from Rust needs `libc`
 /// and `unsafe`.
 pub(crate) fn kill_group(leader: u32) {
+    // `-0` is this process's own group and `-1` every process the user owns: no child of ours
+    // has either id.
+    if leader <= 1 {
+        return;
+    }
     let killed = Command::new("/bin/kill")
         .args(["-KILL", "--", &format!("-{leader}")])
         .stdin(Stdio::null())
@@ -403,6 +415,19 @@ mod tests {
         fs::write(&path, text).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
         path
+    }
+
+    #[test]
+    fn an_agent_s_path_keeps_absolute_folders_once_and_in_order() {
+        let paths = [
+            OsString::from("/b:/a::./bin:node_modules/.bin"),
+            OsString::from("/a:/c:"),
+        ];
+        assert_eq!(joined_absolute(paths.iter()), OsString::from("/b:/a:/c"));
+        assert_eq!(
+            joined_absolute([OsString::from(":")].iter()),
+            OsString::new()
+        );
     }
 
     #[test]

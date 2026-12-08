@@ -736,6 +736,13 @@ impl Process {
             // The agent starts programs of its own by name (`npx` runs `node`), so it gets the
             // path its program was found on.
             .env("PATH", launch.search_path)
+            // Its git works in the worktree it starts in: these, inherited from a terminal a
+            // script or a hook left them set in, would point it at another repository or
+            // index, as for Postil's own git (`repo::git_command`).
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_COMMON_DIR")
+            .env_remove("GIT_INDEX_FILE")
             // Its own process group, so dropping the agent ends what it started too
             // (`npx` leaves `node` running).
             .process_group(0)

@@ -14,4 +14,8 @@ exclude_re = [
     # Equivalent: the highlight time budget is crossed at `>` and at `>=` alike, as the clock
     # never reads exactly the budget at a check.
     '^src/highlight\.rs:\d+:\d+: replace > with >= in Highlighter::lines_within$',
+    # Not to be run: the guard that keeps `kill -KILL -- -0` (this process's group) and `-1`
+    # (every process the user owns) from being sent. A test of it, or a mutant of it reached by
+    # one, would end the test run or the user's session. No caller passes 0 or 1.
+    '^src/agents\.rs:\d+:\d+: .* in kill_group$',
 ]
