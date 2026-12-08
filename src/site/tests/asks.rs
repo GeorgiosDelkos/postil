@@ -319,6 +319,28 @@ fn an_ask_refused_at_the_cap_or_with_no_commit_saves_no_note() {
     assert_eq!(get_json(&site, NOTES)["notes"], serde_json::json!([]));
 }
 
+/// Saved, and then its run's log cannot be begun: no run holds the ask, so it goes, and the
+/// next run, which takes that number, is not shown as its answer.
+#[test]
+fn an_ask_whose_run_cannot_be_logged_saves_no_note() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = TempRepo::new("ask-no-log");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "plain");
+    ask(&site, "First?");
+    wait_for(&site, &nudges, "ended");
+    let runs = site.repo().unwrap().runs_dir();
+    fs::set_permissions(&runs, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let (status, body) = post(&site, ASK, &ask_lines(&site, "a.txt", 1, 1, "Second?"));
+
+    fs::set_permissions(&runs, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!status.is_success(), "{status}: {body}");
+    let notes = get_json(&site, NOTES)["notes"].clone();
+    assert_eq!(notes.as_array().unwrap().len(), 1, "{notes}");
+    assert_eq!(notes[0]["body"], "First?", "{notes}");
+}
+
 #[test]
 fn a_bad_ask_is_refused_with_the_note_s_reason_and_saves_nothing() {
     let repo = TempRepo::new("ask-bad");

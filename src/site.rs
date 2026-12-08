@@ -4676,6 +4676,8 @@ fn parse_body<T: DeserializeOwned>(body: &[u8], error: fn(String) -> Error) -> R
 /// decision, not a silent 500.
 fn status_of(error: &Error) -> StatusCode {
     match error {
+        // As the record's own failure: a lock another window held, a disk that is full.
+        Error::AppliedNotRecorded { source, .. } => status_of(source),
         // A file of the repository: by why it could not be read.
         Error::Read { source, .. } => match source.kind() {
             std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
