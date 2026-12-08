@@ -2791,15 +2791,20 @@ mod tests {
     fn a_window_follows_the_other_s_changes_to_the_list() {
         let dir = crate::testing::TempDir::new("hub-follow-file");
         let file = dir.path().join("hub.json");
-        let manager = || {
+        let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        // The second window's: the first's own syncs tell its page, not this one's.
+        let manager = |told: Arc<std::sync::atomic::AtomicUsize>| {
             let scanner = || crate::agents::Scanner::new(std::ffi::OsString::new);
             HubManager::new(
                 Some(file.clone()),
                 scanner(),
                 crate::memory::Memory::new(scanner()),
-                Arc::new(|| {}),
+                Arc::new(move || {
+                    told.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }),
             )
         };
+        let told_count = || told.load(std::sync::atomic::Ordering::SeqCst);
         save_json_relaxed(
             &file,
             &HubFile {
@@ -2818,7 +2823,7 @@ mod tests {
         let added = repo.root().to_string_lossy().into_owned();
         let cached = evaluate_issue(&added, "o/r", sample_issue(5, "t", &[]), vec![], &[]);
         save_repo_cache(&repo, 7, std::slice::from_ref(&cached), None);
-        let (one, two) = (manager(), manager());
+        let (one, two) = (manager(Arc::default()), manager(Arc::clone(&told)));
         let mut seq = 0;
         let from_b = events::diff_items(
             &[],
@@ -2832,10 +2837,18 @@ mod tests {
             1,
             &mut seq,
         );
-        lock(&two.inner).events.push_many(from_b);
+        {
+            let mut inner = lock(&two.inner);
+            inner.events.push_many(from_b);
+            inner.events.save(&dir.path().join("hub-events.json"));
+        }
 
         one.add_repo(&root, false).unwrap();
+        let before = told_count();
         let view = two.view();
+        assert_eq!(told_count(), before + 1, "the page is told of the change");
+        two.view();
+        assert_eq!(told_count(), before + 1, "and only of a change");
         assert_eq!(view.repos.len(), 2);
         assert_eq!(view.items.len(), 1, "its cached items show at once");
         let trusted = |hub: &HubManager| {
@@ -2846,34 +2859,6 @@ mod tests {
         // Its cache is from before it was added (an old one, of a repository added again):
         // shown, but its first sync here raises no events for all since.
         assert_eq!(trusted(&two), (false, Some(7), 1));
-        // One taken since it was added is trusted; and a sync that started from nothing
-        // meanwhile is given it, as it reads what it started from only once it ends.
-        let later = lock(&two.inner)
-            .repos
-            .iter()
-            .find(|r| r.path == added)
-            .unwrap()
-            .added_at;
-        save_repo_cache(&repo, later, std::slice::from_ref(&cached), None);
-        lock(&two.inner)
-            .by_path
-            .insert(added.clone(), RepoSyncState::default());
-        two.hydrate(vec![added.clone()]);
-        assert_eq!(trusted(&two), (true, Some(later), 1));
-        // State a sync already set is left as it is.
-        lock(&two.inner)
-            .by_path
-            .get_mut(&added)
-            .unwrap()
-            .items
-            .clear();
-        lock(&two.inner)
-            .by_path
-            .get_mut(&added)
-            .unwrap()
-            .last_synced = Some(1);
-        two.hydrate(vec![added.clone()]);
-        assert_eq!(trusted(&two), (true, Some(1), 0));
 
         one.remove_repo("/b");
         let view = two.view();
@@ -2933,6 +2918,60 @@ mod tests {
         inner.newer_file = false;
         third.save_locked(&mut inner, None);
         assert_eq!(inner.seen, None);
+    }
+
+    /// A repository the other window added is shown with its cache; the cache is trusted (its
+    /// first sync here raises the events since) only when taken since it was listed. A sync that
+    /// started from nothing is given it; state a sync already set, any of it, is left alone.
+    #[test]
+    fn hydrate_trusts_only_a_cache_taken_since_the_repository_was_listed() {
+        let dir = crate::testing::TempDir::new("hub-hydrate");
+        let repo = Repo::init(dir.path()).unwrap();
+        let path = repo.root().to_string_lossy().into_owned();
+        let hub = test_manager();
+        lock(&hub.inner).repos.push(MonitoredRepo {
+            path: path.clone(),
+            selected: true,
+            added_at: 100,
+        });
+        let cached = evaluate_issue(&path, "o/r", sample_issue(5, "t", &[]), vec![], &[]);
+        let state = |items: Vec<HubItem>, last_synced, has_synced_once| RepoSyncState {
+            items,
+            last_synced,
+            has_synced_once,
+            ..RepoSyncState::default()
+        };
+        let hydrated = |ts: u64, before: Option<RepoSyncState>| {
+            save_repo_cache(&repo, ts, std::slice::from_ref(&cached), None);
+            let mut inner = lock(&hub.inner);
+            inner.by_path.remove(&path);
+            if let Some(before) = before {
+                inner.by_path.insert(path.clone(), before);
+            }
+            drop(inner);
+            hub.hydrate(vec![path.clone(), "/not-listed".to_owned()]);
+            let inner = lock(&hub.inner);
+            assert!(!inner.repo_cache.contains_key("/not-listed"));
+            let s = &inner.by_path[&path];
+            (s.has_synced_once, s.last_synced, s.items.len())
+        };
+        assert_eq!(hydrated(50, None), (false, Some(50), 1), "from before");
+        assert_eq!(hydrated(150, None), (true, Some(150), 1), "since");
+        let started = Some(RepoSyncState::default());
+        assert_eq!(
+            hydrated(150, started),
+            (true, Some(150), 1),
+            "a sync under way"
+        );
+        let mut other = cached.clone();
+        other.number = 6;
+        for (before, after) in [
+            (state(Vec::new(), None, true), (true, None, 0)),
+            (state(Vec::new(), Some(1), false), (false, Some(1), 0)),
+            (state(vec![other], None, false), (false, None, 1)),
+        ] {
+            assert_eq!(hydrated(150, Some(before)), after);
+        }
     }
 
     #[test]
@@ -3955,6 +3994,26 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
         assert!(matches!(kept, Kept::LockFirst));
         assert!(!lock(&fake.hub.inner).repos[0].selected);
         assert_eq!(fs::read(&file).unwrap(), before);
+        // Kept again, it replaces its own earlier copy, and only that: another issue, and a
+        // pull request of the same number, stay.
+        let mut other = item.clone();
+        other.number = 10;
+        let mut pr = item.clone();
+        pr.kind = WorkKind::PullRequest;
+        lock(&fake.hub.inner)
+            .by_path
+            .get_mut(&fake.repo)
+            .unwrap()
+            .items
+            .extend([other, pr]);
+        fake.hub.keep_created(&fake.repo, &item, true, None);
+        let mut kept: Vec<(bool, u64)> = lock(&fake.hub.inner).by_path[&fake.repo]
+            .items
+            .iter()
+            .map(|it| (it.kind == WorkKind::PullRequest, it.number))
+            .collect();
+        kept.sort_unstable();
+        assert_eq!(kept, [(false, 9), (false, 10), (true, 9)]);
     }
 
     #[test]
@@ -4154,6 +4213,19 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
             fake.events.try_recv().is_err(),
             "a first sync raises no events"
         );
+    }
+
+    /// Sync all syncs every monitored repository, a selected one or not, now.
+    #[test]
+    fn sync_all_syncs_every_monitored_repository() {
+        let fake = Fake::new("hub-sync-all");
+        fake.answer("issues", &issues(&[1]), "", 0);
+        fake.answer("prs", "[]", "", 0);
+        monitor(&fake);
+        assert!(!lock(&fake.hub.inner).repos[0].selected);
+        fake.hub.sync_all(false);
+        synced(&fake);
+        assert!(fake.hub.find_item(&fake.repo, WorkKind::Issue, 1).is_some());
     }
 
     #[test]
