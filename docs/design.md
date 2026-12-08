@@ -371,13 +371,17 @@ As built in milestone 2 (`src/notes.rs`):
   tells a same-length edit apart within a volume's 1 or 2 s times: the review file is
   replaced by a rename). Otherwise each request reads the file and places every note. A
   snippet taken from the diff of a file with CRLF endings is stored without its `\r`s, as
-  the file's lines are read. Only a change (add, delete, resolve, reopen, marking sent) writes the file, with every
-  note at its current place; reading never writes, so the refresh on focus cannot overwrite a
-  hand edit. A file that does not parse, has another version, or repeats an id is reported
-  with its path and never overwritten.
-- An add holds an exclusive lock on `<git dir>/postil/review.lock` from its read to its rename,
-  so two app windows on one working tree keep each other's notes. A script that edits
-  `review.json` without that lock can lose an edit made during an add.
+  the file's lines are read, except the `\r` a file's last line with no newline ends with,
+  which that line keeps. A note's path cannot hold a line break: the prompt names its place
+  on one line. A note's text is at most 64 KiB, as added or edited: every read of the notes
+  and every prompt carries it. Only a change (add, edit, delete, resolve, reopen, remember, marking sent)
+  writes the file, with every note at its current place; reading never writes, so the refresh
+  on focus cannot overwrite a hand edit. A file that does not parse, is of a version newer
+  than this build reads (it reads 1 to 6), or repeats an id is reported with its path and
+  never overwritten. A note id is `N` and a number with no leading zero.
+- Every change holds an exclusive lock on `<git dir>/postil/review.lock` from its read to its
+  rename, so two app windows on one working tree keep each other's notes. A script that edits
+  `review.json` without that lock can lose an edit made during any change.
 
 ### Working with the repository
 

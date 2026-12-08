@@ -41,6 +41,36 @@ pub(crate) struct Upstream {
     pub(crate) branch: String,
 }
 
+/// What tells one version of a file from another: its time, length and inode. Time and
+/// length alone miss a change of the same length within the volume's time resolution (1 or
+/// 2 s on HFS+, exFAT and SMB), as a typo fixed: most editors and agents save a file by
+/// renaming a new one over it, which gives it a new inode. The change time is left out: a
+/// `chmod` moves it, and changes nothing a reader of the text sees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    modified: SystemTime,
+    len: u64,
+    inode: u64,
+}
+
+impl FileStamp {
+    /// The stamp of a file whose metadata is `meta`; `None` when it is not a file.
+    pub(crate) fn of(meta: &fs::Metadata) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt as _;
+        meta.is_file().then_some(())?;
+        Some(Self {
+            modified: meta.modified().ok()?,
+            len: meta.len(),
+            inode: meta.ino(),
+        })
+    }
+
+    /// The stamp of the file at `path`, following links; `None` when it is not a file.
+    pub(crate) fn at(path: &Path) -> Option<Self> {
+        Self::of(&fs::metadata(path).ok()?)
+    }
+}
+
 /// Maximum number of immutable commit file-sets cached per [`Repo`] by [`Repo::files_at`].
 const FILES_AT_CACHE_CAP: usize = 16;
 
@@ -1596,12 +1626,9 @@ impl Repo {
         self.read_with_stamp(file).map(|(text, _)| text)
     }
 
-    /// Reads one file as text and returns its `(modified, len)` stamp from the already-open file
+    /// Reads one file as text and returns its [`FileStamp`] from the already-open file
     /// descriptor when it is a regular file, avoiding extra `stat` syscalls.
-    pub(crate) fn read_with_stamp(
-        &self,
-        file: &str,
-    ) -> Result<(String, Option<(SystemTime, u64)>)> {
+    pub(crate) fn read_with_stamp(&self, file: &str) -> Result<(String, Option<FileStamp>)> {
         let path = self.inside(file)?;
         // A named pipe (or a link to one) would hold the open until something writes to it,
         // and the page worker with it: only a file or a folder (refused as one below) is
@@ -1632,7 +1659,7 @@ impl Repo {
                     bytes: meta.len(),
                 });
             }
-            stamp = meta.modified().ok().map(|modified| (modified, meta.len()));
+            stamp = FileStamp::of(&meta);
             #[expect(
                 clippy::cast_possible_truncation,
                 reason = "meta.len() <= MAX_READ (20 MB), which always fits in usize"
