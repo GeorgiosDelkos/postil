@@ -16,9 +16,14 @@ export const MAP_MIN = 320;
 export const RAIL_WIDTH = 0;
 
 // The fixed horizontal space around the floating panes: 10 px outer left/right padding plus two
-// 10 px column gaps between the three columns (app.css, body). The map shares the code pane's
-// box, so it adds none.
-export const GAPS = 40;
+// 10 px column gaps between the three columns (app.css, body, `--gap`). The map shares the code
+// pane's box, so it adds none.
+export const GAP = 10;
+export const GAPS = 4 * GAP;
+
+// The fixed space with the file list open or collapsed. A collapsed list's column is 0 px wide
+// and the body drops its left padding (app.css, `body.files-collapsed`), so one gap fewer.
+export const gaps = (filesOpen = true) => (filesOpen ? GAPS : GAPS - GAP);
 
 // How far an arrow key moves a focused divider, and with Shift.
 export const STEP = 16;
@@ -31,7 +36,7 @@ const clamp = (value, [min, max]) => Math.min(Math.max(value, min), max);
 // the map then takes the whole code pane, and Cmd-Shift-M switches between it and the code.
 function tooNarrow(limits, width, { filesOpen = true } = {}) {
   const sidebarMin = filesOpen ? limits.sidebar[0] : 0;
-  return width < RAIL_WIDTH + sidebarMin + limits.tray[0] + MAP_MIN + CODE_MIN + GAPS;
+  return width < RAIL_WIDTH + sidebarMin + limits.tray[0] + MAP_MIN + CODE_MIN + gaps(filesOpen);
 }
 
 // The widths to draw for `layout` in a window `width` px wide, and whether the map is too
@@ -47,7 +52,8 @@ export function fit(layout, limits, width, { mapOpen = false, filesOpen = true }
   let tray = clamp(layout.tray, limits.tray);
   let map = clamp(layout.map, limits.map);
   const sidebarUsed = filesOpen ? sidebar : 0;
-  let excess = RAIL_WIDTH + sidebarUsed + tray + (sideBySide ? map : 0) + CODE_MIN + GAPS - width;
+  let excess =
+    RAIL_WIDTH + sidebarUsed + tray + (sideBySide ? map : 0) + CODE_MIN + gaps(filesOpen) - width;
   const give = (current, min) => {
     const given = Math.max(0, Math.min(excess, current - min));
     excess -= given;
@@ -69,7 +75,7 @@ function widest(layout, limits, width, options) {
   const drawn = fit(layout, limits, width, options);
   const drawnSidebar = filesOpen ? drawn.sidebar : 0;
   const map = options.mapOpen && !drawn.narrow;
-  const room = width - RAIL_WIDTH - CODE_MIN - GAPS;
+  const room = width - RAIL_WIDTH - CODE_MIN - gaps(filesOpen);
   return {
     sidebar: Math.min(limits.sidebar[1], room - limits.tray[0] - (map ? limits.map[0] : 0)),
     map: Math.min(limits.map[1], room - drawnSidebar - limits.tray[0]),

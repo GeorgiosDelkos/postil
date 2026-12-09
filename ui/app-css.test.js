@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
+import { HUB_DIVIDER_GAPS, HUB_PANE_DEFAULTS } from "./hub.js";
+import { GAP } from "./panes.js";
+import { REVIEWS_DIVIDER_WIDTH, REVIEWS_PANE_DEFAULTS } from "./reviews-overview.js";
+import { RUNS_PANE_DEFAULTS } from "./runs-overview.js";
+
 // app.css as the page loads it, with its comments removed so prose cannot match.
 const css = readFileSync(new URL("app.css", import.meta.url), "utf8").replaceAll(
   /\/\*[\s\S]*?\*\//g,
@@ -52,4 +57,45 @@ test("every variable a rule reads without a fallback is declared", () => {
     [...new Set(read)].filter((name) => !names.has(name)),
     [],
   );
+});
+
+// The declarations of the first rule whose selector is exactly `selector`.
+function rule(selector) {
+  const start = css.indexOf(`\n${selector} {\n`);
+  assert.notEqual(start, -1, `app.css has no ${selector}`);
+  return css.slice(start, css.indexOf("\n}\n", start));
+}
+
+// The px fallback `var(--name, <n>px)` gives, drawn before the page sets `--name`.
+function fallback(name) {
+  const match = css.match(new RegExp(`var\\(${name}, (\\d+)px\\)`));
+  assert.ok(match, `app.css reads ${name} with a px fallback`);
+  return Number(match[1]);
+}
+
+test("the gap the pane maths counts is the one app.css draws", () => {
+  assert.equal(rule(":root").match(/--gap: (\d+)px;/)?.[1], String(GAP));
+  assert.equal(HUB_DIVIDER_GAPS, 2 * GAP);
+  assert.equal(REVIEWS_DIVIDER_WIDTH, GAP);
+  for (const shell of [".hub-shell", ".runs-shell", ".reviews-shell"]) {
+    const columns = rule(shell).match(/grid-template-columns:([^;]*);/)?.[1] ?? "";
+    assert.match(columns, /var\(--gap\)/, `${shell} spaces its panes by --gap`);
+    assert.doesNotMatch(columns, /\b\d+px\s+minmax|\)\s+\d+px\s/, `${shell} has no fixed gap`);
+  }
+});
+
+test("a pane's width before the page sets it is the page's default", () => {
+  // A mismatch draws the pane at one width, then jumps it to the other.
+  assert.equal(fallback("--hub-repos-width"), HUB_PANE_DEFAULTS.repos);
+  assert.equal(fallback("--hub-inspector-width"), HUB_PANE_DEFAULTS.inspector);
+  assert.equal(fallback("--runs-list-width"), RUNS_PANE_DEFAULTS.list);
+  assert.equal(fallback("--reviews-list-width"), REVIEWS_PANE_DEFAULTS.list);
+});
+
+test("only the code layout drops the left padding for a collapsed file list", () => {
+  // The Hub, Runs and Reviews have no file list column: unscoped, the rule put them against
+  // the window's left edge.
+  const scoped = "body.files-collapsed:not(.hub-mode, .runs-mode, .reviews-mode)";
+  assert.match(rule(scoped), /padding-left: 0;/);
+  assert.doesNotMatch(css, /\nbody\.files-collapsed(?: > \.titlebar)? \{/);
 });
