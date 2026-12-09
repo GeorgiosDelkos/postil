@@ -2134,6 +2134,39 @@ test("a jump to a file deleted since the index looked says so and stays put", as
   await page.locator("#crumbs b").filter({ hasText: "a.rs" }).waitFor();
 });
 
+test("a note being dictated outlives its line scrolled out of the drawn lines", async (t) => {
+  const { page } = await openDefinitions(t);
+  await openFile(page, "src/long.rs");
+  await page.locator("#code-rows .ln .n").first().click();
+  await page.keyboard.press("c");
+  const textarea = page.locator(".composer textarea");
+  await textarea.fill("Keep ");
+  await page.locator(".composer .dictation-btn").click();
+  await page.evaluate(() => {
+    window.postil.dictation.emit({ type: "state", state: "listening" });
+    window.postil.dictation.emit({ type: "transcript", text: "talking", isFinal: false });
+  });
+  assert.equal(await textarea.inputValue(), "Keep talking");
+
+  const code = page.locator("#code");
+  await code.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await token(page, LONG_FILLER + 1, "helper").waitFor();
+  assert.equal(await page.locator("#code-rows .composer").count(), 0, "out of the drawn lines");
+  await page.evaluate(() => {
+    window.postil.dictation.emit({ type: "transcript", text: "talking on", isFinal: true });
+    window.postil.dictation.emit({ type: "state", state: "idle" });
+  });
+
+  await code.evaluate((element) => {
+    element.scrollTop = 0;
+  });
+  await page.locator("#code-rows .composer").waitFor();
+  assert.equal(await textarea.inputValue(), "Keep talking on");
+  assert.ok(await textarea.evaluate((box) => box === document.activeElement), "focus back");
+});
+
 test("Cmd-[ comes back to where the file was scrolled", async (t) => {
   const { page } = await openDefinitions(t);
   await openFile(page, "src/long.rs");

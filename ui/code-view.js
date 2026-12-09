@@ -68,6 +68,13 @@ export function codeView({
   // The rendered window of lines: [first, last).
   let rendered = { first: 0, last: 0 };
   let composerHeight = COMPOSER_HEIGHT_GUESS;
+  // Holds the composer while its line is out of the rendered window: taken out of the page,
+  // its text box would lose a dictation under way (dictation.js cancels a box no longer in
+  // it), and the focus would not come back when the line is scrolled to again.
+  const parkEl = document.createElement("div");
+  parkEl.className = "composer-park";
+  parkEl.hidden = true;
+  rowsEl.after(parkEl);
 
   // The reply to `api/file`: { ok, body }, the body a file view or the reason it failed.
   async function fetchFile(path) {
@@ -328,12 +335,31 @@ export function codeView({
       return;
     }
 
+    const composerNode = state.composer?.node;
+    const typing = composerNode?.contains(document.activeElement) ? document.activeElement : null;
+    const returning = hasComposer && composerNode.parentElement === parkEl;
     const fragment = document.createDocumentFragment();
     for (let index = newFirst; index < newLast; index += 1) {
       fragment.append(lineRow(index));
-      if (state.composer?.end === index) fragment.append(state.composer.node);
+      if (state.composer?.end === index) fragment.append(composerNode);
     }
     rowsEl.replaceChildren(fragment);
+    if (state.composer && !hasComposer) {
+      if (typing) state.composer.typing = typing;
+      parkEl.replaceChildren(composerNode);
+    } else {
+      parkEl.replaceChildren();
+    }
+    // Back in view: the box the engineer was typing in when its line was scrolled away gets
+    // the focus again, unless they have gone to another since.
+    if (returning && state.composer.typing) {
+      const box = state.composer.typing;
+      state.composer.typing = null;
+      const active = document.activeElement;
+      if (!active || active === document.body || active === codeEl) {
+        box.focus({ preventScroll: true });
+      }
+    }
     setRowsPadding();
   }
 
@@ -1046,7 +1072,7 @@ export function codeView({
       codeEl.scrollTop = top - codeEl.clientHeight / 3;
     }
 
-    const composer = { ...range, intent, text, saving: false, node: null };
+    const composer = { ...range, intent, text, saving: false, node: null, typing: null };
     composer.node = buildComposer(composer);
     state.composer = composer;
     renderCode({ force: true });
@@ -1217,7 +1243,8 @@ export function codeView({
 
   let composerMargins = null;
   function measureComposer(node) {
-    if (!node.isConnected) return;
+    // Held out of the page's flow, it has no height to measure.
+    if (!node.isConnected || node.parentElement === parkEl) return;
     if (composerMargins === null) {
       const style = getComputedStyle(node);
       composerMargins = parseFloat(style.marginTop) + parseFloat(style.marginBottom);
