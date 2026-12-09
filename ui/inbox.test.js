@@ -47,16 +47,35 @@ test("the inbox groups what waits on the engineer, what is under way, and what i
 });
 
 test("Done lists only the latest, and counts them all", () => {
-  const threads = Array.from({ length: DONE_SHOWN + 3 }, (_, i) => thread(`r${i}`));
+  const threads = Array.from({ length: DONE_SHOWN + 3 }, (_, i) => thread(`R${i + 1}`));
   const { done, doneCount } = groupInbox({ threads });
   assert.equal(done.length, DONE_SHOWN);
   assert.equal(doneCount, DONE_SHOWN + 3);
-  assert.equal(done[0].id, "r0");
+  assert.equal(done[0].id, `R${DONE_SHOWN + 3}`);
 });
 
-test("a thread still loading is left out", () => {
-  const { needsYou, working, done } = groupInbox({ threads: [{ id: "r9", root: null }] });
-  assert.equal(needsYou.length + working.length + done.length, 0);
+test("Done puts a run that just ended before older pipelines", () => {
+  const pipelines = Array.from({ length: DONE_SHOWN }, (_, i) =>
+    pipeline(`R${i + 1}`, "completed"),
+  );
+  const { done } = groupInbox({ pipelines, threads: [thread("R40")] });
+  assert.equal(done[0].id, "R40");
+  assert.equal(done.length, DONE_SHOWN);
+});
+
+test("a pipeline's status reads as Runs words it", () => {
+  const { done } = groupInbox({ pipelines: [pipeline("R2", "stopped")] });
+  assert.equal(done[0].sub, "PR #7 · Stopped");
+});
+
+test("a thread still loading is left out; one that could not be read says so", () => {
+  const loading = groupInbox({ threads: [{ id: "R9", root: null }] });
+  assert.equal(loading.needsYou.length + loading.working.length + loading.done.length, 0);
+  const { done } = groupInbox({ threads: [{ id: "R9", root: null, problem: "500" }] });
+  assert.deepEqual(
+    done.map((item) => [item.id, item.sub]),
+    [["R9", "Could not be read"]],
+  );
 });
 
 test("a run's title is the first line it was asked, else its notes, else its id", () => {

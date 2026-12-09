@@ -5,7 +5,7 @@
 
 import { el } from "./dom.js";
 import { statusLine } from "./run.js";
-import { isPipelineActive } from "./runs-overview.js";
+import { isPipelineActive, pipelineStatusLabel } from "./runs-overview.js";
 
 // How many finished runs and pipelines Done lists; the rest are in Runs.
 export const DONE_SHOWN = 6;
@@ -13,8 +13,9 @@ export const DONE_SHOWN = 6;
 /**
  * Sorts `pipelines` and `threads` (runs-overview.js, `collectRunThreads`) into the inbox's
  * three groups. Returns `{ needsYou, working, done }`, each a list of
- * `{ kind: "pipeline" | "run", id, title, sub, tone }`, newest first as given. `done` keeps
- * at most `DONE_SHOWN`; `doneCount` is how many there were.
+ * `{ kind: "pipeline" | "run", id, title, sub, tone }`, in the order given. `done` holds the
+ * newest `DONE_SHOWN` of both kinds; `doneCount` is how many there were. A run that could not
+ * be read is listed under Done with why.
  */
 export function groupInbox({ pipelines = [], threads = [] }) {
   const needsYou = [];
@@ -32,11 +33,23 @@ export function groupInbox({ pipelines = [], threads = [] }) {
     } else if (isPipelineActive(pipeline)) {
       working.push({ ...item, tone: "live", sub: `${item.sub} · Working` });
     } else {
-      done.push({ ...item, tone: "done", sub: `${item.sub} · ${pipelineWord(pipeline.status)}` });
+      const sub = `${item.sub} · ${pipelineStatusLabel(pipeline.status)}`;
+      done.push({ ...item, tone: "done", sub });
     }
   }
   for (const thread of threads) {
-    if (!thread.root) continue;
+    if (!thread.root) {
+      if (thread.problem) {
+        done.push({
+          kind: "run",
+          id: thread.id,
+          title: thread.id,
+          sub: "Could not be read",
+          tone: "done",
+        });
+      }
+      continue;
+    }
     const item = {
       kind: "run",
       id: thread.id,
@@ -47,11 +60,15 @@ export function groupInbox({ pipelines = [], threads = [] }) {
     else if (thread.live) working.push({ ...item, tone: "live" });
     else done.push({ ...item, tone: "done" });
   }
+  // A pipeline's id is its first run's, and run ids count up, so the higher one started later.
+  done.sort((a, b) => runNumber(b.id) - runNumber(a.id));
   return { needsYou, working, done: done.slice(0, DONE_SHOWN), doneCount: done.length };
 }
 
-function pipelineWord(status) {
-  return { completed: "Completed", failed: "Failed", stopped: "Stopped" }[status] ?? status;
+// The number in a run id (`R12` is 12); 0 for any other id, which then keeps its place.
+function runNumber(id) {
+  const number = Number(/^R(\d+)$/.exec(id)?.[1]);
+  return Number.isFinite(number) ? number : 0;
 }
 
 // A run's title: the first line of what it was asked, else its notes, else its id.
@@ -77,7 +94,11 @@ export function inboxSummary({ needsYou, working }) {
  */
 export function inboxView({ listEl, summaryEl, data, open, showInbox }) {
   let lastDigest = null;
-  summaryEl.addEventListener("click", showInbox);
+  // The summary hides once the inbox shows, so the focus moves to the inbox's first row.
+  summaryEl.addEventListener("click", () => {
+    showInbox();
+    (listEl.querySelector(".inbox-row") ?? listEl).focus();
+  });
 
   function row(item) {
     const btn = el("button", `inbox-row tone-${item.tone}`);
@@ -121,5 +142,6 @@ export function inboxView({ listEl, summaryEl, data, open, showInbox }) {
     summaryEl.classList.toggle("tone-attention", needsYou.length > 0);
   }
 
+  render();
   return { render };
 }

@@ -800,8 +800,7 @@ export function hubView({
       btn.type = "button";
       btn.setAttribute("role", "radio");
       btn.setAttribute("aria-checked", String(ui.kind === value));
-      // Named by its label, which a narrow queue hides, leaving the icon and count (app.css).
-      btn.setAttribute("aria-label", label);
+      // Named by its label and count; a narrow queue hides the label from sight only (app.css).
       const countEl = el("span", "hub-kind-count", "0");
       btn.append(uiIcon(iconName, "hub-kind-icon"), el("span", "hub-kind-label", label), countEl);
       btn.addEventListener("click", () => {

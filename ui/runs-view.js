@@ -5,6 +5,7 @@
 // Builds its 2-pane shell, search input, and follow-up box once so streaming updates never
 // drop focus, caret position, draft text, or scroll offsets.
 
+import { DONE_SHOWN } from "./inbox.js";
 import {
   fillMarkdown,
   keepPick,
@@ -93,6 +94,12 @@ const FILTERS = [
   { id: "pipelines", label: "Pipelines" },
   { id: "completed", label: "Completed" },
 ];
+
+// How many of the newest runs the rail's inbox reads (`inboxData`), the Done it lists and
+// room for what is under way: the inbox is drawn in every view, and reading the Runs list's
+// whole `MAX_OVERVIEW_RUNS` there would fetch runs no one opened and push others out of the
+// run store's cache (run-store.js, `knownViews`).
+const INBOX_RUN_READS = DONE_SHOWN * 2;
 
 export function runsView({
   viewEl,
@@ -261,7 +268,9 @@ export function runsView({
     });
   });
 
-  function gatherData() {
+  // `maxRuns` bounds the runs read for it: the inbox, drawn in every view, reads no more than it
+  // lists, where the Runs list reads its `MAX_OVERVIEW_RUNS`.
+  function gatherData({ maxRuns } = {}) {
     const pipelines = pipelineGate.pipelines();
     const liveRuns = runs.liveRuns();
     const knownViews = runs.knownViews();
@@ -273,6 +282,7 @@ export function runsView({
       liveRuns,
       liveThread: runs.liveThread,
       failure: runs.failure,
+      maxRuns,
     });
     const attention = collectAttentionItems({ liveRuns, pipelines });
     const summary = collectSessionSummary({ liveRuns, pipelines, threads });
@@ -2107,12 +2117,17 @@ export function runsView({
     isShown: () => ui.shown,
     // What the rail's inbox lists (inbox.js): the pipelines and the run threads, as the list.
     inboxData() {
-      const { pipelines, threads } = gatherData();
+      const { pipelines, threads } = gatherData({ maxRuns: INBOX_RUN_READS });
       return { pipelines, threads };
     },
     // Selects a run or pipeline the inbox opened; `show` draws it.
     select({ kind, id }) {
       if (kind === "run") runs.want(id);
+      // The list shows what the inbox opened: a filter that would hide it is cleared.
+      ui.filter = "all";
+      ui.query = "";
+      if (ui.dom) ui.dom.searchInput.value = "";
+      syncFilterButtons();
       ui.selected = { kind, id };
       ui.listDigest = null;
       ui.detailDigest = null;
