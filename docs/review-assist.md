@@ -118,12 +118,14 @@ words and not as an example, for the reason "Reviews" gives:
 struct Report {
     steps: Vec<Step>,
     checks: Vec<Check>,
+    cut: usize,         // Steps and checks left out.
+    block: String,      // The block as the reply holds it, which the page leaves out.
 }
 
 struct Step {
-    path: RepoPath,
-    lines: LineRange,   // New side of the diff.
-    why: String,        // One line.
+    path: String,               // Relative to the repository.
+    lines: Option<LineRange>,   // New side of the diff; none for a deleted file.
+    why: String,                // One line.
     risk: Risk,
 }
 

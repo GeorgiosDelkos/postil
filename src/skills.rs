@@ -11,7 +11,9 @@
 //! filters to skills actually present in that session and can also pick up custom workspace
 //! skills (such as `/pr-review` or `/code-review` on Antigravity or custom agents). Before a
 //! session starts (e.g., send preview or initial prompt construction), Postil uses the built-in
-//! agent profile so the preview matches what the agent receives.
+//! agent profile, which the agent receives as it is when it lists no commands within
+//! `AVAILABLE_COMMANDS_GRACE` (`src/run.rs`) of its session opening; a list that came in time
+//! may name other skills than the preview did.
 
 use crate::acp::AvailableCommand;
 use crate::lane::{StageKind, WorkKind};
