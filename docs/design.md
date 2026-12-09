@@ -1407,7 +1407,9 @@ engineer turns on one by one.
   deferral that repeats the one before it is not written again, so a queued plan retried every
   30 seconds does not push the launches out of the history. Two Postil processes write the one
   file: each write, under `autopilot-history.lock`, reads back what the other wrote, so neither
-  drops the other's entries, and a launch either made counts for both. Notifications (off,
+  drops the other's entries, and a launch either made counts for both. A write that cannot
+  take the lock writes nothing: its entry is kept in memory, and written with the next that
+  takes it. Notifications (off,
   high-signal only, or all) batch a sync's events into one macOS notification.
 - **The Plan Judge's verdict.** It reads `approve` or `revise`, and anything else fails the
   stage. Its `must` and `should` proposals are ticked by default and go to Implement; a
