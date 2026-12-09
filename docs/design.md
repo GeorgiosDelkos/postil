@@ -1,8 +1,7 @@
 # Postil: design plan
 
-Status: 2026-11-24. The UI layer is decided (a system webview through wry, core in Rust).
-Milestones 0 to 4 are built, milestone 5 is under way, and milestone 6 (threads in worktrees)
-is designed. Section "Decisions" lists what is settled and what is still assumed.
+Status: 2026-12-09. The UI layer is decided (a system webview through wry, core in Rust).
+Milestones 0 to 6 are built; milestones 7 to 10 are in `docs/review-assist.md`. Section "Decisions" lists what is settled and what is still assumed.
 
 Mockups: https://claude.ai/code/artifact/68e1a720-a3d5-4d71-92d4-9acd76ea9d5e (private to the
 owner until shared).
@@ -99,10 +98,10 @@ Rules for this app:
   badges one shape. The left column is always the sidebar, flat on the chrome: the file list in
   Files and the monitored repositories in the Hub, at the same width, so switching views moves no
   edge; the Hub's inspector opens at the tray's width and its launch bar is drawn as the send bar.
-- **Resizable panes.** The file list (200 to 480 px) and the tray (280 to 720 px) are sized by
+- **Resizable panes.** The file list (180 to 480 px) and the tray (280 to 720 px) are sized by
   dragging the divider in the gap beside them, or with the arrow keys on a focused divider;
-  a double-click resets one. The file list does not fold: at 200 px its foot still shows the
-  Settings button whole, and the owner asked on 2026-11-23 for no narrower list. The code pane
+  a double-click resets one. The file list does not fold: Usage and Settings sit on the 48 px
+  activity bar beside it, so at 180 px the list still shows its filter, tree and quota strip. The code pane
   keeps at least 420 px: in a narrow window the tray gives way first, then the file list. The
   map (View > Map, `Cmd-Shift-M`) opens inside the code pane, left of the code, 320 to 960 px
   wide with a third divider; while it is open the tray gives way first, then the map, then the
@@ -163,8 +162,8 @@ flowchart LR
 
 The boundary is narrow on purpose. The page asks for data with `fetch` on a custom URL scheme
 (`postil://`), which the Rust process answers; no network socket is opened. The one exception
-is the Usage dialog's account quotas, which `/usr/bin/curl` fetches while the dialog is open
-(section "Usage"). Rust pushes
+is the account quotas, which `/usr/bin/curl` fetches when the Usage dialog or the sidebar's
+quota strip asks: on the window's focus and as a run ends, cached 5 min (section "Usage"). Rust pushes
 streaming events (agent updates) into the page. The page holds no state that matters: reloading
 it loses nothing.
 
@@ -195,6 +194,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/notes.rs` | `Note`, anchoring, and reading and writing `review.json`. |
 | `src/anchor.rs` | `LineRange`, `Target` and `locate`: placing lines that move, for notes and the analysis. |
 | `src/analysis.rs` | The diagrams, checking an agent's citations, and reading and writing `analysis.json`. |
+| `src/analysis/prompt.rs`, `src/analysis/merge.rs`, `src/analysis/check.rs` | An analysis run's prompt, a reply merged into the diagrams within their caps, and its citations checked. |
 | `src/thread.rs` | Threads: their worktrees, branches, `threads.json`, and freeing them. |
 | `src/clone.rs` | One `clonefile(2)` call that clones a build folder: one of the crate's two `unsafe` modules. |
 | `src/dictation.rs` | Native on-device dictation (`SFSpeechRecognizer`, `AVAudioEngine` via objc2): the crate's second `unsafe` module. |
@@ -382,7 +382,7 @@ As built in milestone 2 (`src/notes.rs`):
   and every prompt carries it. Only a change (add, edit, delete, resolve, reopen, remember, marking sent)
   writes the file, with every note at its current place; reading never writes, so the refresh
   on focus cannot overwrite a hand edit. A file that does not parse, is of a version newer
-  than this build reads (it reads 1 to 6), or repeats an id is reported with its path and
+  than this build reads (it reads 1 to 7), or repeats an id is reported with its path and
   never overwritten. A note id is `N` and a number with no leading zero.
 - Every change holds an exclusive lock on `<git dir>/postil/review.lock` from its read to its
   rename, so two app windows on one working tree keep each other's notes. A script that edits
@@ -609,10 +609,8 @@ Built in `src/run.rs` and `src/run/log.rs`, with the API the page calls (`src/si
   whose notes is left (asked by the owner on 2026-11-23). A run with other notes keeps its log;
   this window's live run keeps it until a delete after it ends. Run numbers are never given
   again: the highest one used is kept in `runs/active.lock`, so a page that read R5 never
-  takes a new run for it. Note ids still can be (a deleted highest note's number is given
-  again): a run that keeps other notes lists the new note under the old id, and shows the
-  old reply's line for it. Never reusing note ids needs the next id in `review.json`, a new
-  format version; not done yet.
+  takes a new run for it. Nor are note ids (`nextId`, `review.json` version 7), so a run
+  that keeps other notes never lists a newer note under an old id.
 - **The page** is told about changes by a script call (`window.postil.runChanged()`) and
   fetches the entries it has not seen. Calls are coalesced: none is queued while one is
   pending, since an agent streams its reply in many small parts.
@@ -1020,7 +1018,8 @@ worktree record of this repository; Postil writes those pointers absolute
 
 1. Stop the thread's agent, once Apply succeeded. The worktree stays locked in git: step 2
    deletes git's record of it, and the lock with it.
-2. Rename the worktree into `trash/` beside `worktrees/`, as `r<n>-<pid>-<count>` (instant on
+2. Rename the worktree into `trash/` beside `worktrees/`, as `r<n>-<pid>-<nanos>-<count>`
+   (the time, so a process reusing a crashed one's id meets no half-deleted folder; instant on
    one volume), delete git's record of that one worktree (`<common git dir>/worktrees/<name>`,
    as `git worktree prune` would; a global prune would also drop the engineer's worktrees on
    a disk not mounted), and delete the folder on a background thread: 193,000 files take
@@ -1477,7 +1476,7 @@ engineer turns on one by one.
 ### Settings
 
 `~/.config/postil/settings.json` (`src/settings.rs`), edited in the settings dialog: the Settings
-button at the foot of the sidebar, `Cmd-,`, or Postil > Settings. Every change saves at once. The
+button at the foot of the activity bar, `Cmd-,`, or Postil > Settings. Every change saves at once. The
 settings are the theme (system, light, dark), the code font size (11 to 20 px; the line
 height keeps the 22:13 proportion), the tab width (2, 4, 8), whether a start without a folder
 reopens the last project, the agents above, and whether agents get team memory
@@ -1799,9 +1798,10 @@ Milestones 7 to 10 (reviewer aids, the map, team memory, voice) are in
   agent, cancel, failures, restart). One test runs a real agent when `POSTIL_REAL_AGENT` is
   set.
 - **Repository code** runs against real `git` in a temporary directory: snapshot, edit, diff.
-- **App logic** is tested through `App::update` with no window: select lines, write a note, send,
-  receive updates, resolve.
-- **Note anchoring** gets property tests: insert or delete lines above, inside, and below a note.
+- **App logic** is tested through the site's routes (`Site::respond`) with no window: write a
+  note, send, receive updates, resolve.
+- **Note anchoring** is tested with lines inserted and deleted above, inside, and below a note
+  (`src/anchor.rs`).
 - **The page's logic** that does not touch the document (fuzzy ranking, the settings' rules,
   folding a run's log, diffs, the Markdown subset) lives in its own modules
   with tests beside it, run by Node's built-in runner: `node --test 'ui/*.test.js'`. `cargo test` runs them
@@ -1875,7 +1875,7 @@ Assumed until someone objects:
 9. **Account quotas with the agents' own sign-in.** The Usage dialog reads the token Claude Code
    already stored (and, until Gemini moved to `agy` on 2026-11-26, the Gemini CLI's), writing it
    back only after refreshing an expired token (see "Usage"), and calls the provider's quota
-   endpoint with it, only while the dialog is open (section "Usage"). Decided by the owner
+   endpoint with it when the Usage dialog or the sidebar's quota strip asks (section "Usage"). Decided by the owner
    2026-11-25, in the review of #57, over dropping live quotas (the ledger only) and probing
    Codex only. Accepted: the endpoints are undocumented and may change, and this is the one
    place Postil reaches the network or another tool's credentials.

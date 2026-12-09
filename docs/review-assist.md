@@ -260,7 +260,7 @@ because both directions of the link stay visible.
 +-------+---------------------------------+--------+
 ```
 
-- **Opening it:** the Map button beside the project name, View > Map, or `Cmd-Shift-M`. With
+- **Opening it:** the Map button on the activity bar, View > Map, or `Cmd-Shift-M`. With
   no analysis the pane shows what Analyze will do (the agent, read-only, from `HEAD`) and one
   Analyze button.
 - **Sizes:** the diagram keeps at least 320 px and the code its 420 px. In a window too
@@ -858,8 +858,8 @@ Postil writes outside itself.
 2. **An ask is a note: settled by the owner on 2026-11-26** (built in step 7.6), with
    `intent: Ask`, not a record of its own.
 3. **Keys.** `q` to ask, `Cmd`-click to jump, `Cmd-Shift-M` for the map, `n` and `p` for
-   steps. The key held to talk is not chosen: Right Option is the proposal, since Fn
-   belongs to macOS dictation.
+   steps. The key held to talk is Right Option, held 200 ms, confirmed by the owner on
+   2026-11-27: Fn belongs to macOS dictation.
 4. **The map's color.** A muted violet; the mockups show it for approval. As built (8.3):
    `--map` is a muted orchid, `#d79ad0` in Graphite and `#a33a8a` in Paper, its wash the same at
    10% and 8%: the violet first tried matched the keyword color (`--syntax-keyword`).
