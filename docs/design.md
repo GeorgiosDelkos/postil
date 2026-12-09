@@ -84,13 +84,15 @@ steel accent `#a7b4c6`). We take the principles, not the pixels.
 Rules for this app:
 
 - **One accent, used rarely.** Sage (`#9cc4b2` in Dusk, `#3d7a62` in its light twin) for focus,
-  selection, success and the active tab. The primary button is not the accent: it is off-white
-  with dark text in Dusk (`--primary`), ink with white text in the light theme. Amber is
-  reserved for notes and for a thread that needs the engineer; a soft red marks removed lines and
-  destructive actions. The map has a second rare accent, `--map`, a muted lavender: `#c5a3d9` in
-  Dusk and `#7d4e9e` in the light theme, with a wash of the same color at 10% and 8% for the
-  lines a node stands for
-  (`docs/review-assist.md`, "The link shown in the code").
+  selection, work under way and the active tab. The primary button is not the accent: it is
+  off-white with dark text in Dusk (`--primary`), ink with white text in the light theme. Amber
+  is reserved for notes and for a thread that needs the engineer; a leaf green (`--added`) marks
+  added lines and work done, a soft red removed lines and destructive actions. No two roles
+  share a color: the accent, `--added` and the type color (`--syntax-type`, cyan) differ, so a
+  map's kinds, the lanes and a run's states stay apart. The map has a second rare accent,
+  `--map`, a muted orchid: `#d9a0c9` in Dusk and `#a0457f` in the light theme, with a wash of
+  the same color at 10% and 8% for the lines a node stands for (`docs/review-assist.md`, "The
+  link shown in the code").
 - **Cards on a canvas.** Three rounded panes with hairline borders and 8 px gaps. No toolbars, no
   icon rows, no status bar full of counters.
 - **One scale, one size per kind of thing** (asked for by the owner on 2026-11-28). The top of

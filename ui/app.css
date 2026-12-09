@@ -36,16 +36,16 @@
   --card: #232428;
   --hover: #2a2b30;
   --pill-bg: #1b1c1f;
-  --pill-active: #2a2b30;
+  --pill-active: #33343a;
   --border: rgb(255 255 255 / 5%);
   --border-strong: rgb(255 255 255 / 10%);
   /* Shadows: floating panes, panels (composer, dialogs, toast), right-click menus, small
      floating controls (focus pill), and switch knobs. */
-  --pane-shadow: 
+  --pane-shadow:
     0 0 0 1px rgb(255 255 255 / 2%),
     0 1px 2px rgb(0 0 0 / 20%);
   --shadow: 0 30px 80px rgb(0 0 0 / 55%);
-  --shadow-menu: 
+  --shadow-menu:
     0 0 0 1px rgb(255 255 255 / 6%),
     0 18px 40px rgb(0 0 0 / 45%);
   --shadow-small: 0 14px 34px rgb(0 0 0 / 45%);
@@ -69,7 +69,7 @@
   --line-on-accent: rgb(20 21 24 / 25%);
   --selection: rgb(156 196 178 / 13%);
   --hub-tab-active-bg: rgb(156 196 178 / 14%);
-  --hub-tab-glow: 
+  --hub-tab-glow:
     0 0 0 1px rgb(156 196 178 / 36%),
     0 2px 14px -2px rgb(156 196 178 / 22%),
     inset 0 1px 0 rgb(255 255 255 / 8%);
@@ -77,19 +77,19 @@
   --note-wash: rgb(217 166 107 / 10%);
 
   /* Lines a run added and removed, and a run that needs the engineer. */
-  --added: #9cc4b2;
-  --added-wash: rgb(156 196 178 / 9%);
+  --added: #a8c98c;
+  --added-wash: rgb(168 201 140 / 9%);
   --removed: #d98c8c;
   --removed-wash: rgb(217 140 140 / 9%);
-  --map: #c5a3d9;
-  --map-wash: rgb(197 163 217 / 10%);
+  --map: #d9a0c9;
+  --map-wash: rgb(217 160 201 / 10%);
   --attention: #d9a66b;
   --attention-border: rgb(217 166 107 / 36%);
 
   --syntax-keyword: #c5a3d9;
   --syntax-function: #a9bfe0;
   --syntax-string: #c9d6a3;
-  --syntax-type: #9cc4b2;
+  --syntax-type: #86c5d8;
   --syntax-comment: #7d7b75;
   --syntax-constant: #e0b88a;
   --syntax-punctuation: #a9a7a1;
@@ -167,11 +167,11 @@
     --pill-active: #ffffff;
     --border: rgb(40 36 30 / 8%);
     --border-strong: rgb(40 36 30 / 15%);
-    --pane-shadow: 
+    --pane-shadow:
       0 0 0 1px rgb(40 36 30 / 4%),
       0 6px 20px rgb(40 36 30 / 5%);
     --shadow: 0 24px 60px rgb(40 36 30 / 16%);
-    --shadow-menu: 
+    --shadow-menu:
       0 0 0 1px rgb(40 36 30 / 10%),
       0 14px 34px rgb(40 36 30 / 14%);
     --shadow-small: 0 6px 18px rgb(40 36 30 / 12%);
@@ -192,26 +192,26 @@
     --line-on-accent: rgb(255 255 255 / 35%);
     --selection: rgb(61 122 98 / 11%);
     --hub-tab-active-bg: rgb(61 122 98 / 10%);
-    --hub-tab-glow: 
+    --hub-tab-glow:
       0 0 0 1px rgb(61 122 98 / 30%),
       0 2px 12px -2px rgb(61 122 98 / 18%),
       inset 0 1px 0 rgb(255 255 255 / 80%);
     --note: #a35f1c;
     --note-wash: rgb(163 95 28 / 9%);
 
-    --added: #2f7457;
-    --added-wash: rgb(47 116 87 / 9%);
+    --added: #4d7a1f;
+    --added-wash: rgb(77 122 31 / 9%);
     --removed: #b23e45;
     --removed-wash: rgb(178 62 69 / 8%);
-    --map: #7d4e9e;
-    --map-wash: rgb(125 78 158 / 8%);
+    --map: #a0457f;
+    --map-wash: rgb(160 69 127 / 8%);
     --attention: #a35f1c;
     --attention-border: rgb(163 95 28 / 28%);
 
     --syntax-keyword: #7d4e9e;
     --syntax-function: #3c5f9c;
     --syntax-string: #5b6e1e;
-    --syntax-type: #2f7457;
+    --syntax-type: #1f6f8b;
     --syntax-comment: #7c7972;
     --syntax-constant: #9a5b16;
     --syntax-punctuation: #55524c;
@@ -240,7 +240,7 @@ body {
 body {
   margin: 0;
   display: grid;
-  /* Row 1 is the unified Nordic Mist top pill bar (holds macOS traffic lights, centered nav
+  /* Row 1 is the unified top pill bar (holds macOS traffic lights, centered nav
      pills, and repo/tool controls); row 2 holds the floating panes on a shared 10 px grid. */
   grid-template-rows: var(--titlebar-height) minmax(0, 1fr);
   grid-template-columns:
@@ -1901,8 +1901,8 @@ button.repo-name:hover {
 }
 
 .button.danger {
-  color: var(--text-strong);
-  border-color: var(--text-muted);
+  color: var(--removed);
+  border-color: var(--removed);
   font-weight: 600;
 }
 
@@ -6748,7 +6748,7 @@ body.keyboard-input .map-node:focus .map-node-box {
 }
 
 /* Custom Postil checkbox: round green checkmark when checked and hollow muted circle when
-   unchecked, matching `.agent-mark` in Settings across Graphite and Paper themes. */
+   unchecked, matching `.agent-mark` in Settings across the dark and light themes. */
 .postil-check {
   appearance: none;
   -webkit-appearance: none;
