@@ -52,8 +52,9 @@ struct FileStamp {
     /// for one that did not exist: see [`cached_or_parse`].
     companions: Vec<Option<(Option<SystemTime>, u64)>>,
     records: Arc<[LedgerRecord]>,
-    /// Where a large Claude transcript's read stopped, to go on from when it grows.
-    claude: Option<Arc<ClaudeResume>>,
+    /// Where a large transcript's read stopped, to go on from when it grows: a [`Resume`] of
+    /// the state its parser keeps (see [`cached_resumable`]).
+    resume: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 /// The `(modified, len)` of each of `files`, `None` for one that is not a file.
@@ -310,44 +311,77 @@ fn cached_or_parse(
             len,
             companions,
             records: Arc::clone(&records),
-            claude: None,
+            resume: None,
         },
     );
     records
 }
 
-/// A Claude transcript this long is kept read up to its end, and a later scan reads only what
-/// was appended since. A shorter one is read again whole: cheap, and its state is not kept.
+/// A transcript this long is kept read up to its end, and a later scan reads only what was
+/// appended since. A shorter one is read again whole: cheap, and its state is not kept.
 const RESUME_MIN_BYTES: u64 = if cfg!(test) { 1 } else { 1 << 20 };
 
-/// The state of a Claude transcript read up to `offset`, the end of its last whole line, in
-/// the file `file` (device and inode): a session's transcript only grows, so the next read
-/// goes on from there. A file replaced (another inode) or cut shorter is read again whole.
+/// The state `acc` a parser derived from a transcript read up to `offset`, the end of its last
+/// whole line, in the file `file` (device and inode): a session's transcript only grows, so
+/// the next read goes on from there. A file replaced (another inode) or cut shorter is read
+/// again whole.
 #[derive(Clone)]
-struct ClaudeResume {
+struct Resume<A> {
     file: (u64, u64),
     offset: u64,
-    acc: ClaudeAccum,
+    acc: A,
     /// The session ran inside `~/.postil`: none of it is counted, and nothing more is read.
     skipped: bool,
 }
 
-/// Whose transcript a Claude file is: the session's id, and `~/.postil`, inside which a
-/// session is Postil's own and not counted.
-struct ClaudeSession<'a> {
-    id: &'a str,
-    postil_dir: &'a Path,
+/// Reads the lines of the transcript at `path` into a parser's state with `read_line`, from
+/// where `from` stopped, or from the start when `None`. `read_line` returns false to read no
+/// more, setting its flag when the session is Postil's own. Returns the state, whether it was
+/// skipped so, and with `keep` the state to go on from next time: as of the end of the last
+/// whole line, so a line still being written is read again then. Lines too long to hold go to
+/// `oversize`, as in [`read_lines`].
+fn read_on<A: Clone + Default>(
+    path: &Path,
+    from: Option<Resume<A>>,
+    keep: bool,
+    mut read_line: impl FnMut(&[u8], &mut A, &mut bool) -> bool,
+    oversize: impl FnMut(&mut dyn Read) -> Option<Vec<u8>>,
+) -> (A, bool, Option<Resume<A>>) {
+    let (start, mut acc) = from.map_or((0, A::default()), |from| (from.offset, from.acc));
+    let mut skipped = false;
+    // The state before the line that is not whole yet: only the last can be.
+    let mut before_partial: Option<A> = None;
+    let offset = read_lines(
+        path,
+        start,
+        |line, whole| {
+            if !whole {
+                before_partial = Some(acc.clone());
+            }
+            read_line(line, &mut acc, &mut skipped)
+        },
+        oversize,
+    );
+    // No read goes on from a skipped transcript (`cached_resumable`): its cwd, on the first
+    // line that has one, was read here.
+    let resume = keep.then(|| Resume {
+        file: (0, 0),
+        offset,
+        acc: before_partial.unwrap_or_else(|| acc.clone()),
+        skipped,
+    });
+    (acc, skipped, resume)
 }
 
-/// As [`cached_or_parse`] for a Claude transcript, read on from where the last read stopped
-/// when it has only grown since. `secondary` marks its records as a subagent's (see
-/// [`scan_claude_subagents`]).
-fn cached_claude(
+/// As [`cached_or_parse`] for a transcript that only grows, read on from where the last read
+/// stopped when it has only grown since. `parse` gets the fallback time, the read to go on from
+/// (`None`: from the start), and whether its state is worth keeping; it returns the records
+/// and the state to go on from next time.
+fn cached_resumable<A: Clone + Send + Sync + 'static>(
     path: &Path,
-    session: &ClaudeSession<'_>,
-    secondary: bool,
     prev: &HashMap<PathBuf, FileStamp>,
     next: &mut HashMap<PathBuf, FileStamp>,
+    parse: impl FnOnce(u64, Option<Resume<A>>, bool) -> (Vec<LedgerRecord>, Option<Resume<A>>),
 ) -> Arc<[LedgerRecord]> {
     use std::os::unix::fs::MetadataExt;
     let Ok(meta) = fs::metadata(path) else {
@@ -372,21 +406,21 @@ fn cached_claude(
         .and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs());
     let from = hit
-        .and_then(|hit| hit.claude.as_deref())
+        .and_then(|hit| hit.resume.as_deref())
+        .and_then(<dyn std::any::Any + Send + Sync>::downcast_ref::<Resume<A>>)
         .filter(|resume| resume.file == file && resume.offset <= len)
         .cloned();
     READ_FAILED.set(false);
-    let (mut records, resume) = match from {
+    let (records, resume) = match from {
         Some(resume) if resume.skipped => (Vec::new(), Some(resume)),
-        from => parse_claude_from(path, session, fallback_ts, from, len >= RESUME_MIN_BYTES),
+        from => parse(fallback_ts, from, len >= RESUME_MIN_BYTES),
     };
-    for record in &mut records {
-        record.secondary_model |= secondary;
-    }
     let records: Arc<[LedgerRecord]> = Arc::from(records);
     if READ_FAILED.replace(false) {
         return records;
     }
+    let resume = resume
+        .map(|resume| Arc::new(Resume { file, ..resume }) as Arc<dyn std::any::Any + Send + Sync>);
     next.insert(
         path.to_owned(),
         FileStamp {
@@ -394,10 +428,35 @@ fn cached_claude(
             len,
             companions: Vec::new(),
             records: Arc::clone(&records),
-            claude: resume.map(|resume| Arc::new(ClaudeResume { file, ..resume })),
+            resume,
         },
     );
     records
+}
+
+/// Whose transcript a Claude file is: the session's id, and `~/.postil`, inside which a
+/// session is Postil's own and not counted.
+struct ClaudeSession<'a> {
+    id: &'a str,
+    postil_dir: &'a Path,
+}
+
+/// As [`cached_resumable`] for a Claude transcript. `secondary` marks its records as a
+/// subagent's (see [`scan_claude_subagents`]).
+fn cached_claude(
+    path: &Path,
+    session: &ClaudeSession<'_>,
+    secondary: bool,
+    prev: &HashMap<PathBuf, FileStamp>,
+    next: &mut HashMap<PathBuf, FileStamp>,
+) -> Arc<[LedgerRecord]> {
+    cached_resumable(path, prev, next, |fallback_ts, from, keep| {
+        let (mut records, resume) = parse_claude_from(path, session, fallback_ts, from, keep);
+        for record in &mut records {
+            record.secondary_model |= secondary;
+        }
+        (records, resume)
+    })
 }
 
 /// Resolves symlinks on `cwd` (or its deepest existing ancestor when a subdirectory was
@@ -592,32 +651,16 @@ fn parse_claude_from(
     path: &Path,
     session: &ClaudeSession<'_>,
     fallback_ts: u64,
-    from: Option<ClaudeResume>,
+    from: Option<Resume<ClaudeAccum>>,
     keep: bool,
-) -> (Vec<LedgerRecord>, Option<ClaudeResume>) {
-    let (start, mut acc) = from.map_or((0, ClaudeAccum::default()), |from| (from.offset, from.acc));
-    let mut skipped = false;
-    // The state before the line that is not whole yet: only the last can be.
-    let mut before_partial: Option<ClaudeAccum> = None;
-    let offset = read_lines(
+) -> (Vec<LedgerRecord>, Option<Resume<ClaudeAccum>>) {
+    let (acc, skipped, resume) = read_on(
         path,
-        start,
-        |line, whole| {
-            if !whole {
-                before_partial = Some(acc.clone());
-            }
-            read_claude_line(line, &mut acc, &mut skipped, session.postil_dir)
-        },
+        from,
+        keep,
+        |line, acc, skipped| read_claude_line(line, acc, skipped, session.postil_dir),
         claude_long_line,
     );
-    // No read goes on from a skipped transcript (`cached_claude`): its cwd, on the first line
-    // that has one, was read here.
-    let resume = keep.then(|| ClaudeResume {
-        file: (0, 0),
-        offset,
-        acc: before_partial.unwrap_or_else(|| acc.clone()),
-        skipped,
-    });
     if skipped {
         return (Vec::new(), resume);
     }
@@ -958,93 +1001,85 @@ fn walk_codex(dir: &Path, depth: u8, walk: &mut CodexWalk<'_>) {
             walk_codex(&path, depth + 1, walk);
         } else if kind.is_file() && path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
             let postil_dir = walk.postil_dir;
-            let records = cached_or_parse(&path, &[], walk.prev, walk.next, |fallback_ts| {
-                parse_codex_session(&path, postil_dir, fallback_ts)
-            });
+            let records =
+                cached_resumable(&path, walk.prev, walk.next, |fallback_ts, from, keep| {
+                    parse_codex_from(&path, postil_dir, fallback_ts, from, keep)
+                });
             walk.out.extend_from_slice(&records);
         }
     }
 }
 
-fn parse_codex_session(path: &Path, postil_dir: &Path, fallback_ts: u64) -> Vec<LedgerRecord> {
-    let mut cwd = String::new();
-    let mut skipped = false;
-    let mut model: Option<String> = None;
-    let mut first_ts: Option<u64> = None;
-    let mut last_ts: Option<u64> = None;
-    let mut tool_calls = 0_u64;
-    let mut last_usage: Option<PromptUsage> = None;
+/// What every line of a Codex transcript is read for: its kind, its time, and its payload,
+/// left unparsed until its kind asks for it. A field of another type than a string reads as
+/// absent, as `Value::as_str` would have it.
+#[derive(serde::Deserialize)]
+struct CodexLine<'a> {
+    #[serde(rename = "type", default, borrow, deserialize_with = "str_or_none")]
+    kind: Option<std::borrow::Cow<'a, str>>,
+    #[serde(default, borrow, deserialize_with = "str_or_none")]
+    timestamp: Option<std::borrow::Cow<'a, str>>,
+    #[serde(default, borrow)]
+    payload: Option<&'a serde_json::value::RawValue>,
+}
 
-    for_each_jsonl_line(path, |entry| {
-        if let Some(ts) = entry
-            .get("timestamp")
-            .and_then(Value::as_str)
-            .and_then(parse_rfc3339_secs)
-        {
-            first_ts = Some(first_ts.map_or(ts, |prev| prev.min(ts)));
-            last_ts = Some(last_ts.map_or(ts, |prev| prev.max(ts)));
-        }
-        let Some(payload) = entry.get("payload").filter(|v| v.is_object()) else {
-            return true;
-        };
-        match entry.get("type").and_then(Value::as_str) {
-            Some("session_meta" | "turn_context") => {
-                if cwd.is_empty()
-                    && let Some(dir) = payload.get("cwd").and_then(Value::as_str)
-                {
-                    cwd = normalize_cwd(dir);
-                    if should_skip_cwd(&cwd, postil_dir) {
-                        skipped = true;
-                        return false;
-                    }
-                }
-                if let Some(m) = payload
-                    .get("model")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    model = Some(m.to_owned());
-                }
-            }
-            Some("response_item") => {
-                if matches!(
-                    payload.get("type").and_then(Value::as_str),
-                    Some("function_call" | "custom_tool_call")
-                ) {
-                    tool_calls += 1;
-                }
-            }
-            Some("event_msg")
-                if payload.get("type").and_then(Value::as_str) == Some("token_count") =>
-            {
-                if let Some(total_obj) = payload
-                    .get("info")
-                    .and_then(|info| info.get("total_token_usage"))
-                    .filter(|v| v.is_object())
-                    && let Some(parsed) = parse_codex_token_usage(total_obj)
-                {
-                    last_usage = Some(parsed);
-                }
-            }
-            _ => {}
-        }
-        true
-    });
+/// A Codex payload read for its `type` alone: the rest (a tool's whole output, say) is passed
+/// over without being copied into a `Value`.
+#[derive(serde::Deserialize)]
+struct CodexPayloadKind<'a> {
+    #[serde(rename = "type", default, borrow, deserialize_with = "str_or_none")]
+    kind: Option<std::borrow::Cow<'a, str>>,
+}
 
-    if skipped || should_skip_cwd(&cwd, postil_dir) {
-        return Vec::new();
+/// The `type` of a Codex payload, `None` when it has none or is not an object.
+fn codex_payload_kind(payload: &serde_json::value::RawValue) -> Option<std::borrow::Cow<'_, str>> {
+    serde_json::from_str::<CodexPayloadKind<'_>>(payload.get())
+        .ok()
+        .and_then(|head| head.kind)
+}
+
+/// What a Codex transcript's lines are read into. Its `token_count` events are running
+/// totals, so the last one read is the session's.
+#[derive(Clone, Default)]
+struct CodexAccum {
+    cwd: String,
+    model: Option<String>,
+    first_ts: Option<u64>,
+    last_ts: Option<u64>,
+    tool_calls: u64,
+    last_usage: Option<PromptUsage>,
+}
+
+/// The record of one Codex transcript at `path`, read from where `from` stopped (whole when
+/// `None`), and with `keep` the state to go on from next time, as [`read_on`] gives it.
+fn parse_codex_from(
+    path: &Path,
+    postil_dir: &Path,
+    fallback_ts: u64,
+    from: Option<Resume<CodexAccum>>,
+    keep: bool,
+) -> (Vec<LedgerRecord>, Option<Resume<CodexAccum>>) {
+    let (acc, skipped, resume) = read_on(
+        path,
+        from,
+        keep,
+        |line, acc, skipped| read_codex_line(line, acc, skipped, postil_dir),
+        |_| None,
+    );
+    if skipped || should_skip_cwd(&acc.cwd, postil_dir) {
+        return (Vec::new(), resume);
     }
-    let Some(tokens) = last_usage else {
-        return Vec::new();
+    let Some(tokens) = acc.last_usage else {
+        return (Vec::new(), resume);
     };
-    let started_at = first_ts.unwrap_or(fallback_ts);
-    let ended_at = last_ts.unwrap_or(started_at).max(started_at);
-    vec![LedgerRecord {
+    let started_at = acc.first_ts.unwrap_or(fallback_ts);
+    let ended_at = acc.last_ts.unwrap_or(started_at).max(started_at);
+    let record = LedgerRecord {
         version: RECORD_VERSION,
         run_id: format!("cli:{}", file_stem_id(path, "codex")),
-        repo: cwd,
+        repo: acc.cwd,
         agent: "Codex".to_owned(),
-        model,
+        model: acc.model,
         origin: RunOrigin::Notes,
         outcome: RunOutcome::Ended,
         started_at,
@@ -1053,10 +1088,77 @@ fn parse_codex_session(path: &Path, postil_dir: &Path, fallback_ts: u64) -> Vec<
         context_used: None,
         context_size: None,
         cost: None,
-        tool_calls,
+        tool_calls: acc.tool_calls,
         secondary_model: false,
         whole_process: false,
-    }]
+    };
+    (vec![record], resume)
+}
+
+/// Reads one line of a Codex transcript into `acc`. Returns false to read no more: the session
+/// ran inside `~/.postil`, which `skipped` then says.
+fn read_codex_line(
+    line: &[u8],
+    acc: &mut CodexAccum,
+    skipped: &mut bool,
+    postil_dir: &Path,
+) -> bool {
+    // Most of a transcript's bytes are tool calls' outputs, read only for their kind: each line
+    // is read for its head, and its payload parsed only as far as its kind needs.
+    let Ok(entry) = serde_json::from_slice::<CodexLine<'_>>(line) else {
+        return true;
+    };
+    if let Some(ts) = entry.timestamp.as_deref().and_then(parse_rfc3339_secs) {
+        acc.first_ts = Some(acc.first_ts.map_or(ts, |prev| prev.min(ts)));
+        acc.last_ts = Some(acc.last_ts.map_or(ts, |prev| prev.max(ts)));
+    }
+    let Some(payload) = entry.payload.filter(|raw| raw.get().starts_with('{')) else {
+        return true;
+    };
+    match entry.kind.as_deref() {
+        Some("session_meta" | "turn_context") => {
+            let Ok(payload) = serde_json::from_str::<Value>(payload.get()) else {
+                return true;
+            };
+            if acc.cwd.is_empty()
+                && let Some(dir) = payload.get("cwd").and_then(Value::as_str)
+            {
+                acc.cwd = normalize_cwd(dir);
+                if should_skip_cwd(&acc.cwd, postil_dir) {
+                    *skipped = true;
+                    return false;
+                }
+            }
+            if let Some(m) = payload
+                .get("model")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                acc.model = Some(m.to_owned());
+            }
+        }
+        Some("response_item") => {
+            if matches!(
+                codex_payload_kind(payload).as_deref(),
+                Some("function_call" | "custom_tool_call")
+            ) {
+                acc.tool_calls += 1;
+            }
+        }
+        Some("event_msg") if codex_payload_kind(payload).as_deref() == Some("token_count") => {
+            if let Ok(payload) = serde_json::from_str::<Value>(payload.get())
+                && let Some(total_obj) = payload
+                    .get("info")
+                    .and_then(|info| info.get("total_token_usage"))
+                    .filter(|v| v.is_object())
+                && let Some(parsed) = parse_codex_token_usage(total_obj)
+            {
+                acc.last_usage = Some(parsed);
+            }
+        }
+        _ => {}
+    }
+    true
 }
 
 fn parse_codex_token_usage(obj: &Value) -> Option<PromptUsage> {
@@ -1409,10 +1511,6 @@ fn extract_antigravity_workspace(content: &str) -> Option<String> {
 
 // ---- Shared helpers -------------------------------------------------------------------------
 
-fn for_each_jsonl_line(path: &Path, visit: impl FnMut(Value) -> bool) {
-    for_each_jsonl_line_matching(path, |_| true, visit);
-}
-
 fn for_each_jsonl_line_matching(
     path: &Path,
     mut keep: impl FnMut(&[u8]) -> bool,
@@ -1686,6 +1784,14 @@ mod tests {
     use crate::testing::TempDir;
     use crate::usage::ledger::{CostTotal, Range, aggregate};
 
+    /// The state a transcript's read was kept at, read as its parser's.
+    fn resume_of<A: 'static>(stamp: &FileStamp) -> Option<&Resume<A>> {
+        stamp
+            .resume
+            .as_deref()
+            .and_then(<dyn std::any::Any + Send + Sync>::downcast_ref::<Resume<A>>)
+    }
+
     fn test_session() -> ClaudeSession<'static> {
         ClaudeSession {
             id: "s",
@@ -1776,12 +1882,7 @@ mod tests {
         fs::write(&path, format!("{first}\n{assistant}\n")).unwrap();
         let (prev, mut next) = (HashMap::new(), HashMap::new());
         assert!(cached_claude(&path, &session, false, &prev, &mut next).is_empty());
-        assert!(
-            next[&path]
-                .claude
-                .as_ref()
-                .is_some_and(|resume| resume.skipped)
-        );
+        assert!(resume_of::<ClaudeAccum>(&next[&path]).is_some_and(|resume| resume.skipped));
 
         // Lines added hold no cwd of their own: still Postil's session.
         let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
@@ -1813,7 +1914,7 @@ mod tests {
         let records = scan(&prev, &mut next);
         assert_eq!(records[0].tokens.total_tokens, Some(4));
         assert_eq!(records[0].tool_calls, 1);
-        let resume = next[&path].claude.clone().unwrap();
+        let resume = resume_of::<ClaudeAccum>(&next[&path]).unwrap();
         assert_eq!(
             resume.offset,
             first.len() as u64 + 1,
@@ -2102,6 +2203,113 @@ mod tests {
     }
 
     #[test]
+    fn a_codex_transcript_counts_tool_calls_and_its_last_token_count_from_line_heads() {
+        let dir = TempDir::new("cli-scanner-codex-heads");
+        let file = dir.path().join("rollout-2.jsonl");
+        fs::write(
+            &file,
+            concat!(
+                r#"{"timestamp":"2026-11-26T12:00:00Z","type":"session_meta","payload":{"cwd":"/Users/me/repo","model":"gpt-5"}}"#,
+                "\n",
+                r#"{"timestamp":"2026-11-26T12:00:01Z","type":"response_item","payload":{"type":"function_call","arguments":"{\"cmd\":[\"ls\"]}"}}"#,
+                "\n",
+                r#"{"timestamp":"2026-11-26T12:00:02Z","type":"response_item","payload":{"output":{"text":"x"},"type":"function_call_output"}}"#,
+                "\n",
+                r#"{"timestamp":"2026-11-26T12:00:03Z","type":"response_item","payload":{"output":[1,2],"type":"custom_tool_call"}}"#,
+                "\n",
+                // A payload that is not an object, and a kind that is not a string: their
+                // times count, nothing else.
+                r#"{"timestamp":"2026-11-26T12:00:04Z","type":"response_item","payload":["function_call"]}"#,
+                "\n",
+                r#"{"timestamp":"2026-11-26T12:00:05Z","type":7,"payload":{"type":"function_call"}}"#,
+                "\n",
+                r#"{"timestamp":"2026-11-26T12:00:06Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":9,"output_tokens":1,"total_tokens":10}}}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let (records, _) = parse_codex_from(&file, &dir.path().join(".postil"), 0, None, false);
+        assert_eq!(records.len(), 1);
+        let record = &records[0];
+        assert_eq!(record.tool_calls, 2);
+        assert_eq!(record.tokens.total_tokens, Some(10));
+        assert_eq!(record.model.as_deref(), Some("gpt-5"));
+        assert_eq!(record.ended_at - record.started_at, 6);
+    }
+
+    /// A grown Codex transcript is read on from where the last scan stopped, with the cwd, the
+    /// model and the running token count its earlier lines set: its record is a whole read's.
+    /// One cut shorter than the read went is read whole again.
+    #[test]
+    fn a_grown_codex_transcript_is_read_on_with_what_its_early_lines_set() {
+        let dir = TempDir::new("cli-scanner-codex-resume");
+        let path = dir.path().join("rollout-3.jsonl");
+        let postil = dir.path().join(".postil");
+        let tokens = |second: u32, total: u32| {
+            format!(
+                r#"{{"timestamp":"2026-11-26T12:00:{second:02}Z","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{total},"output_tokens":0,"total_tokens":{total}}}}}}}}}"#
+            )
+        };
+        let call = |second: u32| {
+            format!(
+                r#"{{"timestamp":"2026-11-26T12:00:{second:02}Z","type":"response_item","payload":{{"type":"function_call"}}}}"#
+            )
+        };
+        let head = concat!(
+            r#"{"timestamp":"2026-11-26T12:00:00Z","type":"session_meta","payload":{"cwd":"/Users/me/repo"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-11-26T12:00:00Z","type":"turn_context","payload":{"model":"gpt-5.3-codex"}}"#,
+            "\n",
+        );
+        let first = format!("{head}{}\n{}\n", call(1), tokens(2, 100));
+        // The next token count is being written: no newline yet.
+        let second = tokens(4, 250);
+        let (half, rest) = second.split_at(30);
+        fs::write(&path, format!("{first}{half}")).unwrap();
+        let scan = |prev: &HashMap<PathBuf, FileStamp>, next: &mut HashMap<PathBuf, FileStamp>| {
+            cached_resumable(&path, prev, next, |fallback_ts, from, keep| {
+                parse_codex_from(&path, &postil, fallback_ts, from, keep)
+            })
+        };
+        let (mut prev, mut next) = (HashMap::new(), HashMap::new());
+        let records = scan(&prev, &mut next);
+        assert_eq!(records[0].tokens.total_tokens, Some(100));
+        let offset = resume_of::<CodexAccum>(&next[&path]).unwrap().offset;
+        assert_eq!(offset, first.len() as u64, "the end of the whole lines");
+
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let more = format!("{rest}\n{}\n{}\n", call(5), tokens(6, 400));
+        std::io::Write::write_all(&mut file, more.as_bytes()).unwrap();
+        drop(file);
+        let (whole, _) = parse_codex_from(&path, &postil, 0, None, false);
+        // The model changed in place, at the same length, shows the read went on from where it
+        // stopped rather than from the start: the transcript only grows.
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, text.replacen("gpt-5.3", "gpt-5.9", 1)).unwrap();
+        std::mem::swap(&mut prev, &mut next);
+        let records = scan(&prev, &mut next);
+        assert_eq!(format!("{records:?}"), format!("{whole:?}"));
+        let record = &records[0];
+        assert_eq!(
+            record.tokens.total_tokens,
+            Some(400),
+            "the last running total"
+        );
+        assert_eq!(record.tool_calls, 2);
+        assert_eq!(record.model.as_deref(), Some("gpt-5.3-codex"));
+        assert_eq!(record.repo, "/Users/me/repo");
+        assert_eq!(record.ended_at - record.started_at, 6);
+
+        // Cut shorter than the read went, in place: read whole again.
+        std::mem::swap(&mut prev, &mut next);
+        next.clear();
+        fs::write(&path, format!("{head}{}\n", tokens(9, 7))).unwrap();
+        let records = scan(&prev, &mut next);
+        assert_eq!(records[0].tokens.total_tokens, Some(7));
+        assert_eq!(records[0].tool_calls, 0);
+    }
+
+    #[test]
     fn records_from_a_read_that_failed_are_used_but_not_kept() {
         use std::os::unix::fs::PermissionsExt;
         let dir = TempDir::new("cli-scanner-read-failed");
@@ -2122,9 +2330,9 @@ mod tests {
 
         // A file that cannot be opened is a failed read; one gone since it was listed is not.
         fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
-        for_each_jsonl_line(&file, |_| true);
+        for_each_line(&file, |_| true);
         assert!(READ_FAILED.replace(false));
-        for_each_jsonl_line(&dir.path().join("gone.jsonl"), |_| true);
+        for_each_line(&dir.path().join("gone.jsonl"), |_| true);
         assert!(!READ_FAILED.get());
 
         // So for a session's small JSON files (Grok's `usage.json`, say).

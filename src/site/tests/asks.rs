@@ -319,6 +319,23 @@ fn an_ask_refused_at_the_cap_or_with_no_commit_saves_no_note() {
     assert_eq!(get_json(&site, NOTES)["notes"], serde_json::json!([]));
 }
 
+/// An ask that comes in as the project closes conflicts with that state (409), as a busy
+/// runner's refusal does, rather than reading as a malformed request; no note is left.
+#[test]
+fn an_ask_as_the_project_closes_is_a_conflict_and_saves_no_note() {
+    let repo = TempRepo::new("ask-closing");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "plain");
+    site.runner().unwrap().close();
+
+    let (status, body) = post(&site, ASK, &ask_lines(&site, "a.txt", 1, 1, "Why?"));
+
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("the project is closing"), "{body}");
+    assert_eq!(get_json(&site, NOTES)["notes"], serde_json::json!([]));
+    assert_eq!(get_json(&site, RUNS)["runs"], serde_json::json!([]));
+}
+
 /// Saved, and then its run's log cannot be begun: no run holds the ask, so it goes, and the
 /// next run, which takes that number, is not shown as its answer.
 #[test]

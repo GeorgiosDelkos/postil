@@ -21,6 +21,7 @@ import { findingMemories, findingMemoryLink, runMemory } from "./memory-tab.js";
 import { keptQuestion } from "./question-form.js";
 import { MAX_LIVE } from "./run-store.js";
 import {
+  CHECK_WORDS,
   elapsed,
   evidence,
   foldRun,
@@ -49,17 +50,6 @@ const capital = (word) => word.charAt(0).toUpperCase() + word.slice(1);
 const citedIds = (review) => [
   ...new Set((review?.findings ?? []).map((finding) => finding.memory).filter(Boolean)),
 ];
-
-// What a Checks row says of each evidence state (`evidence` in run.js). "An edit after it"
-// rather than "stale": a formatter run as a command also changes files, unseen, so the row
-// claims only what the log shows.
-const CHECK_WORDS = {
-  passed: "passed",
-  failed: "failed",
-  stale: "passed, an edit after it",
-  unfinished: "unfinished",
-  "not-seen": "not seen in the log",
-};
 
 // `store` holds the runs (run-store.js); `detailEl` is the `<dialog>`. `noteOf(id)` gives a
 // note by id, or null once it is deleted; `openNote(id)` opens its detail; `openFile(path)`
@@ -167,7 +157,6 @@ export function runDialog({
     // Not read yet, or not readable: said so, never the run drawn here before, whose buttons
     // would act on it.
     if (!view) return drawPlaceholder(store.failure(detail.id) ?? "Loading…");
-    const steps = stepsOf(view);
     let stamp;
     let draw;
     if (detail.kind === "run") {
@@ -206,6 +195,8 @@ export function runDialog({
       ];
       draw = () => findingDetail(view, finding);
     } else {
+      // Only a step's dialog needs the steps: the run's draws them from its root, when drawn.
+      const steps = stepsOf(view);
       const index = steps.findIndex((step) => step.key === detail.key);
       if (index < 0) return drawPlaceholder(`This step is not in ${view.id}.`);
       const { item, index: itemIndex } = steps[index];

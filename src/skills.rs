@@ -194,13 +194,10 @@ pub(crate) fn resolve_skills(
         return matched;
     }
 
-    for &candidate in discovery_candidates(task) {
-        if let Some(cmd) = find_command(available, candidate) {
-            matched.push(cmd.name.clone());
-            break;
-        }
-    }
-    matched
+    discovery_candidates(task)
+        .iter()
+        .find_map(|&candidate| find_command(available, candidate))
+        .map_or_else(Vec::new, |cmd| vec![cmd.name.clone()])
 }
 
 /// Formats slash names like `` `/code-review` `` or `` `/review` and `/code-review` ``.
@@ -281,7 +278,9 @@ pub(crate) fn directive(
 ///   right after that fixed header so `Prompt::for_memory` and `notes_asked` keep matching;
 /// - for pipeline and review prompts, right after the opening role paragraph (`\n\n`);
 /// - otherwise at `0`.
-fn insertion_offset(prompt: &str) -> usize {
+///
+/// The engineering standards block goes here too, after any directive (`standards.rs`).
+pub(crate) fn insertion_offset(prompt: &str) -> usize {
     if let Some(after_intro) = prompt.strip_prefix(notes::INTRO) {
         let mut offset = notes::INTRO.len();
         let rest = if let Some(after_mem) = after_intro.strip_prefix(notes::TEAM_MEMORY) {

@@ -49,16 +49,18 @@ export function settingRow(label, hint, control) {
   return node;
 }
 
-// A row of mutually exclusive choices, as macOS draws a segmented control.
-export function segmented(key, options, current, choose, { disabled = false } = {}) {
+// A row of mutually exclusive choices, as macOS draws a segmented control. `options` are
+// `[value, label]` each, or `[value, label, true]` for one that is off; `label` names the row.
+export function segmented(key, options, current, choose, { disabled = false, label } = {}) {
   const node = el("div", "segmented");
   node.setAttribute("role", "radiogroup");
+  if (label) node.setAttribute("aria-label", label);
   const radios = [];
-  for (const [value, label] of options) {
-    const option = controlButton(label, `${key}-${value}`, () => choose(value), "segment");
+  for (const [value, text, off = false] of options) {
+    const option = controlButton(text, `${key}-${value}`, () => choose(value), "segment");
     option.setAttribute("role", "radio");
     option.setAttribute("aria-checked", String(value === current));
-    option.disabled = disabled;
+    option.disabled = disabled || off;
     radios.push(option);
     node.append(option);
   }

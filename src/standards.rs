@@ -17,8 +17,6 @@ use std::io::Read as _;
 use std::path::Path;
 
 use crate::lane::{StageKind, WorkKind};
-use crate::notes;
-use crate::report;
 use crate::skills;
 
 /// Prefix of every engineering standards block inserted into prompts.
@@ -326,23 +324,7 @@ pub(crate) fn render(role: Role, guidance: &RepoGuidance) -> String {
 ///   and any `Agent skills: ...\n\n` directive;
 /// - otherwise at `0`.
 fn insertion_offset(prompt: &str) -> usize {
-    let base = if let Some(after_intro) = prompt.strip_prefix(notes::INTRO) {
-        let mut offset = notes::INTRO.len();
-        let rest = if let Some(after_mem) = after_intro.strip_prefix(notes::TEAM_MEMORY) {
-            offset += notes::TEAM_MEMORY.len();
-            after_mem
-        } else {
-            after_intro
-        };
-        if rest.starts_with(report::ASK) {
-            offset += report::ASK.len();
-        }
-        offset
-    } else if let Some(pos) = prompt.find("\n\n") {
-        pos + 2
-    } else {
-        0
-    };
+    let base = skills::insertion_offset(prompt);
     let rest = &prompt[base..];
     let after_skills = skills::strip_directive(rest);
     base + (rest.len() - after_skills.len())
@@ -414,7 +396,8 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::notes::Prompt;
+    use crate::notes::{self, Prompt};
+    use crate::report;
     use crate::settings::TeamMemory;
     use crate::testing::TempDir;
 

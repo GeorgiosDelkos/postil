@@ -42,7 +42,15 @@ import { planGateView } from "./plan-gate.js";
 import { reviewsView } from "./reviews-view.js";
 import { runPanel } from "./run-panel.js";
 import { runsView } from "./runs-view.js";
-import { escapeAction, foldRun, isAsk, isOpen, isResolved, sentIn } from "./run.js";
+import {
+  escapeAction,
+  foldRun,
+  hasBeforeSnapshot,
+  isAsk,
+  isOpen,
+  isResolved,
+  sentIn,
+} from "./run.js";
 import { settingsDialog } from "./settings-dialog.js";
 import { codeMetrics, formatSlot } from "./settings.js";
 import { reportOf, reviewOf } from "./status.js";
@@ -127,14 +135,7 @@ const files = fileList({
   filterEl,
   codeEl,
   openFile: (path) => code.openFile(path),
-  openFileAtLine: async (path, line) => {
-    showCode();
-    if (line && line >= 1) {
-      await code.showAnchor({ path, target: "lines", lines: { start: line, end: line } });
-    } else {
-      await code.openFile(path);
-    }
-  },
+  openFileAtLine: openAtLine,
   openWorkingDiff: async () => {
     try {
       const res = await fetch("api/working-diff");
@@ -220,6 +221,16 @@ const runs = runPanel({
     map.showChangeMap(from, to);
   },
 });
+
+// Shows file `path` in the code pane, at 1-based line `line` when given, else at its top.
+async function openAtLine(path, line) {
+  showCode();
+  if (line && line >= 1) {
+    await code.showAnchor({ path, target: "lines", lines: { start: line, end: line } });
+  } else {
+    await code.openFile(path);
+  }
+}
 
 // Shows what runs `from` to `to` changed in the code pane, scrolled to the first hunk
 // `match(file, hunk)` holds when given (changes-view.js, `show`).
@@ -570,14 +581,9 @@ const runsMain = runsView({
   pipelineGate,
   noteOf: (id) => state.notes.find((note) => note.id === id) ?? null,
   openNote: (id) => noteDetail.open(id),
-  openFile: async (path, line = null) => {
+  openFile: (path, line = null) => {
     hideRuns();
-    showCode();
-    if (line && line >= 1) {
-      await code.showAnchor({ path, target: "lines", lines: { start: line, end: line } });
-    } else {
-      await code.openFile(path);
-    }
+    return openAtLine(path, line);
   },
   reviewers: () => (state.settings?.reviewers ?? []).map((slot) => formatSlot(slot)),
   showChanges: (from, to) => {
@@ -616,14 +622,9 @@ const reviewsMain = reviewsView({
       code.showNote(note);
     }
   },
-  openFileAtLine: async (path, line) => {
+  openFileAtLine: (path, line) => {
     hideReviews();
-    showCode();
-    if (line && line >= 1) {
-      await code.showAnchor({ path, target: "lines", lines: { start: line, end: line } });
-    } else {
-      await code.openFile(path);
-    }
+    return openAtLine(path, line);
   },
   openRunInRuns: (runId) => {
     runsMain.selectRun(runId);
@@ -727,20 +728,18 @@ function updateReviewsBadge() {
   dot.classList.toggle("live", pendingPrCount === 0 && openNotesCount > 0);
 }
 
-runs.onRender(() => {
+// Draws again the Runs and Reviews views and the badges, after the runs, the pipelines or the
+// notes changed.
+function drawViews() {
   runsMain.render();
   reviewsMain.render();
   updateRunsBadge();
   updateReviewsBadge();
   void hub.syncBadge();
-});
-pipelineGate.onChange(() => {
-  runsMain.render();
-  reviewsMain.render();
-  updateRunsBadge();
-  updateReviewsBadge();
-  void hub.syncBadge();
-});
+}
+
+runs.onRender(drawViews);
+pipelineGate.onChange(drawViews);
 
 function showHub() {
   leaveFocus();
@@ -936,10 +935,7 @@ function redrawNotes() {
   tray.render();
   files.render();
   code.redecorate();
-  runsMain.render();
-  reviewsMain.render();
-  updateReviewsBadge();
-  void hub.syncBadge();
+  drawViews();
 }
 
 // Rebuilds the lookups derived from `state.notes`. Lost notes are counted but not drawn on the
@@ -1473,9 +1469,6 @@ function currentVoiceContext() {
     !reviewsMain.isShown();
   const dialogOpen = Boolean(document.querySelector("dialog[open]"));
   const latestRun = projectOpen ? runs.run() : null;
-  const hasSnapshot = Boolean(
-    latestRun?.entries?.some((entry) => entry.kind === "snapshot" && entry.point === "before"),
-  );
   const canSend = projectOpen && state.notes.some((note) => isOpen(note) && !isAsk(note));
   const changesOpen = projectOpen && changes.isOpen();
   const hasTarget = projectOpen
@@ -1487,7 +1480,7 @@ function currentVoiceContext() {
     projectOpen,
     dialogOpen,
     changesOpen,
-    hasChanges: Boolean(latestRun && hasSnapshot),
+    hasChanges: hasBeforeSnapshot(latestRun),
     hasTarget,
     composerOpen: projectOpen && Boolean(state.composer),
     noteDialogOpen: noteDetail.canResolve(),
@@ -1715,7 +1708,7 @@ function guardDraft(action, { views = true } = {}) {
     return true;
   }
   if (views && runsMain.hasDraft()) {
-    for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+    closeDialogs();
     hideHub();
     hideReviews();
     welcome.hide({ keepQuestion: true });
@@ -1725,7 +1718,7 @@ function guardDraft(action, { views = true } = {}) {
     return true;
   }
   if (views && reviewsMain.hasDraft()) {
-    for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+    closeDialogs();
     hideHub();
     hideRuns();
     welcome.hide({ keepQuestion: true });
@@ -1737,7 +1730,7 @@ function guardDraft(action, { views = true } = {}) {
   // A flow's question in the map's box: the box must be in view to be asked or cleared. It
   // takes the focus last: `welcome.hide` gives it to the code, which would blur the box.
   if (map.hasDraft()) {
-    for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+    closeDialogs();
     hideHub();
     hideRuns();
     hideReviews();
@@ -1748,7 +1741,7 @@ function guardDraft(action, { views = true } = {}) {
   }
   // A note being written in the changes view: the view must be in view to save or discard it.
   if (changes.hasDraft()) {
-    for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+    closeDialogs();
     hideHub();
     hideRuns();
     hideReviews();
@@ -1759,7 +1752,7 @@ function guardDraft(action, { views = true } = {}) {
   }
   if (!state.composer?.text.trim()) return false;
   // The note must be in view to be saved or discarded: a dialog over it would make it inert.
-  for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+  closeDialogs();
   hideHub();
   hideRuns();
   hideReviews();
@@ -1771,6 +1764,11 @@ function guardDraft(action, { views = true } = {}) {
   label.classList.add("failed");
   state.composer.node.querySelector("textarea").focus();
   return true;
+}
+
+// Closes every open dialog: a draft must be in view, and a modal over it would make it inert.
+function closeDialogs() {
+  for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
 }
 
 function quit() {
@@ -1847,10 +1845,7 @@ async function refresh() {
   } else indexNotes();
   tray.render();
   // The Runs view lists each thread's notes, with their text and state.
-  runsMain.render();
-  reviewsMain.render();
-  updateReviewsBadge();
-  void hub.syncBadge();
+  drawViews();
   if (filesChanged || countsChanged) files.render();
 }
 

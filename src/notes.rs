@@ -75,9 +75,9 @@ use serde::ser::{SerializeStruct, Serializer};
 use serde::{Deserialize, Serialize};
 
 use crate::anchor::{
-    CONTEXT_LINES, Context, LineRange, Target, TargetKind, locate, locate_in_context,
+    CONTEXT_LINES, Context, LineRange, Target, TargetKind, is_at, locate, locate_in_context,
 };
-use crate::error::{Error, Result};
+use crate::error::{Error, Record, Result};
 use crate::files::{self, save_json, version_of};
 use crate::memory::MemoryId;
 use crate::repo::{PathKind, Repo};
@@ -94,7 +94,7 @@ const VERSION: u32 = 8;
 ///
 /// # Errors
 ///
-/// [`Error::ReadReview`], [`Error::ParseReview`], or [`Error::InvalidReview`] when the review
+/// [`Error::ReadRecord`], [`Error::ParseRecord`], or [`Error::InvalidRecord`] when the review
 /// file exists but cannot be read or accepted. A note whose own file cannot be read is not
 /// an error: its anchor is lost.
 pub(crate) fn current(repo: &Repo) -> Result<Review> {
@@ -331,7 +331,7 @@ pub(crate) fn check_new(repo: &Repo, mut new: NewNote) -> Result<CheckedNote> {
 ///
 /// # Errors
 ///
-/// As [`current`]; [`Error::InvalidReview`] when no note id is left; [`Error::WriteReview`]
+/// As [`current`]; [`Error::InvalidRecord`] when no note id is left; [`Error::WriteRecord`]
 /// when the lock or the file cannot be written; [`Error::RecordLocked`] when another process
 /// holds the lock.
 pub(crate) fn save(repo: &Repo, checked: CheckedNote) -> Result<Review> {
@@ -382,7 +382,8 @@ fn save_note(
     // The next id the file keeps, never one given before, and above the highest there: ids
     // stay unique when someone adds a note by editing the file.
     let highest = review.notes.iter().map(|note| note.id.0).max().unwrap_or(0);
-    let no_id_left = || Error::InvalidReview {
+    let no_id_left = || Error::InvalidRecord {
+        record: Record::Review,
         path: file.clone(),
         problem: format!("no note id is left after N{}", highest.max(review.next_id)),
     };
@@ -452,7 +453,7 @@ impl CheckedNote {
 /// # Errors
 ///
 /// [`Error::BadRequest`] when `id` is not a note id, [`Error::NoSuchNote`] when no note has
-/// it, as [`current`] for reading the file, [`Error::WriteReview`] when the lock or the file
+/// it, as [`current`] for reading the file, [`Error::WriteRecord`] when the lock or the file
 /// cannot be written, and [`Error::RecordLocked`] when another process holds the lock.
 pub(crate) fn delete(repo: &Repo, id: &str) -> Result<Review> {
     change_notes(repo, id, |notes, index| drop(notes.remove(index)))
@@ -757,7 +758,7 @@ impl Prompt {
 /// # Errors
 ///
 /// As [`current`]; [`Error::BadRequest`] when `ids` is empty, repeats an id, or holds
-/// something that is not a note id; [`Error::WriteReview`] when the lock or the file
+/// something that is not a note id; [`Error::WriteRecord`] when the lock or the file
 /// cannot be written; [`Error::RecordLocked`] when another process holds the lock.
 pub(crate) fn mark_sent(repo: &Repo, ids: &[String], run: &str, prompt: &str) -> Result<()> {
     let wanted = parse_ids(ids)?;
@@ -1083,17 +1084,20 @@ impl Review {
                 });
             }
             Err(source) => {
-                return Err(Error::ReadReview {
+                return Err(Error::ReadRecord {
+                    record: Record::Review,
                     path: file.to_owned(),
                     source,
                 });
             }
         };
-        let parse_error = |source| Error::ParseReview {
+        let parse_error = |source| Error::ParseRecord {
+            record: Record::Review,
             path: file.to_owned(),
             source,
         };
-        let invalid = |problem| Error::InvalidReview {
+        let invalid = |problem| Error::InvalidRecord {
+            record: Record::Review,
             path: file.to_owned(),
             problem,
         };
@@ -1136,7 +1140,8 @@ impl Review {
 
     /// Replaces the review file with this review (`files::save_json`).
     fn save(&self, file: &Path) -> Result<()> {
-        save_json(file, self).map_err(|source| Error::WriteReview {
+        save_json(file, self).map_err(|source| Error::WriteRecord {
+            record: Record::Review,
             path: file.to_owned(),
             source,
         })
@@ -1207,7 +1212,7 @@ impl Review {
                             let unsplit = !several && !split.contains_key(note.path.as_str());
                             // Where it was, and with no context or one side of it around:
                             // where `locate_in_context` keeps it, read only that far.
-                            let here = (unsplit && matches_at_range(text, snippet, *lines))
+                            let here = (unsplit && is_at(text, snippet, *lines))
                                 .then(|| Context::around_text(text, *lines))
                                 .flatten()
                                 .filter(|now| {
@@ -1244,23 +1249,6 @@ impl Review {
     }
 }
 
-/// Zero-allocation fast-path check: whether `snippet` still appears verbatim at `range` in `text`.
-fn matches_at_range(text: &str, snippet: &str, range: LineRange) -> bool {
-    if range.start == 0 || range.start > range.end {
-        return false;
-    }
-    let count = range.end - range.start + 1;
-    let mut lines = text.lines().skip(range.start - 1);
-    let mut wanted = snippet.split('\n');
-    for _ in 0..count {
-        match (lines.next(), wanted.next()) {
-            (Some(a), Some(b)) if a == b => {}
-            _ => return false,
-        }
-    }
-    wanted.next().is_none()
-}
-
 /// Takes the exclusive lock on `review.lock` beside the review file (`files::lock`). The lock
 /// is released when the returned file is dropped.
 fn lock(review_file: &Path) -> Result<File> {
@@ -1270,7 +1258,11 @@ fn lock(review_file: &Path) -> Result<File> {
             path,
             seconds: files::LOCK_WAIT.as_secs(),
         },
-        TryLockError::Error(source) => Error::WriteReview { path, source },
+        TryLockError::Error(source) => Error::WriteRecord {
+            record: Record::Review,
+            path,
+            source,
+        },
     })
 }
 
@@ -1337,16 +1329,11 @@ impl fmt::Debug for NewNote {
 
 impl Serialize for Note {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        let (kind, lines) = match &self.target {
-            Target::Lines { lines, snippet } => (TargetKind::Lines, Some((lines, snippet))),
-            Target::Path(PathKind::File) => (TargetKind::File, None),
-            Target::Path(PathKind::Folder) => (TargetKind::Folder, None),
-        };
         let mut note = serializer.serialize_struct("Note", 11)?;
         note.serialize_field("id", &self.id)?;
         note.serialize_field("path", &self.path)?;
-        note.serialize_field("target", &kind)?;
-        if let Some((lines, snippet)) = lines {
+        note.serialize_field("target", &self.target.kind())?;
+        if let Target::Lines { lines, snippet } = &self.target {
             note.serialize_field("lines", lines)?;
             note.serialize_field("snippet", snippet)?;
         } else {

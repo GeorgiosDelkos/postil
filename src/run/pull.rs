@@ -33,7 +33,7 @@ use crate::error::{Error, Result, error_chain};
 use crate::github::{self, GhPrComment, MergeMethod, NewPullRequest};
 use crate::notes;
 use crate::run::log::hold_thread_lock;
-use crate::run::{Runner, Slot, lock};
+use crate::run::{Runner, lock};
 use crate::settings::Settings;
 use crate::standards;
 use crate::thread::{self, Mode, PullRequest, PullState, State, Thread};
@@ -178,7 +178,7 @@ impl Runner {
             let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
             runner
                 .repo
-                .push_branch(&remote, &tip, &thread.branch, search_path)?;
+                .push_commit_to(&remote, &tip, &thread.branch, search_path)?;
             let new = NewPullRequest {
                 base: &base,
                 head: &thread.branch,
@@ -212,10 +212,7 @@ impl Runner {
     /// lock, which the returned opening holds.
     fn check_opening(&self, id: &str) -> Result<Opening> {
         let home = self.home.as_deref().ok_or(Error::NoHome)?;
-        if self.slots().by_thread.get(id).is_some_and(Slot::busy) {
-            return Err(Error::TurnRunning);
-        }
-        let lock = hold_thread_lock(&self.repo.runs_dir(), id)?;
+        let lock = self.hold_idle_thread(id)?;
         let thread = match thread::find(&self.repo, id)? {
             Some(thread) if matches!(thread.state, State::Open | State::Evicted) => thread,
             _ => return Err(Error::BadRequest(format!("there is no open thread {id}"))),
@@ -336,15 +333,7 @@ impl Runner {
         self.refuse_during_pull_work(id)?;
         let home = self.home.as_deref().ok_or(Error::NoHome)?;
         let (thread, tip, remote, held_lock) = {
-            // The thread's lock is taken under the slots, as an ending takes it, and they are
-            // let go once it is: the window's other work need not wait for the git calls that
-            // follow, and a turn of this thread now waits for the lock.
-            let slots = self.slots();
-            if slots.by_thread.get(id).is_some_and(Slot::busy) {
-                return Err(Error::TurnRunning);
-            }
-            let held = hold_thread_lock(&self.repo.runs_dir(), id)?;
-            drop(slots);
+            let held = self.hold_idle_thread(id)?;
             let Some(thread) = thread::find(&self.repo, id)? else {
                 return Err(Error::BadRequest(format!("no thread {id}")));
             };
@@ -472,13 +461,7 @@ impl Runner {
         // again would wait out its patience and blame another window.
         self.refuse_during_pull_work(id)?;
         let (pull, branch, tip, held_lock) = {
-            // As in `push_pull_request`: the slots are let go once the thread's lock is held.
-            let slots = self.slots();
-            if slots.by_thread.get(id).is_some_and(Slot::busy) {
-                return Err(Error::TurnRunning);
-            }
-            let held = hold_thread_lock(&self.repo.runs_dir(), id)?;
-            drop(slots);
+            let held = self.hold_idle_thread(id)?;
             let thread = thread::find(&self.repo, id)?
                 .ok_or_else(|| Error::BadRequest(format!("no thread {id}")))?;
             let pull = thread
@@ -767,6 +750,22 @@ impl Runner {
         }
         body.push_str(&format!("Opened from Postil thread {id}."));
         (title, body)
+    }
+
+    /// Takes thread `id`'s lock, as ending a thread does (`run.rs`, "Threads and locks"): only
+    /// while the thread is not busy in this window, a pipeline between two stages included,
+    /// whose next stage would otherwise find the lock held, and fail as if another window
+    /// held it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::TurnRunning`] while the thread is busy in this window, and as
+    /// [`hold_thread_lock`].
+    fn hold_idle_thread(&self, id: &str) -> Result<File> {
+        if self.thread_busy(id) {
+            return Err(Error::TurnRunning);
+        }
+        hold_thread_lock(&self.repo.runs_dir(), id)
     }
 
     /// Refuses while pull request work is under way for thread `id` in this window: the work

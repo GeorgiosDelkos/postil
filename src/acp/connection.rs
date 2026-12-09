@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use serde_json::value::RawValue;
 
 use crate::acp::wire::{
     self, AvailableCommand, CancelParams, CancelRequestParams, ClientCapabilities, ContentBlock,
@@ -687,8 +688,9 @@ impl State {
     }
 }
 
-/// Where a blocked caller receives its reply.
-type Caller = SyncSender<std::result::Result<Value, RpcError>>;
+/// Where a blocked caller receives its reply: the `result` as the agent wrote it, read into
+/// the caller's type once, with no `Value` in between.
+type Caller = SyncSender<std::result::Result<Option<Box<RawValue>>, RpcError>>;
 
 /// Whom a reply from the agent is for.
 enum Addressee {
@@ -830,7 +832,7 @@ impl Process {
         let id = registered.ok_or_else(|| self.exited())?;
         self.send_line(&request(id, method, params), Line::Request)?;
         match receiver.recv_timeout(timeout) {
-            Ok(Ok(result)) => serde_json::from_value(result).map_err(|error| {
+            Ok(Ok(result)) => read(result.as_deref()).map_err(|error| {
                 Error::AgentProtocol(format!("unreadable reply to {method}: {error}"))
             }),
             Ok(Err(error)) => Err(Error::AgentRefused {
@@ -1113,14 +1115,15 @@ impl<F: FnMut(Event)> Reader<F> {
             // Bytes that are not UTF-8 (a file's Latin-1 text in a diff) are read as U+FFFD, so
             // the rest of the message still counts, and the run says its text was changed.
             let text = String::from_utf8_lossy(&line);
-            let turn = Some(lock(&self.shared.state).turn.unwrap_or(u64::MAX));
-            if let std::borrow::Cow::Owned(_) = text
-                && std::mem::replace(&mut self.lossy_reported, turn) != turn
-            {
-                self.emit(Event::Unreadable(format!(
-                    "bytes that are not UTF-8, shown as \u{FFFD}: {}",
-                    excerpt(&text)
-                )));
+            if let std::borrow::Cow::Owned(_) = text {
+                // Locked only for such a line, not for every line of a turn.
+                let turn = Some(lock(&self.shared.state).turn.unwrap_or(u64::MAX));
+                if std::mem::replace(&mut self.lossy_reported, turn) != turn {
+                    self.emit(Event::Unreadable(format!(
+                        "bytes that are not UTF-8, shown as \u{FFFD}: {}",
+                        excerpt(&text)
+                    )));
+                }
             }
             if !text.trim().is_empty() {
                 self.handle(&text);
@@ -1218,12 +1221,7 @@ impl<F: FnMut(Event)> Reader<F> {
     }
 
     /// A reply to one of the app's requests.
-    fn reply(
-        &mut self,
-        id: &Value,
-        result: Option<Box<serde_json::value::RawValue>>,
-        error: Option<RpcError>,
-    ) {
+    fn reply(&mut self, id: &Value, result: Option<Box<RawValue>>, error: Option<RpcError>) {
         let number = request_number(id);
         let mut issued = false;
         let addressee = number.and_then(|id| {
@@ -1244,12 +1242,9 @@ impl<F: FnMut(Event)> Reader<F> {
         match addressee {
             // The caller timed out and left: nobody wants the reply.
             Some(Addressee::Caller(sender)) => {
-                let outcome = match (result, error) {
-                    (_, Some(error)) => Err(error),
-                    (Some(raw), None) => {
-                        Ok(serde_json::from_str::<Value>(raw.get()).unwrap_or(Value::Null))
-                    }
-                    (None, None) => Ok(Value::Null),
+                let outcome = match error {
+                    Some(error) => Err(error),
+                    None => Ok(result),
                 };
                 drop(sender.send(outcome));
             }
@@ -1276,21 +1271,16 @@ impl<F: FnMut(Event)> Reader<F> {
                         }
                         .to_string(),
                     ),
-                    (raw, None) => {
-                        let json = raw
-                            .as_deref()
-                            .map_or("null", serde_json::value::RawValue::get);
-                        match serde_json::from_str::<PromptResult>(json) {
-                            Ok(result) => TurnEnd::Stopped {
-                                reason: result.stop_reason,
-                                usage: result.token_usage(),
-                                cost: result.turn_cost(),
-                            },
-                            Err(error) => {
-                                TurnEnd::Failed(format!("unreadable reply to the prompt: {error}"))
-                            }
+                    (raw, None) => match read::<PromptResult>(raw.as_deref()) {
+                        Ok(result) => TurnEnd::Stopped {
+                            reason: result.stop_reason,
+                            usage: result.token_usage(),
+                            cost: result.turn_cost(),
+                        },
+                        Err(error) => {
+                            TurnEnd::Failed(format!("unreadable reply to the prompt: {error}"))
                         }
-                    }
+                    },
                 };
                 self.emit(Event::TurnEnded(end));
             }
@@ -1306,7 +1296,7 @@ impl<F: FnMut(Event)> Reader<F> {
 
     /// A request from the agent. The app serves permission requests and form questions; it
     /// advertised no file or terminal capability, so any other method is answered "not found".
-    fn request(&mut self, id: &Value, method: &str, params: Option<&serde_json::value::RawValue>) {
+    fn request(&mut self, id: &Value, method: &str, params: Option<&RawValue>) {
         match method {
             "session/request_permission" => self.permission(id, params),
             // The name in ACP's unstable schema at the pinned commit, and the one Claude's
@@ -1322,9 +1312,8 @@ impl<F: FnMut(Event)> Reader<F> {
         }
     }
 
-    fn permission(&mut self, id: &Value, params: Option<&serde_json::value::RawValue>) {
-        let json = params.map_or("null", serde_json::value::RawValue::get);
-        let params: PermissionParams = match serde_json::from_str(json) {
+    fn permission(&mut self, id: &Value, params: Option<&RawValue>) {
+        let params: PermissionParams = match read(params) {
             Ok(params) => params,
             Err(error) => {
                 return self.refuse(id, format!("an unreadable permission request: {error}"));
@@ -1351,9 +1340,8 @@ impl<F: FnMut(Event)> Reader<F> {
 
     /// A question as a form. A URL question, or a form with no fields, is refused as one the
     /// app cannot show: the agent then goes on without an answer.
-    fn question(&mut self, id: &Value, params: Option<&serde_json::value::RawValue>) {
-        let json = params.map_or("null", serde_json::value::RawValue::get);
-        let params: ElicitationParams = match serde_json::from_str(json) {
+    fn question(&mut self, id: &Value, params: Option<&RawValue>) {
+        let params: ElicitationParams = match read(params) {
             Ok(params) => params,
             Err(error) => return self.refuse(id, format!("an unreadable question: {error}")),
         };
@@ -1429,7 +1417,7 @@ impl<F: FnMut(Event)> Reader<F> {
         self.emit(Event::Unreadable(problem));
     }
 
-    fn notification(&mut self, method: &str, params: Option<&serde_json::value::RawValue>) {
+    fn notification(&mut self, method: &str, params: Option<&RawValue>) {
         // Agents send notifications of their own (Grok's `_x.ai/...`, Claude's
         // `_auth/...`); only session updates and withdrawn requests change what the app shows.
         if method == "$/cancel_request" {
@@ -1438,8 +1426,7 @@ impl<F: FnMut(Event)> Reader<F> {
         if method != "session/update" {
             return;
         }
-        let json = params.map_or("null", serde_json::value::RawValue::get);
-        match serde_json::from_str::<UpdateParams>(json) {
+        match read::<UpdateParams>(params) {
             Ok(UpdateParams {
                 update: SessionUpdate::Other,
             }) => {}
@@ -1465,9 +1452,8 @@ impl<F: FnMut(Event)> Reader<F> {
     /// Closes the open request the agent withdrew, and answers it as a cancel: ACP's
     /// cancellation rule asks for a reply to the original request all the same. One already
     /// answered, or not the app's to answer, is ignored.
-    fn withdraw(&mut self, params: Option<&serde_json::value::RawValue>) {
-        let json = params.map_or("null", serde_json::value::RawValue::get);
-        let request_id = match serde_json::from_str::<CancelRequestParams>(json) {
+    fn withdraw(&mut self, params: Option<&RawValue>) {
+        let request_id = match read::<CancelRequestParams>(params) {
             Ok(params) => params.request_id,
             Err(error) => {
                 let problem = format!("an unreadable $/cancel_request: {error}");
@@ -1608,6 +1594,11 @@ fn response<R: Serialize>(id: &Value, outcome: Outcome<R>) -> String {
         outcome,
     };
     serde_json::to_string(&response).expect("the app's own messages serialize")
+}
+
+/// Reads `raw`, a message's `params` or `result`, as a `T`; a missing one reads as `null`.
+fn read<T: DeserializeOwned>(raw: Option<&RawValue>) -> serde_json::Result<T> {
+    serde_json::from_str(raw.map_or("null", RawValue::get))
 }
 
 fn unreadable(line: &str, error: &serde_json::Error) -> String {

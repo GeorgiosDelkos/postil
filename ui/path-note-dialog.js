@@ -5,9 +5,9 @@
 // leaving when and how to send it to the tray and the note's detail dialog; a question goes to
 // the default agent at once.
 
-import { askWarning } from "./dialog-parts.js";
+import { askWarning, dialogHeader, dialogSection } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
-import { closeButton, el, icon, isComposing, showToast } from "./dom.js";
+import { el, icon, isComposing, showToast } from "./dom.js";
 import { fileIcon, folderIcon } from "./icons.js";
 
 // `dialogEl` is the `<dialog>`. The callbacks:
@@ -70,31 +70,19 @@ export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend, repo
   }
 
   function header(path, target, asks) {
-    const head = el("header", "note-dialog-header");
     const name = path.split("/").at(-1);
-    const words = asks ? `Ask about a ${target}` : `Note on a ${target}`;
-    const title = el("h2", "note-dialog-title", words);
-    title.id = "path-note-title";
-    const close = closeButton(() => dialogEl.close());
-    const actions = el("span", "note-dialog-actions");
-    actions.append(close);
-    const where = el("span", "note-dialog-where", target === "folder" ? `${path}/` : path);
-    head.append(
-      icon(target === "folder" ? folderIcon(name, false) : fileIcon(name)),
-      title,
-      where,
-      actions,
-    );
-    return head;
+    return dialogHeader({
+      title: asks ? `Ask about a ${target}` : `Note on a ${target}`,
+      titleId: "path-note-title",
+      where: target === "folder" ? `${path}/` : path,
+      lead: [icon(target === "folder" ? folderIcon(name, false) : fileIcon(name))],
+      onClose: () => dialogEl.close(),
+    });
   }
 
   function body(input, asks) {
     const main = el("div", "note-dialog-body");
-    const part = el("section", "note-dialog-section");
-    const label = el("div", "note-dialog-label");
-    label.append(el("span", "", asks ? "Your question" : "Your note"));
-    part.append(label, input);
-    main.append(part);
+    main.append(dialogSection(asks ? "Your question" : "Your note", input));
     return main;
   }
 

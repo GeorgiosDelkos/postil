@@ -153,12 +153,7 @@ pub(crate) fn is_newer_version(file: &Path, version: u32) -> bool {
 ///
 /// As [`write_atomically`].
 pub(crate) fn save_json<T: Serialize>(file: &Path, value: &T) -> io::Result<()> {
-    let mut json = serde_json::to_vec_pretty(value).expect(
-        "serde_json fails only on a map key that is not a string or a failing Serialize impl, \
-         and the app's files have neither",
-    );
-    json.push(b'\n');
-    write_atomically(file, &json)
+    write_atomically(file, &pretty_json(value))
 }
 
 /// Writes `value` to `file` as pretty JSON ending in a newline using an atomic rename without
@@ -170,12 +165,17 @@ pub(crate) fn save_json<T: Serialize>(file: &Path, value: &T) -> io::Result<()> 
 ///
 /// As [`write_atomically`].
 pub(crate) fn save_json_relaxed<T: Serialize>(file: &Path, value: &T) -> io::Result<()> {
+    write_atomically_mode(file, &pretty_json(value), false, 0o666)
+}
+
+/// `value` as the app's files hold it: pretty JSON ending in a newline.
+fn pretty_json<T: Serialize>(value: &T) -> Vec<u8> {
     let mut json = serde_json::to_vec_pretty(value).expect(
         "serde_json fails only on a map key that is not a string or a failing Serialize impl, \
          and the app's files have neither",
     );
     json.push(b'\n');
-    write_atomically_mode(file, &json, false, 0o666)
+    json
 }
 
 /// Writes `bytes` to a temporary file beside `file`, syncs it, and renames it over `file`, so

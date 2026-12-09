@@ -148,6 +148,23 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
         "POST {\"path\": \"...\", \"line\": 1}",
     ),
     ("/api/inbox", &[Method::GET], "GET"),
+    (
+        "/api/hub/events/read",
+        &[Method::POST],
+        "POST {\"id\": \"...\" | null}",
+    ),
+    ("/api/hub/badge", &[Method::GET], "GET"),
+    ("/api/autopilot", &[Method::GET], "GET"),
+    (
+        "/api/autopilot/pause",
+        &[Method::POST],
+        "POST {\"paused\": true|false}",
+    ),
+    ("/api/thread", &[Method::GET], "GET ?id=R1"),
+    ("/api/thread/apply", &[Method::POST], "POST"),
+    ("/api/thread/discard", &[Method::POST], "POST"),
+    ("/api/thread/pr", &[Method::POST], "POST"),
+    ("/api/thread/pr/state", &[Method::POST], "POST"),
     ("/api/thread/pr/push", &[Method::POST], "POST"),
     ("/api/thread/pr/ready", &[Method::POST], "POST"),
     ("/api/thread/pr/merge", &[Method::POST], "POST"),
@@ -263,6 +280,13 @@ fn a_path_that_is_no_route_is_not_found_whatever_the_method() {
         "/api/analysis/nothing",
         "/api/memoryx",
         "/api/memory/nothing",
+        "/api/thread/nothing",
+        "/api/hub/nothing",
+        "/api/autopilot/nothing",
+        "/api/lane/nothing",
+        "/api/pr/nothing",
+        "/api/definitions/nothing",
+        "/api/agents/nothing",
     ] {
         for method in &METHODS {
             assert_eq!(

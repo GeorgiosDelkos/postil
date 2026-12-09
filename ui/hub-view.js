@@ -41,7 +41,13 @@ import {
   stepHubPane,
 } from "./hub.js";
 import { BIG_STEP, STEP } from "./panes.js";
-import { checkTone, isFailingCheck } from "./runs-overview.js";
+import {
+  checkTone,
+  isFailingCheck,
+  isPipelineActive,
+  pipelineStatusLabel,
+  prNumberOf,
+} from "./runs-overview.js";
 import {
   modelReports,
   modelSelect,
@@ -59,22 +65,6 @@ const HUB_LAYOUT_KEY = "postil.hub.layout";
 function sentenceCase(text) {
   if (!text) return "";
   return text[0].toUpperCase() + text.slice(1);
-}
-
-function isPipelineActive(pipeline) {
-  return pipeline?.status === "running" || pipeline?.status === "awaitingGate";
-}
-
-function pipelineStatusLabel(status) {
-  return (
-    {
-      running: "Working",
-      awaitingGate: "Plan Gate",
-      completed: "Completed",
-      failed: "Failed",
-      stopped: "Stopped",
-    }[status] ?? status
-  );
 }
 
 function loadHubLayout() {
@@ -1467,7 +1457,7 @@ export function hubView({
           } else {
             if (pipe) {
               const pr = pipe.pullRequest;
-              const prNum = pr?.url?.match(/\/pull\/(\d+)/)?.[1] ?? null;
+              const prNum = prNumberOf(pr?.url);
               let pillLabel = `${pipe.id} · ${pipelineStatusLabel(pipe.status)}`;
               if (pr) {
                 const draftSuffix = pr.state === "open" && pr.isDraft ? " · draft" : "";
@@ -1862,7 +1852,7 @@ export function hubView({
         const lastCard = el("div", `hub-last-run status-${pipe.status}`);
         const lastText = el("div", "hub-last-run-info");
         const pr = pipe.pullRequest;
-        const prNum = pr?.url?.match(/\/pull\/(\d+)/)?.[1] ?? null;
+        const prNum = prNumberOf(pr?.url);
         let summaryText = `${laneLabel(pipe.lane)} Lane · ${pipelineStatusLabel(pipe.status)}`;
         if (pr) {
           const draftSuffix = pr.state === "open" && pr.isDraft ? " · draft" : "";

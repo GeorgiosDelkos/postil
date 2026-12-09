@@ -7,9 +7,9 @@
 // a team memory from a note, which the engineer edits and saves. It is a `<dialog>` of its own,
 // so a memory opened from "Already recorded?" shows over it and closes back to the draft.
 
-import { fillMarkdown } from "./dialog-parts.js";
+import { dialogHeader, dialogSection as section, fillMarkdown } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
-import { closeButton, el, isComposing, showToast } from "./dom.js";
+import { el, isComposing, showToast } from "./dom.js";
 import {
   MEMORY_BODY_LIMIT,
   MEMORY_POLL_MS,
@@ -72,14 +72,12 @@ export function memoryDialog(dialogEl) {
   }
 
   function header(title, where) {
-    const head = el("header", "note-dialog-header");
-    const heading = el("h2", "note-dialog-title", title);
-    heading.id = "memory-dialog-title";
-    const close = closeButton(() => dialogEl.close());
-    const actions = el("span", "note-dialog-actions");
-    actions.append(close);
-    head.append(heading, el("span", "note-dialog-where", where), actions);
-    return head;
+    return dialogHeader({
+      title,
+      titleId: "memory-dialog-title",
+      where,
+      onClose: () => dialogEl.close(),
+    });
   }
 
   return { open };
@@ -406,16 +404,14 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
   }
 
   function header(where) {
-    const head = el("header", "note-dialog-header");
-    const heading = el("h2", "note-dialog-title", "Remember");
-    heading.id = "remember-dialog-title";
-    const close = closeButton(() => {
-      if (!holdEdited()) dialogEl.close();
+    return dialogHeader({
+      title: "Remember",
+      titleId: "remember-dialog-title",
+      where,
+      onClose: () => {
+        if (!holdEdited()) dialogEl.close();
+      },
     });
-    const actions = el("span", "note-dialog-actions");
-    actions.append(close);
-    head.append(heading, el("span", "note-dialog-where", where), actions);
-    return head;
   }
 
   return { open, holdDraft, isOpen: () => dialogEl.open };
@@ -425,14 +421,6 @@ function bodyPart(...children) {
   const main = el("div", "note-dialog-body");
   main.append(...children);
   return main;
-}
-
-function section(label, content) {
-  const part = el("section", "note-dialog-section");
-  const title = el("div", "note-dialog-label");
-  title.append(el("span", "", label));
-  part.append(title, content);
-  return part;
 }
 
 // A labelled `<select>` of `choices`, `[value, text]` each: `{ label, control, options }`.

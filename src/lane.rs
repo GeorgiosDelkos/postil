@@ -853,31 +853,8 @@ pub(crate) fn pr_synthesis_prompt(
         text.push_str("(No findings were proposed.)\n\n");
     } else {
         for finding in findings {
-            text.push_str(&finding.id);
-            if let Some(memory) = &finding.memory {
-                // An id from the team's memory: one line, as the judge's prompt has it.
-                write!(text, " [{}]", review::one_line(memory))
-                    .expect("writing to String cannot fail");
-            }
-            match (&finding.path, finding.line) {
-                (Some(path), Some(line)) => {
-                    write!(text, " {}:{line}", review::one_line(path))
-                        .expect("writing to String cannot fail");
-                }
-                (Some(path), None) => {
-                    write!(text, " {}", review::one_line(path))
-                        .expect("writing to String cannot fail");
-                }
-                (None, _) => {}
-            }
-            // One line each, as in the issue judge's prompt (`review::judge_prompt`).
-            write!(text, ": {}", review::one_line(&finding.text))
-                .expect("writing to String cannot fail");
-            if let Some(fix) = &finding.fix {
-                write!(text, " Proposed fix: {}", review::one_line(fix))
-                    .expect("writing to String cannot fail");
-            }
-            text.push('\n');
+            // One line each, as in the issue judge's prompt.
+            review::write_finding(&mut text, finding);
         }
         text.push('\n');
     }

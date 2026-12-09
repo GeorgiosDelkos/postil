@@ -74,7 +74,7 @@ use serde::ser::{SerializeStruct, Serializer};
 use serde::{Deserialize, Serialize};
 
 use crate::anchor::{LineRange, Target, TargetKind, locate_lines};
-use crate::error::{Error, Result};
+use crate::error::{Error, Record, Result};
 use crate::files::{self, save_json, version_of};
 use crate::repo::{MAX_READ, PathKind, Repo};
 use crate::thread;
@@ -172,26 +172,29 @@ fn folders_above<'a>(paths: impl Iterator<Item = &'a str>) -> HashSet<&'a str> {
 ///
 /// # Errors
 ///
-/// [`Error::ReadAnalysis`] when the file exists but cannot be read; [`Error::ParseAnalysis`]
+/// [`Error::ReadRecord`] when the file exists but cannot be read; [`Error::ParseRecord`]
 /// when it is not JSON of the format's shape (an unknown field included);
-/// [`Error::InvalidAnalysis`] for another version, or ids and edges that break the module's
+/// [`Error::InvalidRecord`] for another version, or ids and edges that break the module's
 /// invariants.
 pub(crate) fn load(file: &Path) -> Result<Option<Analysis>> {
     let json = match fs::read_to_string(file) {
         Ok(json) => json,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(source) => {
-            return Err(Error::ReadAnalysis {
+            return Err(Error::ReadRecord {
+                record: Record::Analysis,
                 path: file.to_owned(),
                 source,
             });
         }
     };
-    let parse_error = |source| Error::ParseAnalysis {
+    let parse_error = |source| Error::ParseRecord {
+        record: Record::Analysis,
         path: file.to_owned(),
         source,
     };
-    let invalid = |problem| Error::InvalidAnalysis {
+    let invalid = |problem| Error::InvalidRecord {
+        record: Record::Analysis,
         path: file.to_owned(),
         problem,
     };
@@ -270,16 +273,20 @@ pub(crate) fn node_labels(repo: &Repo) -> Vec<String> {
 ///
 /// # Errors
 ///
-/// [`Error::AnalysisLocked`] when another writer keeps the lock; [`Error::WriteAnalysis`] when
+/// [`Error::RecordLocked`] when another writer keeps the lock; [`Error::WriteRecord`] when
 /// the lock file cannot be created or locked.
 pub(crate) fn lock(file: &Path) -> Result<File> {
     let path = file.with_extension("lock");
     files::lock(&path).map_err(|error| match error {
-        TryLockError::WouldBlock => Error::AnalysisLocked {
+        TryLockError::WouldBlock => Error::RecordLocked {
             path,
             seconds: files::LOCK_WAIT.as_secs(),
         },
-        TryLockError::Error(source) => Error::WriteAnalysis { path, source },
+        TryLockError::Error(source) => Error::WriteRecord {
+            record: Record::Analysis,
+            path,
+            source,
+        },
     })
 }
 
@@ -288,11 +295,12 @@ pub(crate) fn lock(file: &Path) -> Result<File> {
 ///
 /// # Errors
 ///
-/// [`Error::InvalidAnalysis`] when `analysis` breaks the module's invariants, which a later
+/// [`Error::InvalidRecord`] when `analysis` breaks the module's invariants, which a later
 /// [`load`] would refuse; as [`load`] when the file there now cannot be read or is refused.
-/// Either way nothing is written. [`Error::WriteAnalysis`] when the file cannot be written.
+/// Either way nothing is written. [`Error::WriteRecord`] when the file cannot be written.
 pub(crate) fn save(file: &Path, analysis: &Analysis) -> Result<()> {
-    check_graph(&analysis.diagrams).map_err(|problem| Error::InvalidAnalysis {
+    check_graph(&analysis.diagrams).map_err(|problem| Error::InvalidRecord {
+        record: Record::Analysis,
         path: file.to_owned(),
         problem,
     })?;
@@ -305,7 +313,8 @@ pub(crate) fn save(file: &Path, analysis: &Analysis) -> Result<()> {
         last_diagram: analysis.last_diagram,
         diagrams: &analysis.diagrams,
     };
-    save_json(file, &stored).map_err(|source| Error::WriteAnalysis {
+    save_json(file, &stored).map_err(|source| Error::WriteRecord {
+        record: Record::Analysis,
         path: file.to_owned(),
         source,
     })
@@ -655,15 +664,15 @@ fn check_diagram(diagram: &Diagram) -> std::result::Result<(), String> {
         }
     }
     for edge in &diagram.edges {
-        let name = format!("edge {} -> {}", edge.from, edge.to);
+        let name = || format!("edge {} -> {}", edge.from, edge.to);
         if let Some(end) = [edge.from, edge.to]
             .into_iter()
             .find(|end| !groups.contains_key(end))
         {
-            return Err(format!("{name}: {end} is no node of {}", diagram.id));
+            return Err(format!("{}: {end} is no node of {}", name(), diagram.id));
         }
         if edge.from == edge.to {
-            return Err(format!("{name} joins a node to itself"));
+            return Err(format!("{} joins a node to itself", name()));
         }
     }
     for node in &diagram.nodes {
@@ -1540,21 +1549,13 @@ impl Serialize for CodeRef {
         out.serialize_field("path", &self.path)?;
         match &self.detail {
             RefDetail::Verified { target, placed } => {
-                match target {
-                    Target::Lines { lines, snippet } => {
-                        out.serialize_field("target", &TargetKind::Lines)?;
-                        out.serialize_field("lines", lines)?;
-                        out.serialize_field("snippet", snippet)?;
-                    }
-                    Target::Path(kind) => {
-                        let kind = match kind {
-                            PathKind::File => TargetKind::File,
-                            PathKind::Folder => TargetKind::Folder,
-                        };
-                        out.serialize_field("target", &kind)?;
-                        out.skip_field("lines")?;
-                        out.skip_field("snippet")?;
-                    }
+                out.serialize_field("target", &target.kind())?;
+                if let Target::Lines { lines, snippet } = target {
+                    out.serialize_field("lines", lines)?;
+                    out.serialize_field("snippet", snippet)?;
+                } else {
+                    out.skip_field("lines")?;
+                    out.skip_field("snippet")?;
                 }
                 let state = match placed {
                     VerifiedState::Found => RefState::Found,

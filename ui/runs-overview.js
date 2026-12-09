@@ -2,8 +2,16 @@
 // Kept free of DOM globals so `node --test ui/runs-overview.test.js` runs them directly.
 
 import { MAX_LIVE } from "./run-store.js";
-import { foldRun, isLive, openPermission, openQuestion, statusWord } from "./run.js";
-import { latestOfThreads } from "./status.js";
+import {
+  evidence,
+  foldRun,
+  isLive,
+  openPermission,
+  openQuestion,
+  statusWord,
+  worstEvidence,
+} from "./run.js";
+import { latestOfThreads, reportOf } from "./status.js";
 
 export const RUNS_PANE_DEFAULTS = { list: 348 };
 export const RUNS_PANE_LIMITS = { list: [260, 520] };
@@ -46,6 +54,38 @@ export function resetRunsPane() {
 
 export function isPipelineActive(pipeline) {
   return pipeline?.status === "running" || pipeline?.status === "awaitingGate";
+}
+
+const PIPELINE_STATUS_LABELS = {
+  running: "Working",
+  awaitingGate: "Plan Gate",
+  completed: "Completed",
+  failed: "Failed",
+  stopped: "Stopped",
+};
+
+// A pipeline's status in words, for its card and its detail.
+export function pipelineStatusLabel(status) {
+  return PIPELINE_STATUS_LABELS[status] ?? status;
+}
+
+// The number of the pull request at `url`, as text, or null when the URL names none.
+export function prNumberOf(url) {
+  return url?.match(/\/pull\/(\d+)/)?.[1] ?? null;
+}
+
+// The worst state of the checks `turn`'s report claims (`worstEvidence`), or null when it
+// claims none. The latest turn's: a later turn's checks are what the work stands on now.
+// Memoized by `turn.entries` (replaced, never mutated, on growth) so historical runs are not
+// re-scanned on every streamed token.
+const checksCache = new WeakMap();
+export function checksOf(turn) {
+  if (!turn?.entries) return null;
+  if (checksCache.has(turn.entries)) return checksCache.get(turn.entries);
+  const report = reportOf(turn)?.report;
+  const result = report ? worstEvidence(evidence(report, foldRun(turn.entries).items)) : null;
+  checksCache.set(turn.entries, result);
+  return result;
 }
 
 // Collects every item currently waiting for human input across live runs and active pipelines:

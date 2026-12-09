@@ -376,14 +376,19 @@ impl Repo {
 
     /// Resolves the repository's `config` file (following `commondir` in a linked worktree).
     fn config_file_path(&self) -> PathBuf {
-        let commondir = self.git_dir.join("commondir");
-        if let Ok(rel) = fs::read_to_string(&commondir) {
+        self.common_dir_from_files().join("config")
+    }
+
+    /// The git directory every worktree shares, read from this one's `commondir` file (a linked
+    /// worktree's), without asking git: this git directory itself when there is none.
+    fn common_dir_from_files(&self) -> PathBuf {
+        if let Ok(rel) = fs::read_to_string(self.git_dir.join("commondir")) {
             let trimmed = rel.trim();
             if !trimmed.is_empty() {
-                return self.git_dir.join(trimmed).join("config");
+                return self.git_dir.join(trimmed);
             }
         }
-        self.git_dir.join("config")
+        self.git_dir.clone()
     }
 
     /// The checked-out branch, or an empty string when `HEAD` is detached.
@@ -754,8 +759,8 @@ impl Repo {
     }
 
     /// Fast path for [`Self::head`]: resolves a loose ref or detached commit OID directly from
-    /// `.git/HEAD` without spawning a `git` subprocess. Returns `None` for packed refs, unborn
-    /// branches, or worktree commondirs so the caller falls back to `git rev-parse`.
+    /// `.git/HEAD` without spawning a `git` subprocess. Returns `None` for packed refs or unborn
+    /// branches so the caller falls back to `git rev-parse`.
     fn head_from_files(&self) -> Option<String> {
         let head = fs::read_to_string(self.git_dir.join("HEAD")).ok()?;
         let trimmed = head.trim();
@@ -764,7 +769,14 @@ impl Repo {
             if ref_name.is_empty() || ref_name.starts_with('/') || ref_name.contains("..") {
                 return None;
             }
-            let loose = fs::read_to_string(self.git_dir.join(ref_name)).ok()?;
+            // A branch is shared by every worktree, so a linked worktree's (a thread's, where
+            // each commit asks for `HEAD`) is in the common git dir, not its own.
+            let refs = if ref_name.starts_with("refs/heads/") {
+                self.common_dir_from_files()
+            } else {
+                self.git_dir.clone()
+            };
+            let loose = fs::read_to_string(refs.join(ref_name)).ok()?;
             loose.trim().to_owned()
         } else {
             trimmed.to_owned()
@@ -998,29 +1010,14 @@ impl Repo {
         Ok(log.lines().map(str::to_owned).collect())
     }
 
-    /// Pushes `commit` to the branch named `branch` on `remote`, with the login
-    /// shell's `search_path` as `PATH`: git runs the credential helpers the engineer set up
-    /// (`gh auth git-credential`, `osxkeychain`) and their `pre-push` hook by it, and the app
-    /// started from the Dock has a minimal `PATH`. The hook runs, unlike for Postil's own
-    /// commits: this is the engineer's push to their remote, which a hook may guard (a secret
-    /// scanner). Takes as long as the push and the hook.
-    ///
-    /// # Errors
-    ///
-    /// The git error, such as a remote that refuses the push or a missing credential.
-    pub(crate) fn push_branch(
-        &self,
-        remote: &str,
-        commit: &str,
-        branch: &str,
-        search_path: &OsStr,
-    ) -> Result<()> {
-        self.push_commit_to(remote, commit, branch, search_path)
-    }
-
     /// Pushes `commit` to `remote`'s `remote_branch` (strict fast-forward). The commit, not a
     /// local branch: what is recorded as pushed is what was, whatever a commit made on the
-    /// branch meanwhile moved it to.
+    /// branch meanwhile moved it to. The login shell's `search_path` is git's `PATH`: git runs
+    /// the credential helpers the engineer set up (`gh auth git-credential`, `osxkeychain`)
+    /// and their `pre-push` hook by it, and the app started from the Dock has a minimal
+    /// `PATH`. The hook runs, unlike for Postil's own commits: this is the engineer's push to
+    /// their remote, which a hook may guard (a secret scanner). Takes as long as the push and
+    /// the hook.
     ///
     /// # Errors
     ///
@@ -1059,10 +1056,13 @@ impl Repo {
     /// The git error when the branch or remotes cannot be read.
     pub(crate) fn default_remote(&self) -> Result<Option<String>> {
         let branch = self.branch()?;
+        // The tracked remote only, as `upstream` reads it: its fallback to `origin` is the one
+        // below, which lists the remotes once.
         if !branch.is_empty()
-            && let Some(upstream) = self.upstream(&branch)?
+            && let Some(remote) = self.config_value(&format!("branch.{branch}.remote"))?
+            && remote != "."
         {
-            return Ok(Some(upstream.remote));
+            return Ok(Some(remote));
         }
         let remotes = git(&self.root, &["remote"])?;
         let mut first: Option<String> = None;
@@ -1211,12 +1211,30 @@ impl Repo {
         Ok(changed)
     }
 
-    /// Whether git ignores `path` (relative to the root) in this working tree, by its own
-    /// `.gitignore` files and the repository's exclude rules. A path git cannot judge counts
-    /// as not ignored: its one caller then leaves the folder out, the safe side.
-    pub(crate) fn is_ignored(&self, path: &str) -> bool {
-        // Exit 0 is "ignored", 1 "not ignored", and anything else an error.
-        git(&self.root, &["check-ignore", "--quiet", "--", path]).is_ok()
+    /// Which of `paths` (relative to the root) git ignores in this working tree, by its own
+    /// `.gitignore` files and the repository's exclude rules, asked in one `git check-ignore`.
+    /// A path git cannot judge counts as not ignored: its one caller then leaves the folder
+    /// out, the safe side.
+    pub(crate) fn ignored_among(&self, paths: &[String]) -> HashSet<String> {
+        if paths.is_empty() {
+            return HashSet::new();
+        }
+        // Paths on standard input, each ended by a NUL, as git writes back the ignored ones: no
+        // path is read as an option, and a newline in one is no separator.
+        let mut input = Vec::new();
+        for path in paths {
+            input.extend_from_slice(path.as_bytes());
+            input.push(0);
+        }
+        let args = ["check-ignore", "--stdin", "-z"].map(OsStr::new);
+        // Exit 1 is "none ignored", and anything else an error: either way, none.
+        let Ok(listed) = run_git_with(&self.root, Search::Here, None, &args, Some(&input)) else {
+            return HashSet::new();
+        };
+        String::from_utf8_lossy(&listed)
+            .split_terminator('\0')
+            .map(str::to_owned)
+            .collect()
     }
 
     /// Puts the working tree back to branch `branch` at commit `commit`: the branch is checked
@@ -1322,7 +1340,10 @@ impl Repo {
                 "--untracked-files=normal",
             ],
         )?;
-        Ok(status_entries(&status))
+        Ok(status_entries(&status)
+            .into_iter()
+            .map(|(_, path, source)| (path.to_owned(), source.map(str::to_owned)))
+            .collect())
     }
 
     /// The paths with changes git would commit, as `git status` lists them: tracked files
@@ -1347,7 +1368,7 @@ impl Repo {
         )?;
         Ok(status_entries(&status)
             .into_iter()
-            .map(|(path, _)| path)
+            .map(|(_, path, _)| path.to_owned())
             .collect())
     }
 
@@ -1621,19 +1642,10 @@ impl Repo {
         ) else {
             return map;
         };
-        let mut entries = raw.split('\0');
-        while let Some(entry) = entries.next() {
-            // `XY path`: the two status columns are ASCII, the path any UTF-8.
-            let (Some(xy), Some(path)) = (entry.get(..2), entry.get(3..)) else {
-                continue;
-            };
+        // A rename's or copy's source is passed over: the page marks where the file is now.
+        for (xy, path, _) in status_entries(&raw) {
             if path.is_empty() {
                 continue;
-            }
-            // A rename or copy is followed by its source as a field of its own, whichever
-            // column shows it: `R ` once staged, ` R` for a moved file added with `add -N`.
-            if xy.bytes().any(|column| matches!(column, b'R' | b'C')) {
-                entries.next();
             }
             let code = if xy == "??" {
                 "?"
@@ -2302,25 +2314,20 @@ fn run_git_with(
     output_of(command, args, input)
 }
 
-/// The entries of `git status --porcelain -z` output: each one's path and, for a rename or a
-/// copy, its source, which follows it as a field of its own. `XY path`: a rename shows in
-/// either column, `R ` once staged and ` R` when only the working tree has it (the moved file
-/// added with `git add -N`).
-fn status_entries(status: &str) -> Vec<(String, Option<String>)> {
+/// The entries of `git status --porcelain -z` output: each one's two status columns, its path
+/// and, for a rename or a copy, its source, which follows it as a field of its own. `XY path`:
+/// a rename shows in either column, `R ` once staged and ` R` when only the working tree has
+/// it (the moved file added with `git add -N`).
+fn status_entries(status: &str) -> Vec<(&str, &str, Option<&str>)> {
     let mut entries = Vec::new();
     let mut fields = status.split_terminator('\0');
     while let Some(field) = fields.next() {
+        // The columns are ASCII; a field too short for them has no path.
         let (code, path) = field.split_at(field.len().min(3));
-        let renamed = code
-            .bytes()
-            .take(2)
-            .any(|column| matches!(column, b'R' | b'C'));
-        let source = if renamed {
-            fields.next().map(str::to_owned)
-        } else {
-            None
-        };
-        entries.push((path.to_owned(), source));
+        let columns = code.get(..2).unwrap_or(code);
+        let renamed = columns.bytes().any(|column| matches!(column, b'R' | b'C'));
+        let source = if renamed { fields.next() } else { None };
+        entries.push((columns, path, source));
     }
     entries
 }
@@ -2403,9 +2410,12 @@ mod tests {
         let dir = TempDir::new("repo-ignored-dash");
         let repo = Repo::init(dir.path()).unwrap();
         fs::write(dir.path().join(".gitignore"), "-build/\ntarget/\n").unwrap();
-        assert!(repo.is_ignored("-build/"), "not read as an option");
-        assert!(repo.is_ignored("target/"));
-        assert!(!repo.is_ignored("src/"));
+        let asked = ["-build/", "target/", "src/"].map(str::to_owned);
+        let ignored = repo.ignored_among(&asked);
+        assert!(ignored.contains("-build/"), "not read as an option");
+        assert!(ignored.contains("target/"));
+        assert!(!ignored.contains("src/"));
+        assert!(repo.ignored_among(&asked[2..]).is_empty(), "none ignored");
     }
 
     #[test]
@@ -2509,6 +2519,33 @@ mod tests {
                 }
             });
         }
+    }
+
+    /// A linked worktree's branch is in the common git dir: its `HEAD` is read from there,
+    /// without asking git, and follows a commit made in the worktree.
+    #[test]
+    fn a_linked_worktree_s_head_is_read_from_the_common_git_dir() {
+        let dir = TempDir::new("repo-worktree-head");
+        let root = dir.path().join("repo");
+        fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "--quiet"]).unwrap();
+        fs::write(root.join("a.txt"), "one\n").unwrap();
+        let repo = Repo::open(&root).unwrap();
+        let fork = repo.commit_all("first").unwrap();
+        let path = dir.path().join("linked");
+        let checkout = Checkout::New {
+            branch: "postil/r1",
+            fork: &fork,
+        };
+        repo.add_worktree(&path, checkout).unwrap();
+        let tree = Repo::open(&path).unwrap();
+        assert_eq!(tree.head_from_files().as_deref(), Some(fork.as_str()));
+
+        fs::write(path.join("a.txt"), "two\n").unwrap();
+        let tip = tree.commit_all("second").unwrap();
+        assert_ne!(tip, fork);
+        assert_eq!(tree.head_from_files().as_deref(), Some(tip.as_str()));
+        assert_eq!(repo.branch_commit("postil/r1").unwrap(), Some(tip));
     }
 
     #[test]
