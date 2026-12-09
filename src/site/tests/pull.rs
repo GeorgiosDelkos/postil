@@ -1,7 +1,8 @@
 //! Pull requests from threads (`run/pull.rs`) through `/api/thread/pr`: the branch pushed to a
 //! real remote (a bare repository beside the test's), and a fake `gh` first on the search path,
 //! since GitHub cannot run here. The fake writes what it was asked to files beside it, prints
-//! a pull request's URL or the state in its `state` file, waits while a `hold` file is there,
+//! a pull request's URL or the state in its `state` file, waits while a `hold` file is there
+//! (and, reading a state, while `hold-view` is),
 //! fails while a `fail` file is there, and says a pull request exists while `exists` is. A
 //! run's failed log is its `log` file.
 
@@ -24,7 +25,9 @@ if [ -f "$dir/exists" ]; then
 fi
 case "$1 $2" in
 "pr create") cat > "$dir/body"; echo "https://github.com/owner/repo/pull/7"; echo "https://docs.github.com/drafts" ;;
-"pr view") cat "$dir/state" 2>/dev/null || echo OPEN ;;
+"pr view")
+  while [ -f "$dir/hold-view" ]; do sleep 0.02; done
+  cat "$dir/state" 2>/dev/null || echo OPEN ;;
 "run view") cat "$dir/log" 2>/dev/null ;;
 "repo view") echo "https://github.com/owner/repo" ;;
 "api --paginate") echo '[{"id":1,"body":"inline","path":"a.txt","line":1}]' ;;
@@ -978,4 +981,34 @@ fn pull_request_work_under_way_refuses_every_other_pull_request_action() {
     let record = settled(&site, &nudges, "R1");
     assert!(record["pullRequestWork"].is_null(), "{record}");
     assert_eq!(record["pullRequest"]["state"], "merged", "{record}");
+}
+
+/// A read of the state that runs beside a failure, which a ready may start next to, does not
+/// put back the draft the ready recorded meanwhile.
+#[test]
+fn a_state_read_beside_a_ready_keeps_what_the_ready_recorded() {
+    let (_repo, site, nudges, gh, _bare) = published("pull-read-beside");
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    settled(&site, &nudges, "R1");
+    fs::write(gh.join("fail"), "").unwrap();
+    assert_eq!(ask(&site, "pr/ready", "R1").0, StatusCode::OK);
+    assert_eq!(
+        settled(&site, &nudges, "R1")["pullRequestWork"]["kind"],
+        "failed"
+    );
+    fs::remove_file(gh.join("fail")).unwrap();
+
+    fs::write(gh.join("hold-view"), "").unwrap();
+    fs::write(gh.join("state"), r#"{"state":"OPEN","isDraft":true}"#).unwrap();
+    assert_eq!(ask(&site, "pr/state", "R1").0, StatusCode::OK);
+    assert_eq!(ask(&site, "pr/ready", "R1").0, StatusCode::OK);
+    let record = settled(&site, &nudges, "R1");
+    assert_eq!(record["pullRequest"]["isDraft"], false, "{record}");
+
+    while nudges.try_recv().is_ok() {}
+    fs::remove_file(gh.join("hold-view")).unwrap();
+    nudges.recv_timeout(3 * WAIT).expect("the read ends");
+    let record = thread(&site, "R1");
+    assert_eq!(record["pullRequest"]["isDraft"], false, "{record}");
 }

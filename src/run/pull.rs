@@ -309,10 +309,12 @@ impl Runner {
             let (state, is_draft) =
                 github::state(&program, runner.repo.root(), search_path, &pull.url)?;
             thread::update(&runner.repo, &thread_id, |stored| {
-                // A merge or push recorded while `gh` was asked is newer than its answer: only
-                // a record still in the state this read started from takes it.
+                // A merge or a ready recorded while `gh` was asked is newer than its answer:
+                // only a record still as this read found it takes it. A ready can start while
+                // this read runs, beside a failure (above).
                 if let Some(stored) = &mut stored.pull_request
                     && stored.state == pull.state
+                    && stored.is_draft == pull.is_draft
                 {
                     stored.state = state;
                     if let Some(draft) = is_draft {
