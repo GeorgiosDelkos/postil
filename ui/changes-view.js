@@ -107,6 +107,11 @@ export function changesView({
       // A review that ended since brings its findings.
       const runChanged = shown.run !== run;
       shown.run = run;
+      // A run whose report is no longer known (its cache let it go) has no steps to walk.
+      if (order === "walkthrough" && !hasSteps()) {
+        order = "files";
+        current = 0;
+      }
       viewEl.focus();
       if (match || runChanged || viewEl.childElementCount === 0) focusOn(match);
       return;
@@ -294,25 +299,28 @@ export function changesView({
         }
       }
     }
-    const draft = inlineComposer;
-    const typing = draft?.node.contains(document.activeElement) ?? false;
+    const typing = inlineComposer?.node.contains(document.activeElement) ?? false;
     viewEl.replaceChildren(...parts);
-    // A note being written stays under its line through a redraw (a file ticked Viewed, the
-    // order or the layout changed), with what was typed in it; it goes only with its line.
-    if (draft) {
-      const number = [...viewEl.querySelectorAll("[data-path][data-line]")].find(
-        (button) =>
-          button.dataset.path === draft.path && Number(button.dataset.line) === draft.line,
-      );
-      const row = number?.closest(".changes-line, .changes-split-row");
-      if (row) {
-        row.after(draft.node);
-        if (typing) draft.node.querySelector("textarea")?.focus();
-      } else {
-        inlineComposer = null;
-      }
-    }
+    placeComposer(typing);
     markCurrent();
+  }
+
+  // A note being written stays under its line through a redraw (a file ticked Viewed, the
+  // order or the layout changed, more lines shown), with what was typed in it; it goes only
+  // with its line.
+  function placeComposer(typing) {
+    const draft = inlineComposer;
+    if (!draft) return;
+    const number = [...viewEl.querySelectorAll("[data-path][data-line]")].find(
+      (button) => button.dataset.path === draft.path && Number(button.dataset.line) === draft.line,
+    );
+    const row = number?.closest(".changes-line, .changes-split-row");
+    if (row) {
+      row.after(draft.node);
+      if (typing) draft.node.querySelector("textarea")?.focus();
+    } else {
+      inlineComposer = null;
+    }
   }
 
   // The header's controls: the order, and in Walkthrough order the rating's. Each gives focus
@@ -603,6 +611,11 @@ export function changesView({
     checkbox.checked = viewedFiles.has(file.path);
     checkbox.dataset.viewed = file.path;
     checkbox.addEventListener("change", () => {
+      // A file ticked Viewed draws no lines, and a note being written under one would go.
+      if (checkbox.checked && inlineComposer?.path === file.path && holdDraft("folding its file")) {
+        checkbox.checked = false;
+        return;
+      }
       if (checkbox.checked) viewedFiles.add(file.path);
       else viewedFiles.delete(file.path);
       draw();
@@ -841,7 +854,10 @@ export function changesView({
   // mark as the current one, and the button clicked to replace it, which held the focus, is
   // gone: both come back, so `n` and `p` go on from where they were.
   function redraw(old, node) {
+    const held = inlineComposer && old.contains(inlineComposer.node);
     old.replaceWith(node);
+    // The note being written was in the part replaced: it goes under its line in the new one.
+    if (held) placeComposer(false);
     markCurrent();
     viewEl.focus({ preventScroll: true });
   }
@@ -939,6 +955,7 @@ export function changesView({
     jumpBtn.type = "button";
     // The text written so far goes with the note to the file.
     jumpBtn.addEventListener("click", () => {
+      if (saving) return;
       const text = area.value;
       closeInlineComposer();
       close();
@@ -946,24 +963,29 @@ export function changesView({
     });
     const cancelBtn = el("button", "button", "Cancel");
     cancelBtn.type = "button";
-    cancelBtn.addEventListener("click", closeInlineComposer);
+    cancelBtn.addEventListener("click", () => {
+      if (!saving) closeInlineComposer();
+    });
     const saveBtn = el("button", "button primary", "Save note");
     saveBtn.type = "button";
-    // One save at a time: ⌘↵ pressed twice must not write the note twice.
+    // One save at a time: ⌘↵ pressed twice must not write the note twice. Nor is the box let
+    // go of meanwhile: the note it saves would go to the file a second time, or not be drawn.
     let saving = false;
+    const busy = (on) => {
+      saving = on;
+      for (const button of [jumpBtn, cancelBtn, saveBtn]) button.disabled = on;
+    };
     async function save() {
       const body = area.value.trim();
       if (!body || saving) return;
-      saving = true;
-      saveBtn.disabled = true;
+      busy(true);
       let err;
       try {
         err = await saveInlineNote({ path, line, snippet, body });
       } catch (error) {
         err = String(error?.message ?? error);
       } finally {
-        saving = false;
-        saveBtn.disabled = false;
+        busy(false);
       }
       if (err) {
         onError(err);
@@ -984,7 +1006,7 @@ export function changesView({
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        closeInlineComposer();
+        if (!saving) closeInlineComposer();
       } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
         e.preventDefault();
         void save();

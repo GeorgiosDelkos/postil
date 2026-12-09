@@ -3936,6 +3936,41 @@ test("a note written past the first page of a diff outlives a file ticked Viewed
   assert.equal(await inline.count(), 1, "the draft is still there");
   assert.equal(await inline.locator("textarea").inputValue(), "Keep this.");
   await number.waitFor();
+
+  // Its own file ticked Viewed would fold it away: refused, and the box says why.
+  const bigViewed = changes
+    .locator(".changes-file-head")
+    .filter({ hasText: "big.txt" })
+    .getByRole("checkbox", { name: "Viewed" });
+  await bigViewed.click();
+  await inline.getByText("Save or discard this note before folding its file.").waitFor();
+  assert.equal(await bigViewed.isChecked(), false);
+  assert.equal(await inline.locator("textarea").inputValue(), "Keep this.");
+});
+
+test("a note being written outlives more of its file shown", async (t) => {
+  const lines = Array.from({ length: 900 }, (_, i) => `b${i + 1}\n`).join("");
+  const { page, api } = await openProject(t, "plain", "new", { files: { "big.txt": lines } });
+  const { root } = await api("api/repo");
+  const changed = Array.from({ length: 900 }, (_, i) => (i % 2 ? `b${i + 1}` : `c${i + 1}`));
+  writeFileSync(join(root, "big.txt"), `${changed.join("\n")}\n`);
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await page.locator("#btn-working-diff").click();
+  const changes = page.locator("#changes-view");
+  await changes.locator('.changes-number.new[data-line="10"]').click();
+  const inline = changes.locator(".changes-inline-composer");
+  await inline.locator("textarea").fill("Keep this.");
+
+  // The file is drawn again with more of its lines, and the box goes back under its line.
+  await changes.locator(".changes-more").first().click();
+  await changes.locator('.changes-number.new[data-line="500"]').waitFor();
+  assert.equal(await inline.count(), 1, "the draft is still there");
+  assert.ok(await inline.isVisible(), "in the page");
+  assert.equal(await inline.locator("textarea").inputValue(), "Keep this.");
+  const under = await inline.evaluate(
+    (box) => box.previousElementSibling?.querySelector(".changes-number.new")?.dataset.line,
+  );
+  assert.equal(under, "10");
 });
 
 test("a note being written in the changes view holds them until it is saved or discarded", async (t) => {

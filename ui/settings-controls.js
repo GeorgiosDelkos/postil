@@ -3,7 +3,7 @@
 // markup and rules (settings.js) so settings look and behave identically in both places.
 
 import { contextMenu } from "./context-menu.js";
-import { agentLogoIcon, el, radioArrowKeys } from "./dom.js";
+import { agentLogoIcon, el, isComposing, radioArrowKeys } from "./dom.js";
 import { agentState } from "./settings.js";
 
 // How long a dialog waits before asking again while the agent scan runs. Arbitrary: short
@@ -379,9 +379,10 @@ export function customAgentForm(form, { onSubmit, onCancel }) {
     event.preventDefault();
     onSubmit();
   });
-  // Escape in the form closes the form, not the dialog.
+  // Escape in the form closes the form, not the dialog; one cancelling an input method's
+  // candidate is the method's.
   node.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || isComposing(event)) return;
     event.preventDefault();
     event.stopPropagation();
     onCancel();

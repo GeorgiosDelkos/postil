@@ -6,7 +6,7 @@
 // costs nothing noticeable, and one drawing function is easier to keep right than updates by
 // hand. The control that had the focus gets it back by its `data-key`.
 
-import { agentLogoIcon, asCloseButton, el, uiIcon } from "./dom.js";
+import { agentLogoIcon, asCloseButton, el, isComposing, uiIcon } from "./dom.js";
 import { memoryBackendSummary } from "./hub.js";
 import {
   SCAN_POLL_MS,
@@ -709,10 +709,21 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     implLabelInput.addEventListener("input", () => {
       ui.implLabelDraft = implLabelInput.value;
     });
-    implLabelInput.addEventListener("change", () => {
-      const trimmed = implLabelInput.value.trim();
+    // Saved on leaving the field or on Enter, not on `change`: an input drawn again with the
+    // draft (a model report, a poll) holds it as its value from the start, and `change` then
+    // never fires for it.
+    const commitLabel = () => {
+      if (ui.implLabelDraft === null) return;
+      const trimmed = ui.implLabelDraft.trim();
       ui.implLabelDraft = null;
-      patch({ autoImplementLabel: trimmed || null });
+      if (trimmed !== (ap.autoImplementLabel ?? "")) patch({ autoImplementLabel: trimmed || null });
+    };
+    // A redraw takes the input out of the page, which can blur it: that is no leaving.
+    implLabelInput.addEventListener("blur", () => {
+      if (implLabelInput.isConnected) commitLabel();
+    });
+    implLabelInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !isComposing(event)) commitLabel();
     });
 
     return settingSection(
@@ -910,9 +921,12 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   function memoryBackendForm(form) {
     const node = el("form", "agent-form");
     node.addEventListener("keydown", (event) => {
-      if (event.key !== "Escape") return;
+      // Escape cancelling an input method's candidate is not Escape closing the form.
+      if (event.key !== "Escape" || isComposing(event)) return;
       event.preventDefault();
       event.stopPropagation();
+      // Not while it is sent: its failure would then have no form to be shown in.
+      if (form.submitting) return;
       ui.memoryForm = null;
       render();
     });
@@ -1015,6 +1029,11 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         show(view, sent);
       } catch (error) {
         form.submitting = false;
+        // The dialog closed meanwhile, its form with it: the failure is said all the same.
+        if (ui.memoryForm !== form) {
+          fail(error);
+          return;
+        }
         form.error = String(error.message ?? error);
         render();
       }
