@@ -610,9 +610,6 @@ impl HubManager {
                 // that changed since (`hydrate`).
                 let listed = repos.iter().find(|r| r.path == path);
                 let added_at = listed.map_or(0, |r| r.added_at);
-                // A snapshot of one not selected is not watched: its next sync while
-                // selected raises no events.
-                let unwatched = listed.is_some_and(|r| !r.selected);
                 by_path.insert(
                     path,
                     RepoSyncState {
@@ -628,7 +625,8 @@ impl HubManager {
                         events_etag: cached.events_etag,
                         last_full_fetch: None,
                         full_fetch_wanted: false,
-                        unwatched,
+                        // Not selected, its snapshot is not watched.
+                        unwatched: listed.is_some_and(|r| !r.selected),
                     },
                 );
             }
