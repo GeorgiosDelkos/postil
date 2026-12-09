@@ -49,9 +49,12 @@
 //! note's `memory`, the id of the team memory remembered from it, written only when it has
 //! one; an older file reads with none. Version 7 added `nextId`, the id the next note gets,
 //! so a deleted note's id is never given again; an older file reads as its highest id plus
-//! one. The next write makes an older file version 7. A path in the file must be written as git
-//! writes paths (`Repo::kind`): one written another way (`./a.rs`, `src//a.rs`), which the page
-//! never sent, reads as lost.
+//! one. Version 8 added each line note's `context`, the lines around its snippet where it was
+//! last placed ([`Context`]), which tells copies of the snippet apart; an older file reads
+//! with none, and the next write saves it. The next write makes an older file version 8.
+//!
+//! A path in the file must be written as git writes paths (`Repo::kind`): one written another
+//! way (`./a.rs`, `src//a.rs`), which the page never sent, reads as lost.
 //!
 //! # Asks
 //!
@@ -71,7 +74,9 @@ use serde::de::{self, Deserializer};
 use serde::ser::{SerializeStruct, Serializer};
 use serde::{Deserialize, Serialize};
 
-use crate::anchor::{LineRange, Target, TargetKind, locate, locate_lines};
+use crate::anchor::{
+    CONTEXT_LINES, Context, LineRange, Target, TargetKind, locate, locate_in_context,
+};
 use crate::error::{Error, Result};
 use crate::files::{self, save_json, version_of};
 use crate::memory::MemoryId;
@@ -82,7 +87,7 @@ use crate::standards;
 
 /// The format version this build writes. It reads this one and every older one; a file with
 /// a newer version is refused, not rewritten.
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 
 /// Reads the review file and places every note: a line note where its snippet is now, a file
 /// or folder note by whether its path is still there. Does not write.
@@ -412,6 +417,7 @@ fn save_note(
         state,
         intent,
         memory: None,
+        context: None,
     });
     review.relocate(repo, pre_read);
     review.save(&file)?;
@@ -852,7 +858,8 @@ pub(crate) struct Review {
 /// A note the engineer wrote on lines, a file or a folder.
 ///
 /// Stored as one flat object: `id`, `path`, `target`, then `lines` and `snippet` for a line
-/// note only, `body`, `anchor`, `state`, `intent`, then `memory` for a note remembered only. A
+/// note only, `body`, `anchor`, `state`, `intent`, then `memory` for a note remembered only and
+/// `context` for a line note placed since version 8. A
 /// script reads every note the same way, and a line note keeps the fields it had before
 /// version 4. Read through [`StoredNote`].
 #[derive(Deserialize)]
@@ -870,6 +877,10 @@ struct Note {
     /// The team memory remembered from it, if any (`memory.rs`). Deleting the note leaves the
     /// memory: nothing in Postil forgets one.
     memory: Option<MemoryId>,
+    /// A line note's lines around its snippet where it was last placed, which tell copies of
+    /// the snippet apart ([`locate_in_context`]). Taken again whenever the note is found, so a
+    /// write saves it as the code is then.
+    context: Option<Context>,
 }
 
 /// What a note asks of an agent (module docs, "Asks").
@@ -995,6 +1006,9 @@ struct StoredNote {
     /// Absent before version 6, and on a note nothing was remembered from.
     #[serde(default)]
     memory: Option<MemoryId>,
+    /// Absent before version 8, and on a file or folder note.
+    #[serde(default)]
+    context: Option<Context>,
 }
 
 /// What the page sends to create a note: `{path, lines, snippet, body}` for lines, as before
@@ -1191,15 +1205,30 @@ impl Review {
                         Some(text) => {
                             let several = line_notes.get(note.path.as_str()) > Some(&1);
                             let unsplit = !several && !split.contains_key(note.path.as_str());
-                            if unsplit && matches_at_range(text, snippet, *lines) {
+                            // Where it was, and with no context or one side of it around:
+                            // where `locate_in_context` keeps it, read only that far.
+                            let here = (unsplit && matches_at_range(text, snippet, *lines))
+                                .then(|| Context::around_text(text, *lines))
+                                .flatten()
+                                .filter(|now| {
+                                    note.context.as_ref().is_none_or(|was| was.agrees(now))
+                                });
+                            if let Some(now) = here {
+                                note.context = Some(now);
                                 true
                             } else {
                                 let cached_lines = split
                                     .entry(note.path.as_str())
                                     .or_insert_with(|| text.lines().collect());
-                                match locate_lines(cached_lines, snippet, *lines) {
+                                match locate_in_context(
+                                    cached_lines,
+                                    snippet,
+                                    *lines,
+                                    note.context.as_ref(),
+                                ) {
                                     Some(now) => {
                                         *lines = now;
+                                        note.context = Some(Context::around(cached_lines, now));
                                         true
                                     }
                                     None => false,
@@ -1313,7 +1342,7 @@ impl Serialize for Note {
             Target::Path(PathKind::File) => (TargetKind::File, None),
             Target::Path(PathKind::Folder) => (TargetKind::Folder, None),
         };
-        let mut note = serializer.serialize_struct("Note", 10)?;
+        let mut note = serializer.serialize_struct("Note", 11)?;
         note.serialize_field("id", &self.id)?;
         note.serialize_field("path", &self.path)?;
         note.serialize_field("target", &kind)?;
@@ -1331,6 +1360,10 @@ impl Serialize for Note {
         match &self.memory {
             Some(memory) => note.serialize_field("memory", memory)?,
             None => note.skip_field("memory")?,
+        }
+        match &self.context {
+            Some(context) => note.serialize_field("context", context)?,
+            None => note.skip_field("context")?,
         }
         note.end()
     }
@@ -1351,6 +1384,7 @@ impl TryFrom<StoredNote> for Note {
             state,
             intent,
             memory,
+            context,
         } = stored;
         let target = Target::read(target, lines, snippet, "note")
             .map_err(|problem| format!("{id}: {problem}"))?;
@@ -1365,6 +1399,25 @@ impl TryFrom<StoredNote> for Note {
                 return Err(format!("{id}: its snippet does not have {count} lines"));
             }
         }
+        if let Some(context) = &context {
+            if !matches!(target, Target::Lines { .. }) {
+                return Err(format!("{id}: a note on a file or folder has no `context`"));
+            }
+            // Lines as `str::lines` gives them, so no side can match a line holding a break.
+            let sides = [&context.before, &context.after];
+            if sides.iter().any(|side| side.len() > CONTEXT_LINES) {
+                return Err(format!(
+                    "{id}: its context has more than {CONTEXT_LINES} lines on a side"
+                ));
+            }
+            if sides
+                .iter()
+                .flat_map(|side| side.iter())
+                .any(|line| line.contains('\n'))
+            {
+                return Err(format!("{id}: a line of its context has a line break"));
+            }
+        }
         Ok(Self {
             id,
             path,
@@ -1374,6 +1427,7 @@ impl TryFrom<StoredNote> for Note {
             state,
             intent,
             memory,
+            context,
         })
     }
 }
@@ -1489,6 +1543,7 @@ mod tests {
             },
             intent: Intent::Ask,
             memory: None,
+            context: None,
         };
         let review = Review {
             version: VERSION,
@@ -1530,6 +1585,7 @@ mod tests {
             state: NoteState::Open {},
             intent: Intent::Change,
             memory: None,
+            context: None,
         };
         let lines = note(
             "src/a.rs",
@@ -1592,6 +1648,7 @@ mod tests {
             state,
             intent: Intent::Change,
             memory: None,
+            context: None,
         };
         let ask = Note {
             intent: Intent::Ask,
@@ -1645,7 +1702,7 @@ mod tests {
             )
         };
         let expected = format!(
-            "{{\n  \"version\": 7,\n  \"nextId\": 9,\n  \"notes\": [\n{},\n{},\n{},\n{},\n{},\n{},\n{}\n  ]\n}}\n",
+            "{{\n  \"version\": 8,\n  \"nextId\": 9,\n  \"notes\": [\n{},\n{},\n{},\n{},\n{},\n{},\n{}\n  ]\n}}\n",
             note_json(1, "src/a.rs", "lines", open, "change"),
             note_json(
                 2,

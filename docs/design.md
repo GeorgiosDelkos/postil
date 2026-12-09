@@ -357,6 +357,12 @@ As built in milestone 2 (`src/notes.rs`):
   deleted note's id is never given again, and a page still holding it finds no note (404)
   rather than a newer one. An older file reads as its highest id plus one; a note written
   into the file by hand with a higher id moves it past that note.
+- **Version 8** adds `context` to a line note: `{before, after}`, the lines just above and
+  below its snippet where it was last placed, up to 2 each, fewer at the file's start or end.
+  Every read takes it again where the note is found, so every write saves it as the code is
+  then; a file or folder note has none, and neither has a line note never written since. An
+  older file reads with none. Decided with the owner on 2026-12-09, as were the next two
+  bullets: reads still write nothing.
 - **Resolving a note** (`POST /api/notes/resolve?id=N1`) keeps the run it was sent in, so its
   dialog still shows what that run did; `POST /api/notes/reopen?id=N1` puts it back to sent in
   that run, or open when it was never sent. Only Reopen takes a note out of Resolved: a send
@@ -364,13 +370,18 @@ As built in milestone 2 (`src/notes.rs`):
   resolved leaves it resolved, with that run. The tray lists resolved notes last, and the page
   offers no send for them.
 - **Placing a note:** it stays where its snippet still is, or moves to the only other copy of
-  the snippet; with several copies and none at its last lines its anchor is lost. The nearest
-  copy is not taken: short lines such as `}` repeat, and the nearest is often the wrong one.
-  The snippet cannot tell copies apart, though: an edit that moves another copy onto the
-  note's last lines keeps the note there, on that copy, and the lines stored are only saved
-  again by a write, so a note moved and then read only (never written) is placed from its
-  older lines. Storing a few lines of context around the snippet would place these notes
-  right; that is a new field, so a new version, left for when they prove common.
+  the snippet. The nearest copy is never taken: short lines such as `}` repeat, and the
+  nearest is often the wrong one. The note's `context` tells copies apart (`src/anchor.rs`,
+  `locate_in_context`):
+  - At its last lines with neither side of its context around it, another copy was moved
+    onto them: the note moves to the one other copy with the most sides of its context
+    around it, at least one, and stays when no copy has one, or several have as many.
+  - Gone from its last lines, with several copies, it moves to the one copy with the most
+    sides of its context around it, at least one; otherwise its anchor is lost.
+  - The snippet still wins over the context: at its last lines with one side of its context
+    still around it, the note stays, though another copy has both. Code around a note
+    changes more often than its own lines, and the context is as old as the last write: a
+    note moved and then only read is placed from its older lines and context.
 - **Adding a note:** the page sends the text it showed with the line numbers. When the file
   changed meanwhile, the note goes where that text is now (same rule), or the request fails
   with 409 and the draft stays in the composer; so does one on a file deleted since, no

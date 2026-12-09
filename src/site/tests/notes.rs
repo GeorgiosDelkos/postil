@@ -44,7 +44,7 @@ fn notes_are_stored_in_the_git_dir_and_survive_a_restart() {
         file.display()
     );
     let stored: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(stored["version"], 7);
+    assert_eq!(stored["version"], 8);
     assert_eq!(stored["nextId"], 2);
     assert_eq!(stored["notes"], review["notes"]);
     assert_eq!(note["state"], serde_json::json!({ "kind": "open" }));
@@ -120,6 +120,55 @@ fn notes_follow_their_text_when_the_file_changes() {
     );
 }
 
+/// A note on a line that repeats (`}`) keeps the lines around it, saved with it, and they place
+/// it on its own copy when another moves onto its lines, or when every copy moved.
+#[test]
+fn a_note_on_a_repeated_line_is_told_from_its_copies_by_the_lines_around_it() {
+    let repo = TempRepo::new("notes-context");
+    let two = "fn a() {\n    a();\n}\n\nfn b() {\n    b();\n}\n";
+    repo.write("src/a.rs", two);
+    let site = repo.site();
+    let review = post_note(&site, "src/a.rs", 3, 3, "End of a.");
+    let context = serde_json::json!({
+        "before": ["fn a() {", "    a();"],
+        "after": ["", "fn b() {"],
+    });
+    assert_eq!(review["notes"][0]["context"], context, "{review}");
+    let stored = || -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(site.repo().unwrap().review_file()).unwrap())
+            .unwrap()
+    };
+    assert_eq!(stored()["notes"][0]["context"], context);
+
+    // `b` moved above `a`: its `}` is on line 3 now.
+    repo.write(
+        "src/a.rs",
+        "fn b() {\n    b();\n}\n\nfn a() {\n    a();\n}\n",
+    );
+    assert_eq!(
+        anchors(&get_json(&site, NOTES)),
+        [anchor("N1", 7, 7, "found")]
+    );
+    // Every copy moved: two lines above both, so none is on line 3.
+    repo.write("src/a.rs", &format!("x\ny\n{two}"));
+    assert_eq!(
+        anchors(&get_json(&site, NOTES)),
+        [anchor("N1", 5, 5, "found")]
+    );
+    // Reading wrote nothing; a write saves where it is and what is around it now.
+    assert_eq!(anchors(&stored()), [anchor("N1", 3, 3, "found")]);
+    post_note(&site, "src/a.rs", 1, 1, "On x.");
+    assert_eq!(
+        anchors(&stored()),
+        [anchor("N1", 5, 5, "found"), anchor("N2", 1, 1, "found")]
+    );
+    assert_eq!(stored()["notes"][0]["context"], context);
+    assert_eq!(
+        stored()["notes"][1]["context"],
+        serde_json::json!({ "before": [], "after": ["y", "fn a() {"] })
+    );
+}
+
 #[test]
 fn a_review_file_that_cannot_be_read_or_written_is_reported_with_the_next_step() {
     let repo = TempRepo::new("notes-io");
@@ -191,7 +240,7 @@ fn notes_written_into_the_file_by_hand_are_read_and_ids_continue_after_them() {
     // A version 1 file has no states or targets: its notes read as open and on lines, and
     // the write that added N6 made it version 7, the next id after it kept.
     let stored: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(stored["version"], 7);
+    assert_eq!(stored["version"], 8);
     assert_eq!(stored["nextId"], 7);
     assert_eq!(
         stored["notes"][0]["state"],
@@ -451,7 +500,7 @@ fn a_note_is_resolved_with_its_run_and_reopened_to_where_it_was() {
     );
     let stored: serde_json::Value =
         serde_json::from_slice(&fs::read(site.repo().unwrap().review_file()).unwrap()).unwrap();
-    assert_eq!(stored["version"], 7);
+    assert_eq!(stored["version"], 8);
 }
 
 #[test]
@@ -504,8 +553,8 @@ fn a_broken_review_file_is_reported_and_never_overwritten() {
     let cases = [
         ("{\"version\": 1, \"notes\": [", "cannot parse".to_owned()),
         (
-            r#"{"version": 8, "notes": []}"#,
-            "version 8, but this build of Postil reads versions 1 to 7".to_owned(),
+            r#"{"version": 9, "notes": []}"#,
+            "version 9, but this build of Postil reads versions 1 to 8".to_owned(),
         ),
         (r#"{"version": 0, "notes": []}"#, "version 0".to_owned()),
         (r#"{"notes": []}"#, "cannot parse".to_owned()),
@@ -594,6 +643,69 @@ fn a_broken_review_file_is_reported_and_never_overwritten() {
         let (status, _) = post(&site, NOTES, request);
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{contents}");
         assert_eq!(fs::read_to_string(&file).unwrap(), contents);
+    }
+}
+
+/// A context that does not fit its note, or holds what no file line can, is refused as any
+/// other broken note is.
+#[test]
+fn a_note_s_broken_context_is_reported_and_the_file_never_overwritten() {
+    let repo = TempRepo::new("notes-broken-context");
+    repo.write("a.txt", "x\n");
+    let site = repo.site();
+    let file = site.repo().unwrap().review_file();
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let note = r#"{"id":"N1","path":"a.txt","lines":{"start":1,"end":1},"snippet":"x",
+        "body":"b","anchor":"found"}"#;
+    let cases = [
+        (
+            r#"{"version": 8, "notes": [{"id":"N1","path":"a.txt","target":"file","body":"b",
+                "context":{"before":[],"after":["y"]}}]}"#,
+            "N1: a note on a file or folder has no `context`".to_owned(),
+        ),
+        (
+            &*format!(
+                r#"{{"version": 8, "notes": [{}]}}"#,
+                note.replace(
+                    r#""body":"b""#,
+                    r#""body":"b","context":{"before":["1","2","3"],"after":[]}"#
+                )
+            ),
+            "N1: its context has more than 2 lines on a side".to_owned(),
+        ),
+        (
+            &*format!(
+                r#"{{"version": 8, "notes": [{}]}}"#,
+                note.replace(
+                    r#""body":"b""#,
+                    r#""body":"b","context":{"before":["1\n2"],"after":[]}"#
+                )
+            ),
+            "N1: a line of its context has a line break".to_owned(),
+        ),
+        (
+            &*format!(
+                r#"{{"version": 8, "notes": [{}]}}"#,
+                note.replace(
+                    r#""body":"b""#,
+                    r#""body":"b","context":{"before":[],"after":[],"around":[]}"#
+                )
+            ),
+            "unknown field `around`".to_owned(),
+        ),
+    ];
+    for (contents, expected) in cases {
+        fs::write(&file, contents).unwrap();
+        let (status, reply) = get(&site, NOTES);
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{contents}");
+        assert!(reply.contains(&expected), "{contents}: {reply}");
+        let (status, _) = post(&site, NOTES, &new_note("a.txt", 1, 1, "x", "b"));
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{contents}");
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            contents,
+            "never overwritten"
+        );
     }
 }
 
