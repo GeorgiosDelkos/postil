@@ -531,12 +531,13 @@ fn write_ci_context(text: &mut String, ci_context: Option<&str>) {
 }
 
 /// Builds the Stage 1 (`Plan`) prompt, read-only; `ci_context` is the CI failure a writable PR
-/// run is to fix.
+/// run is to fix, and `extra_instructions` carries launch-time engineer guidance.
 pub(crate) fn plan_prompt(
     task: &TaskContext,
     memories: &MemoryBlock,
     revision_feedback: Option<&str>,
     ci_context: Option<&str>,
+    extra_instructions: Option<&str>,
 ) -> String {
     let mut text = String::from(
         "You are the Lead Architect planning an implementation for this repository. Do not edit \
@@ -547,6 +548,14 @@ pub(crate) fn plan_prompt(
         text.push_str(memories.as_str());
     }
     write_ci_context(&mut text, ci_context);
+    if let Some(extra) = extra_instructions.filter(|s| !s.trim().is_empty()) {
+        writeln!(
+            text,
+            "Additional instructions from the engineer:\n{}\n",
+            extra.trim()
+        )
+        .expect("writing to String cannot fail");
+    }
     if let Some(feedback) = revision_feedback {
         writeln!(
             text,
@@ -630,6 +639,7 @@ pub(crate) fn plan_judge_prompt(
     plan_text: &str,
     plan_doc: Option<&PlanDocument>,
     memories: &MemoryBlock,
+    extra_instructions: Option<&str>,
 ) -> String {
     let mut text = String::from(
         "You are an independent Principal Engineer judging another architect's implementation plan \
@@ -638,6 +648,14 @@ pub(crate) fn plan_judge_prompt(
     write_task_header(&mut text, task);
     if !memories.is_empty() {
         text.push_str(memories.as_str());
+    }
+    if let Some(extra) = extra_instructions.filter(|s| !s.trim().is_empty()) {
+        writeln!(
+            text,
+            "Additional instructions from the engineer:\n{}\n",
+            extra.trim()
+        )
+        .expect("writing to String cannot fail");
     }
     text.push_str("Proposed implementation plan:\n\n");
     if let Some(doc) = plan_doc {
@@ -1480,12 +1498,15 @@ mod tests {
             &MemoryBlock::default(),
             Some("Smaller."),
             Some("```\n- ci / test: FAILURE\n```"),
+            None,
         );
         assert!(
             plan.contains(&format!("{ci}Revision feedback from the engineer")),
             "{plan}"
         );
-        assert!(!plan_prompt(&task, &MemoryBlock::default(), None, None).contains("CI failure"));
+        assert!(
+            !plan_prompt(&task, &MemoryBlock::default(), None, None, None).contains("CI failure")
+        );
     }
 
     #[test]
@@ -1716,7 +1737,7 @@ mod tests {
             head_branch: None,
             diff: None,
         };
-        let judge = |doc| plan_judge_prompt(&task, "x", Some(doc), &MemoryBlock::default());
+        let judge = |doc| plan_judge_prompt(&task, "x", Some(doc), &MemoryBlock::default(), None);
 
         assert!(
             judge(&full).contains(
@@ -1843,7 +1864,13 @@ mod tests {
             ),
             "{implement}"
         );
-        let unparsed = plan_judge_prompt(&titled, "free text\n```", None, &MemoryBlock::default());
+        let unparsed = plan_judge_prompt(
+            &titled,
+            "free text\n```",
+            None,
+            &MemoryBlock::default(),
+            None,
+        );
         assert!(
             unparsed.contains("````text\nfree text\n```\n````"),
             "{unparsed}"

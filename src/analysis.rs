@@ -161,6 +161,95 @@ fn place_at(analysis: &mut Analysis, repo: &Repo, commit: &str, files: &HashSet<
     );
 }
 
+/// Places verified references of Architecture diagrams only (optionally restricted to paths in
+/// `only_paths`), batching cited files in one `git cat-file --batch` call.
+fn place_architecture_at(
+    analysis: &mut Analysis,
+    repo: &Repo,
+    commit: &str,
+    files: &HashSet<String>,
+    only_paths: Option<&HashSet<String>>,
+) {
+    let folders = folders_above(files.iter().map(String::as_str));
+    let mut wanted_set: HashSet<String> = HashSet::new();
+    for diagram in &analysis.diagrams {
+        if diagram.kind != DiagramKind::Architecture {
+            continue;
+        }
+        let anchors = diagram
+            .nodes
+            .iter()
+            .flat_map(|node| &node.anchors)
+            .chain(diagram.edges.iter().filter_map(|edge| edge.anchor.as_ref()));
+        for anchor in anchors {
+            if only_paths.is_some_and(|set| !set.contains(anchor.path.as_str())) {
+                continue;
+            }
+            if matches!(
+                anchor.detail,
+                RefDetail::Verified {
+                    target: Target::Lines { .. },
+                    ..
+                }
+            ) && files.contains(&anchor.path)
+            {
+                wanted_set.insert(anchor.path.clone());
+            }
+        }
+    }
+    let wanted: Vec<&str> = wanted_set.iter().map(String::as_str).collect();
+    let mut blobs = if wanted.is_empty() {
+        HashMap::new()
+    } else {
+        repo.read_many_at(commit, &wanted)
+    };
+    let split: HashMap<&str, Vec<&str>> = blobs
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.lines().collect()))
+        .collect();
+    for diagram in &mut analysis.diagrams {
+        if diagram.kind != DiagramKind::Architecture {
+            continue;
+        }
+        let anchors = diagram
+            .nodes
+            .iter_mut()
+            .flat_map(|node| node.anchors.iter_mut())
+            .chain(
+                diagram
+                    .edges
+                    .iter_mut()
+                    .filter_map(|edge| edge.anchor.as_mut()),
+            );
+        for anchor in anchors {
+            if only_paths.is_some_and(|set| !set.contains(anchor.path.as_str())) {
+                continue;
+            }
+            let RefDetail::Verified { target, placed } = &mut anchor.detail else {
+                continue;
+            };
+            let found = match target {
+                Target::Lines { lines, snippet } => split
+                    .get(anchor.path.as_str())
+                    .and_then(|file| locate_lines(file, snippet, *lines))
+                    .is_some_and(|now| {
+                        *lines = now;
+                        true
+                    }),
+                Target::Path(PathKind::File) => files.contains(&anchor.path),
+                Target::Path(PathKind::Folder) => folders.contains(anchor.path.as_str()),
+            };
+            *placed = if found {
+                VerifiedState::Found
+            } else {
+                VerifiedState::Outdated
+            };
+        }
+    }
+    drop(split);
+    blobs.clear();
+}
+
 /// Every folder above one of `paths`, each as the path from the root to it.
 fn folders_above<'a>(paths: impl Iterator<Item = &'a str>) -> HashSet<&'a str> {
     paths

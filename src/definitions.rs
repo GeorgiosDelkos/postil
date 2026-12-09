@@ -526,13 +526,12 @@ struct IndexedFile {
     seen_pass: u64,
 }
 
-/// What tells a changed file apart without reading it, as the design says: its size and
-/// modification time. An edit that keeps both, within the file system's time resolution
-/// (nanoseconds on APFS), goes unseen until the next change.
+/// What tells a changed file apart without reading it: its size, modification time, and inode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Stamp {
     len: u64,
     modified: Option<SystemTime>,
+    inode: u64,
 }
 
 struct FileSymbol {
@@ -558,6 +557,7 @@ impl<'a> Indexer<'a> {
     /// read and a parse for those that are new or changed. Files gone since the last pass
     /// drop out. Stops between two files once `closed` says so.
     fn pass(&mut self, closed: impl Fn() -> bool + Sync, track_delta: bool) -> Pass {
+        use std::os::unix::fs::MetadataExt as _;
         // When git cannot list the files, the index stays as it was, an empty one after the
         // first pass, and the next refresh tries again. The file list fails the same way
         // (`GET /api/repo`), which is where the engineer sees git's message.
@@ -588,6 +588,7 @@ impl<'a> Indexer<'a> {
             let stamp = Stamp {
                 len: metadata.len(),
                 modified: metadata.modified().ok(),
+                inode: metadata.ino(),
             };
             if let Some(existing) = self.files.get_mut(path.as_str())
                 && existing.stamp == stamp

@@ -471,6 +471,8 @@ pub enum Record {
     Review,
     /// The analysis file, `analysis.json`: the diagrams.
     Analysis,
+    /// The threads record, `threads.json`.
+    Threads,
 }
 
 impl Record {
@@ -479,6 +481,7 @@ impl Record {
         match self {
             Self::Review => "start with no notes",
             Self::Analysis => "start over",
+            Self::Threads => "clear the thread list",
         }
     }
 
@@ -487,6 +490,7 @@ impl Record {
         match self {
             Self::Review => "the change",
             Self::Analysis => "the analysis",
+            Self::Threads => "the thread record",
         }
     }
 }

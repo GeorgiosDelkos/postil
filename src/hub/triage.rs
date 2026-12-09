@@ -161,7 +161,16 @@ pub(super) fn re_score_item(
 
     let affected_components: Vec<String> = components
         .iter()
-        .filter(|comp| comp.len() >= 3 && contains_word(&haystack, &comp.to_ascii_lowercase()))
+        .filter(|comp| {
+            if comp.len() < 3 {
+                return false;
+            }
+            if comp.bytes().any(|b| b.is_ascii_uppercase()) {
+                contains_word(&haystack, &comp.to_ascii_lowercase())
+            } else {
+                contains_word(&haystack, comp)
+            }
+        })
         .take(5)
         .cloned()
         .collect();

@@ -33,7 +33,7 @@ use crate::error::{Error, Result, error_chain};
 use crate::github::{self, GhPrComment, MergeMethod, NewPullRequest};
 use crate::notes;
 use crate::run::log::hold_thread_lock;
-use crate::run::{Runner, Slot, lock};
+use crate::run::{Runner, lock};
 use crate::settings::Settings;
 use crate::standards;
 use crate::thread::{self, Mode, PullRequest, PullState, State, Thread};
@@ -126,12 +126,12 @@ impl Runner {
         }))
     }
 
-    /// Whether this window is opening a pull request: the project is busy until it is done.
+    /// Whether this window has pull-request work under way: the project stays busy until done.
     pub(crate) fn opening_pull_request(&self) -> bool {
         lock(&self.pull_work).values().any(|work| {
             matches!(
                 work,
-                PullWork::Opening | PullWork::Pushing | PullWork::Updating
+                PullWork::Opening | PullWork::Pushing | PullWork::Updating | PullWork::FixingCi
             )
         })
     }
@@ -351,58 +351,7 @@ impl Runner {
     /// when the thread has no open PR or PR work is already in flight, or git errors.
     pub(crate) fn push_pull_request(self: &Arc<Self>, id: &str) -> Result<()> {
         self.refuse_during_pull_work(id)?;
-        let home = self.home.as_deref().ok_or(Error::NoHome)?;
-        let (thread, tip, remote, held_lock) = {
-            let held = self.hold_idle_thread(id)?;
-            let Some(thread) = thread::find(&self.repo, id)? else {
-                return Err(Error::BadRequest(format!("no thread {id}")));
-            };
-            if !matches!(thread.state, State::Open | State::Evicted) {
-                return Err(Error::BadRequest(format!("{id} is not open")));
-            }
-            let Some(pr) = &thread.pull_request else {
-                return Err(Error::BadRequest(format!("{id} has no pull request")));
-            };
-            if !matches!(pr.state, PullState::Open) {
-                return Err(Error::BadRequest(format!(
-                    "the pull request of {id} is not open"
-                )));
-            }
-            if !thread.branch.starts_with("postil/") {
-                return Err(Error::BadRequest(format!(
-                    "refusing to push non-Postil branch {:?}",
-                    thread.branch
-                )));
-            }
-            let upstream = match thread.base.as_deref() {
-                Some(base) => self.repo.upstream(base)?,
-                None => None,
-            };
-            let remote = match &upstream {
-                Some(upstream) => upstream.remote.clone(),
-                None => self.repo.default_remote()?.ok_or_else(|| {
-                    Error::BadRequest("no git remote is configured for this repository".to_owned())
-                })?,
-            };
-            // A pull request's head is never the branch it merges into, nor the remote's
-            // default branch: a record that says so (edited by hand) would push the thread's
-            // commits there unreviewed. Its base is named here as this repository names it, as
-            // the remote does, and as the remote's HEAD.
-            if let Some(target) = pr.target_ref.as_deref() {
-                let base_here = thread.base.as_deref() == Some(target);
-                let base_there = upstream.as_ref().is_some_and(|up| up.branch == target);
-                let default = self.repo.remote_head(&remote).as_deref() == Some(target);
-                if base_here || base_there || default {
-                    return Err(Error::BadRequest(format!(
-                        "refusing to push {id} to {target}, a branch pull requests merge into"
-                    )));
-                }
-            }
-            // An evicted thread's too: its branch holds the commits the engineer made past
-            // the tip before it was evicted, which the push sends.
-            let tip = thread::check(&self.repo, home, &thread)?;
-            (thread, tip, remote, held)
-        };
+        let push = self.check_pushing(id)?;
         if !self.start_pull_work(id, PullWork::Pushing) {
             return Err(Error::BadRequest(format!(
                 "pull request work is already under way for {id}"
@@ -410,24 +359,119 @@ impl Runner {
         }
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
-        let target_ref = thread
+        let target_ref = push
+            .thread
             .pull_request
             .as_ref()
             .and_then(|pr| pr.target_ref.clone())
-            .unwrap_or_else(|| thread.branch.clone());
+            .unwrap_or_else(|| push.thread.branch.clone());
         self.spawn_pull_work(id, move |search_path| {
-            let _lock = held_lock;
+            let _lock = push.lock;
+            let resolved_base = match push.verify_legacy_base {
+                Some(number) => Some(verify_legacy_pr_base(
+                    &runner.repo,
+                    &thread_id,
+                    number,
+                    &target_ref,
+                    search_path,
+                )?),
+                None => None,
+            };
             runner
                 .repo
-                .push_commit_to(&remote, &tip, &target_ref, search_path)?;
+                .push_commit_to(&push.remote, &push.tip, &target_ref, search_path)?;
             thread::update(&runner.repo, &thread_id, |stored| {
-                stored.tip.clone_from(&tip);
+                stored.tip.clone_from(&push.tip);
+                if let Some(base) = &resolved_base {
+                    stored.base = Some(base.clone());
+                }
                 if let Some(pr) = &mut stored.pull_request {
-                    pr.last_pushed = Some(tip.clone());
+                    pr.last_pushed = Some(push.tip.clone());
                 }
             })
         });
         Ok(())
+    }
+
+    fn check_pushing(&self, id: &str) -> Result<Pushing> {
+        let home = self.home.as_deref().ok_or(Error::NoHome)?;
+        let held = self.hold_idle_thread(id)?;
+        let Some(thread) = thread::find(&self.repo, id)? else {
+            return Err(Error::BadRequest(format!("no thread {id}")));
+        };
+        if !matches!(thread.state, State::Open | State::Evicted) {
+            return Err(Error::BadRequest(format!("{id} is not open")));
+        }
+        let Some(pr) = &thread.pull_request else {
+            return Err(Error::BadRequest(format!("{id} has no pull request")));
+        };
+        if !matches!(pr.state, PullState::Open) {
+            return Err(Error::BadRequest(format!(
+                "the pull request of {id} is not open"
+            )));
+        }
+        if !thread.branch.starts_with("postil/") {
+            return Err(Error::BadRequest(format!(
+                "refusing to push non-Postil branch {:?}",
+                thread.branch
+            )));
+        }
+        // Pre-existing PR pipeline threads created before `base_branch` was stored may have
+        // recorded the local checkout (which happened to be the PR's head branch) as
+        // `thread.base`. Prefer `pipeline.base_branch` when known, and defer verification to
+        // `gh pr view` in the worker only for legacy PR pipelines missing `base_branch`.
+        let pr_pipeline = self
+            .pipeline(id)
+            .filter(|p| p.kind == crate::lane::WorkKind::PullRequest);
+        let effective_base = pr_pipeline
+            .as_ref()
+            .and_then(|p| p.base_branch.as_deref())
+            .or(thread.base.as_deref());
+        let upstream = match effective_base {
+            Some(base) => self.repo.upstream(base)?,
+            None => None,
+        };
+        let remote = match &upstream {
+            Some(upstream) => upstream.remote.clone(),
+            None => self.repo.default_remote()?.ok_or_else(|| {
+                Error::BadRequest("no git remote is configured for this repository".to_owned())
+            })?,
+        };
+        let mut verify_legacy_base = None;
+        // A pull request's head is never the branch it merges into, nor the remote's default
+        // branch: a record that says so (edited by hand) would push the thread's commits there
+        // unreviewed. Its base is named here as this repository names it, as the remote does,
+        // and as the remote's HEAD.
+        if let Some(target) = pr.target_ref.as_deref() {
+            if self.repo.remote_head(&remote).as_deref() == Some(target) {
+                return Err(Error::BadRequest(format!(
+                    "refusing to push {id} to {target}, a branch pull requests merge into"
+                )));
+            }
+            let base_here = effective_base == Some(target);
+            let base_there = upstream.as_ref().is_some_and(|up| up.branch == target);
+            if base_here || base_there {
+                if let Some(pipeline) = &pr_pipeline
+                    && pipeline.base_branch.is_none()
+                {
+                    verify_legacy_base = Some(pipeline.number);
+                } else {
+                    return Err(Error::BadRequest(format!(
+                        "refusing to push {id} to {target}, a branch pull requests merge into"
+                    )));
+                }
+            }
+        }
+        // An evicted thread's too: its branch holds the commits the engineer made past the
+        // tip before it was evicted, which the push sends.
+        let tip = thread::check(&self.repo, home, &thread)?;
+        Ok(Pushing {
+            thread,
+            tip,
+            remote,
+            lock: held,
+            verify_legacy_base,
+        })
     }
 
     /// Marks thread `id`'s draft pull request ready for review (`gh pr ready`).
@@ -782,18 +826,21 @@ impl Runner {
     /// [`Error::TurnRunning`] while the thread is busy in this window, and as
     /// [`hold_thread_lock`].
     fn hold_idle_thread(&self, id: &str) -> Result<File> {
-        // The pipelines are asked first, their lock never held with the slots'. The thread's
-        // lock is then taken under the slots, as an ending takes it, and they are let go once
-        // it is: a turn of this thread that starts meanwhile waits for the lock, rather than
-        // this action waiting the turn's lock out and blaming another window for it.
-        if self.runs_pipeline_in(id) {
+        // Check busyness before taking the thread's lock (never holding `slots` across
+        // `hold_thread_lock`, matching `room.rs::take_idle` and avoiding lock-order inversion),
+        // then re-check once the lock is held to close the TOCTOU window.
+        if self.thread_busy(id) {
             return Err(Error::TurnRunning);
         }
-        let slots = self.slots();
-        if slots.by_thread.get(id).is_some_and(Slot::busy) {
+        let lock = match hold_thread_lock(&self.repo.runs_dir(), id) {
+            Ok(lock) => lock,
+            Err(Error::RunElsewhere) if self.thread_busy(id) => return Err(Error::TurnRunning),
+            Err(error) => return Err(error),
+        };
+        if self.thread_busy(id) {
             return Err(Error::TurnRunning);
         }
-        hold_thread_lock(&self.repo.runs_dir(), id)
+        Ok(lock)
     }
 
     /// Refuses while pull request work is under way for thread `id` in this window: the work
@@ -900,6 +947,44 @@ impl Runner {
     }
 }
 
+struct Pushing {
+    thread: Thread,
+    tip: String,
+    remote: String,
+    lock: File,
+    verify_legacy_base: Option<u64>,
+}
+
+/// Resolves the actual GitHub base branch for a legacy PR pipeline thread (whose stored
+/// `thread.base` matched `target_ref`) before pushing, refusing if `target_ref` is indeed the
+/// PR's base branch on GitHub.
+fn verify_legacy_pr_base(
+    repo: &crate::repo::Repo,
+    thread_id: &str,
+    number: u64,
+    target_ref: &str,
+    search_path: &OsStr,
+) -> Result<String> {
+    let gh = find_program("gh", search_path).ok_or(Error::NoGh)?;
+    let head = github::pr_head(&gh, repo.root(), search_path, number)?;
+    let refuse = || {
+        Error::BadRequest(format!(
+            "refusing to push {thread_id} to {target_ref}, a branch pull requests merge into"
+        ))
+    };
+    let base = head.base_branch.ok_or_else(refuse)?;
+    if base == target_ref {
+        return Err(refuse());
+    }
+    if repo
+        .upstream(&base)?
+        .is_some_and(|up| up.branch == target_ref)
+    {
+        return Err(refuse());
+    }
+    Ok(base)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -921,5 +1006,36 @@ mod tests {
         // The engineer's own follow-up, whatever it says, is theirs.
         let own = "Fix X.\n\nEngineering standards:\n- keep Y\n\nThanks";
         assert!(!written_by_postil(own));
+    }
+
+    #[test]
+    fn verify_legacy_pr_base_resolves_base_and_refuses_pushing_to_base() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::testing::TempDir::new("legacy-pr-base");
+        let repo_dir = dir.path().join("repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        let repo = crate::repo::Repo::init(&repo_dir).unwrap();
+
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let gh = bin.join("gh");
+        std::fs::write(
+            &gh,
+            "#!/bin/sh\nprintf '{\"headRefOid\":\"abc\",\"headRefName\":\"feature/x\",\"baseRefName\":\"main\",\"isCrossRepository\":false}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let base = verify_legacy_pr_base(&repo, "P1", 7, "feature/x", bin.as_os_str()).unwrap();
+        assert_eq!(base, "main");
+
+        let refused = verify_legacy_pr_base(&repo, "P1", 7, "main", bin.as_os_str()).unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("a branch pull requests merge into"),
+            "{refused}"
+        );
     }
 }

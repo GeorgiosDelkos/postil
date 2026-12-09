@@ -463,24 +463,30 @@ pub(crate) fn aggregate<'a>(
     // A session's own records first, so a model row counts the session once, with its time,
     // before its subagents' and other models' slices of it add to that row.
     kept.sort_by_key(|record| record.secondary_model);
+    let mut session_runs: HashSet<(&str, &str, &str)> = HashSet::new();
     let mut model_runs: HashSet<(&str, &str, &str, &str)> = HashSet::new();
     for record in kept {
-        let count_session = !record.secondary_model;
-        summary.add(record, count_session);
         let agent_name = canonical_agent_name(&record.agent, remap_legacy_gemini);
-        let (agent_totals, models) = by_agent.entry(agent_name).or_default();
-        agent_totals.add(record, count_session);
-        // A model row's runs are the sessions that used the model: a session whose three
-        // subagents ran on its model is one run of it, not four. Include `record.repo` for
-        // per-repository Postil run IDs (`R1`, `R2`, ...) so they never collide under
-        // `Scope::All`, while leaving globally unique `cli:` session IDs unscoped so subagents
-        // running in worktrees/subdirectories still deduplicate against their parent session.
-        let model = record.model_label();
+        // Include `record.repo` for per-repository Postil run IDs (`R1`, `R2`, ...) so they
+        // never collide under `Scope::All`, while leaving globally unique `cli:` session IDs
+        // unscoped so subagents in worktrees/subdirectories deduplicate against their parent.
         let repo_key = if record.run_id.starts_with("cli:") {
             ""
         } else {
             record.repo.as_str()
         };
+        let count_session = if record.secondary_model {
+            session_runs.insert((agent_name, repo_key, record.run_id.as_str()))
+        } else {
+            session_runs.insert((agent_name, repo_key, record.run_id.as_str()));
+            true
+        };
+        summary.add(record, count_session);
+        let (agent_totals, models) = by_agent.entry(agent_name).or_default();
+        agent_totals.add(record, count_session);
+        // A model row's runs are the sessions that used the model: a session whose three
+        // subagents ran on its model is one run of it, not four.
+        let model = record.model_label();
         let first = model_runs.insert((agent_name, repo_key, record.run_id.as_str(), model));
         models.entry(model).or_default().add(record, first);
     }
@@ -851,5 +857,19 @@ mod tests {
             serde_json::to_value(&summary).unwrap()["cost"],
             serde_json::Value::Null
         );
+    }
+
+    #[test]
+    fn aggregate_counts_subagent_only_window_consistently_as_one_run() {
+        let mut sub_a = sample("cli:S2", "/a", "Claude", Some("haiku"), 1900);
+        sub_a.secondary_model = true;
+        let mut sub_b = sample("cli:S2", "/a", "Claude", Some("sonnet"), 1910);
+        sub_b.secondary_model = true;
+        let (sub_summary, sub_agents) = aggregate([&sub_a, &sub_b], None, Range::Day, 2000, false);
+        assert_eq!(
+            sub_summary.runs, 1,
+            "subagent-only session inside window counts once across its subagents"
+        );
+        assert_eq!(sub_agents["Claude"].totals.runs, 1);
     }
 }

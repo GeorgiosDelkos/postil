@@ -456,7 +456,21 @@ impl CheckedNote {
 /// it, as [`current`] for reading the file, [`Error::WriteRecord`] when the lock or the file
 /// cannot be written, and [`Error::RecordLocked`] when another process holds the lock.
 pub(crate) fn delete(repo: &Repo, id: &str) -> Result<Review> {
-    change_notes(repo, id, |notes, index| drop(notes.remove(index)))
+    let wanted = NoteId::parse(id)
+        .ok_or_else(|| Error::BadRequest(format!("note id {id:?}: expected N and a number")))?;
+    let file = repo.review_file();
+    let _lock = lock(&file)?;
+    let mut review = Review::load(&file)?;
+    let index = review
+        .notes
+        .iter()
+        .position(|note| note.id == wanted)
+        .ok_or_else(|| Error::NoSuchNote { id: id.to_owned() })?;
+    review.notes.remove(index);
+    // Relocate remaining notes after removing the deleted one so we never read its file.
+    review.relocate(repo, HashMap::new());
+    review.save(&file)?;
+    Ok(review)
 }
 
 /// Marks the note `id` resolved, saves, and returns all notes. A resolved note keeps the run
@@ -1164,6 +1178,28 @@ impl Review {
         })
     }
 
+    /// True if any lost line note points to an existing regular file that cannot currently be
+    /// opened (e.g. `chmod 000`), so callers avoid pinning `Anchor::Lost` in a `FileStamp` cache
+    /// that does not observe `chmod`.
+    pub(crate) fn has_unreadable_lost_line_note(&self, repo: &Repo) -> bool {
+        let mut checked = HashSet::new();
+        for note in &self.notes {
+            if note.anchor != Anchor::Lost || !matches!(note.target, Target::Lines { .. }) {
+                continue;
+            }
+            if !checked.insert(note.path.as_str()) {
+                continue;
+            }
+            if let Ok(full) = repo.inside(&note.path)
+                && crate::repo::FileStamp::at(&full).is_some()
+                && File::open(&full).is_err()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Places every line note by [`locate`] in its file as it is now, and finds every file
     /// and folder note's path. `read` holds the files read already, by path, `None` for one
     /// that cannot be read; the others are read here.
@@ -1205,6 +1241,7 @@ impl Review {
         // into lines once, so no note walks the file from its start again. Any file is split
         // once a note in it moved or was lost.
         let mut split: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut path_kinds: HashMap<&str, Option<PathKind>> = HashMap::new();
         for note in &mut self.notes {
             if only.is_some_and(|ids| !ids.contains(&note.id)) {
                 continue;
@@ -1249,7 +1286,12 @@ impl Review {
                         }
                     }
                 }
-                Target::Path(kind) => repo.kind(&note.path).ok().flatten() == Some(*kind),
+                Target::Path(kind) => {
+                    let actual = *path_kinds
+                        .entry(note.path.as_str())
+                        .or_insert_with(|| repo.kind(&note.path).ok().flatten());
+                    actual == Some(*kind)
+                }
             };
             note.anchor = if found { Anchor::Found } else { Anchor::Lost };
         }

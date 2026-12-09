@@ -16,7 +16,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::files::{Stored, is_newer_version, load_versioned, save_json_relaxed};
+use crate::files::{Stored, is_newer_version, save_json_relaxed};
 
 /// The format version this build reads and writes. Version 2 added the map's width; a version 1
 /// file still reads, with the map at its default width.
@@ -114,32 +114,38 @@ struct LayoutFile {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LayoutFileV1 {
-    #[expect(
-        dead_code,
-        reason = "serde checks it; load_versioned already read it as 1"
-    )]
     version: u32,
     sidebar: u32,
     tray: u32,
 }
 
+/// One of the versions [`load`] reads in a single pass.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AnyLayoutFile {
+    V2(LayoutFile),
+    V1(LayoutFileV1),
+}
+
 /// The layout in `file`, or the default when there is none this build can use (module docs).
 pub(crate) fn load(file: &Path) -> Layout {
-    let raw = match load_versioned::<LayoutFile>(file, VERSION) {
-        Stored::Current(LayoutFile {
-            sidebar, tray, map, ..
-        }) => RawLayout { sidebar, tray, map },
-        Stored::Newer => return Layout::default(),
-        // `load_versioned` reads only the current version, so an older file comes back as
-        // nothing: read it again as version 1, which keeps the engineer's widths.
-        Stored::Nothing => match load_versioned::<LayoutFileV1>(file, 1) {
-            Stored::Current(LayoutFileV1 { sidebar, tray, .. }) => RawLayout {
-                sidebar,
-                tray,
-                map: DEFAULT_MAP,
-            },
-            Stored::Newer | Stored::Nothing => return Layout::default(),
+    let raw = match crate::files::load_versioned_range::<AnyLayoutFile>(file, 1, VERSION) {
+        Stored::Current(AnyLayoutFile::V2(LayoutFile {
+            version,
+            sidebar,
+            tray,
+            map,
+        })) if version == VERSION => RawLayout { sidebar, tray, map },
+        Stored::Current(AnyLayoutFile::V1(LayoutFileV1 {
+            version: 1,
+            sidebar,
+            tray,
+        })) => RawLayout {
+            sidebar,
+            tray,
+            map: DEFAULT_MAP,
         },
+        Stored::Current(_) | Stored::Newer | Stored::Nothing => return Layout::default(),
     };
     Layout::try_from(raw).unwrap_or_default()
 }

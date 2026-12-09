@@ -1090,7 +1090,7 @@ fn change(repo: &Repo, update: impl FnOnce(&mut Vec<Thread>) -> Result<()>) -> R
     // A lock held too long is a conflict to try again (409), as for the review file.
     let _lock = crate::files::lock(&lock_path).map_err(|error| match error {
         TryLockError::WouldBlock => Error::RecordLocked {
-            record: Record::Review,
+            record: Record::Threads,
             path: lock_path.clone(),
             seconds: crate::files::LOCK_WAIT.as_secs(),
         },

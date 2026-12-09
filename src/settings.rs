@@ -409,8 +409,9 @@ impl Settings {
     ///
     /// # Errors
     ///
-    /// [`Error::BadRequest`] when it is not enabled.
+    /// [`Error::BadRequest`] when it is not enabled or `model` breaks the model-id rule.
     pub(crate) fn choice(&self, name: &str, model: Option<String>) -> Result<AgentChoice> {
+        check_model_id(name, model.as_deref()).map_err(Error::BadRequest)?;
         if !self.0.enabled_agents.iter().any(|enabled| enabled == name) {
             return Err(Error::BadRequest(format!(
                 "turn {name} on in Settings before sending to it"
@@ -596,7 +597,11 @@ pub(crate) fn check_agent_command(name: &str, command: &str) -> std::result::Res
 /// Checks a slot's model id, when it has one (module docs). The id travels to the agent as
 /// it is, so a stray space or newline from a hand edit would name a model no agent offers.
 fn check_model(slot: &AgentSlot) -> std::result::Result<(), String> {
-    let Some(model) = &slot.model else {
+    check_model_id(&slot.name, slot.model.as_deref())
+}
+
+fn check_model_id(name: &str, model: Option<&str>) -> std::result::Result<(), String> {
+    let Some(model) = model else {
         return Ok(());
     };
     let length = model.chars().count();
@@ -606,9 +611,8 @@ fn check_model(slot: &AgentSlot) -> std::result::Result<(), String> {
         || model.chars().any(char::is_control)
     {
         return Err(format!(
-            "the model of {:?} must be 1 to {MAX_MODEL} characters, with no space at either \
+            "the model of {name:?} must be 1 to {MAX_MODEL} characters, with no space at either \
              end and no control character: {model:?}",
-            slot.name
         ));
     }
     Ok(())

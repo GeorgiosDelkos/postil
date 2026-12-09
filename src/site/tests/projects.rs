@@ -546,3 +546,28 @@ fn a_full_background_pool_closes_the_project_used_longest_ago() {
     drop(pool);
     site.shutdown();
 }
+
+#[test]
+fn opening_a_project_after_shutdown_returns_closing_without_panicking() {
+    let open = TempRepo::new("open-after-shutdown-a");
+    open.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&open, "plain");
+    let bg = TempRepo::new("open-after-shutdown-b");
+    bg.write("b.txt", "b\n");
+    bg.commit();
+    // Place `bg` in the background pool, then shut down (which drains the pool).
+    site.runner_for_repo(&bg.root).unwrap();
+    site.shutdown();
+
+    let err = site
+        .open(Repo::open(&bg.root).unwrap(), LiveRun::Refuse)
+        .unwrap_err();
+    assert!(matches!(err, crate::Error::Closing(_)), "{err:?}");
+    assert!(
+        site.project
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none(),
+        "shutdown site must not install an orphaned project"
+    );
+}

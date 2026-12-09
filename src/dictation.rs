@@ -218,7 +218,12 @@ impl Rollover {
     /// Records a final transcript from the active task, commits it, and returns the full
     /// session text.
     pub(crate) fn on_final(&mut self, text: &str) -> String {
-        let joined = join_seam(&self.committed, text);
+        let final_part = if text.trim().is_empty() {
+            self.current.as_str()
+        } else {
+            text
+        };
+        let joined = join_seam(&self.committed, final_part);
         self.committed.clone_from(&joined);
         self.current.clear();
         joined

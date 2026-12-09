@@ -228,7 +228,9 @@ impl Runner {
             stored.state = State::Evicted;
         })?;
         // Open again only while its worktree is there: one moved to the trash before git's
-        // record could be dropped stays evicted, and its next run makes it again.
+        // record could be dropped stays evicted, and its next run makes it again. Re-run `free`
+        // (not `free_checked`) after `drop(released)` so `check_place` and dirty-tree safety
+        // catch anything the kept agent wrote while exiting.
         thread::free(&self.repo, home, thread).inspect_err(|_| {
             if thread.path.is_dir() {
                 drop(thread::update(&self.repo, &thread.id, |stored| {

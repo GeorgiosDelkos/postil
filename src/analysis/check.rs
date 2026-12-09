@@ -48,11 +48,12 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use super::{
-    Analysis, CodeRef, CommitId, Diagram, DiagramKind, Planned, RefDetail, VerifiedState,
-    cited_paths, covered, folders_above, has_architecture, load, lock, place_at, prompt, save,
+    Analysis, CodeRef, CommitId, Diagram, DiagramKind, Planned, RefDetail, Target, VerifiedState,
+    cited_paths, covered, folders_above, has_architecture, load, lock, place_architecture_at,
+    prompt, save,
 };
 use crate::error::Result;
-use crate::repo::{Change, ChangedPath, Repo};
+use crate::repo::{Change, ChangedPath, PathKind, Repo};
 use crate::thread::{self, Mode};
 
 /// What [`check_head`] found.
@@ -127,7 +128,11 @@ pub(crate) fn check_head(repo: &Repo) -> Result<Verdict> {
     }
 
     let files = repo.files_at(head.as_str())?;
-    place_at(&mut analysis, repo, head.as_str(), &files);
+    // First place only the touched Architecture anchors so untouched commits skip reading
+    // every other cited file and every Flow/UserFlow diagram.
+    if !touched.is_empty() {
+        place_architecture_at(&mut analysis, repo, head.as_str(), &files, Some(&touched));
+    }
     let broken = architecture_anchors(&analysis).any(|anchor| {
         touched.contains(anchor.path.as_str())
             && matches!(
@@ -141,6 +146,9 @@ pub(crate) fn check_head(repo: &Repo) -> Result<Verdict> {
     if !broken && added.is_empty() {
         return moved(repo, expected.as_ref(), &head);
     }
+    // An update is needed: place the remaining Architecture anchors that `plan_architecture_update`
+    // uses (still skipping non-Architecture diagrams).
+    place_architecture_at(&mut analysis, repo, head.as_str(), &files, None);
     let planned = prompt::plan_architecture_update(repo, &analysis, &files, &added)?;
     Ok(Verdict::Update {
         expected,
@@ -258,18 +266,32 @@ fn architecture_anchors(analysis: &Analysis) -> impl Iterator<Item = &CodeRef> {
 }
 
 /// The paths of the verified Architecture references that `changes` touch: a changed path,
-/// or a folder above one.
+/// or a folder above a deleted or type-changed path (modifying or adding a file inside a
+/// folder never invalidates a folder reference).
 fn touched_paths(analysis: &Analysis, changes: &[ChangedPath]) -> HashSet<String> {
     let changed: HashSet<&str> = changes
         .iter()
         .map(|changed| changed.path.as_str())
         .collect();
-    let folders = folders_above(changed.iter().copied());
+    let folder_removing = folders_above(
+        changes
+            .iter()
+            .filter(|c| matches!(c.change, Change::Deleted | Change::TypeChanged))
+            .map(|c| c.path.as_str()),
+    );
     architecture_anchors(analysis)
-        .filter(|anchor| matches!(anchor.detail, RefDetail::Verified { .. }))
-        .map(|anchor| anchor.path.as_str())
-        .filter(|path| changed.contains(path) || folders.contains(path))
-        .map(str::to_owned)
+        .filter(|anchor| match &anchor.detail {
+            RefDetail::Verified {
+                target: Target::Path(PathKind::Folder),
+                ..
+            } => {
+                changed.contains(anchor.path.as_str())
+                    || folder_removing.contains(anchor.path.as_str())
+            }
+            RefDetail::Verified { .. } => changed.contains(anchor.path.as_str()),
+            RefDetail::Unverified { .. } => false,
+        })
+        .map(|anchor| anchor.path.clone())
         .collect()
 }
 
