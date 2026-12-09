@@ -458,7 +458,9 @@ How the app reads what an agent writes, beyond the schema:
 - A tool update that repeats its call's output is logged without it, so a call streaming its
   whole output with every update keeps one copy. Output that keeps growing is logged until the
   call has logged 1 MiB of it in all; then its updates keep their status only, and the update
-  that ends the call logs its output whatever the total, so the call ends showing it.
+  that ends the call logs its output whatever was logged before, so the call ends showing it.
+  One update logs 1 MiB of output at most, each item cut at 64 KiB; the items past it are
+  left out and counted.
 
 The app does not set a mode (`session/set_mode`): the agent's default applies. Requests the
 app does not serve (`fs/*`, `terminal/*`, anything newer) are answered "method not found",
@@ -1349,7 +1351,9 @@ engineer turns on one by one.
   An issue labelled after it was opened is not picked up. An item with a label from the ignore
   list is passed over, and so is a revision a rule has already launched for. A CI fix while
   the signed-in user cannot be read (offline, or before `gh auth login`) waits in the queue,
-  asked again at most every 5 minutes, rather than be passed over as someone else's. A pull
+  asked again at most every 5 minutes, rather than be passed over as someone else's. A user
+  read stands for 30 minutes, then `gh` is asked again: after a `gh auth switch`, the fixes
+  are for the new account's pull requests. A pull
   request gets at most 3 CI fixes, as far back as the history goes: a fix that does not work
   pushes a new commit whose CI fails again, and each failure would otherwise launch another
   fix. The fourth is recorded as skipped, for the engineer to look at. The history keeps 200
