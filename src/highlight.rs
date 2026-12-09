@@ -41,8 +41,47 @@ const HIGHLIGHT_BUDGET: Duration = Duration::from_millis(1500);
 
 /// How many highlight events pass between two looks at the clock. Few: with a locals query
 /// one event can scan every definition in scope, so 4,096 of them could run far past the
-/// budget, and a look at the clock costs tens of nanoseconds.
+/// budget, and a look at the clock costs tens of nanoseconds. The clock alone does not bound
+/// the time: the highlighter resolves names, and passes over captures with no color, without
+/// any event between them (a file of 20,000 names added together gives none until its end).
+/// So a watchdog also sets the highlighter's cancellation flag at the budget, which it reads
+/// every 100 of its own steps and during the parse ([`Cancel`]).
 const EVENTS_PER_CHECK: u32 = 256;
+
+/// Sets a highlight's cancellation flag once `budget` has passed, from a thread of its own,
+/// unless the highlight ends first: dropping this ends the thread at once.
+struct Cancel {
+    flag: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    done: Option<std::sync::mpsc::Sender<()>>,
+}
+
+impl Cancel {
+    fn after(budget: Duration) -> Self {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (done, ended) = std::sync::mpsc::channel::<()>();
+        let set = std::sync::Arc::clone(&flag);
+        let spawned = std::thread::Builder::new()
+            .name("highlight-budget".to_owned())
+            .spawn(move || {
+                // A message never comes: the sender is dropped when the highlight ends.
+                if ended.recv_timeout(budget) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                    set.store(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        // No thread: the clock checks between events still bound most files.
+        drop(spawned);
+        Self {
+            flag,
+            done: Some(done),
+        }
+    }
+}
+
+impl Drop for Cancel {
+    fn drop(&mut self) {
+        drop(self.done.take());
+    }
+}
 
 /// A run of text and the CSS class the page gives it. The class is empty for plain text.
 pub(crate) type Token<'a> = (&'static str, &'a str);
@@ -398,9 +437,25 @@ impl Highlighter {
                 let mut highlighter = cell.borrow_mut();
                 // The budget counts the parse, which `highlight` does whole before it returns.
                 let started = Instant::now();
-                let events = highlighter
-                    .highlight(configuration, text.as_bytes(), None, None, |_| None)
-                    .map_err(failed)?;
+                let cancel = Cancel::after(budget);
+                let plain = |lines: &mut Lines<'a>| {
+                    *lines = Lines::new(text, false);
+                    lines.push("", 0..text.len());
+                };
+                let events = match highlighter.highlight(
+                    configuration,
+                    text.as_bytes(),
+                    None,
+                    Some(&cancel.flag),
+                    |_| None,
+                ) {
+                    Ok(events) => events,
+                    Err(tree_sitter_highlight::Error::Cancelled) => {
+                        plain(&mut lines);
+                        return Ok(());
+                    }
+                    Err(error) => return Err(failed(error)),
+                };
 
                 // Captures nest (a string inside a macro call); the innermost one colors the text.
                 let mut open: Vec<&'static str> = Vec::new();
@@ -411,12 +466,19 @@ impl Highlighter {
                     if until_check == 0 {
                         until_check = EVENTS_PER_CHECK;
                         if started.elapsed() > budget {
-                            lines = Lines::new(text, false);
-                            lines.push("", 0..text.len());
+                            plain(&mut lines);
                             return Ok(());
                         }
                     }
-                    match event.map_err(failed)? {
+                    let event = match event {
+                        Ok(event) => event,
+                        Err(tree_sitter_highlight::Error::Cancelled) => {
+                            plain(&mut lines);
+                            return Ok(());
+                        }
+                        Err(error) => return Err(failed(error)),
+                    };
+                    match event {
                         HighlightEvent::HighlightStart(highlight) => {
                             open.push(STYLES[highlight.0].1);
                         }
@@ -743,6 +805,22 @@ mod tests {
         assert_eq!(plain.len(), colored.len());
         assert_eq!(plain[0], [("", "var a = 1;")]);
         assert_eq!(plain[4_999], [("", "var a = 1;")]);
+    }
+
+    /// Names resolved against every definition in scope, with no colored capture between
+    /// them: the highlighter emits no event, so only its cancellation flag ends the work.
+    #[test]
+    fn a_file_with_no_event_to_check_the_clock_at_still_stops_at_the_budget() {
+        let highlighter = Highlighter::new();
+        let names: Vec<String> = (0..8_000).map(|n| format!("a{n}")).collect();
+        let text = format!("var {};\n{};\n", names.join(","), names.join("+"));
+        let budget = Duration::from_millis(100);
+        let started = Instant::now();
+        let plain = highlighter.lines_within("big.js", &text, budget).unwrap();
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(2), "took {took:?}");
+        assert_eq!(plain.len(), 2);
+        assert_eq!(plain[1].len(), 1, "the names come back plain, not colored");
     }
 
     #[test]
