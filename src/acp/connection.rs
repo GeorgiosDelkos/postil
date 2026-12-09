@@ -166,8 +166,9 @@ impl Stopper {
 
 /// A running agent with one session open in the repository.
 ///
-/// Dropping it kills the agent's process group. Events already being delivered can still
-/// arrive after the drop returns; none starts after it.
+/// Dropping it kills the agent's process group. Events can still arrive after the drop
+/// returns: one being delivered, and one whose check that the agent was not dropped came just
+/// before the drop. Their receiver tells them apart (a run keeps a generation for it).
 #[derive(Debug)]
 pub(crate) struct Agent {
     process: Process,
@@ -195,6 +196,8 @@ impl Agent {
         launch: &Launch<'_>,
         on_event: impl FnMut(Event) + Send + 'static,
     ) -> Result<Starting> {
+        // Before the agent is started, not once it has been: no session could be opened.
+        cwd_text(launch.cwd)?;
         Ok(Starting {
             process: Process::spawn(launch, on_event)?,
             cwd: launch.cwd.to_owned(),
@@ -202,6 +205,16 @@ impl Agent {
             timeout: launch.timeout,
         })
     }
+}
+
+/// `cwd` as the text ACP carries it in.
+fn cwd_text(cwd: &Path) -> Result<&str> {
+    cwd.to_str().ok_or_else(|| {
+        Error::AgentProtocol(format!(
+            "the repository path {} is not UTF-8, which ACP cannot carry",
+            cwd.display()
+        ))
+    })
 }
 
 impl Starting {
@@ -254,12 +267,7 @@ impl Starting {
             )));
         }
 
-        let cwd = self.cwd.to_str().ok_or_else(|| {
-            Error::AgentProtocol(format!(
-                "the repository path {} is not UTF-8, which ACP cannot carry",
-                self.cwd.display()
-            ))
-        })?;
+        let cwd = cwd_text(&self.cwd)?;
         let NewSession {
             reply,
             servers_refused,
@@ -785,6 +793,7 @@ impl Process {
                     shared: Arc::clone(&shared),
                     outbox: outbox.clone(),
                     on_event,
+                    lossy_reported: None,
                 };
                 spawn_thread("acp-reader", move || reader.run(stdout, &stderr_closed))
             });
@@ -950,6 +959,10 @@ struct Reader<F> {
     /// For replies to the agent's requests.
     outbox: Sender<Outgoing>,
     on_event: F,
+    /// The turn whose bytes that are not UTF-8 were last reported, [`u64::MAX`] for the time
+    /// between turns: an agent streaming a Latin-1 file sends them in every chunk, and once a
+    /// turn says it.
+    lossy_reported: Option<u64>,
 }
 
 /// `line` with each escaped lone UTF-16 surrogate (`\\ud83d` with no low half after it, or a
@@ -1031,6 +1044,43 @@ fn request_number(id: &Value) -> Option<u64> {
     }
 }
 
+/// The `id` and `method` of a JSON-RPC message from its head, as far as they come before any
+/// other member but `jsonrpc`, as agents write them: a message too long to read whole still
+/// says which request it is.
+fn lead_fields(head: &[u8]) -> (Option<Value>, Option<String>) {
+    use serde::de::{Deserializer as _, Error as _, IgnoredAny, MapAccess, Visitor};
+    #[derive(Default)]
+    struct Lead {
+        id: Option<Value>,
+        method: Option<String>,
+    }
+    struct Fields<'a>(&'a mut Lead);
+    impl<'de> Visitor<'de> for Fields<'_> {
+        type Value = ();
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a JSON-RPC message")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<(), A::Error> {
+            while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                match &*key {
+                    "id" => self.0.id = Some(map.next_value()?),
+                    "method" => self.0.method = Some(map.next_value()?),
+                    "jsonrpc" => {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                    // The body: what is past it may be cut off.
+                    _ => return Err(A::Error::custom("the body")),
+                }
+            }
+            Ok(())
+        }
+    }
+    let mut lead = Lead::default();
+    let mut reader = serde_json::Deserializer::from_slice(head);
+    drop(reader.deserialize_map(Fields(&mut lead)));
+    (lead.id, lead.method)
+}
+
 impl<F: FnMut(Event)> Reader<F> {
     fn run(mut self, stdout: impl Read, stderr_closed: &Receiver<()>) {
         let mut stdout = BufReader::new(stdout);
@@ -1053,10 +1103,9 @@ impl<F: FnMut(Event)> Reader<F> {
                 if stdout.skip_until(b'\n').is_err() {
                     break;
                 }
-                self.emit(Event::Unreadable(format!(
-                    "a line longer than {LINE_LIMIT} bytes, skipped: {}",
-                    excerpt(&start)
-                )));
+                let problem = format!("a line longer than {LINE_LIMIT} bytes, skipped");
+                self.emit(Event::Unreadable(format!("{problem}: {}", excerpt(&start))));
+                self.answer_skipped(&line, &problem);
                 // The buffer grew to the limit: a kept agent would hold it until its next line.
                 line = Vec::new();
                 continue;
@@ -1064,7 +1113,10 @@ impl<F: FnMut(Event)> Reader<F> {
             // Bytes that are not UTF-8 (a file's Latin-1 text in a diff) are read as U+FFFD, so
             // the rest of the message still counts, and the run says its text was changed.
             let text = String::from_utf8_lossy(&line);
-            if let std::borrow::Cow::Owned(_) = text {
+            let turn = Some(lock(&self.shared.state).turn.unwrap_or(u64::MAX));
+            if let std::borrow::Cow::Owned(_) = text
+                && std::mem::replace(&mut self.lossy_reported, turn) != turn
+            {
                 self.emit(Event::Unreadable(format!(
                     "bytes that are not UTF-8, shown as \u{FFFD}: {}",
                     excerpt(&text)
@@ -1099,6 +1151,25 @@ impl<F: FnMut(Event)> Reader<F> {
         if !closed {
             let stderr = tail_text(&lock(&self.shared.stderr));
             (self.on_event)(Event::Exited { stderr });
+        }
+    }
+
+    /// A request or a reply skipped as too long, answered as far as its head says what it
+    /// was: the agent would otherwise wait on its request, and the turn on its prompt's reply,
+    /// for ever.
+    fn answer_skipped(&mut self, line: &[u8], problem: &str) {
+        let (id, method) = lead_fields(line);
+        let Some(id) = id else {
+            return;
+        };
+        let error = RpcError {
+            code: wire::INVALID_REQUEST,
+            message: problem.to_owned(),
+        };
+        if method.is_some() {
+            self.answer(&id, error);
+        } else {
+            self.reply(&id, None, Some(error));
         }
     }
 
@@ -1878,6 +1949,8 @@ mod tests {
             other => panic!("expected the bytes said, got {other:?}"),
         }
         assert_eq!(said(&events), "caf\u{FFFD}");
+        // More of them in the same turn are not said again.
+        assert_eq!(said(&events), "th\u{FFFD}");
         // A reply to a request already answered is dropped; one to an id never used, or
         // the next one not used yet, is said.
         for expected in ["999", "the next id"] {
@@ -2021,6 +2094,47 @@ mod tests {
             Event::TurnEnded(TurnEnd::Failed(
                 "the agent refused session/prompt: model overloaded (-32603)".to_owned()
             ))
+        );
+    }
+
+    #[test]
+    fn a_repository_path_that_is_not_utf8_is_refused_before_an_agent_starts() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let search_path = std::env::var_os("PATH").expect("PATH is set");
+        let launch = Launch {
+            // Not there: an agent started would fail as not found.
+            command: "postil-no-such-agent",
+            cwd: Path::new(OsStr::from_bytes(b"/tmp/caf\xe9")),
+            search_path: &search_path,
+            mcp_servers: &[],
+            timeout: WAIT,
+        };
+        let error = Agent::spawn(&launch, drop).unwrap_err().to_string();
+        assert!(error.contains("is not UTF-8"), "{error}");
+    }
+
+    #[test]
+    fn a_request_or_a_reply_too_long_to_read_is_answered_all_the_same() {
+        let (agent, events) = start("long-request").unwrap();
+        agent.prompt(&[text("x")]).unwrap();
+        said(&events);
+        said(&events);
+        assert!(matches!(next(&events), Event::Unreadable(problem)
+            if problem.starts_with("a line longer than 1048576 bytes, skipped")));
+        assert_eq!(said(&events), format!("answered {}", wire::INVALID_REQUEST));
+        assert!(matches!(
+            next(&events),
+            Event::TurnEnded(TurnEnd::Stopped { .. })
+        ));
+
+        let (agent, events) = start("long-reply").unwrap();
+        agent.prompt(&[text("x")]).unwrap();
+        said(&events);
+        said(&events);
+        assert!(matches!(next(&events), Event::Unreadable(_)));
+        assert!(
+            matches!(next(&events), Event::TurnEnded(TurnEnd::Failed(why))
+                if why.contains("a line longer than 1048576 bytes, skipped")),
         );
     }
 

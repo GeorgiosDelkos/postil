@@ -989,27 +989,29 @@ async function prompt(id, params) {
       say(`bad permission answered ${fs.error?.code}`);
       return send({ id, result: { stopReason: "end_turn" } });
     }
-    case "wire-oddities":
+    case "wire-oddities": {
       // Text cut in the middle of an emoji, which `JSON.stringify` writes as a lone escaped
-      // surrogate; bytes that are not UTF-8; a reply to no request of the app's; and the
-      // prompt's reply with its id echoed as a string.
+      // surrogate; bytes that are not UTF-8, twice; a reply to no request of the app's; and
+      // the prompt's reply with its id echoed as a string.
       say("cut \ud83d");
-      process.stdout.write(
+      const latin = (text) =>
         Buffer.concat([
           Buffer.from(
             '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S1","update":',
           ),
           Buffer.from(
-            '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"caf',
+            `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"${text}`,
           ),
           Buffer.from([0xe9]),
           Buffer.from('"}}}}\n'),
-        ]),
-      );
+        ]);
+      process.stdout.write(latin("caf"));
+      process.stdout.write(latin("th"));
       send({ id: id - 1, result: {} });
       send({ id: 999, result: {} });
       send({ id: id + 1, result: {} });
       return send({ id: String(id), result: { stopReason: "end_turn" } });
+    }
     case "cancel-error":
       // Answers a cancelled prompt with an error, though ACP asks for `stopReason: cancelled`.
       await onCancel;
@@ -1053,6 +1055,18 @@ async function prompt(id, params) {
       process.stdout.write(`${"x".repeat(3 << 19)}\n`);
       say("after the long line");
       return send({ id, result: { stopReason: "end_turn" } });
+    case "long-request": {
+      // A permission request too long to read (1.5 MiB of params): answered all the same,
+      // as its head says which it is.
+      const reply = answered(500);
+      const params = { sessionId: "S1", padding: "z".repeat(3 << 19) };
+      send({ id: 500, method: "session/request_permission", params });
+      say(`answered ${(await reply).error?.code}`);
+      return send({ id, result: { stopReason: "end_turn" } });
+    }
+    case "long-reply":
+      // The prompt's reply, too long to read: the turn ends all the same.
+      return send({ id, result: { stopReason: "end_turn", padding: "z".repeat(3 << 19) } });
     case "odd-error":
       // An error object without a code, though JSON-RPC requires one.
       return send({ id, error: { message: "no code here" } });
