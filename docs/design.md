@@ -197,8 +197,9 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/analysis.rs` | The diagrams, checking an agent's citations, and reading and writing `analysis.json`. |
 | `src/analysis/prompt.rs`, `src/analysis/merge.rs`, `src/analysis/check.rs` | An analysis run's prompt, a reply merged into the diagrams within their caps, and its citations checked. |
 | `src/thread.rs` | Threads: their worktrees, branches, `threads.json`, and freeing them. |
-| `src/clone.rs` | One `clonefile(2)` call that clones a build folder: one of the crate's two `unsafe` modules. |
+| `src/clone.rs` | One `clonefile(2)` call that clones a build folder: one of the crate's three `unsafe` modules. |
 | `src/dictation.rs` | Native on-device dictation (`SFSpeechRecognizer`, `AVAudioEngine` via objc2): the crate's second `unsafe` module. |
+| `src/limits.rs` | Raises the open-file limit the agents inherit as Postil starts (`getrlimit(2)`, `setrlimit(2)`): the crate's third `unsafe` module. |
 | `src/recent.rs` | The recent projects, `~/.config/postil/recent.json`, for the welcome screen. |
 | `src/layout.rs`, `ui/panes.js` | The pane widths (the file list, the tray, the map), `~/.config/postil/layout.json`, and the rules for dragging and fitting them. |
 | `src/settings.rs` | The settings, `~/.config/postil/settings.json`, and their rules. |
@@ -902,11 +903,19 @@ patterns.
 
 #### Warm build folders
 
-After the worktree is made, Postil clones the ignored top-level folders of the engineer's
-working tree into it: `target/`, `node_modules/`, and the like.
+After the worktree is made, Postil clones the ignored folders of the engineer's working tree
+into it: `target/`, `node_modules/`, `tests/e2e/node_modules/`, and the like.
 
 - **Which:** `git ls-files -z --others --ignored --exclude-standard --directory`, keeping
-  entries that are one path component ending in `/`. Symlinks are skipped, and so is a folder
+  the entries that end in `/`: every top-level folder, such as `target/`, and below the top a
+  `node_modules/` or `target/` whose folders above are not ignored, such as
+  `tests/e2e/node_modules/` (git lists a wholly ignored folder once, not what is in it). Until
+  2026-12-09 only top-level folders were kept, so an agent in a thread had to install a nested
+  `node_modules` again before it could run the tests that use it. Other nested ignored folders
+  stay out: a repository can hold hundreds (`__pycache__` in every Python package), each a
+  `git` call and a clone at every send, and one an agent filled is not build output to free.
+  One below a folder the worktree does not have (a folder holding no tracked file), or below a
+  symlink that leads out of the worktree, is skipped: there is nowhere to put it. Symlinks are skipped, and so is a folder
   holding `pyvenv.cfg`: a Python virtual environment names its own absolute path, so a clone
   would install into the engineer's. So is a folder the worktree does not ignore
   (`git check-ignore`), which an ignore rule the engineer has not committed yet makes: the
@@ -1227,6 +1236,15 @@ that would point its git at another repository (`GIT_DIR`, `GIT_WORK_TREE`, `GIT
 `GIT_INDEX_FILE`). Started from a terminal, the app has that terminal's variables, API keys
 included, and so do its agents; started from the Dock it has launchd's, so a key exported only
 in a shell's start-up file does not reach them.
+
+An app opened from the Dock also gets launchd's limit of 256 open files, which its agents, and
+every build and test they run, inherit: an agent running the page's end-to-end tests in a
+thread failed every test after the 116th with "Too many open files", and passed them all at
+4096 (2026-12-09). So Postil raises its own soft limit as it starts, before it starts
+anything, to 10,240 (`OPEN_MAX`) or the hard limit when that is lower, then to 4096 when the
+system refuses that (a `kern.maxfilesperproc` below it), never lowering one already higher; a
+limit it cannot raise is logged (`src/limits.rs`, `getrlimit(2)` and `setrlimit(2)`: the crate's third `unsafe`
+module, allowed by the owner on 2026-12-09).
 
 The settings (`~/.config/postil/settings.json`, below) keep which agents are turned on, the
 custom agents, the agent notes are sent to, and the reviewers: an ordered list of agents, the

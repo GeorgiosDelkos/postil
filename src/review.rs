@@ -25,6 +25,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod diff;
+
 use crate::notes;
 use crate::report::{self, Report, Risk, Step};
 use crate::skills;
@@ -401,28 +403,80 @@ fn context(text: &mut String, work: &Work) {
         // Edits made through a command report no diff, so "no file changed" could be false.
         text.push_str("No edit diffs were reported; read the files to see their state.\n\n");
     } else {
-        text.push_str("What the agent changed, each edit's text before and after:\n\n");
+        text.push_str(
+            "What the agent changed, each edit as a diff of the text it replaced (its line \
+             numbers count from the start of that text: the whole file when the agent sent the \
+             whole file):\n\n",
+        );
     }
+    let mut left = DIFF_BUDGET;
+    let mut left_out: Vec<String> = Vec::new();
     for diff in &work.diffs {
-        writeln!(text, "{}, before:", one_line(&diff.path))
-            .expect("writing to a String cannot fail");
-        match &diff.before {
-            Some(before) => {
-                let before = before.trim_end();
-                let fence = fence_for(before);
-                writeln!(text, "{fence}\n{before}\n{fence}")
-                    .expect("writing to a String cannot fail");
-            }
-            None => text.push_str("(a new file)\n"),
+        let path = one_line(&diff.path);
+        let new_file = if diff.before.is_none() {
+            " (a new file)"
+        } else {
+            ""
+        };
+        let before = diff.before.as_deref().unwrap_or("");
+        let lines = diff::unified(before, &diff.after);
+        // The whole block counts against the budget, its path and fence too: thousands of
+        // small edits would otherwise quote far more than it.
+        let block = if lines.is_empty() && before == diff.after {
+            format!("{path}{new_file}: an edit that changed nothing.\n\n")
+        } else if lines.is_empty() {
+            // The lines read the same: only their endings, or the last line break, changed.
+            format!("{path}{new_file}: an edit that changed only line endings.\n\n")
+        } else {
+            // A changed Markdown file can hold a fence of its own, which must not close this one.
+            let fence = fence_for(&lines);
+            format!("{path}{new_file}:\n{fence}diff\n{lines}{fence}\n\n")
+        };
+        if block.len() <= left {
+            left -= block.len();
+            text.push_str(&block);
+        } else {
+            // Past what is left of the budget; a smaller edit after it may still fit.
+            left_out.push(format!("{path}{new_file}"));
         }
-        // A changed Markdown file can hold a fence of its own, which must not close this one.
-        let after = diff.after.trim_end();
-        let fence = fence_for(after);
-        writeln!(text, "after:\n{fence}\n{after}\n{fence}\n")
-            .expect("writing to a String cannot fail");
+    }
+    if !left_out.is_empty() {
+        // Named, so the reviewer knows to read them: each file once, and at most
+        // `MAX_NAMED`, as thousands of edits left out would otherwise fill the prompt again.
+        let edits = left_out.len();
+        let mut files: Vec<&String> = Vec::new();
+        for path in &left_out {
+            if !files.contains(&path) {
+                files.push(path);
+            }
+        }
+        let named: Vec<&str> = files
+            .iter()
+            .take(MAX_NAMED)
+            .map(|path| path.as_str())
+            .collect();
+        let more = files.len() - named.len();
+        write!(
+            text,
+            "Edits left out for length ({edits}); read the files they changed: {}",
+            named.join(", ")
+        )
+        .expect("writing to a String cannot fail");
+        if more > 0 {
+            write!(text, ", and {more} more files").expect("writing to a String cannot fail");
+        }
+        text.push_str(".\n\n");
     }
     text.push_str(&work.memories.text);
 }
+
+/// The most bytes of edit diffs a reviewer's prompt quotes: the rest are named, to be read. A
+/// prompt of 191 KB was the most one agent read whole (2026-12-09), and the task, the reply and
+/// the findings need room too.
+const DIFF_BUDGET: usize = 64 * 1024;
+
+/// The most files named as left out of a prompt for length: the rest are counted.
+const MAX_NAMED: usize = 50;
 
 /// The findings in a proposer's reply: the last ```` ```json ```` block that holds an array
 /// ([`last_json_block`]), of objects, numbered from `F{first}` on. A field of the wrong type is
@@ -609,7 +663,9 @@ mod tests {
             "{prompt}"
         );
         assert!(
-            prompt.contains("after:\n````\nDocs:\n```sh\nmake\n```\n````\n"),
+            prompt.contains(
+                "src/a.rs:\n````diff\n@@ -1,1 +1,4 @@\n-    one();\n+Docs:\n+```sh\n+make\n+```\n````\n"
+            ),
             "{prompt}"
         );
         assert_eq!(one_line("a\u{7}b\tc"), "a b c");
@@ -883,6 +939,102 @@ mod tests {
         assert!(stage(3, 3).judges());
     }
 
+    /// An agent that sends the whole file on every edit: each edit is quoted as its change
+    /// alone, and edits past the budget are named instead, so the findings after them stay in
+    /// a prompt an agent reads whole (issue #80's judge lost them in a 253 KB prompt).
+    #[test]
+    fn whole_file_edits_are_quoted_as_their_change_and_a_long_one_is_named() {
+        let file = (0..3_000)
+            .map(|n| format!("let line_{n} = {n};\n"))
+            .collect::<Vec<_>>()
+            .concat();
+        let mut diffs: Vec<Diff> = (0..8)
+            .map(|edit| Diff {
+                path: "src/big.rs".to_owned(),
+                before: Some(file.clone()),
+                after: file.replace(
+                    &format!("line_{} =", edit * 300 + 7),
+                    &format!("edited_{} =", edit * 300 + 7),
+                ),
+            })
+            .collect();
+        diffs.push(Diff {
+            path: "src/huge.rs".to_owned(),
+            before: None,
+            after: "x\n".repeat(DIFF_BUDGET),
+        });
+        diffs.push(Diff {
+            path: "src/small.rs".to_owned(),
+            before: Some("a\n".to_owned()),
+            after: "b\n".to_owned(),
+        });
+        let findings = [Finding {
+            id: "F1".to_owned(),
+            note: None,
+            path: None,
+            line: None,
+            text: "the last thing in the prompt".to_owned(),
+            fix: None,
+            memory: None,
+        }];
+        let prompt = judge_prompt(&Work { diffs, ..work() }, &findings);
+        assert!(prompt.len() < 16 * 1024, "{} bytes", prompt.len());
+        assert_eq!(
+            prompt.matches("src/big.rs:\n```diff\n").count(),
+            8,
+            "{prompt}"
+        );
+        assert!(prompt.contains("+let edited_2107 = 2107;\n"), "{prompt}");
+        assert!(
+            prompt.contains(
+                "Edits left out for length (1); read the files they changed: src/huge.rs (a new \
+                 file).\n"
+            ),
+            "{prompt}"
+        );
+        assert!(prompt.contains("src/small.rs:\n```diff\n@@ -1,1 +1,1 @@\n-a\n+b\n```\n"));
+
+        assert!(
+            prompt.contains("F1: the last thing in the prompt\n"),
+            "{prompt}"
+        );
+
+        // Edits that change only line endings say so; ones that change nothing too.
+        let endings = |before: &str, after: &str| Diff {
+            path: "src/e.rs".to_owned(),
+            before: Some(before.to_owned()),
+            after: after.to_owned(),
+        };
+        let prompt = propose_prompt(&Work {
+            diffs: vec![endings("a\r\nb\r\n", "a\nb\n"), endings("a\n", "a\n")],
+            ..work()
+        });
+        assert!(prompt.contains("src/e.rs: an edit that changed only line endings.\n"));
+        assert!(prompt.contains("src/e.rs: an edit that changed nothing.\n"));
+
+        // Thousands of tiny edits: their paths and fences count too, so the prompt stays small.
+        let tiny: Vec<Diff> = (0..5_000)
+            .map(|n| Diff {
+                path: format!("src/module_{n}/file.rs"),
+                before: Some("a\n".to_owned()),
+                after: "b\n".to_owned(),
+            })
+            .collect();
+        let prompt = propose_prompt(&Work {
+            diffs: tiny,
+            ..work()
+        });
+        assert!(
+            prompt.len() < DIFF_BUDGET + 16 * 1024,
+            "{} bytes",
+            prompt.len()
+        );
+        assert!(
+            prompt.contains(", and 3"),
+            "the files past the first 50 are counted"
+        );
+    }
+
     #[test]
     fn a_proposer_sees_the_notes_the_reply_and_the_changes_and_is_told_not_to_edit() {
         let prompt = propose_prompt(&work());
@@ -890,10 +1042,9 @@ mod tests {
         assert!(prompt.contains("rename one"), "{prompt}");
         assert!(prompt.contains("N1: renamed one to two"), "{prompt}");
         assert!(
-            prompt.contains("src/a.rs, before:\n```\n    one();\n```"),
+            prompt.contains("src/a.rs:\n```diff\n@@ -1,1 +1,1 @@\n-    one();\n+    two();\n```\n"),
             "{prompt}"
         );
-        assert!(prompt.contains("after:\n```\n    two();\n```"), "{prompt}");
         // The format in words: an example block would be read back as findings by anything
         // that quotes the prompt.
         assert!(!prompt.contains("```json"), "{prompt}");

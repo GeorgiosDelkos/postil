@@ -500,7 +500,7 @@ async function prompt(id, params) {
         });
         say(`read ${read.result.outcome.optionId}`);
         say(
-          `saw the edit: ${blocks[0].includes("src/a.rs, before:\n```\na\n```\nafter:\n```\nb\n```")}`,
+          `saw the edit: ${blocks[0].includes("src/a.rs:\n```diff\n@@ -1,1 +1,1 @@\n-a\n+b\n```")}`,
         );
         // The fix quotes a fence, as a fix that shows a block does: the findings still read.
         say(

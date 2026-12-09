@@ -23,6 +23,7 @@ mod highlight;
 mod hub;
 mod lane;
 mod layout;
+mod limits;
 mod memory;
 #[cfg(target_os = "macos")]
 mod menu;
@@ -45,4 +46,5 @@ mod usage;
 
 pub use crate::dictation::preflight_bundle;
 pub use crate::error::{Error, error_chain};
+pub use crate::limits::raise_open_files;
 pub use crate::shell::{BenchReport, bench, run};

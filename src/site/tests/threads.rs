@@ -151,14 +151,25 @@ fn a_three_way_apply_merges_into_unstaged_edits_and_leaves_the_index_alone() {
 #[test]
 fn a_worktree_gets_the_ignored_build_folders_cloned_but_not_a_virtual_environment() {
     let repo = TempRepo::new("thread-clones");
-    repo.write(".gitignore", "target/\n.venv/\nbuild.log\n");
+    repo.write(
+        ".gitignore",
+        "target/\n.venv/\nbuild.log\n/tests/e2e/node_modules\n/scratch/cache\n",
+    );
     repo.write("a.txt", "a\n");
+    repo.write("tests/e2e/package.json", "{}\n");
+    fs::create_dir_all(repo.root.join("tests/e2e/node_modules/playwright-core")).unwrap();
+    repo.write("tests/e2e/node_modules/playwright-core/index.js", "x\n");
+    fs::create_dir_all(repo.root.join("scratch/cache")).unwrap();
+    repo.write("scratch/cache/blob", "x\n");
     fs::create_dir_all(repo.root.join("target/debug")).unwrap();
     repo.write("target/debug/app", "built\n");
     fs::create_dir_all(repo.root.join(".venv")).unwrap();
     repo.write(".venv/pyvenv.cfg", "home = /usr/bin\n");
     repo.write("build.log", "an ignored file\n");
     let (site, nudges) = run_site(&repo, "plain");
+    // Written after the commit the thread starts from: `scratch` holds no tracked file, so the
+    // worktree has no `scratch` for the ignored `scratch/cache` to go in.
+    repo.write("scratch/notes.txt", "untracked\n");
     post_note(&site, "a.txt", 1, 1, "one");
     send(&site, &["N1"]);
     wait_for(&site, &nudges, "ended");
@@ -169,6 +180,13 @@ fn a_worktree_gets_the_ignored_build_folders_cloned_but_not_a_virtual_environmen
         fs::read_to_string(worktree.join("target/debug/app")).unwrap(),
         "built\n"
     );
+    // A folder below the top: the tests that need it run in the thread as they do here.
+    assert_eq!(
+        fs::read_to_string(worktree.join("tests/e2e/node_modules/playwright-core/index.js"))
+            .unwrap(),
+        "x\n"
+    );
+    assert!(!worktree.join("scratch").exists(), "no place for it");
     assert!(!worktree.join(".venv").exists());
     assert!(!worktree.join("build.log").exists(), "files are not cloned");
     assert_eq!(

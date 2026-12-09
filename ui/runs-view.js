@@ -653,13 +653,21 @@ export function runsView({
     const top = el("div", "runs-card-top");
     const kindWord =
       pipeline.kind === "pullRequest" ? `PR #${pipeline.number}` : `Issue #${pipeline.number}`;
-    top.append(
+    // Laid out as a thread card's top: what it is on the left, its status on the right.
+    const idWrap = el("span", "runs-card-id-group");
+    idWrap.append(
       el("span", `hub-lane-chip lane-${pipeline.lane}`, `${laneLabel(pipeline.lane)}`),
       el("span", "runs-card-kind", kindWord),
+    );
+    const right = el("span", "runs-card-right");
+    right.append(
       el("span", `pipeline-status status-${pipeline.status}`, pipelineStatusLabel(pipeline.status)),
     );
+    top.append(idWrap, right);
 
+    // One line, so every pipeline card is the same height; the whole title is its tooltip.
     const title = el("div", "runs-card-title", pipeline.title);
+    title.title = pipeline.title;
 
     const stages = el("div", "runs-mini-stages");
     for (const stage of pipeline.stages ?? []) {
@@ -667,7 +675,7 @@ export function runsView({
       dot.title = `${stage.index + 1}. ${stage.label} (${stage.agent}${stage.model ? ` · ${stage.model}` : ""})`;
       dot.append(
         statusIcon(STAGE_TO_STATUS_ICON[stage.status] ?? "pending"),
-        el("span", "", stage.label),
+        el("span", "runs-mini-stage-label", stage.label),
       );
       stages.append(dot);
     }
