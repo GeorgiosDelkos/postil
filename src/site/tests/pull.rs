@@ -729,6 +729,30 @@ fn push_of_an_evicted_thread_records_the_commit_it_sent() {
     );
 }
 
+/// A record that names the base branch as its pull request's head (edited by hand) is not
+/// pushed there: the thread's commits would land on the base unreviewed.
+#[test]
+fn push_refuses_a_pull_request_whose_head_is_its_base() {
+    let (repo, site, nudges, _gh, bare) = published("pull-push-base");
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    settled(&site, &nudges, "R1");
+    let file = repo.root.join(".git/postil/threads.json");
+    let mut threads: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    threads["threads"][0]["pullRequest"]["targetRef"] = "trunk".into();
+    fs::write(&file, threads.to_string()).unwrap();
+    let before = git_out(&bare, &["rev-parse", "refs/heads/trunk"]);
+
+    let (status, body) = ask(&site, "pr/push", "R1");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body.contains("the branch its pull request merges into"),
+        "{body}"
+    );
+    assert_eq!(git_out(&bare, &["rev-parse", "refs/heads/trunk"]), before);
+}
+
 #[test]
 fn opening_records_the_commit_it_pushed_past_the_thread_s_tip() {
     let (_repo, site, nudges, _gh, bare) = published("pull-open-past-tip");
