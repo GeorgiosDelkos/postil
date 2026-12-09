@@ -375,6 +375,10 @@ export function reviewsView({
   // shown, nor posted.
   function draftHolder() {
     dropEditOfGoneNote();
+    // A review being posted: leaving now would cancel the request, and its sent diff comments
+    // would stay saved, to be posted again.
+    const posting = ui.prSubmitting.values().next();
+    if (!posting.done) return { kind: "pr", id: posting.value };
     // An editor opened and left as the note was is no draft.
     const edit = ui.editing;
     if (edit?.text?.trim() && edit.text !== edit.original) return { kind: "note", id: edit.noteId };
@@ -383,10 +387,10 @@ export function reviewsView({
       if (!listed.has(id)) continue;
       if (draft.summary?.trim() || draft.editingFinding !== null) return { kind: "pr", id };
     }
-    for (const diff of ui.prDiffs.values()) {
+    for (const [number, diff] of ui.prDiffs) {
       const composer = diff.composer;
       if (composer?.text?.trim() && listed.has(composer.pipeline)) {
-        return { kind: "pr", id: composer.pipeline };
+        return { kind: "pr", id: composer.pipeline, diffOf: number };
       }
     }
     return null;
@@ -836,9 +840,15 @@ export function reviewsView({
       if (isAsk(note)) {
         const makeBtn = el("button", "button", "Make Change Note");
         makeBtn.type = "button";
+        // One note per click: a second click while the first is on its way is not another.
         makeBtn.addEventListener("click", async () => {
-          const problem = await makeNoteFromAsk(note);
-          if (problem) onError(problem);
+          makeBtn.disabled = true;
+          try {
+            const problem = await makeNoteFromAsk(note);
+            if (problem) onError(problem);
+          } finally {
+            makeBtn.disabled = false;
+          }
         });
         bodyBtns.append(makeBtn);
       }
@@ -901,6 +911,12 @@ export function reviewsView({
         } else if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
+          // A changed text is kept: Escape is too easy a key to lose it by (Cancel drops it).
+          const edit = ui.editing;
+          if (edit.text.trim() && edit.text !== edit.original) {
+            showToast("Save or cancel your edit of this note.");
+            return;
+          }
           ui.editing = null;
           ui.detailDigest = null;
           render();
@@ -1240,15 +1256,19 @@ export function reviewsView({
     draft.summary = "";
     const diffState = ui.prDiffs.get(number);
     if (!diffState || sent.length === 0) return;
-    const left = draftsLeftAfterPost(diffState.draftComments, sent);
-    if (left.length > 0) {
-      void persistPrDraftComments(number, left);
-      return;
-    }
-    diffState.draftComments = [];
-    void fetch(`api/pr/draft-comments?number=${encodeURIComponent(number)}`, {
-      method: "DELETE",
-    }).catch(() => {});
+    // Saved in turn behind any save still on its way, which could otherwise land after and
+    // write the posted comments back, to be posted again.
+    void persistPrDraftComments(number, draftsLeftAfterPost(diffState.draftComments, sent));
+  }
+
+  /**
+   * Whether the diff comment being written in `diffState` has text, which Escape or opening
+   * another line's box would lose: the engineer is told to add or cancel it instead.
+   */
+  function holdsComment(diffState) {
+    if (!diffState.composer?.text?.trim()) return false;
+    showToast("Add or cancel the comment you are writing first.");
+    return true;
   }
 
   function persistPrDraftComments(number, comments) {
@@ -1265,11 +1285,17 @@ export function reviewsView({
   async function saveDraftComments(number, st) {
     // The comments stay in memory either way, and Submit sends them; what a failed save
     // loses is the draft across a restart, so the engineer hears of it.
+    // None left: the file goes, so none of the comments a post sent comes back with it.
     try {
-      const response = await fetch("api/pr/draft-comments", {
-        method: "POST",
-        body: JSON.stringify({ number, comments: st.draftComments }),
-      });
+      const response =
+        st.draftComments.length > 0
+          ? await fetch("api/pr/draft-comments", {
+              method: "POST",
+              body: JSON.stringify({ number, comments: st.draftComments }),
+            })
+          : await fetch(`api/pr/draft-comments?number=${encodeURIComponent(number)}`, {
+              method: "DELETE",
+            });
       if (!response.ok) throw new Error((await response.text()) || `HTTP ${response.status}`);
     } catch (error) {
       showToast(`The draft comments on PR #${number} were not saved: ${error?.message ?? error}`);
@@ -1483,6 +1509,7 @@ export function reviewsView({
                   btn.type = "button";
                   btn.title = `Add PR comment on ${file.path}:${line.old} (LEFT)`;
                   btn.addEventListener("click", () => {
+                    if (holdsComment(diffState)) return;
                     diffState.composer = {
                       pipeline: pr.id,
                       path: file.path,
@@ -1503,6 +1530,7 @@ export function reviewsView({
                   btn.type = "button";
                   btn.title = `Add PR comment on ${file.path}:${line.new} (RIGHT)`;
                   btn.addEventListener("click", () => {
+                    if (holdsComment(diffState)) return;
                     diffState.composer = {
                       pipeline: pr.id,
                       path: file.path,
@@ -1546,6 +1574,7 @@ export function reviewsView({
               if (event.key === "Escape") {
                 event.preventDefault();
                 event.stopPropagation();
+                if (holdsComment(diffState)) return;
                 diffState.composer = null;
                 ui.detailDigest = null;
                 render();
@@ -1894,7 +1923,12 @@ export function reviewsView({
     // Shows what holds the draft `hasDraft` found, so its editor is on screen.
     revealDraft() {
       const holder = draftHolder();
-      if (holder) selectItem(holder.kind, holder.id);
+      if (!holder) return;
+      // A diff comment's box is drawn only in its diff, which "Hide PR Diff" may have closed.
+      if (holder.diffOf !== undefined) {
+        diffViewOf(prDiffStateFor(holder.diffOf), holder.id).open = true;
+      }
+      selectItem(holder.kind, holder.id);
     },
     render,
     badgeState,

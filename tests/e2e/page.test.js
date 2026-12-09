@@ -3778,6 +3778,97 @@ test("saved diff comments that cannot be read stop the review from being posted 
   await page.locator("#reviews-view button", { hasText: "Post Review to PR #7" }).waitFor();
 });
 
+// The diff of PR_REVIEW's pull request, as `api/pr/diff` answers it.
+const PR_DIFF = {
+  diff: "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,2 @@\n-a\n+b\n c\n",
+  baseRef: "main",
+  headRef: "split-lock",
+};
+
+test("a diff comment being written outlives Escape, another line and a hidden diff", async (t) => {
+  const { page } = await openProject(t, "plain");
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [PR_REVIEW] }));
+  await page.route(/api\/pr\/diff/, (route) => route.fulfill({ json: PR_DIFF }));
+  await page.route(/api\/pr\/draft-comments/, (route) => route.fulfill({ json: [] }));
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.evaluate(() => {
+    window.posted = [];
+    window.ipc.postMessage = (message) => window.posted.push(message);
+  });
+  await page.locator("#toggle-reviews").click();
+  const view = page.locator("#reviews-view");
+  await view.getByText("PR #7").first().click();
+  await view.getByRole("button", { name: "View PR Diff" }).click();
+  await view.locator('[title="Add PR comment on src/a.rs:1 (RIGHT)"]').click();
+  const box = view.locator(".reviews-pr-diff-composer textarea");
+  await box.fill("Keep this.");
+
+  await box.press("Escape");
+  await page.getByText("Add or cancel the comment you are writing first.").waitFor();
+  assert.equal(await box.inputValue(), "Keep this.");
+  await view.locator('[title="Add PR comment on src/a.rs:2 (RIGHT)"]').click();
+  assert.equal(await box.count(), 1);
+  assert.equal(await box.inputValue(), "Keep this.");
+  assert.equal(await box.getAttribute("placeholder"), "Comment on src/a.rs:1 (RIGHT)…");
+
+  // Hidden with its diff, it still holds a quit, and the quit shows it again.
+  await view.getByRole("button", { name: "Hide PR Diff" }).click();
+  await box.waitFor({ state: "detached" });
+  await page.evaluate(() => window.postil.menu("quit"));
+  await page.getByText("Save or discard your draft in Reviews before quitting.").waitFor();
+  await box.waitFor();
+  assert.equal(await box.inputValue(), "Keep this.");
+  assert.deepEqual(await page.evaluate(() => window.posted), []);
+
+  // Cancel lets go of it.
+  await view.locator(".reviews-pr-diff-composer").getByRole("button", { name: "Cancel" }).click();
+  await page.evaluate(() => window.postil.menu("quit"));
+  await page.waitForFunction(() => window.posted.includes("quit"));
+});
+
+test("a review's summary does not hold the send step", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [PR_REVIEW] }));
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#toggle-reviews").click();
+  const view = page.locator("#reviews-view");
+  await view.getByText("PR #7").first().click();
+  await view.locator('[data-focus-key="pr-summary:7"]').fill("Looks close.");
+
+  await addNote(api, "Rename.");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await page.locator("#toggle-reviews").click();
+  await page.locator("#notes").getByText("Rename.").waitFor();
+  await page.locator("#send-button").click();
+  await page.locator("#prompt-preview").waitFor();
+  assert.equal(await page.getByText(/before sending/).count(), 0);
+});
+
+test("posted diff comments are let go of in turn, and a clear that fails is said", async (t) => {
+  const { page } = await openProject(t, "plain");
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [PR_REVIEW] }));
+  const saved = [{ path: "src/a.rs", line: 1, side: "RIGHT", body: "Saved on the diff." }];
+  const deletes = [];
+  await page.route(/api\/pr\/draft-comments/, (route) => {
+    const method = route.request().method();
+    if (method === "GET") return route.fulfill({ json: saved });
+    deletes.push(method);
+    return route.fulfill({ status: 500, contentType: "text/plain", body: "disk on fire" });
+  });
+  await page.route("**/api/pr/submit-review", (route) =>
+    route.fulfill({ json: { inlinePosted: 1, foldedIntoBody: 0 } }),
+  );
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.locator("#toggle-reviews").click();
+  await page.locator("#reviews-view").getByText("PR #7").first().click();
+  await page.locator("#reviews-view button", { hasText: "Post Review to PR #7" }).click();
+  await page.getByText("The draft comments on PR #7 were not saved: disk on fire").waitFor();
+  assert.deepEqual(deletes, ["DELETE"]);
+});
+
 test("Escape in the map's search box leaves the run going", async (t) => {
   const { page, api } = await openMapped(t);
   await page.locator("#toggle-map").click();
