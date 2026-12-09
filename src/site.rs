@@ -1584,13 +1584,12 @@ impl Site {
                     continue;
                 }
             };
-            // A CI fix queued until the signed-in user was known: asked again (at most every
-            // few minutes, `cached_gh_user`), and queued again while it is still not.
+            // A CI fix queued until the signed-in user was known: asked again before the lock
+            // (at most every few minutes, `cached_gh_user`), read here from what that found,
+            // and queued again while it is still not.
             if entry.plan.rule == autopilot::AutopilotRule::FixFailingCi {
-                let me = crate::github::url_host(&item.url).and_then(|host| {
-                    self.autopilot
-                        .cached_gh_user(&self.agents, Path::new(&item.repo_path), host)
-                });
+                let me = crate::github::url_host(&item.url)
+                    .and_then(|host| self.autopilot.known_gh_user(host));
                 match autopilot::authorship(&item, me.as_deref()) {
                     autopilot::Authorship::Mine => {}
                     autopilot::Authorship::Theirs => {

@@ -222,6 +222,10 @@ pub(crate) struct GhPrComment {
     /// gives no line in the current diff for code that has changed since.
     #[serde(default)]
     pub(crate) outdated: bool,
+    /// Whether `line` is in the file as it was before the pull request (GitHub's left side):
+    /// a comment on a line it removes, which the current file does not hold where it says.
+    #[serde(default)]
+    pub(crate) before: bool,
     #[serde(default)]
     pub(crate) created_at: String,
     #[serde(default)]
@@ -424,6 +428,16 @@ pub(crate) struct NewIssue<'a> {
     pub(crate) labels: &'a [String],
 }
 
+/// `value` as one field of a line of CSV, which is how gh reads each `--label`: a label with a
+/// comma in it would otherwise be two, and one with a quote would fail to parse.
+fn csv_field(value: &str) -> String {
+    if value.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_owned()
+    }
+}
+
 /// Opens `new` as a GitHub issue with `gh` at `program`, run in the checkout `dir` with
 /// `search_path` as `PATH`, and returns the created [`GhIssue`].
 ///
@@ -437,13 +451,17 @@ pub(crate) fn create_issue(
     search_path: &OsStr,
     new: &NewIssue<'_>,
 ) -> Result<GhIssue> {
+    let labels: Vec<String> = new
+        .labels
+        .iter()
+        .map(|label| label.trim())
+        .filter(|label| !label.is_empty())
+        .map(csv_field)
+        .collect();
     let mut args: Vec<&str> = vec!["issue", "create", "--title", new.title, "--body-file", "-"];
-    for label in new.labels {
-        let trimmed = label.trim();
-        if !trimmed.is_empty() {
-            args.push("--label");
-            args.push(trimmed);
-        }
+    for label in &labels {
+        args.push("--label");
+        args.push(label);
     }
     let printed = run(program, dir, search_path, &args, Some(new.body))?;
     let url = issue_url(&printed).ok_or_else(|| Error::GitHub {
@@ -970,6 +988,7 @@ fn fetch_inline_pr_comments(
                     .or_else(|| item.get("original_line").and_then(Value::as_u64)),
                 outdated: item.get("line").and_then(Value::as_u64).is_none()
                     && item.get("original_line").and_then(Value::as_u64).is_some(),
+                before: item.get("side").and_then(Value::as_str) == Some("LEFT"),
                 created_at: item
                     .get("created_at")
                     .and_then(Value::as_str)
@@ -1045,6 +1064,7 @@ fn parse_conversation_pr_comments(val: &Value) -> Vec<GhPrComment> {
                 path: None,
                 line: None,
                 outdated: false,
+                before: false,
                 created_at: item
                     .get("createdAt")
                     .and_then(Value::as_str)
@@ -1085,6 +1105,7 @@ fn parse_conversation_pr_comments(val: &Value) -> Vec<GhPrComment> {
                 path: None,
                 line: None,
                 outdated: false,
+                before: false,
                 created_at: item
                     .get("submittedAt")
                     .and_then(Value::as_str)
@@ -1254,9 +1275,11 @@ pub(crate) fn submit_pr_review(
             if message.contains("HTTP 422") || message.contains("Unprocessable Entity") =>
         {
             // PR head moved or GitHub rejected an inline line; fall back to body-only so the
-            // engineer's review is still posted intact.
+            // engineer's review is still posted intact. That review is on the head, wherever
+            // it is now, so every comment names the commit its line is on.
             let all_refs: Vec<&PrReviewComment> = review.comments.iter().collect();
-            let (fallback, left) = append_folded_comments(review.body, &all_refs, review.commit_id);
+            let (fallback, left) =
+                fold_comments(review.body, &all_refs, review.commit_id, Naming::Every);
             settle(
                 submit_body_only_review(program, dir, search_path, review, &fallback),
                 landing.as_ref(),
@@ -1565,6 +1588,26 @@ fn append_folded_comments(
     folded: &[&PrReviewComment],
     commit_id: Option<&str>,
 ) -> (String, usize) {
+    fold_comments(body, folded, commit_id, Naming::Others)
+}
+
+/// Which folded comments name the commit they were written on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Naming {
+    /// Those written on another commit than the review's.
+    Others,
+    /// All of them, a comment saved with none naming the review's: for a review posted on
+    /// the pull request's head, which may have moved past the commit the lines are on.
+    Every,
+}
+
+/// [`append_folded_comments`], naming commits as `naming` says.
+fn fold_comments(
+    body: &str,
+    folded: &[&PrReviewComment],
+    commit_id: Option<&str>,
+    naming: Naming,
+) -> (String, usize) {
     let trimmed = body.trim();
     // Room is kept for the notes of what was cut and left out.
     let mut text: String = trimmed.chars().take(MAX_REVIEW_BODY - 1_000).collect();
@@ -1581,7 +1624,7 @@ fn append_folded_comments(
     let gap = if text.is_empty() { 0 } else { 2 };
     let mut left_out = 0usize;
     for c in folded {
-        let line = folded_line(c, commit_id);
+        let line = folded_line(c, commit_id, naming);
         let line_length = line.chars().count();
         if left_out == 0 && length + gap + section_length + line_length <= MAX_REVIEW_BODY {
             section.push_str(&line);
@@ -1607,7 +1650,7 @@ fn append_folded_comments(
 /// Comment `c` as a list item of the review's body: its file and line (in the old file for one
 /// on a removed line), the commit it was written on when not `commit_id`, and its words, a
 /// line after the first indented so the item holds them all.
-fn folded_line(c: &PrReviewComment, commit_id: Option<&str>) -> String {
+fn folded_line(c: &PrReviewComment, commit_id: Option<&str>, naming: Naming) -> String {
     let path = c.path.trim();
     let mut loc = match c.start_line {
         Some(start) if start >= 1 && start < c.line => format!("{path}:{start}-{}", c.line),
@@ -1616,12 +1659,14 @@ fn folded_line(c: &PrReviewComment, commit_id: Option<&str>) -> String {
     if c.side == PrCommentSide::Left {
         loc.push_str(", removed");
     }
-    let commit = if on_another_commit(c, commit_id) {
-        let written = c.commit.as_deref().unwrap_or_default();
-        format!(" (on {})", written.get(..7).unwrap_or(written))
-    } else {
-        String::new()
+    let written = match naming {
+        Naming::Others if on_another_commit(c, commit_id) => c.commit.as_deref(),
+        Naming::Others => None,
+        Naming::Every => c.commit.as_deref().or(commit_id),
     };
+    let commit = written.map_or_else(String::new, |written| {
+        format!(" (on {})", written.get(..7).unwrap_or(written))
+    });
     let words = c.body.trim().replace('\n', "\n  ");
     format!("- **`{loc}`**{commit}: {words}\n")
 }
@@ -2065,18 +2110,31 @@ fn run_keeping(
         .spawn()
         .map_err(|error| failed(error.to_string()))?;
 
+    // Without a thread to feed or drain it, gh would post an empty body or be taken for one
+    // that timed out: it is stopped before it does anything, and that is the error.
+    let stop = |child: &mut std::process::Child, error: io::Error| {
+        agents::kill_group(child.id());
+        drop(child.kill());
+        drop(child.wait());
+        failed(format!("could not start a thread to talk to it: {error}"))
+    };
     if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
         let bytes = text.as_bytes().to_vec();
-        drop(
-            std::thread::Builder::new()
-                .name("gh-stdin".to_owned())
-                .spawn(move || drop(stdin.write_all(&bytes))),
-        );
+        if let Err(error) = std::thread::Builder::new()
+            .name("gh-stdin".to_owned())
+            .spawn(move || drop(stdin.write_all(&bytes)))
+        {
+            return Err(stop(&mut child, error));
+        }
     }
 
     let deadline = Instant::now() + GH_TIMEOUT;
-    let stdout_rx = read_pipe(child.stdout.take(), keep);
-    let stderr_rx = read_pipe(child.stderr.take(), Keep::Head);
+    let pipes = read_pipe(child.stdout.take(), keep)
+        .and_then(|out| Ok((out, read_pipe(child.stderr.take(), Keep::Head)?)));
+    let (stdout_rx, stderr_rx) = match pipes {
+        Ok(pipes) => pipes,
+        Err(error) => return Err(stop(&mut child, error)),
+    };
     let stdout = recv_before(&stdout_rx, deadline);
     let stderr = stdout
         .as_ref()
@@ -2092,14 +2150,15 @@ fn run_keeping(
     };
     let status = child.wait().map_err(|error| failed(error.to_string()))?;
     // A failure says why first, though it printed too much as well (a diff cut off by a 502):
-    // its words, then the size. Output that long is no message, and is left out of one.
+    // its words, then what it printed. Output that long is no message, and is left out of one;
+    // what is shown of either is its end, where the reason is, at most a few KiB.
     if !status.success() {
-        let err = stderr.trim();
-        let out = if cut { "" } else { stdout.trim() };
+        let err = message_end(stderr.trim());
+        let out = message_end(if cut { "" } else { stdout.trim() });
         let combined = match (err.is_empty(), out.is_empty()) {
             (false, false) => format!("{err} ({out})"),
-            (false, true) => err.to_owned(),
-            (true, false) => out.to_owned(),
+            (false, true) => err.into_owned(),
+            (true, false) => out.into_owned(),
             (true, true) => format!("exited with status {status}"),
         };
         return Err(failed(combined));
@@ -2113,36 +2172,50 @@ fn run_keeping(
     Ok(stdout)
 }
 
+/// The most of a failed command's output an error message holds.
+const MAX_MESSAGE_BYTES: usize = 4 * 1024;
+
+/// The end of `text`, at most [`MAX_MESSAGE_BYTES`] of it, starting "…" when cut.
+fn message_end(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.len() <= MAX_MESSAGE_BYTES {
+        return text.into();
+    }
+    let start = text.ceil_char_boundary(text.len() - MAX_MESSAGE_BYTES);
+    format!("…{}", &text[start..]).into()
+}
+
 /// Reads `pipe` to its end on a thread of its own and sends [`MAX_GH_OUTPUT`] bytes of it, the
 /// first or the last as `keep` says, and whether there were more. The rest is read and dropped
 /// so `gh` is never stuck writing.
+///
+/// # Errors
+///
+/// When the thread cannot be started.
 fn read_pipe(
     pipe: Option<impl Read + Send + 'static>,
     keep: Keep,
-) -> mpsc::Receiver<(String, bool)> {
+) -> io::Result<mpsc::Receiver<(String, bool)>> {
     let (tx, rx) = mpsc::sync_channel(1);
     if let Some(mut pipe) = pipe {
-        drop(
-            std::thread::Builder::new()
-                .name("gh-output".to_owned())
-                .spawn(move || {
-                    let (bytes, more) = match keep {
-                        Keep::Head => {
-                            let mut bytes = Vec::new();
-                            drop((&mut pipe).take(MAX_GH_OUTPUT).read_to_end(&mut bytes));
-                            let rest = io::copy(&mut pipe, &mut io::sink());
-                            (bytes, rest.is_ok_and(|rest| rest > 0))
-                        }
-                        Keep::Tail => read_tail(
-                            &mut pipe,
-                            usize::try_from(MAX_GH_OUTPUT).unwrap_or(usize::MAX),
-                        ),
-                    };
-                    drop(tx.send((String::from_utf8_lossy(&bytes).into_owned(), more)));
-                }),
-        );
+        std::thread::Builder::new()
+            .name("gh-output".to_owned())
+            .spawn(move || {
+                let (bytes, more) = match keep {
+                    Keep::Head => {
+                        let mut bytes = Vec::new();
+                        drop((&mut pipe).take(MAX_GH_OUTPUT).read_to_end(&mut bytes));
+                        let rest = io::copy(&mut pipe, &mut io::sink());
+                        (bytes, rest.is_ok_and(|rest| rest > 0))
+                    }
+                    Keep::Tail => read_tail(
+                        &mut pipe,
+                        usize::try_from(MAX_GH_OUTPUT).unwrap_or(usize::MAX),
+                    ),
+                };
+                drop(tx.send((String::from_utf8_lossy(&bytes).into_owned(), more)));
+            })?;
     }
-    rx
+    Ok(rx)
 }
 
 /// The last `max` bytes of `pipe`, read to its end, and whether there were more. Up to twice
@@ -2291,7 +2364,7 @@ mod tests {
         };
         let lines: Vec<String> = [Some(3), Some(0), Some(5), Some(6), None]
             .into_iter()
-            .map(|start| folded_line(&ranged(start), None))
+            .map(|start| folded_line(&ranged(start), None, Naming::Others))
             .collect();
         assert_eq!(
             lines,
@@ -3081,6 +3154,13 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
     }
 
     #[test]
+    fn a_label_is_one_field_of_csv_as_gh_reads_it() {
+        assert_eq!(csv_field("bug"), "bug");
+        assert_eq!(csv_field("needs triage, ui"), "\"needs triage, ui\"");
+        assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
+    }
+
+    #[test]
     fn run_reports_gh_s_words_and_refuses_output_past_its_limit() {
         let gh = FakeGh::new("gh-run");
         gh.answer("api-user", "", "", 3);
@@ -3093,6 +3173,15 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
             .unwrap_err()
             .to_string();
         assert!(error.contains("err words (out words)"), "{error}");
+        // Pages of JSON before a failure are no message: only their end is kept.
+        let pages = format!("{}the end", "[{}],".repeat(4000));
+        gh.answer("api-user", &pages, "HTTP 502", 1);
+        let error = run(&gh.program(), gh.dir(), search(), &["api", "user"], None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("HTTP 502 (…"), "{error}");
+        assert!(error.ends_with("the end)"), "{error}");
+        assert!(error.len() < MAX_MESSAGE_BYTES + 200, "{}", error.len());
         assert_eq!(
             current_user(&gh.program(), gh.dir(), search(), "h.io"),
             None
@@ -3222,6 +3311,8 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
         assert_eq!(outcome.folded_into_body, 2);
         let body = gh.stdin("pr-review");
         assert!(body.contains("inline") && body.contains("far"), "{body}");
+        // Posted on the head, which may have moved: each line names the commit it is on.
+        assert!(body.contains("`src/a.rs:2`** (on abc): inline"), "{body}");
         assert!(
             gh.calls()
                 .last()
@@ -3405,7 +3496,7 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
         gh.answer("repo-view", "https://github.com/o/r\n", "", 0);
         gh.answer(
             "api---paginate",
-            r#"[{"id":1,"body":"one","path":"src/a.rs","line":2,"original_line":2,"user":{"login":"x"}}]
+            r#"[{"id":1,"body":"one","path":"src/a.rs","line":2,"original_line":2,"side":"LEFT","user":{"login":"x"}}]
                [{"id":2,"body":"two","original_line":5},{"id":3,"body":""}]"#,
             "",
             0,
@@ -3419,6 +3510,9 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
         // On code changed since: GitHub gives its line in an older version only.
         assert!(detail.comments[1].outdated);
         assert!(!detail.comments[0].outdated);
+        // On a line the change removes: its line is in the file before it.
+        assert!(detail.comments[0].before);
+        assert!(!detail.comments[1].before);
 
         assert_eq!(detail.comments_error, None);
 

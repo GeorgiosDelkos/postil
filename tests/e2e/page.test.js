@@ -1211,7 +1211,11 @@ test("two threads run side by side, and each stops from its own dialog", async (
     (await api("api/runs")).live.map((run) => run.id),
     ["R2"],
   );
-  assert.equal((await api("api/run")).status, "running");
+  // R2 goes on: on a slow machine it may still be starting, its agent not yet answering.
+  await page.waitForFunction(async () => {
+    const response = await fetch("api/run");
+    return response.ok && (await response.json()).status === "running";
+  });
 
   await api("api/run/cancel", { method: "POST", body: JSON.stringify({ run: "R2" }) });
   await page.locator("#run-header .stop").waitFor({ state: "detached" });

@@ -1337,9 +1337,10 @@ engineer turns on one by one.
   asked again at most every 5 minutes, rather than be passed over as someone else's. A pull
   request gets at most 3 CI fixes, as far back as the history goes: a fix that does not work
   pushes a new commit whose CI fails again, and each failure would otherwise launch another
-  fix. The fourth is recorded as skipped, for the engineer to look at. The history keeps the
-  newest 200 entries of every repository together, so on a busy Hub a pull request's fixes can
-  fall out of it, and its count starts again.
+  fix. The fourth is recorded as skipped, for the engineer to look at. The history keeps 200
+  entries of every repository together, letting the oldest that are not launches go first:
+  only once 200 launches are newer do a pull request's fixes fall out of it, and its count
+  starts again.
 - **The limits.** At most `maxConcurrentPipelines` (1 to 4, 2 by default) pipelines run at once
   across every repository, one per repository. Every pipeline under way counts, the
   engineer's own included, and so does one stopped at its Plan Gate: it holds its worktree
@@ -1428,13 +1429,15 @@ engineer turns on one by one.
   comments go where the diff holds their lines, the rest into its body, under "Line comments",
   each naming its file and line (and the commit, when not the review's); a comment its body
   has no room for is counted there, and a saved one stays a draft; one GitHub refuses
-  (422) is posted as a body alone. The body stays under GitHub's limit (60,000 characters of
+  (422) is posted as a body alone, on the head as it is then, each comment naming its commit.
+  The body stays under GitHub's limit (60,000 characters of
   its 65,536): a summary too long is cut, and the findings that do not fit are left out whole
   and counted. A review with no words of its own is sent with a line saying what it did
   ("Reviewed via Postil."), inline comments or not, as GitHub requires a body of a comment or
   a request for changes. A comment GitHub has on code changed since keeps the line it was
-  made on, marked outdated in the page and in what an agent is asked to address. A post that times out (45 s) may have landed: the pull
-  request's reviews are read before each post, and 3 seconds after one that timed out; a new
+  made on, marked outdated in the page and in what an agent is asked to address; one on a
+  line the change removes is marked as on the file before it. A post that times out (45 s)
+  may have landed: the pull request's reviews are read before each post, and 3 seconds after one that timed out; a new
   review by the signed-in user, with the same verdict and body, counts as posted, so a retry
   does not post it twice. Reviews that cannot be read leave the timeout to the engineer. One
   window posts one review of a pull request at a time: a second, from another dialog, is

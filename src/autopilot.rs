@@ -224,7 +224,8 @@ struct HistoryFile {
 
 #[derive(Debug)]
 enum GhUserCache {
-    Found(String),
+    /// The login found at this instant; asked again after [`GH_USER_KEPT`].
+    Found(String, std::time::Instant),
     /// The lookup failed at this instant (offline, not signed in yet); retried after
     /// [`GH_USER_RETRY`].
     Unavailable(std::time::Instant),
@@ -233,6 +234,11 @@ enum GhUserCache {
 /// How long a failed `gh` user lookup stands before it is tried again, so starting offline or
 /// before `gh auth login` does not skip "my failing CI" until the app restarts.
 const GH_USER_RETRY: std::time::Duration = std::time::Duration::from_mins(5);
+
+/// How long a login found stands before `gh` is asked again: an engineer can sign in as
+/// another account (`gh auth switch`) while Postil runs, and the CI fixes it pushes are for
+/// that account's pull requests.
+const GH_USER_KEPT: std::time::Duration = std::time::Duration::from_mins(30);
 
 /// Details recorded for one Autopilot evaluation in [`AutopilotManager::record`].
 pub(crate) struct AutopilotRecord {
@@ -355,15 +361,15 @@ impl AutopilotManager {
         if repeats(&lock(&self.state), item, &rec) {
             return;
         }
-        // The file's lock is waited for, and the file read, before `state` is locked: a second
-        // Postil writing it would otherwise hold every call on this manager (and the window's
-        // close, behind `autopilot_lock`) for as long as it took.
+        // The file's lock is waited for, and the file read, before `state` is locked, and the
+        // file written after: a second Postil writing it, or a slow disk, would otherwise hold
+        // every call on this manager (the page's view of it among them) for as long as it took.
         let newer_file = lock(&self.state).newer_file;
         let disk = self.file.as_ref().filter(|_| !newer_file).map(|file| {
             // Another process (a second Postil) writes the file too: under its lock, what it
             // wrote since is read back in, so neither write drops the other's entries, and
             // its launches count here as already made.
-            let held = crate::files::lock(&file.with_extension("lock")).ok();
+            let held = crate::files::lock(&file.with_extension("lock"));
             (file, held, load_history(file))
         });
         let mut state = lock(&self.state);
@@ -388,27 +394,35 @@ impl AutopilotManager {
         };
         state.entries.insert(0, entry);
         cap_history(&mut state.entries);
-        if !state.newer_file
-            && let Some((file, held, (on_disk, newer))) = disk
-        {
-            if newer {
-                state.newer_file = true;
-                return;
-            }
-            merge_entries(&mut state.entries, on_disk);
-            let stored = HistoryFile {
-                version: HISTORY_VERSION,
-                entries: state.entries.clone(),
-            };
-            // Stamped as read only when this process wrote it under its lock: another's write
-            // that landed meanwhile, without the lock, or over a save that failed, is still to
-            // be read in (`merge_file`).
-            let saved = save_json_relaxed(file, &stored).is_ok();
-            if saved && held.is_some() {
-                state.seen = crate::repo::FileStamp::at(file);
-            }
-            drop(held);
+        if state.newer_file {
+            return;
         }
+        let Some((file, held, (on_disk, newer))) = disk else {
+            return;
+        };
+        if newer {
+            state.newer_file = true;
+            return;
+        }
+        merge_entries(&mut state.entries, on_disk);
+        // Without the file's lock another process may be writing it, and a write from here
+        // could put back what it had before: the entry is kept here, and written with the
+        // next one that gets the lock.
+        let Ok(held) = held else {
+            return;
+        };
+        let stored = HistoryFile {
+            version: HISTORY_VERSION,
+            entries: state.entries.clone(),
+        };
+        drop(state);
+        // Stamped as read only when written: another's write over a save that failed is
+        // still to be read in (`merge_file`). Under the file's lock, nothing else wrote it
+        // since.
+        if save_json_relaxed(file, &stored).is_ok() {
+            lock(&self.state).seen = crate::repo::FileStamp::at(file);
+        }
+        drop(held);
     }
 
     /// Reads in the entries another process wrote to the history file since this one last
@@ -433,19 +447,21 @@ impl AutopilotManager {
         state.seen = stamp;
     }
 
-    /// Enqueues a deferred Autopilot plan (deduplicated by `(repo, kind, number, revision, rule)`
-    /// and bounded to [`MAX_PENDING_ENTRIES`]) so it retries once a slot or quota frees up, or
-    /// once Autopilot is resumed if it was queued while paused.
+    /// Enqueues a deferred Autopilot plan (one per `(repo, kind, number, rule)`, bounded to
+    /// [`MAX_PENDING_ENTRIES`]) so it retries once a slot or quota frees up, or once Autopilot
+    /// is resumed if it was queued while paused. A plan for an item already waiting takes its
+    /// place: an older revision would be dropped as stale when retried, and a pull request
+    /// pushed to again and again would otherwise push every other plan out of the queue.
     pub(crate) fn enqueue_pending(&self, item: HubItem, plan: AutopilotPlan) {
         let mut state = lock(&self.state);
-        let duplicate = state.pending.iter().any(|p| {
+        let waiting = state.pending.iter_mut().find(|p| {
             p.plan.rule == plan.rule
                 && p.item.repo_path == item.repo_path
                 && p.item.kind == item.kind
                 && p.item.number == item.number
-                && p.item.revision == item.revision
         });
-        if duplicate {
+        if let Some(waiting) = waiting {
+            *waiting = PendingAutopilot { item, plan };
             return;
         }
         let dropped = (state.pending.len() >= MAX_PENDING_ENTRIES).then(|| state.pending.remove(0));
@@ -508,14 +524,23 @@ impl AutopilotManager {
     pub(crate) fn set_gh_user(&self, host: &str, login: Option<&str>) {
         let cache = login.map_or_else(
             || GhUserCache::Unavailable(std::time::Instant::now()),
-            |login| GhUserCache::Found(login.to_owned()),
+            |login| GhUserCache::Found(login.to_owned(), std::time::Instant::now()),
         );
         lock(&self.state).gh_users.insert(host.to_owned(), cache);
     }
 
-    /// Returns the login `gh` is signed in as on `host` (`gh api user`), asked once a host, and
-    /// again after [`GH_USER_RETRY`] if it could not be found: a GitHub Enterprise host has its
-    /// own sign-in.
+    /// The login last found for `host`, however long ago, without asking `gh`: for a caller
+    /// holding Autopilot's lock, which [`Self::cached_gh_user`] was called just before.
+    pub(crate) fn known_gh_user(&self, host: &str) -> Option<String> {
+        match lock(&self.state).gh_users.get(host) {
+            Some(GhUserCache::Found(login, _)) => Some(login.clone()),
+            Some(GhUserCache::Unavailable(_)) | None => None,
+        }
+    }
+
+    /// Returns the login `gh` is signed in as on `host` (`gh api user`), asked once a host, again
+    /// after [`GH_USER_KEPT`], and after [`GH_USER_RETRY`] if it could not be found: a GitHub
+    /// Enterprise host has its own sign-in.
     pub(crate) fn cached_gh_user(
         &self,
         agents: &Scanner,
@@ -523,15 +548,17 @@ impl AutopilotManager {
         host: &str,
     ) -> Option<String> {
         match lock(&self.state).gh_users.get(host) {
-            Some(GhUserCache::Found(login)) => return Some(login.clone()),
+            Some(GhUserCache::Found(login, at)) if at.elapsed() < GH_USER_KEPT => {
+                return Some(login.clone());
+            }
             Some(GhUserCache::Unavailable(at)) if at.elapsed() < GH_USER_RETRY => return None,
-            Some(GhUserCache::Unavailable(_)) | None => {}
+            Some(GhUserCache::Found(..) | GhUserCache::Unavailable(_)) | None => {}
         }
         let search_path = agents.wait();
         let login = agents::find_program("gh", &search_path)
             .and_then(|gh| github::current_user(&gh, repo_dir, &search_path, host));
         let cache = match &login {
-            Some(name) => GhUserCache::Found(name.clone()),
+            Some(name) => GhUserCache::Found(name.clone(), std::time::Instant::now()),
             None => GhUserCache::Unavailable(std::time::Instant::now()),
         };
         lock(&self.state).gh_users.insert(host.to_owned(), cache);
@@ -1456,6 +1483,27 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_waits_for_the_history_file_s_lock_to_be_written() {
+        let dir = crate::testing::TempDir::new("autopilot-lock-held");
+        let file = dir.path().join("autopilot.json");
+        let mgr = AutopilotManager::new(Some(file.clone()));
+        let mut first = sample_pr("bob", &[], false);
+        first.number = 1;
+        let mut second = first.clone();
+        second.number = 2;
+        // Another process holds the lock past the wait: nothing is written over its file.
+        let held = crate::files::lock(&file.with_extension("lock")).unwrap();
+        launched(&mgr, &first, AutopilotOutcome::Launched);
+        assert!(!file.exists());
+        assert!(mgr.has_launched_revision(&first, AutopilotRule::ReviewPr));
+        drop(held);
+        // The next entry, written under the lock, takes the first with it.
+        launched(&mgr, &second, AutopilotOutcome::Launched);
+        let reread = AutopilotManager::new(Some(file));
+        assert_eq!(reread.view(true, 0).entries.len(), 2);
+    }
+
+    #[test]
     fn two_processes_writing_the_history_keep_each_other_s_entries() {
         let dir = crate::testing::TempDir::new("autopilot-two-writers");
         let file = dir.path().join("autopilot.json");
@@ -1498,9 +1546,9 @@ mod tests {
         std::fs::write(
             &gh,
             format!(
-                "#!/bin/sh\necho x >> '{}'\n[ -f '{}/out' ] || exit 1\necho octocat\n",
+                "#!/bin/sh\necho x >> '{}'\n[ -f '{dir}/out' ] || exit 1\nread -r login < '{dir}/out'\necho \"${{login:-octocat}}\"\n",
                 calls.display(),
-                dir.path().display()
+                dir = dir.path().display()
             ),
         )
         .unwrap();
@@ -1543,6 +1591,21 @@ mod tests {
             Some("octocat")
         );
         assert_eq!(count(), 2, "a name found is kept");
+        assert_eq!(mgr.known_gh_user("github.com").as_deref(), Some("octocat"));
+        assert_eq!(mgr.known_gh_user("ghe.example"), None);
+
+        // A while later it is asked again: the engineer may have signed in as another.
+        std::fs::write(dir.path().join("out"), "hubot\n").unwrap();
+        lock(&mgr.state).gh_users.insert(
+            "github.com".to_owned(),
+            GhUserCache::Found(
+                "octocat".to_owned(),
+                std::time::Instant::now().checked_sub(GH_USER_KEPT).unwrap(),
+            ),
+        );
+        let got = mgr.cached_gh_user(&agents, dir.path(), "github.com");
+        assert_eq!(got.as_deref(), Some("hubot"));
+        assert_eq!(count(), 3);
     }
 
     #[test]
@@ -1788,5 +1851,23 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].outcome, AutopilotOutcome::DroppedPending);
         assert_eq!(entries[0].number, 1);
+
+        // A pull request pushed to while its review waits: the newer plan takes the older's
+        // place, and the others stay.
+        let other = sample_pr("bob", &[], false);
+        mgr.enqueue_pending(other, plan(AutopilotRule::ReviewPr));
+        let mut pushed = sample_pr("alice", &[], false);
+        pushed.number = 77;
+        for push in 0..=MAX_PENDING_ENTRIES {
+            pushed.revision = format!("rev-{push}");
+            mgr.enqueue_pending(pushed.clone(), plan(AutopilotRule::ReviewPr));
+        }
+        let waiting = mgr.take_pending();
+        assert_eq!(waiting.len(), 2);
+        assert_eq!(
+            waiting[1].item.revision,
+            format!("rev-{MAX_PENDING_ENTRIES}")
+        );
+        assert_eq!(mgr.view(true, 0).entries.len(), 1, "nothing dropped");
     }
 }

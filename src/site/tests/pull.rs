@@ -596,7 +596,8 @@ fn merge_records_the_merge_and_with_cleanup_ends_the_thread_and_its_branch() {
 }
 
 /// Comments chosen on the pull request are asked of the thread's agent as a follow-up, each
-/// with its place: one on code changed since is said to be on an older version of the file.
+/// with its place: one on code changed since is said to be on an older version of the file,
+/// and one on a line the change removes, on the file before it.
 #[test]
 fn pull_request_comments_are_asked_with_their_places_and_an_outdated_one_says_so() {
     let (_repo, site, nudges, _gh, _bare) = published("pull-address");
@@ -608,6 +609,8 @@ fn pull_request_comments_are_asked_with_their_places_and_an_outdated_one_says_so
             { "id": "rc-2", "author": "", "body": "Was off.", "path": "a.txt", "line": 40,
               "outdated": true },
             { "id": "ic-0", "author": "bo", "body": "Thanks." },
+            { "id": "rc-3", "author": "cy", "body": "Why go?", "path": "a.txt", "line": 7,
+              "before": true },
         ],
     });
     let (status, body) = post(
@@ -624,6 +627,10 @@ fn pull_request_comments_are_asked_with_their_places_and_an_outdated_one_says_so
         "{prompt}"
     );
     assert!(prompt.contains("3. **@bo**:\n"), "{prompt}");
+    assert!(
+        prompt.contains("4. **@cy** (a.txt:7 of the file as it was before the change):\n"),
+        "{prompt}"
+    );
 
     let none = serde_json::json!({ "latestRun": "R2", "comments": [] });
     let (status, body) = post(
