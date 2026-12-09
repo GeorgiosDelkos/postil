@@ -460,6 +460,24 @@ mod tests {
         }
     }
 
+    /// A file written again keeps its mode, and only its permission bits; a new private one
+    /// is the owner's alone, whatever the umask.
+    #[test]
+    fn a_file_keeps_its_mode_and_a_new_private_one_is_the_owner_s() {
+        let dir = TempDir::new("files-mode");
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let kept = dir.path().join("kept.json");
+        fs::write(&kept, "old").unwrap();
+        fs::set_permissions(&kept, fs::Permissions::from_mode(0o640)).unwrap();
+        write_atomically(&kept, b"new").unwrap();
+        assert_eq!(mode(&kept), 0o640);
+        let private = dir.path().join("private.json");
+        write_private_atomically(&private, b"secret").unwrap();
+        assert_eq!(mode(&private), 0o600);
+        write_private_atomically(&kept, b"again").unwrap();
+        assert_eq!(mode(&kept), 0o640, "an existing file keeps its own");
+    }
+
     #[test]
     fn a_path_without_a_file_name_is_refused_before_anything_is_written() {
         let error = write_atomically(Path::new("/"), b"x").unwrap_err();
