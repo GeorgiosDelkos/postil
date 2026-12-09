@@ -366,8 +366,11 @@ As built in milestone 2 (`src/notes.rs`):
 - **Placing a note:** it stays where its snippet still is, or moves to the only other copy of
   the snippet; with several copies and none at its last lines its anchor is lost. The nearest
   copy is not taken: short lines such as `}` repeat, and the nearest is often the wrong one.
-  Storing a few lines of context around the snippet would place more of these notes; that is
-  a new field, so a new version, left for when lost notes on repeated lines prove common.
+  The snippet cannot tell copies apart, though: an edit that moves another copy onto the
+  note's last lines keeps the note there, on that copy, and the lines stored are only saved
+  again by a write, so a note moved and then read only (never written) is placed from its
+  older lines. Storing a few lines of context around the snippet would place these notes
+  right; that is a new field, so a new version, left for when they prove common.
 - **Adding a note:** the page sends the text it showed with the line numbers. When the file
   changed meanwhile, the note goes where that text is now (same rule), or the request fails
   with 409 and the draft stays in the composer; so does one on a file deleted since, no
@@ -1773,8 +1776,8 @@ retired; the measured numbers above are the baseline to not regress.
    `DELETE /api/notes?id=N1`; a deleted note's id is never given again (`nextId`, version
    7; `notes::delete`). A + on a hovered line number
    adds a note on that line, as in GitHub's and GitLab's diff views. A note's text is edited in its dialog
-   (Edit, then Save or Cmd-Enter; `PATCH /api/notes?id=N1 {body}`); its lines, snippet and
-   state stay, and a run it was sent in keeps the text it got.
+   (Edit, then Save or Cmd-Enter; `PATCH /api/notes?id=N1 {body}`); its state stays, its
+   lines are saved where it is found then, and a run it was sent in keeps the text it got.
 3. **Send.** The ACP connection, the prompt preview, the run panel, permissions, cancel.
    Built (section "Runs" has the core). `Cmd-Shift-Enter`, or Send under the notes, opens
    the send step: the open notes whose lines are still there are ticked, the code pane shows
