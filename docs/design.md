@@ -458,7 +458,9 @@ How the app reads what an agent writes, beyond the schema:
 - A tool update that repeats its call's output is logged without it, so a call streaming its
   whole output with every update keeps one copy. Output that keeps growing is logged until the
   call has logged 1 MiB of it in all; then its updates keep their status only, and the update
-  that ends the call logs its output whatever the total, so the call ends showing it.
+  that ends the call logs its output whatever was logged before, so the call ends showing it.
+  One update logs 1 MiB of output at most, each item cut at 64 KiB; the items past it are
+  left out and counted.
 
 The app does not set a mode (`session/set_mode`): the agent's default applies. Requests the
 app does not serve (`fs/*`, `terminal/*`, anything newer) are answered "method not found",
@@ -977,7 +979,8 @@ Three things end a thread, each one of the engineer's clicks:
   runs `gh pr create --draft --base <base> --head <branch>`, and records the URL in the
   thread. The title is the first line of the first note. The body is the notes still there,
   each with its place and text, cut at 60,000 characters (GitHub refuses over 65,536):
-  never the prompt, which quotes the code and could carry a secret a note asks to remove.
+  never the prompt, which quotes the code and could carry a secret a note asks to remove. A
+  `gh` that fails is reported with the last 4 KiB it printed, where its reason is.
   The push and `gh` run with the login shell's `PATH`, so the engineer's credential helpers
   are found, and the push runs their `pre-push` hook, unlike Postil's own commits: it is
   their push to their remote, which a hook may guard. Off the request thread because a hook
@@ -1349,7 +1352,9 @@ engineer turns on one by one.
   An issue labelled after it was opened is not picked up. An item with a label from the ignore
   list is passed over, and so is a revision a rule has already launched for. A CI fix while
   the signed-in user cannot be read (offline, or before `gh auth login`) waits in the queue,
-  asked again at most every 5 minutes, rather than be passed over as someone else's. A pull
+  asked again at most every 5 minutes, rather than be passed over as someone else's. A user
+  read stands for 30 minutes, then `gh` is asked again: after a `gh auth switch`, the fixes
+  are for the new account's pull requests. A pull
   request gets at most 3 CI fixes, as far back as the history goes: a fix that does not work
   pushes a new commit whose CI fails again, and each failure would otherwise launch another
   fix. The fourth is recorded as skipped, for the engineer to look at. The history keeps 200
@@ -1366,7 +1371,8 @@ engineer turns on one by one.
   page hidden for hours neither holds Autopilot back nor lets it past a limit on old numbers.
 - **The queue.** A launch that waits is queued, at most 16 (a 17th drops the oldest, which the
   history records), and tried again on the scheduler's thread every 30 seconds while any wait.
-  One is dropped once:
+  One item waits once per rule: a launch queued for a rule and item already waiting takes the
+  older one's place in the queue, with the item as it is now. One is dropped once:
   - its repository is no longer monitored, or its item is gone (closed, merged) or carries a
     label from the ignore list;
   - its rule was turned off;
@@ -1401,7 +1407,9 @@ engineer turns on one by one.
   deferral that repeats the one before it is not written again, so a queued plan retried every
   30 seconds does not push the launches out of the history. Two Postil processes write the one
   file: each write, under `autopilot-history.lock`, reads back what the other wrote, so neither
-  drops the other's entries, and a launch either made counts for both. Notifications (off,
+  drops the other's entries, and a launch either made counts for both. A write that cannot
+  take the lock writes nothing: its entry is kept in memory, and written with the next that
+  takes it. Notifications (off,
   high-signal only, or all) batch a sync's events into one macOS notification.
 - **The Plan Judge's verdict.** It reads `approve` or `revise`, and anything else fails the
   stage. Its `must` and `should` proposals are ticked by default and go to Implement; a
