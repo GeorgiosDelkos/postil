@@ -499,35 +499,6 @@ export function dialogMenu(dialogEl) {
   };
 }
 
-// Holds back redraws of `dialogEl` while an input method composes in one of its fields: the
-// field drawn again would end the composition and drop the candidate being picked. `held()`
-// is true while it composes, and then `redraw` runs once when the composition ends. A dialog
-// closed mid-composition (which fires no `compositionend`) holds nothing back once opened
-// again.
-export function composingGate(dialogEl, redraw) {
-  let composing = false;
-  let waiting = false;
-  dialogEl.addEventListener("compositionstart", () => {
-    composing = true;
-  });
-  dialogEl.addEventListener("compositionend", () => {
-    composing = false;
-    if (!waiting) return;
-    waiting = false;
-    redraw();
-  });
-  dialogEl.addEventListener("close", () => {
-    composing = false;
-    waiting = false;
-  });
-  return {
-    held() {
-      if (composing) waiting = true;
-      return composing;
-    },
-  };
-}
-
 // Whether `node` is a field typed in that has a caret: a text area, or a text or password
 // input (a checkbox's `setSelectionRange` throws).
 export function hasCaret(node) {

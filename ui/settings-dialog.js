@@ -6,14 +6,13 @@
 // costs nothing noticeable, and one drawing function is easier to keep right than updates by
 // hand. The control that had the focus gets it back by its `data-key`.
 
-import { agentLogoIcon, asCloseButton, el, isComposing, uiIcon } from "./dom.js";
+import { agentLogoIcon, asCloseButton, composingGate, el, isComposing, uiIcon } from "./dom.js";
 import { memoryBackendSummary } from "./hub.js";
 import {
   SCAN_POLL_MS,
   THEMES,
   agentListRow,
   agentSlotControl,
-  composingGate,
   controlButton,
   customAgentForm,
   dialogMenu,
