@@ -3234,9 +3234,8 @@ impl Runner {
     /// given; a record that cannot be written loses that list only. Returns, for an evicted
     /// thread, the commit its branch is at, which becomes its tip.
     ///
-    /// A new thread whose worktree cannot be made goes from the record: it claims a branch that
-    /// `git worktree add` may not have made, which a thread of another working tree of the
-    /// repository may own, and deleting the thread's last note would delete it. An evicted
+    /// A new thread whose worktree cannot be made goes from the record, and the branch
+    /// `git worktree add` made for it with it ([`thread::make`]). An evicted
     /// thread is marked open only once its worktree is made: a quit between the two leaves it
     /// evicted with its worktree, which its next run takes back, and one whose worktree cannot
     /// be made stays evicted.

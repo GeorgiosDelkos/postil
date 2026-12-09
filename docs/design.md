@@ -837,8 +837,10 @@ patterns.
 - **The branch** is `postil/r<n>-<slug>`, the slug from the first note's text, lowercased to
   `[a-z0-9-]`, at most 40 characters, and `postil/r<n>` when nothing is left. Built from
   those characters only, with no dash at either end, it is always a name
-  `git check-ref-format` accepts. A branch of that name that exists already (two linked
-  worktrees of one repository number their runs apart) fails the run with git's message.
+  `git check-ref-format` accepts. When a branch of that name exists already (two linked
+  worktrees of one repository number their runs apart, so both have an R1), the thread takes
+  the first of `-2`, `-3`… that none has. A branch `git worktree add` made for a thread whose
+  checkout then failed is deleted with the thread: no record would name it.
 - **Where:** `~/.postil/worktrees/<repo>-<id>/r<n>`, `<id>` 8 hex digits of a hash of the
   repository's root path (the low 32 bits of Rust's `DefaultHasher`), so two clones with one
   name stay apart. The record holds the path, so nothing recomputes it. A home folder per tool
