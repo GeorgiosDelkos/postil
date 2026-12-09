@@ -576,7 +576,11 @@ mod macos {
                             thread::sleep(STOP_TIMEOUT);
                             on_internal(Internal::StopTimeout { session });
                         });
-                    drop(spawned);
+                    // With no thread to time the stop, nothing would end it if the recognizer
+                    // never delivers its final result: end it now with the text heard so far.
+                    if spawned.is_err() {
+                        self.handle_internal(Internal::StopTimeout { session });
+                    }
                 }
                 State::Idle | State::Stopping | State::Denied | State::Restricted => {}
             }

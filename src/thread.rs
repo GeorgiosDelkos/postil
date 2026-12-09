@@ -334,9 +334,17 @@ fn clone_or_copy(from: &Path, to: &Path) -> io::Result<()> {
         return Ok(());
     }
     drop(fs::remove_dir_all(to));
-    Err(io::Error::other(
-        String::from_utf8_lossy(&copied.stderr).trim().to_owned(),
-    ))
+    Err(io::Error::other(cp_failure(&copied)))
+}
+
+/// What a failed `cp` said, or how it ended when it said nothing (a signal, say).
+fn cp_failure(output: &std::process::Output) -> String {
+    let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    if said.is_empty() {
+        format!("cp {}", output.status)
+    } else {
+        said
+    }
 }
 
 /// Every thread of `repo`, in the order they were added.
@@ -1067,6 +1075,19 @@ mod tests {
     use super::*;
     use crate::testing::TempDir;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_cp_that_fails_saying_nothing_says_how_it_ended() {
+        use std::os::unix::process::ExitStatusExt;
+        let output = |raw, stderr: &[u8]| std::process::Output {
+            status: std::process::ExitStatus::from_raw(raw),
+            stdout: Vec::new(),
+            stderr: stderr.to_vec(),
+        };
+        assert_eq!(cp_failure(&output(256, b"cp: no space\n")), "cp: no space");
+        assert_eq!(cp_failure(&output(9, b" \n")), "cp signal: 9 (SIGKILL)");
+        assert_eq!(cp_failure(&output(256, b"")), "cp exit status: 1");
+    }
 
     #[test]
     fn a_repository_on_another_volume_keeps_its_folders_at_that_volume_s_root() {
