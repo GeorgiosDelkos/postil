@@ -21,9 +21,11 @@
 //! The notes live in `<git dir>/postil/review.json` (docs/design.md, "Data structures"). That
 //! file is the only copy: every request reads it, so an agent or a script that edits it is
 //! seen on the next request, and the page holds nothing that a reload would lose. The module
-//! offers [`current`] to read and [`add`], [`edit`], [`delete`], [`resolve`] and [`reopen`] to
-//! write, each of which does every step (read, relocate, and for the writers lock and write)
-//! so that no caller can skip one. [`mark_sent`] writes too, for the runner.
+//! offers [`current`] to read and [`add`] (or [`check_new`], then [`save`] or [`save_ask`]),
+//! [`edit`], [`delete`], [`resolve`], [`reopen`] and [`remember`] to write, each of which does
+//! every step (read, relocate, and for the writers lock and write) so that no caller can skip
+//! one. [`mark_sent`] writes too, for the runner. A writer saves every note where it is found
+//! then, so the lines stored catch up with the code at each write.
 //!
 //! Only those writers write. Reading the notes, which the page does whenever the
 //! window regains focus, never rewrites the file, so it cannot overwrite an edit made by
@@ -199,7 +201,8 @@ pub(crate) struct DraftSource {
 }
 
 /// Records on note `id` that team memory `memory` was remembered from it, saves, and returns
-/// all notes. A note remembered again keeps the newest id. Its text, state and lines stay.
+/// all notes. A note remembered again keeps the newest id. Its text and state stay; its lines
+/// are where it is found now, as every write saves them.
 ///
 /// # Errors
 ///
@@ -486,9 +489,9 @@ pub(crate) fn reopen(repo: &Repo, id: &str) -> Result<Review> {
     })
 }
 
-/// Replaces the text of note `id` with `body`, saves, and returns all notes. Its lines,
-/// snippet and state stay: a run it was sent in got the text it had then, which the run's
-/// prompt keeps.
+/// Replaces the text of note `id` with `body`, saves, and returns all notes. Its state stays,
+/// and its lines and snippet are where it is found now, as every write saves them: a run it
+/// was sent in got the text it had then, which the run's prompt keeps.
 ///
 /// # Errors
 ///
@@ -641,13 +644,59 @@ pub(crate) fn listed(repo: &Repo, ids: &[String]) -> Result<String> {
         .filter_map(|id| review.notes.iter().find(|note| note.id == *id))
     {
         text.push_str(&format!(
-            "**{}**, `{}`\n\n{}\n\n",
+            "**{}**, {}\n\n{}\n\n",
             note.id,
-            note.place(),
-            note.body.trim_end()
+            code_span(&note.place()),
+            closed_fences(note.body.trim_end())
         ));
     }
     Ok(text)
+}
+
+/// `text` as Markdown inline code: in a run of backticks longer than any it holds, with a
+/// space inside each end when it starts or ends with one, so a path with a backtick stays one
+/// span.
+fn code_span(text: &str) -> String {
+    let ticks = "`".repeat(crate::standards::longest_backtick_run(text) + 1);
+    let pad = if text.starts_with('`') || text.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{ticks}{pad}{text}{pad}{ticks}")
+}
+
+/// `body` with a code fence it opens and leaves open closed at its end, so the notes after it
+/// in a pull request's description are not read as its code.
+fn closed_fences(body: &str) -> std::borrow::Cow<'_, str> {
+    // The fence open, by its character and length: a line of at least as many closes it.
+    let mut open: Option<(char, usize)> = None;
+    for line in body.lines() {
+        let line = line.trim_start_matches(' ');
+        let Some(mark) = line.chars().next().filter(|c| matches!(c, '`' | '~')) else {
+            continue;
+        };
+        let run = line.chars().take_while(|&c| c == mark).count();
+        if run < 3 {
+            continue;
+        }
+        open = match open {
+            None => Some((mark, run)),
+            Some((opened, length)) if opened == mark && run >= length => {
+                // A closing fence holds nothing after its run.
+                if line[run..].trim().is_empty() {
+                    None
+                } else {
+                    open
+                }
+            }
+            still => still,
+        };
+    }
+    match open {
+        Some((mark, length)) => format!("{body}\n{}", mark.to_string().repeat(length)).into(),
+        None => body.into(),
+    }
 }
 
 /// The text of note `id`: a thread's branch is named from its first note's.
@@ -1306,6 +1355,17 @@ impl TryFrom<StoredNote> for Note {
         } = stored;
         let target = Target::read(target, lines, snippet, "note")
             .map_err(|problem| format!("{id}: {problem}"))?;
+        // As a new note is checked (`check_new`): a hand edit could otherwise write the rest
+        // of a prompt's note heading, or place a note on lines its snippet is not.
+        if path.contains(['\n', '\r']) {
+            return Err(format!("{id}: its path has a line break"));
+        }
+        if let Target::Lines { lines, snippet } = &target {
+            let count = lines.end - lines.start + 1;
+            if snippet.split('\n').count() != count {
+                return Err(format!("{id}: its snippet does not have {count} lines"));
+            }
+        }
         Ok(Self {
             id,
             path,
@@ -1370,6 +1430,23 @@ impl<'de> Deserialize<'de> for NoteId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_note_in_a_pull_request_s_description_keeps_the_next_out_of_its_code() {
+        assert_eq!(code_span("src/a.rs:3"), "`src/a.rs:3`");
+        assert_eq!(code_span("a`b.rs"), "``a`b.rs``");
+        assert_eq!(code_span("`a.rs"), "`` `a.rs ``");
+
+        // Closed, or no fence: left as it is.
+        let closed = "see\n```rust\nlet x;\n```\ndone";
+        assert_eq!(closed_fences(closed), closed);
+        assert_eq!(closed_fences("``inline`` only"), "``inline`` only");
+        // Left open: closed with a fence as long, of the same kind.
+        assert_eq!(closed_fences("```\nlet x;"), "```\nlet x;\n```");
+        assert_eq!(closed_fences("~~~~\na\n~~~"), "~~~~\na\n~~~\n~~~~");
+        // A fence of the other kind, or with words after it, does not close it.
+        assert_eq!(closed_fences("```\n~~~\n``` no"), "```\n~~~\n``` no\n```");
+    }
 
     #[test]
     fn a_note_s_text_is_taken_up_to_its_limit() {

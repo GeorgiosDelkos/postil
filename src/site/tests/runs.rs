@@ -2072,6 +2072,24 @@ fn a_version_7_log_reads_as_no_analysis() {
 }
 
 #[test]
+fn a_shown_run_s_own_problem_and_a_newer_log_skipped_are_both_said() {
+    let repo = TempRepo::new("run-skip-both");
+    let runs = repo.root.join(".git/postil/runs");
+    fs::create_dir_all(&runs).unwrap();
+    fs::write(
+        runs.join("R2.jsonl"),
+        format!("{}\nnot json\n", header("R2")),
+    )
+    .unwrap();
+    fs::write(runs.join("R3.jsonl"), "not a header\n").unwrap();
+    let run = get_json(&repo.site(), RUN);
+    assert_eq!(run["id"], "R2", "{run}");
+    let problem = run["problem"].as_str().unwrap();
+    assert!(problem.contains("line 2"), "{problem}");
+    assert!(problem.contains("R3.jsonl is not shown"), "{problem}");
+}
+
+#[test]
 fn an_unreadable_newest_log_is_skipped_and_named() {
     let repo = TempRepo::new("run-skip");
     let runs = repo.root.join(".git/postil/runs");

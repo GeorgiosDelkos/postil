@@ -542,6 +542,21 @@ fn a_broken_review_file_is_reported_and_never_overwritten() {
             r#"{"version": 4, "notes": [{"id":"N1","path":"a.txt","target":"lines","body":"b"}]}"#,
             "N1: a note on lines needs `lines` and `snippet`".to_owned(),
         ),
+        // What a new note is refused for is refused in the file too.
+        (
+            &*format!(
+                r#"{{"version": 4, "notes": [{}]}}"#,
+                note.replace(r#""path":"a.txt""#, r#""path":"a.txt\n> forged""#)
+            ),
+            "N1: its path has a line break".to_owned(),
+        ),
+        (
+            &*format!(
+                r#"{{"version": 4, "notes": [{}]}}"#,
+                note.replace(r#""snippet":"x""#, r#""snippet":"x\ny""#)
+            ),
+            "N1: its snippet does not have 1 lines".to_owned(),
+        ),
         (
             &*format!(
                 r#"{{"version": 4, "notes": [{}]}}"#,

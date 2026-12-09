@@ -2384,6 +2384,11 @@ mod tests {
             "S\n\n### Line comments\n- **`x.rs:1`** (on 0ld0000): first\n  \n  second\n\
              - **`x.rs:1, removed`** (on 0ld0000): removed\n"
         );
+        // One written on the review's own commit names none.
+        assert_eq!(
+            folded_line(&comments[0], Some("abc1234567"), Naming::Others),
+            "- **`x.rs:1`**: here\n"
+        );
 
         // A body at its limit leaves the folded comments out, and says which.
         let long = "x".repeat(MAX_REVIEW_BODY);

@@ -5,8 +5,11 @@
 //! numbers are a hint. [`locate`] keeps it where its snippet still is, or moves it to the only
 //! other copy of the snippet, or else finds nothing. A snippet found several times elsewhere
 //! is not guessed: a short line such as `}` repeats, and the nearest copy is often the wrong
-//! one. Notes and the analysis's code references are placed this way (`notes.rs`,
-//! `analysis.rs`), and both are on a [`Target`].
+//! one. The snippet is all it knows of the lines, so it cannot tell copies apart: an edit
+//! that moves another copy onto the old line numbers keeps the place there, on that copy, and
+//! when the place's own lines are gone, the only copy left is taken as theirs. Notes and the
+//! analysis's code references are placed this way (`notes.rs`, `analysis.rs`), and both are
+//! on a [`Target`].
 
 use std::fmt;
 
@@ -229,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn a_repeated_snippet_stays_put_or_is_lost_but_never_jumps_to_another_copy() {
+    fn a_repeated_snippet_stays_where_a_copy_is_or_is_lost_but_is_not_guessed_elsewhere() {
         // `}` is on lines 2, 4, and 8.
         let text = "a\n}\nb\n}\nc\nd\ne\n}\n";
         assert_eq!(locate(text, "}", range(4, 4)), Some(range(4, 4)));

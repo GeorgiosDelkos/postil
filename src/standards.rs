@@ -208,7 +208,7 @@ fn read_custom_rules(path: &Path) -> Option<String> {
 }
 
 /// Returns the length of the longest contiguous run of backticks in `text`.
-fn longest_backtick_run(text: &str) -> usize {
+pub(crate) fn longest_backtick_run(text: &str) -> usize {
     text.split(|c| c != '`').map(str::len).max().unwrap_or(0)
 }
 
