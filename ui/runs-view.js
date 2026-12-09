@@ -5,7 +5,14 @@
 // Builds its 2-pane shell, search input, and follow-up box once so streaming updates never
 // drop focus, caret position, draft text, or scroll offsets.
 
-import { fillMarkdown, reviewButton, reviewPicker, summaryBox, tabBar } from "./dialog-parts.js";
+import {
+  fillMarkdown,
+  keepPick,
+  reviewButton,
+  reviewPicker,
+  summaryBox,
+  tabBar,
+} from "./dialog-parts.js";
 import {
   actOnSecondClick,
   agentLogoIcon,
@@ -1350,16 +1357,11 @@ export function runsView({
 
     // The thread's worktree and pull request, and Review at the start of its actions.
     const bar = record ? renderThreadBar(root, latest, record, Boolean(busy)) : null;
-    if (!root.review && record?.mode !== "read") {
+    // As the run's dialog: a thread that only reads, or an analysis, has nothing to review.
+    if (!root.review && !root.readOnly && !root.analysis && record?.mode !== "read") {
       const choices = reviewerChoices();
       const candidates = reviewCandidates(choices.reviewers, choices.enabled);
-      if (ui.reviewPick.root !== root.id) {
-        ui.reviewPick = {
-          root: root.id,
-          open: false,
-          picked: new Set(candidates.filter((each) => each.picked).map((each) => each.key)),
-        };
-      }
+      keepPick(ui.reviewPick, root.id, candidates, choices);
       const redraw = () => {
         ui.detailDigest = null;
         render();
@@ -1370,7 +1372,8 @@ export function runsView({
         reviewed: Boolean(review),
         busy: Boolean(busy),
         // Drawn again once it is asked, failed or not: the button disabled itself on click.
-        start: (slots) => void runs.startReview(latest.id, slots).finally(redraw),
+        // A review is of the run the thread started from: a follow-up is refused.
+        start: (slots) => void runs.startReview(root.id, slots).finally(redraw),
       });
       const actionsEl = bar?.querySelector(".runs-thread-actions");
       if (actionsEl) actionsEl.prepend(button);
@@ -1882,7 +1885,11 @@ export function runsView({
         label: "Steps",
         count: toolCount,
         draw: () =>
-          thread.map((turn, index) => renderTurnSection(turn, index, turn === latest, "steps")),
+          thread.flatMap((turn, index) =>
+            foldRun(turn.entries).items.some((item) => item.type === "tool")
+              ? [renderTurnSection(turn, index, turn === latest, "steps")]
+              : [],
+          ),
       });
     }
     const checks = thread.map((turn) => checksList(turn, thread.length > 1)).filter(Boolean);

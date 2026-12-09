@@ -349,11 +349,15 @@ impl Settings {
     ///
     /// # Errors
     ///
-    /// As [`Settings::choice`]: a slot names an agent that is not enabled.
+    /// As [`Settings::choice`]: a slot names an agent that is not enabled. Also
+    /// [`Error::BadRequest`] for a model id the settings would refuse to save (`check_model`).
     pub(crate) fn slot_choices(&self, slots: &[AgentSlot]) -> Result<Vec<AgentChoice>> {
         slots
             .iter()
-            .map(|slot| self.choice(&slot.name, slot.model.clone()))
+            .map(|slot| {
+                check_model(slot).map_err(Error::BadRequest)?;
+                self.choice(&slot.name, slot.model.clone())
+            })
             .collect()
     }
 

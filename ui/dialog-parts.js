@@ -82,6 +82,22 @@ export function reviewButton({ reviewed, candidates, pick, busy, start, redraw }
   return group;
 }
 
+// Keeps `pick` (`reviewButton`) to thread `root` and the settings it was made from: another
+// thread, or reviewers changed in Settings (`choices`), start again from the settings' own
+// ticks; a tick on a reviewer no longer offered is dropped.
+export function keepPick(pick, root, candidates, choices) {
+  const made = JSON.stringify(choices);
+  if (pick.root !== root || pick.made !== made) {
+    pick.root = root;
+    pick.made = made;
+    pick.open = false;
+    pick.picked = new Set(candidates.filter((each) => each.picked).map((each) => each.key));
+    return;
+  }
+  const offered = new Set(candidates.map((each) => each.key));
+  pick.picked = new Set([...pick.picked].filter((key) => offered.has(key)));
+}
+
 // The picker the ▾ of `reviewButton` shows, under the action bar: a row per candidate with a
 // box to tick it and its part in the review, in the order they review.
 export function reviewPicker({ candidates, pick, redraw }) {
@@ -109,7 +125,7 @@ export function reviewPicker({ candidates, pick, redraw }) {
     rows.append(row);
   }
   part.append(head, rows);
-  if (pick.picked.size === 0) part.append(el("div", "note-dialog-why failed", "Pick one."));
+  if (roles.size === 0) part.append(el("div", "note-dialog-why failed", "Pick one."));
   return part;
 }
 

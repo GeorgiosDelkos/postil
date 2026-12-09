@@ -3299,6 +3299,13 @@ fn a_review_runs_the_reviewers_its_request_picks() {
         "an agent not turned on: {body}"
     );
     assert!(body.contains("turn Other on in Settings"), "{body}");
+    // A model id is held to what the settings would save.
+    let (status, body) = review(serde_json::json!([{ "name": "Fake", "model": " x\n" }]));
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "a model the settings refuse: {body}"
+    );
 
     let (status, body) = review(serde_json::json!([{ "name": "Fake", "model": null }]));
     assert_eq!(status, StatusCode::OK, "{body}");

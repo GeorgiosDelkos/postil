@@ -6,6 +6,7 @@
 import {
   diffView,
   fillMarkdown,
+  keepPick,
   reviewButton,
   reviewPicker,
   summaryBox,
@@ -531,10 +532,10 @@ export function runDialog({
     // What the team recorded about the thread's prompt and changed paths; left out when
     // hippius-mem cannot run here.
     const remembered = memory.view(latest.id);
-    if (remembered?.length) {
+    if (remembered) {
       const cards = el("div", "run-cards");
       cards.append(...remembered);
-      parts.push(section(`Memory · ${remembered.length}`, cards));
+      parts.push(section("Memory", cards));
     }
     return parts;
   }
@@ -567,21 +568,18 @@ export function runDialog({
     }
     const reads = readsOnly(view, record);
     // A thread that only reads changed nothing to review (src/run.rs, `Runner::review`).
-    if (!view.review && !reads) {
+    if (!view.review && !reads && !view.analysis) {
       const choices = reviewerChoices();
       const candidates = reviewCandidates(choices.reviewers, choices.enabled);
-      if (pick.root !== view.id) {
-        pick.root = view.id;
-        pick.open = false;
-        pick.picked = new Set(candidates.filter((each) => each.picked).map((each) => each.key));
-      }
+      keepPick(pick, view.id, candidates, choices);
       const options = { candidates, pick, redraw: () => drawDetail() };
       end.append(
         reviewButton({
           ...options,
           reviewed: Boolean(review),
           busy: busyThread(view.id) !== "" || isLive(view),
-          start: (slots) => store.startReview(view.id, slots),
+          // Drawn again once it is asked, failed or not: the button disabled itself on click.
+          start: (slots) => store.startReview(view.id, slots).finally(() => drawDetail()),
         }),
       );
       if (pick.open) parts.push(reviewPicker(options));
@@ -621,18 +619,14 @@ export function runDialog({
     const work = record.pullRequestWork;
     const busy = isLive(store.byId(latest.id) ?? latest) || work?.kind === "opening";
     const pull = record.pullRequest;
-    end.append(pullRequestButton(root, record, busy), discardButton(root, busy));
     const apply = el("button", "button primary", "Apply");
     apply.type = "button";
     apply.title = "Write the thread's changes into your working tree, uncommitted";
     apply.disabled = busy;
-    apply.addEventListener("click", () => {
-      apply.disabled = true;
-      store.endThread(root.id, "apply").then((ended) => {
-        apply.disabled = ended;
-      });
-    });
-    end.append(apply);
+    // Both wait for the answer, so neither asks again, nor the other, while one is asked.
+    const discard = discardButton(root, busy, [apply]);
+    apply.addEventListener("click", () => endWith(root, "apply", [apply, discard]));
+    end.append(pullRequestButton(root, record, busy), discard, apply);
 
     line.append("Its work is on ", branch(), ", in a worktree of its own. ");
     if (pull?.state === "open") {
@@ -685,8 +679,18 @@ export function runDialog({
     return open;
   }
 
-  // Discard, on a second click: ends the thread and frees its worktree.
-  function discardButton(root, busy) {
+  // Ends thread `root` with `ending`, `buttons` off until the server answers; back on if the
+  // thread did not end.
+  function endWith(root, ending, buttons) {
+    for (const button of buttons) button.disabled = true;
+    store.endThread(root.id, ending).then((ended) => {
+      for (const button of buttons) button.disabled = ended;
+    });
+  }
+
+  // Discard, on a second click: ends the thread and frees its worktree. `others` are off with
+  // it while the ending is asked.
+  function discardButton(root, busy, others = []) {
     const discard = el("button", "button", "Discard");
     discard.type = "button";
     discard.title = "Drop the thread's changes and free its worktree";
@@ -698,12 +702,7 @@ export function runDialog({
       disarm: () => {
         discard.textContent = "Discard";
       },
-      act: () => {
-        discard.disabled = true;
-        store.endThread(root.id, "discard").then((ended) => {
-          discard.disabled = ended;
-        });
-      },
+      act: () => endWith(root, "discard", [discard, ...others]),
     });
     return discard;
   }
