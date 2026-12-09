@@ -622,7 +622,7 @@ enum ClaudeCredentialSource {
     Env,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct ClaudeCredentials {
     access_token: String,
     refresh_token: Option<String>,
@@ -632,11 +632,36 @@ struct ClaudeCredentials {
     source: ClaudeCredentialSource,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The tokens and the file they came from stay out of what `{:?}` writes: a failed
+/// assertion or a log line would print them whole.
+impl std::fmt::Debug for ClaudeCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClaudeCredentials")
+            .field("access_token", &"…")
+            .field("refresh_token", &self.refresh_token.as_ref().map(|_| "…"))
+            .field("expires_at_ms", &self.expires_at_ms)
+            .field("plan", &self.plan)
+            .field("source", &self.source)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
 struct ClaudeTokenRefresh {
     access_token: String,
     refresh_token: Option<String>,
     expires_at_ms: Option<u64>,
+}
+
+/// As for [`ClaudeCredentials`]: the tokens stay out of `{:?}`.
+impl std::fmt::Debug for ClaudeTokenRefresh {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClaudeTokenRefresh")
+            .field("access_token", &"…")
+            .field("refresh_token", &self.refresh_token.as_ref().map(|_| "…"))
+            .field("expires_at_ms", &self.expires_at_ms)
+            .finish()
+    }
 }
 
 fn probe_claude() -> QuotaReport {
@@ -1572,8 +1597,9 @@ fn parse_codex_quota(account: Option<&Value>, limits: Option<&Value>) -> QuotaRe
         }
     }
 
+    // Signed in (the account read named one), with no window to read: not a sign-out.
     if windows.is_empty() && credits.is_none() {
-        return QuotaReport::unavailable("Not signed in — run `codex` in a terminal to sign in");
+        return QuotaReport::unavailable("Codex reported no active quota windows");
     }
     QuotaReport {
         status: QuotaStatus::Ok,
@@ -1701,10 +1727,14 @@ fn probe_antigravity(search_path: &OsStr) -> QuotaReport {
 
 fn parse_antigravity_quota(stdout: &str, exit_ok: bool) -> QuotaReport {
     let Some(json) = extract_antigravity_json(stdout) else {
-        return if exit_ok {
+        // A failed run with no answer is signed out only when its words say so: a crash or a
+        // dropped connection keeps the last good numbers (docs/design.md, "Usage").
+        return if !exit_ok && says_signed_out(stdout) {
+            QuotaReport::unavailable("Not signed in — run `agy login` in a terminal")
+        } else if exit_ok {
             QuotaReport::error("unreadable reply from agy /usage")
         } else {
-            QuotaReport::unavailable("Not signed in — run `agy login` in a terminal")
+            QuotaReport::error("agy /usage failed without an answer")
         };
     };
 
@@ -1799,17 +1829,13 @@ fn antigravity_error_report(json: &Value) -> Option<QuotaReport> {
         .or_else(|| json.get("message").and_then(Value::as_str))
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    // A failure that says nothing: a failed call, which keeps the last good numbers.
     let Some(msg) = message else {
-        return Some(QuotaReport::unavailable(
-            "Not signed in — run `agy login` in a terminal",
-        ));
+        return Some(QuotaReport::error("agy /usage failed without saying why"));
     };
-    let lower = msg.to_ascii_lowercase();
-    let auth_issue = ["login", "sign in", "signed in", "auth", "credential"]
-        .iter()
-        .any(|needle| lower.contains(needle));
+    // `says_signed_out`, not any "auth": "OAuth server unavailable" is a failed call.
     let bounded = bounded_provider_text(msg);
-    Some(if auth_issue {
+    Some(if says_signed_out(msg) {
         QuotaReport::unavailable(bounded)
     } else {
         QuotaReport::error(bounded)
@@ -3598,6 +3624,27 @@ mod tests {
     }
 
     #[test]
+    fn claude_tokens_stay_out_of_debug() {
+        let refresh = ClaudeTokenRefresh {
+            access_token: "sk-ant-oat-secret".into(),
+            refresh_token: Some("sk-ant-ort-secret".into()),
+            expires_at_ms: Some(1),
+        };
+        let creds = ClaudeCredentials {
+            access_token: "sk-ant-oat-secret".into(),
+            refresh_token: Some("sk-ant-ort-secret".into()),
+            expires_at_ms: Some(1),
+            plan: Some("max".into()),
+            raw_json: serde_json::json!({ "claudeAiOauth": { "accessToken": "sk-ant-oat-secret" } }),
+            source: ClaudeCredentialSource::Env,
+        };
+        for written in [format!("{refresh:?}"), format!("{creds:?}")] {
+            assert!(!written.contains("secret"), "{written}");
+            assert!(written.contains("expires_at_ms: Some(1)"), "{written}");
+        }
+    }
+
+    #[test]
     fn codex_error_text_is_cut_to_the_bound() {
         let at_bound = "é".repeat(MAX_PROVIDER_TEXT_CHARS);
         let over = format!("{at_bound}x");
@@ -3636,6 +3683,14 @@ mod tests {
         let report = parse_codex_quota(Some(&signed_out), Some(&offline));
         assert_eq!(report.status, QuotaStatus::Unavailable, "{report:?}");
         assert!(report.message.unwrap().contains("codex login"));
+        // Signed in, with limits that name no window: no quota to read, and no sign-out said.
+        let empty = serde_json::json!({ "id": 3, "result": { "rateLimits": null } });
+        let report = parse_codex_quota(Some(&signed_in), Some(&empty));
+        assert_eq!(report.status, QuotaStatus::Unavailable, "{report:?}");
+        assert_eq!(
+            report.message.as_deref(),
+            Some("Codex reported no active quota windows")
+        );
         for billing in [None, Some(serde_json::json!({ "id": 2, "result": null }))] {
             let report = parse_grok_quota(billing.as_ref(), false);
             assert_eq!(report.status, QuotaStatus::Error, "{billing:?}");
@@ -4194,8 +4249,18 @@ mod tests {
         assert_eq!(server_err.status, QuotaStatus::Error);
         assert_eq!(server_err.message.as_deref(), Some("backend down"));
 
+        // A failed run that says nothing, or names a failed server, keeps the last numbers.
         let unreadable_fail = parse_antigravity_quota("", false);
-        assert_eq!(unreadable_fail.status, QuotaStatus::Unavailable);
+        assert_eq!(unreadable_fail.status, QuotaStatus::Error);
+        let signed_out_text = parse_antigravity_quota("Please log in with agy login\n", false);
+        assert_eq!(signed_out_text.status, QuotaStatus::Unavailable);
+        let silent = parse_antigravity_quota(r#"{"status":"ERROR"}"#, false);
+        assert_eq!(silent.status, QuotaStatus::Error, "{silent:?}");
+        let oauth_down = parse_antigravity_quota(
+            r#"{"status":"ERROR","message":"OAuth server unavailable"}"#,
+            false,
+        );
+        assert_eq!(oauth_down.status, QuotaStatus::Error, "{oauth_down:?}");
         let unreadable_ok = parse_antigravity_quota("not json", true);
         assert_eq!(unreadable_ok.status, QuotaStatus::Error);
 

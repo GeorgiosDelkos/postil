@@ -1531,8 +1531,11 @@ Settings, View > Usage, `Shift-Cmd-U`) — shows, per agent, the provider accoun
 combined Postil + local CLI session activity. The strip and the picker show one bar per agent,
 its tightest window (`wk 58%`), with the bars in one column; the popover lists every window.
 `GET /api/usage?scope=project|all&range=24h|7d|30d|all` answers it, and
-`POST /api/usage/refresh` probes quotas and rescans changed transcripts. The ranges roll back
-from now: the process has no time zone, so a calendar day is not offered.
+`POST /api/usage/refresh` probes quotas and rescans changed transcripts (a refresh while a
+scan runs has that scan go again when it ends). The ranges roll back from now: the process has
+no time zone, so a calendar day is not offered. A range holds the runs and sessions that
+started in it, each whole: a CLI session begun 25 hours ago is not in the 24h view, however
+much of it ran since.
 
 Postil's own usage lives in `~/.config/postil/usage.jsonl` (`src/usage/ledger.rs`): one JSON
 line per finished run, appended under `usage.lock`, with the agent, the model, the outcome,
@@ -1543,9 +1546,16 @@ thread with an in-memory `(modified, len)` stamp cache (a Grok session's on its 
 and `signals.json` too, which change apart from its usage; a transcript whose read failed
 partway, or a session file that is there but could not be read, is counted but not cached),
 skipping sessions started inside
-`~/.postil` so Postil runs are never counted twice. A Claude session's subagents
+`~/.postil` so Postil runs are never counted twice. A Claude transcript of 1 MiB or more keeps
+the state of its read at the end of its last whole line, with its device and inode, and a
+later scan reads on from there when it has grown (a session's transcript is only appended
+to); one replaced or cut shorter is read again whole. A line of 2 MiB or more (a tool call
+writing a large file) is not held: it is read as it streams for its kind, time, folder,
+request, model, usage and the kinds of its content's blocks. A Claude session's subagents
 (`<session>/subagents/*.jsonl`) count as more of that session, unless the session was read
-from its `cost-state` line, whose totals already hold them (with or without a cost). In a debug
+from its `cost-state` line, whose totals already hold them (with or without a cost): their
+tokens and tool calls add to its agent's and its model's totals, and a model row counts the
+session once however many of its subagents ran on that model. In a debug
 build a parser that panics ends the scan, and the next query starts another; the release build
 aborts on a panic (`panic = "abort"` in `Cargo.toml`), so there it ends the app. It is separate from the
 run logs, so deleting notes keeps the history, and it spans projects. Each line carries
