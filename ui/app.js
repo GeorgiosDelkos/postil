@@ -595,6 +595,9 @@ window.addEventListener("focus", () => {
   }, 400);
 });
 
+// The rail's inbox (inbox.js), made once the Runs view it reads from is.
+let inbox = null;
+
 const runsMain = runsView({
   viewEl: $("runs-view"),
   runs,
@@ -626,6 +629,7 @@ const runsMain = runsView({
   openWorkspace: () => hideRuns(),
   repoRoot: () => state.repo?.root ?? null,
   onError: showToast,
+  onListChange: () => inbox?.render(),
 });
 
 const reviewsMain = reviewsView({
@@ -753,14 +757,14 @@ function updateReviewsBadge() {
 // notes changed.
 function drawViews() {
   runsMain.render();
-  inbox.render();
+  inbox?.render();
   reviewsMain.render();
   updateRunsBadge();
   updateReviewsBadge();
   void hub.syncBadge();
 }
 
-const inbox = inboxView({
+inbox = inboxView({
   listEl: $("inbox"),
   summaryEl: $("inbox-summary"),
   data: () => (state.projectOpen ? runsMain.inboxData() : { pipelines: [], threads: [] }),

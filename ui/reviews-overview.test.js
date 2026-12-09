@@ -100,6 +100,8 @@ test("collectPrPipelines, collectReviewSummary, and filterReviews filter accurat
   assert.equal(summary.doneCount, 1);
   assert.equal(summary.resolvedCount, 1);
   assert.equal(summary.findingsCount, 1);
+  // A pull request's findings are not the agent reviews' (the Agent Reviews pill counts those).
+  assert.equal(summary.runFindingsCount, 0);
   assert.equal(summary.pendingPrCount, 1);
 
   const openOnly = filterReviews({

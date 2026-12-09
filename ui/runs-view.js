@@ -26,30 +26,22 @@ import {
 } from "./dom.js";
 import { laneLabel } from "./hub.js";
 import { shortPlace } from "./note-place.js";
-import { listDivider, loadListLayout, saveListLayout } from "./panes.js";
 import { keptQuestion } from "./question-form.js";
 import { reviewCandidates } from "./settings.js";
 import {
-  RUNS_PANE_DEFAULTS,
   checkState,
   checkTone,
-  checksOf,
   collectAttentionItems,
   collectRunThreads,
   collectSessionSummary,
-  dragRunsPane,
   filterRunsAndPipelines,
-  fitRunsPanes,
   isPipelineActive,
   pipelineStatusLabel,
   prNumberOf,
   pullWorkText,
-  resetRunsPane,
-  stepRunsPane,
 } from "./runs-overview.js";
 import {
   CHECK_MARKS,
-  CHECK_TITLES,
   CHECK_WORDS,
   elapsed,
   evidence,
@@ -76,8 +68,6 @@ import {
   threadKey,
   threadOf,
 } from "./status.js";
-
-const RUNS_LAYOUT_KEY = "postil.runs.layout";
 
 const STAGE_TO_STATUS_ICON = {
   completed: "resolved",
@@ -118,6 +108,8 @@ export function runsView({
   openWorkspace,
   repoRoot,
   onError,
+  // Called when what the inbox lists may have changed: a filter, the query, a selection.
+  onListChange = () => {},
 }) {
   const ui = {
     shown: false,
@@ -126,9 +118,7 @@ export function runsView({
     // `{ kind: "pipeline" | "run", id: string } | null`
     selected: null,
     streamed: [],
-    layout: loadListLayout(RUNS_LAYOUT_KEY, RUNS_PANE_DEFAULTS),
     dom: null,
-    listDigest: null,
     detailDigest: null,
     // The tab a run's detail shows, kept while it shows the same thread, and the reviewers
     // picked for its next review (dialog-parts.js, `reviewButton`).
@@ -152,38 +142,24 @@ export function runsView({
   function ensureShell() {
     if (ui.dom) return;
 
+    // One pane (Dusk): the filters, which the rail's inbox follows as this view's list, then
+    // what the inbox selected.
     const shell = el("div", "runs-shell");
-
-    // Left pane: session overview, filters, attention items, pipelines & threads list
-    const listPane = el("section", "pane runs-list-pane");
-    const listHeader = el("header", "pane-header");
-    listHeader.setAttribute("data-drag", "");
-    const listTitle = el("span", "hub-pane-title", "Runs");
-    const listMeta = el("span", "meta");
-    const refreshBtn = el("button", "icon-button");
-    refreshBtn.type = "button";
-    refreshBtn.title = "Refresh runs and pipelines";
-    refreshBtn.setAttribute("aria-label", "Refresh runs and pipelines");
-    refreshBtn.append(uiIcon("refresh"));
-    refreshBtn.addEventListener("click", () => {
-      void Promise.all([runs.sync(), pipelineGate.sync()]);
-    });
-    const listHeaderRight = el("div", "runs-header-right");
-    listHeaderRight.append(listMeta, refreshBtn);
-    listHeader.append(listTitle, listHeaderRight);
-
-    const summaryBar = el("div", "runs-summary-strip");
     const filterBar = el("div", "runs-filter-bar");
+    filterBar.setAttribute("data-drag", "");
     const filterTabs = el("div", "runs-filter-tabs");
+    filterTabs.setAttribute("role", "group");
+    filterTabs.setAttribute("aria-label", "Show in the inbox");
     const filterButtons = new Map();
     for (const item of FILTERS) {
-      const btn = el("button", "runs-filter-btn", item.label);
+      const btn = el("button", "runs-filter-btn");
       btn.type = "button";
       btn.dataset.filter = item.id;
+      // A space between, so the name reads "Live 1/3", not "Live1/3".
+      btn.append(el("span", "", item.label), " ", el("span", "runs-filter-count"));
       btn.addEventListener("click", () => {
         ui.filter = item.id;
         syncFilterButtons();
-        ui.listDigest = null;
         render();
       });
       filterButtons.set(item.id, btn);
@@ -196,26 +172,18 @@ export function runsView({
     searchInput.setAttribute("aria-label", "Filter runs and pipelines");
     searchInput.addEventListener("input", () => {
       ui.query = searchInput.value;
-      ui.listDigest = null;
       render();
     });
-    filterBar.append(filterTabs, searchInput);
-
-    const listBody = el("div", "runs-list-body");
-    listPane.append(listHeader, summaryBar, filterBar, listBody);
-
-    // Resizable divider
-    const divider = listDivider({
-      shell,
-      label: "Runs list width",
-      drag: (x, width) => (ui.layout = dragRunsPane(ui.layout, x, width)),
-      step: (delta, width) => (ui.layout = stepRunsPane(ui.layout, delta, width)),
-      reset: () => (ui.layout = resetRunsPane()),
-      apply: applyLayout,
-      save: () => saveListLayout(RUNS_LAYOUT_KEY, ui.layout),
+    const refreshBtn = el("button", "icon-button");
+    refreshBtn.type = "button";
+    refreshBtn.title = "Refresh runs and pipelines";
+    refreshBtn.setAttribute("aria-label", "Refresh runs and pipelines");
+    refreshBtn.append(uiIcon("refresh"));
+    refreshBtn.addEventListener("click", () => {
+      void Promise.all([runs.sync(), pipelineGate.sync()]);
     });
+    filterBar.append(filterTabs, searchInput, refreshBtn);
 
-    // Right pane: full session / run / pipeline detail
     const detailPane = el("section", "pane runs-detail-pane");
     const detailHeader = el("header", "pane-header runs-detail-header");
     detailHeader.setAttribute("data-drag", "");
@@ -223,24 +191,13 @@ export function runsView({
     const detailFooter = el("footer", "runs-detail-footer");
     detailFooter.hidden = true;
     // The box for a follow-up under the header, above what it follows (owner, 2026-12-09).
-    detailPane.append(detailHeader, detailFooter, detailBody);
+    detailPane.append(filterBar, detailHeader, detailFooter, detailBody);
 
-    shell.append(listPane, divider, detailPane);
+    shell.append(detailPane);
     viewEl.replaceChildren(shell);
 
-    ui.dom = {
-      shell,
-      listMeta,
-      summaryBar,
-      filterButtons,
-      searchInput,
-      listBody,
-      detailHeader,
-      detailBody,
-      detailFooter,
-    };
+    ui.dom = { shell, filterButtons, searchInput, detailHeader, detailBody, detailFooter };
     syncFilterButtons();
-    applyLayout();
   }
 
   function syncFilterButtons() {
@@ -251,25 +208,8 @@ export function runsView({
     }
   }
 
-  function applyLayout(knownWidth) {
-    if (!ui.dom) return;
-    const width =
-      knownWidth || ui.dom.shell.getBoundingClientRect().width || window.innerWidth - 20;
-    const fitted = fitRunsPanes(ui.layout, width);
-    ui.dom.shell.style.setProperty("--runs-list-width", `${fitted.list}px`);
-  }
-
-  let resizeRaf = 0;
-  window.addEventListener("resize", () => {
-    if (!ui.shown || resizeRaf) return;
-    resizeRaf = requestAnimationFrame(() => {
-      resizeRaf = 0;
-      if (ui.shown) applyLayout();
-    });
-  });
-
   // `maxRuns` bounds the runs read for it: the inbox, drawn in every view, reads no more than it
-  // lists, where the Runs list reads its `MAX_OVERVIEW_RUNS`.
+  // lists, where Runs reads its `MAX_OVERVIEW_RUNS`.
   function gatherData({ maxRuns } = {}) {
     const pipelines = pipelineGate.pipelines();
     const liveRuns = runs.liveRuns();
@@ -309,18 +249,20 @@ export function runsView({
   function render() {
     if (!ui.shown) return;
     ensureShell();
-    const { pipelines, liveRuns, knownViews, threads, attention, summary } = gatherData();
+    const { pipelines, liveRuns, knownViews, threads, summary } = gatherData();
     forgetGoneExtras(pipelines, threads);
+    // What the inbox lists, so the view never selects or counts a row it does not show.
+    const rows = listedThreads(pipelines, threads);
     const filtered = filterRunsAndPipelines({
       pipelines,
-      threads,
+      threads: rows,
       filter: ui.filter,
       query: ui.query,
     });
     ui.selected = resolveSelection(filtered.pipelines, filtered.threads, pipelines, threads);
 
-    // A card drawn again keeps the focus it had (Enter on it redraws the list).
-    keepFocus(viewEl, () => renderListPane(summary, attention, filtered));
+    renderFilterCounts(summary, rows, pipelines);
+    onListChange();
     keepFocus(viewEl, () => renderDetailPane(pipelines, threads, liveRuns, knownViews));
     syncClock(liveRuns.length > 0);
   }
@@ -356,138 +298,110 @@ export function runsView({
     }
   }
 
-  function renderListPane(summary, attention, filtered) {
-    const { listMeta, summaryBar, listBody } = ui.dom;
-    listMeta.textContent =
-      summary.liveCount > 0
-        ? `${summary.liveCount} live · ${summary.threadCount + summary.pipelineCount} total`
-        : `${summary.threadCount + summary.pipelineCount} total`;
-
-    const listDigest = JSON.stringify([
-      ui.filter,
-      ui.query,
-      ui.selected,
-      summary,
-      attention.map((a) => [a.key, a.kind, a.title ?? a.permission?.title ?? a.question?.message]),
-      filtered.pipelines.map((p) => [
-        p.id,
-        p.status,
-        p.lane,
-        p.number,
-        p.title,
-        (p.stages ?? []).map((s) => `${s.index}:${s.status}`),
-      ]),
-      filtered.threads.map((t) => [
-        t.id,
-        t.latest?.id,
-        t.latest?.status,
-        t.latest ? statusWord(t.latest) : t.problem,
-        t.live,
-        t.needsAttention,
-        t.followUpCount,
-        checksOf(t.latest),
-        (t.root?.notes ?? []).map((id) => {
-          const n = noteOf(id);
-          return n ? `${id}:${n.state?.kind ?? ""}:${shortPlace(n)}` : `${id}:deleted`;
-        }),
-      ]),
-    ]);
-    if (listDigest === ui.listDigest) return;
-    ui.listDigest = listDigest;
-
-    // Session overview stat strip
-    const stats = [
-      {
-        id: "live",
-        label: "Live",
-        value: `${summary.liveCount}/${summary.maxLive}`,
-        tone: summary.liveCount > 0 ? "busy" : "idle",
-      },
-      {
-        id: "attention",
-        label: "Needs you",
-        value: String(summary.attentionCount),
-        tone: summary.attentionCount > 0 ? "attention" : "idle",
-      },
-      {
-        id: "pipelines",
-        label: "Pipelines",
-        value: String(summary.pipelineCount),
-        tone: summary.activePipelineCount > 0 ? "accent" : "idle",
-      },
-      {
-        id: "all",
-        label: "Threads",
-        value: String(summary.threadCount),
-        tone: "idle",
-      },
-    ];
-    summaryBar.replaceChildren(
-      ...stats.map((stat) => {
-        const btn = el("button", `runs-stat tone-${stat.tone}`);
-        btn.type = "button";
-        btn.classList.toggle("active", ui.filter === stat.id);
-        btn.append(
-          el("span", "runs-stat-value", stat.value),
-          el("span", "runs-stat-label", stat.label),
-        );
-        btn.addEventListener("click", () => {
-          ui.filter = stat.id;
-          syncFilterButtons();
-          ui.listDigest = null;
-          render();
-        });
-        return btn;
-      }),
-    );
-
-    const children = [];
-
-    // Pinned Needs Attention items
-    if (attention.length > 0 && ui.filter !== "completed") {
-      children.push(
-        el("div", "runs-section-head tone-attention", `Needs you · ${attention.length}`),
-      );
-      for (const item of attention) {
-        children.push(renderAttentionCard(item));
-      }
+  // Each filter's count, as the Dusk board has them: what is live of the most that may be,
+  // what needs the engineer, the pipelines, and what is done.
+  // Each filter's count is the rows the inbox lists for it; Live counts the agents' slots.
+  function renderFilterCounts(summary, threads, pipelines) {
+    const rows = (filter) => {
+      const shown = filterRunsAndPipelines({ pipelines, threads, filter });
+      return shown.pipelines.length + shown.threads.length;
+    };
+    const count = (n) => (n > 0 ? String(n) : "");
+    const attention = rows("attention");
+    const counts = {
+      all: "",
+      live: `${summary.liveCount}/${summary.maxLive}`,
+      attention: count(attention),
+      pipelines: count(rows("pipelines")),
+      completed: count(rows("completed")),
+    };
+    for (const [id, btn] of ui.dom.filterButtons) {
+      btn.querySelector(".runs-filter-count").textContent = counts[id] ?? "";
+      btn.classList.toggle("tone-attention", id === "attention" && attention > 0);
     }
+  }
 
-    // Pipelines section
+  // The threads the inbox lists: a pipeline's row stands for the runs it made, but a run of
+  // one that waits on a permission or a question is listed too, as it needs the engineer.
+  function listedThreads(pipelines, threads) {
     const pipelineRunIds = new Set();
-    for (const p of pipelineGate.pipelines()) {
+    for (const p of pipelines) {
       pipelineRunIds.add(p.id);
-      for (const st of p.stages ?? []) {
-        if (st.runId) pipelineRunIds.add(st.runId);
-      }
-      for (const hid of p.historyRunIds ?? []) {
-        pipelineRunIds.add(hid);
-      }
+      for (const st of p.stages ?? []) if (st.runId) pipelineRunIds.add(st.runId);
+      for (const hid of p.historyRunIds ?? []) pipelineRunIds.add(hid);
     }
-    if (filtered.pipelines.length > 0) {
-      children.push(el("div", "runs-section-head", `Pipelines · ${filtered.pipelines.length}`));
-      for (const pipeline of filtered.pipelines) {
-        children.push(renderPipelineCard(pipeline));
-      }
-    }
+    return threads.filter((t) => t.needsAttention || !pipelineRunIds.has(t.id));
+  }
 
-    // Run threads section (exclude threads already represented in Pipelines)
-    const standaloneThreads = filtered.threads.filter((t) => !pipelineRunIds.has(t.id));
-    if (standaloneThreads.length > 0) {
-      children.push(el("div", "runs-section-head", `Run Threads · ${standaloneThreads.length}`));
-      for (const thread of standaloneThreads) {
-        children.push(renderThreadCard(thread));
-      }
-    }
+  /**
+   * What the rail's inbox lists: the pipelines and the run threads, leaving out those a
+   * pipeline ran (its row stands for them) unless one needs the engineer. While this view shows, its filter and query apply
+   * and the inbox marks the selected one.
+   */
+  function inboxData() {
+    // Hidden, the view reads only the newest runs for it (`INBOX_RUN_READS`).
+    const { pipelines, threads } = gatherData({ maxRuns: ui.shown ? undefined : INBOX_RUN_READS });
+    const standalone = listedThreads(pipelines, threads);
+    if (!ui.shown) return { pipelines, threads: standalone, selected: null, everything: false };
+    const filtered = filterRunsAndPipelines({
+      pipelines,
+      threads: standalone,
+      filter: ui.filter,
+      query: ui.query,
+    });
+    return { ...filtered, selected: ui.selected, everything: true };
+  }
 
-    if (children.length === 0) {
-      const empty = el("div", "runs-empty-list");
-      const msg =
-        ui.query.trim() || ui.filter !== "all"
-          ? "No runs or pipelines match this filter."
-          : "No runs in this repository yet. Send margin notes from Code or launch a lane from Hub.";
-      empty.append(el("p", "empty", msg));
-      if (!ui.query.trim() && ui.filter === "all") {
+  // A permission the selected run waits on, with its answers.
+  function renderPermissionCard(run, permission) {
+    const card = el("div", "permission open runs-attention-card");
+    card.append(
+      el("div", "permission-label", `Permission · ${run.id} · ${run.agent}`),
+      el("div", "permission-title", permission.title),
+    );
+    const keys = permissionKeys(permission.options);
+    const buttons = el("div", "permission-actions");
+    for (const option of permission.options) {
+      const primary = option.kind === "allow_once";
+      const btn = el("button", primary ? "button primary" : "button");
+      btn.type = "button";
+      btn.dataset.focusKey = `perm:detail:${run.id}:${permission.request}:${option.id}`;
+      btn.append(option.name);
+      const key = keyFor(keys, option.id);
+      if (key) btn.append(el("kbd", "", key));
+      btn.addEventListener("click", () => {
+        void runs.answer(run.id, permission.request, option.id);
+      });
+      buttons.append(btn);
+    }
+    card.append(buttons);
+    return card;
+  }
+
+  // ---- Right Pane: Detail & Handling ---------------------------------------------------------
+
+  function renderDetailPane(pipelines, threads, liveRuns, knownViews) {
+    const { detailHeader, detailBody, detailFooter } = ui.dom;
+
+    if (!ui.selected) {
+      const none = pipelines.length === 0 && threads.length === 0;
+      const emptySig = none ? "none" : "empty";
+      if (ui.detailDigest === emptySig) return;
+      ui.detailDigest = emptySig;
+      ui.streamed = [];
+      detailHeader.replaceChildren(el("span", "hub-pane-title", "Session Overview"));
+      detailFooter.hidden = true;
+      ui.followBox = null;
+      detailFooter.replaceChildren();
+      const empty = el("div", "runs-detail-empty");
+      if (none) {
+        empty.append(
+          el(
+            "p",
+            "",
+            "No runs in this repository yet. Send margin notes from Code or launch a lane from the Hub.",
+          ),
+        );
         const actions = el("div", "runs-empty-actions");
         const toCode = el("button", "button", "Go to Files");
         toCode.type = "button";
@@ -497,201 +411,10 @@ export function runsView({
         toHub.addEventListener("click", openHub);
         actions.append(toCode, toHub);
         empty.append(actions);
+      } else {
+        empty.append(el("p", "", "Select a run or pipeline in the inbox."));
       }
-      children.push(empty);
-    }
-
-    listBody.replaceChildren(...children);
-  }
-
-  // `where` tells the card on the list from the one in the detail, for the focus keys.
-  function renderAttentionCard(item, where = "list") {
-    if (item.kind === "permission") {
-      const card = el("div", "permission open runs-attention-card");
-      card.append(
-        el("div", "permission-label", `Permission · ${item.run.id} · ${item.run.agent}`),
-        el("div", "permission-title", item.permission.title),
-      );
-      const keys = permissionKeys(item.permission.options);
-      const buttons = el("div", "permission-actions");
-      for (const option of item.permission.options) {
-        const primary = option.kind === "allow_once";
-        const btn = el("button", primary ? "button primary" : "button");
-        btn.type = "button";
-        btn.dataset.focusKey = `perm:${where}:${item.run.id}:${item.permission.request}:${option.id}`;
-        btn.append(option.name);
-        const key = keyFor(keys, option.id);
-        if (key) btn.append(el("kbd", "", key));
-        btn.addEventListener("click", (event) => {
-          event.stopPropagation();
-          void runs.answer(item.run.id, item.permission.request, option.id);
-        });
-        buttons.append(btn);
-      }
-      card.append(buttons);
-      card.addEventListener("click", () =>
-        selectItem("run", runs.liveThread(item.run.id) ?? item.run.id),
-      );
-      return card;
-    }
-
-    if (item.kind === "gate") {
-      const btn = el("button", "run-card needs runs-attention-btn");
-      btn.type = "button";
-      btn.append(
-        statusIcon("needs"),
-        el("span", "hub-lane-chip lane-hard", "Plan Gate"),
-        el("span", "run-card-text", item.title),
-        el("span", "run-chevron", "›"),
-      );
-      btn.addEventListener("click", () => selectItem("pipeline", item.pipelineId));
-      return btn;
-    }
-
-    const btn = el("button", "run-card needs runs-attention-btn");
-    btn.type = "button";
-    btn.append(statusIcon("needs"));
-    const logo = agentLogoIcon(item.run.agent);
-    if (logo) btn.append(logo);
-    btn.append(
-      el("span", "run-card-text", `${item.run.agent} asks: ${item.question.message}`),
-      el("span", "run-id", item.run.id),
-      el("span", "run-chevron", "›"),
-    );
-    btn.addEventListener("click", () =>
-      selectItem("run", runs.liveThread(item.run.id) ?? item.run.id),
-    );
-    return btn;
-  }
-
-  function renderPipelineCard(pipeline) {
-    const selected = ui.selected?.kind === "pipeline" && ui.selected.id === pipeline.id;
-    const card = el("button", `runs-card runs-pipeline-card${selected ? " selected" : ""}`);
-    card.type = "button";
-    card.dataset.focusKey = `card:pipeline:${pipeline.id}`;
-    if (pipeline.status === "running") card.classList.add("is-live");
-    if (pipeline.status === "awaitingGate") card.classList.add("is-gate");
-
-    const top = el("div", "runs-card-top");
-    const kindWord =
-      pipeline.kind === "pullRequest" ? `PR #${pipeline.number}` : `Issue #${pipeline.number}`;
-    // Laid out as a thread card's top: what it is on the left, its status on the right.
-    const idWrap = el("span", "runs-card-id-group");
-    idWrap.append(
-      el("span", `hub-lane-chip lane-${pipeline.lane}`, `${laneLabel(pipeline.lane)}`),
-      el("span", "runs-card-kind", kindWord),
-    );
-    const right = el("span", "runs-card-right");
-    right.append(
-      el("span", `pipeline-status status-${pipeline.status}`, pipelineStatusLabel(pipeline.status)),
-    );
-    top.append(idWrap, right);
-
-    // One line, so every pipeline card is the same height; the whole title is its tooltip.
-    const title = el("div", "runs-card-title", pipeline.title);
-    title.title = pipeline.title;
-
-    const stages = el("div", "runs-mini-stages");
-    for (const stage of pipeline.stages ?? []) {
-      const dot = el("span", `runs-mini-stage stage-${stage.status}`);
-      dot.title = `${stage.index + 1}. ${stage.label} (${stage.agent}${stage.model ? ` · ${stage.model}` : ""})`;
-      dot.append(
-        statusIcon(STAGE_TO_STATUS_ICON[stage.status] ?? "pending"),
-        el("span", "runs-mini-stage-label", stage.label),
-      );
-      stages.append(dot);
-    }
-
-    card.append(top, title, stages);
-    card.addEventListener("click", () => selectItem("pipeline", pipeline.id));
-    return card;
-  }
-
-  function renderThreadCard(entry) {
-    const selected = ui.selected?.kind === "run" && ui.selected.id === entry.id;
-    const card = el("button", `runs-card runs-thread-card${selected ? " selected" : ""}`);
-    card.type = "button";
-    card.dataset.focusKey = `card:run:${entry.id}`;
-    if (entry.live) card.classList.add("is-live");
-    if (entry.needsAttention) card.classList.add("is-gate");
-
-    if (!entry.root) {
-      card.disabled = true;
-      card.append(
-        el("div", "runs-card-top", ""),
-        el("div", "runs-card-title", `${entry.id} — ${entry.problem ?? "Loading…"}`),
-      );
-      return card;
-    }
-
-    const { root, latest } = entry;
-    const top = el("div", "runs-card-top");
-    const idWrap = el("span", "runs-card-id-group");
-    idWrap.append(statusIcon(iconKind(latest)), el("span", "run-id", root.id));
-    if (entry.followUpCount > 0) {
-      idWrap.append(el("span", "runs-followup-badge", `+${entry.followUpCount}`));
-    }
-    const logo = agentLogoIcon(root.agent);
-    if (logo) idWrap.append(logo);
-    idWrap.append(el("span", "runs-card-agent", root.agent));
-
-    const right = el("span", "runs-card-right");
-    const checks = checksOf(latest);
-    if (checks) {
-      const mark = el("span", `run-evidence tool-state ${checks}`, CHECK_MARKS[checks]);
-      mark.title = CHECK_TITLES[checks];
-      right.append(mark);
-    }
-    right.append(
-      el("span", `run-entry-status tone-${statusLine(latest).tone}`, statusWord(latest)),
-    );
-    top.append(idWrap, right);
-
-    const noteSummary = root.notes?.length
-      ? root.notes
-          .map((id) => {
-            const note = noteOf(id);
-            return note ? `${id} (${shortPlace(note)})` : id;
-          })
-          .join(" · ")
-      : "Standalone session";
-    const sub = el("div", "runs-card-sub", noteSummary);
-
-    card.append(top, sub);
-    card.addEventListener("click", () => selectItem("run", entry.id));
-    return card;
-  }
-
-  function selectItem(kind, id) {
-    // Chosen by the engineer: a run the cache let go is read again (run-store.js, `want`).
-    if (kind === "run") runs.want(id);
-    ui.selected = { kind, id };
-    ui.listDigest = null;
-    ui.detailDigest = null;
-    render();
-  }
-
-  // ---- Right Pane: Detail & Handling ---------------------------------------------------------
-
-  function renderDetailPane(pipelines, threads, liveRuns, knownViews) {
-    const { detailHeader, detailBody, detailFooter } = ui.dom;
-
-    if (!ui.selected) {
-      const emptySig = "empty";
-      if (ui.detailDigest === emptySig) return;
-      ui.detailDigest = emptySig;
-      ui.streamed = [];
-      detailHeader.replaceChildren(el("span", "hub-pane-title", "Session Overview"));
-      detailFooter.hidden = true;
-      ui.followBox = null;
-      detailFooter.replaceChildren();
-      detailBody.replaceChildren(
-        el(
-          "div",
-          "runs-detail-empty",
-          "Select a pipeline or run thread on the left to inspect its progress, diffs, and actions.",
-        ),
-      );
+      detailBody.replaceChildren(empty);
       return;
     }
 
@@ -1222,9 +945,7 @@ export function runsView({
       const items = foldRun(live.entries).items;
       const perm = openPermission(items);
       if (perm) {
-        sections.push(
-          renderAttentionCard({ kind: "permission", run: live, permission: perm }, "detail"),
-        );
+        sections.push(renderPermissionCard(live, perm));
       }
       ui.asking = keptQuestion(ui.asking, live, runs.answerQuestion);
       if (ui.asking) {
@@ -2102,10 +1823,8 @@ export function runsView({
       ui.shown = true;
       viewEl.hidden = false;
       document.body.classList.add("runs-mode");
-      ui.listDigest = null;
       ui.detailDigest = null;
       ensureShell();
-      applyLayout();
       render();
     },
     hide() {
@@ -2113,13 +1832,10 @@ export function runsView({
       viewEl.hidden = true;
       document.body.classList.remove("runs-mode");
       syncClock(false);
+      onListChange();
     },
     isShown: () => ui.shown,
-    // What the rail's inbox lists (inbox.js): the pipelines and the run threads, as the list.
-    inboxData() {
-      const { pipelines, threads } = gatherData({ maxRuns: INBOX_RUN_READS });
-      return { pipelines, threads };
-    },
+    inboxData,
     // Selects a run or pipeline the inbox opened; `show` draws it.
     select({ kind, id }) {
       if (kind === "run") runs.want(id);
@@ -2129,7 +1845,6 @@ export function runsView({
       if (ui.dom) ui.dom.searchInput.value = "";
       syncFilterButtons();
       ui.selected = { kind, id };
-      ui.listDigest = null;
       ui.detailDigest = null;
       render();
     },
@@ -2141,7 +1856,6 @@ export function runsView({
       // A run the cache let go holds a draft too: read again, as a click on it would.
       if (holder.kind === "run") runs.want(holder.id);
       ui.selected = holder;
-      ui.listDigest = null;
       ui.detailDigest = null;
       if (ui.shown) render();
     },
@@ -2149,14 +1863,12 @@ export function runsView({
     badgeState,
     selectPipeline(id) {
       ui.selected = { kind: "pipeline", id };
-      ui.listDigest = null;
       ui.detailDigest = null;
       if (ui.shown) render();
     },
     selectRun(id) {
       runs.want(id);
       ui.selected = { kind: "run", id };
-      ui.listDigest = null;
       ui.detailDigest = null;
       if (ui.shown) render();
     },

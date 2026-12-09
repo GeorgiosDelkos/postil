@@ -7,6 +7,7 @@ import { asCloseButton, composingGate, el } from "./dom.js";
 import {
   SCAN_POLL_MS,
   THEMES,
+  agentActionsRow,
   agentListRow,
   agentSlotControl,
   controlButton,
@@ -355,6 +356,17 @@ export function wizardDialog(
         }),
       );
     }
+    list.append(
+      agentActionsRow({
+        addKey: "wizard-agent-add",
+        onAdd: () => openForm({ previous: null, name: "", command: "" }),
+        addDisabled: ui.saving || ui.form !== null,
+        rescanKey: "wizard-rescan",
+        onRescan: rescanAgents,
+        scanning: ui.scanning,
+        rescanDisabled: ui.scanning || ui.saving,
+      }),
+    );
     parts.push(list);
 
     const anyFound = rows.some((agent) => agent.found || !agent.builtIn);
@@ -390,33 +402,26 @@ export function wizardDialog(
       );
     }
 
-    const actions = el("div", "settings-actions");
-    const add = controlButton("Add agent…", "wizard-agent-add", () => {
-      openForm({ previous: null, name: "", command: "" });
-    });
-    add.disabled = ui.saving || ui.form !== null;
-    const rescan = controlButton("Rescan", "wizard-rescan", async () => {
-      const session = ui.session;
-      ui.scanning = true;
-      render();
-      try {
-        const view = await fetchSettingsJson("api/agents/rescan", { method: "POST" });
-        // A reply after the dialog closed or opened again belongs to no one on screen.
-        if (session !== ui.session) return;
-        // The rescan forgot every agent's models too: they are asked for again.
-        models.reset();
-        ingestView(view, { session });
-      } catch (error) {
-        if (session !== ui.session) return;
-        ui.scanning = false;
-        fail(error, session);
-      }
-    });
-    rescan.disabled = ui.scanning || ui.saving;
-    if (ui.scanning) actions.append(el("span", "settings-hint", "Looking for installed agents…"));
-    actions.append(add, rescan);
-    parts.push(actions);
     return parts;
+  }
+
+  // One scan at a time; a reply after the dialog closed or opened again is dropped.
+  async function rescanAgents() {
+    const session = ui.session;
+    ui.scanning = true;
+    render();
+    try {
+      const view = await fetchSettingsJson("api/agents/rescan", { method: "POST" });
+      // A reply after the dialog closed or opened again belongs to no one on screen.
+      if (session !== ui.session) return;
+      // The rescan forgot every agent's models too: they are asked for again.
+      models.reset();
+      ingestView(view, { session });
+    } catch (error) {
+      if (session !== ui.session) return;
+      ui.scanning = false;
+      fail(error, session);
+    }
   }
 
   function openForm(form) {

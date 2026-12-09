@@ -499,6 +499,31 @@ export function reviewerControls(
   return control;
 }
 
+// The agents card's last row, as "+ Add reviewer" ends the reviewers' card (owner,
+// 2026-12-09): "+ Add agent…" under the status marks, Rescan under the switches, and while a
+// scan runs, a line saying so between them. Settings and the setup wizard draw it alike.
+export function agentActionsRow({
+  addKey,
+  onAdd,
+  addDisabled,
+  rescanKey,
+  onRescan,
+  scanning,
+  rescanDisabled = scanning,
+}) {
+  const row = el("div", "agent-row agent-actions");
+  const add = controlButton("", addKey, onAdd, "slot-add");
+  add.setAttribute("aria-label", "Add agent…");
+  add.append(el("span", "slot-lead", "+"), el("span", "", "Add agent…"));
+  add.disabled = addDisabled;
+  const rescan = controlButton("Rescan", rescanKey, onRescan, "button agent-rescan");
+  rescan.disabled = rescanDisabled;
+  row.append(add);
+  if (scanning) row.append(el("span", "settings-hint", "Looking for installed agents…"));
+  row.append(rescan);
+  return row;
+}
+
 // The last row of the reviewers' card: "+ Add reviewer", which opens `menu` under itself on
 // the `enabled` agents, each with its logo; `onAdd` gets the one chosen. With no agent turned
 // on it is disabled, and its tooltip says why.

@@ -1,24 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  RUNS_PANE_DEFAULTS,
-  RUNS_PANE_LIMITS,
   checkState,
   checkTone,
   checksOf,
   collectAttentionItems,
   collectRunThreads,
   collectSessionSummary,
-  dragRunsPane,
   filterRunsAndPipelines,
-  fitRunsPanes,
   isFailingCheck,
   isPassingCheck,
   pipelineStatusLabel,
   prNumberOf,
   pullWorkText,
-  resetRunsPane,
-  stepRunsPane,
 } from "./runs-overview.js";
 
 const makeRun = (id, overrides = {}) => ({
@@ -41,20 +35,6 @@ const makePipeline = (id, overrides = {}) => ({
     { index: 0, kind: "implement", label: "Implementer", agent: "Claude", status: "running" },
   ],
   ...overrides,
-});
-
-test("fitRunsPanes clamps list width and preserves minimum detail width", () => {
-  assert.deepEqual(fitRunsPanes({ list: 100 }, 1200), { list: RUNS_PANE_LIMITS.list[0] });
-  assert.deepEqual(fitRunsPanes({ list: 900 }, 1200), { list: RUNS_PANE_LIMITS.list[1] });
-  assert.deepEqual(fitRunsPanes({ list: 480 }, 760), { list: 330 });
-  assert.deepEqual(resetRunsPane(), RUNS_PANE_DEFAULTS);
-});
-
-test("dragRunsPane and stepRunsPane move within bounds", () => {
-  const dragged = dragRunsPane({ list: 348 }, 405, 1200);
-  assert.equal(dragged.list, 400);
-  const stepped = stepRunsPane(dragged, -32, 1200);
-  assert.equal(stepped.list, 368);
 });
 
 test("collectAttentionItems extracts awaitingGate pipelines, open permissions, and open questions", () => {

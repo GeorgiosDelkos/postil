@@ -257,7 +257,7 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `src/acp.rs` | The ACP client: starting an agent, opening a session, sending prompts and passing on what it reports, over `wire.rs` and `connection.rs`. |
 | `src/testing.rs` | Test helpers: temporary folders and named pipes. |
 | `ui/hub.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), and the repositories, the ranked queue and the inspector with its lane picker. |
-| `ui/runs-overview.js`, `ui/runs-view.js`, `ui/plan-gate.js` | The Runs view: its rules (tested with `node --test`), its two panes, and the pipelines store it and the Reviews view share. |
+| `ui/runs-overview.js`, `ui/runs-view.js`, `ui/plan-gate.js` | The Runs view: its rules (tested with `node --test`), its one pane (the filters the rail's inbox follows as the list, and the detail of what it selected), and the pipelines store it and the Reviews view share. |
 | `ui/reviews-overview.js`, `ui/reviews-view.js` | The Reviews view: its rules (tested with `node --test`), and its two panes, the second of which submits a pull request review. |
 | `ui/run-store.js`, `ui/run-tab.js`, `ui/run-dialog.js` | Reading the runs and following the live ones; the tray's Run tab; a run's dialog. |
 | `ui/inbox.js` | The rail's inbox: the runs and pipelines as Needs you, Working and Done, and its summary under the file list. |
@@ -1038,7 +1038,7 @@ Three things end a thread, each one of the engineer's clicks:
   navigates away. Not supported: a fork (pushing to one remote and opening the pull request
   on another); with several remotes and no default set, gh refuses rather than guessing.
 - **A pull request's later actions** (built, `src/run/pull.rs`). Once a thread has an open
-  pull request, its row in the Runs view offers these, each refused (400) while other pull
+  pull request, its detail in the Runs view offers these, each refused (400) while other pull
   request work on the thread is under way, and for a pull request that is not open:
   - **Push** sends the commits made since the last push to the pull request's head branch,
     under the thread's lock, as Open does. It refuses a branch outside `postil/`, and a head
@@ -1313,6 +1313,11 @@ engineer monitors, ranked by priority, each with the lane its work would take
 (`src/lane.rs`). Autopilot (`src/autopilot.rs`) can start that work by itself, under rules the
 engineer turns on one by one.
 
+- **The Hub's page** is the queue and, beside it, the inspector (`ui/hub-view.js`). The
+  queue's head holds the title with Autopilot, Sync and New Issue; the monitored repositories
+  as chips (a checkbox selects one, its name opens it in Code, its cross stops monitoring it),
+  up to three recent projects to add, Add repository and team memory's state; then the
+  kind, the filter and the priority.
 - **What is monitored** is `<config dir>/hub.json`: each repository's path and whether it is
   selected. Only a selected repository has its items listed and is synced on the interval; an
   unselected one shows its counts and is synced only by Sync all. Creating an issue from the
@@ -1596,7 +1601,9 @@ engineer turns on one by one.
 ### Settings
 
 `~/.config/postil/settings.json` (`src/settings.rs`), edited in the settings dialog: the Settings
-button at the foot of the rail, `Cmd-,`, or Postil > Settings. Every change saves at once. The
+button at the foot of the rail, `Cmd-,`, or Postil > Settings. The dialog lists its sections
+on the left (Appearance, Startup, Agents, Model tiers, Lanes & Hub, Autopilot, Team memory); a
+click scrolls to one, and the list marks the one scrolled to. Every change saves at once. The
 settings are the theme (system, light, dark), the code font size (11 to 20 px; the line
 height keeps the 22:13 proportion), the tab width (2, 4, 8), whether a start without a folder
 reopens the last project, the agents above, and whether agents get team memory

@@ -142,14 +142,15 @@ export function reviewsView({
     listHeaderRight.append(listMeta, sendOpenBtn);
     listHeader.append(listTitle, listHeaderRight);
 
-    const summaryBar = el("div", "runs-summary-strip");
     const filterBar = el("div", "runs-filter-bar");
 
     const catTabs = el("div", "runs-filter-tabs");
     const catButtons = new Map();
     for (const item of CATEGORIES) {
-      const btn = el("button", "runs-filter-btn", item.label);
+      const btn = el("button", "runs-filter-btn");
       btn.type = "button";
+      // A space between, so the name reads "Live 1/3", not "Live1/3".
+      btn.append(el("span", "", item.label), " ", el("span", "runs-filter-count"));
       btn.addEventListener("click", () => {
         ui.category = item.id;
         syncFilterControls();
@@ -163,8 +164,10 @@ export function reviewsView({
     const noteStatusTabs = el("div", "runs-filter-tabs reviews-sub-tabs");
     const noteFilterButtons = new Map();
     for (const item of NOTE_FILTERS) {
-      const btn = el("button", "runs-filter-btn", item.label);
+      const btn = el("button", "runs-filter-btn");
       btn.type = "button";
+      // A space between, so the name reads "Live 1/3", not "Live1/3".
+      btn.append(el("span", "", item.label), " ", el("span", "runs-filter-count"));
       btn.addEventListener("click", () => {
         ui.noteFilter = item.id;
         syncFilterControls();
@@ -188,7 +191,7 @@ export function reviewsView({
     filterBar.append(catTabs, noteStatusTabs, searchInput);
 
     const listBody = el("div", "runs-list-body");
-    listPane.append(listHeader, summaryBar, filterBar, listBody);
+    listPane.append(listHeader, filterBar, listBody);
 
     // Resizable divider
     const divider = listDivider({
@@ -215,7 +218,6 @@ export function reviewsView({
       shell,
       listMeta,
       sendOpenBtn,
-      summaryBar,
       catButtons,
       noteStatusTabs,
       noteFilterButtons,
@@ -378,7 +380,7 @@ export function reviewsView({
   }
 
   function renderListPane(data, filtered) {
-    const { listMeta, sendOpenBtn, summaryBar, listBody } = ui.dom;
+    const { listMeta, sendOpenBtn, catButtons, noteFilterButtons, listBody } = ui.dom;
     const { summary, cards } = data;
     const sendableOpen = data.notes.filter(waitsToSend).length;
     sendOpenBtn.hidden = !(state.projectOpen && sendableOpen > 0 && !runs.full());
@@ -409,65 +411,21 @@ export function reviewsView({
     if (listDigest === ui.listDigest) return;
     ui.listDigest = listDigest;
 
-    // Summary stats
-    const stats = [
-      {
-        label: "Open",
-        value: String(summary.openCount),
-        tone: summary.openCount > 0 ? "accent" : "idle",
-        active: ui.category === "notes" && ui.noteFilter === "open",
-        onClick: () => {
-          ui.category = "notes";
-          ui.noteFilter = "open";
-        },
-      },
-      {
-        label: "In Run",
-        value: String(summary.inRunCount),
-        tone: summary.inRunCount > 0 ? "busy" : "idle",
-        active: ui.category === "notes" && ui.noteFilter === "inRun",
-        onClick: () => {
-          ui.category = "notes";
-          ui.noteFilter = "inRun";
-        },
-      },
-      {
-        label: "Findings",
-        value: String(summary.findingsCount),
-        tone: summary.findingsCount > 0 ? "attention" : "idle",
-        active: ui.category === "agent",
-        onClick: () => {
-          ui.category = "agent";
-        },
-      },
-      {
-        label: "PR Reviews",
-        value: String(summary.prCount),
-        tone: summary.pendingPrCount > 0 ? "accent" : "idle",
-        active: ui.category === "prs",
-        onClick: () => {
-          ui.category = "prs";
-        },
-      },
-    ];
-    summaryBar.replaceChildren(
-      ...stats.map((stat) => {
-        const btn = el("button", `runs-stat tone-${stat.tone}`);
-        btn.type = "button";
-        btn.classList.toggle("active", stat.active);
-        btn.append(
-          el("span", "runs-stat-value", stat.value),
-          el("span", "runs-stat-label", stat.label),
-        );
-        btn.addEventListener("click", () => {
-          stat.onClick();
-          syncFilterControls();
-          ui.listDigest = null;
-          render();
-        });
-        return btn;
-      }),
-    );
+    // What each filter holds, on its pill (as Runs counts its filters).
+    const count = (n) => (n > 0 ? String(n) : "");
+    const catCounts = {
+      notes: count(summary.totalNotes),
+      agent: count(summary.runFindingsCount),
+      prs: count(summary.prCount),
+    };
+    for (const [id, btn] of catButtons) {
+      btn.querySelector(".runs-filter-count").textContent = catCounts[id] ?? "";
+      btn.classList.toggle("tone-attention", id === "prs" && summary.pendingPrCount > 0);
+    }
+    const noteCounts = { open: count(summary.openCount), inRun: count(summary.inRunCount) };
+    for (const [id, btn] of noteFilterButtons) {
+      btn.querySelector(".runs-filter-count").textContent = noteCounts[id] ?? "";
+    }
 
     const children = [];
 

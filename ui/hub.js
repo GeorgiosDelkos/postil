@@ -219,62 +219,47 @@ function repoPathOf(key) {
   return key.split("::").slice(0, -2).join("::");
 }
 
-// Resizable pane widths for the 3-pane Hub shell (Monitored Repos, Priority Queue, Inspector).
-// Kept pure here so `node --test` tests them alongside `ui/panes.js`.
-export const HUB_PANE_DEFAULTS = { repos: 248, inspector: 520 };
-export const HUB_PANE_LIMITS = { repos: [180, 480], inspector: [320, 1280] };
-export const HUB_QUEUE_MIN = 260;
-export const HUB_DIVIDER_GAPS = 20;
+// The Hub's resizable pane: the inspector, right of the queue, which takes the rest. The
+// repositories are chips in the queue's header. Kept pure here so `node --test` tests them
+// alongside `ui/panes.js`.
+export const HUB_PANE_DEFAULTS = { inspector: 520 };
+export const HUB_PANE_LIMITS = { inspector: [320, 1280] };
+export const HUB_QUEUE_MIN = 480;
+// The one gap between the queue and the inspector, where the divider sits.
+export const HUB_DIVIDER_GAP = 10;
 
 const clamp = (value, [min, max]) => Math.min(Math.max(value, min), max);
 const within = (value, min, max) => Math.max(Math.min(value, max), min);
 
-// Fits the left repos pane and right inspector pane into `shellWidth` px while keeping at least
-// `HUB_QUEUE_MIN` px for the center queue. The inspector gives way first, then the repos pane.
+// Fits the inspector into `shellWidth` px while keeping at least `HUB_QUEUE_MIN` px for the
+// queue: the inspector gives way, down to its least width.
 export function fitHubPanes(layout, shellWidth, limits = HUB_PANE_LIMITS) {
-  let repos = clamp(layout.repos, limits.repos);
   let inspector = clamp(layout.inspector, limits.inspector);
-  if (!Number.isFinite(shellWidth) || shellWidth <= 0) return { repos, inspector };
-  let excess = repos + inspector + HUB_QUEUE_MIN + HUB_DIVIDER_GAPS - shellWidth;
-  const give = (current, min) => {
-    const given = Math.max(0, Math.min(excess, current - min));
-    excess -= given;
-    return current - given;
-  };
-  inspector = give(inspector, limits.inspector[0]);
-  repos = give(repos, limits.repos[0]);
-  return { repos, inspector };
+  if (!Number.isFinite(shellWidth) || shellWidth <= 0) return { inspector };
+  const room = shellWidth - HUB_QUEUE_MIN - HUB_DIVIDER_GAP;
+  inspector = Math.max(limits.inspector[0], Math.min(inspector, room));
+  return { inspector };
 }
 
-function widestHubPanes(layout, shellWidth, limits = HUB_PANE_LIMITS) {
+function movedHubPane(layout, value, shellWidth, limits = HUB_PANE_LIMITS) {
+  const room = shellWidth - HUB_QUEUE_MIN - HUB_DIVIDER_GAP;
+  const max = Math.min(limits.inspector[1], room);
+  return { ...layout, inspector: within(Math.round(value), limits.inspector[0], max) };
+}
+
+// The Hub layout when the inspector's divider is dragged to `relX` (pointer X relative to
+// `.hub-shell`'s left edge) inside a shell `shellWidth` px wide.
+export function dragHubPane(layout, relX, shellWidth, limits = HUB_PANE_LIMITS) {
+  return movedHubPane(layout, shellWidth - relX - HUB_DIVIDER_GAP / 2, shellWidth, limits);
+}
+
+// Moves the focused divider by `delta` px (ArrowRight positive, which narrows the inspector).
+export function stepHubPane(layout, delta, shellWidth, limits = HUB_PANE_LIMITS) {
   const drawn = fitHubPanes(layout, shellWidth, limits);
-  const room = shellWidth - HUB_QUEUE_MIN - HUB_DIVIDER_GAPS;
-  return {
-    repos: Math.min(limits.repos[1], room - limits.inspector[0]),
-    inspector: Math.min(limits.inspector[1], room - drawn.repos),
-  };
+  return movedHubPane(layout, drawn.inspector - delta, shellWidth, limits);
 }
 
-function movedHubPane(layout, divider, value, shellWidth, limits = HUB_PANE_LIMITS) {
-  const max = widestHubPanes(layout, shellWidth, limits)[divider];
-  return { ...layout, [divider]: within(Math.round(value), limits[divider][0], max) };
-}
-
-// Computes the updated Hub layout when `divider` ("repos" | "inspector") is dragged to `relX`
-// (pointer X relative to `.hub-shell`'s left edge) inside a shell `shellWidth` px wide.
-export function dragHubPane(layout, divider, relX, shellWidth, limits = HUB_PANE_LIMITS) {
-  const value = divider === "repos" ? relX - 5 : shellWidth - relX - 5;
-  return movedHubPane(layout, divider, value, shellWidth, limits);
-}
-
-// Moves a focused Hub divider by `delta` px (ArrowRight positive, ArrowLeft negative).
-export function stepHubPane(layout, divider, delta, shellWidth, limits = HUB_PANE_LIMITS) {
-  const sign = divider === "repos" ? 1 : -1;
-  const drawn = fitHubPanes(layout, shellWidth, limits);
-  return movedHubPane(layout, divider, drawn[divider] + sign * delta, shellWidth, limits);
-}
-
-// Resets one Hub pane back to its default width (double-click on its divider).
-export function resetHubPane(layout, divider, defaults = HUB_PANE_DEFAULTS) {
-  return { ...layout, [divider]: defaults[divider] };
+// Resets the inspector to its default width (double-click on its divider).
+export function resetHubPane(layout, defaults = HUB_PANE_DEFAULTS) {
+  return { ...layout, inspector: defaults.inspector };
 }
