@@ -1171,6 +1171,8 @@ test("a run's card marks its worst check, and a Checks row opens the step that r
   // A check claimed and not in the log ranks below one that failed.
   const card = page.locator("#run .run-entry");
   await card.locator(".run-evidence.failed").waitFor();
+  // Ended first: the dialog drawn again as the run ends would replace the row being clicked.
+  await page.locator("#run-header .stop").waitFor({ state: "detached" });
 
   await card.click();
   const detail = page.locator("#run-detail");
@@ -1180,6 +1182,29 @@ test("a run's card marks its worst check, and a Checks row opens the step that r
   assert.match(await unseen.textContent(), /not seen in the log/);
   await row.click();
   await detail.getByText("Step 2 of 2").waitFor();
+});
+
+test("a step opened while its run goes on counts the steps the run gains", async (t) => {
+  const { page, api } = await openProject(t, "step-then-ask");
+  const note = await addNote(api, "Read it.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await page.locator("#tab-run").click();
+  // The question waits, and is no step until it is answered.
+  await page.locator("#run .run-card.needs").waitFor();
+  await page.locator("#run .run-entry").click();
+  const detail = page.locator("#run-detail");
+  await detail.locator(".run-card.step").filter({ hasText: "src/a.rs" }).first().click();
+  await detail.getByText("Step 1 of 1").waitFor();
+
+  const run = await api("api/run?id=R1");
+  const asked = run.entries.find((entry) => entry.kind === "question");
+  await api("api/run/question", {
+    method: "POST",
+    body: JSON.stringify({ run: "R1", request: asked.request, content: null }),
+  });
+  await detail.getByText("Step 1 of 2").waitFor();
+  assert.equal(await detail.getByRole("button", { name: "The step after" }).isEnabled(), true);
+  await api("api/run/cancel", { method: "POST", body: JSON.stringify({ run: "R1" }) });
 });
 
 test("two threads run side by side, and each stops from its own dialog", async (t) => {
