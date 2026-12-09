@@ -1168,6 +1168,18 @@ let codeFindIndex = 0;
 
 // `keep`: the file was read again (a refresh), and the engineer is still where they were: the
 // find goes on from the match at or after the line last shown, not from the first.
+// Each line of a file read, as find in file compares it: its text, lowercased. Made once per
+// read of the file, not on every key typed in the find box.
+const searchable = new WeakMap();
+function searchableLines(lines) {
+  let texts = searchable.get(lines);
+  if (!texts) {
+    texts = lines.map((tokens) => lineText(tokens).toLowerCase());
+    searchable.set(lines, texts);
+  }
+  return texts;
+}
+
 function computeCodeFindMatches({ keep = false } = {}) {
   const raw = codeFindInput?.value ?? "";
   const was = keep ? codeFindMatches[codeFindIndex] : undefined;
@@ -1189,13 +1201,9 @@ function computeCodeFindMatches({ keep = false } = {}) {
     return;
   }
   const needle = raw.toLowerCase();
-  const lines = state.file.lines ?? [];
+  const lines = searchableLines(state.file.lines ?? []);
   for (let i = 0; i < lines.length; i += 1) {
-    const tokens = lines[i];
-    const text = lineText(tokens);
-    if (text.toLowerCase().includes(needle)) {
-      codeFindMatches.push(i + 1);
-    }
+    if (lines[i].includes(needle)) codeFindMatches.push(i + 1);
   }
   if (was !== undefined && codeFindMatches.length > 0) {
     const at = codeFindMatches.findIndex((line) => line >= was);
@@ -1215,11 +1223,7 @@ function jumpCodeFind(delta) {
   if (codeFindCount && !codeFindInput.value.startsWith(":")) {
     codeFindCount.textContent = `${codeFindIndex + 1} / ${codeFindMatches.length}`;
   }
-  void code.showAnchor({
-    path: state.file.path,
-    target: "lines",
-    lines: { start: line, end: line },
-  });
+  code.showLine(line);
 }
 
 function openCodeFind(initial = "") {
@@ -1384,9 +1388,14 @@ window.addEventListener("keydown", (event) => {
     }
     // A jump still waiting for the index is not wanted any more.
     code.cancelJump();
+    // In another text box (the map's search) Escape is that box's: a note being written is
+    // not thrown away by it. An empty composer may close from anywhere.
+    const composerHeld =
+      Boolean(state.composer) &&
+      (!typing || state.composer.node.contains(event.target) || !state.composer.text.trim());
     const action = escapeAction({
       focusMode: inFocus(),
-      composer: Boolean(state.composer),
+      composer: composerHeld,
       send: Boolean(state.send),
       changes: changes.isOpen(),
       changeMap: map.showsChangeMap(),

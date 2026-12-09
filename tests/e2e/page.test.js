@@ -3458,6 +3458,75 @@ test("a note begun while another file is read keeps the file it was begun on", a
   assert.equal(await textarea.inputValue(), "On a.");
 });
 
+test("a note being saved cannot be edited, so what is sent is what was typed", async (t) => {
+  const { page } = await openProject(t);
+  await page.locator('#files .dir[data-path="src"]').click();
+  await page.locator('#files .file[data-path="src/a.rs"]').click();
+  await page.locator("#code-rows .ln .n").first().click();
+  await page.keyboard.press("c");
+  const textarea = page.locator(".composer textarea");
+  await textarea.fill("Rename it.");
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  await page.route("**/api/notes", async (route) => {
+    if (route.request().method() === "POST") await held;
+    await route.continue();
+  });
+  await textarea.press("Meta+Enter");
+  await page.waitForFunction(() => document.querySelector(".composer textarea")?.readOnly);
+  release();
+  await textarea.waitFor({ state: "detached" });
+  await page.locator("#notes").getByText("Rename it.").waitFor();
+});
+
+test("Escape in the map's search box leaves a note being written alone", async (t) => {
+  const { page } = await openMapped(t);
+  await page.locator("#toggle-map").click();
+  await node(page, "Parser").waitFor();
+  await page.locator('#files .dir[data-path="src"]').click();
+  await page.locator('#files .file[data-path="src/a.rs"]').click();
+  await page.locator("#code-rows .ln .n").first().click();
+  await page.keyboard.press("c");
+  const textarea = page.locator(".composer textarea");
+  await textarea.fill("Keep this.");
+
+  const search = page.locator(".map-search");
+  await search.fill("Parser");
+  await search.press("Escape");
+  await search.press("Escape");
+  assert.equal(await textarea.inputValue(), "Keep this.");
+});
+
+test("a ticked note deleted in the send step leaves it, and a double click sends once", async (t) => {
+  const { page, api } = await openProject(t);
+  await addNote(api, "Rename one.");
+  await addNote(api, "Rename two.");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await page.locator("#notes").getByText("Rename two.").waitFor();
+
+  await page.locator("#send-button").click();
+  await page.locator("#prompt-preview").filter({ hasText: "Rename two." }).waitFor();
+  await page.locator("#note-count").filter({ hasText: "2 of 2 selected" }).waitFor();
+  const second = page.locator("#notes .note-item").filter({ hasText: "Rename two." });
+  await second.locator(".note-delete").click();
+  await second.locator(".note-delete").click();
+  await page.locator("#note-count").filter({ hasText: "1 of 1 selected" }).waitFor();
+  await page.waitForFunction(
+    () => !document.getElementById("prompt-preview").textContent.includes("Rename two."),
+  );
+  await page.keyboard.press("Escape");
+
+  // Sent alone with a double click: one run.
+  const posts = [];
+  await page.route("**/api/run", async (route) => {
+    if (route.request().method() === "POST") posts.push(route.request().postData());
+    await route.continue();
+  });
+  await page.locator("#notes .note-send").dblclick();
+  await page.waitForFunction(() => !document.getElementById("tab-run").hidden);
+  assert.equal(posts.length, 1, JSON.stringify(posts));
+});
+
 test("dictation widget replaces partial text in place and keeps surrounding text", async (t) => {
   const { page } = await openProject(t);
   await page.locator('#files .dir[data-path="src"]').click();
