@@ -3,7 +3,7 @@
 // its review's findings. ui/run.js has the rules. A run's follow-ups are part of its dialog,
 // which ends with the box that sends the next one.
 
-import { diffView, fillMarkdown, reviewSection } from "./dialog-parts.js";
+import { diffView, fillMarkdown, reviewSection, summaryBox } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
 import {
   actOnSecondClick,
@@ -38,6 +38,7 @@ import {
   reportNotice,
   reportOf,
   reviewKey,
+  runSummary,
   reviewOf,
   threadKey,
   threadOf,
@@ -287,8 +288,9 @@ export function runDialog({
     return { id, where: shortPlace(note), ...noteStatus(note, view) };
   }
 
-  // The run whole: its question if it asks one, its plan, its notes, every step, and the
-  // agent's reply; then each follow-up in `thread` (the run first), and the box for the next.
+  // The run whole: its question if it asks one, then its summary, its branch and its review,
+  // its plan and notes, and each turn in `thread` (the run first) as its outcome then its
+  // steps; then the box for the next follow-up.
   // `record` is the thread's branch and state (`store.thread`).
   function runDetail(view, steps, notes, review, thread, record) {
     const latest = thread.at(-1) ?? view;
@@ -312,6 +314,16 @@ export function runDialog({
     // The thread's question, from whichever of its runs is under way: the latest.
     asking = keptQuestion(asking, latest, store.answerQuestion);
     if (asking) body.append(asking.form);
+
+    // How the thread stands and what came of it, first, as a pull request's page leads with its
+    // checks: then where its work is, and its review, before the plan and every step.
+    const summary = summaryBox(runSummary(latest, view.review ? null : review));
+    if (latest.problem) summary.append(el("div", "run-notice", latest.problem));
+    body.append(summary);
+    const branch = threadPart(view, record, latest);
+    if (branch) body.append(branch);
+    // A thread that only reads changed nothing to review (src/run.rs, `Runner::review`).
+    if (!view.review && !readsOnly(view, record)) body.append(reviewPart(view, review));
 
     if (plan?.length) {
       const progress = planProgress(view);
@@ -360,26 +372,15 @@ export function runDialog({
       cards.append(...remembered);
       body.append(section("Memory", cards));
     }
-    const branch = threadPart(view, record, latest);
-    if (branch) body.append(branch);
 
-    if (steps.length) body.append(stepsSection(view, steps));
-    const checks = checksSection(view);
-    if (checks) body.append(checks);
-
-    const reply = replyPart(view);
-    if (reply) body.append(reply);
-    const report = reportNotice(view);
-    if (report) body.append(el("div", "run-notice", report));
-    if (view.memoryNotice) body.append(el("div", "run-notice", view.memoryNotice));
-    if (view.problem) body.append(el("div", "run-notice", view.problem));
-    for (const turn of thread.slice(1)) body.append(...followUpPart(turn));
-    if (!view.review) {
-      // A thread that only reads changed nothing to review (src/run.rs, `Runner::review`).
-      if (!readsOnly(view, record)) body.append(reviewPart(view, review));
-      // An analysis takes no follow-up (`POST api/run/follow` refuses one): analyze again.
-      if (!view.analysis) body.append(followUpBox(view, latest));
-    }
+    // Each turn as its outcome, then the steps that led to it.
+    body.append(
+      ...outcomeParts(view, latest),
+      ...(steps.length ? [stepsSection(view, steps)] : []),
+    );
+    for (const turn of thread.slice(1)) body.append(...followUpPart(turn, latest));
+    // An analysis takes no follow-up (`POST api/run/follow` refuses one): analyze again.
+    if (!view.review && !view.analysis) body.append(followUpBox(view, latest));
 
     const started = new Date(view.startedAt * 1000).toLocaleTimeString([], {
       hour: "2-digit",
@@ -610,8 +611,24 @@ export function runDialog({
     return section(isLive(turn) ? `${turn.agent} is writing` : `${turn.agent}'s reply`, view);
   }
 
-  // One follow-up in its thread's dialog: what the engineer asked, its steps, and the reply.
-  function followUpPart(turn) {
+  // What a turn came to: the checks it ran, the agent's reply, and why anything is missing.
+  // The problem of `latest`, the thread's last turn, is in the summary above already.
+  function outcomeParts(turn, latest) {
+    const parts = [];
+    const checks = checksSection(turn);
+    if (checks) parts.push(checks);
+    const reply = replyPart(turn);
+    if (reply) parts.push(reply);
+    const report = reportNotice(turn);
+    if (report) parts.push(el("div", "run-notice", report));
+    if (turn.memoryNotice) parts.push(el("div", "run-notice", turn.memoryNotice));
+    if (turn.problem && turn !== latest) parts.push(el("div", "run-notice", turn.problem));
+    return parts;
+  }
+
+  // One follow-up in its thread's dialog: what the engineer asked, what it came to, and the
+  // steps that led there.
+  function followUpPart(turn, latest) {
     const parts = [];
     const asked = section(`You · ${turn.id}`, el("div", "follow-up-text", turn.followUp.text));
     // The prompt holds more than the words when a fresh agent was told the thread first.
@@ -624,17 +641,9 @@ export function runDialog({
         ),
       );
     }
-    parts.push(asked);
+    parts.push(asked, ...outcomeParts(turn, latest));
     const steps = stepsOf(turn);
     if (steps.length) parts.push(stepsSection(turn, steps));
-    const checks = checksSection(turn);
-    if (checks) parts.push(checks);
-    const reply = replyPart(turn);
-    if (reply) parts.push(reply);
-    const report = reportNotice(turn);
-    if (report) parts.push(el("div", "run-notice", report));
-    if (turn.memoryNotice) parts.push(el("div", "run-notice", turn.memoryNotice));
-    if (turn.problem) parts.push(el("div", "run-notice", turn.problem));
     return parts;
   }
 
