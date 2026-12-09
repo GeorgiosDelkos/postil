@@ -190,7 +190,7 @@ export function uiIcon(name, className = "") {
 }
 
 // A styled Postil checkbox wrapping a native `<input type="checkbox">` so keyboard navigation,
-// screen-reader semantics, and Graphite/Paper visuals all stay uniform across Hub, Plan Gate,
+// screen-reader semantics, and dark and light visuals all stay uniform across Hub, Plan Gate,
 // and PR Review.
 export function postilCheckbox({
   checked = false,

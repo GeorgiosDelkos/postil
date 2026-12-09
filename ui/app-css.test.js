@@ -22,7 +22,7 @@ function block(opening, closing) {
   return { start, end: end + closing.length + 2, text: css.slice(start, end) };
 }
 
-// The two palettes: Graphite on the bare :root, Paper in the light media query.
+// The two palettes: Dusk on the bare :root, its light twin in the light media query.
 const dark = block(":root {", "}");
 const light = block("@media (prefers-color-scheme: light) {", "}");
 
@@ -35,7 +35,7 @@ test("every colour in the rules is a palette variable", () => {
   assert.deepEqual(literals, []);
 });
 
-test("Paper sets every colour Graphite sets", () => {
+test("the light palette sets every colour the dark one sets", () => {
   const paper = declared(light.text);
   // A declaration's value may run over several lines, as a shadow list does.
   const colors = [...dark.text.matchAll(/(--[\w-]+):([^;]*);/g)]
@@ -46,6 +46,42 @@ test("Paper sets every colour Graphite sets", () => {
     colors.filter((name) => !paper.has(name)),
     [],
   );
+});
+
+// The colours that each say one thing: two of them alike, a map's kinds, the lanes, a run's
+// states or the rail's views read as one (review of PR #135).
+const ROLES = [
+  "--accent",
+  "--added",
+  "--removed",
+  "--note",
+  "--map",
+  "--syntax-type",
+  "--syntax-keyword",
+  "--syntax-function",
+  "--syntax-string",
+  "--syntax-constant",
+];
+
+test("no two roles share a colour, and selected differs from hovered, in either palette", () => {
+  for (const [name, text] of [
+    ["dark", dark.text],
+    ["light", light.text],
+  ]) {
+    const value = (prop) =>
+      text
+        .match(new RegExp(`${prop}: ([^;]+);`))?.[1]
+        .trim()
+        .toLowerCase();
+    const seen = new Map();
+    for (const role of ROLES) {
+      const color = value(role);
+      assert.ok(color, `${name} sets ${role}`);
+      assert.equal(seen.get(color), undefined, `${name}: ${role} is ${seen.get(color)}'s ${color}`);
+      seen.set(color, role);
+    }
+    assert.notEqual(value("--pill-active"), value("--hover"), `${name}: selected is not hovered`);
+  }
 });
 
 test("every variable a rule reads without a fallback is declared", () => {

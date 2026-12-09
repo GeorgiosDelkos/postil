@@ -1,5 +1,5 @@
-/* The look of the app. Two palettes as custom properties: Graphite (dark, the default) and
-   Paper (light), chosen by the system appearance. Every color in the rules below is a
+/* The look of the app. Two palettes as custom properties: Dusk (dark, the default) and its
+   light twin, chosen by the system appearance. Every color in the rules below is a
    variable, so a third theme is a new block of variables and nothing else (ui/app-css.test.js
    checks it). */
 
@@ -27,69 +27,72 @@
 :root {
   color-scheme: dark;
 
-  /* Nordic Mist (dark, the default). --canvas is also painted by the window before the page
+  /* Dusk (dark, the default). --canvas is also painted by the window before the page
      loads: keep DARK_CANVAS and LIGHT_CANVAS in src/shell.rs equal to it. */
-  --canvas: #191b24;
-  --chrome: #191b24;
-  --surface: #20232f;
-  --raised: #272b3a;
-  --card: #242836;
-  --hover: #2c3041;
-  --pill-bg: #222634;
-  --pill-active: #2e3346;
-  --border: rgb(255 255 255 / 7%);
-  --border-strong: rgb(255 255 255 / 13%);
+  --canvas: #141518;
+  --chrome: #141518;
+  --surface: #1b1c1f;
+  --raised: #1e1f23;
+  --card: #232428;
+  --hover: #2a2b30;
+  --pill-bg: #1b1c1f;
+  --pill-active: #33343a;
+  --border: rgb(255 255 255 / 5%);
+  --border-strong: rgb(255 255 255 / 10%);
   /* Shadows: floating panes, panels (composer, dialogs, toast), right-click menus, small
      floating controls (focus pill), and switch knobs. */
   --pane-shadow:
-    0 2px 12px rgb(0 0 0 / 18%),
-    inset 0 1px 0 rgb(255 255 255 / 4%);
-  --shadow: 0 14px 36px rgb(9 11 18 / 45%);
+    0 0 0 1px rgb(255 255 255 / 2%),
+    0 1px 2px rgb(0 0 0 / 20%);
+  --shadow: 0 30px 80px rgb(0 0 0 / 55%);
   --shadow-menu:
-    0 0 0 1px rgb(255 255 255 / 8%),
-    0 14px 36px rgb(9 11 18 / 42%);
-  --shadow-small: 0 4px 16px rgb(9 11 18 / 30%);
+    0 0 0 1px rgb(255 255 255 / 6%),
+    0 18px 40px rgb(0 0 0 / 45%);
+  --shadow-small: 0 14px 34px rgb(0 0 0 / 45%);
   --knob-shadow: 0 1px 3px rgb(0 0 0 / 35%);
   /* What dims the page behind a dialog. */
-  --scrim: rgb(11 13 20 / 48%);
-  --knob: #ffffff;
+  --scrim: rgb(8 8 10 / 55%);
+  --knob: #ecebe7;
 
-  --text: #dce0ee;
-  --text-strong: #eef1fa;
-  --text-soft: #b8bfd6;
-  --text-muted: #8c93ab;
-  --line-number: #6f7690;
+  --text: #d6d4cf;
+  --text-strong: #ecebe7;
+  --text-soft: #c4c2bc;
+  --text-muted: #8f8d87;
+  --line-number: #7a7872;
 
-  --accent: #89b4fa;
-  --accent-text: #151822;
+  /* The primary button: off-white with dark text, so the sage accent stays rare. */
+  --primary: #ecebe7;
+  --primary-text: #141518;
+  --accent: #9cc4b2;
+  --accent-text: #14201b;
   /* A line drawn over the accent fill: a key hint's border, the split button's divider. */
-  --line-on-accent: rgb(15 18 28 / 25%);
-  --selection: rgb(137 180 250 / 13%);
-  --hub-tab-active-bg: rgb(137 180 250 / 15%);
+  --line-on-accent: rgb(20 21 24 / 25%);
+  --selection: rgb(156 196 178 / 13%);
+  --hub-tab-active-bg: rgb(156 196 178 / 14%);
   --hub-tab-glow:
-    0 0 0 1px rgb(137 180 250 / 38%),
-    0 2px 14px -2px rgb(137 180 250 / 26%),
-    inset 0 1px 0 rgb(255 255 255 / 10%);
-  --note: #fab387;
-  --note-wash: rgb(250 179 135 / 9%);
+    0 0 0 1px rgb(156 196 178 / 36%),
+    0 2px 14px -2px rgb(156 196 178 / 22%),
+    inset 0 1px 0 rgb(255 255 255 / 8%);
+  --note: #d9a66b;
+  --note-wash: rgb(217 166 107 / 10%);
 
   /* Lines a run added and removed, and a run that needs the engineer. */
-  --added: #a6e3a1;
-  --added-wash: rgb(166 227 161 / 10%);
-  --removed: #f38ba8;
-  --removed-wash: rgb(243 139 168 / 10%);
-  --map: #cba6f7;
-  --map-wash: rgb(203 166 247 / 10%);
-  --attention: #fab387;
-  --attention-border: rgb(250 179 135 / 36%);
+  --added: #a8c98c;
+  --added-wash: rgb(168 201 140 / 9%);
+  --removed: #d98c8c;
+  --removed-wash: rgb(217 140 140 / 9%);
+  --map: #d9a0c9;
+  --map-wash: rgb(217 160 201 / 10%);
+  --attention: #d9a66b;
+  --attention-border: rgb(217 166 107 / 36%);
 
-  --syntax-keyword: #cba6f7;
-  --syntax-function: #89b4fa;
-  --syntax-string: #a6e3a1;
-  --syntax-type: #94e2d5;
-  --syntax-comment: #7f87a0;
-  --syntax-constant: #f9e2af;
-  --syntax-punctuation: #a6adc8;
+  --syntax-keyword: #c5a3d9;
+  --syntax-function: #a9bfe0;
+  --syntax-string: #c9d6a3;
+  --syntax-type: #86c5d8;
+  --syntax-comment: #7d7b75;
+  --syntax-constant: #e0b88a;
+  --syntax-punctuation: #a9a7a1;
 
   /* ui-monospace (SF Mono on macOS) draws a character Geist Mono lacks before the generic
      family is tried. */
@@ -116,10 +119,12 @@
   --fs-display: 28px;
 
   /* Radii: badges and chips; controls and rows; cards; panes, dialogs and floating panels. */
-  --radius-xs: 6px;
-  --radius-sm: 8px;
-  --radius-md: 10px;
-  --radius-lg: 12px;
+  --radius-xs: 8px;
+  --radius-sm: 12px;
+  --radius-md: 14px;
+  --radius-lg: 18px;
+  /* Buttons are pills: half their height, whatever the height. */
+  --radius-control: 999px;
 
   /* Heights: an inline action inside a card or row; every button, field, select and
      segmented control; the send bar's and the welcome screen's main actions. */
@@ -152,62 +157,64 @@
   :root {
     color-scheme: light;
 
-    --canvas: #f1f3f7;
-    --chrome: #f1f3f7;
-    --surface: #fbfcfe;
+    --canvas: #f2f1ee;
+    --chrome: #f2f1ee;
+    --surface: #fbfaf8;
     --raised: #ffffff;
-    --card: #f5f7fb;
-    --hover: #eaeef5;
-    --pill-bg: #e6eaf2;
+    --card: #f4f3f0;
+    --hover: #ebe9e5;
+    --pill-bg: #e8e6e2;
     --pill-active: #ffffff;
-    --border: rgb(24 32 54 / 8%);
-    --border-strong: rgb(24 32 54 / 15%);
+    --border: rgb(40 36 30 / 8%);
+    --border-strong: rgb(40 36 30 / 15%);
     --pane-shadow:
-      0 2px 10px rgb(24 32 54 / 5%),
-      inset 0 1px 0 rgb(255 255 255 / 90%);
-    --shadow: 0 12px 32px rgb(24 32 54 / 12%);
+      0 0 0 1px rgb(40 36 30 / 4%),
+      0 6px 20px rgb(40 36 30 / 5%);
+    --shadow: 0 24px 60px rgb(40 36 30 / 16%);
     --shadow-menu:
-      0 0 0 1px rgb(24 32 54 / 10%),
-      0 12px 32px rgb(24 32 54 / 14%);
-    --shadow-small: 0 4px 14px rgb(24 32 54 / 10%);
-    --knob-shadow: 0 1px 2px rgb(24 32 54 / 22%);
-    --scrim: rgb(24 32 54 / 18%);
+      0 0 0 1px rgb(40 36 30 / 10%),
+      0 14px 34px rgb(40 36 30 / 14%);
+    --shadow-small: 0 6px 18px rgb(40 36 30 / 12%);
+    --knob-shadow: 0 1px 2px rgb(40 36 30 / 22%);
+    --scrim: rgb(40 36 30 / 20%);
     --knob: #ffffff;
 
-    --text: #252a38;
-    --text-strong: #141824;
-    --text-soft: #434a5e;
-    --text-muted: #697187;
-    --line-number: #828aa0;
+    --text: #2a2926;
+    --text-strong: #161513;
+    --text-soft: #45433e;
+    --text-muted: #6b6862;
+    --line-number: #827f78;
 
-    --accent: #3b6fd8;
+    --primary: #1d1e21;
+    --primary-text: #ffffff;
+    --accent: #3d7a62;
     --accent-text: #ffffff;
     --line-on-accent: rgb(255 255 255 / 35%);
-    --selection: rgb(59 111 216 / 10%);
-    --hub-tab-active-bg: rgb(59 111 216 / 10%);
+    --selection: rgb(61 122 98 / 11%);
+    --hub-tab-active-bg: rgb(61 122 98 / 10%);
     --hub-tab-glow:
-      0 0 0 1px rgb(59 111 216 / 32%),
-      0 2px 12px -2px rgb(59 111 216 / 20%),
+      0 0 0 1px rgb(61 122 98 / 30%),
+      0 2px 12px -2px rgb(61 122 98 / 18%),
       inset 0 1px 0 rgb(255 255 255 / 80%);
-    --note: #b4631e;
-    --note-wash: rgb(180 99 30 / 8%);
+    --note: #a35f1c;
+    --note-wash: rgb(163 95 28 / 9%);
 
-    --added: #1e7a43;
-    --added-wash: rgb(30 122 67 / 9%);
-    --removed: #c23352;
-    --removed-wash: rgb(194 51 82 / 8%);
-    --map: #7c4bc4;
-    --map-wash: rgb(124 75 196 / 8%);
-    --attention: #c05621;
-    --attention-border: rgb(192 86 33 / 28%);
+    --added: #4d7a1f;
+    --added-wash: rgb(77 122 31 / 9%);
+    --removed: #b23e45;
+    --removed-wash: rgb(178 62 69 / 8%);
+    --map: #a0457f;
+    --map-wash: rgb(160 69 127 / 8%);
+    --attention: #a35f1c;
+    --attention-border: rgb(163 95 28 / 28%);
 
-    --syntax-keyword: #7c4bc4;
-    --syntax-function: #2c62cc;
-    --syntax-string: #1e7a43;
-    --syntax-type: #14757c;
-    --syntax-comment: #767e94;
-    --syntax-constant: #a16207;
-    --syntax-punctuation: #52596d;
+    --syntax-keyword: #7d4e9e;
+    --syntax-function: #3c5f9c;
+    --syntax-string: #5b6e1e;
+    --syntax-type: #1f6f8b;
+    --syntax-comment: #7c7972;
+    --syntax-constant: #9a5b16;
+    --syntax-punctuation: #55524c;
 
     /* OpenCode's light logo. */
     --agent-logo-faint: 0.2;
@@ -233,7 +240,7 @@ body {
 body {
   margin: 0;
   display: grid;
-  /* Row 1 is the unified Nordic Mist top pill bar (holds macOS traffic lights, centered nav
+  /* Row 1 is the unified top pill bar (holds macOS traffic lights, centered nav
      pills, and repo/tool controls); row 2 holds the floating panes on a shared 10 px grid. */
   grid-template-rows: var(--titlebar-height) minmax(0, 1fr);
   grid-template-columns:
@@ -1090,7 +1097,7 @@ body.files-collapsed .sidebar {
   white-space: nowrap;
   background: var(--card);
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-control);
   color: var(--text-soft);
   font: inherit;
   font-size: var(--fs-sm);
@@ -1119,15 +1126,15 @@ body.files-collapsed .sidebar {
 }
 
 .button.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-text);
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-text);
   font-weight: 600;
 }
 
 .button.primary:hover {
-  background: var(--accent);
-  color: var(--accent-text);
+  background: var(--primary);
+  color: var(--primary-text);
   filter: brightness(1.08);
 }
 
@@ -1894,8 +1901,8 @@ button.repo-name:hover {
 }
 
 .button.danger {
-  color: var(--text-strong);
-  border-color: var(--text-muted);
+  color: var(--removed);
+  border-color: var(--removed);
   font-weight: 600;
 }
 
@@ -2794,7 +2801,7 @@ body.keyboard-input .slot-add:focus-visible {
 }
 
 .send-bar.split .send {
-  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+  border-radius: var(--radius-control) 0 0 var(--radius-control);
 }
 
 .send-bar .send kbd {
@@ -2808,7 +2815,7 @@ body.keyboard-input .slot-add:focus-visible {
   width: var(--control-lg);
   padding: 0;
   border-left-color: var(--line-on-accent);
-  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
 }
 
 .note-item:has(.note-tick) {
@@ -3140,14 +3147,14 @@ body.keyboard-input .slot-add:focus-visible {
 }
 
 .split-button > .button:first-child {
-  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+  border-radius: var(--radius-control) 0 0 var(--radius-control);
 }
 
 .split-button > .split-button-more {
   width: var(--control);
   padding: 0;
   margin-left: -1px;
-  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
 }
 
 .split-button-more[aria-expanded="true"] {
@@ -6741,7 +6748,7 @@ body.keyboard-input .map-node:focus .map-node-box {
 }
 
 /* Custom Postil checkbox: round green checkmark when checked and hollow muted circle when
-   unchecked, matching `.agent-mark` in Settings across Graphite and Paper themes. */
+   unchecked, matching `.agent-mark` in Settings across the dark and light themes. */
 .postil-check {
   appearance: none;
   -webkit-appearance: none;

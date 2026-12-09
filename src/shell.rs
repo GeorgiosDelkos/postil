@@ -43,8 +43,8 @@ use crate::site::{Reply, Site, page_asset, reply, start_site};
 
 /// The `--canvas` colors of `ui/app.css`, painted behind the page so the window does not
 /// flash white before the first frame.
-const DARK_CANVAS: (u8, u8, u8, u8) = (0x19, 0x1b, 0x24, 0xff);
-const LIGHT_CANVAS: (u8, u8, u8, u8) = (0xf1, 0xf3, 0xf7, 0xff);
+const DARK_CANVAS: (u8, u8, u8, u8) = (0x14, 0x15, 0x18, 0xff);
+const LIGHT_CANVAS: (u8, u8, u8, u8) = (0xf2, 0xf1, 0xee, 0xff);
 
 /// How long a benchmark may take, from launch to its report, before it is ended as failed.
 const BENCH_LIMIT: Duration = Duration::from_secs(120);

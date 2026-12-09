@@ -870,8 +870,9 @@ Postil writes outside itself.
    steps. The key held to talk is Right Option, held 200 ms, confirmed by the owner on
    2026-11-27: Fn belongs to macOS dictation.
 4. **The map's color.** A muted violet; the mockups show it for approval. As built (8.3):
-   `--map` is a muted orchid, `#d79ad0` in Graphite and `#a33a8a` in Paper, its wash the same at
-   10% and 8%: the violet first tried matched the keyword color (`--syntax-keyword`).
+   `--map` is a muted orchid, `#d9a0c9` in the dark theme and `#a0457f` in the light one, its
+   wash the same at 10% and 8%: a violet matched the keyword color (`--syntax-keyword`), the
+   first one tried and Dusk's again (2026-12-09).
 5. **Exit status: answered by spike S1, 2026-11-25.** Claude (`claude-agent-acp` 0.94.0)
    and Grok (1.0.92) ran `echo hello`, `sh -c 'echo failing >&2; exit 3'`,
    `ls no-such-directory` and a Python test through Postil's own connection, in a scratch
