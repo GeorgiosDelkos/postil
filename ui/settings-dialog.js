@@ -89,7 +89,8 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     // team memory on: on by default once ready (docs/review-assist.md, "Finding and setting
     // it up").
     settingUp: false,
-    // Inline hippius-mem paid S3 upgrade or invite-bundle form: null | { kind: "s3", ... } | { kind: "join", bundle }
+    // Inline hippius-mem paid S3 upgrade or invite-bundle form: null,
+    // { kind: "s3", ... } or { kind: "join", bundle }.
     memoryForm: null,
     // The Autopilot label being typed, until its change saves it; null when none is. Kept
     // here so a redraw meanwhile (a model report, a poll) does not drop it.

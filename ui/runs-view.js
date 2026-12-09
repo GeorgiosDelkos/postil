@@ -1143,8 +1143,8 @@ export function runsView({
         return;
       }
       const feedback = st.feedback.trim();
-      // Clear the box only once the Planner has the feedback: a failed
-      // request keeps it, so the user can retry without retyping.
+      // Clear the box only once the Planner has the feedback: a failed request keeps it, so
+      // the user can retry without retyping.
       void postGate("api/lane/gate/revise", { pipeline: pipeline.id, feedback }).then((sent) => {
         if (sent && st.feedback.trim() === feedback) {
           st.feedback = "";

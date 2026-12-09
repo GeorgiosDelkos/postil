@@ -11,11 +11,11 @@ export function isComposing(event) {
   return Boolean(event.isComposing) || event.keyCode === 229;
 }
 
-// Holds back redraws of `dialogEl` (a dialog, or any element) while an input method composes in one of its fields: the
-// field drawn again would end the composition and drop the candidate being picked. `held()`
-// is true while it composes, and then `redraw` runs once when the composition ends. A dialog
-// closed mid-composition (which fires no `compositionend`) holds nothing back once opened
-// again.
+// Holds back redraws of `dialogEl` (a dialog, or any element) while an input method composes in one
+// of its fields: the field drawn again would end the composition and drop the candidate being
+// picked. `held()` is true while it composes, and then `redraw` runs once when the composition
+// ends. A dialog closed mid-composition (which fires no `compositionend`) holds nothing back once
+// opened again.
 export function composingGate(dialogEl, redraw) {
   let composing = false;
   let waiting = false;
