@@ -1027,3 +1027,42 @@ fn a_state_read_beside_a_ready_keeps_what_the_ready_recorded() {
     let record = thread(&site, "R1");
     assert_eq!(record["pullRequest"]["isDraft"], false, "{record}");
 }
+
+/// Push, ready, merge and a read of the state refuse a thread with no pull request, one that is
+/// not there, and a pull request merged on GitHub, each saying which.
+#[test]
+fn pull_request_actions_refuse_a_thread_without_one_or_with_one_no_longer_open() {
+    let (_repo, site, nudges, gh, _bare) = published("pull-refusals");
+    sent(&site, &nudges, "one");
+    let merge = |thread: &str| serde_json::json!({ "thread": thread, "method": "squash", "cleanup": false });
+    let refused = |route: &str, request: &serde_json::Value, says: &str| {
+        let (status, body) = ask_with(&site, route, request);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{route}: {body}");
+        assert!(body.contains(says), "{route}: {body}");
+    };
+    let r1 = serde_json::json!({ "thread": "R1" });
+    for route in ["pr/push", "pr/ready", "pr/state"] {
+        refused(route, &r1, "R1 has no pull request");
+    }
+    refused("pr/merge", &merge("R1"), "R1 has no pull request");
+    let r9 = serde_json::json!({ "thread": "R9" });
+    refused("pr/push", &r9, "no thread R9");
+    refused("pr/merge", &merge("R9"), "no thread R9");
+
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    settled(&site, &nudges, "R1");
+    fs::write(gh.join("state"), "MERGED\n").unwrap();
+    assert_eq!(ask(&site, "pr/state", "R1").0, StatusCode::OK);
+    assert_eq!(
+        settled(&site, &nudges, "R1")["pullRequest"]["state"],
+        "merged"
+    );
+    for route in ["pr/push", "pr/ready"] {
+        refused(route, &r1, "the pull request of R1 is not open");
+    }
+    refused(
+        "pr/merge",
+        &merge("R1"),
+        "the pull request of R1 is not open",
+    );
+}
