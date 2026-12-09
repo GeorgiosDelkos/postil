@@ -43,7 +43,7 @@ const note = (id, start, end, body, extra = {}) => ({
   lines: { start, end },
   body,
   anchor: "found",
-  state: "open",
+  state: { kind: "open" },
   ...extra,
 });
 
@@ -95,7 +95,7 @@ test("noteMarks tracks resolved state and changes its key when body or state cha
   const open = noteMarks([note("N1", 1, 1, "Check this.")], "src/a.rs", 5).get(0);
   const edited = noteMarks([note("N1", 1, 1, "Updated.")], "src/a.rs", 5).get(0);
   const resolved = noteMarks(
-    [note("N1", 1, 1, "Updated.", { state: "resolved" })],
+    [note("N1", 1, 1, "Updated.", { state: { kind: "resolved", run: null } })],
     "src/a.rs",
     5,
   ).get(0);

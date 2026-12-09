@@ -197,6 +197,7 @@ const code = codeView({
   onComposerClosed: () => {
     tray.render();
     files.render();
+    drawViews();
   },
   // The ask's card shows its run, as a note sent alone does.
   onAsked: () => runs.sync(),
@@ -287,6 +288,14 @@ const tray = notesTray({
   beforeSend,
   restoreHeader: () => code.restoreHeader(),
   onTab: (tab) => (tab === "memory" ? memory.show() : memory.hide()),
+  onAgentStatus: () => {
+    if (hub.isShown() || runsMain.isShown() || reviewsMain.isShown()) {
+      showRuns();
+      return;
+    }
+    leaveFocus();
+    tray.showTab("run");
+  },
 });
 
 // Team memory: the tray's Memory tab and a memory's dialog.
@@ -473,6 +482,12 @@ const welcome = welcomeScreen({
   beforeSwitch: () => {
     liveQuotas.closePopover();
     return files.flushPendingSave();
+  },
+  onBeforeShow: () => {
+    hideHub();
+    hideRuns();
+    hideReviews();
+    liveQuotas.closePopover();
   },
   // What the Hub asked to do once `path` opens waits on the run question; dropped with it.
   onQuestionDropped: (path) => {
@@ -756,7 +771,7 @@ function updateReviewsBadge() {
 // Draws again the Runs and Reviews views and the badges, after the runs, the pipelines or the
 // notes changed.
 function drawViews() {
-  runsMain.render();
+  runsMain.render({ notifyInbox: false });
   inbox?.render();
   reviewsMain.render();
   updateRunsBadge();
@@ -797,7 +812,8 @@ function hideHub() {
   $("toggle-hub").setAttribute("aria-pressed", "false");
   if (state.projectOpen && !runsMain.isShown() && !reviewsMain.isShown()) {
     $("toggle-files").setAttribute("aria-pressed", "true");
-    $("toggle-map").setAttribute("aria-pressed", String(mapMode.open));
+    const inCode = !hub.isShown() && !runsMain.isShown() && !reviewsMain.isShown();
+    $("toggle-map").setAttribute("aria-pressed", String(mapMode.open && inCode));
   }
 }
 
@@ -825,7 +841,8 @@ function hideRuns() {
   $("toggle-runs").setAttribute("aria-pressed", "false");
   if (state.projectOpen && !hub.isShown() && !reviewsMain.isShown()) {
     $("toggle-files").setAttribute("aria-pressed", "true");
-    $("toggle-map").setAttribute("aria-pressed", String(mapMode.open));
+    const inCode = !hub.isShown() && !runsMain.isShown() && !reviewsMain.isShown();
+    $("toggle-map").setAttribute("aria-pressed", String(mapMode.open && inCode));
   }
 }
 
@@ -853,7 +870,8 @@ function hideReviews() {
   $("toggle-reviews").setAttribute("aria-pressed", "false");
   if (state.projectOpen && !hub.isShown() && !runsMain.isShown()) {
     $("toggle-files").setAttribute("aria-pressed", "true");
-    $("toggle-map").setAttribute("aria-pressed", String(mapMode.open));
+    const inCode = !hub.isShown() && !runsMain.isShown() && !reviewsMain.isShown();
+    $("toggle-map").setAttribute("aria-pressed", String(mapMode.open && inCode));
   }
 }
 
@@ -1076,6 +1094,7 @@ async function editNote(note, body) {
   indexNotes();
   tray.render();
   code.redecorate();
+  drawViews();
   return true;
 }
 
@@ -1324,14 +1343,15 @@ window.addEventListener("keydown", (event) => {
     hideHub();
     hideRuns();
     hideReviews();
+    welcome.hide();
     return;
   }
-  if (event.metaKey && event.key === "3") {
+  if (event.metaKey && event.key === "3" && !welcome.isShown()) {
     event.preventDefault();
     showRuns();
     return;
   }
-  if (event.metaKey && event.key === "4") {
+  if (event.metaKey && event.key === "4" && !welcome.isShown()) {
     event.preventDefault();
     showReviews();
     return;
@@ -1344,6 +1364,10 @@ window.addEventListener("keydown", (event) => {
     welcome.hide();
     showFiles();
     files.openSearch();
+    return;
+  }
+  if (welcome.isShown()) {
+    if (event.key === "Escape" && state.projectOpen) welcome.hide();
     return;
   }
   if (hub.isShown()) {
@@ -1362,10 +1386,6 @@ window.addEventListener("keydown", (event) => {
   if (reviewsMain.isShown()) {
     const typing = event.target.matches("input, textarea");
     if (event.key === "Escape" && !typing && state.projectOpen) hideReviews();
-    return;
-  }
-  if (welcome.isShown()) {
-    if (event.key === "Escape" && state.projectOpen) welcome.hide();
     return;
   }
 
@@ -2209,7 +2229,8 @@ function drawMapMode(narrow = layout.isNarrow()) {
   const shown = open && (!narrow || mapMode.shows === "map");
   $("map").hidden = !shown;
   $("code-pane").classList.toggle("map-full", open && narrow && mapMode.shows === "map");
-  $("toggle-map").setAttribute("aria-pressed", String(mapMode.open));
+  const inCode = !hub.isShown() && !runsMain.isShown() && !reviewsMain.isShown();
+  $("toggle-map").setAttribute("aria-pressed", String(mapMode.open && inCode));
   map.setShown(shown);
   syncCodeToMap();
 }

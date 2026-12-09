@@ -67,7 +67,7 @@ export function noteMarks(notes, path, lineCount) {
     const opens = !shown.has(winner);
     shown.add(winner);
     const label = `${winner.id} · ${winner.body}`;
-    const resolved = winner.state === "resolved";
+    const resolved = winner.state?.kind === "resolved";
     const others = opens
       ? covering
           .filter((other) => other.id !== winner.id)

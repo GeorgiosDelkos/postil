@@ -466,10 +466,16 @@ export function worstEvidence(rows) {
   return WORST_FIRST.find((state) => claimed.includes(state)) ?? null;
 }
 
-// Lines added and removed by a tool call's diffs, or `null` when it has none.
+// Lines added and removed by a tool call's diffs, or `null` when it has none. Cached per
+// `output` array so streaming frames do not re-scan every finished edit tool in the turn.
+const computedDiffStats = new WeakMap();
 export function diffStats(output) {
+  if (computedDiffStats.has(output)) return computedDiffStats.get(output);
   const diffs = output.filter((part) => part.type === "diff");
-  if (diffs.length === 0) return null;
+  if (diffs.length === 0) {
+    computedDiffStats.set(output, null);
+    return null;
+  }
   let added = 0;
   let removed = 0;
   for (const diff of diffs) {
@@ -478,7 +484,9 @@ export function diffStats(output) {
       else if (line.kind === "del") removed += 1;
     }
   }
-  return { added, removed };
+  const result = { added, removed };
+  computedDiffStats.set(output, result);
+  return result;
 }
 
 // A diff part's lines, computed once per part: a run's entries keep their objects from fetch

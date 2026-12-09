@@ -30,6 +30,7 @@ import {
   setTierSlotModel,
 } from "./settings.js";
 import { modelSelectOptions } from "./settings-controls.js";
+import { pendingImplLabelSave } from "./settings-dialog.js";
 
 const BUILT_IN = ["Claude", "Codex", "Antigravity", "Grok", "OpenCode"];
 
@@ -416,4 +417,24 @@ test("a review's picker offers the settings' reviewers, ticked, then the other a
     pickedReviewers(candidates, one).map((each) => each.role),
     ["judges and fixes"],
   );
+});
+
+test("pendingImplLabelSave returns a full settings update on dialog close when changed", () => {
+  const base = settings();
+  const view = { settings: base, revision: 1 };
+  // Changed draft produces a full `{ settings }` payload (never a partial `{ autopilot }`).
+  const next = pendingImplLabelSave("  postil-auto  ", view, false);
+  assert.ok(next?.settings);
+  assert.equal(next.settings.theme, base.theme);
+  assert.equal(next.settings.autopilot.autoImplementLabel, "postil-auto");
+
+  // Clearing a stored label sets it back to `null`.
+  const cleared = pendingImplLabelSave("", { settings: next.settings }, false);
+  assert.equal(cleared.settings.autopilot.autoImplementLabel, null);
+
+  // Unchanged, locked, null draft, or missing settings skip saving.
+  assert.equal(pendingImplLabelSave("postil-auto", { settings: next.settings }, false), null);
+  assert.equal(pendingImplLabelSave("new-label", view, true), null);
+  assert.equal(pendingImplLabelSave(null, view, false), null);
+  assert.equal(pendingImplLabelSave("new-label", null, false), null);
 });

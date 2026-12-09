@@ -57,6 +57,16 @@ import {
   setTierSlotModel,
 } from "./settings.js";
 
+// Returns the `{ settings }` update to persist when the Settings dialog closes with an
+// uncommitted Autopilot label draft, or `null` when unchanged, locked, or missing settings.
+export function pendingImplLabelSave(draft, view, isLocked) {
+  if (draft === null || isLocked || !view?.settings) return null;
+  const trimmed = draft.trim();
+  const current = view.settings.autopilot?.autoImplementLabel ?? "";
+  if (trimmed === current) return null;
+  return updateAutopilot(view.settings, { autoImplementLabel: trimmed || null });
+}
+
 // `apply` is called with the settings in effect whenever they change (and once on opening),
 // so the page can follow them. `openWizard` opens the startup wizard. Closing gives the focus
 // back to where it was when the dialog opened, as `<dialog>` does: a note being written keeps it.
@@ -180,8 +190,10 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     ui.pending += 1;
     ui.saves += 1;
     ui.view = { ...ui.view, settings: next.settings };
-    models.request(next.settings);
-    render();
+    if (dialogEl.open) {
+      models.request(next.settings);
+      render();
+    }
     ui.queue = ui.queue.then(async () => {
       try {
         // The revision of the last reply: the file as this save expects to find it. A save
@@ -268,7 +280,18 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         nav.append(link);
       }
     }
-    body.addEventListener("scroll", () => followScroll(body, nav), { passive: true });
+    let scrollRaf = 0;
+    body.addEventListener(
+      "scroll",
+      () => {
+        if (scrollRaf) return;
+        scrollRaf = requestAnimationFrame(() => {
+          scrollRaf = 0;
+          followScroll(body, nav);
+        });
+      },
+      { passive: true },
+    );
     const scrolledByHand = () => (ui.chosen = false);
     for (const kind of ["wheel", "touchmove", "keydown", "pointerdown"]) {
       body.addEventListener(kind, scrolledByHand, { passive: true });
@@ -1152,10 +1175,12 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
 
   dialogEl.addEventListener("close", () => {
     clearTimeout(ui.pollTimer);
+    const pending = pendingImplLabelSave(ui.implLabelDraft, ui.view, locked());
+    ui.implLabelDraft = null;
+    if (pending) void save(pending);
     models.reset();
     ui.form = null;
     ui.memoryForm = null;
-    ui.implLabelDraft = null;
     ui.confirmReset = false;
   });
   // A click on the backdrop lands on the dialog element itself, outside its panel.

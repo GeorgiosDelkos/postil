@@ -113,7 +113,8 @@ export function inboxView({ listEl, summaryEl, data, open, showInbox }) {
     // Drawn again (on opening it, or as its run moves on), it keeps the focus it had.
     btn.dataset.focusKey = `inbox:${item.kind}:${item.id}`;
     btn.title = item.title;
-    const mark = el("span", "inbox-mark", item.kind === "pipeline" ? "PR" : item.title[0]);
+    const initial = Array.from(item.title)[0] ?? "";
+    const mark = el("span", "inbox-mark", item.kind === "pipeline" ? "PR" : initial);
     if (item.kind === "pipeline" && item.sub.startsWith("Issue")) mark.textContent = "#";
     const text = el("span", "inbox-text");
     text.append(el("span", "inbox-title", item.title), el("span", "inbox-sub", item.sub));

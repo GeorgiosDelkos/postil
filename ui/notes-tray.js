@@ -35,6 +35,7 @@ export function notesTray({
   beforeSend,
   restoreHeader,
   onTab,
+  onAgentStatus = null,
 }) {
   const previewEl = $("prompt-preview");
   const sendBarEl = $("send-bar");
@@ -575,7 +576,10 @@ export function notesTray({
   $("tab-notes").addEventListener("click", () => showTab("notes"));
   $("tab-run").addEventListener("click", () => showTab("run"));
   $("tab-memory").addEventListener("click", () => showTab("memory"));
-  $("agent-status").addEventListener("click", () => showTab("run"));
+  $("agent-status").addEventListener("click", () => {
+    if (onAgentStatus) onAgentStatus();
+    else showTab("run");
+  });
 
   return {
     render: renderNotes,

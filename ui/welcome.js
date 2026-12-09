@@ -23,6 +23,7 @@ export function welcomeScreen({
   guardDraft,
   leaveFocus,
   beforeSwitch,
+  onBeforeShow = () => {},
   onQuestionDropped = () => {},
 }) {
   // Checked before the dialog opens too, so a folder is never chosen only to be refused.
@@ -237,7 +238,10 @@ export function welcomeScreen({
 
   $("open-folder").addEventListener("click", chooseFolder);
   $("welcome-back").addEventListener("click", () => hideWelcome());
-  $("repo-name").addEventListener("click", showWelcome);
+  $("repo-name").addEventListener("click", () => {
+    onBeforeShow();
+    showWelcome();
+  });
 
   return {
     show: showWelcome,

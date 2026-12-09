@@ -103,6 +103,10 @@ export function hubView({
     // A quiet reload after a run changed is under way, and another is owed after it.
     refreshing: false,
     refreshAgain: false,
+    refreshTimer: null,
+    lastBgRefreshMs: 0,
+    lastHubText: null,
+    lastAutopilotText: null,
     data: null,
     autopilot: null,
     recent: [],
@@ -172,19 +176,25 @@ export function hubView({
     return digest;
   }
 
-  async function fetchJson(route, init) {
+  async function fetchText(route, init) {
     const response = await fetch(route, init);
     const text = await response.text();
     if (!response.ok) throw new Error(text);
-    return JSON.parse(text);
+    return text;
   }
+
+  async function fetchJson(route, init) {
+    return JSON.parse(await fetchText(route, init));
+  }
+
+  const BG_REFRESH_COOLDOWN_MS = 750;
 
   async function load({ sync = false, background = false } = {}) {
     const seq = ++ui.loadSeq;
     const autopilotSeq = ui.autopilotSeq;
     if (sync) ui.lastAutoSyncMs = Date.now();
     try {
-      const hubPromise = fetchJson(
+      const hubPromise = fetchText(
         sync ? "api/hub/sync" : "api/hub",
         sync ? { method: "POST" } : undefined,
       );
@@ -192,14 +202,29 @@ export function hubView({
         background && ui.recent.length > 0
           ? Promise.resolve(ui.recent)
           : fetchJson("api/recent").catch(() => []);
-      const autopilotPromise = fetchJson("api/autopilot").catch(() => ui.autopilot);
-      const [hub, recent, autopilot] = await Promise.all([
+      const autopilotPromise = fetchText("api/autopilot").catch(() => null);
+      const [hubText, recent, autopilotText] = await Promise.all([
         hubPromise,
         recentPromise,
         autopilotPromise,
       ]);
       if (seq !== ui.loadSeq) return;
       ui.pollFailures = 0;
+      const hubUnchanged =
+        background && ui.data !== null && hubText === ui.lastHubText && ui.markedReady.size === 0;
+      const autopilotUnchanged =
+        background &&
+        ui.autopilot !== null &&
+        (autopilotText === null || autopilotText === ui.lastAutopilotText);
+      if (hubUnchanged && autopilotUnchanged) {
+        ui.recent = recent;
+        syncPoll();
+        return;
+      }
+      ui.lastHubText = hubText;
+      const hub = JSON.parse(hubText);
+      if (autopilotText !== null) ui.lastAutopilotText = autopilotText;
+      const autopilot = autopilotText !== null ? JSON.parse(autopilotText) : ui.autopilot;
       setHub(hub);
       ui.recent = recent;
       if (autopilotSeq === ui.autopilotSeq) ui.autopilot = autopilot;
@@ -228,23 +253,42 @@ export function hubView({
   }
 
   /**
-   * Reloads the Hub quietly after a run changed: as a background load (a failure says nothing,
-   * the recent projects are kept), one at a time, and one more after it for every nudge that
-   * came while it ran, however many. A run streaming output nudges many times a second.
+   * Reloads the Hub quietly after a run changed: throttled to at most once per
+   * `BG_REFRESH_COOLDOWN_MS` with a single trailing reload so streaming agent output cannot
+   * trigger a tight HTTP polling storm.
    */
-  async function refreshInBackground() {
+  function refreshInBackground() {
+    if (!ui.shown) return;
     if (ui.refreshing) {
       ui.refreshAgain = true;
       return;
     }
+    const elapsedMs = Date.now() - ui.lastBgRefreshMs;
+    if (elapsedMs < BG_REFRESH_COOLDOWN_MS) {
+      if (!ui.refreshTimer) {
+        ui.refreshTimer = setTimeout(() => {
+          ui.refreshTimer = null;
+          if (ui.shown) void runBackgroundRefresh();
+        }, BG_REFRESH_COOLDOWN_MS - elapsedMs);
+      }
+      return;
+    }
+    void runBackgroundRefresh();
+  }
+
+  async function runBackgroundRefresh() {
+    if (ui.refreshing || !ui.shown) return;
     ui.refreshing = true;
+    ui.refreshAgain = false;
+    ui.lastBgRefreshMs = Date.now();
     try {
-      do {
-        ui.refreshAgain = false;
-        await load({ background: true });
-      } while (ui.refreshAgain && ui.shown);
+      await load({ background: true });
     } finally {
       ui.refreshing = false;
+      if (ui.refreshAgain && ui.shown) {
+        ui.refreshAgain = false;
+        refreshInBackground();
+      }
     }
   }
 
@@ -263,6 +307,7 @@ export function hubView({
       // Newer than any load under way: one landing after would put the old state back. That
       // load's end would have polled again, so this does.
       ++ui.loadSeq;
+      ui.lastHubText = null;
       setHub(updated);
       onUnreadChange?.(updated.unreadEvents ?? 0);
       syncPoll();
@@ -594,7 +639,7 @@ export function hubView({
       repos.find((r) => r.selected)?.path ||
       repos[0].path;
 
-    const header = el("header", "note-dialog-head");
+    const header = el("header", "note-dialog-header");
     const titleHead = el("h2", "note-dialog-title", "New Issue");
     titleHead.id = "hub-issue-dialog-title";
     const closeBtn = el("button", "icon-button");
@@ -2116,6 +2161,9 @@ export function hubView({
     hide() {
       ui.shown = false;
       clearTimeout(ui.pollTimer);
+      clearTimeout(ui.refreshTimer);
+      ui.refreshTimer = null;
+      ui.refreshAgain = false;
       if (ui.dragging) {
         ui.dragging = null;
         document.body.classList.remove("resizing");

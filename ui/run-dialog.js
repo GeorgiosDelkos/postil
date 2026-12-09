@@ -340,8 +340,8 @@ export function runDialog({
     const summary = summaryBox(runSummary(latest, view.review ? null : review));
     if (latest.problem) summary.append(el("div", "run-notice", latest.problem));
     body.append(summary);
-    // An analysis takes no follow-up (`POST api/run/follow` refuses one): analyze again.
-    if (!view.review && !view.analysis) body.append(followUpBox(view, latest));
+    // Analyses and memory drafts take no follow-up (`POST api/run/follow` refuses them).
+    if (!view.review && !view.analysis && !view.remember) body.append(followUpBox(view, latest));
     body.append(...actionBar(view, latest, record, review));
 
     const tabs = detailTabs(view, thread, notes, review, latest);
@@ -423,15 +423,27 @@ export function runDialog({
           }),
       });
     }
-    const checks = thread
-      .map((turn) => checksSection(turn, thread.length > 1))
-      .filter((part) => part !== null);
-    if (checks.length) {
-      tabs.push({ key: "checks", label: "Checks", draw: () => checks });
+    const hasChecks = thread.some((turn) => Boolean(reportOf(turn)?.report?.checks?.length));
+    if (hasChecks) {
+      tabs.push({
+        key: "checks",
+        label: "Checks",
+        draw: () =>
+          thread
+            .map((turn) => checksSection(turn, thread.length > 1))
+            .filter((part) => part !== null),
+      });
     }
-    const context = contextParts(view, notes, latest);
-    if (context.length) {
-      tabs.push({ key: "context", label: "Context", count: notes.length, draw: () => context });
+    const hasPlan = Boolean(foldRun(latest.entries).plan?.length);
+    const hasNotes = Boolean(notes.length && !view.analysis);
+    const hasMemory = Boolean(memory.view(latest.id));
+    if (hasPlan || hasNotes || hasMemory) {
+      tabs.push({
+        key: "context",
+        label: "Context",
+        count: notes.length,
+        draw: () => contextParts(view, notes, latest),
+      });
     }
     return tabs;
   }

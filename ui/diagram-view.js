@@ -1590,6 +1590,12 @@ export function diagramView({
     }
   }
 
+  function setEdgeMarker(edge, marker) {
+    if (edge.marker === marker) return;
+    edge.marker = marker;
+    edge.path.setAttribute("marker-end", marker);
+  }
+
   // Softly highlights the edges and neighbors connected to the hovered or selected node,
   // or the hovered edge, so dense diagrams stay easy to trace.
   function syncFocus() {
@@ -1601,7 +1607,7 @@ export function diagramView({
         edge.el.classList.toggle("connected", hit);
         edge.el.classList.toggle("connected-selected", false);
         edge.el.classList.toggle("dimmed", !hit);
-        edge.path.setAttribute("marker-end", hit ? "url(#map-arrow-accent)" : "url(#map-arrow)");
+        setEdgeMarker(edge, hit ? "url(#map-arrow-accent)" : "url(#map-arrow)");
       }
       const from = hoveredEdge.dataset.from;
       const to = hoveredEdge.dataset.to;
@@ -1618,7 +1624,7 @@ export function diagramView({
     if (!active) {
       for (const edge of edgeEls) {
         edge.el.classList.remove("connected", "connected-selected", "dimmed");
-        edge.path.setAttribute("marker-end", "url(#map-arrow)");
+        setEdgeMarker(edge, "url(#map-arrow)");
       }
       for (const card of cards.values()) {
         card.classList.remove("neighbor", "dimmed");
@@ -1636,8 +1642,8 @@ export function diagramView({
       edge.el.classList.toggle("connected", connected);
       edge.el.classList.toggle("connected-selected", connected && !fromHover);
       edge.el.classList.toggle("dimmed", !connected);
-      edge.path.setAttribute(
-        "marker-end",
+      setEdgeMarker(
+        edge,
         connected
           ? fromHover
             ? "url(#map-arrow-accent)"
