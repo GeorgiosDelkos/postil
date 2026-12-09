@@ -374,6 +374,8 @@ fn open_in_editor_hands_a_file_of_the_repository_to_the_editor_and_nothing_outsi
     let outside = repo.home().join("secret.txt");
     fs::write(&outside, "secret\n").unwrap();
     std::os::unix::fs::symlink(&outside, repo.root.join("link.txt")).unwrap();
+    // A link inside the tree that leads into git's own files, as reading one refuses.
+    std::os::unix::fs::symlink(".git/config", repo.root.join("config-link")).unwrap();
     let path = bin.into_os_string();
     let site = Site::new(
         Some(&repo.config()),
@@ -393,15 +395,25 @@ fn open_in_editor_hands_a_file_of_the_repository_to_the_editor_and_nothing_outsi
     };
 
     for (path, why) in [
-        ("", "invalid repo path"),
-        ("../secret.txt", "invalid repo path"),
-        ("src/../../secret.txt", "invalid repo path"),
-        (outside.to_str().unwrap(), "invalid repo path"),
+        ("", "not a relative path inside the repository"),
+        ("../secret.txt", "not a relative path inside the repository"),
+        (
+            "src/../../secret.txt",
+            "not a relative path inside the repository",
+        ),
+        (
+            outside.to_str().unwrap(),
+            "not a relative path inside the repository",
+        ),
         ("missing.rs", "file not found"),
         ("src", "not a regular file"),
         ("link.txt", "path escapes repository"),
-        (".git/config", "invalid repo path"),
-        ("sub/.Git/config", "invalid repo path"),
+        (".git/config", "not a relative path inside the repository"),
+        (
+            "sub/.Git/config",
+            "not a relative path inside the repository",
+        ),
+        ("config-link", "not a relative path inside the repository"),
     ] {
         let (status, body) = open(serde_json::json!({ "path": path }));
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
