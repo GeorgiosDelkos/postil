@@ -1373,9 +1373,39 @@ struct GhRepo {
     slug: String,
 }
 
+type ResolvedRepoCache = std::sync::Mutex<
+    std::collections::HashMap<
+        (std::path::PathBuf, std::path::PathBuf),
+        (Option<std::time::SystemTime>, GhRepo),
+    >,
+>;
+
+/// Cached `gh repo view` lookups keyed by `(program, dir, git_config_stamp)`, avoiding an extra
+/// GitHub API round-trip on every PR state check or review action while invalidating whenever the
+/// repository's `.git/config` changes (e.g. a remote rename or URL edit).
+fn resolved_repo_cache() -> &'static ResolvedRepoCache {
+    static CACHE: std::sync::OnceLock<ResolvedRepoCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn git_config_mtime(dir: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(dir.join(".git/config"))
+        .ok()
+        .and_then(|meta| meta.modified().ok())
+}
+
 /// The repository `gh` works on in `dir`, read from its web address (`gh repo view --json
 /// url`), so a call to `gh api`, which goes to github.com unless told a host, can name both.
 fn resolve_repo(program: &Path, dir: &Path, search_path: &OsStr) -> Result<GhRepo> {
+    let stamp = git_config_mtime(dir);
+    let key = (program.to_path_buf(), dir.to_path_buf());
+    if let Ok(cache) = resolved_repo_cache().lock()
+        && let Some((cached_stamp, repo)) = cache.get(&key)
+        && stamp.is_some()
+        && *cached_stamp == stamp
+    {
+        return Ok(repo.clone());
+    }
     let url = run(
         program,
         dir,
@@ -1393,10 +1423,19 @@ fn resolve_repo(program: &Path, dir: &Path, search_path: &OsStr) -> Result<GhRep
             slug: format!("{owner}/{name}"),
         })
     });
-    repo.ok_or_else(|| Error::GitHub {
+    let repo = repo.ok_or_else(|| Error::GitHub {
         command: "gh repo view".to_owned(),
         message: format!("could not read the repository from its address: {url:?}"),
-    })
+    })?;
+    if stamp.is_some()
+        && let Ok(mut cache) = resolved_repo_cache().lock()
+    {
+        if cache.len() >= 128 {
+            cache.clear();
+        }
+        cache.insert(key, (stamp, repo.clone()));
+    }
+    Ok(repo)
 }
 
 /// The host of a GitHub web address (`https://<host>/...`), as `gh api --hostname` takes it.
@@ -1712,6 +1751,7 @@ fn diff_commentable_hunks(diff: &str) -> HashMap<String, Vec<HunkLines>> {
     for line in diff.lines() {
         let in_hunk = left_rem > 0 || right_rem > 0;
         if in_hunk {
+            let mut consumed = true;
             if let Some(path) = &current_path
                 && let Some(hunk) = map.get_mut(path).and_then(|v| v.last_mut())
             {
@@ -1723,7 +1763,7 @@ fn diff_commentable_hunks(diff: &str) -> HashMap<String, Vec<HunkLines>> {
                     hunk.0.insert(left_line);
                     left_line += 1;
                     left_rem = left_rem.saturating_sub(1);
-                } else if line.starts_with(' ') {
+                } else if line.starts_with(' ') || line.is_empty() {
                     hunk.0.insert(left_line);
                     hunk.1.insert(right_line);
                     left_line += 1;
@@ -1735,9 +1775,12 @@ fn diff_commentable_hunks(diff: &str) -> HashMap<String, Vec<HunkLines>> {
                 } else {
                     left_rem = 0;
                     right_rem = 0;
+                    consumed = false;
                 }
             }
-            continue;
+            if consumed {
+                continue;
+            }
         }
 
         if line.starts_with("diff --git ") {

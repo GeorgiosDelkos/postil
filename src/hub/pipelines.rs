@@ -85,31 +85,29 @@ pub(crate) fn attach_pipelines_with_repos(
 ) {
     let mut canonical_cache: HashMap<String, String> = HashMap::new();
     let mut repo_cache: HashMap<String, Option<Arc<Repo>>> = HashMap::new();
-    let mut disk_cache: HashMap<String, Vec<PipelineRun>> = HashMap::new();
+    let mut best_cache: HashMap<String, HashMap<(WorkKind, u64), PipelineRun>> = HashMap::new();
     let mut threads_cache: HashMap<String, HashMap<String, crate::thread::Thread>> = HashMap::new();
     for item in items.iter_mut() {
         let item_canonical = canonical_cache
             .entry(item.repo_path.clone())
             .or_insert_with(|| canonical_or_raw(&item.repo_path));
-        let pipelines: &[PipelineRun] = if let Some(live) = live_by_repo.get(item_canonical) {
-            live.as_slice()
-        } else {
-            let repo = repo_cache
-                .entry(item_canonical.clone())
-                .or_insert_with(|| resolve_repo(&item.repo_path));
-            disk_cache
-                .entry(item_canonical.clone())
-                .or_insert_with(|| {
-                    repo.as_deref().map_or_else(Vec::new, |r| {
-                        pipeline::read_pipelines_summary(&r.postil_dir().join("pipelines.json"))
-                    })
-                })
-                .as_slice()
-        };
-        if pipelines.is_empty() {
+        let best_by_item = best_cache.entry(item_canonical.clone()).or_insert_with(|| {
+            if let Some(live) = live_by_repo.get(item_canonical) {
+                index_best_pipelines(live.iter().cloned())
+            } else {
+                let repo = repo_cache
+                    .entry(item_canonical.clone())
+                    .or_insert_with(|| resolve_repo(&item.repo_path));
+                let disk = repo.as_deref().map_or_else(Vec::new, |r| {
+                    pipeline::read_pipelines_summary(&r.postil_dir().join("pipelines.json"))
+                });
+                index_best_pipelines(disk.into_iter())
+            }
+        });
+        let Some(best) = best_by_item.get(&(item.kind, item.number)) else {
             item.pipeline = None;
             continue;
-        }
+        };
         let threads = threads_cache
             .entry(item_canonical.clone())
             .or_insert_with(|| {
@@ -120,26 +118,34 @@ pub(crate) fn attach_pipelines_with_repos(
                     .and_then(|r| crate::thread::all(r).ok())
                     .map_or_default(|list| list.into_iter().map(|t| (t.id.clone(), t)).collect())
             });
-        item.pipeline = pick_pipeline_for_item(pipelines, threads, item.kind, item.number);
+        item.pipeline = Some(summarize_pipeline(best, threads));
     }
 }
 
-fn pick_pipeline_for_item(
-    pipelines: &[PipelineRun],
+fn pipeline_rank(p: &PipelineRun) -> (bool, u64, &str) {
+    (p.status.is_active(), p.created_at, p.id.as_str())
+}
+
+fn index_best_pipelines(
+    pipelines: impl Iterator<Item = PipelineRun>,
+) -> HashMap<(WorkKind, u64), PipelineRun> {
+    let mut best: HashMap<(WorkKind, u64), PipelineRun> = HashMap::new();
+    for p in pipelines {
+        let key = (p.kind, p.number);
+        let replace = best
+            .get(&key)
+            .is_none_or(|cur| pipeline_rank(&p) > pipeline_rank(cur));
+        if replace {
+            best.insert(key, p);
+        }
+    }
+    best
+}
+
+fn summarize_pipeline(
+    best: &PipelineRun,
     threads: &HashMap<String, crate::thread::Thread>,
-    kind: WorkKind,
-    number: u64,
-) -> Option<HubPipelineSummary> {
-    let best = pipelines
-        .iter()
-        .filter(|p| p.kind == kind && p.number == number)
-        .max_by(|a, b| {
-            a.status
-                .is_active()
-                .cmp(&b.status.is_active())
-                .then_with(|| a.created_at.cmp(&b.created_at))
-                .then_with(|| a.id.cmp(&b.id))
-        })?;
+) -> HubPipelineSummary {
     let active_run_id = best
         .stages
         .get(best.current_stage)
@@ -154,7 +160,7 @@ fn pick_pipeline_for_item(
             is_draft: pr.is_draft,
         })
     });
-    Some(HubPipelineSummary {
+    HubPipelineSummary {
         id: best.id.clone(),
         lane: best.lane,
         status: best.status,
@@ -176,7 +182,7 @@ fn pick_pipeline_for_item(
         pr_review_submitted: best.pr_review_submitted.is_some(),
         writable_pr: best.writable_pr,
         thread_state: thread.map(|t| t.state.clone()),
-    })
+    }
 }
 
 #[cfg(test)]

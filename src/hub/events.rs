@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::files::{Stored, load_versioned, save_json_relaxed};
+use crate::files::{Stored, load_versioned, lock as lock_file, save_json_relaxed};
 use crate::hub::{HubItem, Priority};
 use crate::lane::WorkKind;
 
@@ -174,16 +174,51 @@ impl EventStore {
         self.events.iter().filter(|ev| !ev.read).count()
     }
 
-    pub(crate) fn save(&self, file: &Path) {
-        if self.newer_file {
-            return;
-        }
-        let stored = EventsFile {
-            version: EVENTS_VERSION,
-            events: self.events.clone(),
-        };
-        drop(save_json_relaxed(file, &stored));
+    pub(crate) fn snapshot(&self) -> Option<Vec<HubEvent>> {
+        (!self.newer_file).then(|| self.events.clone())
     }
+
+    #[cfg(test)]
+    pub(crate) fn save(&self, file: &Path) {
+        if let Some(events) = self.snapshot() {
+            save_events_file(file, events, &[]);
+        }
+    }
+}
+
+/// Persists `events` to `file` under a cross-process lock, merging any unseen events written by
+/// another Postil process (except those for `removed_repos`) and preserving read flags.
+pub(crate) fn save_events_file(file: &Path, events: Vec<HubEvent>, removed_repos: &[String]) {
+    let lock_path = file.with_extension("lock");
+    let held = lock_file(&lock_path).ok();
+    let mut merged = events;
+    if let Stored::Current(on_disk) = load_versioned::<EventsFile>(file, EVENTS_VERSION) {
+        let mut by_id: HashMap<String, usize> = merged
+            .iter()
+            .enumerate()
+            .map(|(i, ev)| (ev.id.clone(), i))
+            .collect();
+        for disk_ev in on_disk.events {
+            if removed_repos.iter().any(|r| r == &disk_ev.repo_path) {
+                continue;
+            }
+            if let Some(&idx) = by_id.get(&disk_ev.id) {
+                merged[idx].read |= disk_ev.read;
+            } else {
+                let idx = merged.len();
+                by_id.insert(disk_ev.id.clone(), idx);
+                merged.push(disk_ev);
+            }
+        }
+    }
+    merged.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| b.id.cmp(&a.id)));
+    merged.truncate(MAX_EVENTS);
+    let stored = EventsFile {
+        version: EVENTS_VERSION,
+        events: merged,
+    };
+    drop(save_json_relaxed(file, &stored));
+    drop(held);
 }
 
 fn make_event(item: &HubItem, event_kind: HubEventKind, now: u64, seq: &mut u64) -> HubEvent {

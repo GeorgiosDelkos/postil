@@ -710,14 +710,17 @@ impl HubManager {
 
     /// Marks one event (`Some(id)`) or all events (`None`) as read and persists the event store.
     pub(crate) fn mark_events_read(&self, id: Option<&str>) {
-        let changed = {
+        let (changed, to_save) = {
             let mut inner = lock(&self.inner);
             let changed = inner.events.mark_read(id);
-            if changed && let Some(file) = &self.events_file {
-                inner.events.save(file);
-            }
-            changed
+            let to_save = changed.then(|| inner.events.snapshot()).flatten();
+            (changed, to_save)
         };
+        if let Some(snapshot) = to_save
+            && let Some(file) = &self.events_file
+        {
+            events::save_events_file(file, snapshot, &[]);
+        }
         if changed {
             (self.notify)();
         }
@@ -938,7 +941,7 @@ impl HubManager {
             self.save_locked(&mut inner, held.as_ref());
             added
         };
-        self.hydrate(added);
+        self.finish_reread(added);
         self.sync_repo(&canonical, use_memory);
         self.wake_scheduler();
         Ok(())
@@ -957,15 +960,20 @@ impl HubManager {
         inner.by_path.remove(&canonical);
         inner.repo_cache.remove(path);
         inner.repo_cache.remove(&canonical);
-        if inner.events.retain_repo_removed(path, &canonical)
-            && let Some(file) = &self.events_file
-        {
-            inner.events.save(file);
-        }
+        let events_to_save = inner
+            .events
+            .retain_repo_removed(path, &canonical)
+            .then(|| inner.events.snapshot())
+            .flatten();
         self.save_locked(&mut inner, held.as_ref());
         drop(inner);
         drop(held);
-        self.hydrate(added);
+        if let Some(snapshot) = events_to_save
+            && let Some(file) = &self.events_file
+        {
+            events::save_events_file(file, snapshot, &[path.to_owned(), canonical]);
+        }
+        self.finish_reread(added);
     }
 
     /// Selects or unselects `path` for the active priority queue filter.
@@ -988,7 +996,7 @@ impl HubManager {
         }
         drop(inner);
         drop(held);
-        self.hydrate(added);
+        self.finish_reread(added);
         if selected {
             self.wake_scheduler();
         }
@@ -1011,7 +1019,7 @@ impl HubManager {
         self.save_locked(&mut inner, held.as_ref());
         drop(inner);
         drop(held);
-        self.hydrate(added);
+        self.finish_reread(added);
         if selected {
             self.wake_scheduler();
         }
@@ -1268,7 +1276,7 @@ impl HubManager {
                 // Unselected meanwhile: again, with the file's lock.
                 drop(writing);
                 drop(held);
-                self.hydrate(added);
+                self.finish_reread(added);
                 needs_select = true;
                 continue;
             }
@@ -1279,7 +1287,7 @@ impl HubManager {
         }
         drop(writing);
         drop(held);
-        self.hydrate(added);
+        self.finish_reread(added);
         if matches!(to_save, Kept::Listed(_)) {
             (self.notify)();
         }
@@ -1296,7 +1304,7 @@ impl HubManager {
         item: &HubItem,
         may_select: bool,
         held: Option<&std::fs::File>,
-    ) -> (Kept, Vec<String>) {
+    ) -> (Kept, Reread) {
         let mut inner = lock(&self.inner);
         let added = self.reread(&mut inner);
         // Removed from the Hub while GitHub made the issue: it is made, and kept
@@ -1524,7 +1532,7 @@ impl HubManager {
         // events dropped first, not written back.
         self.follow_file();
         let writing = lock(&self.cache_writes);
-        let (cache_to_write, emitted_events, items_snapshot) = {
+        let (cache_to_write, emitted_events, items_snapshot, events_to_save) = {
             let mut inner = lock(&self.inner);
             // One no longer listed has its events dropped below, as the other window removed it.
             let selected = inner
@@ -1547,15 +1555,13 @@ impl HubManager {
                     state.error = None;
                     state.consecutive_errors = 0;
                     state.next_retry_at = 0;
-                    (None, Vec::new(), Vec::new())
+                    (None, Vec::new(), Vec::new(), None)
                 }
                 Ok(SyncFetch::Updated { mut items, etag }) => {
                     merge_created(&mut state.pending_created, &mut items, now_secs());
                     // An excerpt stored while this sync fetched was not in the items it
                     // started from: keep it for a pull request at the same head.
-                    carry_ci_excerpts(&state.items, &mut items);
-                    carry_settled_checks(&state.items, &mut items);
-                    carry_evaluations(&state.items, &mut items);
+                    carry_sync_state(&state.items, &mut items, use_memory);
                     let ts = now_secs();
                     let prev_items = std::mem::replace(&mut state.items, items.clone());
                     // Not selected (a Sync all takes every repository), or not since the last
@@ -1572,21 +1578,21 @@ impl HubManager {
                         state.events_etag.clone_from(&etag);
                     }
                     let saved_etag = state.events_etag.clone();
-                    let emitted = if had_synced {
+                    let (emitted, events_snapshot) = if had_synced {
                         let mut seq = inner.event_seq;
                         let diff = events::diff_items(&prev_items, &items, ts, &mut seq);
                         inner.event_seq = seq;
-                        if !diff.is_empty() {
+                        let snap = if diff.is_empty() {
+                            None
+                        } else {
                             inner.events.push_many(diff.clone());
-                            if let Some(file) = &self.events_file {
-                                inner.events.save(file);
-                            }
-                        }
-                        diff
+                            inner.events.snapshot()
+                        };
+                        (diff, snap)
                     } else {
-                        Vec::new()
+                        (Vec::new(), None)
                     };
-                    (Some((ts, saved_etag)), emitted, items)
+                    (Some((ts, saved_etag)), emitted, items, events_snapshot)
                 }
                 Err(error) => {
                     state.error = Some(error);
@@ -1594,10 +1600,15 @@ impl HubManager {
                     let shift = state.consecutive_errors.saturating_sub(1).min(3);
                     let backoff_secs = (120u64 << shift).min(MAX_BACKOFF_SECS);
                     state.next_retry_at = now_secs().saturating_add(backoff_secs);
-                    (None, Vec::new(), Vec::new())
+                    (None, Vec::new(), Vec::new(), None)
                 }
             }
         };
+        if let Some(snapshot) = events_to_save
+            && let Some(file) = &self.events_file
+        {
+            events::save_events_file(file, snapshot, &[]);
+        }
         if let Some((ts, etag)) = cache_to_write
             && let Some(repo) = self.cached_repo(path)
         {
@@ -1794,17 +1805,17 @@ impl HubManager {
     /// brings back one it removed. What this one kept for a repository no longer listed goes,
     /// its events too, as the other removed them. Returns the repositories newly listed, whose
     /// cached items [`Self::hydrate`] reads, outside the locks.
-    fn reread(&self, inner: &mut Inner) -> Vec<String> {
+    fn reread(&self, inner: &mut Inner) -> Reread {
         let Some(file) = self.file.as_deref() else {
-            return Vec::new();
+            return Reread::default();
         };
         if inner.newer_file {
-            return Vec::new();
+            return Reread::default();
         }
         let stamp = crate::repo::FileStamp::at(file);
         // Gone is no change: a list read back as empty would drop every repository.
         if stamp.is_none() || stamp == inner.seen {
-            return Vec::new();
+            return Reread::default();
         }
         // A file written unreadable while this one runs (a hand edit gone wrong; its bytes are
         // kept aside) is no change either, as one gone is: this process still holds the list,
@@ -1814,9 +1825,9 @@ impl HubManager {
             Stored::Current(hub) => hub.repos,
             Stored::Newer => {
                 inner.newer_file = true;
-                return Vec::new();
+                return Reread::default();
             }
-            Stored::Nothing => return Vec::new(),
+            Stored::Nothing => return Reread::default(),
         };
         let held: HashSet<String> = inner.repos.iter().map(|r| r.path.clone()).collect();
         let listed: HashSet<String> = repos.iter().map(|r| r.path.clone()).collect();
@@ -1826,17 +1837,34 @@ impl HubManager {
             .map(|r| r.path.clone())
             .collect();
         let mut events_dropped = false;
+        let mut removed_repos = Vec::new();
         for gone in held.difference(&listed) {
-            events_dropped |= inner.events.retain_repo_removed(gone, gone);
+            if inner.events.retain_repo_removed(gone, gone) {
+                events_dropped = true;
+            }
+            removed_repos.push(gone.clone());
         }
-        if events_dropped && let Some(events_file) = &self.events_file {
-            inner.events.save(events_file);
-        }
+        let events_to_save = events_dropped
+            .then(|| inner.events.snapshot())
+            .flatten()
+            .map(|snap| (snap, removed_repos));
         inner.repos = repos;
         inner.seen = stamp;
         inner.by_path.retain(|path, _| listed.contains(path));
         inner.repo_cache.retain(|path, _| listed.contains(path));
-        added
+        Reread {
+            added,
+            events_to_save,
+        }
+    }
+
+    fn finish_reread(&self, reread: Reread) {
+        if let Some((snapshot, removed_repos)) = reread.events_to_save
+            && let Some(events_file) = &self.events_file
+        {
+            events::save_events_file(events_file, snapshot, &removed_repos);
+        }
+        self.hydrate(reread.added);
     }
 
     /// Picks up a change another Postil made to `hub.json` (see [`Self::reread`]): called as
@@ -1844,13 +1872,13 @@ impl HubManager {
     /// removed stops syncing here, and one it added starts. With no file lock: a save is a
     /// rename, so the file read is one save or the next, never half of one.
     fn follow_file(&self) {
-        let (changed, added) = {
+        let (changed, reread) = {
             let mut inner = lock(&self.inner);
             let seen = inner.seen;
-            let added = self.reread(&mut inner);
-            (inner.seen != seen, added)
+            let reread = self.reread(&mut inner);
+            (inner.seen != seen, reread)
         };
-        self.hydrate(added);
+        self.finish_reread(reread);
         // A repository gone, with its events, or one come: a page waiting for a push reads.
         if changed {
             (self.notify)();
@@ -1980,59 +2008,46 @@ fn resolve_item_memories(
     (fresh.cloned().unwrap_or_default(), checked_now)
 }
 
-/// Gives each pull request of `items` whose checks have not settled since (running, or none)
-/// what `prev` holds of how they last settled ([`HubItem::settled_checks`]).
-fn carry_settled_checks(prev: &[HubItem], items: &mut [HubItem]) {
-    for item in items
-        .iter_mut()
-        .filter(|item| item.kind == WorkKind::PullRequest && item.settled_checks.is_none())
-    {
-        item.settled_checks = prev
-            .iter()
-            .find(|old| old.kind == WorkKind::PullRequest && old.number == item.number)
-            .and_then(|old| old.settled_checks.clone());
-    }
+#[derive(Default)]
+struct Reread {
+    added: Vec<String>,
+    events_to_save: Option<(Vec<events::HubEvent>, Vec<String>)>,
 }
 
-/// Gives each item of `items` that kept its memories the memories `prev`, the items as they
-/// are now, holds for it at the same revision, and scores it again with them. The sync copied
-/// them from the items as they were when it began: a Re-evaluate that ended meanwhile
-/// ([`Hub::evaluate_item`]) found memories newer than that copy. The score is worked out anew,
-/// not copied: a pull request's revision is its update time and head, which a CI run that
-/// ended or a base branch that moved leaves as it was, and its checks and mergeability count.
-/// With team memory off the sync's items keep none, and take none.
-fn carry_evaluations(prev: &[HubItem], items: &mut [HubItem]) {
-    for item in items.iter_mut().filter(|item| item.memories_checked) {
-        let Some(old) = prev.iter().find(|old| {
-            old.kind == item.kind
-                && old.number == item.number
-                && old.revision == item.revision
-                && old.memories_checked
-        }) else {
+/// Carries forward per-item state written concurrently while a sync was in flight: CI failure
+/// excerpts at the same head, last settled checks, and team-memory evaluations at the same
+/// revision. Indexed in O(N) once across `prev`.
+fn carry_sync_state(prev: &[HubItem], items: &mut [HubItem], use_memory: bool) {
+    if prev.is_empty() || items.is_empty() {
+        return;
+    }
+    let prev_by_key: HashMap<(WorkKind, u64), &HubItem> = prev
+        .iter()
+        .map(|old| ((old.kind, old.number), old))
+        .collect();
+    for item in items.iter_mut() {
+        let Some(&old) = prev_by_key.get(&(item.kind, item.number)) else {
             continue;
         };
-        // The components the content names are the same at the same revision: the ones it
-        // named before are the list to find them in.
-        *item = re_score_item(item.clone(), old.memories.clone(), &old.affected_components);
-    }
-}
-
-/// Gives each pull request of `items` without a CI failure excerpt the one `prev` holds for it
-/// at the same head commit: a new push is a new CI run, so an older head's excerpt is dropped.
-fn carry_ci_excerpts(prev: &[HubItem], items: &mut [HubItem]) {
-    for item in items
-        .iter_mut()
-        .filter(|item| item.kind == WorkKind::PullRequest && item.ci_failure_excerpt.is_none())
-    {
-        item.ci_failure_excerpt = prev
-            .iter()
-            .find(|old| {
-                old.kind == WorkKind::PullRequest
-                    && old.number == item.number
-                    && old.head_oid.is_some()
-                    && old.head_oid == item.head_oid
-            })
-            .and_then(|old| old.ci_failure_excerpt.clone());
+        if item.kind == WorkKind::PullRequest {
+            if item.ci_failure_excerpt.is_none()
+                && old.head_oid.is_some()
+                && old.head_oid == item.head_oid
+            {
+                item.ci_failure_excerpt.clone_from(&old.ci_failure_excerpt);
+            }
+            if item.settled_checks.is_none() {
+                item.settled_checks.clone_from(&old.settled_checks);
+            }
+        }
+        if use_memory
+            && old.memories_checked
+            && old.revision == item.revision
+            && (!item.memories_checked || old.memories != item.memories)
+        {
+            let components = item.affected_components.clone();
+            *item = re_score_item(item.clone(), old.memories.clone(), &components);
+        }
     }
 }
 
@@ -2783,7 +2798,7 @@ mod tests {
         let issue = evaluate_issue("/r", "o/r", sample_issue(1, "t", &[]), vec![], &[]);
         // Running again at a new head: kept. Passing: its own. Another number's: not given.
         let mut items = vec![pr(1, "b", "pending"), pr(2, "c", "passing"), pr(3, "d", "")];
-        carry_settled_checks(&[failed, issue], &mut items);
+        carry_sync_state(&[failed, issue], &mut items, false);
         assert_eq!(items[0].settled_checks.as_ref(), Some(&settled));
         assert_eq!(items[1].settled_checks.as_ref().unwrap().state, "passing");
         assert_eq!(items[2].settled_checks, None);
@@ -4053,16 +4068,21 @@ esac"#,
         let evaluated = item("t1", vec![hit.clone()], true);
         // The sync copied the memories the item had when it began: none.
         let mut fetched = vec![item("t1", Vec::new(), true)];
-        carry_evaluations(std::slice::from_ref(&evaluated), &mut fetched);
-        assert_eq!(fetched[0].memories, [hit]);
+        carry_sync_state(std::slice::from_ref(&evaluated), &mut fetched, true);
+        assert_eq!(fetched[0].memories, std::slice::from_ref(&hit));
         assert_eq!(fetched[0].priority_reason, evaluated.priority_reason);
+        // Skipped by the cold-sync recall cap (`memories_checked = false`), still carries when
+        // team memory is enabled.
+        let mut uncapped = vec![item("t1", Vec::new(), false)];
+        carry_sync_state(std::slice::from_ref(&evaluated), &mut uncapped, true);
+        assert_eq!(uncapped[0].memories, [hit]);
         // Changed since: the sync's own score, recalled for the new content.
         let mut changed = vec![item("t2", Vec::new(), true)];
-        carry_evaluations(std::slice::from_ref(&evaluated), &mut changed);
+        carry_sync_state(std::slice::from_ref(&evaluated), &mut changed, true);
         assert_eq!(changed[0].memories, []);
         // Team memory turned off: the sync's items keep no memories.
         let mut off = vec![item("t1", Vec::new(), false)];
-        carry_evaluations(&[evaluated], &mut off);
+        carry_sync_state(&[evaluated], &mut off, false);
         assert_eq!(off[0].memories, []);
     }
 
@@ -4098,7 +4118,7 @@ esac"#,
         let evaluated = pr("pending", "MERGEABLE", vec![hit.clone()]);
         let mut fetched = vec![pr("failing", "CONFLICTING", Vec::new())];
         assert_eq!(fetched[0].revision, evaluated.revision);
-        carry_evaluations(std::slice::from_ref(&evaluated), &mut fetched);
+        carry_sync_state(std::slice::from_ref(&evaluated), &mut fetched, true);
         assert_eq!(fetched[0].memories, std::slice::from_ref(&hit));
         let scored = pr("failing", "CONFLICTING", vec![hit]);
         assert_eq!(fetched[0].priority_score, scored.priority_score);
@@ -4131,14 +4151,14 @@ esac"#,
             item
         };
         let mut fetched = vec![item("aaa", None)];
-        carry_ci_excerpts(&[item("aaa", Some("boom"))], &mut fetched);
+        carry_sync_state(&[item("aaa", Some("boom"))], &mut fetched, false);
         assert_eq!(fetched[0].ci_failure_excerpt.as_deref(), Some("boom"));
         let mut pushed = vec![item("bbb", None)];
-        carry_ci_excerpts(&[item("aaa", Some("boom"))], &mut pushed);
+        carry_sync_state(&[item("aaa", Some("boom"))], &mut pushed, false);
         assert_eq!(pushed[0].ci_failure_excerpt, None);
         // One the fetched item already has is its own, and newer.
         let mut own = vec![item("aaa", Some("fresh"))];
-        carry_ci_excerpts(&[item("aaa", Some("boom"))], &mut own);
+        carry_sync_state(&[item("aaa", Some("boom"))], &mut own, false);
         assert_eq!(own[0].ci_failure_excerpt.as_deref(), Some("fresh"));
     }
 
