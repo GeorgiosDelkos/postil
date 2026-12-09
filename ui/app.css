@@ -3901,6 +3901,12 @@ body.resizing * {
   color: var(--removed);
 }
 
+/* A summary's chip of something under way (ui/dialog-parts.js, `summaryBox`): in the accent,
+   where a word that is busy keeps the plain colour. */
+.run-summary-fact.tone-busy {
+  color: var(--accent);
+}
+
 .run > .permission {
   margin-bottom: 10px;
 }

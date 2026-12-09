@@ -653,6 +653,10 @@ export function pipelineSummary(pipeline) {
   if (found) {
     facts.push({ label: `${found} ${found === 1 ? "finding" : "findings"}`, tone: "attention" });
   }
-  const progress = stages.length ? finished / stages.length : null;
+  // Only a pipeline still going runs on with nothing to measure by: one with no stages that
+  // ended (an older `pipelines.json`) is full.
+  const going = ["running", "awaitingGate"].includes(pipeline.status);
+  let progress = going ? null : 1;
+  if (stages.length) progress = finished / stages.length;
   return { tone, text, progress, segments, facts };
 }

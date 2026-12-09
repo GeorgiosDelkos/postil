@@ -490,7 +490,7 @@ test("a run's dialog leads with its summary, then what the run came to, then its
   await summary.locator(".run-summary-fact", { hasText: "1 step" }).waitFor();
   const shown = await parts();
   assert.equal(shown[0], "summary");
-  const reply = shown.findIndex((label) => /reply$/.test(label));
+  const reply = shown.findIndex((label) => label.endsWith("reply"));
   const steps = shown.findIndex((label) => label.startsWith("Steps"));
   assert.ok(reply > 0 && steps > reply, JSON.stringify(shown));
 });

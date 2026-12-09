@@ -718,4 +718,11 @@ test("a pipeline's summary has a segment per stage and names the stage under way
     { label: "Final Judge & Fixer failed", tone: "failed" },
     { label: "2 findings", tone: "attention" },
   ]);
+
+  // With no stages, only a pipeline still going runs on: an ended one's bar is full.
+  const bare = (status) => pipelineSummary({ status, currentStage: 0, stages: [], findings: [] });
+  assert.equal(bare("running").progress, null);
+  assert.equal(bare("awaitingGate").progress, null);
+  assert.equal(bare("failed").progress, 1);
+  assert.equal(bare("completed").progress, 1);
 });

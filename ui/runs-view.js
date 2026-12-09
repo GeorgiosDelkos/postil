@@ -981,7 +981,10 @@ export function runsView({
       who.append(el("span", "", `${stage.agent}${stage.model ? ` · ${stage.model}` : ""}`));
       if (stage.runId) who.append(el("span", "run-id", stage.runId));
       row.append(top, who);
-      if (stage.error) row.append(el("div", "hub-roster-error", stage.error));
+      // A failed stage's error is under the summary above; any other stage's is here.
+      if (stage.error && stage !== failed) {
+        row.append(el("div", "hub-roster-error", stage.error));
+      }
       if (stage.runId) {
         row.addEventListener("click", () => runs.openRun(stage.runId));
       }
@@ -1329,8 +1332,10 @@ export function runsView({
     // How the thread stands and what came of it, first, as a pull request's page on GitHub
     // leads with its checks: then where its work is and its review, before the plan, the
     // notes and every turn's steps.
-    const summary = summaryBox(runSummary(activeRun, review));
-    if (activeRun.problem) summary.append(el("div", "hub-roster-error", activeRun.problem));
+    // The thread's own latest turn, as the run dialog sums up: a reviewer's run under way is
+    // live for this thread too, but its steps and checks are not the thread's.
+    const summary = summaryBox(runSummary(latest, review));
+    if (latest.problem) summary.append(el("div", "hub-roster-error", latest.problem));
     sections.push(summary);
 
     // Thread worktree / branch bar
@@ -1457,7 +1462,7 @@ export function runsView({
 
     // Turns (root + follow-ups)
     for (let i = 0; i < thread.length; i += 1) {
-      sections.push(renderTurnSection(thread[i], i));
+      sections.push(renderTurnSection(thread[i], i, thread[i] === latest));
     }
 
     detailBody.replaceChildren(...sections);
@@ -1907,7 +1912,8 @@ export function runsView({
     return wrap;
   }
 
-  function renderTurnSection(turn, index) {
+  // `summed`: the turn the summary above sums up, whose problem it shows already.
+  function renderTurnSection(turn, index, summed = false) {
     const sec = el("section", "runs-detail-section runs-turn-section");
     const head = el("div", "runs-turn-head");
     head.append(
@@ -1931,7 +1937,7 @@ export function runsView({
       const prose = el("div", "run-message runs-turn-reply");
       fillMarkdown(prose, reply);
       sec.append(prose);
-    } else if (turn.problem) {
+    } else if (turn.problem && !summed) {
       sec.append(el("div", "hub-roster-error", turn.problem));
     }
     const folded = foldRun(turn.entries);
