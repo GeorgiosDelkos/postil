@@ -1894,7 +1894,7 @@ keepClicksAcrossRedraws();
 // The window has no title bar, so the page says where it can be dragged from.
 window.addEventListener("mousedown", (event) => {
   if (event.button !== 0 || !event.target.closest("[data-drag]")) return;
-  if (event.target.closest("button, input, textarea")) return;
+  if (event.target.closest("button, input, textarea, .activity-bar, .repo-pill")) return;
   window.ipc.postMessage("drag");
 });
 

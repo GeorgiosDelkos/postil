@@ -146,14 +146,14 @@ test("fitHubPanes shrinks inspector then repos to preserve queue minimum", () =>
     repos: 300,
     inspector: 520,
   });
-  // 300 + 520 + 260 + 16 = 1096; in a 900 px shell, 196 px comes from inspector first.
+  // 300 + 520 + 260 + 20 = 1100; in a 900 px shell, 200 px comes from inspector first.
   assert.deepEqual(fitHubPanes({ repos: 300, inspector: 520 }, 900), {
     repos: 300,
-    inspector: 324,
+    inspector: 320,
   });
-  // In an 800 px shell, inspector stops at 320 (-200) and repos gives the remaining 96.
+  // In an 800 px shell, inspector stops at 320 (-200) and repos gives the remaining 100.
   assert.deepEqual(fitHubPanes({ repos: 300, inspector: 520 }, 800), {
-    repos: 204,
+    repos: 200,
     inspector: 320,
   });
   // Never below minimums.
@@ -165,10 +165,10 @@ test("fitHubPanes shrinks inspector then repos to preserve queue minimum", () =>
 
 test("dragHubPane, stepHubPane, and resetHubPane match main pane divider semantics", () => {
   const start = { ...HUB_PANE_DEFAULTS };
-  assert.deepEqual(dragHubPane(start, "repos", 324.4, 1400), { repos: 320, inspector: 520 });
-  assert.deepEqual(dragHubPane(start, "inspector", 996, 1400), { repos: 248, inspector: 400 });
+  assert.deepEqual(dragHubPane(start, "repos", 325.4, 1400), { repos: 320, inspector: 520 });
+  assert.deepEqual(dragHubPane(start, "inspector", 995, 1400), { repos: 248, inspector: 400 });
   // Wide monitor: inspector can expand well past the old 720 px cap.
-  assert.deepEqual(dragHubPane(start, "inspector", 1496, 2500), { repos: 248, inspector: 1000 });
+  assert.deepEqual(dragHubPane(start, "inspector", 1495, 2500), { repos: 248, inspector: 1000 });
 
   // Respects room left for queue minimum in a narrow shell.
   const narrow = dragHubPane(start, "repos", 600, 900);

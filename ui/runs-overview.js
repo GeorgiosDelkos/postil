@@ -16,7 +16,7 @@ import { latestOfThreads, reportOf } from "./status.js";
 export const RUNS_PANE_DEFAULTS = { list: 348 };
 export const RUNS_PANE_LIMITS = { list: [260, 520] };
 export const RUNS_DETAIL_MIN = 420;
-const RUNS_DIVIDER_WIDTH = 8;
+const RUNS_DIVIDER_WIDTH = 10;
 
 // Cap eager historical fetches to stay safely below `runStore`'s `MAX_OTHERS` (40) LRU limit.
 export const MAX_OVERVIEW_RUNS = 36;

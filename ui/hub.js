@@ -224,7 +224,7 @@ function repoPathOf(key) {
 export const HUB_PANE_DEFAULTS = { repos: 248, inspector: 520 };
 export const HUB_PANE_LIMITS = { repos: [180, 480], inspector: [320, 1280] };
 export const HUB_QUEUE_MIN = 260;
-export const HUB_DIVIDER_GAPS = 16;
+export const HUB_DIVIDER_GAPS = 20;
 
 const clamp = (value, [min, max]) => Math.min(Math.max(value, min), max);
 const within = (value, min, max) => Math.max(Math.min(value, max), min);
@@ -263,7 +263,7 @@ function movedHubPane(layout, divider, value, shellWidth, limits = HUB_PANE_LIMI
 // Computes the updated Hub layout when `divider` ("repos" | "inspector") is dragged to `relX`
 // (pointer X relative to `.hub-shell`'s left edge) inside a shell `shellWidth` px wide.
 export function dragHubPane(layout, divider, relX, shellWidth, limits = HUB_PANE_LIMITS) {
-  const value = divider === "repos" ? relX - 4 : shellWidth - relX - 4;
+  const value = divider === "repos" ? relX - 5 : shellWidth - relX - 5;
   return movedHubPane(layout, divider, value, shellWidth, limits);
 }
 
