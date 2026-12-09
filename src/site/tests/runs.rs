@@ -927,6 +927,9 @@ fn a_reviewer_is_asked_to_check_the_report_s_low_ratings() {
         !quoted.contains(crate::report::ASK),
         "a reviewer ends with its findings, not a report: {quoted}"
     );
+    // The reply, the agent's own text, is fenced: it cannot write a section of the prompt.
+    let reply = prompt.split_once("The agent's reply:\n\n").unwrap().1;
+    assert!(reply.starts_with("```"), "{reply}");
 }
 
 #[test]

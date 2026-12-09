@@ -202,7 +202,8 @@ step named.
   failed and the page says the report is missing.
 - A run that was stopped, failed, cut at `max_tokens` or refused: no report is read.
 - Text after the block, or two json blocks: the last one that parses as an object with
-  `steps` or `checks` wins. A
+  `steps` or `checks` wins; a last block that is not JSON at all (a trailing comma) is no
+  report, and an earlier block is not read in its place. A
   reply that quotes the prompt's instructions cannot match, because the prompt holds no
   example block.
 - A step whose `path` is absolute or inside the worktree: made relative as `Place` paths are
