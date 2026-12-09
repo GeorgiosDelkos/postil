@@ -1370,7 +1370,8 @@ engineer turns on one by one.
   page hidden for hours neither holds Autopilot back nor lets it past a limit on old numbers.
 - **The queue.** A launch that waits is queued, at most 16 (a 17th drops the oldest, which the
   history records), and tried again on the scheduler's thread every 30 seconds while any wait.
-  One is dropped once:
+  One item waits once per rule: a launch queued for a rule and item already waiting takes the
+  older one's place in the queue, with the item as it is now. One is dropped once:
   - its repository is no longer monitored, or its item is gone (closed, merged) or carries a
     label from the ignore list;
   - its rule was turned off;
