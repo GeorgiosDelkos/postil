@@ -71,13 +71,8 @@ function loadHubLayout() {
   try {
     const raw = localStorage.getItem(HUB_LAYOUT_KEY);
     if (!raw) return { ...HUB_PANE_DEFAULTS };
-    const parsed = JSON.parse(raw);
-    const repos = Number(parsed?.repos);
-    const inspector = Number(parsed?.inspector);
-    return {
-      repos: Number.isFinite(repos) ? repos : HUB_PANE_DEFAULTS.repos,
-      inspector: Number.isFinite(inspector) ? inspector : HUB_PANE_DEFAULTS.inspector,
-    };
+    const inspector = Number(JSON.parse(raw)?.inspector);
+    return { inspector: Number.isFinite(inspector) ? inspector : HUB_PANE_DEFAULTS.inspector };
   } catch {
     return { ...HUB_PANE_DEFAULTS };
   }
@@ -766,26 +761,18 @@ export function hubView({
 
     const shell = el("div", "hub-shell");
 
-    // Left pane: Repositories
-    const reposPane = el("aside", "pane hub-repos");
-    reposPane.id = "hub-repos";
-    const reposHeader = el("header", "pane-header");
-    reposHeader.dataset.drag = "";
-    const addBtn = el("button", "button hub-icon-btn");
-    addBtn.type = "button";
-    addBtn.title = "Add repository";
-    addBtn.append(uiIcon("plus"), el("span", "", "Add"));
-    addBtn.addEventListener("click", () => chooseFolderForHub());
-    reposHeader.append(el("span", "hub-pane-title", "Repositories"), addBtn);
-    const repoList = el("div", "hub-repo-list");
-    const reposFoot = el("footer", "hub-repos-foot");
-    reposPane.append(reposHeader, repoList, reposFoot);
-
     // Center pane: Priority Queue (static header + search input so typing never loses focus)
     const queuePane = el("section", "pane hub-queue");
     queuePane.id = "hub-queue";
-    const queueHeader = el("header", "pane-header hub-queue-header");
+    // The head, in three rows: the title and the Hub's actions; the repositories, as chips;
+    // the kind, the filter and the priority.
+    const queueHeader = el("header", "hub-head");
     queueHeader.dataset.drag = "";
+    const titleRow = el("div", "hub-head-row");
+    const repoList = el("div", "hub-head-row hub-repo-row");
+    repoList.setAttribute("role", "group");
+    repoList.setAttribute("aria-label", "Repositories");
+    const filterRow = el("div", "hub-head-row hub-filter-row");
 
     const kindTabs = el("div", "hub-kind-tabs");
     kindTabs.setAttribute("role", "radiogroup");
@@ -870,8 +857,8 @@ export function hubView({
     const syncLabel = el("span", "", "Sync");
     syncBtn.append(syncIcon, syncLabel);
     syncBtn.addEventListener("click", () => void load({ sync: true }));
-    controls.append(autopilotBtn, newIssueBtn, prioSelect, syncBtn);
-    queueHeader.append(kindTabs, controls);
+    controls.append(syncBtn, newIssueBtn);
+    titleRow.append(el("h1", "hub-title", "Hub"), autopilotBtn, controls);
 
     const searchWrap = el("div", "hub-search-wrap");
     const searchInput = el("input", "field hub-search");
@@ -897,11 +884,13 @@ export function hubView({
       }
     });
     searchWrap.append(searchInput);
+    filterRow.append(kindTabs, searchWrap, prioSelect);
+    queueHeader.append(titleRow, repoList, filterRow);
 
     const eventsStrip = el("div", "hub-events-strip");
     eventsStrip.hidden = true;
     const queueList = el("div", "hub-queue-list");
-    queuePane.append(queueHeader, searchWrap, eventsStrip, queueList);
+    queuePane.append(queueHeader, eventsStrip, queueList);
 
     // Right pane: Evaluation & Lane Launch
     const inspPane = el("aside", "pane hub-inspector");
@@ -915,7 +904,8 @@ export function hubView({
     const inspFoot = el("footer", "hub-insp-foot");
     inspPane.append(inspHeader, inspBody, inspFoot);
 
-    function makeDivider(key, label, controlsId) {
+    function makeDivider(label, controlsId) {
+      const key = "inspector";
       const div = el("div", "hub-divider");
       div.id = `divider-hub-${key}`;
       div.setAttribute("role", "separator");
@@ -933,7 +923,7 @@ export function hubView({
       const applyDrag = () => {
         const rect = shell.getBoundingClientRect();
         if (rect.width <= 0) return;
-        ui.layout = dragHubPane(ui.layout, key, dragClientX - rect.left, rect.width);
+        ui.layout = dragHubPane(ui.layout, dragClientX - rect.left, rect.width);
         drawHubLayout();
       };
       const stop = () => {
@@ -969,7 +959,7 @@ export function hubView({
       });
       div.addEventListener("lostpointercapture", stop);
       div.addEventListener("dblclick", () => {
-        ui.layout = resetHubPane(ui.layout, key);
+        ui.layout = resetHubPane(ui.layout);
         drawHubLayout();
         saveHubLayout(ui.layout);
       });
@@ -980,25 +970,22 @@ export function hubView({
         const rect = shell.getBoundingClientRect();
         const size = event.shiftKey ? BIG_STEP : STEP;
         const delta = event.key === "ArrowRight" ? size : -size;
-        ui.layout = stepHubPane(ui.layout, key, delta, rect.width);
+        ui.layout = stepHubPane(ui.layout, delta, rect.width);
         drawHubLayout();
         saveHubLayout(ui.layout);
       });
       return div;
     }
 
-    const reposDivider = makeDivider("repos", "Repositories width", "hub-repos");
-    const inspDivider = makeDivider("inspector", "Evaluation panel width", "hub-inspector");
+    const inspDivider = makeDivider("Evaluation panel width", "hub-inspector");
 
-    shell.append(reposPane, reposDivider, queuePane, inspDivider, inspPane);
+    shell.append(queuePane, inspDivider, inspPane);
     hubEl.replaceChildren(shell);
 
     ui.dom = {
       shell,
-      reposDivider,
       inspDivider,
       repoList,
-      reposFoot,
       kindButtons,
       kindCounts,
       newIssueBtn,
@@ -1021,12 +1008,10 @@ export function hubView({
 
   function drawHubLayout() {
     if (!ui.dom) return;
-    const { shell, reposDivider, inspDivider } = ui.dom;
+    const { shell, inspDivider } = ui.dom;
     const shellWidth = shell.getBoundingClientRect().width;
     const drawn = fitHubPanes(ui.layout, shellWidth);
-    shell.style.setProperty("--hub-repos-width", `${drawn.repos}px`);
     shell.style.setProperty("--hub-inspector-width", `${drawn.inspector}px`);
-    reposDivider.setAttribute("aria-valuenow", String(drawn.repos));
     inspDivider.setAttribute("aria-valuenow", String(drawn.inspector));
   }
 
@@ -1154,6 +1139,9 @@ export function hubView({
     }
   }
 
+  // The repositories as chips in the queue's head: each includes its issues in the queue or
+  // not, opens in Code, and stops being monitored; then the recent projects not yet
+  // monitored, Add repository, and team memory's state.
   function renderReposContent(dom, settingsView) {
     const frag = document.createDocumentFragment();
     const repos = ui.data?.repos ?? [];
@@ -1166,109 +1154,92 @@ export function hubView({
         ),
       );
     }
-    if (repos.length > 0) {
-      const allSelected = repos.every((r) => r.selected);
-      const allRow = el("label", "hub-repo-all");
+    if (repos.length > 1) {
+      const allRow = el("label", "hub-chip hub-repo-all");
       const cb = postilCheckbox({
-        checked: allSelected,
+        checked: repos.every((r) => r.selected),
         ariaLabel: "Toggle all repositories",
         onChange: (checked) => mutateRepo({ action: "selectAll", selected: checked }),
       });
       cb.dataset.focusKey = "repos:all";
-      allRow.append(cb, el("span", "", `All (${repos.length})`));
+      allRow.append(cb, el("span", "", "All"));
       frag.append(allRow);
-
-      for (const repo of repos) {
-        const card = el("div", `hub-repo-card${repo.selected ? " selected" : ""}`);
-        const top = el("div", "hub-repo-top");
-        const toggle = postilCheckbox({
-          checked: repo.selected,
-          ariaLabel: `Include ${repo.name} in priority queue`,
-          title: "Include in priority queue",
-          onChange: (checked) =>
-            mutateRepo({ action: "select", path: repo.path, selected: checked }),
-        });
-        toggle.dataset.focusKey = `repo:${repo.path}`;
-        const nameBtn = el("button", "hub-repo-name", repo.name);
-        nameBtn.type = "button";
-        nameBtn.dataset.focusKey = `repo-open:${repo.path}`;
-        nameBtn.title = `Open ${repo.path} in code workspace`;
-        nameBtn.disabled = !repo.exists;
-        nameBtn.addEventListener("click", () => openRepo(repo.path));
-
-        const removeBtn = el("button", "icon-button hub-repo-remove");
-        removeBtn.type = "button";
-        removeBtn.append(uiIcon("close"));
-        removeBtn.setAttribute("aria-label", `Stop monitoring ${repo.name}`);
-        removeBtn.title = "Stop monitoring";
-        removeBtn.addEventListener("click", () =>
-          mutateRepo({ action: "remove", path: repo.path }),
-        );
-        top.append(toggle, nameBtn, removeBtn);
-
-        const meta = el("div", "hub-repo-meta");
-        const branch = repo.branch || (repo.exists ? "detached" : "missing");
-        const counts = `${repo.openIssues} iss · ${repo.openPrs} PR`;
-        meta.append(
-          uiIcon("branch", "hub-meta-icon"),
-          el("span", "", repo.syncing ? `${branch} · syncing…` : `${branch} · ${counts}`),
-        );
-        card.append(top, meta);
-        if (repo.error) {
-          card.append(el("div", "hub-repo-error", repo.error));
-        }
-        frag.append(card);
-      }
-    } else {
-      const empty = el("div", "hub-empty-block");
-      empty.append(
-        el("p", "hub-empty-title", "No repositories monitored yet"),
-        el(
-          "p",
-          "hub-empty-hint",
-          "Add local git repositories to monitor open GitHub issues & PRs ranked by priority.",
-        ),
+    }
+    for (const repo of repos) {
+      const chip = el(
+        "div",
+        `hub-chip hub-repo-chip${repo.selected ? " selected" : ""}${repo.error ? " has-error" : ""}`,
       );
-      frag.append(empty);
+      const toggle = postilCheckbox({
+        checked: repo.selected,
+        ariaLabel: `Include ${repo.name} in priority queue`,
+        title: "Include in priority queue",
+        onChange: (checked) => mutateRepo({ action: "select", path: repo.path, selected: checked }),
+      });
+      toggle.dataset.focusKey = `repo:${repo.path}`;
+      const nameBtn = el("button", "hub-repo-name", repo.name);
+      nameBtn.type = "button";
+      nameBtn.dataset.focusKey = `repo-open:${repo.path}`;
+      nameBtn.disabled = !repo.exists;
+      const branch = repo.branch || (repo.exists ? "detached" : "missing");
+      nameBtn.title = `Open ${repo.path} in Code (${branch})`;
+      nameBtn.addEventListener("click", () => openRepo(repo.path));
+      const counts = repo.syncing
+        ? "syncing…"
+        : [
+            repo.openIssues ? `${repo.openIssues} iss` : "",
+            repo.openPrs ? `${repo.openPrs} PR` : "",
+          ]
+            .filter(Boolean)
+            .join(" · ");
+      const removeBtn = el("button", "icon-button hub-repo-remove");
+      removeBtn.type = "button";
+      removeBtn.append(uiIcon("close"));
+      removeBtn.setAttribute("aria-label", `Stop monitoring ${repo.name}`);
+      removeBtn.title = "Stop monitoring";
+      removeBtn.addEventListener("click", () => mutateRepo({ action: "remove", path: repo.path }));
+      chip.append(toggle, nameBtn);
+      if (counts) chip.append(el("span", "hub-repo-meta", counts));
+      chip.append(removeBtn);
+      if (repo.error) chip.title = repo.error;
+      frag.append(chip);
     }
 
-    // Quick-add from recent projects not yet monitored
+    // Recent projects not yet monitored, one click from being added.
     const monitoredPaths = new Set(repos.map((r) => r.path));
-    const suggestions = ui.recent
+    for (const proj of ui.recent
       .filter((p) => p.exists && !monitoredPaths.has(p.path))
-      .slice(0, 5);
-    if (suggestions.length > 0) {
-      const sec = el("div", "hub-recent-add");
-      sec.append(el("div", "hub-subhead", "Add from Recent"));
-      for (const proj of suggestions) {
-        const row = el("button", "hub-recent-btn");
-        row.type = "button";
-        const head = el("span", "hub-recent-head");
-        head.append(uiIcon("plus", "hub-meta-icon"), el("span", "", proj.name));
-        row.append(head, el("span", "hub-recent-sub", proj.path));
-        row.addEventListener("click", () => mutateRepo({ action: "add", path: proj.path }));
-        sec.append(row);
-      }
-      frag.append(sec);
+      .slice(0, 3)) {
+      const row = el("button", "hub-chip hub-recent-btn");
+      row.type = "button";
+      row.title = `Monitor ${proj.path}`;
+      row.append(uiIcon("plus", "hub-meta-icon"), el("span", "", proj.name));
+      row.addEventListener("click", () => mutateRepo({ action: "add", path: proj.path }));
+      frag.append(row);
     }
+    const addBtn = el("button", "hub-chip hub-add-repo");
+    addBtn.type = "button";
+    addBtn.title = "Add a repository from a folder";
+    addBtn.append(uiIcon("plus", "hub-meta-icon"), el("span", "", "Add repository"));
+    addBtn.addEventListener("click", () => chooseFolderForHub());
+    frag.append(addBtn);
 
-    dom.repoList.replaceChildren(frag);
-
-    // hippius-mem storage badge at footer using Postil's native `stateMark` + storage icon
+    // hippius-mem's state, at the row's end, using Postil's native `stateMark`.
     const mem = memoryBackendSummary(settingsView?.memory);
-    const memBtn = el("button", `hub-mem-pill ${mem.kind}`);
+    const memBtn = el("button", `hub-chip hub-mem-pill ${mem.kind}`);
     memBtn.type = "button";
-    memBtn.title = "Configure hippius-mem (Local Vault or Remote S3) in Settings";
+    memBtn.title = `${mem.title}: ${mem.detail}. Configure hippius-mem in Settings`;
     const storageIcon =
       mem.storage === "s3" ? uiIcon("cloud", "hub-meta-icon") : uiIcon("database", "hub-meta-icon");
     memBtn.append(
       stateMark({ kind: mem.kind, label: `${mem.title}: ${mem.detail}` }),
       storageIcon,
       el("span", "hub-mem-title", mem.title),
-      el("span", "hub-mem-detail", mem.detail),
     );
     memBtn.addEventListener("click", () => openSettings());
-    dom.reposFoot.replaceChildren(memBtn);
+    frag.append(memBtn);
+
+    dom.repoList.replaceChildren(frag);
   }
 
   function renderQueueContent(dom, items, selected) {
@@ -1378,7 +1349,7 @@ export function hubView({
     if (groups.length === 0) {
       const msg =
         (ui.data?.repos?.length ?? 0) === 0
-          ? "Add a repository on the left to load prioritized issues and PRs."
+          ? "Add a repository above to load prioritized issues and PRs."
           : syncing
             ? isPrView
               ? "Fetching open pull requests and recalling team memory…"

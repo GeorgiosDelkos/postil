@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  HUB_DIVIDER_GAPS,
+  HUB_DIVIDER_GAP,
   HUB_PANE_DEFAULTS,
   HUB_PANE_LIMITS,
   HUB_QUEUE_MIN,
@@ -141,53 +141,29 @@ test("formatAge and itemKey format compact timestamps and stable keys", () => {
   assert.equal(itemKey(ITEMS[0]), "/work/postil::issue::84");
 });
 
-test("fitHubPanes shrinks inspector then repos to preserve queue minimum", () => {
-  assert.deepEqual(fitHubPanes({ repos: 300, inspector: 520 }, 1400), {
-    repos: 300,
-    inspector: 520,
-  });
-  // 300 + 520 + 260 + 20 = 1100; in a 900 px shell, 200 px comes from inspector first.
-  assert.deepEqual(fitHubPanes({ repos: 300, inspector: 520 }, 900), {
-    repos: 300,
-    inspector: 320,
-  });
-  // In an 800 px shell, inspector stops at 320 (-200) and repos gives the remaining 100.
-  assert.deepEqual(fitHubPanes({ repos: 300, inspector: 520 }, 800), {
-    repos: 200,
-    inspector: 320,
-  });
-  // Never below minimums.
-  assert.deepEqual(fitHubPanes({ repos: 300, inspector: 520 }, 500), {
-    repos: HUB_PANE_LIMITS.repos[0],
+test("fitHubPanes narrows the inspector to keep the queue's least width", () => {
+  assert.deepEqual(fitHubPanes({ inspector: 520 }, 1400), { inspector: 520 });
+  // 520 + 480 + 10 = 1010: in a 900 px shell the inspector gives 110 px.
+  assert.deepEqual(fitHubPanes({ inspector: 520 }, 900), { inspector: 410 });
+  // Never below its least width.
+  assert.deepEqual(fitHubPanes({ inspector: 520 }, 500), {
     inspector: HUB_PANE_LIMITS.inspector[0],
   });
 });
 
 test("dragHubPane, stepHubPane, and resetHubPane match main pane divider semantics", () => {
   const start = { ...HUB_PANE_DEFAULTS };
-  assert.deepEqual(dragHubPane(start, "repos", 325.4, 1400), { repos: 320, inspector: 520 });
-  assert.deepEqual(dragHubPane(start, "inspector", 995, 1400), { repos: 248, inspector: 400 });
-  // Wide monitor: inspector can expand well past the old 720 px cap.
-  assert.deepEqual(dragHubPane(start, "inspector", 1495, 2500), { repos: 248, inspector: 1000 });
+  assert.deepEqual(dragHubPane(start, 995, 1400), { inspector: 400 });
+  // Wide monitor: the inspector can grow well past the tray's width.
+  assert.deepEqual(dragHubPane(start, 1495, 2500), { inspector: 1000 });
+  // It leaves the queue its least width in a narrow shell.
+  assert.equal(dragHubPane(start, 100, 900).inspector, 900 - HUB_QUEUE_MIN - HUB_DIVIDER_GAP);
 
-  // Respects room left for queue minimum in a narrow shell.
-  const narrow = dragHubPane(start, "repos", 600, 900);
-  assert.equal(narrow.repos, 900 - HUB_QUEUE_MIN - HUB_DIVIDER_GAPS - HUB_PANE_LIMITS.inspector[0]);
+  // Arrow keys: right narrows the inspector.
+  assert.equal(stepHubPane(start, 16, 1400).inspector, 504);
+  assert.equal(stepHubPane(start, -64, 1400).inspector, 584);
 
-  // Arrow keys: right widens repos and narrows inspector.
-  assert.equal(stepHubPane(start, "repos", 16, 1400).repos, 264);
-  assert.equal(stepHubPane(start, "inspector", 16, 1400).inspector, 504);
-  assert.equal(stepHubPane(start, "inspector", -64, 1400).inspector, 584);
-
-  // Double-click resets only the chosen pane.
-  assert.deepEqual(resetHubPane({ repos: 400, inspector: 600 }, "repos"), {
-    repos: HUB_PANE_DEFAULTS.repos,
-    inspector: 600,
-  });
-  assert.deepEqual(resetHubPane({ repos: 400, inspector: 600 }, "inspector"), {
-    repos: 400,
-    inspector: HUB_PANE_DEFAULTS.inspector,
-  });
+  assert.deepEqual(resetHubPane({ inspector: 600 }), { inspector: HUB_PANE_DEFAULTS.inspector });
 });
 
 test("parseIssueLabels trims, skips empties, and deduplicates case-insensitively", () => {

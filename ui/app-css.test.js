@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { HUB_DIVIDER_GAPS, HUB_PANE_DEFAULTS } from "./hub.js";
+import { HUB_DIVIDER_GAP, HUB_PANE_DEFAULTS } from "./hub.js";
 import { GAP } from "./panes.js";
 import { REVIEWS_DIVIDER_WIDTH, REVIEWS_PANE_DEFAULTS } from "./reviews-overview.js";
 import { RUNS_PANE_DEFAULTS } from "./runs-overview.js";
@@ -111,7 +111,7 @@ function fallback(name) {
 
 test("the gap the pane maths counts is the one app.css draws", () => {
   assert.equal(rule(":root").match(/--gap: (\d+)px;/)?.[1], String(GAP));
-  assert.equal(HUB_DIVIDER_GAPS, 2 * GAP);
+  assert.equal(HUB_DIVIDER_GAP, GAP);
   assert.equal(REVIEWS_DIVIDER_WIDTH, GAP);
   for (const shell of [".hub-shell", ".runs-shell", ".reviews-shell"]) {
     const columns = rule(shell).match(/grid-template-columns:([^;]*);/)?.[1] ?? "";
@@ -122,7 +122,6 @@ test("the gap the pane maths counts is the one app.css draws", () => {
 
 test("a pane's width before the page sets it is the page's default", () => {
   // A mismatch draws the pane at one width, then jumps it to the other.
-  assert.equal(fallback("--hub-repos-width"), HUB_PANE_DEFAULTS.repos);
   assert.equal(fallback("--hub-inspector-width"), HUB_PANE_DEFAULTS.inspector);
   assert.equal(fallback("--runs-list-width"), RUNS_PANE_DEFAULTS.list);
   assert.equal(fallback("--reviews-list-width"), REVIEWS_PANE_DEFAULTS.list);

@@ -1313,6 +1313,11 @@ engineer monitors, ranked by priority, each with the lane its work would take
 (`src/lane.rs`). Autopilot (`src/autopilot.rs`) can start that work by itself, under rules the
 engineer turns on one by one.
 
+- **The Hub's page** is the queue and, beside it, the inspector (`ui/hub-view.js`). The
+  queue's head holds the title with Autopilot, Sync and New Issue; the monitored repositories
+  as chips (a checkbox selects one, its name opens it in Code, its cross stops monitoring it),
+  up to three recent projects to add, Add repository and team memory's state; then the
+  kind, the filter and the priority.
 - **What is monitored** is `<config dir>/hub.json`: each repository's path and whether it is
   selected. Only a selected repository has its items listed and is synced on the interval; an
   unselected one shows its counts and is synced only by Sync all. Creating an issue from the

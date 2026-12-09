@@ -68,6 +68,8 @@
   /* A line drawn over the accent fill: a key hint's border, the split button's divider. */
   --line-on-accent: rgb(20 21 24 / 25%);
   --selection: rgb(156 196 178 / 13%);
+  /* The ring of a thing under way, as `--attention-border` rings one waiting. */
+  --accent-border: rgb(156 196 178 / 36%);
   --hub-tab-active-bg: rgb(156 196 178 / 14%);
   --hub-tab-glow:
     0 0 0 1px rgb(156 196 178 / 36%),
@@ -116,6 +118,8 @@
   --fs-sm: 12px;
   --fs-md: 13px;
   --fs-lg: 14px;
+  /* A view's title in its head (the Hub, Runs, Reviews). */
+  --fs-title: 18px;
   --fs-display: 28px;
 
   /* Radii: badges and chips; controls and rows; cards; panes, dialogs and floating panels. */
@@ -191,6 +195,7 @@
     --accent-text: #ffffff;
     --line-on-accent: rgb(255 255 255 / 35%);
     --selection: rgb(61 122 98 / 11%);
+    --accent-border: rgb(61 122 98 / 34%);
     --hub-tab-active-bg: rgb(61 122 98 / 10%);
     --hub-tab-glow:
       0 0 0 1px rgb(61 122 98 / 30%),
@@ -6981,12 +6986,7 @@ body.hub-mode > .divider {
 
 .hub-shell {
   display: grid;
-  grid-template-columns:
-    var(--hub-repos-width, 248px)
-    var(--gap)
-    minmax(0, 1fr)
-    var(--gap)
-    var(--hub-inspector-width, 520px);
+  grid-template-columns: minmax(0, 1fr) var(--gap) var(--hub-inspector-width, 520px);
   height: 100%;
   min-height: 0;
 }
@@ -7016,7 +7016,6 @@ body.resizing .hub-divider.active::after {
   opacity: 1;
 }
 
-.hub-repos,
 .hub-queue,
 .hub-inspector {
   min-width: 0;
@@ -7032,7 +7031,6 @@ body.resizing .hub-divider.active::after {
   white-space: nowrap;
 }
 
-.hub-repo-list,
 .hub-queue-list,
 .hub-inspector-body {
   flex: 1;
@@ -7044,195 +7042,134 @@ body.resizing .hub-divider.active::after {
   gap: 8px;
 }
 
-.hub-repo-all {
+/* The Hub's head (Dusk): the title and its actions, the repositories as chips, then the
+   kind, the filter and the priority. One inset with the queue's list below it. */
+.hub-head {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px var(--pane-pad) 12px;
+  border-bottom: 1px solid var(--border);
+  container-type: inline-size;
+}
+
+.hub-head-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 8px;
-  font-size: var(--fs-sm);
-  color: var(--text-muted);
-  height: var(--control);
+  min-width: 0;
 }
 
-.hub-repo-card {
-  padding: 6px 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  border-radius: var(--radius-sm);
-  transition: background-color 80ms linear;
+.hub-head-row > .hub-queue-controls {
+  margin-left: auto;
 }
 
-.hub-repo-card:hover {
-  background: var(--hover);
+.hub-title {
+  margin: 0 4px 0 0;
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: 500;
 }
 
-.hub-repo-card.selected {
-  background: var(--hover);
-}
-
-.hub-repo-top {
-  display: flex;
-  align-items: center;
+.hub-repo-row {
+  flex-wrap: wrap;
   gap: 6px;
 }
 
-.hub-repo-name {
-  flex: 1;
-  text-align: left;
-  background: none;
-  border: none;
-  padding: 0;
+.hub-repo-row > .hub-banner {
+  flex-basis: 100%;
+}
+
+/* A chip: a repository, a recent project, Add repository, or team memory's state. */
+.hub-chip {
+  height: var(--control);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 0 10px;
+  background: var(--card);
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  color: var(--text);
   font: inherit;
-  font-weight: 600;
-  color: var(--text-strong);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+
+button.hub-chip {
   cursor: pointer;
+}
+
+button.hub-chip:hover {
+  background: var(--hover);
+}
+
+.hub-repo-chip:not(.selected) .hub-repo-name {
+  color: var(--text-muted);
+}
+
+.hub-repo-chip.has-error {
+  border-color: var(--attention-border);
+}
+
+.hub-repo-name {
+  min-width: 0;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--text-strong);
+  font: inherit;
+  font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  cursor: pointer;
 }
 
 .hub-repo-name:hover {
   color: var(--accent);
 }
 
-.hub-repo-remove {
-  font-size: var(--fs-md);
-  opacity: 0.65;
-}
-
 .hub-repo-meta {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: var(--fs-xs);
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding-left: 20px;
-}
-
-.hub-repo-error {
-  font-size: var(--fs-sm);
-  color: var(--attention);
-}
-
-.hub-empty-block {
-  padding: 8px;
   color: var(--text-muted);
 }
 
-.hub-empty-title {
-  margin: 0 0 4px;
-  color: var(--text);
-  font-weight: 600;
+/* Stop monitoring shows on the chip it is for, hovered or focused. */
+.hub-repo-remove {
+  width: 18px;
+  height: 18px;
+  margin-right: -4px;
+  opacity: 0;
 }
 
-.hub-empty-hint {
-  margin: 0;
-  font-size: var(--fs-sm);
+.hub-repo-chip:is(:hover, :focus-within) .hub-repo-remove {
+  opacity: 0.7;
 }
 
-.hub-recent-add {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.hub-recent-btn {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  padding: 6px 8px;
+.hub-recent-btn,
+.hub-add-repo {
   background: none;
-  border: 0;
-  border-radius: var(--radius-sm);
-  color: var(--text);
-  font: inherit;
-  font-size: var(--fs-sm);
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 80ms linear;
-}
-
-.hub-recent-btn:hover {
-  background: var(--hover);
-}
-
-.hub-recent-head {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-weight: 500;
-  color: var(--text-strong);
-}
-
-.hub-recent-sub {
-  font-size: var(--fs-xs);
+  border-color: var(--border-strong);
+  border-style: dashed;
   color: var(--text-muted);
-  font-family: var(--font-mono);
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.hub-repos-foot {
-  flex: none;
-  padding: 8px;
-  border-top: 1px solid var(--border);
+.hub-add-repo {
+  border-color: transparent;
 }
 
 .hub-mem-pill {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 8px;
-  border-radius: var(--radius-sm);
-  border: 0;
+  margin-left: auto;
   background: none;
-  color: var(--text);
-  font: inherit;
-  font-size: var(--fs-sm);
-  cursor: pointer;
-  text-align: left;
-  height: var(--control);
-}
-
-.hub-mem-pill:hover {
-  background: var(--hover);
+  color: var(--text-muted);
 }
 
 .hub-mem-title {
-  font-weight: 600;
-  color: var(--text-strong);
-  white-space: nowrap;
-  flex-shrink: 0;
+  color: var(--text-soft);
 }
 
-.hub-mem-detail {
-  margin-left: auto;
-  min-width: 0;
-  color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.hub-queue-header {
-  gap: 8px;
-  container-type: inline-size;
-}
-
-/* A queue too narrow for the header's words keeps New Issue as its plus, then the kinds as
+/* A queue too narrow for the head's words keeps New Issue as its plus, then the kinds as
    their icons and counts, each named still. */
 @container (max-width: 440px) {
   .hub-new-issue-label {
@@ -7406,12 +7343,16 @@ body.resizing .hub-divider.active::after {
 }
 
 .hub-prio-select {
-  min-width: 132px;
+  min-width: 0;
+}
+
+.hub-filter-row {
+  flex-wrap: wrap;
 }
 
 .hub-search-wrap {
-  padding: 8px var(--pane-pad);
-  border-bottom: 1px solid var(--border);
+  flex: 1 1 200px;
+  min-width: 0;
 }
 
 .hub-search {
@@ -7463,14 +7404,16 @@ body.resizing .hub-divider.active::after {
   color: var(--accent);
 }
 
+/* A queue row (Dusk): flat on the pane; the priority's colour is its badge's, the selected
+   row a card, and a row with a pipeline under way or at its gate is ringed in its state's
+   colour. */
 .hub-card {
   width: 100%;
   text-align: left;
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--border-strong);
+  background: none;
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
-  padding: 9px var(--card-pad-x);
+  padding: 10px var(--card-pad-x);
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -7480,53 +7423,21 @@ body.resizing .hub-divider.active::after {
   transition: border-color 80ms linear, background 80ms linear;
 }
 
-.hub-card.tone-attention {
-  border-left-color: var(--attention);
-}
-
-.hub-card.tone-note {
-  border-left-color: var(--note);
-}
-
-.hub-card.tone-accent {
-  border-left-color: var(--accent);
-}
-
-.hub-card.tone-muted {
-  border-left-color: var(--border-strong);
-}
-
 .hub-card:hover {
   background: var(--hover);
-  border-color: var(--border-strong);
-}
-
-.hub-card.tone-attention:hover,
-.hub-card.selected.tone-attention {
-  border-left-color: var(--attention);
-}
-
-.hub-card.tone-note:hover,
-.hub-card.selected.tone-note {
-  border-left-color: var(--note);
-}
-
-.hub-card.tone-accent:hover,
-.hub-card.selected.tone-accent {
-  border-left-color: var(--accent);
 }
 
 .hub-card.is-working {
-  border-color: var(--accent);
+  border-color: var(--accent-border);
 }
 
 .hub-card.is-gate {
-  border-color: var(--note);
+  border-color: var(--attention-border);
 }
 
 .hub-card.selected {
-  border-color: var(--accent);
-  background: var(--selection);
+  background: var(--card);
+  border-color: var(--border-strong);
 }
 
 .hub-card-top {
@@ -9057,39 +8968,6 @@ body.resizing .hub-divider.active::after {
   gap: 10px;
 }
 
-/* ---- The Hub's repositories as a sidebar ------------------------------------------------ */
-
-/* Flat on the chrome beside the activity bar, as the file list is, at the file list's width:
-   switching between Files and the Hub moves neither the left column nor its edges. Its header
-   sits level with the panes' headers, as the file list's project name does. */
-.hub-repos.pane {
-  margin: 0;
-  padding-top: var(--gap);
-  background: var(--chrome);
-  border: 0;
-  border-left: 1px solid var(--border);
-  border-right: 1px solid var(--border);
-  border-radius: 0;
-}
-
-.hub-repos > .pane-header {
-  padding: 0 8px 0 16px;
-  border-bottom: 0;
-}
-
-.hub-repos .hub-pane-title {
-  font-size: var(--fs-md);
-}
-
-.hub-repos .hub-repo-list {
-  padding: 0 8px 8px;
-  gap: 2px;
-}
-
-.hub-repos .hub-recent-add {
-  border-top-color: var(--border);
-}
-
 /* ---- Shared pieces, after every rule they unify ----------------------------------------- */
 
 /* A section's label: the same small capitals wherever a list, a dialog or a pane is split into
@@ -9115,8 +8993,9 @@ body.resizing .hub-divider.active::after {
   padding: 4px 0 0;
 }
 
+/* Level with the text of the rows below it, which sit a card's inset into theirs. */
 .hub-group-head {
-  padding: 4px 0 0;
+  padding: 4px var(--card-pad-x) 0;
 }
 
 /* A badge: one height, inset, radius and text for every small label on a card or a header
@@ -9144,10 +9023,6 @@ body.resizing .hub-divider.active::after {
 
 .hub-rec-badge {
   border-color: transparent;
-}
-
-.hub-repos .hub-subhead {
-  padding: 0 8px;
 }
 
 /* A narrow code column keeps the changes view's title and controls whole: the counts give way
