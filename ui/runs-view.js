@@ -118,6 +118,7 @@ export function runsView({
     query: "",
     // `{ kind: "pipeline" | "run", id: string } | null`
     selected: null,
+    streamed: [],
     layout: loadListLayout(RUNS_LAYOUT_KEY, RUNS_PANE_DEFAULTS),
     dom: null,
     listDigest: null,
@@ -377,7 +378,7 @@ export function runsView({
         checksOf(t.latest),
         (t.root?.notes ?? []).map((id) => {
           const n = noteOf(id);
-          return n ? `${id}:${n.state}:${shortPlace(n)}` : `${id}:deleted`;
+          return n ? `${id}:${n.state?.kind ?? ""}:${shortPlace(n)}` : `${id}:deleted`;
         }),
       ]),
     ]);
@@ -669,6 +670,7 @@ export function runsView({
       const emptySig = "empty";
       if (ui.detailDigest === emptySig) return;
       ui.detailDigest = emptySig;
+      ui.streamed = [];
       detailHeader.replaceChildren(el("span", "hub-pane-title", "Session Overview"));
       detailFooter.hidden = true;
       ui.followBox = null;
@@ -697,6 +699,7 @@ export function runsView({
       const loadSig = `loading:${ui.selected.id}:${failure ?? ""}`;
       if (ui.detailDigest === loadSig) return;
       ui.detailDigest = loadSig;
+      ui.streamed = [];
       detailHeader.replaceChildren(el("span", "hub-pane-title", ui.selected.id));
       detailFooter.hidden = true;
       detailBody.replaceChildren(
@@ -776,8 +779,12 @@ export function runsView({
       extrasSig(pipeline.id),
       ui.followSending.has(pipeline.id),
     ]);
-    if (sig === ui.detailDigest) return;
+    if (sig === ui.detailDigest) {
+      for (const write of ui.streamed) write();
+      return;
+    }
     ui.detailDigest = sig;
+    ui.streamed = [];
 
     const kindWord =
       pipeline.kind === "pullRequest" ? `PR #${pipeline.number}` : `Issue #${pipeline.number}`;
@@ -919,7 +926,7 @@ export function runsView({
 
     // Follow-up turns (manual follow-ups, CI fixes, PR comment fixes) sent after pipeline stages
     for (let i = 0; i < followUpTurns.length; i++) {
-      sections.push(renderTurnSection(followUpTurns[i], i + 1));
+      sections.push(renderTurnSection(followUpTurns[i], i + 1, false, "conversation"));
     }
 
     detailBody.replaceChildren(...sections);
@@ -1126,8 +1133,12 @@ export function runsView({
       ui.detailTab.root === root.id ? ui.detailTab.key : null,
       ui.reviewPick.root === root.id ? [ui.reviewPick.open, [...ui.reviewPick.picked]] : null,
     ]);
-    if (sig === ui.detailDigest) return;
+    if (sig === ui.detailDigest) {
+      for (const write of ui.streamed) write();
+      return;
+    }
     ui.detailDigest = sig;
+    ui.streamed = [];
 
     // Header
     const titleGroup = el("div", "runs-detail-title-group");
@@ -1918,15 +1929,42 @@ export function runsView({
       if (turn.followUp?.text) {
         sec.append(el("div", "runs-followup-prompt", turn.followUp.text));
       }
-      const reply = replyShown(turn);
+      let reply = replyShown(turn);
+      const live = isLive(turn);
+      const registerStream = (node, placeholder) => {
+        if (!live) return;
+        let current = node;
+        let raf = null;
+        ui.streamed.push(() => {
+          const now = replyShown(runs.byId(turn.id) ?? turn);
+          if (now === reply) return;
+          reply = now;
+          if (!reply?.trim()) return;
+          if (raf !== null) return;
+          raf = requestAnimationFrame(() => {
+            raf = null;
+            if (!current.isConnected) return;
+            if (placeholder) {
+              const prose = el("div", "run-message runs-turn-reply");
+              current.replaceWith(prose);
+              current = prose;
+              placeholder = false;
+            }
+            fillMarkdown(current, reply);
+          });
+        });
+      };
       if (reply?.trim()) {
         const prose = el("div", "run-message runs-turn-reply");
         fillMarkdown(prose, reply);
+        registerStream(prose, false);
         sec.append(prose);
       } else if (turn.problem && !summed) {
         sec.append(el("div", "hub-roster-error", turn.problem));
-      } else if (isLive(turn)) {
-        sec.append(el("div", "meta", "Working: Steps shows what it does."));
+      } else if (live) {
+        const waiting = el("div", "meta", "Working: Steps shows what it does.");
+        registerStream(waiting, true);
+        sec.append(waiting);
       }
       return sec;
     }

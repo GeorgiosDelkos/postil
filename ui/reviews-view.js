@@ -633,6 +633,7 @@ export function reviewsView({
       if (ui.detailDigest === sig) return;
       ui.detailDigest = sig;
       detailHeader.replaceChildren(el("span", "hub-pane-title", "Review Inspector"));
+      delete detailBody.dataset.prId;
       detailBody.replaceChildren(
         el(
           "div",
@@ -956,6 +957,7 @@ export function reviewsView({
       sections.push(runSec);
     }
 
+    delete detailBody.dataset.prId;
     detailBody.replaceChildren(...sections);
   }
 
@@ -999,7 +1001,7 @@ export function reviewsView({
     const againBtn = el("button", "button primary", "Review again");
     againBtn.type = "button";
     againBtn.disabled = busy || reviewers().length === 0;
-    againBtn.addEventListener("click", () => void runs.startReview(latest.id));
+    againBtn.addEventListener("click", () => void runs.startReview(root.id));
     actions.append(againBtn);
 
     detailHeader.replaceChildren(titleGroup, actions);
@@ -1080,6 +1082,7 @@ export function reviewsView({
     }
     sections.push(findSec);
 
+    delete detailBody.dataset.prId;
     detailBody.replaceChildren(...sections);
   }
 
@@ -1260,12 +1263,24 @@ export function reviewsView({
     return draft;
   }
 
+  const parsedDiffCache = new WeakMap();
+
+  function parsedDiffFor(detail) {
+    if (!detail) return [];
+    let cached = parsedDiffCache.get(detail);
+    if (!cached) {
+      cached = parsePatch(detail.diff ?? "");
+      parsedDiffCache.set(detail, cached);
+    }
+    return cached;
+  }
+
   function eligibleNotes() {
     return state.notes.filter(
       (n) =>
         n.target === "lines" &&
         n.intent !== "ask" &&
-        n.state !== "resolved" &&
+        !isResolved(n) &&
         n.anchor !== "lost" &&
         n.lines?.end,
     );
@@ -1398,7 +1413,7 @@ export function reviewsView({
     }
     const moved = movedSinceReview(view.detail);
     if (moved) sec.append(el("p", "hub-insp-hint", moved));
-    const files = parsePatch(view.detail?.diff ?? "");
+    const files = parsedDiffFor(view.detail);
     if (files.length === 0) {
       sec.append(el("p", "hub-insp-hint", "No changed files in this PR diff."));
       return sec;
@@ -1816,7 +1831,12 @@ export function reviewsView({
     submitSec.append(verdictRow, sumLabel, foot);
     sections.push(submitSec);
 
+    const prKey = String(pr.id);
+    const samePr = detailBody.dataset.prId === prKey;
+    const scrollTop = samePr ? detailBody.scrollTop : 0;
+    detailBody.dataset.prId = prKey;
     detailBody.replaceChildren(...sections);
+    detailBody.scrollTop = scrollTop;
   }
 
   function badgeState() {

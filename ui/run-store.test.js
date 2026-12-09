@@ -693,9 +693,10 @@ test("regaining focus asks again only for pull requests that are not merged", as
       R4: { pullRequest: { state: "closed" } },
     },
   });
-  const { store } = quietStore();
+  const { store, renders } = quietStore();
   for (const id of ["R1", "R2", "R3", "R4"]) store.thread(id);
   await settle();
+  const beforeRenders = renders();
 
   store.checkPullRequests();
   await settle();
@@ -706,6 +707,7 @@ test("regaining focus asks again only for pull requests that are not merged", as
       ["api/thread/pr/state", "R4"],
     ],
   );
+  assert.ok(renders() > beforeRenders, "re-renders after forgetting refreshed threads");
 });
 
 test("answers and stops are posted for their run, and a refusal is reported", async (t) => {

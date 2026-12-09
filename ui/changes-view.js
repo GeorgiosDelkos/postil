@@ -16,6 +16,7 @@ import { findingMemories, findingMemoryLink } from "./memory-tab.js";
 import {
   findingsByLine,
   hunkRisk,
+  intralinePair,
   intralinePairs,
   notesByLine,
   parsePatch,
@@ -717,7 +718,6 @@ export function changesView({
   }
 
   function appendSplitLines(block, file, lines, marks, limit) {
-    const pairs = intralinePairs(lines, limit);
     let consumed = 0;
     let i = 0;
     while (i < lines.length && consumed < limit) {
@@ -734,24 +734,25 @@ export function changesView({
       const dels = [];
       const adds = [];
       while (i < lines.length && lines[i].kind === "del") {
-        dels.push({ line: lines[i], idx: i });
+        dels.push(lines[i]);
         i += 1;
       }
       while (i < lines.length && lines[i].kind === "add") {
-        adds.push({ line: lines[i], idx: i });
+        adds.push(lines[i]);
         i += 1;
       }
       const rows = Math.max(dels.length, adds.length);
       for (let k = 0; k < rows && consumed < limit; k += 1) {
         const d = dels[k] ?? null;
         const a = adds[k] ?? null;
+        const diff = d && a ? intralinePair(d.text, a.text) : null;
         const row = el("div", "changes-split-row");
         row.append(
-          splitCell(file, d?.line ?? null, "old", d ? (pairs.get(d.idx) ?? null) : null),
-          splitCell(file, a?.line ?? null, "new", a ? (pairs.get(a.idx) ?? null) : null),
+          splitCell(file, d, "old", diff?.old ?? null),
+          splitCell(file, a, "new", diff?.new ?? null),
         );
         block.append(row);
-        if (a) appendMarks(block, marks, a.line.new);
+        if (a) appendMarks(block, marks, a.new);
         consumed += (d ? 1 : 0) + (a ? 1 : 0);
       }
     }

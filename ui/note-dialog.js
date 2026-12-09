@@ -368,8 +368,9 @@ export function noteDialog(
       input.value = typed;
       save.disabled = true;
       input.readOnly = true;
-      if (await editNote(note, text)) stop();
-      else {
+      if (await editNote(note, text)) {
+        if (editing?.form === form) stop();
+      } else if (editing?.form === form) {
         save.disabled = false;
         input.readOnly = false;
       }
@@ -560,7 +561,7 @@ export function noteDialog(
       button.textContent = "Creating…";
       try {
         const created = await createIssue(note);
-        if (created) dialogEl.close();
+        if (created && dialogEl.open && shownId === note.id) dialogEl.close();
       } finally {
         button.disabled = false;
         button.textContent = "Create Issue";

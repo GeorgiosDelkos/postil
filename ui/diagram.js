@@ -37,14 +37,14 @@ const GROUP_HEADER = 36;
 // `edges` each `{ edge, points, labelPos }`, `labelPos` where dagre put the edge's label or null;
 // `byId` every node and group by id.
 export function layoutDiagram(diagram, dagre, cache) {
-  const key = `${diagram.id}:${diagram.run}`;
+  const key = diagram.id;
   const shape = JSON.stringify([
     diagram.nodes.map((node) => [node.id, node.group ?? null]),
     diagram.edges.map((edge) => [edge.from, edge.to, edge.label ?? ""]),
   ]);
   let geometry = cache.get(key);
-  if (geometry?.shape !== shape) {
-    geometry = { ...layoutWith(diagram, dagre), shape };
+  if (geometry?.run !== diagram.run || geometry?.shape !== shape) {
+    geometry = { ...layoutWith(diagram, dagre), run: diagram.run, shape };
     cache.set(key, geometry);
   }
 

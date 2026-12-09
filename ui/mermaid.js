@@ -128,10 +128,11 @@ function splitFlowChain(line) {
   let braceDepth = 0;
 
   // A label is at most about 500 characters: unbounded, a line of many ` -- ` with no closing
-  // arrow had each read to its end, which grows as the square of the line.
+  // arrow had each read to its end, which grows as the square of the line. Sticky `/y` avoids
+  // copying `line.slice(i)` on every character.
   const labeledRe =
-    /^(?:\s+--\s+([^-][^>]{0,500}?)\s+(-->|---)\s+|\s+-\.\s+([^.]{0,500}?)\s+(\.->|\.-)\s+|\s+==\s+([^=]{0,500}?)\s+(==>|===)\s+)/;
-  const plainRe = /^\s*(<-->|-->|---|-\.->|-\.-|==>|===|o--o|x--x)(?:\|([^|]*)\|)?\s*/;
+    /(?:\s+--\s+([^-][^>]{0,500}?)\s+(-->|---)\s+|\s+-\.\s+([^.]{0,500}?)\s+(\.->|\.-)\s+|\s+==\s+([^=]{0,500}?)\s+(==>|===)\s+)/y;
+  const plainRe = /\s*(<-->|-->|---|-\.->|-\.-|==>|===|o--o|x--x)(?:\|([^|]*)\|)?\s*/y;
 
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i];
@@ -169,8 +170,8 @@ function splitFlowChain(line) {
     // run whole: tried at each, a long run is read again from each, which grows as its square.
     if (i - 1 > segStart && /\s/.test(ch) && /\s/.test(line[i - 1])) continue;
 
-    const rest = line.slice(i);
-    const labeled = rest.match(labeledRe);
+    labeledRe.lastIndex = i;
+    const labeled = labeledRe.exec(line);
     if (labeled && i > segStart) {
       segments.push(line.slice(segStart, i).trim());
       if (labeled[1] !== undefined) {
@@ -197,7 +198,8 @@ function splitFlowChain(line) {
       continue;
     }
 
-    const plain = rest.match(plainRe);
+    plainRe.lastIndex = i;
+    const plain = plainRe.exec(line);
     if (plain && i > segStart) {
       const op = plain[1];
       const label = plain[2] !== undefined ? cleanLabel(plain[2]) : "";

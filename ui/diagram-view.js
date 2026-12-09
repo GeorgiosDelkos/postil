@@ -313,6 +313,10 @@ export function diagramView({
       lastAnalysisRaw = reply.raw;
       view.analysis = { status: data ? "ready" : "none", data, error: null };
     }
+    const keptIds = new Set((view.analysis.data?.diagrams ?? []).map((diagram) => diagram.id));
+    for (const key of layouts.keys()) {
+      if (!keptIds.has(key)) layouts.delete(key);
+    }
     onChange();
     if (!view.shown) return;
     if (view.analysis.status !== "ready") await loadUncommitted();
@@ -641,6 +645,7 @@ export function diagramView({
       onError(reply.analysis.error);
       return;
     }
+    layouts.delete(id);
     await applyAnalysis(reply);
   }
 
@@ -1707,7 +1712,11 @@ export function diagramView({
       const eased = 1 - (1 - t) ** 3;
       const at = (a, b) => a + (b - a) * eased;
       setTransform(
-        { x: at(from.x, target.x), y: at(from.y, target.y), scale: target.scale },
+        {
+          x: at(from.x, target.x),
+          y: at(from.y, target.y),
+          scale: at(from.scale, target.scale),
+        },
         { immediate: true },
       );
       glide = t < 1 ? requestAnimationFrame(frame) : null;
@@ -2102,6 +2111,7 @@ export function diagramView({
   function edgeList(node) {
     // Each edge's code is shown in the files as they are now.
     const diagram = checkoutDiagram(drawn?.diagram ?? current());
+    if (!diagram) return null;
     const byId = new Map(diagram.nodes.map((each) => [each.id, each]));
     const touching = diagram.edges.filter((edge) => edge.from === node.id || edge.to === node.id);
     if (!touching.length) return null;
@@ -2109,6 +2119,7 @@ export function diagramView({
     for (const edge of touching) {
       const out = edge.from === node.id;
       const other = byId.get(out ? edge.to : edge.from);
+      if (!other) continue;
       const row = el("div", "node-edge");
       const go = el("button", "node-edge-node", `${out ? "→" : "←"} ${other.label}`);
       go.type = "button";

@@ -27,6 +27,7 @@ import {
   utf8Length,
 } from "./memory.js";
 import { recallView } from "./memory-tab.js";
+import { isLive } from "./run.js";
 
 // How long the summary rests before its duplicate check runs, in ms. Arbitrary: a pause
 // between words, so typing a summary asks once, not once per key.
@@ -179,17 +180,34 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
     let total = 0;
     let timer = null;
     let stopped = false;
-    drafting.stops.set("draft", () => {
+    let inFlight = false;
+    let polls = 0;
+    const started = Date.now();
+    const DRAFT_TIMEOUT_MS = 5 * 60 * 1000;
+    const onVisible = () => {
+      if (stopped || document.hidden || timer !== null || inFlight) return;
+      void ask();
+    };
+    document.addEventListener?.("visibilitychange", onVisible);
+    const cleanup = () => {
       stopped = true;
       clearTimeout(timer);
-    });
+      timer = null;
+      document.removeEventListener?.("visibilitychange", onVisible);
+    };
+    drafting.stops.set("draft", cleanup);
     const done = (draft) => {
+      cleanup();
       drafting.stops.delete("draft");
       drafting.draftRun = null;
       if (draft.state === "ready") edit({ summary: draft.summary, body: draft.body, notice: null });
       else edit({ summary: "", body: drafting.fallback, notice: `No draft: ${draft.problem}` });
     };
     async function ask() {
+      clearTimeout(timer);
+      timer = null;
+      if (stopped || inFlight || document.hidden) return;
+      inFlight = true;
       try {
         const response = await fetch(`api/run?id=${encodeURIComponent(run)}&after=${total}`);
         if (!response.ok) throw new Error(await response.text());
@@ -197,11 +215,27 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
         if (stopped) return;
         total = view.total;
         if (view.draft) return done(view.draft);
+        if (view.status && !isLive(view)) {
+          return done({
+            state: "failed",
+            problem: view.problem || "draft run ended without a draft",
+          });
+        }
+        if (Date.now() - started >= DRAFT_TIMEOUT_MS) {
+          return done({ state: "failed", problem: "timed out waiting for a draft" });
+        }
       } catch (error) {
         if (!stopped) done({ state: "failed", problem: String(error.message ?? error) });
         return;
+      } finally {
+        inFlight = false;
       }
-      timer = setTimeout(ask, MEMORY_POLL_MS);
+      polls += 1;
+      const delay = polls > 20 ? 1000 : MEMORY_POLL_MS;
+      if (!stopped && !document.hidden) {
+        clearTimeout(timer);
+        timer = setTimeout(ask, delay);
+      }
     }
     void ask();
   }

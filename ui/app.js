@@ -136,21 +136,30 @@ const files = fileList({
   codeEl,
   openFile: (path) => code.openFile(path),
   openFileAtLine: openAtLine,
-  openWorkingDiff: async () => {
-    try {
-      const res = await fetch("api/working-diff");
-      if (!res.ok) throw new Error(await res.text());
-      const data = await res.json();
-      if (!data.diff?.trim()) {
-        showToast("No uncommitted working-tree diff against HEAD.");
-        return;
+  openWorkingDiff: (() => {
+    let seq = 0;
+    return async () => {
+      if (guardDraft("viewing working tree changes")) return;
+      const mySeq = ++seq;
+      try {
+        const res = await fetch("api/working-diff");
+        if (mySeq !== seq) return;
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        if (mySeq !== seq) return;
+        if (!data.diff?.trim()) {
+          showToast("No uncommitted working-tree diff against HEAD.");
+          return;
+        }
+        if (guardDraft("viewing working tree changes")) return;
+        tray.closeSend();
+        showCode();
+        changes.showRawDiff("Working tree changes", data.diff);
+      } catch (error) {
+        if (mySeq === seq) showToast(String(error?.message ?? error));
       }
-      showCode();
-      changes.showRawDiff("Working tree changes", data.diff);
-    } catch (error) {
-      showToast(String(error?.message ?? error));
-    }
-  },
+    };
+  })(),
   menu,
   writeNote: (path, target, options) => pathNote.open(path, target, options),
   analyzeDeeper: (path) => {
@@ -1756,7 +1765,7 @@ function guardDraft(action, { views = true } = {}) {
     hideHub();
     hideRuns();
     hideReviews();
-    welcome.hide();
+    welcome.hide({ keepQuestion: true });
     showCode();
     changes.holdDraft(action);
     return true;
@@ -1847,13 +1856,13 @@ async function refresh() {
     : false;
   if (repo) showRepo(repo);
   applyNotes(notes);
-  const countsChanged = !sameCounts(prevCounts, state.noteCountByPath);
   if (file) {
     code.showFile(path, file, { keepView: true });
     // Read again, the file may have moved its lines: matches found in the old text would
     // jump to the wrong lines, or past the end.
     if (codeFindBar && !codeFindBar.hidden) computeCodeFindMatches({ keep: true });
   } else indexNotes();
+  const countsChanged = !sameCounts(prevCounts, state.noteCountByPath);
   tray.render();
   // The Runs view lists each thread's notes, with their text and state.
   drawViews();
@@ -2363,7 +2372,10 @@ async function start() {
       return null;
     }),
   ]);
-  if (notes) applyNotes(notes);
+  if (notes) {
+    applyNotes(notes);
+    indexNotes();
+  }
   files.render();
   tray.render();
   updateReviewsBadge();

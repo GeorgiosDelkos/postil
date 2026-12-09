@@ -279,7 +279,7 @@ export function runTab({ store, dialog, panelEl, headerEl, statusEl }) {
     button.append(word, el("kbd", "", "esc"));
     button.addEventListener("click", stop);
     const label = () => {
-      const stopping = store.run().status === "cancelling";
+      const stopping = store.run()?.status === "cancelling";
       const force = stopping && forceable();
       button.disabled = stopping && !force;
       const text = force ? "Force stop" : "Stop";

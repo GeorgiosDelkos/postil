@@ -71,11 +71,13 @@ export function fileList({
     if (sidebarMode === "search") {
       filterEl.placeholder = "Search repository (git grep)…";
       triggerRepoSearch();
-    } else if (sidebarMode === "changed") {
-      filterEl.placeholder = "Filter changed files…";
-      renderFiles();
     } else {
-      filterEl.placeholder = "Find file (or file:line)";
+      clearTimeout(searchTimer);
+      searchTimer = null;
+      searchSeq += 1;
+      searchBusy = false;
+      filterEl.placeholder =
+        sidebarMode === "changed" ? "Filter changed files…" : "Find file (or file:line)";
       renderFiles();
     }
   }
