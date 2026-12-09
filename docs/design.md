@@ -903,11 +903,16 @@ patterns.
 
 #### Warm build folders
 
-After the worktree is made, Postil clones the ignored top-level folders of the engineer's
-working tree into it: `target/`, `node_modules/`, and the like.
+After the worktree is made, Postil clones the ignored folders of the engineer's working tree
+into it: `target/`, `node_modules/`, `tests/e2e/node_modules/`, and the like.
 
 - **Which:** `git ls-files -z --others --ignored --exclude-standard --directory`, keeping
-  entries that are one path component ending in `/`. Symlinks are skipped, and so is a folder
+  the entries that end in `/`: a top-level folder such as `target/`, and one below the top
+  whose folders above are not ignored, such as `tests/e2e/node_modules/` (git lists a wholly
+  ignored folder once, not what is in it). Until 2026-12-09 only top-level folders were kept,
+  so an agent in a thread had to install a nested `node_modules` again before it could run
+  the tests that use it. One below a folder the worktree does not have (a folder holding no
+  tracked file) is skipped: there is nowhere to put it. Symlinks are skipped, and so is a folder
   holding `pyvenv.cfg`: a Python virtual environment names its own absolute path, so a clone
   would install into the engineer's. So is a folder the worktree does not ignore
   (`git check-ignore`), which an ignore rule the engineer has not committed yet makes: the

@@ -1680,9 +1680,10 @@ impl Repo {
         })
     }
 
-    /// The ignored folders at the top of the working tree that are on disk, such as `target`
-    /// or `node_modules`: folder names, without the trailing `/`. Files, folders below the
-    /// top, and symlinks are left out.
+    /// The ignored folders of the working tree that are on disk, such as `target`,
+    /// `node_modules` or `tests/e2e/node_modules`: paths from the root, without the trailing
+    /// `/`. A folder below the top is listed when the folders above it are not ignored (git
+    /// lists a wholly ignored folder once, not what is in it). Files and symlinks are left out.
     ///
     /// # Errors
     ///
@@ -1703,7 +1704,6 @@ impl Repo {
         Ok(list
             .split_terminator('\0')
             .filter_map(|entry| entry.strip_suffix('/'))
-            .filter(|name| !name.contains('/'))
             .filter(|name| {
                 fs::symlink_metadata(self.root.join(name)).is_ok_and(|meta| meta.is_dir())
             })

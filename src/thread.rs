@@ -208,13 +208,13 @@ pub(crate) fn plan(
 
 /// Makes `thread`'s worktree, locked in git, on its branch: a new branch at the fork commit for
 /// an open thread, its existing branch for an evicted one. Then checks out its submodules,
-/// and, for a thread that works, clones the engineer's ignored top-level folders (`target`,
-/// `node_modules`) into it: a thread that only reads builds nothing. Returns what was
-/// not given to the worktree, each with the reason: a folder that could not be cloned or
-/// copied, a Python virtual environment (it names its own absolute path, so a clone would
-/// install into the engineer's), or submodules that could not be checked out. Takes as long
-/// as a checkout, plus seconds per large folder; checking out submodules may fetch over the
-/// network ([`Repo::update_submodules`]).
+/// and, for a thread that works, clones the engineer's ignored folders (`target`,
+/// `node_modules`, `tests/e2e/node_modules`) into it: a thread that only reads builds
+/// nothing. Returns what was not given to the worktree, each with the reason: a folder that
+/// could not be cloned or copied, a Python virtual environment (it names its own absolute
+/// path, so a clone would install into the engineer's), or submodules that could not be
+/// checked out. Takes as long as a checkout, plus seconds per large folder; checking out
+/// submodules may fetch over the network ([`Repo::update_submodules`]).
 ///
 /// # Errors
 ///
@@ -288,6 +288,9 @@ pub(crate) fn make(repo: &Repo, thread: &Thread) -> Result<Vec<String>> {
             skipped.push(format!("{name}: a Python virtual environment"));
         } else if to.symlink_metadata().is_ok() {
             // A checkout or a submodule made it: it is the worktree's own.
+        } else if to.parent().is_none_or(|parent| !parent.is_dir()) {
+            // In a folder the checkout did not make, one that holds no tracked file: there
+            // is no place for it in the worktree, and a build there would make its own.
         } else if !tree.is_ignored(&format!("{name}/")) {
             // Ignored by a rule the engineer has not committed: the worktree's commit
             // would take the whole folder in.
@@ -455,6 +458,8 @@ fn move_to_trash(repo: &Repo, home: &Path, path: &Path, name: &str) -> io::Resul
     let started = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
+    // A folder below the top (`tests/e2e/node_modules`) goes to the top of the trash.
+    let name = name.replace('/', "-");
     let to = trash.join(format!(
         "{name}-{}-{started}-{}",
         std::process::id(),
@@ -529,8 +534,8 @@ pub(crate) fn forget(repo: &Repo, home: &Path, thread: &Thread) -> Result<()> {
     Ok(())
 }
 
-/// Moves the ignored top-level folders of `thread`'s worktree (the cloned `target` and
-/// `node_modules`, and whatever the agent's builds made) into the trash, and returns them for
+/// Moves the ignored folders of `thread`'s worktree (the cloned `target` and `node_modules`,
+/// and whatever the agent's builds made) into the trash, and returns them for
 /// the caller to delete: build output a build makes again, and most of a worktree's size. A
 /// symlink is not followed, and a folder that cannot be moved is left where it is. Opens the
 /// worktree only through [`open`].
