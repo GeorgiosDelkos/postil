@@ -424,13 +424,14 @@ since 2026-07-20 and changes how a turn ends; the app does not negotiate it.
 | Direction | Method | Used for |
 |---|---|---|
 | app to agent | `initialize` | Version and capabilities. The app advertises `fs` and `terminal` as false, and form questions (`elicitation.form`). |
-| app to agent | `session/new` | `cwd` is the run's worktree. `mcpServers` holds hippius-mem in the stdio form when team memory is on and Ready, else it is empty; an agent that refuses the server is asked once more with none (docs/review-assist.md, "Agents get it"). The reply's model id (`models.currentModelId`, or Grok's `_meta`) is kept for the usage ledger. |
+| app to agent | `session/new` | `cwd` is the run's worktree. `mcpServers` holds hippius-mem in the stdio form when team memory is on and Ready, else it is empty; an agent that refuses the server is asked once more with none (docs/review-assist.md, "Agents get it"). The reply's model id (the model select's current value, else `models.currentModelId`, else Grok's `_meta`) is kept for the usage ledger. |
+| app to agent | `session/set_config_option` | Sets the session's model, when Settings names one the agent offers, before any prompt. |
 | app to agent | `session/prompt` | The notes. The response's `stopReason` ends the turn; its token counts (`usage`, or Grok's `_meta.usage`) and per-turn cost (Grok's `_meta.usage.costUsdTicks`) go to the usage ledger. |
 | app to agent | `session/cancel` | `Esc`. Every pending permission request is answered `cancelled`, every open question `cancel`. |
 | agent to app | `session/update` | Shown only during a turn: ACP sends a turn's updates before its reply, and one between turns belongs to no run. `agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`, `plan`, and `usage_update` (context fill and the session's cumulative cost, for the usage ledger, never shown in the run panel). Other kinds, and kinds or enum values newer than the pinned schema, are ignored or read as "other". |
 | agent to app | `session/request_permission` | Answered at once with the allow option (once, else always); in a run that only reads, a tool call that is not a read, search, fetch or think is answered with the reject option instead. With no such option, it waits for the engineer. A request between turns is answered cancelled, and one whose id is already open is refused. |
-| agent to app | `elicitation/create`, `session/create_elicitation` | A question as a form; the reply is `accept` with the form's values, `decline` (skipped), or `cancel`. Unstable in ACP; the first name is the schema's at the pinned commit, the second Claude's adapter's. A URL question is refused. |
-| agent to app | `$/cancel_request` | The agent withdraws a request; an open question closes unanswered. |
+| agent to app | `elicitation/create`, `session/create_elicitation` | A question as a form; the reply is `accept` with the form's values, `decline` (skipped), or `cancel`. Unstable in ACP; the first name is the schema's at the pinned commit, the second Claude's adapter's. A URL question, or a form with no fields, is refused. |
+| agent to app | `$/cancel_request` | The agent withdraws a request: an open permission request or question closes, answered `cancelled` or `cancel`. |
 
 The app advertises no file or terminal capability on purpose. It has no unsaved buffers, so the
 agent's own file tools see the same bytes the app does. That removes five client methods, and
@@ -447,7 +448,10 @@ How the app reads what an agent writes, beyond the schema:
   prompts) is answered cancelled at once: no run would show it.
 - An escaped lone UTF-16 surrogate (`\ud83d`, as `JSON.stringify` writes half an emoji) reads
   as U+FFFD instead of failing the whole message, and bytes that are not UTF-8 read as U+FFFD
-  too, which the run reports.
+  too, which the run reports once a turn.
+- A line over 64 MiB is skipped and reported. When its head names a request, the agent gets an
+  error for it; when it was a reply, its request fails, so the turn whose prompt it answered
+  ends failed instead of waiting for ever.
 - A tool update that repeats its call's output is logged without it, so a call streaming its
   whole output with every update keeps one copy. Output that keeps growing is logged until the
   call has logged 1 MiB of it in all; then its updates keep their status only, and the update
