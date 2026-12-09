@@ -4175,6 +4175,70 @@ test("activity bar toggles the collapsible Files drawer and Go to File reopens i
   );
 });
 
+// The box `selector` draws in, and its distance from each side of the window.
+async function inset(page, selector) {
+  const box = await page.locator(selector).boundingBox();
+  const width = page.viewportSize().width;
+  return { left: Math.round(box.x), right: Math.round(width - box.x - box.width) };
+}
+
+test("every view keeps the 10 px gutter on both sides, the file list open or collapsed", async (t) => {
+  const { page } = await openProject(t, "plain");
+  await page.setViewportSize({ width: 1400, height: 800 });
+  assert.equal((await inset(page, "#sidebar")).left, 10);
+  assert.equal((await inset(page, "#tray")).right, 10);
+
+  // Collapsed, the code takes the file list's place, 10 px from the edge, not 20 or 0.
+  await page.locator("#toggle-files").click();
+  await page.locator("#sidebar").waitFor({ state: "hidden" });
+  assert.equal((await inset(page, "#code-pane")).left, 10);
+  assert.equal((await inset(page, "#tray")).right, 10);
+
+  // The Hub, Runs and Reviews have no file list: collapsing it must not move them.
+  for (const [toggle, view] of [
+    ["#toggle-hub", "#hub"],
+    ["#toggle-runs", "#runs-view"],
+    ["#toggle-reviews", "#reviews-view"],
+  ]) {
+    await page.locator(toggle).click();
+    await page.locator(view).waitFor();
+    assert.deepEqual(await inset(page, view), { left: 10, right: 10 }, view);
+    assert.equal((await inset(page, ".titlebar")).left, 10, `${view}: titlebar`);
+  }
+});
+
+test("a long branch is cut before the project name in the titlebar's pill", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const name = page.locator("#repo-name");
+  const project = await name.textContent();
+  await page.locator("#repo-branch").evaluate((branch) => {
+    branch.textContent = "feature/a-very-long-branch-name-that-cannot-fit-in-the-pill";
+  });
+  const cut = (element) => element.scrollWidth > element.clientWidth;
+  assert.equal(await name.evaluate(cut), false, `"${project}" is shown whole`);
+  assert.equal(await page.locator("#repo-branch").evaluate(cut), true, "the branch is cut");
+
+  // A project name too long for the pill is cut too, inside the pill, the branch still shown.
+  await name.evaluate((button) => (button.textContent = "a".repeat(120)));
+  const pill = await page.locator(".repo-pill").boundingBox();
+  const branch = await page.locator("#repo-branch").boundingBox();
+  assert.equal(await name.evaluate(cut), true, "the name is cut");
+  assert.ok(branch.width >= 24, "the branch keeps its least width");
+  assert.ok(branch.x + branch.width <= pill.x + pill.width, "the branch stays in the pill");
+});
+
+test("each pill in the titlebar is named by the text it shows", async (t) => {
+  // WCAG 2.5.3: a voice user says what they see ("click Code"), so the name must hold it.
+  const { page } = await openProject(t, "plain");
+  for (const label of ["Hub", "Code", "Map", "Runs", "Reviews"]) {
+    const pill = page.locator(".nav-pills").getByRole("button", { name: label, exact: true });
+    assert.equal(await pill.count(), 1, label);
+    assert.equal((await pill.locator(".activity-label").textContent()).trim(), label);
+  }
+  await page.getByRole("button", { name: "Code", exact: true }).click();
+  await page.locator("#sidebar").waitFor({ state: "hidden" });
+});
+
 test("a folder toggled while another project opens is saved only once the open is refused", async (t) => {
   const { page } = await openProject(t);
   let answer;

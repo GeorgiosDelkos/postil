@@ -40,8 +40,10 @@ const statusOf = (note) => {
 test("fitReviewsPanes, dragReviewsPane, stepReviewsPane, and resetReviewsPane stay within bounds", () => {
   assert.deepEqual(fitReviewsPanes({ list: 100 }, 1200), { list: REVIEWS_PANE_LIMITS.list[0] });
   assert.deepEqual(fitReviewsPanes({ list: 900 }, 1200), { list: REVIEWS_PANE_LIMITS.list[1] });
-  assert.deepEqual(fitReviewsPanes({ list: 500 }, 760), { list: 332 });
-  const dragged = dragReviewsPane({ list: 360 }, 404, 1200);
+  // 760 less the 10 px gap and the detail's least 420.
+  assert.deepEqual(fitReviewsPanes({ list: 500 }, 760), { list: 330 });
+  // The pointer holds the gap's centre, 5 px right of the list.
+  const dragged = dragReviewsPane({ list: 360 }, 405, 1200);
   assert.equal(dragged.list, 400);
   assert.equal(stepReviewsPane(dragged, 20, 1200).list, 420);
   assert.deepEqual(resetReviewsPane(), REVIEWS_PANE_DEFAULTS);

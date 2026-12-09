@@ -7,7 +7,8 @@ import { groupNotes, latestOfThreads, reviewOf } from "./status.js";
 export const REVIEWS_PANE_DEFAULTS = { list: 360 };
 export const REVIEWS_PANE_LIMITS = { list: [260, 540] };
 export const REVIEWS_DETAIL_MIN = 420;
-const REVIEWS_DIVIDER_WIDTH = 8;
+// The gap between the list and the detail, `--gap` in app.css, as in the Runs view.
+export const REVIEWS_DIVIDER_WIDTH = 10;
 
 const clamp = (value, [min, max]) => Math.min(Math.max(value, min), max);
 

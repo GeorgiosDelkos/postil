@@ -12,12 +12,18 @@ export const CODE_MIN = 420;
 // side by side. A window with no room for both at their least shows one of them, whole.
 export const MAP_MIN = 320;
 
-// The fixed width of the left icon activity bar (Files, Map, Usage, Settings).
-export const RAIL_WIDTH = 48;
+// Navigation now lives in the top pill bar, so there is no left icon rail.
+export const RAIL_WIDTH = 0;
 
-// The fixed space around the panes: the body's two 8 px gaps between three columns, and its
-// 8 px right padding (app.css, body). The map shares the code pane's box, so it adds none.
-export const GAPS = 24;
+// The fixed horizontal space around the floating panes: 10 px outer left/right padding plus two
+// 10 px column gaps between the three columns (app.css, body, `--gap`). The map shares the code
+// pane's box, so it adds none.
+export const GAP = 10;
+export const GAPS = 4 * GAP;
+
+// The fixed space with the file list open or collapsed. A collapsed list's column is 0 px wide
+// and the body drops its left padding (app.css, `body.files-collapsed`), so one gap fewer.
+export const gaps = (filesOpen = true) => (filesOpen ? GAPS : GAPS - GAP);
 
 // How far an arrow key moves a focused divider, and with Shift.
 export const STEP = 16;
@@ -30,7 +36,7 @@ const clamp = (value, [min, max]) => Math.min(Math.max(value, min), max);
 // the map then takes the whole code pane, and Cmd-Shift-M switches between it and the code.
 function tooNarrow(limits, width, { filesOpen = true } = {}) {
   const sidebarMin = filesOpen ? limits.sidebar[0] : 0;
-  return width < RAIL_WIDTH + sidebarMin + limits.tray[0] + MAP_MIN + CODE_MIN + GAPS;
+  return width < RAIL_WIDTH + sidebarMin + limits.tray[0] + MAP_MIN + CODE_MIN + gaps(filesOpen);
 }
 
 // The widths to draw for `layout` in a window `width` px wide, and whether the map is too
@@ -46,7 +52,8 @@ export function fit(layout, limits, width, { mapOpen = false, filesOpen = true }
   let tray = clamp(layout.tray, limits.tray);
   let map = clamp(layout.map, limits.map);
   const sidebarUsed = filesOpen ? sidebar : 0;
-  let excess = RAIL_WIDTH + sidebarUsed + tray + (sideBySide ? map : 0) + CODE_MIN + GAPS - width;
+  let excess =
+    RAIL_WIDTH + sidebarUsed + tray + (sideBySide ? map : 0) + CODE_MIN + gaps(filesOpen) - width;
   const give = (current, min) => {
     const given = Math.max(0, Math.min(excess, current - min));
     excess -= given;
@@ -68,7 +75,7 @@ function widest(layout, limits, width, options) {
   const drawn = fit(layout, limits, width, options);
   const drawnSidebar = filesOpen ? drawn.sidebar : 0;
   const map = options.mapOpen && !drawn.narrow;
-  const room = width - RAIL_WIDTH - CODE_MIN - GAPS;
+  const room = width - RAIL_WIDTH - CODE_MIN - gaps(filesOpen);
   return {
     sidebar: Math.min(limits.sidebar[1], room - limits.tray[0] - (map ? limits.map[0] : 0)),
     map: Math.min(limits.map[1], room - drawnSidebar - limits.tray[0]),
@@ -98,18 +105,19 @@ function moved(layout, limits, width, options, divider, value) {
 
 // The layout once `divider` is dragged to `x`, the pointer's distance from the window's left
 // edge, in a window `width` px wide, with the map and file list open or not (`options`, as
-// `fit`). The pointer holds the divider's centre: half a gap right of the file list (which starts
-// after RAIL_WIDTH), on the map's right border, half a gap left of the tray. The tray is what
-// lies right of the pointer, less the body's right padding and half a gap.
+// `fit`). The pointer holds the divider's centre: half a 10 px gap right of the file list (which
+// starts after the 10 px left padding), on the map's right border, half a 10 px gap left of the
+// tray. The tray is what lies right of the pointer, less the 10 px right padding and half a gap.
 export function drag(layout, limits, divider, x, width, options = {}) {
   const filesOpen = options.filesOpen ?? true;
   const drawn = fit(layout, limits, width, options);
   const drawnSidebar = filesOpen ? drawn.sidebar : 0;
   const value = {
-    files: x - RAIL_WIDTH - 4,
-    // The map starts a gap right of the left rail (activity bar + open file list).
-    map: x - RAIL_WIDTH - drawnSidebar - 8,
-    tray: width - x - 12,
+    files: x - RAIL_WIDTH - 15,
+    // The map starts after the left padding + sidebar + gap when files are open, or after the
+    // left gap when collapsed.
+    map: x - RAIL_WIDTH - (filesOpen ? drawnSidebar + 20 : 10),
+    tray: width - x - 15,
   }[divider];
   return moved(layout, limits, width, options, divider, value);
 }
