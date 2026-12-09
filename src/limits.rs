@@ -26,11 +26,22 @@ use std::io;
 /// suite needed more than 256 and passed with 4096.
 const WANTED: u64 = 10_240;
 
-/// The soft limit to set, given the `soft` and `hard` limits now: [`WANTED`] where the hard
-/// limit allows it, never lower than it is. `None` when it is already as high.
-fn raised(soft: u64, hard: u64) -> Option<u64> {
-    let target = WANTED.min(hard);
-    (target > soft).then_some(target)
+/// The soft limit asked for when [`WANTED`] is refused: macOS refuses a soft limit above
+/// `kern.maxfilesperproc` even under an unlimited hard one, and a Mac may set that lower. A
+/// thread's test suite passed with this many.
+const FALLBACK: u64 = 4_096;
+
+/// The soft limits to try, in order, given the `soft` and `hard` limits now: [`WANTED`], then
+/// [`FALLBACK`], each where the hard limit allows it, and only those above the soft limit, which
+/// is never lowered. Empty when it is already as high.
+fn raised(soft: u64, hard: u64) -> Vec<u64> {
+    let mut tries: Vec<u64> = [WANTED, FALLBACK]
+        .into_iter()
+        .map(|wanted| wanted.min(hard))
+        .filter(|&limit| limit > soft)
+        .collect();
+    tries.dedup();
+    tries
 }
 
 /// The open-file limits of this process, soft and hard.
@@ -50,28 +61,28 @@ pub(crate) fn open_files() -> io::Result<(u64, u64)> {
     }
 }
 
-/// Raises this process's soft limit on open files to [`WANTED`], or to the hard limit when
-/// that is lower, and returns the soft limit it has after. A limit already that high is left as
-/// it is. Children started after inherit it.
+/// Raises this process's soft limit on open files to 10,240 (`OPEN_MAX`), or to the hard limit
+/// when that is lower, or to 4096 when the system refuses that, and returns the soft limit
+/// it has after. A limit already that high is left as it is. Children started after inherit it.
 ///
 /// # Errors
 ///
-/// The system's error, and `Unsupported` off macOS.
+/// The system's error for the last limit tried, and `Unsupported` off macOS.
 #[cfg(target_os = "macos")]
-pub(crate) fn raise_open_files() -> io::Result<u64> {
+pub fn raise_open_files() -> io::Result<u64> {
     let (soft, hard) = open_files()?;
-    let Some(cur) = raised(soft, hard) else {
-        return Ok(soft);
-    };
-    let limit = mac::Rlimit { cur, max: hard };
-    // SAFETY: `limit` is a valid `struct rlimit` that lives until this statement ends;
-    // `setrlimit` only reads it, and keeps no pointer to it. The soft limit is at most the hard
-    // one, which is all it asks of an unprivileged process.
-    if unsafe { mac::setrlimit(mac::RLIMIT_NOFILE, &raw const limit) } == 0 {
-        Ok(cur)
-    } else {
-        Err(io::Error::last_os_error())
+    let mut refused = None;
+    for cur in raised(soft, hard) {
+        let limit = mac::Rlimit { cur, max: hard };
+        // SAFETY: `limit` is a valid `struct rlimit` that lives until this statement ends;
+        // `setrlimit` only reads it, and keeps no pointer to it. The soft limit is at most the
+        // hard one, which is all it asks of an unprivileged process.
+        if unsafe { mac::setrlimit(mac::RLIMIT_NOFILE, &raw const limit) } == 0 {
+            return Ok(cur);
+        }
+        refused = Some(io::Error::last_os_error());
     }
+    refused.map_or(Ok(soft), Err)
 }
 
 #[cfg(target_os = "macos")]
@@ -106,7 +117,7 @@ pub(crate) fn open_files() -> io::Result<(u64, u64)> {
 
 /// Off macOS the limit is left as it is: the app is built for macOS only.
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn raise_open_files() -> io::Result<u64> {
+pub fn raise_open_files() -> io::Result<u64> {
     Err(io::Error::from(io::ErrorKind::Unsupported))
 }
 
@@ -116,11 +127,17 @@ mod tests {
 
     #[test]
     fn the_soft_limit_is_raised_to_the_wanted_one_within_the_hard_one() {
-        assert_eq!(raised(256, u64::MAX >> 1), Some(WANTED));
-        assert_eq!(raised(256, 4_096), Some(4_096));
-        assert_eq!(raised(256, 256), None);
-        assert_eq!(raised(WANTED, u64::MAX), None);
-        assert_eq!(raised(1_048_576, u64::MAX), None, "never lowered");
+        assert_eq!(raised(256, u64::MAX >> 1), [WANTED, FALLBACK]);
+        assert_eq!(raised(256, 4_096), [4_096]);
+        assert_eq!(raised(256, 8_000), [8_000, FALLBACK]);
+        assert_eq!(raised(5_000, u64::MAX), [WANTED]);
+        assert_eq!(raised(256, 256), Vec::<u64>::new());
+        assert_eq!(raised(WANTED, u64::MAX), Vec::<u64>::new());
+        assert_eq!(
+            raised(1_048_576, u64::MAX),
+            Vec::<u64>::new(),
+            "never lowered"
+        );
     }
 
     /// The test process's own limit, raised for real: what Postil does as it starts.

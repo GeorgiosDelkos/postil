@@ -8997,16 +8997,13 @@ body.reviews-mode .sidebar {
 }
 
 /* One row however narrow the pane: the tabs scroll sideways rather than wrap, so the list
-   below starts at the same height in every pane width. */
+   below starts at the same height in every pane width. The scrollbar stays, thin, so tabs
+   past the edge can be reached with a mouse that has no sideways scroll. */
 .runs-filter-tabs {
   display: flex;
   gap: 4px;
   overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.runs-filter-tabs::-webkit-scrollbar {
-  display: none;
+  scrollbar-width: thin;
 }
 
 .runs-filter-btn {

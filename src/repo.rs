@@ -204,6 +204,14 @@ pub(crate) struct SearchMatch {
     pub(crate) text: String,
 }
 
+/// The ignored folders below the top of a working tree that [`Repo::ignored_folders`] lists:
+/// what a build or an install makes again, and what a thread's builds and tests need, such as
+/// the page tests' `tests/e2e/node_modules`. Any other nested ignored folder is left out: a
+/// repository can hold hundreds (`__pycache__` in every Python package), each a `git` call and
+/// a clone at every send, and one an agent filled (downloaded fixtures) is not build output to
+/// free.
+pub(crate) const NESTED_BUILD_FOLDERS: [&str; 2] = ["node_modules", "target"];
+
 impl Repo {
     /// Finds the working tree that contains `dir`.
     ///
@@ -1682,8 +1690,9 @@ impl Repo {
 
     /// The ignored folders of the working tree that are on disk, such as `target`,
     /// `node_modules` or `tests/e2e/node_modules`: paths from the root, without the trailing
-    /// `/`. A folder below the top is listed when the folders above it are not ignored (git
-    /// lists a wholly ignored folder once, not what is in it). Files and symlinks are left out.
+    /// `/`. Every top-level one; below the top, only a folder named in [`NESTED_BUILD_FOLDERS`]
+    /// (git lists one there when the folders above it are not ignored, a wholly ignored folder
+    /// once, not what is in it). Files and symlinks are left out.
     ///
     /// # Errors
     ///
@@ -1704,6 +1713,10 @@ impl Repo {
         Ok(list
             .split_terminator('\0')
             .filter_map(|entry| entry.strip_suffix('/'))
+            .filter(|name| {
+                name.rsplit_once('/')
+                    .is_none_or(|(_, last)| NESTED_BUILD_FOLDERS.contains(&last))
+            })
             .filter(|name| {
                 fs::symlink_metadata(self.root.join(name)).is_ok_and(|meta| meta.is_dir())
             })

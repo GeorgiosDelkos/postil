@@ -907,12 +907,15 @@ After the worktree is made, Postil clones the ignored folders of the engineer's 
 into it: `target/`, `node_modules/`, `tests/e2e/node_modules/`, and the like.
 
 - **Which:** `git ls-files -z --others --ignored --exclude-standard --directory`, keeping
-  the entries that end in `/`: a top-level folder such as `target/`, and one below the top
-  whose folders above are not ignored, such as `tests/e2e/node_modules/` (git lists a wholly
-  ignored folder once, not what is in it). Until 2026-12-09 only top-level folders were kept,
-  so an agent in a thread had to install a nested `node_modules` again before it could run
-  the tests that use it. One below a folder the worktree does not have (a folder holding no
-  tracked file) is skipped: there is nowhere to put it. Symlinks are skipped, and so is a folder
+  the entries that end in `/`: every top-level folder, such as `target/`, and below the top a
+  `node_modules/` or `target/` whose folders above are not ignored, such as
+  `tests/e2e/node_modules/` (git lists a wholly ignored folder once, not what is in it). Until
+  2026-12-09 only top-level folders were kept, so an agent in a thread had to install a nested
+  `node_modules` again before it could run the tests that use it. Other nested ignored folders
+  stay out: a repository can hold hundreds (`__pycache__` in every Python package), each a
+  `git` call and a clone at every send, and one an agent filled is not build output to free.
+  One below a folder the worktree does not have (a folder holding no tracked file), or below a
+  symlink that leads out of the worktree, is skipped: there is nowhere to put it. Symlinks are skipped, and so is a folder
   holding `pyvenv.cfg`: a Python virtual environment names its own absolute path, so a clone
   would install into the engineer's. So is a folder the worktree does not ignore
   (`git check-ignore`), which an ignore rule the engineer has not committed yet makes: the
@@ -1238,8 +1241,9 @@ An app opened from the Dock also gets launchd's limit of 256 open files, which i
 every build and test they run, inherit: an agent running the page's end-to-end tests in a
 thread failed every test after the 116th with "Too many open files", and passed them all at
 4096 (2026-12-09). So Postil raises its own soft limit as it starts, before it starts
-anything, to 10,240 (`OPEN_MAX`) or the hard limit when that is lower, never lowering one
-already higher (`src/limits.rs`, `getrlimit(2)` and `setrlimit(2)`: the crate's third `unsafe`
+anything, to 10,240 (`OPEN_MAX`) or the hard limit when that is lower, then to 4096 when the
+system refuses that (a `kern.maxfilesperproc` below it), never lowering one already higher; a
+limit it cannot raise is logged (`src/limits.rs`, `getrlimit(2)` and `setrlimit(2)`: the crate's third `unsafe`
 module, allowed by the owner on 2026-12-09).
 
 The settings (`~/.config/postil/settings.json`, below) keep which agents are turned on, the

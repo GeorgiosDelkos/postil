@@ -60,6 +60,13 @@ fn main() -> ExitCode {
         }
     };
 
+    // Before the app starts anything, so every agent, git and test run inherits the raised
+    // limit (`src/limits.rs`). One that cannot be raised leaves launchd's 256, and says so: an
+    // agent's "Too many open files" is then explained.
+    if let Err(error) = postil::raise_open_files() {
+        eprintln!("postil: the open-file limit could not be raised: {error}");
+    }
+
     let outcome = match &args.bench {
         // A benchmark needs a project: the current directory's when none is given.
         Some(file) => {

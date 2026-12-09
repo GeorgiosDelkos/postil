@@ -174,9 +174,6 @@ impl AppEvent {
 
 fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>> {
     let started = Instant::now();
-    // Before anything is started, so every agent, git and test run inherits the raised limit.
-    // Best effort: a limit that cannot be raised leaves the one launchd gave, as before.
-    drop(crate::limits::raise_open_files());
     let mut event_loop: EventLoop<AppEvent> = EventLoopBuilder::with_user_event().build();
     let run_proxy = event_loop.create_proxy();
     // Set from a nudge until the page is told: an agent streams its reply in many small

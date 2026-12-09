@@ -288,9 +288,10 @@ pub(crate) fn make(repo: &Repo, thread: &Thread) -> Result<Vec<String>> {
             skipped.push(format!("{name}: a Python virtual environment"));
         } else if to.symlink_metadata().is_ok() {
             // A checkout or a submodule made it: it is the worktree's own.
-        } else if to.parent().is_none_or(|parent| !parent.is_dir()) {
+        } else if !inside(&thread.path, &to) {
             // In a folder the checkout did not make, one that holds no tracked file: there
-            // is no place for it in the worktree, and a build there would make its own.
+            // is no place for it in the worktree, and a build there would make its own. Or
+            // below a symlink the checkout made, which would put the clone outside it.
         } else if !tree.is_ignored(&format!("{name}/")) {
             // Ignored by a rule the engineer has not committed: the worktree's commit
             // would take the whole folder in.
@@ -300,6 +301,17 @@ pub(crate) fn make(repo: &Repo, thread: &Thread) -> Result<Vec<String>> {
         }
     }
     Ok(skipped)
+}
+
+/// Whether the folder `path` would be made in is a folder of the worktree at `root`, with no
+/// symlink on the way out of it: its parent exists and resolves to a folder under `root`.
+fn inside(root: &Path, path: &Path) -> bool {
+    let (Some(parent), Ok(root)) = (path.parent(), root.canonicalize()) else {
+        return false;
+    };
+    parent
+        .canonicalize()
+        .is_ok_and(|parent| parent.is_dir() && parent.starts_with(root))
 }
 
 /// Clones the folder `from` to `to` in one call. A volume that cannot clone at all (another
@@ -1079,6 +1091,23 @@ mod tests {
     use super::*;
     use crate::testing::TempDir;
     use std::time::{Duration, Instant};
+
+    /// A nested build folder goes into the worktree only through folders of its own: not into
+    /// a folder it lacks, nor through a symlink that leads out of it.
+    #[test]
+    fn a_nested_folder_is_placed_only_inside_the_worktree() {
+        let dir = TempDir::new("thread-inside");
+        let root = dir.path().join("worktree");
+        let outside = dir.path().join("shared-web");
+        fs::create_dir_all(root.join("tests/e2e")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("web")).unwrap();
+
+        assert!(inside(&root, &root.join("tests/e2e/node_modules")));
+        assert!(inside(&root, &root.join("target")));
+        assert!(!inside(&root, &root.join("scratch/cache")), "no such folder");
+        assert!(!inside(&root, &root.join("web/node_modules")), "through a symlink");
+    }
 
     #[test]
     fn a_cp_that_fails_saying_nothing_says_how_it_ended() {

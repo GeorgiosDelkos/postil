@@ -943,22 +943,18 @@ fn apply_stage_output(
     }
 }
 
-/// Why an issue's judge, whose turn ended well, judged nothing: it was given `findings` and its
-/// `reply` has a verdict line (`F1: accepted - ...`, read as [`lane::parse_pr_verdicts`] reads
-/// it) for none of them. A judge that could not see the findings (a prompt its agent cut short,
-/// 2026-12-09) or that stopped to ask says so in its reply and changes nothing; marked
-/// completed, the pipeline would offer its unreviewed work as reviewed. `None` when there were
+/// Why an issue's judge, whose turn ended well, judged nothing: it was given `findings` and no
+/// line of its `reply` names one of them beside a verdict ([`judges`]). A judge that could not
+/// see the findings (a prompt its agent cut short, 2026-12-09) or that stopped to ask says so
+/// in its reply and changes nothing; marked completed, the pipeline would offer its unreviewed
+/// work as reviewed. `None` when there were
 /// no findings to judge, or it judged at least one: a verdict line missed here for another
 /// finding is not worth failing the stage over.
 fn unjudged(findings: &[Finding], reply: &str) -> Option<String> {
     if findings.is_empty() {
         return None;
     }
-    let verdicts = lane::parse_pr_verdicts(reply);
-    if findings
-        .iter()
-        .any(|finding| verdicts.contains_key(&finding.id.to_ascii_uppercase()))
-    {
+    if findings.iter().any(|finding| judges(reply, &finding.id)) {
         return None;
     }
     let start: String = review::one_line(reply.trim()).chars().take(200).collect();
@@ -967,6 +963,22 @@ fn unjudged(findings: &[Finding], reply: &str) -> Option<String> {
          begins: {start}",
         findings.len()
     ))
+}
+
+/// Whether a line of `reply` gives finding `id` (`F1`) a verdict: names it, as a word of its
+/// own, and says accepted or rejected. Looser than the `F1: accepted` the judge is asked for,
+/// which [`lane::parse_pr_verdicts`] reads: a judge that did the work and wrote its verdicts as
+/// a table (`| F1 | accepted |`) or with a dash (`F1 — rejected`) judged them, and its stage
+/// must not fail for the format.
+fn judges(reply: &str, id: &str) -> bool {
+    let id = id.to_ascii_lowercase();
+    reply.lines().any(|line| {
+        let line = line.to_ascii_lowercase();
+        let named = line
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word == id);
+        named && (line.contains("accept") || line.contains("reject"))
+    })
 }
 
 /// Whether `pipeline` still waits for its stage `stage` to start: running, at that stage. A
@@ -2793,10 +2805,20 @@ mod tests {
             "{error}"
         );
 
-        // One verdict is enough: the other may be worded in a way not read here.
+        // One verdict is enough: the other may be worded in a way not read here. A table or a
+        // dash is a verdict too.
+        for answer in [
+            "Fixed it.\n\n**F2**: accepted - renamed\nF1 was not worth it.",
+            "| Finding | Verdict |\n|---|---|\n| F1 | Accepted |\n| F2 | Rejected |",
+            "F1 — accepted, renamed it",
+            "Finding F2: rejected, it is fine",
+        ] {
+            assert_eq!(judged(answer).0, StageOutcome::Continue, "{answer}");
+        }
+        // Another finding's id, or one that only starts with this one's, is no verdict on it.
         assert_eq!(
-            judged("Fixed it.\n\n**F2**: accepted - renamed\nF1 was not worth it.").0,
-            StageOutcome::Continue
+            judged("F12: accepted\nF3: rejected").0,
+            StageOutcome::Failed
         );
 
         // With nothing to judge there is nothing to miss.
