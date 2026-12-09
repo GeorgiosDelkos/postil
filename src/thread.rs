@@ -11,11 +11,10 @@
 //! `<git dir>/postil/threads.json` lists every thread with its worktree's path, its branch,
 //! the commit it started from (`fork`) and the last commit Postil made or found on it
 //! (`tip`), when its latest run started (`lastRun`), and whether it is open, evicted, or how
-//! it ended. It is written before the worktree is
-//! made, so a crash leaves a record naming whatever was made. Every change reads the file,
-//! changes one thread, and writes it whole, under an exclusive lock on `threads.lock` beside
-//! it, so two windows on one repository keep each other's changes. A file that cannot be read
-//! or parsed is reported and never written over.
+//! it ended. It is written before the worktree is made, so a crash leaves a record naming whatever
+//! was made. Every change reads the file, changes one thread, and writes it whole, under an
+//! exclusive lock on `threads.lock` beside it, so two windows on one repository keep each other's
+//! changes. A file that cannot be read or parsed is reported and never written over.
 //!
 //! # Places
 //!

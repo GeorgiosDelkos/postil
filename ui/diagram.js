@@ -20,7 +20,8 @@ export const ZOOM_MAX = 2;
 // dagre's spacing, in CSS px: compact horizontally so multi-node ranks stay legible in the map
 // pane, with generous vertical rank separation for pill edge labels and curved arrows.
 const SPACING = { nodesep: 28, ranksep: 64, edgesep: 18, marginx: 24, marginy: 28 };
-// Padding inside a boundary box around its laid-out children, with room at the top for its header pill.
+// Padding inside a boundary box around its laid-out children, with room at the top for its header
+// pill.
 const GROUP_PAD = 18;
 const GROUP_HEADER = 36;
 
@@ -782,7 +783,8 @@ function chipOf(winner, cited, line) {
   return { diagramId: winner.diagram.id, nodeId: winner.node.id, label: winner.node.label, others };
 }
 
-// Cached per-diagram index of anchors by path, avoiding full-diagram allocations on every scroll frame.
+// Cached per-diagram index of anchors by path, avoiding full-diagram allocations on every scroll
+// frame.
 const anchorsByPathCache = new WeakMap();
 
 function anchorsForPath(diagram, path) {

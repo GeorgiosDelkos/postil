@@ -230,7 +230,7 @@ default).
 
 ```sh
 cargo fmt --check
-scripts/comment-width.sh             # comments within rustfmt's 100 columns
+scripts/comment-width.sh             # Rust and JS comments within the formatters' 100 columns
 CARGO_BUILD_WARNINGS=deny cargo clippy --locked --all-targets --all-features
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked --all-features
 cargo test --locked --all-features   # Rust tests, and the page's tests through Node

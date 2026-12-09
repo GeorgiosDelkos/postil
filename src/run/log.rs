@@ -110,8 +110,7 @@ pub(crate) struct Run {
     /// Where a summary record is appended once this run finishes, when configured.
     usage: Option<LedgerSink>,
     state: Mutex<RunState>,
-    /// Told when git work in the run's worktree that others wait for ends
-    /// ([`Run::wait_while`]).
+    /// Told when git work in the run's worktree that others wait for ends ([`Run::wait_while`]).
     git_done: Condvar,
 }
 

@@ -33,14 +33,14 @@ const LINES_SHOWN = 400;
 // behind a "Show file" button.
 const INITIAL_LINE_BUDGET = 1200;
 
-// `viewEl` is the view's element. `setHeader(title, meta, controls)` fills the code pane's
-// header, `controls` being elements to show beside the meta; `notes()` gives the notes;
-// `noteCard(note)` builds a note's card, which opens its dialog; `addNote(path, line, text)`
-// writes a note on 1-based line `line` of `path`, in the file, starting from `text`; `saveInlineNote({ path, line, snippet,
-// body })` saves a note written in the diff and resolves to null, or why it was refused;
-// `onError(text)` shows a failure; `onClose()` runs when the view closes, to give the pane back
-// to the file; `openMemory(id)` opens the team memory a finding names; `backToRuns()` shows the
-// runs list, for the header's way back.
+// `viewEl` is the view's element. `setHeader(title, meta, controls)` fills the code pane's header,
+// `controls` being elements to show beside the meta; `notes()` gives the notes; `noteCard(note)`
+// builds a note's card, which opens its dialog; `addNote(path, line, text)` writes a note on
+// 1-based line `line` of `path`, in the file, starting from `text`;
+// `saveInlineNote({ path, line, snippet, body })` saves a note written in the diff and resolves to
+// null, or why it was refused; `onError(text)` shows a failure; `onClose()` runs when the view
+// closes, to give the pane back to the file; `openMemory(id)` opens the team memory a finding
+// names; `backToRuns()` shows the runs list, for the header's way back.
 export function changesView({
   viewEl,
   setHeader,

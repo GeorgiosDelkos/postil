@@ -424,8 +424,7 @@ pub(super) enum OwnerLockFailure {
 
 /// This process's owner lock for the pipelines in `file` ([`owner_lock_file`]), held until it
 /// is dropped, which removes it. Without it, a pipeline this process ran would read as
-/// interrupted to other windows, which could resume or stop it under it
-/// ([`Runner::claim_owner`]).
+/// interrupted to other windows, which could resume or stop it under it ([`Runner::claim_owner`]).
 pub(super) fn hold_owner_lock(file: &Path) -> std::result::Result<OwnerLock, OwnerLockFailure> {
     use std::os::unix::fs::MetadataExt;
     let path = owner_lock_file(file, std::process::id());

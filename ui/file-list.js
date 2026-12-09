@@ -331,7 +331,8 @@ export function fileList({
     container.replaceChildren(fragment);
   }
 
-  // Cached pre-lowercased file paths for fuzzy filtering, refreshed when `state.repo.files` changes.
+  // Cached pre-lowercased file paths for fuzzy filtering, refreshed when `state.repo.files`
+  // changes.
   let preparedSource = null;
   let preparedFiles = [];
 

@@ -9,9 +9,8 @@
 //! lost: an enum value it does not know reads as `Other` (a newer agent's tool kind must not
 //! hide its tool call), a `null` list, or a tool call's `null` kind or status, reads as its
 //! default (a permission option's kind and a plan entry's status, which the schema requires,
-//! do not), and an error object reads
-//! whatever code and message it has. A value of another type (a number for a title) still
-//! makes the message unreadable, and the run says so.
+//! do not), and an error object reads whatever code and message it has. A value of another type (a
+//! number for a title) still makes the message unreadable, and the run says so.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;

@@ -90,8 +90,8 @@ export function codeView({
 
   // As `openFile`, saying why a file was not shown: "held" (a draft note keeps the pane),
   // "superseded" (a newer open overtook this one), "failed" (the read got no answer, which a
-  // toast says), or, with `onlyFound`, "missing" (the file
-  // cannot be read, and the open file stays, where `openFile` would show the reason instead).
+  // toast says), or, with `onlyFound`, "missing" (the file cannot be read, and the open file
+  // stays, where `openFile` would show the reason instead).
   async function openFileFor(path, { onlyFound }) {
     if (state.composer?.text.trim()) {
       state.composer.node.querySelector("textarea").focus();

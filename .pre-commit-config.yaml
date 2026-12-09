@@ -16,12 +16,13 @@ repos:
         language: system
         files: '(\.rs|rust-toolchain\.toml)$'
         pass_filenames: false
-      # The Rust files changed, as their names.
+      # The Rust and JavaScript files changed, as their names; not the vendored library.
       - id: comment-width
         name: comment width
         entry: scripts/comment-width.sh
         language: system
-        files: '\.rs$'
+        files: '\.(rs|js|mjs)$'
+        exclude: '^ui/vendor/'
       # CARGO_BUILD_WARNINGS rather than `-D warnings`, as in check.yml: the build stays
       # shared with `cargo test` instead of compiling the crate again with other flags.
       - id: cargo-clippy

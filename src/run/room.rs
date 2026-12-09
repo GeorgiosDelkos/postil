@@ -208,9 +208,9 @@ impl Runner {
     /// trash, for the caller to delete once the lock is let go.
     ///
     /// Marked first: a quit or a failure between the two leaves a thread marked evicted whose
-    /// worktree is still there, which its next run takes back as it is
-    /// ([`Runner::open_thread`]). The other order would leave an open thread with no worktree,
-    /// which its next run could not tell from one deleted by hand, with work never committed.
+    /// worktree is still there, which its next run takes back as it is ([`Runner::open_thread`]).
+    /// The other order would leave an open thread with no worktree, which its next run could not
+    /// tell from one deleted by hand, with work never committed.
     ///
     /// # Errors
     ///

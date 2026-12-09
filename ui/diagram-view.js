@@ -4,9 +4,9 @@
 //
 // The layout library, dagre (ui/vendor/dagre.LICENSE), is loaded by one script element the first
 // time the map opens or a Markdown flowchart is drawn (mermaid.js, `loadDagre`), so a window that
-// does neither never loads it. Every label, summary and
-// detail is an agent's text: it is set as text, and the detail through the Markdown subset
-// (dialog-parts.js, `fillMarkdown`), never as HTML.
+// does neither never loads it. Every label, summary and detail is an agent's text: it is set
+// as text, and the detail through the Markdown subset (dialog-parts.js, `fillMarkdown`), never
+// as HTML.
 
 import { fillMarkdown } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
@@ -1762,7 +1762,8 @@ export function diagramView({
     pinched = event.scale;
   });
 
-  // A drag on the background pans; one that starts on a card or zoom control leaves the click to it.
+  // A drag on the background pans; one that starts on a card or zoom control leaves the click to
+  // it.
   let panning = null;
   body.addEventListener("pointerdown", (event) => {
     if (!drawn || event.button !== 0 || event.target.closest("[data-node-id], .map-zoom")) return;
@@ -1842,7 +1843,8 @@ export function diagramView({
     if (card) select(card.dataset.nodeId, { show: true });
   });
 
-  // Hovering a node or edge softly highlights its connected flow so dense diagrams stay easy to read.
+  // Hovering a node or edge softly highlights its connected flow so dense diagrams stay easy to
+  // read.
   body.addEventListener("pointerover", (event) => {
     if (!drawn || panning) return;
     const card = event.target.closest("[data-node-id]");

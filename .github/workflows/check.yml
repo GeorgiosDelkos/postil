@@ -39,7 +39,7 @@ jobs:
         run: rustup toolchain install
       - name: cargo fmt --check
         run: cargo fmt --check
-      # What rustfmt leaves to us on stable: comments, kept to its 100 columns.
+      # What rustfmt and oxfmt leave to us: comments, kept to their 100 columns.
       - name: comment width
         run: scripts/comment-width.sh
   clippy:
