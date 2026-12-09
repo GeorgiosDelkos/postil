@@ -1395,13 +1395,12 @@ engineer turns on one by one.
   not paused and the window is shown, the page looks again every 10 seconds (less often after
   failed reads, to 15), so one that starts shows without a reload.
 - **Where its pipelines run.** In the open project when the item is in it, else in a project
-  kept in the background: opened without a window of its own, with no symbol index. An open
-  with `keepBackground` (`/api/open`) puts a project with a run under way there too, instead
-  of stopping the run, and opening it again takes it back, run and all; the page does not send
-  it yet, and asks to stop the run instead. The background holds 8; past that, an idle one is
-  closed to make room, and a busy one never is, as closing it would stop its runs: the
-  background then holds more. A repository has one runner, whichever way it was opened
-  (`Site::runner_for_repo` and an open are serialized).
+  kept in the background: opened without a window of its own, with no symbol index. A project
+  the engineer switches away from during a run, choosing to keep it running, goes there too
+  (`keepBackground` on `/api/open`), and opening it again takes it back, run and all. The
+  background holds 8; past that, an idle one is closed to make room, and a busy one never is, as
+  closing it would stop its runs: the background then holds more. A repository has one runner,
+  whichever way it was opened (`Site::runner_for_repo` and an open are serialized).
 - **What Autopilot did** is kept in `<config dir>/autopilot-history.json` (version 3, which
   added the wait for the signed-in user; versions 1 and 2 are read as they are), newest first,
   at most 200 entries: each launch, skip, deferral, dropped plan or failure, with why. A
@@ -1776,12 +1775,12 @@ retired; the measured numbers above are the baseline to not regress.
    folder shows the count of notes inside it. Keys follow the ARIA tree pattern: up and down
    move, right opens or enters a folder, left closes it or goes to the parent, Enter opens.
    Which folders are open is kept per working tree in `<git dir>/postil/folders.json`
-   (`GET`/`PUT /api/folders`), so the tree opens as it was left; like `layout.json`, a file
-   that cannot be read counts as none open. Rows carry file-type and folder
-   icons from Material Icon Theme (MIT, `ui/icons.LICENSE`), the set VS Code users know,
-   chosen 2026-11-22 over monochrome glyphs. They are one SVG sprite, `ui/icons.svg`, taken
-   at a pinned upstream commit (the sprite's header comment says how), with colours toned
-   down by a CSS filter; `ui/icons.js` maps names and extensions to symbols.
+   (`GET`/`PUT /api/folders`, a `PUT` naming its project's root), so the tree opens as it was
+   left; like `layout.json`, a file that cannot be read counts as none open. Rows carry
+   file-type and folder icons from Material Icon Theme (MIT, `ui/icons.LICENSE`), the set VS
+   Code users know, chosen 2026-11-22 over monochrome glyphs. They are one SVG sprite,
+   `ui/icons.svg`, taken at a pinned upstream commit (the sprite's header comment says how),
+   with colours toned down by a CSS filter; `ui/icons.js` maps names and extensions to symbols.
 2. **Note.** Line selection, the composer, the tray, `review.json`, anchoring across file changes.
    Built: the page saves through `POST api/notes` and reads the file and the notes again when
    the window regains focus; lost notes stay in the tray, dashed and marked outdated, and are
@@ -1903,13 +1902,24 @@ Assumed until someone objects:
    name was free on crates.io and Homebrew that day; trademarks and domains were not checked.
 7. **Projects.** One window, switchable: opening another project replaces the current one,
    rather than a window per project, chosen 2026-11-22. One repository per process keeps the
-   notes lock and the git calls simple. Opening another during a run asks first (409), to stop
-   it. Only git repositories open; a plain folder is offered `git init`, because snapshots and
-   diffs (milestone 4) need git. Decided 2026-11-22. The recent list is the app's own
-   convenience, so an unreadable `recent.json` counts as empty and is replaced, unlike
-   `review.json`. The same holds for every such file (the layout, the open folders, the Hub's
-   files, Autopilot's history, the pipelines): one that is read but cannot be parsed is first
-   copied to `<file>.unreadable` beside it, so the save that replaces it loses nothing for good.
+   notes lock and the git calls simple. Opening another during a run asks first (409): keep the
+   run going, its project kept in the background until it is opened again ("Where its pipelines
+   run"), or stop it. One open goes at a time: another asked for while one is under way is
+   refused with a word why, and the Hub keeps where the first should land. The open folders are
+   saved before it is sent (waited for at most 2 s, so a slow server cannot hold every open
+   behind it), and a draft note begun meanwhile holds it back as one begun before; a folder
+   opened or closed meanwhile is saved once the open is refused. A save names its project and is
+   refused (409) once another is open, so a late one is lost rather than written into the next
+   project. The Hub's own requests are refused while one is under way, even for the project
+   still open. The run question stays until it is answered, even when the screen hides for a
+   draft, or while an answer is on its way; leaving the screen otherwise, or opening a project
+   any other way, drops it, and with it what the Hub was to do once that project opened. Only
+   git repositories open; a plain folder is offered `git init`, because snapshots and diffs
+   (milestone 4) need git. Decided 2026-11-22. The recent list is the app's own convenience, so
+   an unreadable `recent.json` counts as empty and is replaced, unlike `review.json`. The same
+   holds for every such file (the layout, the open folders, the Hub's files, Autopilot's
+   history, the pipelines): one that is read but cannot be parsed is first copied to
+   `<file>.unreadable` beside it, so the save that replaces it loses nothing for good.
 8. **Threads in worktrees.** Each thread runs in a worktree on a branch of its own, with an
    agent of its own. Apply, Discard, or a merged or closed pull request ends it, and its
    worktree is freed at once; its branch goes with its last note (section "Worktrees").

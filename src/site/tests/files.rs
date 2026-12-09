@@ -260,7 +260,14 @@ fn open_folders_are_kept_per_working_tree_and_read_back() {
     let folders = "postil://localhost/api/folders";
     assert_eq!(get_json(&site, folders), serde_json::json!({ "open": [] }));
 
-    let (status, body) = put(&site, folders, r#"{"open": ["src", "src/gone"]}"#);
+    let root = get_json(&site, "postil://localhost/api/repo")["root"].clone();
+    let save =
+        |open: serde_json::Value| serde_json::json!({ "root": root, "open": open }).to_string();
+    let (status, body) = put(
+        &site,
+        folders,
+        &save(serde_json::json!(["src", "src/gone"])),
+    );
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         get_json(&repo.site(), folders),
@@ -269,9 +276,24 @@ fn open_folders_are_kept_per_working_tree_and_read_back() {
     );
     assert!(repo.root.join(".git/postil/folders.json").exists());
 
-    let (status, body) = put(&site, folders, r#"{"open": "src"}"#);
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("unreadable request"), "{body}");
+    // A save of another project's folders, sent as this one opened, is refused.
+    let other = r#"{"root": "/elsewhere", "open": ["lib"]}"#;
+    let (status, body) = put(&site, folders, other);
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("another project opened"), "{body}");
+    assert_eq!(
+        get_json(&site, folders),
+        serde_json::json!({ "open": ["src", "src/gone"] })
+    );
+
+    for bad in [
+        save(serde_json::json!("src")),
+        r#"{"open": ["src"]}"#.to_owned(),
+    ] {
+        let (status, body) = put(&site, folders, &bad);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("unreadable request"), "{body}");
+    }
     assert_eq!(post(&site, folders, "").0, StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(
         get(&repo.empty_site(), folders).0,

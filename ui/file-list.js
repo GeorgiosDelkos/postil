@@ -20,6 +20,9 @@ const ROW_HEIGHT = 26;
 const TREE_OVERSCAN = 20;
 const TREE_PADDING_BOTTOM = 8;
 
+// How the server begins a refused save of another project's folders (`Error::ProjectChanged`).
+const PROJECT_CHANGED = "another project opened";
+
 const rowSelector = (path) => `[data-path="${CSS.escape(path)}"]`;
 
 // What a note on a row's whole path is on: "folder" for a folder's row, "file" otherwise.
@@ -499,20 +502,41 @@ export function fileList({
   // Saves the open folders a moment after the last change: a key held on a folder, or opening
   // a file deep in the tree, changes several at once.
   // Saves go one at a time, the latest last, so a slow save is never written after a newer one.
+  // Each names its project: one the server reads once another is open is refused (409, with
+  // `PROJECT_CHANGED`'s words), and is dropped without a word, as the folders it would keep
+  // are of a project no longer shown. Any other refusal says why.
   let foldersTimer = null;
   const putFolders = latestOnly(async (body) => {
     try {
       const response = await fetch("api/folders", { method: "PUT", body });
-      if (!response.ok) showToast(await response.text());
+      if (response.ok) return;
+      const why = await response.text();
+      if (response.status !== 409 || !why.startsWith(PROJECT_CHANGED)) showToast(why);
     } catch (error) {
       showToast(String(error));
     }
   });
+  // Settles once every save asked for so far is written.
+  let foldersSaved = Promise.resolve();
+  function sendFolders() {
+    foldersTimer = null;
+    const open = [...state.expanded].sort();
+    foldersSaved = putFolders(JSON.stringify({ root: state.repo.root, open }));
+  }
+  // A change made while another project opens could land in that project: it waits for the
+  // open to end (`state.whenSettled`). A refused open lets it go; one that opens reloads the
+  // page, which drops what waited.
+  function sendWhenSettled() {
+    foldersTimer = null;
+    if (!state.switching) {
+      sendFolders();
+    } else if (!state.whenSettled.includes(sendFolders)) {
+      state.whenSettled.push(sendFolders);
+    }
+  }
   function saveFolders() {
     clearTimeout(foldersTimer);
-    foldersTimer = setTimeout(() => {
-      putFolders(JSON.stringify({ open: [...state.expanded].sort() }));
-    }, 300);
+    foldersTimer = setTimeout(sendWhenSettled, 300);
   }
 
   // Opens the folders around `path` so its row exists, marks it as the open file, and scrolls
@@ -752,7 +776,15 @@ export function fileList({
       return row ? { path: row.dataset.path, target: rowTarget(row) } : null;
     },
     loadFolders,
-    // A save still waiting would land in the next project: its folders are dropped instead.
-    dropPendingSave: () => clearTimeout(foldersTimer),
+    // Sends a save still waiting now, and settles once every save is written: called before
+    // another project opens, so the folders land in this project rather than the next, and are
+    // kept when the open is refused. Four workers answer the page, so the open must wait.
+    flushPendingSave: () => {
+      if (foldersTimer !== null) {
+        clearTimeout(foldersTimer);
+        sendFolders();
+      }
+      return foldersSaved;
+    },
   };
 }

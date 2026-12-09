@@ -101,6 +101,10 @@ const state = {
   projectOpen: false,
   // Set while a project is being opened, until the page reloads into it.
   switching: false,
+  // What waits for an open that ends without a reload (a refused one) to send what it holds,
+  // so it lands in this project and not the next (file-list.js, the open folders): run once
+  // then, by the welcome screen.
+  whenSettled: [],
   // The settings in effect (`applySettings`), for the agent notes are sent to.
   settings: null,
   // The send step while it is open: the ids of the notes ticked, and the agent chosen for
@@ -437,12 +441,25 @@ const welcome = welcomeScreen({
   leaveFocus,
   beforeSwitch: () => {
     liveQuotas.closePopover();
-    files.dropPendingSave();
+    return files.flushPendingSave();
+  },
+  // What the Hub asked to do once `path` opens waits on the run question; dropped with it.
+  onQuestionDropped: (path) => {
+    for (const key of [PENDING_LANE_KEY, PENDING_PIPELINE_KEY, PENDING_VIEW_KEY]) {
+      let pending = null;
+      try {
+        pending = JSON.parse(sessionStorage.getItem(key));
+      } catch {
+        // Written by an older page: kept, and checked against the project as it opens.
+      }
+      if (pending?.repoPath === path) sessionStorage.removeItem(key);
+    }
   },
 });
 
 const PENDING_LANE_KEY = "postil:pendingLane";
 const PENDING_PIPELINE_KEY = "postil:pendingPipeline";
+const PENDING_VIEW_KEY = "postil.hub.pendingView";
 let hubPickPending = false;
 
 const pipelineGate = planGateView();
@@ -493,14 +510,21 @@ const hub = hubView({
   getSettingsView: () => settings.view(),
   openSettings: () => settings.open(),
   openRepo: (path) => {
+    if (welcome.refuseWhileOpening()) return;
     hideHub();
     void welcome.requestProject("api/open", path);
   },
+  // Refused while a project opens, even for the open one: the server may have opened the
+  // next by the time it reads the request.
   openPipeline: async ({ repoPath, pipelineId, runId }) => {
+    if (welcome.refuseWhileOpening()) return;
     if (state.projectOpen && state.repo?.root === repoPath) {
       await focusPipelineInCurrentRepo(pipelineId, runId);
       return;
     }
+    // A draft refuses the open before the question standing is dropped for it.
+    if (guardDraft("opening another project")) return;
+    welcome.dropQuestion();
     sessionStorage.setItem(PENDING_PIPELINE_KEY, JSON.stringify({ repoPath, pipelineId, runId }));
     hideHub();
     const outcome = await welcome.requestProject("api/open", repoPath);
@@ -514,10 +538,13 @@ const hub = hubView({
   },
   launchLane: async (payload) => {
     const { repoPath, ...lanePayload } = payload;
+    if (welcome.refuseWhileOpening()) return;
     if (state.projectOpen && state.repo?.root === repoPath) {
       await startLaneInCurrentRepo(lanePayload);
       return;
     }
+    if (guardDraft("opening another project")) return;
+    welcome.dropQuestion();
     sessionStorage.setItem(PENDING_LANE_KEY, JSON.stringify({ repoPath, lanePayload }));
     hideHub();
     const outcome = await welcome.requestProject("api/open", repoPath);
@@ -794,9 +821,10 @@ function hideReviews() {
   }
 }
 
-const PENDING_VIEW_KEY = "postil.hub.pendingView";
-
 async function openWorkspaceFromHub({ openMap = false, targetView = null } = {}) {
+  // Refused while a project opens, as the Hub's other requests are: the views it shows read
+  // from a server that may have opened the next project by then.
+  if (welcome.refuseWhileOpening()) return;
   if (state.projectOpen) {
     hideHub();
     if (targetView === "runs") {
@@ -813,8 +841,11 @@ async function openWorkspaceFromHub({ openMap = false, targetView = null } = {})
   }
   const repoPath = hub.preferredRepoPath();
   if (repoPath) {
+    if (guardDraft("opening another project")) return;
+    welcome.dropQuestion();
     const pending = targetView ?? (openMap ? "map" : null);
-    if (pending) sessionStorage.setItem(PENDING_VIEW_KEY, pending);
+    if (pending)
+      sessionStorage.setItem(PENDING_VIEW_KEY, JSON.stringify({ repoPath, view: pending }));
     else sessionStorage.removeItem(PENDING_VIEW_KEY);
     hideHub();
     const outcome = await welcome.requestProject("api/open", repoPath);
@@ -1687,7 +1718,7 @@ function guardDraft(action, { views = true } = {}) {
     for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
     hideHub();
     hideReviews();
-    welcome.hide();
+    welcome.hide({ keepQuestion: true });
     showRuns();
     runsMain.revealDraft();
     showToast(`Send or clear your draft in Runs before ${action}.`);
@@ -1697,7 +1728,7 @@ function guardDraft(action, { views = true } = {}) {
     for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
     hideHub();
     hideRuns();
-    welcome.hide();
+    welcome.hide({ keepQuestion: true });
     showReviews();
     reviewsMain.revealDraft();
     showToast(`Save or discard your draft in Reviews before ${action}.`);
@@ -1710,7 +1741,7 @@ function guardDraft(action, { views = true } = {}) {
     hideHub();
     hideRuns();
     hideReviews();
-    welcome.hide();
+    welcome.hide({ keepQuestion: true });
     showMap();
     map.holdDraft(action);
     return true;
@@ -1732,7 +1763,7 @@ function guardDraft(action, { views = true } = {}) {
   hideHub();
   hideRuns();
   hideReviews();
-  welcome.hide();
+  welcome.hide({ keepQuestion: true });
   const label = state.composer.node.querySelector(".composer-label");
   const draft =
     state.composer.intent === "ask" ? "Ask or discard this question" : "Save or discard this note";
@@ -1916,6 +1947,7 @@ window.postil = {
       void hub.addMonitoredRepo(path);
       return;
     }
+    if (welcome.refuseWhileOpening()) return;
     hideHub();
     hideRuns();
     hideReviews();
@@ -2336,9 +2368,20 @@ async function start() {
   // Finish awaiting the latest run and pipeline gate started in parallel above.
   await Promise.all([runsSync, gateSync]);
 
-  const pendingView = sessionStorage.getItem(PENDING_VIEW_KEY);
-  if (pendingView) {
+  // The view the Hub asked for, only in the repository it was asked for: a key left by an open
+  // that never happened must not land in another project.
+  const pendingViewRaw = sessionStorage.getItem(PENDING_VIEW_KEY);
+  let pendingView = null;
+  if (pendingViewRaw) {
     sessionStorage.removeItem(PENDING_VIEW_KEY);
+    try {
+      const pending = JSON.parse(pendingViewRaw);
+      if (pending?.repoPath === repo.root) pendingView = pending.view;
+    } catch {
+      // Written by an older page: dropped, as the repository it was for is unknown.
+    }
+  }
+  if (pendingView) {
     if (pendingView === "map") setMapOpen(true);
     else if (pendingView === "runs") showRuns();
     else if (pendingView === "reviews") showReviews();

@@ -4017,6 +4017,39 @@ test("activity bar toggles the collapsible Files drawer and Go to File reopens i
   );
 });
 
+test("a folder toggled while another project opens is saved only once the open is refused", async (t) => {
+  const { page } = await openProject(t);
+  let answer;
+  const answered = new Promise((resolve) => (answer = resolve));
+  await page.route("**/api/open", async (route) => {
+    await answered;
+    await route.fulfill({ status: 409, body: "a run is in progress" });
+  });
+  const saves = [];
+  page.on("request", (request) => {
+    if (request.method() === "PUT" && request.url().endsWith("/api/folders")) saves.push(request);
+  });
+  const asked = page.waitForRequest("**/api/open");
+  await page.evaluate(() => window.postil.openFolder("/elsewhere"));
+  await asked;
+
+  // The open is on its way: a toggle now would land in the next project, so it waits.
+  await page.locator('#files .dir[data-path="src"]').click();
+  await page.waitForTimeout(900);
+  assert.equal(saves.length, 0, "no save while the open is under way");
+
+  // Waited for from before the answer: the save may go out before the question is drawn.
+  const saved = page.waitForRequest(
+    (request) => request.method() === "PUT" && request.url().endsWith("/api/folders"),
+  );
+  answer();
+  await page
+    .locator("#welcome-error-text")
+    .filter({ hasText: /run is in progress/ })
+    .waitFor();
+  await saved;
+});
+
 test("a click whose button a redraw replaced between press and release still lands", async (t) => {
   const { page } = await openProject(t);
   // A button the page draws again while it is pressed, as a streaming run's dialog does.
