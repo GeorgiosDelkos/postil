@@ -69,9 +69,14 @@ async function newPage(t) {
     const body = await response.text().catch(() => "");
     said.push(`${response.status()} ${new URL(response.url()).pathname}: ${body.slice(0, 300)}`);
   });
-  t.after(() => {
+  t.after(async () => {
     for (const line of said) t.diagnostic(line);
-    return page.close();
+    // A route the test set may still be handling a request (a poll of the hub, the usage or
+    // the settings) as the page closes: its response is then disposed, and the handler's
+    // `response.json()` would throw after the test ended, failing the whole file. Dropped
+    // first, such a handler ends quietly.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await page.close();
   });
   page.setDefaultTimeout(WAIT);
   await page.addInitScript(init);
