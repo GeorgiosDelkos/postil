@@ -4,8 +4,7 @@
 // recent projects, and dropping a folder on the window. Opening another project replaces the
 // current one in the Rust process; the page then reloads, which resets everything it drew.
 
-import { $, el, icon, showToast } from "./dom.js";
-import { folderIcon } from "./icons.js";
+import { $, el, showToast } from "./dom.js";
 
 // How long an open waits for what must be saved first (`beforeSwitch`).
 const SAVE_WAIT_MS = 2000;
@@ -205,6 +204,11 @@ export function welcomeScreen({
     codeEl.focus();
   }
 
+  // A path under a home folder as `~/…`, as a Mac's own lists show it.
+  function homeShort(path) {
+    return path.replace(/^\/Users\/[^/]+(?=\/|$)/, "~");
+  }
+
   async function loadRecent() {
     const response = await fetch("api/recent");
     const projects = response.ok ? await response.json() : [];
@@ -218,8 +222,12 @@ export function welcomeScreen({
         const row = el("button", "recent-item");
         row.type = "button";
         row.disabled = !project.exists;
-        row.append(icon(folderIcon(project.name, false)), el("span", "recent-name", project.name));
-        const where = project.exists ? project.path : `${project.path} (moved or deleted)`;
+        // A letter mark, as the rail's inbox marks its rows (the Dusk board).
+        const mark = el("span", "recent-mark", project.name.slice(0, 1).toUpperCase());
+        mark.setAttribute("aria-hidden", "true");
+        row.append(mark, el("span", "recent-name", project.name));
+        const path = homeShort(project.path);
+        const where = project.exists ? path : `${path} (moved or deleted)`;
         row.append(el("span", "recent-path", where));
         row.addEventListener("click", () => requestProject("api/open", project.path));
         return row;

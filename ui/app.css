@@ -1618,6 +1618,19 @@ body.welcome-mode > .hub {
   gap: 12px;
 }
 
+/* The mark above the title: a pilcrow, a note's sign, on a tile. */
+.welcome-mark {
+  width: 44px;
+  height: 44px;
+  margin-bottom: 18px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-md);
+  background: var(--card);
+  color: var(--accent);
+  font-size: 22px;
+}
+
 .welcome-title {
   margin: 0;
   font-size: var(--fs-display);
@@ -1684,8 +1697,8 @@ body.welcome-mode > .hub {
 .recent-item {
   display: flex;
   align-items: center;
-  gap: 4px;
-  height: var(--control-lg);
+  gap: 10px;
+  height: 44px;
   padding: 0 10px;
   margin: 0 -10px;
   background: none;
@@ -1710,6 +1723,19 @@ body.welcome-mode > .hub {
   opacity: var(--disabled-opacity);
 }
 
+.recent-mark {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--text-soft);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+
 .recent-name {
   flex: none;
   font-weight: 500;
@@ -1718,7 +1744,6 @@ body.welcome-mode > .hub {
 
 .recent-path {
   min-width: 0;
-  margin-left: 10px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
