@@ -4,7 +4,8 @@ Status: 2026-12-09. The UI layer is decided (a system webview through wry, core 
 Milestones 0 to 6 are built; milestones 7 to 10 are in `docs/review-assist.md`. Section "Decisions" lists what is settled and what is still assumed.
 
 Mockups: https://claude.ai/code/artifact/68e1a720-a3d5-4d71-92d4-9acd76ea9d5e (private to the
-owner until shared).
+owner until shared). The Dusk redesign of every view and dialog, chosen by the owner on 2026-12-09:
+https://claude.ai/artifact/1uoo3Zzc9TYfBSdHuRSEuN (also private to the owner).
 
 What comes after milestone 6 is designed in `docs/review-assist.md` (2026-11-25): reviewer
 aids, the map of a repository, team memory and voice, as milestones 7 to 10. Where that
@@ -82,16 +83,20 @@ steel accent `#a7b4c6`). We take the principles, not the pixels.
 
 Rules for this app:
 
-- **One accent, used rarely.** Steel blue for focus, selection, and the primary button. Amber is
-  reserved for notes. Red appears only when the agent needs the engineer. The map has a second
-  rare accent, `--map`, a muted orchid: `#d79ad0` in Graphite and `#a33a8a` in Paper, with a
-  wash of the same color at 10% and 8% for the lines a node stands for
+- **One accent, used rarely.** Sage (`#9cc4b2` in Dusk, `#3d7a62` in its light twin) for focus,
+  selection, success and the active tab. The primary button is not the accent: it is off-white
+  with dark text in Dusk (`--primary`), ink with white text in the light theme. Amber is
+  reserved for notes and for a thread that needs the engineer; a soft red marks removed lines and
+  destructive actions. The map has a second rare accent, `--map`, a muted lavender: `#c5a3d9` in
+  Dusk and `#7d4e9e` in the light theme, with a wash of the same color at 10% and 8% for the
+  lines a node stands for
   (`docs/review-assist.md`, "The link shown in the code").
 - **Cards on a canvas.** Three rounded panes with hairline borders and 8 px gaps. No toolbars, no
   icon rows, no status bar full of counters.
 - **One scale, one size per kind of thing** (asked for by the owner on 2026-11-28). The top of
   `ui/app.css` declares the scale every rule draws from: text at 11, 12, 13 and 14 px; radii of
-  4 (badges), 6 (controls), 8 (cards) and 10 px (panes, dialogs, menus); every button, field,
+  8 (badges), 12 (fields and rows; buttons are pills), 14 (cards) and 18 px (panes, dialogs,
+  menus); every button, field,
   select and segmented control 28 px tall (24 px inside a card's row, 36 px for the send bar's
   main action); every pane header 40 px with a 12 px inset that the lists and cards below it
   share; every dialog one of three widths (520, 640, 760 px) with a 48 px header, a 20 px inset,
@@ -113,8 +118,10 @@ Rules for this app:
   owner on 2026-11-23 over per project; like `recent.json` it is a convenience, so a file that
   cannot be used counts as the defaults.
 - **Code is the largest and brightest thing on screen.** Chrome text is dimmer than code text.
-- **Two themes at launch:** Graphite (dark, default) and Paper (light). Each is a small palette
-  of named colors, as in Herdr; a third theme is a new palette, not new code.
+- **Two themes:** Dusk (dark, default; a warm, low-contrast neutral chosen by the owner on
+  2026-12-09) and its light twin. Each is a small palette of named colors, as in Herdr; a third
+  theme is a new palette, not new code. Buttons are pills (`--radius-control`); rows, cards and
+  panes round at 12, 14 and 18 px.
 - **Focus mode.** `Cmd-\` (View > Focus Mode) hides both side panes, and the map. The code
   column centers at a readable width (at most 1100 px) and a single pill in the corner carries
   the open notes' count and Send, which leaves focus mode for the send step. Built in
