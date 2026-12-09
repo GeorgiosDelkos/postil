@@ -33,7 +33,7 @@ use crate::error::{Error, Result, error_chain};
 use crate::github::{self, GhPrComment, MergeMethod, NewPullRequest};
 use crate::notes;
 use crate::run::log::hold_thread_lock;
-use crate::run::{Runner, lock};
+use crate::run::{Runner, Slot, lock};
 use crate::settings::Settings;
 use crate::standards;
 use crate::thread::{self, Mode, PullRequest, PullState, State, Thread};
@@ -762,7 +762,15 @@ impl Runner {
     /// [`Error::TurnRunning`] while the thread is busy in this window, and as
     /// [`hold_thread_lock`].
     fn hold_idle_thread(&self, id: &str) -> Result<File> {
-        if self.thread_busy(id) {
+        // The pipelines are asked first, their lock never held with the slots'. The thread's
+        // lock is then taken under the slots, as an ending takes it, and they are let go once
+        // it is: a turn of this thread that starts meanwhile waits for the lock, rather than
+        // this action waiting the turn's lock out and blaming another window for it.
+        if self.runs_pipeline_in(id) {
+            return Err(Error::TurnRunning);
+        }
+        let slots = self.slots();
+        if slots.by_thread.get(id).is_some_and(Slot::busy) {
             return Err(Error::TurnRunning);
         }
         hold_thread_lock(&self.repo.runs_dir(), id)

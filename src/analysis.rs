@@ -279,6 +279,7 @@ pub(crate) fn lock(file: &Path) -> Result<File> {
     let path = file.with_extension("lock");
     files::lock(&path).map_err(|error| match error {
         TryLockError::WouldBlock => Error::RecordLocked {
+            record: Record::Analysis,
             path,
             seconds: files::LOCK_WAIT.as_secs(),
         },

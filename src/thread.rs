@@ -50,7 +50,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::clone::clone_folder;
 use crate::disk;
-use crate::error::{Error, Result, error_chain};
+use crate::error::{Error, Record, Result, error_chain};
 use crate::files::{save_json, version_of};
 use crate::repo::{Checkout, Repo};
 
@@ -1085,6 +1085,7 @@ fn change(repo: &Repo, update: impl FnOnce(&mut Vec<Thread>) -> Result<()>) -> R
     // A lock held too long is a conflict to try again (409), as for the review file.
     let _lock = crate::files::lock(&lock_path).map_err(|error| match error {
         TryLockError::WouldBlock => Error::RecordLocked {
+            record: Record::Review,
             path: lock_path.clone(),
             seconds: crate::files::LOCK_WAIT.as_secs(),
         },

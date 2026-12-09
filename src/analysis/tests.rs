@@ -367,7 +367,7 @@ fn the_lock_reports_a_stuck_lock_and_save_an_unwritable_dir() {
     let error = lock(&file).unwrap_err();
     drop(held);
     assert!(
-        matches!(&error, Error::RecordLocked { path, seconds: 2 } if *path == lock_file),
+        matches!(&error, Error::RecordLocked { path, seconds: 2, .. } if *path == lock_file),
         "{error:?}"
     );
 

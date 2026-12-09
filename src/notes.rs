@@ -1255,6 +1255,7 @@ fn lock(review_file: &Path) -> Result<File> {
     let path = review_file.with_extension("lock");
     files::lock(&path).map_err(|error| match error {
         TryLockError::WouldBlock => Error::RecordLocked {
+            record: Record::Review,
             path,
             seconds: files::LOCK_WAIT.as_secs(),
         },

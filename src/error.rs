@@ -160,6 +160,8 @@ pub enum Error {
     /// Another writer (a window, a run, a script) held the lock of a record (the review file,
     /// the analysis file, the threads record) for as long as a change waits for it.
     RecordLocked {
+        /// Which file the change was for.
+        record: Record,
         /// The lock file's path.
         path: PathBuf,
         /// How long the change waited, in seconds.
@@ -581,11 +583,16 @@ impl fmt::Display for Error {
                 path.display(),
                 record.unsaved()
             ),
-            Self::RecordLocked { path, seconds } => write!(
+            Self::RecordLocked {
+                record,
+                path,
+                seconds,
+            } => write!(
                 f,
-                "another writer held {} for {seconds} s, so the change was not saved (try \
-                 again; `lsof` on that file names the process)",
-                path.display()
+                "another writer held {} for {seconds} s, so {} was not saved (try again; \
+                 `lsof` on that file names the process)",
+                path.display(),
+                record.unsaved()
             ),
             Self::TrashAnalysis { path, .. } => write!(
                 f,
@@ -997,10 +1004,16 @@ mod tests {
             ),
             (
                 Error::RecordLocked {
+                    record: Record::Analysis,
                     path: PathBuf::from("/r/.git/postil/analysis.lock"),
                     seconds: 2,
                 },
-                vec!["/r/.git/postil/analysis.lock", "2 s", "lsof"],
+                vec![
+                    "/r/.git/postil/analysis.lock",
+                    "2 s",
+                    "the analysis was not saved",
+                    "lsof",
+                ],
             ),
             (
                 Error::ColonInPath {

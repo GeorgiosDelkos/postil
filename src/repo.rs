@@ -1214,7 +1214,8 @@ impl Repo {
     /// Which of `paths` (relative to the root) git ignores in this working tree, by its own
     /// `.gitignore` files and the repository's exclude rules, asked in one `git check-ignore`.
     /// A path git cannot judge counts as not ignored: its one caller then leaves the folder
-    /// out, the safe side.
+    /// out, the safe side. git stops at such a path with an error for the whole batch, so the
+    /// paths are then asked one at a time, and only the one git cannot judge is lost.
     pub(crate) fn ignored_among(&self, paths: &[String]) -> HashSet<String> {
         if paths.is_empty() {
             return HashSet::new();
@@ -1227,9 +1228,17 @@ impl Repo {
             input.push(0);
         }
         let args = ["check-ignore", "--stdin", "-z"].map(OsStr::new);
-        // Exit 1 is "none ignored", and anything else an error: either way, none.
-        let Ok(listed) = run_git_with(&self.root, Search::Here, None, &args, Some(&input)) else {
-            return HashSet::new();
+        let listed = match run_git_with(&self.root, Search::Here, None, &args, Some(&input)) {
+            Ok(listed) => listed,
+            // Exit 1, with nothing on standard error, is "none ignored".
+            Err(Error::Git { stderr, .. }) if stderr.trim().is_empty() => return HashSet::new(),
+            Err(_) if paths.len() > 1 => {
+                return paths
+                    .iter()
+                    .flat_map(|path| self.ignored_among(std::slice::from_ref(path)))
+                    .collect();
+            }
+            Err(_) => return HashSet::new(),
         };
         String::from_utf8_lossy(&listed)
             .split_terminator('\0')
@@ -2416,6 +2425,24 @@ mod tests {
         assert!(ignored.contains("target/"));
         assert!(!ignored.contains("src/"));
         assert!(repo.ignored_among(&asked[2..]).is_empty(), "none ignored");
+    }
+
+    #[test]
+    fn a_path_git_cannot_judge_loses_only_itself_not_the_folders_after_it() {
+        let dir = TempDir::new("repo-ignored-beyond-link");
+        let repo = Repo::init(dir.path()).unwrap();
+        fs::write(dir.path().join(".gitignore"), "target/\nnode_modules/\n").unwrap();
+        fs::create_dir(dir.path().join("real")).unwrap();
+        std::os::unix::fs::symlink("real", dir.path().join("link")).unwrap();
+        // git stops the whole batch at a path beyond a symbolic link (exit 128).
+        let asked = ["target/", "link/x/", "node_modules/"].map(str::to_owned);
+        let ignored = repo.ignored_among(&asked);
+        assert!(ignored.contains("target/"), "{ignored:?}");
+        assert!(
+            ignored.contains("node_modules/"),
+            "asked after the failure: {ignored:?}"
+        );
+        assert!(!ignored.contains("link/x/"));
     }
 
     #[test]
