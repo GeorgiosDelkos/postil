@@ -13,6 +13,7 @@ import {
   THEMES,
   agentListRow,
   agentSlotControl,
+  composingGate,
   controlButton,
   customAgentForm,
   dialogMenu,
@@ -207,7 +208,10 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   // control is now disabled (+ at the largest size), the first enabled control beside it
   // takes the focus; when it is gone (a removed reviewer), the dialog does, so the keyboard
   // stays inside.
+  const composition = composingGate(dialogEl, () => render());
+
   function render() {
+    if (composition.held()) return;
     const active = document.activeElement;
     const focused = ui.focusNext ?? (dialogEl.contains(active) ? active.dataset.key : undefined);
     ui.focusNext = null;

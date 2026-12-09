@@ -143,6 +143,9 @@ export function fileList({
   let treeIndexByPath = new Map();
   let treeWindow = { first: 0, last: 0 };
   let tabStopPath = null;
+  // The flat list drawn last in Search or Changed mode, `{ mode, key }`: what it was drawn
+  // from, to tell a redraw of the same list from another.
+  let shownList = null;
 
   function renderFiles() {
     const statusMap = state.repo?.fileStatus ?? {};
@@ -153,6 +156,13 @@ export function fileList({
     }
 
     if (sidebarMode === "search") {
+      // Drawn again with the same results (a change of the git status or of the notes), the
+      // list keeps its scroll and the hit that has the focus.
+      const search = [filterEl.value.trim(), searchBusy, searchError, searchResults];
+      if (shownList?.mode === "search" && search.every((part, i) => part === shownList.key[i])) {
+        return;
+      }
+      shownList = { mode: "search", key: search };
       filesEl.removeAttribute("role");
       filesEl.style.paddingTop = "";
       filesEl.style.paddingBottom = "";
@@ -171,10 +181,14 @@ export function fileList({
       : null;
 
     if (sidebarMode === "changed") {
+      // The same list drawn again (the status changed) keeps its scroll, and the focus on the
+      // same file's row; another filter starts at the top.
+      const same = shownList?.mode === "changed" && shownList.key === needle;
+      const scroll = same ? filesEl.scrollTop : 0;
+      shownList = { mode: "changed", key: needle };
       filesEl.removeAttribute("role");
       filesEl.style.paddingTop = "";
       filesEl.style.paddingBottom = "";
-      filesEl.scrollTop = 0;
       treeData = [];
       treeIndexByPath = new Map();
       treeWindow = { first: 0, last: 0 };
@@ -201,8 +215,11 @@ export function fileList({
           }),
         );
       }
+      filesEl.scrollTop = scroll;
+      if (focused) filesEl.querySelector(rowSelector(focused))?.focus({ preventScroll: true });
       return;
     }
+    shownList = null;
 
     if (needle) {
       filesEl.removeAttribute("role");
@@ -255,9 +272,17 @@ export function fileList({
     const newLast = Math.min(count, visibleLast + TREE_OVERSCAN);
     treeWindow = { first: newFirst, last: newLast };
 
-    const activePath =
+    let activePath =
       focused ??
       (filesEl.contains(document.activeElement) ? document.activeElement.dataset.path : null);
+    // A row not drawn can hold neither Tab's stop nor the focus: both move to the first row
+    // in view, or Tab would pass the tree by and the arrow keys would stop with the focus lost.
+    const drawn = (path) => {
+      const index = treeIndexByPath.get(path);
+      return index !== undefined && index >= newFirst && index < newLast;
+    };
+    if (!drawn(tabStopPath)) tabStopPath = treeData[visibleFirst]?.path ?? null;
+    if (activePath && !drawn(activePath)) activePath = tabStopPath;
     let nextTabStopRow = null;
     const fragment = document.createDocumentFragment();
     for (let index = newFirst; index < newLast; index += 1) {
@@ -718,7 +743,9 @@ export function fileList({
     // A filter shows matching files only, never a folder's row.
     filterEl.value = "";
     for (const folder of [...ancestors(path), path]) state.expanded.add(folder);
-    renderFiles();
+    // Search and Changed show no tree: the folder's row is in the files'.
+    if (sidebarMode === "files") renderFiles();
+    else setMode("files");
     saveFolders();
     focusTreePath(path);
   }
@@ -727,6 +754,14 @@ export function fileList({
     render: renderFiles,
     reveal: revealFile,
     showFolder,
+    // Shows the files whose paths match `query` in the filter, in the files' mode, whichever
+    // mode the sidebar was in: in Search the text would be searched for in the files instead.
+    findFiles(query) {
+      if (sidebarMode !== "files") setMode("files");
+      filterEl.value = query;
+      filterEl.dispatchEvent(new Event("input"));
+      filterEl.focus();
+    },
     openSearch() {
       setMode("search");
       filterEl.focus();
