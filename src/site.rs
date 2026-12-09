@@ -431,9 +431,10 @@ fn evict_when_full<T>(
 pub(crate) struct Site {
     /// The open project, if any.
     project: RwLock<Option<Project>>,
-    /// Projects kept alive in the background: ones switched away from with `keepBackground: true`
-    /// so their live runs and pipelines continue, and ones Autopilot runs in without opening
-    /// them. Bounded by [`BACKGROUND_POOL`], save for busy projects.
+    /// Projects kept alive in the background: ones switched away from with `keepBackground:
+    /// true` so their live runs and pipelines continue, or with a pipeline waiting at its Plan
+    /// Gate, and ones Autopilot runs in without opening them. Bounded by [`BACKGROUND_POOL`],
+    /// save for busy projects.
     background_projects: Mutex<std::collections::HashMap<PathBuf, Project>>,
     /// Serializes every change to `project` and `background_projects` (`open_with_settings`
     /// and `runner_for_repo`), so slow project setup runs outside `project.write()` and a
@@ -1992,8 +1993,18 @@ impl Site {
         Ok(())
     }
 
+    /// Closes `old`, the project switched away from, or keeps it in the background pool: when
+    /// the engineer asked to keep its runs, or when a pipeline of it waits at its Plan Gate. A
+    /// gate is no run, so the switch did not ask about it; closed, it would leave Autopilot's
+    /// count, and a second pipeline could start in that repository (`evict_idle_when_full`).
+    /// A project whose runs the engineer asked to stop is closed, its gates with it.
     fn retire_or_background_project(&self, old: Project, live: LiveRun) {
-        if matches!(live, LiveRun::KeepBackground) && old.runner.busy() {
+        let busy = old.runner.busy();
+        let keep = match live {
+            LiveRun::KeepBackground => busy || old.runner.has_active_pipeline(),
+            LiveRun::Refuse | LiveRun::Stop => !busy && old.runner.has_active_pipeline(),
+        };
+        if keep {
             let evicted = {
                 let mut bg = self
                     .background_projects
@@ -2305,22 +2316,13 @@ impl Site {
         let request: OpenEditorBody = parse_body(body, Error::BadRequest)?;
         let repo = self.repo()?;
         let rel = request.path.trim();
-        let rel_path = Path::new(rel);
-        // git's own files are not the repository's, as for reading one (`Repo::inside`).
-        let invalid_component = rel_path.components().any(|c| match c {
-            std::path::Component::ParentDir
-            | std::path::Component::RootDir
-            | std::path::Component::Prefix(_) => true,
-            std::path::Component::Normal(name) => name.eq_ignore_ascii_case(".git"),
-            std::path::Component::CurDir => false,
-        });
-        if rel.is_empty() || invalid_component {
-            return Err(Error::BadRequest(format!("invalid repo path {rel:?}")));
-        }
+        // The path rule of reading a file (`Repo::inside`): no `..`, no absolute path, and
+        // nothing of git's own, through a link either.
+        let named = repo.inside(rel)?;
         let canonical_root = std::fs::canonicalize(repo.root()).map_err(|error| {
             Error::BadRequest(format!("cannot resolve repository root: {error}"))
         })?;
-        let full = std::fs::canonicalize(canonical_root.join(rel_path))
+        let full = std::fs::canonicalize(&named)
             .map_err(|_| Error::BadRequest(format!("file not found: {rel}")))?;
         if !full.starts_with(&canonical_root) || !full.is_file() {
             return Err(Error::BadRequest(format!(
@@ -3358,19 +3360,20 @@ impl Site {
             repo: Option<String>,
         }
         let request: DiscardGateRequest = parse_body(body, Error::BadRequest)?;
-        let open_root = self
-            .repo()
-            .ok()
-            .map(|r| r.root().to_string_lossy().into_owned());
-        let target_is_open = match (&request.repo, &open_root) {
-            (None, Some(_)) => true,
-            (Some(req_repo), Some(open)) => {
-                std::fs::canonicalize(req_repo).ok() == std::fs::canonicalize(open).ok()
-            }
-            _ => false,
-        };
-        if target_is_open {
-            self.runner()?.discard_pipeline(&request.pipeline)?;
+        // The open project's repository and runner read together, so a switch of project
+        // between two reads cannot discard the gate of a project the body does not name.
+        let open = self.repo_and_runner().ok();
+        let open_runner = open.and_then(|(repo, runner)| {
+            let named = match &request.repo {
+                None => true,
+                Some(req_repo) => {
+                    std::fs::canonicalize(req_repo).ok() == std::fs::canonicalize(repo.root()).ok()
+                }
+            };
+            named.then_some(runner)
+        });
+        if let Some(runner) = open_runner {
+            runner.discard_pipeline(&request.pipeline)?;
             return Ok(to_json(&self.hub_view()));
         }
         let Some(repo_path) = request.repo.as_deref() else {
@@ -3782,8 +3785,8 @@ impl Site {
     fn uncommitted(&self, query: &str) -> Result<Vec<u8>> {
         let files: Vec<String> = query_value(query, "file").into_iter().collect();
         // Answers no-project as the other run routes do, before reading the working tree.
-        self.runner()?;
-        Ok(to_json(&self.uncommitted_among(&files)?))
+        let repo = self.repo()?;
+        Ok(to_json(&uncommitted_among(&repo, &files)))
     }
 
     /// The reply to `GET /api/run/preview?notes=N1,N2[&agent=Claude]`.
@@ -3796,47 +3799,16 @@ impl Site {
             .and_then(|name| settings.chosen_agent(name).ok())
             .or_else(|| settings.default_agent().ok())
             .map(|choice| choice.name);
-        let prompt = self.runner()?.preview(&ids, memory, agent.as_deref())?;
-        let uncommitted = self.uncommitted_among(&prompt.files)?;
+        // One project's runner and repository: the prompt's files are looked up in the tree
+        // they were read from, even if the project is switched meanwhile.
+        let (repo, runner) = self.repo_and_runner()?;
+        let prompt = runner.preview(&ids, memory, agent.as_deref())?;
+        let uncommitted = uncommitted_among(&repo, &prompt.files);
         Ok(to_json(&PreviewView {
             prompt: prompt.text,
             files: prompt.files,
             uncommitted,
         }))
-    }
-
-    /// The engineer's changes since the last commit, and which of `files` are among them.
-    fn uncommitted_among(&self, files: &[String]) -> Result<UncommittedView> {
-        // One `git status` each time the send step reads the prompt or an ask opens, on the
-        // request thread: as long as `git status` in a terminal ([`Repo::uncommitted`]). One
-        // that fails costs the warning, not the prompt or the question.
-        let (entries, uncommitted_error) = match self.repo()?.uncommitted() {
-            Ok(entries) => (Some(entries), None),
-            Err(error) => (None, Some(error_chain(&error))),
-        };
-        // A rename's source too: a noted file renamed away is in the agent's copy as it was.
-        let uncommitted_paths: Vec<&String> = entries
-            .iter()
-            .flatten()
-            .flat_map(|(path, source)| std::iter::once(path).chain(source))
-            .collect();
-        // A path ending in `/` is an untracked folder: every noted file in it is one the
-        // agent's copy lacks.
-        let is_uncommitted = |file: &String| {
-            uncommitted_paths
-                .iter()
-                .any(|path| *path == file || (path.ends_with('/') && file.starts_with(*path)))
-        };
-        let uncommitted_noted = files
-            .iter()
-            .filter(|file| is_uncommitted(file))
-            .cloned()
-            .collect();
-        Ok(UncommittedView {
-            uncommitted: entries.as_ref().map(Vec::len),
-            uncommitted_noted,
-            uncommitted_error,
-        })
     }
 
     /// The reply to `POST /api/run/permission`.
@@ -3871,14 +3843,16 @@ impl Site {
         Ok(b"{}".to_vec())
     }
 
-    /// The reply to `POST /api/thread/apply` and `POST /api/thread/discard`: ends the thread
-    /// in the body as `ending` says, and answers `{}`.
+    /// The reply to `POST /api/lane/retry`: starts the failed or stopped pipeline in the body
+    /// again from the stage it ended at, and answers the pipeline.
     fn retry_lane(&self, body: &[u8]) -> Result<Vec<u8>> {
         let request: RetryPipelineBody = parse_body(body, Error::BadRequest)?;
         let pipeline = self.runner()?.retry_pipeline(&request.pipeline)?;
         Ok(to_json(&pipeline))
     }
 
+    /// The reply to `POST /api/thread/apply`: applies the thread in the body to the working
+    /// tree, three-way if the body asks, and answers `{}`.
     fn apply_thread(&self, body: &[u8]) -> Result<Vec<u8>> {
         let request: ApplyThreadBody = parse_body(body, Error::BadRequest)?;
         let ending = if request.three_way {
@@ -3890,6 +3864,8 @@ impl Site {
         Ok(b"{}".to_vec())
     }
 
+    /// The reply to `POST /api/thread/discard`: ends the thread in the body as `ending` says,
+    /// and answers `{}`.
     fn end_thread(&self, body: &[u8], ending: Ending) -> Result<Vec<u8>> {
         let request: ThreadBody = parse_body(body, Error::BadRequest)?;
         self.runner()?.end_thread(&request.thread, ending)?;
@@ -4082,6 +4058,8 @@ impl Site {
         let file = self.settings_file.as_deref().ok_or(Error::NoHome)?;
         settings::reset(file, &request.revision)?;
         self.invalidate_settings_cache();
+        // The defaults may change Autopilot's schedule, as a save may.
+        self.hub.wake_scheduler();
         Ok(self.settings())
     }
 
@@ -4687,6 +4665,40 @@ fn is_hub_or_lane_path(path: &str) -> bool {
         || path.starts_with("/api/lanes/")
         || path.starts_with("/api/lane/")
         || path.starts_with("/api/pr/")
+}
+
+/// The engineer's changes since the last commit, and which of `files` are among them.
+fn uncommitted_among(repo: &Repo, files: &[String]) -> UncommittedView {
+    // One `git status` each time the send step reads the prompt or an ask opens, on the
+    // request thread: as long as `git status` in a terminal ([`Repo::uncommitted`]). One
+    // that fails costs the warning, not the prompt or the question.
+    let (entries, uncommitted_error) = match repo.uncommitted() {
+        Ok(entries) => (Some(entries), None),
+        Err(error) => (None, Some(error_chain(&error))),
+    };
+    // A rename's source too: a noted file renamed away is in the agent's copy as it was.
+    let uncommitted_paths: Vec<&String> = entries
+        .iter()
+        .flatten()
+        .flat_map(|(path, source)| std::iter::once(path).chain(source))
+        .collect();
+    // A path ending in `/` is an untracked folder: every noted file in it is one the
+    // agent's copy lacks.
+    let is_uncommitted = |file: &String| {
+        uncommitted_paths
+            .iter()
+            .any(|path| *path == file || (path.ends_with('/') && file.starts_with(*path)))
+    };
+    let uncommitted_noted = files
+        .iter()
+        .filter(|file| is_uncommitted(file))
+        .cloned()
+        .collect();
+    UncommittedView {
+        uncommitted: entries.as_ref().map(Vec::len),
+        uncommitted_noted,
+        uncommitted_error,
+    }
 }
 
 fn to_json<T: Serialize>(value: &T) -> Vec<u8> {

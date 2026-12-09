@@ -648,35 +648,42 @@ const reviewsMain = reviewsView({
   createNoteFromFinding: async (finding) => {
     const fix = finding.fix ? `\n\nSuggested fix: ${finding.fix}` : "";
     const noteBody = `${finding.text}${fix}`;
+    // The finding's line as the file reads now, if it can be read: a note on it, or else on
+    // the whole file.
+    let snippet = null;
     if (finding.line && finding.line >= 1) {
       try {
         const res = await fetch(`api/file?path=${encodeURIComponent(finding.path)}`);
         if (res.ok) {
-          const data = await res.json();
-          const tokens = data.lines?.[finding.line - 1];
-          if (tokens !== undefined) {
-            const snippet = lineText(tokens);
-            const save = await noteChange(() =>
-              fetch("api/notes", {
-                method: "POST",
-                body: JSON.stringify({
-                  path: finding.path,
-                  lines: { start: finding.line, end: finding.line },
-                  snippet,
-                  body: noteBody,
-                }),
-              }),
-            );
-            if (save.ok) {
-              if (save.taken) redrawNotes();
-              showToast(`Created note on ${finding.path}:${finding.line}`);
-              return null;
-            }
-          }
+          const tokens = (await res.json()).lines?.[finding.line - 1];
+          if (tokens !== undefined) snippet = lineText(tokens);
         }
       } catch {
-        // Fall back to a file-level note below.
+        // A note on the file below.
       }
+    }
+    if (snippet !== null) {
+      // A save refused, or one whose reply was lost, is said: a note on the file instead could
+      // hide why, or be a second note beside one the server kept.
+      try {
+        const save = await noteChange(() =>
+          fetch("api/notes", {
+            method: "POST",
+            body: JSON.stringify({
+              path: finding.path,
+              lines: { start: finding.line, end: finding.line },
+              snippet,
+              body: noteBody,
+            }),
+          }),
+        );
+        if (!save.ok) return save.text || "The note was not saved.";
+        if (save.taken) redrawNotes();
+      } catch (error) {
+        return `The note may not have been saved: ${error?.message ?? error}`;
+      }
+      showToast(`Created note on ${finding.path}:${finding.line}`);
+      return null;
     }
     const prefix = finding.line ? `Line ${finding.line}: ` : "";
     const err = await addPathNote(finding.path, "file", `${prefix}${noteBody}`);
@@ -1072,7 +1079,7 @@ function beforeSend() {
     return false;
   }
   // The prompt covers the code, and with it a note being written.
-  if (guardDraft("sending")) return false;
+  if (guardDraft("sending", { views: false })) return false;
   if (state.composer) code.closeComposer({ save: false });
   menu.close();
   changes.close();
@@ -1357,7 +1364,8 @@ window.addEventListener("keydown", (event) => {
     return;
   }
 
-  const typing = event.target.matches("input, textarea");
+  // A dropdown too: its letters jump to an option.
+  const typing = event.target.matches("input, textarea, select, [contenteditable]");
   // Cmd-[ and Cmd-] go back and forward through the places jumped from and to (code-view.js).
   // Claimed even when they do nothing, so WebKit never takes them for page history.
   if (event.metaKey && (event.key === "[" || event.key === "]")) {
@@ -1690,13 +1698,15 @@ window.addEventListener("blur", () => {
 
 // A draft note lives only in the page, so anything that would end the page (quitting,
 // switching projects) first sends the engineer back to it. Returns whether there is one.
-function guardDraft(action) {
+// `views: false` passes over the drafts the Runs and Reviews views keep, as the send step
+// does: it covers the code, not those views, which keep their drafts while hidden.
+function guardDraft(action, { views = true } = {}) {
   // A draft in an open dialog (a note's text being edited, a follow-up) keeps its dialog,
   // which says why.
   if ([noteDetail, pathNote, runs, remember].some((dialog) => dialog.holdDraft(action))) {
     return true;
   }
-  if (runsMain.hasDraft()) {
+  if (views && runsMain.hasDraft()) {
     for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
     hideHub();
     hideReviews();
@@ -1706,7 +1716,7 @@ function guardDraft(action) {
     showToast(`Send or clear your draft in Runs before ${action}.`);
     return true;
   }
-  if (reviewsMain.hasDraft()) {
+  if (views && reviewsMain.hasDraft()) {
     for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
     hideHub();
     hideRuns();

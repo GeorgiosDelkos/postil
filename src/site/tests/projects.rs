@@ -416,6 +416,47 @@ fn a_full_background_pool_closes_an_idle_project_but_keeps_one_with_a_gate_waiti
     site.shutdown();
 }
 
+/// A pipeline waiting at its Plan Gate is no run, so switching projects does not ask about it;
+/// its project is kept in the background, the gate with it, rather than closed.
+#[test]
+fn switching_away_from_a_project_with_a_gate_waiting_keeps_it_in_the_background() {
+    let open = TempRepo::new("switch-gate");
+    open.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&open, "pipeline");
+    let settings = site.current_settings();
+    let runner = site.runner().unwrap();
+    let request = serde_json::from_value(serde_json::json!({
+        "lane": "hard",
+        "kind": "issue",
+        "number": 1,
+        "title": "Split the slot lock",
+        "body": "Runs wait on each other.",
+        "humanGate": true,
+    }))
+    .unwrap();
+    runner.start_pipeline(request, &settings).unwrap();
+    let deadline = Instant::now() + WAIT;
+    while runner.busy() || !runner.has_active_pipeline() {
+        assert!(Instant::now() < deadline, "the plan never reached its gate");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let other = TempRepo::new("switch-gate-other");
+    other.write("a.txt", "a\n");
+    other.commit();
+    site.open(Repo::open(&other.root).unwrap(), LiveRun::Refuse)
+        .unwrap();
+    let kept = site
+        .background_projects
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&fs::canonicalize(&open.root).unwrap())
+        .map(|project| Arc::clone(&project.runner));
+    let kept = kept.expect("the project with a gate waiting is kept");
+    assert!(kept.has_active_pipeline());
+    site.shutdown();
+}
+
 /// The background pool closes an idle project only once it is full, and never a busy one:
 /// with every project busy, it grows past its size rather than kill a live run.
 #[test]
