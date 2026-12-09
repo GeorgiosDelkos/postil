@@ -9364,13 +9364,13 @@ body.reviews-mode > .divider {
 /* One row however narrow the pane: the tabs scroll sideways rather than wrap, so the list
    below starts at the same height in every pane width. The scrollbar stays, thin, so tabs
    past the edge can be reached with a mouse that has no sideways scroll. */
+/* A row of filters wraps rather than hiding its last pills behind a scroll. */
 .runs-filter-tabs {
   flex: 1;
   min-width: 0;
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
-  overflow-x: auto;
-  scrollbar-width: thin;
 }
 
 .runs-filter-btn {
@@ -9411,7 +9411,7 @@ body.reviews-mode > .divider {
 }
 
 .runs-filter-count {
-  margin-left: 6px;
+  margin-left: 2px;
   color: var(--text-muted);
 }
 

@@ -155,7 +155,8 @@ export function runsView({
       const btn = el("button", "runs-filter-btn");
       btn.type = "button";
       btn.dataset.filter = item.id;
-      btn.append(el("span", "", item.label), el("span", "runs-filter-count"));
+      // A space between, so the name reads "Live 1/3", not "Live1/3".
+      btn.append(el("span", "", item.label), " ", el("span", "runs-filter-count"));
       btn.addEventListener("click", () => {
         ui.filter = item.id;
         syncFilterButtons();
