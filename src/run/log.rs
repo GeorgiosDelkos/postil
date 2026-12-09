@@ -48,10 +48,17 @@ use crate::run::{FORCE_AFTER, lock};
 use crate::usage::ledger::{self, LedgerRecord, LedgerSink, RECORD_VERSION, RunOrigin, RunOutcome};
 use crate::usage::now_secs;
 
-/// How long a send waits for the run lock or a thread's lock before it reports another
-/// window's run ([`take_lock`]). Arbitrary: far longer than a fork-to-exec window, short
+/// How long a send waits for a thread's lock before it reports another window's run
+/// ([`take_lock`]). Arbitrary: far longer than a fork-to-exec window, short
 /// enough that a refused send answers at once.
 const LOCK_PATIENCE: Duration = Duration::from_millis(200);
+
+/// How long `runs/active.lock` is waited for: past the longest another window holds it
+/// ([`hold_run_lock`]).
+const ACTIVE_LOCK_PATIENCE: Duration = LOCK_PATIENCE
+    .saturating_mul(2)
+    .saturating_add(crate::files::LOCK_WAIT)
+    .saturating_add(Duration::from_secs(1));
 
 /// The most runs live at once in one repository, across windows (docs/design.md, "Keeping
 /// the disk in bounds"). Arbitrary: the engineer reads every result, and more at once is more
@@ -740,8 +747,14 @@ impl Run {
                 header.analysis.is_none() && header.remember.is_none()
             }) {
                 Ok(Some(run)) => {
+                    // Said whatever the run says of its own log: the engineer would not know
+                    // otherwise that a newer run is not shown.
                     if let Some(skipped) = skipped {
-                        run.state().problem.get_or_insert(skipped);
+                        let mut state = run.state();
+                        state.problem = Some(match state.problem.take() {
+                            Some(own) => format!("{own}; {skipped}"),
+                            None => skipped,
+                        });
                     }
                     return Ok(Some(run));
                 }
@@ -909,7 +922,11 @@ impl Run {
                 state.write_buf.shrink_to(64 * 1024);
             }
             if let Err(error) = result {
-                state.log = None;
+                // What its buffer still holds is dropped, not written as it closes: after a
+                // line torn here, nothing more is.
+                if let Some(log) = state.log.take() {
+                    drop(log.into_parts());
+                }
                 state.problem.get_or_insert(format!(
                     "the run log {} could not be written, so this run will not be shown whole after \
                      a restart: {error}",
@@ -1521,11 +1538,14 @@ impl RunState {
 
 /// Opens `runs/active.lock` in the runs directory `dir`, making both when missing, and takes
 /// its exclusive lock, held until the returned file is dropped. [`Run::create`] holds it while
-/// it takes a run number and its thread's lock, milliseconds.
+/// it takes a run number and its thread's lock, waits for a thread's lock and counts live runs
+/// again (up to [`LOCK_PATIENCE`] each), and opens the run, which for an ask saves its note
+/// (up to [`crate::files::LOCK_WAIT`] for the notes' lock): it is waited for longer than all
+/// of that, so a send in another window at the same moment waits its turn, not fails.
 ///
 /// # Errors
 ///
-/// [`Error::RunElsewhere`] while another window holds it past [`LOCK_PATIENCE`], and
+/// [`Error::RunElsewhere`] while another window holds it past [`ACTIVE_LOCK_PATIENCE`], and
 /// [`Error::WriteRun`] when the file cannot be made or locked.
 fn hold_run_lock(dir: &Path) -> Result<File> {
     let error = |path: &Path| {
@@ -1541,7 +1561,7 @@ fn hold_run_lock(dir: &Path) -> Result<File> {
         .truncate(false)
         .open(&active_path)
         .map_err(error(&active_path))?;
-    take_lock(&active).map_err(|source| match source {
+    take_lock(&active, ACTIVE_LOCK_PATIENCE).map_err(|source| match source {
         TryLockError::WouldBlock => Error::RunElsewhere,
         TryLockError::Error(source) => Error::WriteRun {
             path: active_path.clone(),
@@ -1583,7 +1603,7 @@ pub(super) fn hold_thread_lock(dir: &Path, id: &str) -> Result<File> {
             path: path.clone(),
             source,
         })?;
-    take_lock(&file).map_err(|source| match source {
+    take_lock(&file, LOCK_PATIENCE).map_err(|source| match source {
         TryLockError::WouldBlock => Error::RunElsewhere,
         TryLockError::Error(source) => Error::WriteRun { path, source },
     })?;
@@ -1682,10 +1702,10 @@ fn threads_dir(dir: &Path) -> PathBuf {
 /// A `flock` lock belongs to the open file, and a process this app forks (git, an agent)
 /// holds a copy of every open file from its fork until its exec closes them. A lock released
 /// a moment ago can so look held for microseconds, which a send right after a run ends hit in
-/// the tests. The lock is therefore tried for up to [`LOCK_PATIENCE`]; a window that really
-/// runs an agent holds it far longer.
-fn take_lock(file: &File) -> std::result::Result<(), TryLockError> {
-    let deadline = Instant::now() + LOCK_PATIENCE;
+/// the tests. The lock is therefore tried for up to `patience`; a window that really runs an
+/// agent holds a thread's lock far longer.
+fn take_lock(file: &File, patience: Duration) -> std::result::Result<(), TryLockError> {
+    let deadline = Instant::now() + patience;
     loop {
         match file.try_lock() {
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
@@ -2037,28 +2057,50 @@ fn capped_diff(old: Option<String>, new: String) -> (Option<String>, String) {
     (Some(cut(&old_lines)), cut(&new_lines))
 }
 
+/// The output of a tool call's `content`, each item capped, and at most [`MAX_CALL_OUTPUT`] of
+/// them all: past it, the rest are left out and counted, whether or not the update ends the
+/// call, as the log is read whole.
 fn outputs(content: Vec<ToolCallContent>, root: &Path) -> Vec<Output> {
-    content
-        .into_iter()
-        .filter_map(|content| match content {
-            ToolCallContent::Content {
-                content: ContentBlock::Text { text },
-            } => Some(Output::Text { text: capped(text) }),
-            ToolCallContent::Diff {
-                path,
+    let mut kept: Vec<Output> = Vec::new();
+    let mut size = 0usize;
+    let mut left_out = 0usize;
+    for output in content.into_iter().filter_map(|content| match content {
+        ToolCallContent::Content {
+            content: ContentBlock::Text { text },
+        } => Some(Output::Text { text: capped(text) }),
+        ToolCallContent::Diff {
+            path,
+            old_text,
+            new_text,
+        } => {
+            let (old_text, new_text) = capped_diff(old_text, new_text);
+            Some(Output::Diff {
+                path: relative(&path, root),
                 old_text,
                 new_text,
-            } => {
-                let (old_text, new_text) = capped_diff(old_text, new_text);
-                Some(Output::Diff {
-                    path: relative(&path, root),
-                    old_text,
-                    new_text,
-                })
-            }
-            ToolCallContent::Content { .. } | ToolCallContent::Other => None,
-        })
-        .collect()
+            })
+        }
+        ToolCallContent::Content { .. } | ToolCallContent::Other => None,
+    }) {
+        let bytes = match &output {
+            Output::Text { text } => text.len(),
+            Output::Diff {
+                old_text, new_text, ..
+            } => old_text.as_ref().map_or(0, String::len) + new_text.len(),
+        };
+        if left_out > 0 || (!kept.is_empty() && size + bytes > MAX_CALL_OUTPUT) {
+            left_out += 1;
+        } else {
+            size += bytes;
+            kept.push(output);
+        }
+    }
+    if left_out > 0 {
+        kept.push(Output::Text {
+            text: format!("… ({left_out} more outputs left out of the log)"),
+        });
+    }
+    kept
 }
 
 /// `path` relative to `root` when it is inside it; agents report absolute paths.
@@ -2149,6 +2191,34 @@ mod tests {
         fs::write(dir.join("active.lock"), (u64::MAX - 1).to_string()).unwrap();
         let run = create(&dir, "p");
         assert_eq!(run.state().header.id, format!("R{}", u64::MAX));
+    }
+
+    #[test]
+    fn one_update_s_many_outputs_are_kept_to_a_call_s_bound() {
+        let block = |n: usize| ToolCallContent::Content {
+            content: ContentBlock::Text {
+                text: format!("{n}{}", "x".repeat(MAX_OUTPUT - 8)),
+            },
+        };
+        let kept = outputs((0..300).map(block).collect(), Path::new("/work"));
+        let sizes: usize = kept
+            .iter()
+            .map(|output| match output {
+                Output::Text { text } => text.len(),
+                Output::Diff { .. } => panic!("no diff was sent"),
+            })
+            .sum();
+        assert!(sizes <= MAX_CALL_OUTPUT + 100, "{sizes}");
+        let Some(Output::Text { text }) = kept.last() else {
+            panic!("a note of what was left out");
+        };
+        assert_eq!(
+            text,
+            &format!("… ({} more outputs left out of the log)", 300 - 16)
+        );
+        // One output past the bound alone is kept: it is capped already.
+        let one = outputs(vec![block(0)], Path::new("/work"));
+        assert_eq!(one.len(), 1);
     }
 
     #[test]

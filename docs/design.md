@@ -789,7 +789,9 @@ patterns.
 - **Locks.** Run logs, notes, and the run-number counter stay in the project's git dir.
   `runs/active.lock` is held only while a run is created: taking its number, counting the
   live runs, and taking its thread's lock are one step across windows, so two windows never
-  both see a place under the cap. One run at a time per thread is a lock of its own,
+  both see a place under the cap. A window waits for it up to 3.4 s, longer than another
+  holds it (an ask saving its note waits up to 2 s for the notes' lock), so two sends at
+  once both go, one after the other. One run at a time per thread is a lock of its own,
   `<git dir>/postil/threads/R<n>.lock`, held for the run; a lock held is a live run, which
   the count reads by trying each one. Ending a thread, or forgetting it with its last note,
   holds its lock, so no window's agent works in a worktree being freed; another window's run
