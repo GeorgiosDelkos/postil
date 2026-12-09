@@ -675,8 +675,9 @@ impl Runner {
     ///
     /// # Errors
     ///
-    /// [`Error::BadRequest`] when `comments` is empty or pull request work is under way for
-    /// the thread, as [`Runner::root_run_id`], or follow-up errors.
+    /// [`Error::BadRequest`] when `comments` is empty, the thread has no open pull request, or
+    /// pull request work is under way for it; as [`Runner::root_run_id`] and [`thread::find`],
+    /// or follow-up errors.
     pub(crate) fn address_pr_comments(
         self: &Arc<Self>,
         latest_run_id: &str,
@@ -719,7 +720,17 @@ impl Runner {
                 idx + 1,
             ));
         }
-        self.refuse_during_pull_work(&self.root_run_id(latest_run_id)?)?;
+        let thread_id = self.root_run_id(latest_run_id)?;
+        // As the page offers it: for an open pull request only, whose comments are still asks.
+        let open = thread::find(&self.repo, &thread_id)?
+            .and_then(|thread| thread.pull_request)
+            .is_some_and(|pull| matches!(pull.state, PullState::Open));
+        if !open {
+            return Err(Error::BadRequest(format!(
+                "{thread_id} has no open pull request"
+            )));
+        }
+        self.refuse_during_pull_work(&thread_id)?;
         let guidance = standards::RepoGuidance::discover(self.repo.root());
         let prompt =
             standards::attach_to_prompt(&prompt, standards::Role::AddressComments, &guidance);

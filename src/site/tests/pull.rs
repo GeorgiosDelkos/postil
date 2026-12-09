@@ -179,11 +179,17 @@ fn open_pull_request_pushes_the_branch_and_opens_a_draft_into_the_base_branch() 
         record["state"], "open",
         "a merged pull request does not end the thread"
     );
-    // Its CI is no longer anyone's to fix.
+    // Its CI and its comments are no longer anyone's to answer.
     let fix = serde_json::json!({ "thread": "R1", "latestRun": "R1" });
     let (status, body) = ask_with(&site, "fix-ci", &fix);
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("is not open"), "{body}");
+    let address = serde_json::json!({ "latestRun": "R1", "comments": [
+        { "id": "c1", "author": "alice", "body": "Rename this." },
+    ]});
+    let (status, body) = ask_with(&site, "address-comments", &address);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("has no open pull request"), "{body}");
 }
 
 #[test]
@@ -610,6 +616,8 @@ fn merge_records_the_merge_and_with_cleanup_ends_the_thread_and_its_branch() {
 fn pull_request_comments_are_asked_with_their_places_and_an_outdated_one_says_so() {
     let (_repo, site, nudges, _gh, _bare) = published("pull-address");
     sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    settled(&site, &nudges, "R1");
     let request = serde_json::json!({
         "latestRun": "R1",
         "comments": [
@@ -906,6 +914,8 @@ fn fix_ci_follows_up_with_the_failing_checks_and_their_log_fenced_apart() {
 fn address_comments_follows_up_with_each_selected_comment_and_where_it_is() {
     let (_repo, site, nudges, _gh, _bare) = published("pull-comments");
     sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    settled(&site, &nudges, "R1");
     let none = serde_json::json!({ "latestRun": "R1", "comments": [] });
     let (status, body) = ask_with(&site, "address-comments", &none);
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
