@@ -3968,6 +3968,21 @@ mod tests {
         assert!(body.starts_with("Closes #7\n"), "{body}");
         assert!(body.ends_with("(The plan goes on; the rest is in Postil.)"));
         assert!(body.chars().count() < super::super::pull::BODY_LENGTH + 50);
+
+        // A body exactly at the limit is kept whole: R12 and R13 differ only in their summary.
+        let with_summary = |id: &str, summary: String| {
+            let mut pipeline = sample(id, WorkKind::Issue, PipelineStatus::Running, &[]);
+            pipeline.plan = runner.pipeline("R1").unwrap().plan.map(|mut plan| {
+                plan.summary = summary;
+                plan
+            });
+            insert(&runner, pipeline);
+            runner.pipeline_pr_text(id).unwrap().1
+        };
+        let room = super::super::pull::BODY_LENGTH - with_summary("R12", String::new()).len();
+        let full = with_summary("R13", "y".repeat(room));
+        assert_eq!(full.chars().count(), super::super::pull::BODY_LENGTH);
+        assert!(full.ends_with("y\n"), "kept whole");
     }
 
     #[test]
