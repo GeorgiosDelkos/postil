@@ -2009,8 +2009,9 @@ test("the workflow slots ring a picker only after a key, and Tab reaches every b
   const focused = () => page.evaluate(() => document.activeElement?.dataset.key);
 
   // A click focuses the picker without its ring; Shift-Tab and Tab ring the one they reach.
-  const box = await model("reviewer-model-0").boundingBox();
-  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  // A mouse click through the locator, which waits out a redraw of the picker (the models
+  // coming in draw the wizard again): a box measured first could be of a node since replaced.
+  await model("reviewer-model-0").click();
   assert.equal(await focused(), "reviewer-model-0");
   assert.equal(await outline("reviewer-model-0"), "none");
   await page.keyboard.press("Shift+Tab");
