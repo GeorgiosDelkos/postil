@@ -49,13 +49,13 @@ jobs:
         run: git diff "origin/$BASE_REF.." | tee git.diff
       # `cargo test` runs the page's logic tests in Node (tests/page_logic.rs): the version
       # the other test jobs pin, not the runner image's, which changes without notice.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # tag=v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # tag=v7.2.0
         with:
           node-version: "26.13.0"
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - name: cargo install cargo-mutants
-        uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # tag=v2.90.5
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # tag=v2.90.12
         with:
           # Pinned, as cargo-deny is in deny.yml; the README names the same version.
           tool: cargo-mutants@27.1.0
