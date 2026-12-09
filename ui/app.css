@@ -27,69 +27,69 @@
 :root {
   color-scheme: dark;
 
-  /* --canvas is also painted by the window before the page loads: keep DARK_CANVAS and
-     LIGHT_CANVAS in src/shell.rs equal to it. */
-  --canvas: #15171b;
-  --chrome: #1a1c21;
-  --surface: #1b1d22;
-  --raised: #22252c;
-  --card: #20232a;
-  --hover: #23262d;
-  --border: #272a31;
-  --border-strong: #3a4352;
-  /* Shadows: of a panel (the composer, dialogs, the toast), of the right-click menu, of a
-     small floating control (the focus pill), and of the switch's knob. */
-  --shadow: 0 10px 30px rgb(0 0 0 / 35%);
+  /* Nordic Mist (dark, the default). --canvas is also painted by the window before the page
+     loads: keep DARK_CANVAS and LIGHT_CANVAS in src/shell.rs equal to it. */
+  --canvas: #191b24;
+  --chrome: #191b24;
+  --surface: #20232f;
+  --raised: #272b3a;
+  --card: #242836;
+  --hover: #2c3041;
+  --pill-bg: #222634;
+  --pill-active: #2e3346;
+  --border: rgb(255 255 255 / 7%);
+  --border-strong: rgb(255 255 255 / 13%);
+  /* Shadows: floating panes, panels (composer, dialogs, toast), right-click menus, small
+     floating controls (focus pill), and switch knobs. */
+  --pane-shadow:
+    0 2px 12px rgb(0 0 0 / 18%),
+    inset 0 1px 0 rgb(255 255 255 / 4%);
+  --shadow: 0 14px 36px rgb(9 11 18 / 45%);
   --shadow-menu:
-    0 0 0 0.5px rgb(0 0 0 / 25%),
-    0 12px 32px rgb(0 0 0 / 30%);
-  --shadow-small: 0 4px 14px rgb(0 0 0 / 25%);
-  --knob-shadow: 0 1px 2px rgb(0 0 0 / 30%);
+    0 0 0 1px rgb(255 255 255 / 8%),
+    0 14px 36px rgb(9 11 18 / 42%);
+  --shadow-small: 0 4px 16px rgb(9 11 18 / 30%);
+  --knob-shadow: 0 1px 3px rgb(0 0 0 / 35%);
   /* What dims the page behind a dialog. */
-  --scrim: rgb(0 0 0 / 35%);
+  --scrim: rgb(11 13 20 / 48%);
   --knob: #ffffff;
 
-  --text: #d4d6db;
-  --text-strong: #e6e7ea;
-  --text-soft: #b4b8c0;
-  --text-muted: #8b909b;
-  --line-number: #7d828d;
+  --text: #dce0ee;
+  --text-strong: #eef1fa;
+  --text-soft: #b8bfd6;
+  --text-muted: #8c93ab;
+  --line-number: #6f7690;
 
-  --accent: #9db4d6;
-  --accent-text: #12151a;
+  --accent: #89b4fa;
+  --accent-text: #151822;
   /* A line drawn over the accent fill: a key hint's border, the split button's divider. */
-  --line-on-accent: rgb(0 0 0 / 25%);
-  --selection: rgb(157 180 214 / 11%);
-  --hub-tab-active-bg: rgb(157 180 214 / 14%);
+  --line-on-accent: rgb(15 18 28 / 25%);
+  --selection: rgb(137 180 250 / 13%);
+  --hub-tab-active-bg: rgb(137 180 250 / 15%);
   --hub-tab-glow:
-    0 0 0 1px rgb(157 180 214 / 42%),
-    0 0 14px -2px rgb(157 180 214 / 30%),
-    inset 0 1px 0 rgb(255 255 255 / 8%);
-  --note: #e2c08d;
-  --note-wash: rgb(226 192 141 / 7%);
+    0 0 0 1px rgb(137 180 250 / 38%),
+    0 2px 14px -2px rgb(137 180 250 / 26%),
+    inset 0 1px 0 rgb(255 255 255 / 10%);
+  --note: #fab387;
+  --note-wash: rgb(250 179 135 / 9%);
 
   /* Lines a run added and removed, and a run that needs the engineer. */
-  --added: #a6c995;
-  --added-wash: rgb(166 201 149 / 10%);
-  --removed: #e0949b;
-  --removed-wash: rgb(224 148 155 / 10%);
-  /* The map (ui/diagram-view.js): a node's selection and the lines it stands for in the code.
-     A muted orchid (hue about 307 degrees here, 314 in Paper), in the gap between the keyword
-     color's violet (about 265) and the removed rose (about 355), and apart from the accent's
-     blue, the note's amber and the added green: a mapped line's keywords stay readable as
-     keywords. A violet (#b8a5d6) was tried first and was the keyword color's twin. */
-  --map: #d79ad0;
-  --map-wash: rgb(215 154 208 / 10%);
-  --attention: #f0907f;
-  --attention-border: #5a3b38;
+  --added: #a6e3a1;
+  --added-wash: rgb(166 227 161 / 10%);
+  --removed: #f38ba8;
+  --removed-wash: rgb(243 139 168 / 10%);
+  --map: #cba6f7;
+  --map-wash: rgb(203 166 247 / 10%);
+  --attention: #fab387;
+  --attention-border: rgb(250 179 135 / 36%);
 
-  --syntax-keyword: #b9a7d3;
-  --syntax-function: #9bb7dc;
-  --syntax-string: #a9c194;
-  --syntax-type: #8fc1c7;
-  --syntax-comment: #868b96;
-  --syntax-constant: #dcc28c;
-  --syntax-punctuation: #a9adb6;
+  --syntax-keyword: #cba6f7;
+  --syntax-function: #89b4fa;
+  --syntax-string: #a6e3a1;
+  --syntax-type: #94e2d5;
+  --syntax-comment: #7f87a0;
+  --syntax-constant: #f9e2af;
+  --syntax-punctuation: #a6adc8;
 
   /* ui-monospace (SF Mono on macOS) draws a character Geist Mono lacks before the generic
      family is tried. */
@@ -108,9 +108,7 @@
   --tab-width: 4;
 
   /* The scale every rule below draws from, so that a thing of one kind has one size wherever
-     it shows (the owner asked on 2026-11-28 for every element of a kind to be the same size
-     and in the same place). Text: captions, badges and monospace meta; secondary text and
-     controls; body text, list rows and cards; titles. */
+     it shows. */
   --fs-xs: 11px;
   --fs-sm: 12px;
   --fs-md: 13px;
@@ -118,10 +116,10 @@
   --fs-display: 28px;
 
   /* Radii: badges and chips; controls and rows; cards; panes, dialogs and floating panels. */
-  --radius-xs: 4px;
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 10px;
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
 
   /* Heights: an inline action inside a card or row; every button, field, select and
      segmented control; the send bar's and the welcome screen's main actions. */
@@ -129,18 +127,19 @@
   --control: 28px;
   --control-lg: 36px;
 
-  /* Bars: the window's title strip, a pane's header, a dialog's header and footer. */
-  --titlebar-height: 38px;
-  --header-height: 40px;
-  --dialog-header-height: 48px;
-  --dialog-footer-height: 52px;
+  /* Bars: the unified top pill bar, every pane's header (shared horizontal horizon), and
+     a dialog's header and footer. */
+  --titlebar-height: 44px;
+  --header-height: 44px;
+  --dialog-header-height: 50px;
+  --dialog-footer-height: 54px;
 
-  /* Spacing: the gap between panes; a pane's inset (header text, lists and the cards in
-     them all start here); a card's inset; a dialog's inset. */
-  --gap: 8px;
-  --pane-pad: 12px;
-  --card-pad-y: 10px;
-  --card-pad-x: 12px;
+  /* Spacing: the outer gutter & gap between floating panes; every pane's shared vertical
+     content rail; a card's inset; a dialog's inset. */
+  --gap: 10px;
+  --pane-pad: 16px;
+  --card-pad-y: 12px;
+  --card-pad-x: 14px;
   --dialog-pad: 20px;
 
   /* Dialog widths: a single text box; a form or report; a note's or run's detail. */
@@ -153,60 +152,62 @@
   :root {
     color-scheme: light;
 
-    --canvas: #f4f4f1;
-    --chrome: #ecece8;
-    --surface: #ffffff;
+    --canvas: #f1f3f7;
+    --chrome: #f1f3f7;
+    --surface: #fbfcfe;
     --raised: #ffffff;
-    --card: #f7f7f4;
-    --hover: #e4e4df;
-    --border: #e2e2dd;
-    --border-strong: #c9c9c2;
-    /* Paper's shadows and scrim take --shadow's warm grey at a lower strength than
-       Graphite's black, which is heavy on a light page. */
-    --shadow: 0 10px 30px rgb(30 30 20 / 14%);
+    --card: #f5f7fb;
+    --hover: #eaeef5;
+    --pill-bg: #e6eaf2;
+    --pill-active: #ffffff;
+    --border: rgb(24 32 54 / 8%);
+    --border-strong: rgb(24 32 54 / 15%);
+    --pane-shadow:
+      0 2px 10px rgb(24 32 54 / 5%),
+      inset 0 1px 0 rgb(255 255 255 / 90%);
+    --shadow: 0 12px 32px rgb(24 32 54 / 12%);
     --shadow-menu:
-      0 0 0 0.5px rgb(30 30 20 / 16%),
-      0 12px 32px rgb(30 30 20 / 16%);
-    --shadow-small: 0 4px 14px rgb(30 30 20 / 12%);
-    --knob-shadow: 0 1px 2px rgb(30 30 20 / 25%);
-    --scrim: rgb(30 30 20 / 18%);
+      0 0 0 1px rgb(24 32 54 / 10%),
+      0 12px 32px rgb(24 32 54 / 14%);
+    --shadow-small: 0 4px 14px rgb(24 32 54 / 10%);
+    --knob-shadow: 0 1px 2px rgb(24 32 54 / 22%);
+    --scrim: rgb(24 32 54 / 18%);
     --knob: #ffffff;
 
-    --text: #25272c;
-    --text-strong: #111214;
-    --text-soft: #3d4047;
-    --text-muted: #5f636d;
-    --line-number: #6f7480;
+    --text: #252a38;
+    --text-strong: #141824;
+    --text-soft: #434a5e;
+    --text-muted: #697187;
+    --line-number: #828aa0;
 
-    --accent: #2f5fa8;
+    --accent: #3b6fd8;
     --accent-text: #ffffff;
-    /* Paper's accent is dark, so the line over it is light, as its text is. */
     --line-on-accent: rgb(255 255 255 / 35%);
-    --selection: rgb(47 95 168 / 10%);
-    --hub-tab-active-bg: rgb(47 95 168 / 10%);
+    --selection: rgb(59 111 216 / 10%);
+    --hub-tab-active-bg: rgb(59 111 216 / 10%);
     --hub-tab-glow:
-      0 0 0 1px rgb(47 95 168 / 36%),
-      0 2px 12px -2px rgb(47 95 168 / 22%),
-      inset 0 1px 0 rgb(255 255 255 / 70%);
-    --note: #855600;
-    --note-wash: rgb(160 110 10 / 8%);
+      0 0 0 1px rgb(59 111 216 / 32%),
+      0 2px 12px -2px rgb(59 111 216 / 20%),
+      inset 0 1px 0 rgb(255 255 255 / 80%);
+    --note: #b4631e;
+    --note-wash: rgb(180 99 30 / 8%);
 
-    --added: #1c7334;
-    --added-wash: rgb(28 115 52 / 9%);
-    --removed: #b3261e;
-    --removed-wash: rgb(179 38 30 / 8%);
-    --map: #a33a8a;
-    --map-wash: rgb(163 58 138 / 8%);
-    --attention: #b4471f;
-    --attention-border: #e7b9a6;
+    --added: #1e7a43;
+    --added-wash: rgb(30 122 67 / 9%);
+    --removed: #c23352;
+    --removed-wash: rgb(194 51 82 / 8%);
+    --map: #7c4bc4;
+    --map-wash: rgb(124 75 196 / 8%);
+    --attention: #c05621;
+    --attention-border: rgb(192 86 33 / 28%);
 
-    --syntax-keyword: #7140b8;
-    --syntax-function: #1f5cc0;
-    --syntax-string: #1c7334;
-    --syntax-type: #0f6a70;
-    --syntax-comment: #6a6e78;
-    --syntax-constant: #855600;
-    --syntax-punctuation: #4a4d55;
+    --syntax-keyword: #7c4bc4;
+    --syntax-function: #2c62cc;
+    --syntax-string: #1e7a43;
+    --syntax-type: #14757c;
+    --syntax-comment: #767e94;
+    --syntax-constant: #a16207;
+    --syntax-punctuation: #52596d;
 
     /* OpenCode's light logo. */
     --agent-logo-faint: 0.2;
@@ -232,18 +233,16 @@ body {
 body {
   margin: 0;
   display: grid;
-  /* Row 1 is the slim window titlebar (holds macOS traffic lights); row 2 holds the left
-     activity rail + collapsible file list, the code/map pane, and the tray. The side panes'
-     widths are set by ui/app.js from the kept layout (ui/panes.js); these are the defaults,
-     as in src/layout.rs. */
+  /* Row 1 is the unified Nordic Mist top pill bar (holds macOS traffic lights, centered nav
+     pills, and repo/tool controls); row 2 holds the floating panes on a shared 10 px grid. */
   grid-template-rows: var(--titlebar-height) minmax(0, 1fr);
   grid-template-columns:
-    calc(var(--rail-width, 48px) + var(--sidebar-drawn-width, 248px))
+    var(--sidebar-drawn-width, 248px)
     minmax(0, 1fr)
     var(--tray-width, 320px);
   column-gap: var(--gap);
   row-gap: 0;
-  padding: 0 var(--gap) 0 0;
+  padding: 0 var(--gap) var(--gap) var(--gap);
   overflow: hidden;
   background: var(--canvas);
   color: var(--text);
@@ -252,6 +251,14 @@ body {
   /* The app is a tool, not a document: text is selectable only where it is content. */
   user-select: none;
   cursor: default;
+}
+
+body.files-collapsed {
+  padding-left: 0;
+}
+
+body.files-collapsed > .titlebar {
+  padding-left: var(--gap);
 }
 
 .visually-hidden {
@@ -292,17 +299,19 @@ kbd {
   font: inherit;
   font-size: var(--fs-sm);
   outline: none;
-  transition: border-color 80ms linear;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
 }
 
 /* One height and inset for every one-line field; a text area keeps the inset on all sides. */
 input.field {
   height: var(--control);
-  padding: 0 7px;
+  padding: 0 10px;
 }
 
 textarea.field {
-  padding: 6px 7px;
+  padding: 8px 10px;
   font-size: var(--fs-md);
   line-height: 1.5;
 }
@@ -315,16 +324,23 @@ textarea.field {
   border-color: var(--accent);
 }
 
-/* Titlebar, Activity Bar & Sidebar */
+/* Unified Top Pill Bar & Floating Sidebar */
 
-/* The window buttons sit over this strip; src/shell.rs places them. Negative right margin
-   cancels body's 8 px right padding so the bar runs edge to edge. */
+/* The window buttons sit over the left spacer; src/shell.rs places them centered in 44 px.
+   The bar aligns flush with the left edge of the first pane and right edge of the last pane. */
 .titlebar {
   grid-column: 1 / -1;
   height: var(--titlebar-height);
-  margin-right: calc(-1 * var(--gap));
+  display: grid;
+  grid-template-columns: minmax(76px, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
   background: var(--chrome);
-  border-bottom: 1px solid var(--border);
+}
+
+.titlebar-left {
+  height: 100%;
+  min-width: 76px;
 }
 
 /* Kept for the welcome screen, which covers the whole window. */
@@ -333,49 +349,97 @@ textarea.field {
   flex: none;
 }
 
-.left-rail {
-  display: flex;
-  min-width: 0;
-  min-height: 0;
-  background: var(--chrome);
-  border-right: 1px solid var(--border);
-  overflow: hidden;
-}
-
 .activity-bar {
-  flex: none;
-  width: var(--rail-width, 48px);
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
+  display: inline-flex;
   align-items: center;
-  padding: var(--gap) 0;
+  justify-content: center;
+  padding: 3px;
+  background: var(--pill-bg);
+  border: 1px solid var(--border);
+  border-radius: 999px;
 }
 
 .activity-group {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
+}
+
+.titlebar-right {
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.repo-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  min-width: 0;
+  max-width: 280px;
+  background: var(--pill-bg);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.repo-pill:hover {
+  background: var(--hover);
+  border-color: var(--border-strong);
+}
+
+.repo-pill:has(#repo-name:empty) {
+  display: none;
+}
+
+.repo-sep {
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  flex: none;
+}
+
+.titlebar-tools {
+  gap: 6px;
 }
 
 .activity-btn {
-  --activity-color: var(--text-muted);
+  --activity-color: var(--text-soft);
   position: relative;
-  width: 36px;
-  height: 36px;
+  height: 26px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 0;
-  background: none;
-  border: 0;
-  border-radius: var(--radius-md);
-  color: var(--activity-color);
+  gap: 6px;
+  padding: 0 12px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  color: var(--text-muted);
+  font: 500 var(--fs-sm)/1 "Geist", system-ui, sans-serif;
   cursor: pointer;
+  white-space: nowrap;
   transition:
-    background-color 80ms linear,
-    color 80ms linear;
+    background-color 120ms ease,
+    color 120ms ease,
+    border-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.activity-btn-icon {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  background: var(--pill-bg);
+  border-color: var(--border);
+  color: var(--text-soft);
 }
 
 .activity-btn-hub {
@@ -407,52 +471,56 @@ textarea.field {
 }
 
 .activity-btn:hover {
-  background: color-mix(in srgb, var(--activity-color) 12%, var(--chrome));
-  color: var(--activity-color);
+  background: var(--hover);
+  color: var(--text-strong);
+}
+
+.activity-btn-icon:hover {
+  border-color: var(--border-strong);
 }
 
 .activity-btn:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
+  outline: 1.5px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .activity-btn[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--activity-color) 14%, var(--chrome));
-  color: var(--activity-color);
-}
-
-.activity-btn[aria-pressed="true"]::before {
-  content: "";
-  position: absolute;
-  left: -6px;
-  top: 8px;
-  bottom: 8px;
-  width: 2px;
-  border-radius: 0 2px 2px 0;
-  background: var(--activity-color);
+  background: var(--pill-active);
+  border-color: var(--border-strong);
+  color: var(--text-strong);
+  box-shadow: var(--knob-shadow);
 }
 
 .activity-btn[aria-pressed="true"]:hover {
-  background: color-mix(in srgb, var(--activity-color) 20%, var(--chrome));
+  background: var(--pill-active);
+  color: var(--text-strong);
 }
 
 .activity-glyph {
-  width: 18px;
-  height: 18px;
+  width: 15px;
+  height: 15px;
   flex: none;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.3;
+  stroke-width: 1.4;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
 
 .activity-glyph-sliders {
-  fill: var(--chrome);
+  fill: var(--pill-bg);
 }
 
-.activity-btn:hover .activity-glyph-sliders {
-  fill: color-mix(in srgb, var(--activity-color) 12%, var(--chrome));
+.activity-btn-icon:hover .activity-glyph-sliders {
+  fill: var(--hover);
+}
+
+.left-rail {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  background: transparent;
+  overflow: visible;
 }
 
 .sidebar {
@@ -461,28 +529,20 @@ textarea.field {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding-top: var(--gap);
-  border-left: 1px solid var(--border);
 }
 
 body.files-collapsed .sidebar {
   visibility: hidden;
   opacity: 0;
-  border-left-color: transparent;
   overflow: hidden;
 }
 
-.repo {
-  flex: none;
-  min-height: var(--header-height);
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  padding: 0 16px;
+.sidebar-header {
+  justify-content: flex-start;
 }
 
 .repo-branch {
-  flex: 0 100 auto;
+  flex: 0 1 auto;
   min-width: 24px;
   font: var(--fs-xs) var(--font-mono);
   color: var(--text-muted);
@@ -493,7 +553,7 @@ body.files-collapsed .sidebar {
 
 .filter {
   flex: none;
-  padding: 0 8px 8px;
+  padding: 12px var(--pane-pad) 8px;
 }
 
 .filter input {
@@ -504,7 +564,7 @@ body.files-collapsed .sidebar {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 0 8px 8px;
+  padding: 4px var(--pane-pad) 12px;
   font-size: var(--fs-md);
 }
 
@@ -596,21 +656,23 @@ body.files-collapsed .sidebar {
   color: var(--note);
 }
 
-/* Panes */
+/* Panes — every primary column across Code, Hub, Runs, and Reviews is a floating card
+   with identical top/bottom edges, 12 px radius, hairline border, and shared 44 px header. */
 
 .pane {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  margin: var(--gap) 0;
+  margin: 0;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
+  box-shadow: var(--pane-shadow);
   overflow: hidden;
 }
 
-/* Every pane's header, in the main window and the Hub: one height, one inset, the title at
-   the left and its controls at the right, each control var(--control) tall. */
+/* Every pane's header, in the main window, Hub, Runs, and Reviews: one exact 44 px height
+   and 16 px horizontal rail so headers form one continuous horizon across adjacent panes. */
 .pane-header {
   height: var(--header-height);
   flex: none;
@@ -1013,7 +1075,7 @@ body.files-collapsed .sidebar {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 0 11px;
+  padding: 0 12px;
   white-space: nowrap;
   background: var(--card);
   border: 1px solid var(--border-strong);
@@ -1025,8 +1087,9 @@ body.files-collapsed .sidebar {
   letter-spacing: normal;
   text-transform: none;
   transition:
-    background-color 80ms linear,
-    color 80ms linear;
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
 }
 
 .button:hover {
@@ -1476,7 +1539,7 @@ button.repo-name {
   background: none;
   border: 0;
   font: inherit;
-  font-size: var(--fs-md);
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--text-strong);
   text-align: left;
@@ -1560,7 +1623,7 @@ button.repo-name:hover {
 
 .sidebar-footer {
   flex: none;
-  padding: 8px;
+  padding: 10px var(--pane-pad);
   border-top: 1px solid var(--border);
 }
 
@@ -2656,30 +2719,35 @@ body.keyboard-input .slot-add:focus-visible {
 
 .tray-tabs {
   display: flex;
+  align-items: center;
   gap: 2px;
-  margin-left: -8px;
 }
 
 .tray-tab {
-  height: var(--control);
-  padding: 0 8px;
-  background: none;
-  border: 0;
-  border-radius: var(--radius-sm);
+  height: var(--control-sm);
+  padding: 0 10px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 999px;
   color: var(--text-muted);
   font: inherit;
-  font-weight: 600;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  cursor: pointer;
   transition:
-    background-color 80ms linear,
-    color 80ms linear;
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
 }
 
 .tray-tab:hover {
   background: var(--hover);
-  color: var(--text-soft);
+  color: var(--text-strong);
 }
 
 .tray-tab[aria-selected="true"] {
+  background: var(--pill-active);
+  border-color: var(--border-strong);
   color: var(--text-strong);
 }
 
@@ -3691,40 +3759,44 @@ body.keyboard-input .slot-add:focus-visible {
   }
 }
 
-/* The dividers between the panes: each sits in the 8 px gap beside its pane, shows a line
+/* The dividers between the panes: each sits in the 10 px gap beside its pane, shows a line
    when hovered, focused or dragged, and is moved by dragging or the arrow keys. */
 
 .divider {
   position: fixed;
-  top: 38px;
-  bottom: 0;
+  top: var(--titlebar-height);
+  bottom: var(--gap);
   z-index: 3;
-  width: 8px;
+  width: var(--gap);
   cursor: col-resize;
   outline: none;
 }
 
 #divider-files {
-  left: calc(var(--rail-width, 48px) + var(--sidebar-drawn-width, 248px));
+  left: calc(var(--gap) + var(--sidebar-drawn-width, 248px));
 }
 
 #divider-tray {
-  right: calc(var(--tray-width, 320px) + 8px);
+  right: calc(var(--tray-width, 320px) + var(--gap));
 }
 
-/* On the map's right border: the map starts a gap right of the left rail (ui/panes.js). */
+/* On the map's right border: the map starts after outer padding + sidebar + gap (ui/panes.js). */
 #divider-map {
   left: calc(
-    var(--rail-width, 48px) + var(--sidebar-drawn-width, 248px) + var(--map-width, 400px) + 4px
+    var(--gap) + var(--sidebar-drawn-width, 248px) + var(--gap) + var(--map-width, 400px) - 5px
   );
+}
+
+body.files-collapsed #divider-map {
+  left: calc(var(--gap) + var(--map-width, 400px) - 5px);
 }
 
 .divider::after {
   content: "";
   position: absolute;
-  top: 8px;
-  bottom: 8px;
-  left: 3px;
+  top: 10px;
+  bottom: 10px;
+  left: 4px;
   width: 2px;
   border-radius: 1px;
   background: var(--accent);
@@ -4361,7 +4433,8 @@ body.keyboard-input .changes-view:focus-visible {
 }
 
 .changes-file {
-  margin-bottom: 18px;
+  margin-bottom: 16px;
+  background: var(--card);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   overflow: hidden;
@@ -4372,9 +4445,10 @@ body.keyboard-input .changes-view:focus-visible {
   align-items: center;
   gap: 8px;
   padding: 0 var(--card-pad-x);
+  background: var(--raised);
   border-bottom: 1px solid var(--border);
   font-size: var(--fs-sm);
-  min-height: 36px;
+  min-height: 38px;
 }
 
 .changes-path {
@@ -4667,14 +4741,14 @@ button.changes-fold:focus-visible {
    what centers the code column at 1100 px (1116 px with the two gaps). */
 body.focus-mode {
   grid-template-columns:
-    max(0px, (100% - 1116px) / 2)
+    max(0px, (100% - 1120px) / 2)
     minmax(0, 1fr)
-    max(0px, (100% - 1116px) / 2);
-  padding: 0;
+    max(0px, (100% - 1120px) / 2);
+  padding: 0 0 var(--gap) 0;
 }
 
 body.focus-mode > .titlebar {
-  margin-right: 0;
+  padding: 0 var(--gap);
 }
 
 body.focus-mode > .left-rail,
@@ -6716,40 +6790,33 @@ body.keyboard-input .map-node:focus .map-node-box {
 }
 
 body.hub-mode {
-  grid-template-columns: var(--rail-width, 48px) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
 }
 
-/* In the Hub the activity bar's own edge gives way to the repositories' sidebar's, so the line
-   between them sits where the file list's does. */
-body.hub-mode > .left-rail {
-  border-right: 0;
-}
-
+body.hub-mode > .left-rail,
 body.hub-mode > .pane,
-body.hub-mode > .divider,
-body.hub-mode .sidebar {
+body.hub-mode > .divider {
   display: none;
 }
 
 .hub {
-  grid-column: 2;
+  grid-column: 1 / -1;
   grid-row: 2;
   min-width: 0;
   min-height: 0;
-  background: var(--canvas);
+  background: transparent;
   display: flex;
   flex-direction: column;
-  margin-left: calc(-1 * var(--gap));
 }
 
 .hub-shell {
   display: grid;
   grid-template-columns:
     var(--hub-repos-width, 248px)
-    8px
+    var(--gap)
     minmax(0, 1fr)
-    8px
-    var(--hub-inspector-width, 520px);
+    var(--gap)
+    var(--hub-inspector-width, 480px);
   height: 100%;
   min-height: 0;
 }
@@ -6763,9 +6830,9 @@ body.hub-mode .sidebar {
 .hub-divider::after {
   content: "";
   position: absolute;
-  top: 8px;
-  bottom: 8px;
-  left: 3px;
+  top: 10px;
+  bottom: 10px;
+  left: 4px;
   width: 2px;
   border-radius: 1px;
   background: var(--accent);
@@ -8907,15 +8974,13 @@ body.resizing .hub-divider.active::after {
   }
 }
 
-/* Activity bar notification dot for Runs (live / needs attention) and Reviews. */
+/* Activity bar notification dot & badge inline inside the top nav pills. */
 .activity-badge-dot {
-  position: absolute;
-  top: 6px;
-  right: 6px;
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--accent);
+  flex: none;
 }
 
 .activity-badge-dot.live {
@@ -8927,28 +8992,26 @@ body.resizing .hub-divider.active::after {
 }
 
 .activity-badge-count {
-  position: absolute;
-  top: 3px;
-  right: 3px;
-  min-width: 15px;
-  height: 15px;
-  padding: 0 4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
   border-radius: 999px;
   background: var(--accent);
   color: var(--accent-text);
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 600;
-  line-height: 15px;
+  line-height: 16px;
   text-align: center;
   pointer-events: none;
+  flex: none;
 }
 
 .hub-events-strip {
-  margin: 0 12px 8px;
-  padding: 8px 10px;
+  margin: 0 var(--pane-pad) 10px;
+  padding: 10px var(--card-pad-x);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  background: var(--surface);
+  background: var(--card);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -9037,38 +9100,32 @@ body.resizing .hub-divider.active::after {
 /* Dedicated Runs & Reviews Main Views */
 body.runs-mode,
 body.reviews-mode {
-  grid-template-columns: var(--rail-width, 48px) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
 }
 
 body.runs-mode > .left-rail,
-body.reviews-mode > .left-rail {
-  border-right: 0;
-}
-
 body.runs-mode > .pane,
 body.runs-mode > .divider,
-body.runs-mode .sidebar,
+body.reviews-mode > .left-rail,
 body.reviews-mode > .pane,
-body.reviews-mode > .divider,
-body.reviews-mode .sidebar {
+body.reviews-mode > .divider {
   display: none;
 }
 
 .runs-view,
 .reviews-view {
-  grid-column: 2;
+  grid-column: 1 / -1;
   grid-row: 2;
   min-width: 0;
   min-height: 0;
-  background: var(--canvas);
+  background: transparent;
   display: flex;
   flex-direction: column;
-  margin-left: calc(-1 * var(--gap));
 }
 
 .runs-shell {
   display: grid;
-  grid-template-columns: var(--runs-list-width, 348px) 8px minmax(0, 1fr);
+  grid-template-columns: var(--runs-list-width, 320px) var(--gap) minmax(0, 1fr);
   height: 100%;
   min-height: 0;
 }
@@ -9163,17 +9220,17 @@ body.reviews-mode .sidebar {
   flex: none;
   height: var(--control-sm);
   white-space: nowrap;
-  padding: 0 8px;
-  background: none;
+  padding: 0 10px;
+  background: transparent;
   border: 1px solid transparent;
-  border-radius: var(--radius-sm);
+  border-radius: 999px;
   color: var(--text-muted);
   font: 500 var(--fs-xs)/1 inherit;
   cursor: pointer;
   transition:
-    background-color 80ms linear,
-    color 80ms linear,
-    border-color 80ms linear;
+    background-color 120ms ease,
+    color 120ms ease,
+    border-color 120ms ease;
 }
 
 .runs-filter-btn:hover {
@@ -9182,7 +9239,7 @@ body.reviews-mode .sidebar {
 }
 
 .runs-filter-btn.active {
-  background: var(--raised);
+  background: var(--pill-active);
   border-color: var(--border-strong);
   color: var(--text-strong);
 }
@@ -9819,30 +9876,35 @@ body.reviews-mode .sidebar {
 .sidebar-modes {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 0 10px 6px;
+  gap: 2px;
+  padding: 0;
 }
 
 .sidebar-mode-btn {
   height: var(--control-sm);
-  padding: 0 8px;
+  padding: 0 9px;
   border: 1px solid transparent;
-  border-radius: var(--radius-xs);
+  border-radius: 999px;
   background: transparent;
   color: var(--text-muted);
   font-size: var(--fs-xs);
+  font-weight: 500;
   cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    border-color 120ms ease;
 }
 
 .sidebar-mode-btn:hover {
-  color: var(--text);
-  background: var(--card);
+  color: var(--text-strong);
+  background: var(--hover);
 }
 
 .sidebar-mode-btn.active {
   color: var(--text-strong);
-  background: var(--card);
-  border-color: var(--border);
+  background: var(--pill-active);
+  border-color: var(--border-strong);
 }
 
 .git-badge {

@@ -43,8 +43,8 @@ use crate::site::{Reply, Site, page_asset, reply, start_site};
 
 /// The `--canvas` colors of `ui/app.css`, painted behind the page so the window does not
 /// flash white before the first frame.
-const DARK_CANVAS: (u8, u8, u8, u8) = (0x15, 0x17, 0x1b, 0xff);
-const LIGHT_CANVAS: (u8, u8, u8, u8) = (0xf4, 0xf4, 0xf1, 0xff);
+const DARK_CANVAS: (u8, u8, u8, u8) = (0x19, 0x1b, 0x24, 0xff);
+const LIGHT_CANVAS: (u8, u8, u8, u8) = (0xf1, 0xf3, 0xf7, 0xff);
 
 /// How long a benchmark may take, from launch to its report, before it is ended as failed.
 const BENCH_LIMIT: Duration = Duration::from_secs(120);
@@ -876,14 +876,14 @@ fn build_window(
         .with_inner_size(LogicalSize::new(1440.0, 900.0))
         .with_maximized(maximized);
 
-    // No title bar: the page draws up to the top edge and the window buttons sit in the
-    // page's 38 px top titlebar strip, 14 px in and 12 px down.
+    // No title bar: the page draws up to the top edge and the window buttons sit centered in the
+    // page's 44 px top titlebar strip, 14 px in and 16 px down.
     #[cfg(target_os = "macos")]
     let builder = builder
         .with_titlebar_transparent(true)
         .with_fullsize_content_view(true)
         .with_title_hidden(true)
-        .with_traffic_light_inset(LogicalPosition::new(14.0, 12.0));
+        .with_traffic_light_inset(LogicalPosition::new(14.0, 16.0));
 
     builder.build(event_loop).map_err(Error::Window)
 }
