@@ -853,9 +853,9 @@ impl Repo {
     /// The folder in which git keeps its record of the linked worktree at `path`
     /// (`<common git dir>/worktrees/<name>`): the one the worktree's `.git` file names, and
     /// whose own `gitdir` file names `path` back, as git checks; or, when the worktree's
-    /// folder is gone, the one whose `gitdir` file names `path`. `None`
-    /// when git has none. Deleting that folder is what `git worktree prune` does for one
-    /// worktree, without touching any other whose folder is missing (a disk not mounted).
+    /// folder is gone, the one whose `gitdir` file names `path`. `None` when git has none. Deleting
+    /// that folder is what `git worktree prune` does for one worktree, without touching any other
+    /// whose folder is missing (a disk not mounted).
     ///
     /// # Errors
     ///
@@ -1069,10 +1069,10 @@ impl Repo {
         Ok(first)
     }
 
-    /// Fetches `pull/<number>/head` from `remote` into a PR-scoped ref
-    /// (`refs/postil/pr/<number>`) without writing `FETCH_HEAD` or touching any local branch,
-    /// and returns the resolved commit OID. Uses `search_path` so credential helpers on the
-    /// user's `PATH` work when Postil is launched from the Dock.
+    /// Fetches `pull/<number>/head` from `remote` into a PR-scoped ref (`refs/postil/pr/<number>`)
+    /// without writing `FETCH_HEAD` or touching any local branch, and returns the resolved commit
+    /// OID. Uses `search_path` so credential helpers on the user's `PATH` work when Postil is
+    /// launched from the Dock.
     ///
     /// # Errors
     ///
@@ -1354,8 +1354,7 @@ impl Repo {
     /// (`--cleanup=verbatim`, so a note's line starting with `#` stays). It is not signed: it
     /// runs on the page's request thread or an agent's reader thread, where a signer asking for
     /// a passphrase would stall every request or the run, and it is Postil's snapshot, not the
-    /// engineer's commit. The author
-    /// follows the git config.
+    /// engineer's commit. The author follows the git config.
     ///
     /// # Errors
     ///
@@ -2075,12 +2074,12 @@ fn is_home_or_root(dir: &Path) -> bool {
 
 /// The repository name in the git remote `url`, read as hippius-mem reads it, so Postil's
 /// recalls name the repository its agents' notes are kept under: `normalize_remote` and
-/// `resolve_profile` in hippius-mem at db9261b
-/// (`hippius-mem/src/resolver.rs`, `hippius-mem/src/main.rs`), which take the last segment of
-/// `host/org/.../repo` once one trailing `.git` and any trailing `/` are gone. Its three
-/// shapes: `https://host/org/repo`, `ssh://user@host:22/org/repo` and the scp-like
-/// `user@host:org/repo`. `None` for a path with fewer than two segments (an org alone), a
-/// local path, or a one-character host (a Windows drive letter).
+/// `resolve_profile` in hippius-mem at db9261b (`hippius-mem/src/resolver.rs`,
+/// `hippius-mem/src/main.rs`), which take the last segment of `host/org/.../repo` once one trailing
+/// `.git` and any trailing `/` are gone. Its three shapes: `https://host/org/repo`,
+/// `ssh://user@host:22/org/repo` and the scp-like `user@host:org/repo`. `None` for a path with
+/// fewer than two segments (an org alone), a local path, or a one-character host (a Windows drive
+/// letter).
 fn memory_repo_name(url: &str) -> Option<&str> {
     let url = url.trim();
     // `://` first, so the scheme's colon is never read as the scp-like form's.

@@ -105,9 +105,9 @@
 //! `get` per memory kept, on the same server, with the same limits and restarts. Its caller,
 //! the first stage's start thread, waits for it up to [`REVIEW_MEMORY_WAIT`] and then starts
 //! the stage without it. A task still queued then leaves the queue; one already running
-//! finishes, and its recalls are kept for the next ask. A full
-//! queue never drops it: the start thread waits on its answer. Closing the window empties the
-//! queue, so that thread is answered at once.
+//! finishes, and its recalls are kept for the next ask. A full queue never drops it: the start
+//! thread waits on its answer. Closing the window empties the queue, so that thread is answered at
+//! once.
 //!
 //! Only the engineer's Save writes memory (docs/review-assist.md, "Postil writes memory"): a
 //! remember sends exactly the summary, body, kind and scope the Remember dialog showed, with
@@ -214,8 +214,8 @@ const RECALL_TEXT_LIMIT: usize = 2048;
 /// a recall shows, and a kilobyte is far past any line.
 const SUMMARY_WRITE_LIMIT: usize = 1024;
 
-/// The longest body a remember sends, in UTF-8 bytes: the plan's limit
-/// (docs/review-assist-plan.md, step 9.4, "a body over 16 KiB: refused before the call").
+/// The longest body a remember sends, in UTF-8 bytes: the plan's limit (docs/review-assist-plan.md,
+/// step 9.4, "a body over 16 KiB: refused before the call").
 const BODY_WRITE_LIMIT: usize = 16 * 1024;
 
 /// Why a review's recall got no memories once the window closed ([`Memory::close`]).

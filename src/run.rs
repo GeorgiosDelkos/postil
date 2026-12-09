@@ -64,10 +64,9 @@
 //! The save holds it for milliseconds; a lock another process keeps is waited for up to
 //! `files::LOCK_WAIT`, 2 s, before the ask fails. Every page request and agent event waits
 //! that long then, and another window's send gives up on `runs/active.lock` after its 200 ms
-//! (`RunElsewhere`). Accepted over trying the lock for
-//! that same moment: only a script holding `review.lock` costs it, and a second way of
-//! taking the lock would serve this one caller.
-//! The page is told about every change through `notify`, and fetches what it has not seen.
+//! (`RunElsewhere`). Accepted over trying the lock for that same moment: only a script holding
+//! `review.lock` costs it, and a second way of taking the lock would serve this one caller. The
+//! page is told about every change through `notify`, and fetches what it has not seen.
 
 mod log;
 pub(crate) mod pipeline;
@@ -212,14 +211,14 @@ pub(crate) struct Runner {
     /// Pull requests a review is being posted to from this window: a second post meanwhile,
     /// from another dialog, would post it twice ([`Runner::submit_pr_review`]).
     submitting_reviews: Mutex<HashSet<u64>>,
-    /// Holds a review's next stage, once, until a test lets it start
-    /// ([`Runner::hold_next_stage`]): between a stage's end and the next stage's start is a
-    /// window no request can otherwise be timed into.
+    /// Holds a review's next stage, once, until a test lets it start ([`Runner::hold_next_stage`]):
+    /// between a stage's end and the next stage's start is a window no request can otherwise be
+    /// timed into.
     #[cfg(test)]
     next_stage_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
-    /// Holds the next worktree's making, once, until a test lets it go
-    /// ([`Runner::hold_making`]): a checkout takes milliseconds in a test, too short to Stop
-    /// or end a thread during it otherwise.
+    /// Holds the next worktree's making, once, until a test lets it go ([`Runner::hold_making`]): a
+    /// checkout takes milliseconds in a test, too short to Stop or end a thread during it
+    /// otherwise.
     #[cfg(test)]
     making_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     /// Holds the next analysis merge, once, once it claimed the run's end, until a test lets it
@@ -2338,11 +2337,11 @@ impl Runner {
     /// changes, from the commit the thread started at to the worktree's commit, into the
     /// engineer's working tree, uncommitted, all or nothing. The thread's kept agent is stopped
     /// once the check passes, and for Apply once the changes are written. The thread is marked
-    /// ended before its worktree is freed: a free
-    /// that fails then leaves an ended thread, whose worktree goes with its last note, and
-    /// never an open one whose changes were applied already, which a second Apply would
-    /// write again, unless the record itself cannot be written: the thread then stays open,
-    /// and the error ([`Error::AppliedNotRecorded`]) says the changes were applied, and why.
+    /// ended before its worktree is freed: a free that fails then leaves an ended thread, whose
+    /// worktree goes with its last note, and never an open one whose changes were applied already,
+    /// which a second Apply would write again, unless the record itself cannot be written: the
+    /// thread then stays open, and the error ([`Error::AppliedNotRecorded`]) says the changes were
+    /// applied, and why.
     ///
     /// # Errors
     ///
@@ -2581,11 +2580,10 @@ impl Runner {
     }
 
     /// Deletes the log of every run none of whose notes is left: a run goes with its last
-    /// note (docs/design.md, "Runs"). This window's
-    /// live run is kept; it goes at a later delete once over. A run another window is running
-    /// loses its log the same way; that window keeps writing to the deleted file, and once
-    /// the run ends it shows there as the latest run until the project is reopened, and in no
-    /// list.
+    /// note (docs/design.md, "Runs"). This window's live run is kept; it goes at a later delete
+    /// once over. A run another window is running loses its log the same way; that window keeps
+    /// writing to the deleted file, and once the run ends it shows there as the latest run until
+    /// the project is reopened, and in no list.
     ///
     /// The notes are read after the logs are listed. A log is created only once its notes are
     /// saved (`send` reads them for the prompt first), so every listed log's notes are seen:
@@ -4047,9 +4045,8 @@ fn report_entry(run: &Run, root: &Path) -> Option<Entry> {
 /// forced stop or a close claimed first ([`Run::claim_end`]). Its own claim keeps those from
 /// ending the run, and so from freeing the worktree, while it reads there. The caller logs it
 /// with the run's end, while the run still holds its thread's lock, so no window starts a run
-/// in the worktree meanwhile. Reads every
-/// cited file in the worktree and takes `analysis.lock`, so it is never called under the
-/// `Slots` lock.
+/// in the worktree meanwhile. Reads every cited file in the worktree and takes `analysis.lock`, so
+/// it is never called under the `Slots` lock.
 fn finish_analysis(runner: &Runner, run: &Run, thread: &Thread) -> Option<Entry> {
     let (asked, id, reply) = {
         let state = run.state();

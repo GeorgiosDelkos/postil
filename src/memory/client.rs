@@ -6,11 +6,11 @@
 //! the reply with its id, skipping any other. The server had read every earlier request before
 //! it answered it, so it is reading its input when a request is written. A recall is small (its
 //! text is cut at [`super::RECALL_TEXT_LIMIT`], under the pipe's buffer however it is escaped)
-//! and never fills the pipe. A remember carries a
-//! body of up to [`super::BODY_WRITE_LIMIT`], 16 KiB, more once escaped as JSON, which can be
-//! over a pipe's 16 KiB buffer: its write waits while the server reads it, and that wait is not
-//! bounded by the call's deadline. A server that stopped reading would hold the memory thread
-//! until it exits, or is killed with its group when the project changes or the window closes.
+//! and never fills the pipe. A remember carries a body of up to [`super::BODY_WRITE_LIMIT`],
+//! 16 KiB, more once escaped as JSON, which can be over a pipe's 16 KiB buffer: its write waits
+//! while the server reads it, and that wait is not bounded by the call's deadline. A server that
+//! stopped reading would hold the memory thread until it exits, or is killed with its group when
+//! the project changes or the window closes.
 
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::process::CommandExt;
@@ -276,9 +276,8 @@ struct Reply {
     result: Result<Value, CallError>,
 }
 
-/// Any message the server sends. Only replies (no method) are read; its
-/// notifications (log lines) and requests are dropped, as Postil declares no capability a
-/// server request could need.
+/// Any message the server sends. Only replies (no method) are read; its notifications (log lines)
+/// and requests are dropped, as Postil declares no capability a server request could need.
 #[derive(Debug, Deserialize)]
 struct Incoming {
     id: Option<Value>,

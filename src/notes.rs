@@ -49,10 +49,9 @@
 //! note's `memory`, the id of the team memory remembered from it, written only when it has
 //! one; an older file reads with none. Version 7 added `nextId`, the id the next note gets,
 //! so a deleted note's id is never given again; an older file reads as its highest id plus
-//! one. The next write makes an older file version 7. A path
-//! in the file must be written as git writes paths
-//! (`Repo::kind`): one written another way (`./a.rs`, `src//a.rs`), which the page never sent,
-//! reads as lost.
+//! one. The next write makes an older file version 7. A path in the file must be written as git
+//! writes paths (`Repo::kind`): one written another way (`./a.rs`, `src//a.rs`), which the page
+//! never sent, reads as lost.
 //!
 //! # Asks
 //!
@@ -576,9 +575,9 @@ pub(crate) fn without_team_memory(text: &str) -> String {
 
 /// The prompt that sends the notes `ids` to an agent, in that order (docs/design.md, "The
 /// prompt"): an introduction, the [`TEAM_MEMORY`] line when `memory` is on, then each note's
-/// heading, a line note's quoted snippet, and its
-/// body. The quoted snippet travels with a line note because line numbers go stale the moment
-/// the agent edits a file. A file or folder note is its path and its body.
+/// heading, a line note's quoted snippet, and its body. The quoted snippet travels with a line note
+/// because line numbers go stale the moment the agent edits a file. A file or folder note is its
+/// path and its body.
 ///
 /// # Errors
 ///

@@ -2,10 +2,10 @@
 //!
 //! Each probe runs on a short-lived thread; every subprocess it starts has a hard timeout,
 //! and its process group is killed once its output ends or at the timeout, matching
-//! `agents::Scanner` (`run_timed`). Results are cached
-//! briefly in memory so reopening the Usage dialog does not spam provider endpoints, and
-//! nothing runs while the dialog is closed. Secrets (OAuth tokens) are piped to
-//! `/usr/bin/curl` over stdin (`--config -`), never passed in process arguments.
+//! `agents::Scanner` (`run_timed`). Results are cached briefly in memory so reopening the Usage
+//! dialog does not spam provider endpoints, and nothing runs while the dialog is closed. Secrets
+//! (OAuth tokens) are piped to `/usr/bin/curl` over stdin (`--config -`), never passed in process
+//! arguments.
 
 use std::collections::HashMap;
 use std::collections::hash_map::RandomState;

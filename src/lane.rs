@@ -1135,8 +1135,8 @@ fn unique_ids(mut proposals: Vec<PlanProposal>) -> Vec<PlanProposal> {
 /// The markdown a judge may wrap a verdict in is read through: a list's bullet or number, a
 /// heading's `#` or a quote's `>`, bold or code around the id or the whole line (`**F1:**
 /// rejected`, `` `F2: rejected` ``), and text between the id and the colon that leads to the
-/// verdict (`F5 (a.rs:3): rejected`). A finding left
-/// without a verdict is kept, so a verdict missed here keeps a finding the judge rejected.
+/// verdict (`F5 (a.rs:3): rejected`). A finding left without a verdict is kept, so a verdict missed
+/// here keeps a finding the judge rejected.
 pub(crate) fn parse_pr_verdicts(reply: &str) -> std::collections::HashMap<String, bool> {
     let markup = |c: char| matches!(c, '*' | '`' | '_') || c.is_whitespace();
     let mut verdicts = std::collections::HashMap::new();
