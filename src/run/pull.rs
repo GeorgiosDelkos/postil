@@ -65,7 +65,11 @@ pub(crate) enum PullWork {
     /// Reading the failing checks and their logs for a Fix CI follow-up.
     FixingCi,
     /// The last pull request operation failed, saying why.
-    Failed { error: String },
+    Failed {
+        error: String,
+        #[serde(skip)]
+        checking: bool,
+    },
 }
 
 /// A thread's record with this window's [`PullWork`]: what `GET api/thread` answers.
@@ -295,9 +299,25 @@ impl Runner {
         let pull = thread::find(&self.repo, id)?
             .and_then(|thread| thread.pull_request)
             .ok_or_else(|| Error::BadRequest(format!("{id} has no pull request")))?;
-        let failed = matches!(lock(&self.pull_work).get(id), Some(PullWork::Failed { .. }));
-        if !failed && !self.start_pull_work(id, PullWork::Checking) {
-            return Ok(());
+        let failed = {
+            let mut pulls = lock(&self.pull_work);
+            match pulls.get_mut(id) {
+                Some(PullWork::Failed { checking, .. }) => {
+                    if *checking {
+                        return Ok(());
+                    }
+                    *checking = true;
+                    true
+                }
+                Some(_) => return Ok(()),
+                None => {
+                    pulls.insert(id.to_owned(), PullWork::Checking);
+                    false
+                }
+            }
+        };
+        if !failed {
+            (self.notify)();
         }
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
@@ -838,15 +858,26 @@ impl Runner {
                 if records {
                     runner.finish_pull_work(&thread_id, done);
                 } else {
+                    if let Some(PullWork::Failed { checking, .. }) =
+                        lock(&runner.pull_work).get_mut(&thread_id)
+                    {
+                        *checking = false;
+                    }
                     (runner.notify)();
                 }
             });
-        if records && let Err(error) = spawned {
-            let error = Error::GitHub {
-                command: "gh".to_owned(),
-                message: format!("cannot start a thread to run it: {error}"),
-            };
-            self.finish_pull_work(id, Err(error));
+        if let Err(error) = spawned {
+            if records {
+                let error = Error::GitHub {
+                    command: "gh".to_owned(),
+                    message: format!("cannot start a thread to run it: {error}"),
+                };
+                self.finish_pull_work(id, Err(error));
+            } else if let Some(PullWork::Failed { checking, .. }) =
+                lock(&self.pull_work).get_mut(id)
+            {
+                *checking = false;
+            }
         }
     }
 
@@ -860,6 +891,7 @@ impl Runner {
                     id.to_owned(),
                     PullWork::Failed {
                         error: error_chain(&error),
+                        checking: false,
                     },
                 )),
             }

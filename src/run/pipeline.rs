@@ -787,9 +787,10 @@ fn save_pipelines_dropping(
         return false;
     }
     let on_disk = theirs_on_disk(file, map, dropped);
+    let on_disk_ids: HashSet<&str> = on_disk.iter().map(|p| p.id.as_str()).collect();
     let mut pipelines: Vec<&PipelineRun> = map
         .values()
-        .filter(|p| !on_disk.iter().any(|theirs| theirs.id == p.id))
+        .filter(|p| !on_disk_ids.contains(p.id.as_str()))
         .chain(&on_disk)
         .collect();
     pipelines.sort_by(|a, b| {
@@ -809,6 +810,7 @@ fn save_pipelines_dropping(
             return true;
         }
         let unposted_review = p.kind == WorkKind::PullRequest
+            && !p.writable_pr
             && p.status == PipelineStatus::Completed
             && p.pr_review_submitted.is_none();
         if unposted_review && unposted.insert(p.number) {
@@ -930,7 +932,7 @@ fn apply_stage_output(
             }
         }
         StageKind::ReviewJudge => {
-            if pipeline.kind == WorkKind::Issue
+            if pipeline.stage_work() == WorkKind::Issue
                 && let Some(problem) = unjudged(&pipeline.findings, reply_text)
             {
                 pipeline.stages[current].error = Some(problem);
@@ -2210,6 +2212,7 @@ impl Runner {
                 pipeline.stages[current].error =
                     Some(failure.unwrap_or_else(|| "stage did not complete cleanly".to_owned()));
                 save_pipelines(&self.repo.pipelines_file(), &mut map);
+                drop(map);
                 (self.notify)();
                 return;
             }
@@ -2219,6 +2222,7 @@ impl Runner {
                     pipeline.stages[current].status = StageStatus::Failed;
                     pipeline.status = PipelineStatus::Failed;
                     save_pipelines(&self.repo.pipelines_file(), &mut map);
+                    drop(map);
                     (self.notify)();
                     return;
                 }
@@ -2226,6 +2230,7 @@ impl Runner {
                     pipeline.stages[current].status = StageStatus::Completed;
                     pipeline.status = PipelineStatus::AwaitingGate;
                     save_pipelines(&self.repo.pipelines_file(), &mut map);
+                    drop(map);
                     (self.notify)();
                     return;
                 }
