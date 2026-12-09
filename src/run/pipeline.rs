@@ -2458,7 +2458,9 @@ impl Runner {
             body.push_str(&format!("\n### Summary\n{}\n", plan.summary));
         }
         if body.chars().count() > super::pull::BODY_LENGTH {
-            body = body.chars().take(super::pull::BODY_LENGTH).collect();
+            let cut: String = body.chars().take(super::pull::BODY_LENGTH).collect();
+            // A cut inside the summary's code block would put the line below in it.
+            body = crate::notes::closed_fences(&cut).into_owned();
             body.push_str("\n\n(The plan goes on; the rest is in Postil.)");
         }
         Some((title, body))
@@ -3968,6 +3970,20 @@ mod tests {
         assert!(body.starts_with("Closes #7\n"), "{body}");
         assert!(body.ends_with("(The plan goes on; the rest is in Postil.)"));
         assert!(body.chars().count() < super::super::pull::BODY_LENGTH + 50);
+
+        // A cut inside the summary's code block closes it, so the line below is not code.
+        let mut fenced = sample("R14", WorkKind::Issue, PipelineStatus::Running, &[]);
+        fenced.plan = runner.pipeline("R1").unwrap().plan.map(|mut plan| {
+            plan.summary = format!("```\n{}", "x".repeat(super::super::pull::BODY_LENGTH));
+            plan
+        });
+        insert(&runner, fenced);
+        let (_, body) = runner.pipeline_pr_text("R14").unwrap();
+        assert!(
+            body.ends_with("x\n```\n\n(The plan goes on; the rest is in Postil.)"),
+            "{}",
+            &body[body.len() - 80..]
+        );
 
         // A body exactly at the limit is kept whole: R12 and R13 differ only in their summary.
         let with_summary = |id: &str, summary: String| {

@@ -1050,6 +1050,10 @@ mod tests {
             clash.settings.default_agent().unwrap().name,
             "Antigravity (custom)"
         );
+        assert_eq!(
+            clash.settings.reviewer_choices().unwrap()[0].name,
+            "Antigravity"
+        );
 
         // That name taken by another custom agent: the next number.
         fs::write(
@@ -1074,10 +1078,6 @@ mod tests {
             "Antigravity (custom 2)"
         );
         assert!(taken.settings.is_enabled("Antigravity (custom)"));
-        assert_eq!(
-            clash.settings.reviewer_choices().unwrap()[0].name,
-            "Antigravity"
-        );
     }
 
     #[test]

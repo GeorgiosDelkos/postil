@@ -40,8 +40,8 @@ export function covers(note, path) {
 // How the open file's notes are drawn on its lines, as a Map from each covered 0-based line
 // to `{ note, noteId, label, resolved, chip, key }` (mirroring `fileMarks` in ui/diagram.js):
 // - `note` is the innermost (narrowest span, newest on ties) found line note covering the line;
-// - `chip`, on the first line a note wins unless the line before already shows the same note,
-//   is `{ noteId, label, resolved, others }`, `others` the other notes covering that line;
+// - `chip`, on the first line a note wins only, is `{ noteId, label, resolved, others }`,
+//   `others` the other notes covering that line;
 // - `key` changes whenever anything drawn on the row does, so `decorateRow` skips unchanged rows.
 // A note past the end of a file that shrank draws only up to its end.
 export function noteMarks(notes, path, lineCount) {
@@ -64,8 +64,7 @@ export function noteMarks(notes, path, lineCount) {
   for (const line of lines) {
     const covering = byLine.get(line);
     const winner = innermostNote(covering);
-    const before = marks.get(line - 2);
-    const opens = !shown.has(winner) && before?.noteId !== winner.id;
+    const opens = !shown.has(winner);
     shown.add(winner);
     const label = `${winner.id} · ${winner.body}`;
     const resolved = winner.state === "resolved";
