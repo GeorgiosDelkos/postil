@@ -979,7 +979,8 @@ Three things end a thread, each one of the engineer's clicks:
   runs `gh pr create --draft --base <base> --head <branch>`, and records the URL in the
   thread. The title is the first line of the first note. The body is the notes still there,
   each with its place and text, cut at 60,000 characters (GitHub refuses over 65,536):
-  never the prompt, which quotes the code and could carry a secret a note asks to remove.
+  never the prompt, which quotes the code and could carry a secret a note asks to remove. A
+  `gh` that fails is reported with the last 4 KiB it printed, where its reason is.
   The push and `gh` run with the login shell's `PATH`, so the engineer's credential helpers
   are found, and the push runs their `pre-push` hook, unlike Postil's own commits: it is
   their push to their remote, which a hook may guard. Off the request thread because a hook
