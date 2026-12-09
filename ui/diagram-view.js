@@ -862,7 +862,24 @@ export function diagramView({
   // Starts an analysis run as `request` asks at `route`, and resolves to whether it started.
   // An Update with nothing to send on another history starts none: it moved `checked` (src/
   // run.rs, `Runner::analyze`), and the analysis is read again.
+  // One start at a time: a double click, or Enter twice in the Trace box, sends one, not a
+  // second the process would refuse with a confusing error. A failure is said, never left
+  // as an unhandled rejection.
+  let starting = false;
   async function startRun(route, request) {
+    if (starting) return false;
+    starting = true;
+    try {
+      return await sendStart(route, request);
+    } catch (error) {
+      onError(String(error?.message ?? error));
+      return false;
+    } finally {
+      starting = false;
+    }
+  }
+
+  async function sendStart(route, request) {
     const response = await fetch(route, { method: "POST", body: JSON.stringify(request) });
     if (!response.ok) {
       onError(await response.text());

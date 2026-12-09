@@ -345,8 +345,6 @@ fn read_replies(stdout: impl Read, replies: &SyncSender<Reply>) {
     }
 }
 
-/// Keeps the last [`STDERR_TAIL`] bytes of `stderr` in `tail`. Reading also keeps the server
-/// from blocking on a full pipe.
 /// The most a line buffer keeps between replies, in bytes. Arbitrary: far above a recall's.
 const KEPT_BUFFER: usize = 1 << 20;
 
@@ -358,6 +356,8 @@ fn release_if_large(line: &mut Vec<u8>) {
     }
 }
 
+/// Keeps the last [`STDERR_TAIL`] bytes of `stderr` in `tail`. Reading also keeps the server
+/// from blocking on a full pipe.
 fn keep_tail(mut stderr: impl Read, tail: &Mutex<Vec<u8>>) {
     let mut buffer = [0; 4096];
     loop {

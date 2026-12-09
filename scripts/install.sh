@@ -5,8 +5,9 @@
 #
 # Usage: scripts/install.sh [DIR], DIR being where to install instead. Quit Postil first: a
 # running copy keeps running the old build until it is quit. Needs what scripts/bundle.sh
-# needs, and macOS's `trash` (macOS 15 and later) and `ditto`. With POSTIL_SIGN_IDENTITY set, it signs (and with
-# POSTIL_NOTARY_PROFILE, notarizes) the bundle through scripts/sign.sh before installing it.
+# needs, and macOS's `trash` (macOS 15 and later) and `ditto`. With POSTIL_SIGN_IDENTITY set,
+# it signs (and with POSTIL_NOTARY_PROFILE, notarizes) the bundle through scripts/sign.sh
+# before installing it.
 set -euo pipefail
 
 usage="usage: scripts/install.sh [DIR]"
