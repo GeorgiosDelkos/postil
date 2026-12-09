@@ -1517,9 +1517,7 @@ async function runVoiceCommand(transcript) {
       } else {
         leaveFocus();
         showFiles();
-        filterEl.value = cmd.query;
-        filterEl.dispatchEvent(new Event("input"));
-        filterEl.focus();
+        files.findFiles(cmd.query);
       }
       break;
     }

@@ -76,6 +76,14 @@ export function noteDialog(
   let scrolledId = null;
   // The footer drawn last, `{ key, node }`: a redraw keeps it while its key stays the same.
   let foot = null;
+  // Make it a note's state for the note shown, `{ id, busy, said, failed }`: kept here, as an
+  // answer streaming in draws the body again many times a second, which would enable the
+  // button mid-request and drop what it said.
+  let making = null;
+  // The answer's text drawn last, `{ run, node }`: moved into each new body, so a streamed part
+  // draws only what it adds (`fillMarkdown`), and a diagram is neither laid out again nor
+  // turned back from its source.
+  let answerView = null;
 
   dialogEl.addEventListener("close", () => {
     shownId = null;
@@ -84,12 +92,16 @@ export function noteDialog(
     foot = null;
     asking = null;
     editing = null;
+    making = null;
+    answerView = null;
   });
   // Escape and the close button keep a changed text being edited, as quitting does.
   dialogEl.addEventListener("cancel", (event) => {
     if (holdDraft("closing")) event.preventDefault();
   });
   dialogEl.addEventListener("keydown", (event) => {
+    // An input method's ⌘↵ picks its candidate: the text is not yet what was typed.
+    if (isComposing(event)) return;
     if (event.key === "Enter" && event.metaKey) {
       event.preventDefault();
       // While the text is edited, Cmd-Enter saves it, from any control: sending would send
@@ -181,6 +193,7 @@ export function noteDialog(
     const show = el("button", "button note-dialog-show", shows);
     show.type = "button";
     show.addEventListener("click", () => {
+      if (holdDraft("leaving it")) return;
       dialogEl.close();
       showInCode(note);
     });
@@ -246,6 +259,7 @@ export function noteDialog(
     open.type = "button";
     open.title = "Its steps, and a follow-up question";
     open.addEventListener("click", () => {
+      if (holdDraft("leaving it")) return;
       dialogEl.close();
       openRun(run.id);
     });
@@ -253,12 +267,26 @@ export function noteDialog(
     make.type = "button";
     make.title = "A note asking for a change, on what this asks about, with your text";
     const made = el("span", "note-dialog-why");
+    const mine = making?.id === note.id ? making : null;
+    make.disabled = Boolean(mine?.busy);
+    if (mine?.said) {
+      made.textContent = mine.said;
+      made.classList.toggle("failed", mine.failed);
+    }
     make.addEventListener("click", async () => {
-      make.disabled = true;
+      if (making?.id === note.id && making.busy) return;
+      const state = { id: note.id, busy: true, said: "", failed: false };
+      making = state;
+      drawn = null;
+      draw();
       const failure = await makeNote(note);
-      made.textContent = failure ?? "Made a note: it is in the tray, to send when you choose.";
-      made.classList.toggle("failed", failure !== null);
-      make.disabled = false;
+      state.busy = false;
+      state.said = failure ?? "Made a note: it is in the tray, to send when you choose.";
+      state.failed = failure !== null;
+      // Another note shown since, or the dialog closed, has nothing to say it in.
+      if (making !== state) return;
+      drawn = null;
+      draw();
     });
     const actions = el("span", "note-dialog-actions");
     actions.append(open, make);
@@ -267,9 +295,9 @@ export function noteDialog(
     if (run.problem) answer.append(el("div", "run-notice", run.problem));
     const text = replyText(run);
     if (text) {
-      const view = el("div", "run-message");
-      fillMarkdown(view, text);
-      answer.append(view);
+      if (answerView?.run !== run.id) answerView = { run: run.id, node: el("div", "run-message") };
+      fillMarkdown(answerView.node, text);
+      answer.append(answerView.node);
     } else {
       const words = {
         starting: `${run.agent} is starting.`,
@@ -332,9 +360,18 @@ export function noteDialog(
       event.preventDefault();
       const text = input.value.trim();
       if (!text || save.disabled) return;
+      // What is saved is what the box shows, a dictation's words so far included: it takes no
+      // more typing, or dictation, until the reply.
+      const typed = input.value;
+      dictation.cancel();
+      input.value = typed;
       save.disabled = true;
+      input.readOnly = true;
       if (await editNote(note, text)) stop();
-      else save.disabled = false;
+      else {
+        save.disabled = false;
+        input.readOnly = false;
+      }
     });
     input.addEventListener("keydown", (event) => {
       // An input method's Escape cancels its candidate, nothing of the edit's.
@@ -391,6 +428,7 @@ export function noteDialog(
       const go = el("button", "button note-dialog-run", "Open the run");
       go.type = "button";
       go.addEventListener("click", () => {
+        if (holdDraft("leaving it")) return;
         dialogEl.close();
         showRun();
       });
@@ -487,6 +525,8 @@ export function noteDialog(
     button.title =
       "Sends this note alone to the default agent. Shift-click shows the prompt first.";
     button.addEventListener("click", (event) => {
+      // Sent now, a changed text being edited would go as it was before.
+      if (holdDraft("sending it")) return;
       dialogEl.close();
       send(note, { review: event.shiftKey });
     });
@@ -514,6 +554,7 @@ export function noteDialog(
     button.type = "button";
     button.title = "Create a GitHub issue from this note";
     button.addEventListener("click", async () => {
+      if (holdDraft("making an issue of it")) return;
       button.disabled = true;
       button.textContent = "Creating…";
       try {
@@ -539,6 +580,7 @@ export function noteDialog(
       ? "Wait for the run"
       : "Draft a team memory from this note, to edit and save";
     button.addEventListener("click", () => {
+      if (holdDraft("leaving it")) return;
       dialogEl.close();
       remember(note);
     });

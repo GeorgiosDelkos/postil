@@ -1517,8 +1517,9 @@ through installed agents, the default agent and optional reviewers with their mo
 appearance (with a live code preview) and startup behavior, and a readiness summary (`git`,
 `npx`, `gh`). It is drawn as the main window's panes are (section "Look and feel"). Completing or
 skipping the wizard writes `settings.json` in one save (Skip writes the defaults with the
-installed built-in agents turned on, and team memory when hippius-mem is ready); closing it mid-way reverts any preview without writing the
-file. The wizard's save names a revision like the dialog's, and when the file changes under it
+installed built-in agents turned on, and team memory when hippius-mem is ready; it waits,
+disabled, until the scan has found the agents, as before that it would turn none on);
+closing it mid-way reverts any preview without writing the file. The wizard's save names a revision like the dialog's, and when the file changes under it
 (another window, the settings dialog) its draft starts over from the file as it now is. The wizard can be run again any time from Postil > Setup Wizard… or
 from Settings.
 

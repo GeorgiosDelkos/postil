@@ -650,6 +650,63 @@ test("a note's remark on the code follows an edit and a delete of the note (JS18
   await chip.waitFor({ state: "detached" });
 });
 
+test("a changed text in a note's dialog holds Send and Show, and an input method's ⌘↵ saves nothing", async (t) => {
+  const { page, api } = await openProject(t);
+  await addNote(api, "First.");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  const card = page.locator("#notes .note").filter({ hasText: "First." });
+  await card.click();
+  const dialog = page.locator("#note-dialog");
+  await dialog.getByRole("button", { name: "Edit" }).click();
+  const box = dialog.locator("textarea");
+  await box.fill("Second.");
+
+  const saves = [];
+  const runs = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url().endsWith("api/run")) runs.push(request);
+    if (request.method() === "PATCH" && request.url().includes("api/notes?id=N1"))
+      saves.push(request);
+  });
+  for (const [name, action] of [
+    [/^Send/, "sending it"],
+    [/^Show in code$/, "leaving it"],
+  ]) {
+    await dialog.getByRole("button", { name }).click();
+    await dialog.getByText(`Save or cancel this edit before ${action}.`).waitFor();
+    assert.ok(await page.locator("#note-dialog[open]").isVisible(), String(name));
+    assert.equal(await box.inputValue(), "Second.");
+  }
+  assert.equal(runs.length, 0, "the old text was not sent");
+
+  // ⌘↵ while an input method composes picks its candidate.
+  await box.evaluate((area) =>
+    area.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        metaKey: true,
+        isComposing: true,
+        bubbles: true,
+      }),
+    ),
+  );
+  await page.waitForTimeout(200);
+  assert.equal(saves.length, 0, "saved mid-composition");
+
+  // While the save is under way, the text takes no more typing.
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  await page.route("**/api/notes?id=N1", async (route) => {
+    if (route.request().method() === "PATCH") await held;
+    await route.continue();
+  });
+  await dialog.getByRole("button", { name: /Save/ }).click();
+  await page.waitForFunction(() => document.querySelector("#note-dialog textarea")?.readOnly);
+  release();
+  await box.waitFor({ state: "detached" });
+  await dialog.locator(".note-dialog-note").filter({ hasText: "Second." }).waitFor();
+});
+
 test("Up and Down in the file filter move the highlight, and Enter opens that file (JS17)", async (t) => {
   const { page } = await openProject(t);
   const filter = page.locator("#filter");
@@ -799,6 +856,55 @@ test("with Changes open, q on a file's row still asks about the file", async (t)
   const dialog = page.locator("#path-note-dialog");
   await dialog.locator(".note-dialog-where").filter({ hasText: "src/b.rs" }).waitFor();
   assert.equal(await page.locator("#changes-view").isVisible(), true);
+});
+
+test("the Changed list drawn again keeps its focus, and Show in files leaves Search for the tree", async (t) => {
+  const { page, api } = await openProject(t);
+  const { root } = await api("api/repo");
+  writeFileSync(join(root, "src/a.rs"), "changed\n");
+  writeFileSync(join(root, "src/b.rs"), "changed\n");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await page.locator("#mode-changed").filter({ hasText: "Changed (2)" }).waitFor();
+  await page.locator("#mode-changed").click();
+  await page.locator('#files .file[data-path="src/b.rs"]').focus();
+  writeFileSync(join(root, "src/c.rs"), "changed\n");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await page.locator('#files .file[data-path="src/c.rs"]').waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.path), "src/b.rs");
+
+  // A folder note's Show in files, from Search, shows the folder's row in the tree.
+  await api("api/notes", {
+    method: "POST",
+    body: JSON.stringify({ target: "folder", path: "src", body: "Split it." }),
+  });
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await page.locator("#mode-search").click();
+  await page.locator("#notes .note").filter({ hasText: "Split it." }).click();
+  await page.locator("#note-dialog").getByRole("button", { name: "Show in files" }).click();
+  await page.waitForFunction(() => document.activeElement?.matches('#files .dir[data-path="src"]'));
+});
+
+test("a long tree scrolled away from its Tab stop gives it to a row in view", async (t) => {
+  const files = { "src/a.rs": "fn a() {}\n" };
+  for (let n = 100; n < 400; n += 1) files[`f${n}.txt`] = `${n}\n`;
+  const { page } = await openProject(t, "flood", "new", { files });
+  await page.locator("#filter").fill("f399.txt");
+  await page.locator("#filter").press("Enter");
+  await page.locator("#crumbs b").filter({ hasText: "f399.txt" }).waitFor();
+  await page.locator("#filter").fill("");
+  await page.locator("#filter").press("Escape");
+  // The tree drawn again at its top: the open file's row, Tab's stop, is not among its rows.
+  await page.locator('#files .file[data-path="f100.txt"]').waitFor();
+  await page.waitForFunction(() => document.querySelector('#files [tabindex="0"]') !== null);
+
+  // The focused row scrolled away leaves the focus on a row, where the arrows still move it.
+  await page.locator('#files .file[data-path="f100.txt"]').focus();
+  await page.locator("#files").evaluate((list) => {
+    list.scrollTop = list.scrollHeight;
+    list.dispatchEvent(new Event("scroll"));
+  });
+  await page.locator('#files .file[data-path="f399.txt"]').waitFor();
+  await page.waitForFunction(() => document.activeElement?.closest("#files") !== null);
 });
 
 test("the find bar keeps its place when the file is read again", async (t) => {
@@ -1827,9 +1933,20 @@ test("Skip on the first run saves the defaults with the installed agents turned 
   const created = await fetch(new URL("new-fresh-antigravity", bridge), { method: "POST" });
   const site = new URL((await created.json()).base, bridge);
   const page = await newPage(t);
+  // Until the scan has found the agents, Skip waits: it would turn none on.
+  let scanning = true;
+  await page.route("**/api/settings", async (route) => {
+    if (route.request().method() !== "GET" || !scanning) return route.continue();
+    const response = await route.fetch();
+    const json = { ...(await response.json()), agents: null };
+    await route.fulfill({ response, json });
+  });
   await page.goto(site.href);
 
   const wizard = page.locator("#wizard");
+  await wizard.getByText("Looking for installed agents…").first().waitFor();
+  assert.equal(await wizard.getByRole("button", { name: "Skip" }).isDisabled(), true);
+  scanning = false;
   await wizard.getByRole("switch", { name: /Antigravity/ }).waitFor();
 
   // Each row's mark says where the agent stands; a missing agent's row is dimmed.
@@ -3676,6 +3793,23 @@ test("voice commands: 'next' moves the walkthrough and 'send' twice sends", asyn
   });
   await page.keyboard.up("AltRight");
   await current.filter({ hasText: "Step 2 of 3" }).waitFor();
+});
+
+test("a spoken 'open' of several files lists them in the files' mode, from Search", async (t) => {
+  const { page } = await openProject(t);
+  await page.locator("#mode-search").click();
+  await page.locator("#code").focus();
+  await page.keyboard.down("AltRight");
+  await page.waitForTimeout(250);
+  await page.evaluate(() => {
+    window.postil.dictation.emit({ type: "state", state: "listening" });
+    window.postil.dictation.emit({ type: "transcript", text: "open rs", isFinal: true });
+    window.postil.dictation.emit({ type: "state", state: "idle" });
+  });
+  await page.keyboard.up("AltRight");
+  await page.locator('#files .file[data-path="src/b.rs"]').waitFor();
+  assert.equal(await page.locator("#mode-files").getAttribute("class"), "sidebar-mode-btn active");
+  assert.equal(await page.locator("#filter").inputValue(), "rs");
 });
 
 test("activity bar toggles the collapsible Files drawer and Go to File reopens it", async (t) => {

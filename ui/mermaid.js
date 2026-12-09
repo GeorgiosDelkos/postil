@@ -127,8 +127,10 @@ function splitFlowChain(line) {
   let bracketDepth = 0;
   let braceDepth = 0;
 
+  // A label is at most about 500 characters: unbounded, a line of many ` -- ` with no closing
+  // arrow had each read to its end, which grows as the square of the line.
   const labeledRe =
-    /^(?:\s+--\s+([^-][^>]*?)\s+(-->|---)\s+|\s+-\.\s+([^.]*?)\s+(\.->|\.-)\s+|\s+==\s+([^=]*?)\s+(==>|===)\s+)/;
+    /^(?:\s+--\s+([^-][^>]{0,500}?)\s+(-->|---)\s+|\s+-\.\s+([^.]{0,500}?)\s+(\.->|\.-)\s+|\s+==\s+([^=]{0,500}?)\s+(==>|===)\s+)/;
   const plainRe = /^\s*(<-->|-->|---|-\.->|-\.-|==>|===|o--o|x--x)(?:\|([^|]*)\|)?\s*/;
 
   for (let i = 0; i < line.length; i += 1) {

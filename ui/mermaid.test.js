@@ -209,3 +209,16 @@ test("parseMermaid reads names that start with a keyword as names, not keywords"
   assert.ok(flow.nodes.has("click-handler"));
   assert.equal(flow.edges.length, 1);
 });
+
+test("a line of many unclosed labeled links is read in linear time", () => {
+  // Each ` -- ` once had its label read to the end of the line: 2.4 s for this one.
+  const source = `flowchart TD\nA${" -- x".repeat(32000)}\n`;
+  const started = performance.now();
+  parseMermaid(source);
+  const took = performance.now() - started;
+  assert.ok(took < 1000, `${took} ms`);
+  // A label of a few hundred characters is still one.
+  const label = "y".repeat(400);
+  const parsed = parseMermaid(`flowchart TD\nA -- ${label} --> B\n`);
+  assert.equal(parsed.edges[0].label, label);
+});
