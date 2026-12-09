@@ -69,9 +69,14 @@ async function newPage(t) {
     const body = await response.text().catch(() => "");
     said.push(`${response.status()} ${new URL(response.url()).pathname}: ${body.slice(0, 300)}`);
   });
-  t.after(() => {
+  t.after(async () => {
     for (const line of said) t.diagnostic(line);
-    return page.close();
+    // A route the test set may still be handling a request (a poll of the hub, the usage or
+    // the settings) as the page closes: its response is then disposed, and the handler's
+    // `response.json()` would throw after the test ended, failing the whole file. Dropped
+    // first, such a handler ends quietly.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await page.close();
   });
   page.setDefaultTimeout(WAIT);
   await page.addInitScript(init);
@@ -460,6 +465,39 @@ test("a pull request marked ready stays ready when a reply from before its sync 
   await hub.locator('[data-focus-key="pr-mode:fix"][aria-pressed="true"]').waitFor();
   const focused = await page.evaluate(() => document.activeElement?.dataset?.focusKey ?? null);
   assert.equal(focused, "pr-mode:fix");
+});
+
+test("a run's dialog leads with its summary, then what the run came to, then its steps", async (t) => {
+  const { page, api } = await openProject(t);
+  await startRun(page, api, [await addNote(api, "Rename two.")]);
+  await page.locator("#run .run-entry").click();
+  const detail = page.locator("#run-detail");
+  // What each part of the dialog's body is, in order: the summary, or its section's label.
+  const parts = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll("#run-detail .note-dialog-body > *")].map((part) =>
+        part.classList.contains("run-summary")
+          ? "summary"
+          : (part.querySelector(".note-dialog-label")?.textContent ?? part.className),
+      ),
+    );
+
+  // Under way, with no plan to measure by: the summary says so first, and its bar runs on.
+  const summary = detail.locator(".note-dialog-body > .run-summary");
+  await summary.locator(".run-summary-text", { hasText: "Working" }).waitFor();
+  await summary.locator(".run-progress.indeterminate").waitFor();
+  assert.equal((await parts())[0], "summary");
+
+  // Stopped, the bar is full, and the reply comes before the step that led to it.
+  await detail.getByRole("button", { name: "Stop", exact: true }).click();
+  await summary.locator('.run-progress[aria-valuenow="100"]').waitFor();
+  assert.notEqual(await summary.locator(".run-summary-text").textContent(), "Working");
+  await summary.locator(".run-summary-fact", { hasText: "1 step" }).waitFor();
+  const shown = await parts();
+  assert.equal(shown[0], "summary");
+  const reply = shown.findIndex((label) => label.endsWith("reply"));
+  const steps = shown.findIndex((label) => label.startsWith("Steps"));
+  assert.ok(reply > 0 && steps > reply, JSON.stringify(shown));
 });
 
 test("a follow-up being written holds the run dialog's buttons, and lets go once sent", async (t) => {
@@ -2004,8 +2042,9 @@ test("the workflow slots ring a picker only after a key, and Tab reaches every b
   const focused = () => page.evaluate(() => document.activeElement?.dataset.key);
 
   // A click focuses the picker without its ring; Shift-Tab and Tab ring the one they reach.
-  const box = await model("reviewer-model-0").boundingBox();
-  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  // A mouse click through the locator, which waits out a redraw of the picker (the models
+  // coming in draw the wizard again): a box measured first could be of a node since replaced.
+  await model("reviewer-model-0").click();
   assert.equal(await focused(), "reviewer-model-0");
   assert.equal(await outline("reviewer-model-0"), "none");
   await page.keyboard.press("Shift+Tab");

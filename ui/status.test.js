@@ -13,7 +13,9 @@ import {
   noteDialogKey,
   noteHistory,
   noteStatus,
+  pipelineSummary,
   planProgress,
+  runSummary,
   runStatus,
   replyText,
   reviewKey,
@@ -602,4 +604,125 @@ test("a follow-up went to a fresh agent only when its prompt told the thread fir
     true,
   );
   assert.equal(freshAgent(turn("and more, and then")), true, "words that only start alike");
+});
+
+test("a run's summary says how it stands, how far it got, and what came of it", () => {
+  const plan = (...statuses) => ({
+    kind: "plan",
+    steps: statuses.map((status, i) => ({ content: `step ${i}`, status })),
+  });
+  const execute = (id, command, exit, status = "completed") => ({
+    ...tool(id, "execute", command, [], status),
+    title: command,
+    places: [],
+    command,
+    exit,
+  });
+
+  // Live with a plan: the bar fills by the plan.
+  const working = runSummary(
+    run("R1", "running", [
+      plan("completed", "in_progress", "pending", "pending"),
+      tool("t1", "read", "a.rs"),
+    ]),
+  );
+  assert.equal(working.tone, "busy");
+  assert.equal(working.text, "Working");
+  assert.equal(working.progress, 0.25);
+  assert.deepEqual(working.facts, [
+    { label: "Plan 1 of 4", tone: "busy" },
+    { label: "1 step", tone: "idle" },
+  ]);
+
+  // Live with no plan: nothing to measure by, so the bar runs on.
+  assert.equal(runSummary(run("R1", "running", [tool("t1", "read", "a.rs")])).progress, null);
+
+  // Ended: the bar is full; a failed command and the checks the report claimed are counted.
+  const report = {
+    kind: "report",
+    report: {
+      steps: [],
+      checks: [
+        { command: "cargo test", result: "passed" },
+        { command: "cargo clippy", result: "passed" },
+      ],
+      cut: 0,
+      block: "",
+    },
+  };
+  const finished = runSummary(
+    run("R1", "ended", [
+      execute("c1", "cargo test", 0),
+      execute("c2", "cargo clippy", 101),
+      ended("end_turn"),
+      report,
+    ]),
+  );
+  assert.equal(finished.tone, "done");
+  assert.equal(finished.progress, 1);
+  assert.deepEqual(finished.facts, [
+    { label: "2 steps · 1 failed", tone: "failed" },
+    { label: "Checks · 1 failed, 1 passed", tone: "failed" },
+  ]);
+
+  // With no claimed check, the commands it ran are counted instead.
+  const ran = runSummary(run("R1", "ended", [execute("c1", "ls", 0), ended("end_turn")]));
+  assert.deepEqual(ran.facts.at(-1), { label: "Commands · 1 passed", tone: "done" });
+
+  // The thread's review: its findings and verdicts, or that it is under way.
+  const finding = (word) => ({ verdict: { word } });
+  const reviewed = runSummary(run("R1", "ended", [ended("end_turn")]), {
+    stages: [run("R2", "ended")],
+    findings: [finding("accepted"), finding("rejected"), finding("no word")],
+  });
+  assert.deepEqual(reviewed.facts, [
+    { label: "Review · 3 findings, 1 accepted, 1 rejected", tone: "attention" },
+  ]);
+  const reviewing = runSummary(run("R1", "ended", [ended("end_turn")]), {
+    stages: [run("R2", "running")],
+    findings: [],
+  });
+  assert.deepEqual(reviewing.facts, [{ label: "Review under way", tone: "busy" }]);
+});
+
+test("a pipeline's summary has a segment per stage and names the stage under way", () => {
+  const stage = (label, status) => ({ label, status });
+  const running = pipelineSummary({
+    status: "running",
+    currentStage: 1,
+    stages: [
+      stage("Implementer", "completed"),
+      stage("Peer Reviewer", "running"),
+      stage("Final Judge & Fixer", "pending"),
+    ],
+    findings: [],
+  });
+  assert.equal(running.tone, "busy");
+  assert.deepEqual(running.segments, ["done", "busy", "pending"]);
+  assert.equal(running.progress, 1 / 3);
+  assert.deepEqual(running.facts, [{ label: "Stage 2 of 3 · Peer Reviewer", tone: "busy" }]);
+
+  const failed = pipelineSummary({
+    status: "failed",
+    currentStage: 2,
+    stages: [
+      stage("Implementer", "completed"),
+      stage("Peer Reviewer", "completed"),
+      stage("Final Judge & Fixer", "failed"),
+    ],
+    findings: [{}, {}],
+  });
+  assert.equal(failed.tone, "failed");
+  assert.deepEqual(failed.facts, [
+    { label: "2 of 3 stages done", tone: "idle" },
+    { label: "Final Judge & Fixer failed", tone: "failed" },
+    { label: "2 findings", tone: "attention" },
+  ]);
+
+  // With no stages, only a pipeline still going runs on: an ended one's bar is full.
+  const bare = (status) => pipelineSummary({ status, currentStage: 0, stages: [], findings: [] });
+  assert.equal(bare("running").progress, null);
+  assert.equal(bare("awaitingGate").progress, null);
+  assert.equal(bare("failed").progress, 1);
+  assert.equal(bare("completed").progress, 1);
 });

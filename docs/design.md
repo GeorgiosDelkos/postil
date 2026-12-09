@@ -727,8 +727,8 @@ work (`POST /api/run/follow {of, text}`, `Runner::follow_up`). Decided with the 
   the dialog shows the words and not the longer prompt a fresh agent got. The run log is
   version 3 for it; older logs read as before.
 - **One card per thread.** The Run tab lists the run of notes, with the status of the thread's
-  latest run; the dialog shows that run, then each follow-up (the words, the steps, the
-  reply), its Review section, and the box. Review reviews the first run's work, and a review
+  latest run; the dialog shows its summary, branch and Review section, then that run, then
+  each follow-up (the words, the reply, the steps), and the box. Review reviews the first run's work, and a review
   of a follow-up is refused, as the page would have nowhere to show it.
 
 ### The changes view
@@ -1181,7 +1181,19 @@ A card opens the run's dialog, which holds everything about it: the plan, one ca
 (it opens the note's detail), one card per step (it opens the step whole: its command, diffs
 and output, with the arrow keys or ‹ › to move between steps and the run's id to go back),
 and the agent's whole reply. Nothing of a run but its card is in the tab: the owner asked on
-2026-11-23 for the steps and the reply to live in each run's dialog. What needs an answer
+2026-11-23 for the steps and the reply to live in each run's dialog.
+
+The dialog leads with what the run came to, as a pull request's page on GitHub leads with
+its checks and reviews (owner, 2026-12-09): nobody should scroll past every step to learn it.
+First comes a summary (`summaryBox`, from `runSummary` in `ui/status.js`): the thread's latest
+status in words, a bar, and chips for its plan, its steps (with how many failed), its checks
+(passed, failed, run before later edits) and its review's findings and verdicts, with the
+run's problem when it has one. The bar fills by the plan while the run goes on, runs on while
+there is no plan to measure by, and is full once it ended. Then the branch with Apply and its
+pull request, then the Review section, then the plan and the notes; then each turn as what it
+came to (its checks, the reply, its notices) before the steps that led there. The Runs view's
+detail of a run is laid out the same way, and a pipeline's detail leads with the same box,
+its bar one segment per stage (`pipelineSummary`) and the failed stage's error under it. What needs an answer
 now is the exception, above the runs, for every run under way: a card for an agent's open
 question, which opens the run's dialog with the question at its top (the note's dialog shows
 it too), and a permission request Postil could not answer, named with its run. The tray

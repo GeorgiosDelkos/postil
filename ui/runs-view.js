@@ -5,7 +5,7 @@
 // Builds its 2-pane shell, search input, and follow-up box once so streaming updates never
 // drop focus, caret position, draft text, or scroll offsets.
 
-import { fillMarkdown, reviewSection } from "./dialog-parts.js";
+import { fillMarkdown, reviewSection, summaryBox } from "./dialog-parts.js";
 import {
   actOnSecondClick,
   agentLogoIcon,
@@ -60,8 +60,10 @@ import {
   planProgress,
   replyShown,
   reportOf,
+  pipelineSummary,
   reviewKey,
   reviewOf,
+  runSummary,
   threadKey,
   threadOf,
 } from "./status.js";
@@ -828,7 +830,12 @@ export function runsView({
       if (record) ui.followDrafts.delete(root.id);
     }
 
-    const sections = [];
+    // How the pipeline stands, first: a segment per stage, and the stage under way or the one
+    // that failed, with why.
+    const summary = summaryBox(pipelineSummary(pipeline));
+    const failed = pipeline.stages?.find((stage) => stage.status === "failed");
+    if (failed?.error) summary.append(el("div", "hub-roster-error", failed.error));
+    const sections = [summary];
 
     // Worktree / PR shipping bar for writable pipelines (Issue pipelines and writable PR pipelines)
     if (record && record.mode !== "read") {
@@ -855,7 +862,10 @@ export function runsView({
       who.append(el("span", "", `${stage.agent}${stage.model ? ` · ${stage.model}` : ""}`));
       if (stage.runId) who.append(el("span", "run-id", stage.runId));
       row.append(top, who);
-      if (stage.error) row.append(el("div", "hub-roster-error", stage.error));
+      // A failed stage's error is under the summary above; any other stage's is here.
+      if (stage.error && stage !== failed) {
+        row.append(el("div", "hub-roster-error", stage.error));
+      }
       if (stage.runId) {
         row.addEventListener("click", () => runs.openRun(stage.runId));
       }
@@ -1186,9 +1196,63 @@ export function runsView({
       ui.asking = null;
     }
 
+    // How the thread stands and what came of it, first, as a pull request's page on GitHub
+    // leads with its checks: then where its work is and its review, before the plan, the
+    // notes and every turn's steps.
+    // The thread's own latest turn, as the run dialog sums up: a reviewer's run under way is
+    // live for this thread too, but its steps and checks are not the thread's.
+    const summary = summaryBox(runSummary(latest, review));
+    if (latest.problem) summary.append(el("div", "hub-roster-error", latest.problem));
+    sections.push(summary);
+
     // Thread worktree / branch bar
     if (record) {
       sections.push(renderThreadBar(root, latest, record, Boolean(busy)));
+    }
+
+    // Peer Review section
+    if (!root.review) {
+      const revWrap = reviewSection("Review", {
+        reviewed: Boolean(review),
+        names: reviewers(),
+        busy: Boolean(busy),
+        // Drawn again once it is asked, failed or not: the button disabled itself on click.
+        start: () =>
+          void runs.startReview(latest.id).finally(() => {
+            ui.detailDigest = null;
+            render();
+          }),
+        hintClass: "hub-insp-hint",
+      });
+      if (review) {
+        const meta = el("div", "runs-review-summary");
+        meta.append(
+          el(
+            "span",
+            "meta",
+            `Stages: ${review.stages?.length ?? 0} · Findings: ${review.findings?.length ?? 0}`,
+          ),
+        );
+        revWrap.append(meta);
+        if (review.findings?.length) {
+          const list = el("div", "runs-findings-list");
+          for (const f of review.findings) {
+            const btn = el("button", "runs-finding-btn");
+            btn.type = "button";
+            const where = f.path ? `${f.path}${f.line ? `:${f.line}` : ""}` : "General";
+            btn.append(
+              el("span", "run-id", f.id),
+              el("span", "runs-finding-where", where),
+              el("span", "runs-finding-preview", f.text),
+              el("span", "run-chevron", "›"),
+            );
+            btn.addEventListener("click", () => runs.openFinding(root.id, f.id));
+            list.append(btn);
+          }
+          revWrap.append(list);
+        }
+      }
+      sections.push(revWrap);
     }
 
     // Notes sent in this run
@@ -1265,52 +1329,7 @@ export function runsView({
 
     // Turns (root + follow-ups)
     for (let i = 0; i < thread.length; i += 1) {
-      sections.push(renderTurnSection(thread[i], i));
-    }
-
-    // Peer Review section
-    if (!root.review) {
-      const revWrap = reviewSection("Review", {
-        reviewed: Boolean(review),
-        names: reviewers(),
-        busy: Boolean(busy),
-        // Drawn again once it is asked, failed or not: the button disabled itself on click.
-        start: () =>
-          void runs.startReview(latest.id).finally(() => {
-            ui.detailDigest = null;
-            render();
-          }),
-        hintClass: "hub-insp-hint",
-      });
-      if (review) {
-        const meta = el("div", "runs-review-summary");
-        meta.append(
-          el(
-            "span",
-            "meta",
-            `Stages: ${review.stages?.length ?? 0} · Findings: ${review.findings?.length ?? 0}`,
-          ),
-        );
-        revWrap.append(meta);
-        if (review.findings?.length) {
-          const list = el("div", "runs-findings-list");
-          for (const f of review.findings) {
-            const btn = el("button", "runs-finding-btn");
-            btn.type = "button";
-            const where = f.path ? `${f.path}${f.line ? `:${f.line}` : ""}` : "General";
-            btn.append(
-              el("span", "run-id", f.id),
-              el("span", "runs-finding-where", where),
-              el("span", "runs-finding-preview", f.text),
-              el("span", "run-chevron", "›"),
-            );
-            btn.addEventListener("click", () => runs.openFinding(root.id, f.id));
-            list.append(btn);
-          }
-          revWrap.append(list);
-        }
-      }
-      sections.push(revWrap);
+      sections.push(renderTurnSection(thread[i], i, thread[i] === latest));
     }
 
     detailBody.replaceChildren(...sections);
@@ -1779,7 +1798,8 @@ export function runsView({
     return wrap;
   }
 
-  function renderTurnSection(turn, index) {
+  // `summed`: the turn the summary above sums up, whose problem it shows already.
+  function renderTurnSection(turn, index, summed = false) {
     const sec = el("section", "runs-detail-section runs-turn-section");
     const head = el("div", "runs-turn-head");
     head.append(
@@ -1797,6 +1817,15 @@ export function runsView({
       sec.append(el("div", "runs-followup-prompt", turn.followUp.text));
     }
 
+    // What the turn came to, then the steps that led there.
+    const reply = replyShown(turn);
+    if (reply?.trim()) {
+      const prose = el("div", "run-message runs-turn-reply");
+      fillMarkdown(prose, reply);
+      sec.append(prose);
+    } else if (turn.problem && !summed) {
+      sec.append(el("div", "hub-roster-error", turn.problem));
+    }
     const folded = foldRun(turn.entries);
     const live = isLive(turn);
     const tools = folded.items
@@ -1840,14 +1869,6 @@ export function runsView({
       sec.append(toolList);
     }
 
-    const reply = replyShown(turn);
-    if (reply?.trim()) {
-      const prose = el("div", "run-message runs-turn-reply");
-      fillMarkdown(prose, reply);
-      sec.append(prose);
-    } else if (turn.problem) {
-      sec.append(el("div", "hub-roster-error", turn.problem));
-    }
     return sec;
   }
 
