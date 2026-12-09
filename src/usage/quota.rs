@@ -1556,12 +1556,19 @@ pub(crate) fn parse_rfc3339_secs(input: &str) -> Option<u64> {
     {
         return None;
     }
-    let year: i64 = input.get(0..4)?.parse().ok()?;
-    let month: u32 = input.get(5..7)?.parse().ok()?;
-    let day: u32 = input.get(8..10)?.parse().ok()?;
-    let hour: u32 = input.get(11..13)?.parse().ok()?;
-    let minute: u32 = input.get(14..16)?.parse().ok()?;
-    let second: u32 = input.get(17..19)?.parse().ok()?;
+    let parse_digits = |slice: &str| -> Option<u32> {
+        slice
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| slice.parse().ok())
+            .flatten()
+    };
+    let year = i64::from(parse_digits(input.get(0..4)?)?);
+    let month = parse_digits(input.get(5..7)?)?;
+    let day = parse_digits(input.get(8..10)?)?;
+    let hour = parse_digits(input.get(11..13)?)?;
+    let minute = parse_digits(input.get(14..16)?)?;
+    let second = parse_digits(input.get(17..19)?)?;
     if bytes[13] != b':' || bytes[16] != b':' {
         return None;
     }
@@ -1591,12 +1598,12 @@ pub(crate) fn parse_rfc3339_secs(input: &str) -> Option<u64> {
             b'-' => -1,
             _ => return None,
         };
-        let off_h: i64 = rest.get(1..3)?.parse().ok()?;
-        let off_m: i64 = rest.get(4..6)?.parse().ok()?;
+        let off_h = parse_digits(rest.get(1..3)?)?;
+        let off_m = parse_digits(rest.get(4..6)?)?;
         if off_h > 23 || off_m > 59 {
             return None;
         }
-        sign * (off_h * 3600 + off_m * 60)
+        sign * (i64::from(off_h) * 3600 + i64::from(off_m) * 60)
     } else {
         return None;
     };

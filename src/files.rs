@@ -59,6 +59,16 @@ fn keep_unreadable(file: &Path, bytes: &[u8]) {
 
 /// Reads `file` as a `T` when its `version` is `version`, the one this build writes.
 pub(crate) fn load_versioned<T: DeserializeOwned>(file: &Path, version: u32) -> Stored<T> {
+    load_versioned_range(file, version, version)
+}
+
+/// Reads `file` as a `T` when its `version` is in `min_version..=max_version`, returning
+/// [`Stored::Newer`] above `max_version` and reading the file once.
+pub(crate) fn load_versioned_range<T: DeserializeOwned>(
+    file: &Path,
+    min_version: u32,
+    max_version: u32,
+) -> Stored<T> {
     let Ok(bytes) = fs::read(file) else {
         return Stored::Nothing;
     };
@@ -74,13 +84,13 @@ pub(crate) fn load_versioned<T: DeserializeOwned>(file: &Path, version: u32) -> 
         }
     };
     if let Some(stored) = peek_leading_version(&bytes)
-        && stored == version
+        && (min_version..=max_version).contains(&stored)
     {
         return parse(&bytes);
     }
     match version_of(&bytes) {
-        Ok(stored) if stored > version => Stored::Newer,
-        Ok(stored) if stored == version => parse(&bytes),
+        Ok(stored) if stored > max_version => Stored::Newer,
+        Ok(stored) if stored >= min_version => parse(&bytes),
         // An older version is replaced as intended: what it held is migrated or let go.
         Ok(_) => Stored::Nothing,
         Err(_) => {
@@ -232,10 +242,15 @@ fn replace(file: &Path, bytes: &[u8], sync: bool, new_mode: u32) -> io::Result<(
     let dir = file
         .parent()
         .ok_or_else(|| invalid("a file to write needs a directory"))?;
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
     let name = file
         .file_name()
         .ok_or_else(|| invalid("a file to write needs a name"))?;
-    let dir_created = !dir.exists();
+    let dir_created = dir != Path::new(".") && !dir.exists();
     if dir_created {
         fs::create_dir_all(dir)?;
     }
@@ -353,7 +368,9 @@ const LOCK_RETRY_MAX: Duration = Duration::from_millis(20);
 /// [`TryLockError::WouldBlock`] when the lock is still held after [`LOCK_WAIT`];
 /// [`TryLockError::Error`] when the file cannot be created, opened or locked.
 pub(crate) fn lock(path: &Path) -> std::result::Result<File, TryLockError> {
-    if let Some(dir) = path.parent() {
+    if let Some(dir) = path.parent()
+        && !dir.as_os_str().is_empty()
+    {
         fs::create_dir_all(dir).map_err(TryLockError::Error)?;
     }
     let file = File::options()

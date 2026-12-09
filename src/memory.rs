@@ -1069,17 +1069,18 @@ impl Memory {
         if again {
             let mut inner = self.lock();
             let calls = &mut inner.calls;
-            if calls.running.as_ref() != Some(&task) && !calls.queue.contains(&task) {
-                // No ending kept: the server could not be asked (a handshake found it unusable,
-                // and its queue was let go of), which its health says, else the ending is lost.
-                return Ok(match answered(calls) {
-                    Some(Ok(found)) => Reply::Ready(found),
-                    Some(Err(error)) => Reply::Failed { error },
-                    None => calls.health.reply().unwrap_or_else(|| Reply::Failed {
-                        error: LOST_ENDING.to_owned(),
-                    }),
-                });
+            if calls.running.as_ref() == Some(&task) || calls.queue.contains(&task) {
+                return Ok(Reply::Pending);
             }
+            // No ending kept: the server could not be asked (a handshake found it unusable,
+            // and its queue was let go of), which its health says, else the ending is lost.
+            return Ok(match answered(calls) {
+                Some(Ok(found)) => Reply::Ready(found),
+                Some(Err(error)) => Reply::Failed { error },
+                None => calls.health.reply().unwrap_or_else(|| Reply::Failed {
+                    error: LOST_ENDING.to_owned(),
+                }),
+            });
         }
         self.ask(task, answered)
     }

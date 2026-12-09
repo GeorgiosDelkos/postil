@@ -660,7 +660,9 @@ fn build_webview(
         .with_asynchronous_custom_protocol("postil".to_owned(), move |_webview, request, answer| {
             // The page's own files are static bytes, answered here (owner decision D1 in
             // docs/review-2026-11-23.md): a page reload is never queued behind a slow request.
-            if let Some(asset) = page_asset(request.uri().path()) {
+            if *request.method() == wry::http::Method::GET
+                && let Some(asset) = page_asset(request.uri().path())
+            {
                 answer.respond(asset);
                 return;
             }

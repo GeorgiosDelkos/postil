@@ -340,6 +340,7 @@ pub(crate) fn read(file: &Path) -> io::Result<Vec<LedgerRecord>> {
 pub(crate) struct ReadChunk {
     pub(crate) records: Vec<LedgerRecord>,
     pub(crate) parsed_offset: u64,
+    pub(crate) len: u64,
     pub(crate) modified: Option<std::time::SystemTime>,
     pub(crate) dev: u64,
     pub(crate) ino: u64,
@@ -366,8 +367,9 @@ pub(crate) fn read_chunk(
     let dev = meta.dev();
     let ino = meta.ino();
     let modified = meta.modified().ok();
+    let len = meta.len();
     if let Some((exp_dev, exp_ino)) = expected_id
-        && (dev != exp_dev || ino != exp_ino || meta.len() < offset)
+        && (dev != exp_dev || ino != exp_ino || len < offset)
     {
         return Ok(None);
     }
@@ -386,6 +388,7 @@ pub(crate) fn read_chunk(
     Ok(Some(ReadChunk {
         records: parse_records(&bytes[..complete_len]),
         parsed_offset,
+        len,
         modified,
         dev,
         ino,
@@ -460,7 +463,7 @@ pub(crate) fn aggregate<'a>(
     // A session's own records first, so a model row counts the session once, with its time,
     // before its subagents' and other models' slices of it add to that row.
     kept.sort_by_key(|record| record.secondary_model);
-    let mut model_runs: HashSet<(&str, &str, &str)> = HashSet::new();
+    let mut model_runs: HashSet<(&str, &str, &str, &str)> = HashSet::new();
     for record in kept {
         let count_session = !record.secondary_model;
         summary.add(record, count_session);
@@ -468,9 +471,17 @@ pub(crate) fn aggregate<'a>(
         let (agent_totals, models) = by_agent.entry(agent_name).or_default();
         agent_totals.add(record, count_session);
         // A model row's runs are the sessions that used the model: a session whose three
-        // subagents ran on its model is one run of it, not four.
+        // subagents ran on its model is one run of it, not four. Include `record.repo` for
+        // per-repository Postil run IDs (`R1`, `R2`, ...) so they never collide under
+        // `Scope::All`, while leaving globally unique `cli:` session IDs unscoped so subagents
+        // running in worktrees/subdirectories still deduplicate against their parent session.
         let model = record.model_label();
-        let first = model_runs.insert((agent_name, record.run_id.as_str(), model));
+        let repo_key = if record.run_id.starts_with("cli:") {
+            ""
+        } else {
+            record.repo.as_str()
+        };
+        let first = model_runs.insert((agent_name, repo_key, record.run_id.as_str(), model));
         models.entry(model).or_default().add(record, first);
     }
 

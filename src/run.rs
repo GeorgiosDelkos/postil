@@ -263,6 +263,10 @@ struct Slot {
     /// as busy, and the run stays live, holding the thread's lock, past a Stop or a close,
     /// until the start thread ends it. Making cannot be cut short.
     making: bool,
+    /// Whether `Runner::advance` is preparing the next review stage outside `self.slots()`:
+    /// keeps `Slot::busy()` true so `seal_if_idle`, `end_thread`, or concurrent turns cannot
+    /// race with the stage transition.
+    advancing: bool,
     /// [`Slots::launches`] at the slot's latest launch.
     used: u64,
     /// The review under way, while its stages run one after another; cleared when a stage
@@ -434,6 +438,7 @@ impl Slot {
             run: None,
             thread,
             making: false,
+            advancing: false,
             used: 0,
             chain: None,
         }
@@ -455,7 +460,7 @@ impl Slot {
     /// [`Runner::busy`]: a run under way, a review between two stages, or a worktree being
     /// made.
     fn busy(&self) -> bool {
-        if self.making {
+        if self.making || self.advancing {
             return true;
         }
         let Some(run) = &self.run else {
@@ -1243,7 +1248,15 @@ impl Runner {
             skill_task: None,
             place: Place::Open(Box::new(record)),
         };
-        self.launch(slots, new, |_| Ok(Content { notes, prompt }))
+        let of_owned = of.to_owned();
+        self.launch(slots, new, move |_| {
+            if let Some(next) = self.followed_by(&of_owned)? {
+                return Err(Error::BadRequest(format!(
+                    "{next} already follows {of_owned}: follow up {next}"
+                )));
+            }
+            Ok(Content { notes, prompt })
+        })
     }
 
     /// The latest turn of the thread that starts with run `first`, the run a note was sent in:
@@ -1338,7 +1351,8 @@ impl Runner {
                 "{next} already follows {of}: draft after {next}"
             )));
         }
-        let first = thread[0].state().header.id.clone();
+        let raw_first = thread[0].state().header.id.clone();
+        let first = self.thread_of_pipeline_run(&raw_first).unwrap_or(raw_first);
         let record = self.open_thread(&first)?;
         let evicted = record.state == State::Evicted;
         let slots = self.slots();
@@ -1494,7 +1508,7 @@ impl Runner {
             findings: Vec::new(),
             memory,
         };
-        self.start_stage(self.slots(), chain, Some(snapshots))
+        self.start_stage(chain, Some(snapshots), None)
     }
 
     /// Reads only the header of run `of` (line 1 of its log), avoiding full `.jsonl` entry
@@ -1590,12 +1604,13 @@ impl Runner {
     /// which the chain then carries to the stages after it.
     fn start_stage(
         self: &Arc<Self>,
-        slots: MutexGuard<'_, Slots>,
         chain: Chain,
         snapshots: Option<ReviewSnapshots>,
+        advancing: Option<(&str, &Arc<Run>)>,
     ) -> Result<()> {
-        // Refused here, before a run log is made; `launch` reads it again under the thread's
-        // lock.
+        // Prepare the thread check, diff prompt, and repo guidance outside `self.slots()` so
+        // disk I/O and LCS diffing never stall page requests or other live agents' callbacks.
+        // `launch` re-reads the thread under its lock.
         let record = self.open_thread(&chain.stage.of)?;
         let reviewer = chain.reviewers[chain.stage.reviewer - 1].clone();
         let (base_text, access, role) = if chain.stage.judges() {
@@ -1638,6 +1653,21 @@ impl Runner {
             stage_read_only: false,
             skill_task: Some((SkillTask::Review, access)),
         };
+        let mut slots = self.slots();
+        if let Some((thread, ended)) = advancing {
+            let closed = slots.closed;
+            if let Some(slot) = slots.by_thread.get_mut(thread) {
+                slot.advancing = false;
+                if closed {
+                    return Err(Error::Closing("the project"));
+                }
+                if !slot.run.as_ref().is_some_and(|run| Arc::ptr_eq(run, ended)) {
+                    return Ok(());
+                }
+            } else {
+                return Ok(());
+            }
+        }
         self.launch(slots, new, |_| Ok(content))
     }
 
@@ -1647,19 +1677,41 @@ impl Runner {
     /// process but never joins its threads, and the reader holds none of the agent's locks
     /// while it delivers an event.
     fn advance(self: &Arc<Self>, thread: &str, ended: &Arc<Run>) {
-        let mut slots = self.slots();
-        // A stop, the thread's end, or another review meanwhile took the chain, or replaced
-        // its run.
-        let Some(slot) = slots.by_thread.get_mut(thread) else {
-            return;
-        };
-        if !slot.run.as_ref().is_some_and(|run| Arc::ptr_eq(run, ended)) {
-            return;
+        struct ClearAdvancing<'a> {
+            runner: &'a Runner,
+            thread: &'a str,
         }
-        let Some(chain) = slot.chain.take() else {
-            return;
+        impl Drop for ClearAdvancing<'_> {
+            fn drop(&mut self) {
+                if let Some(slot) = self.runner.slots().by_thread.get_mut(self.thread) {
+                    slot.advancing = false;
+                }
+            }
+        }
+        let chain = {
+            let mut slots = self.slots();
+            // A stop, the thread's end, or another review meanwhile took the chain, or replaced
+            // its run.
+            let Some(slot) = slots.by_thread.get_mut(thread) else {
+                return;
+            };
+            if !slot.run.as_ref().is_some_and(|run| Arc::ptr_eq(run, ended)) {
+                return;
+            }
+            let Some(chain) = slot.chain.take() else {
+                return;
+            };
+            slot.advancing = true;
+            chain
         };
-        if let Err(error) = self.start_stage(slots, chain, None) {
+        let _guard = ClearAdvancing {
+            runner: self,
+            thread,
+        };
+        if let Err(error) = self.start_stage(chain, None, Some((thread, ended))) {
+            if matches!(error, Error::Closing(_)) {
+                return;
+            }
             // The chain went with the stage that could not start, so the review ends, and the
             // stage that ended says why.
             ended.state().problem.get_or_insert(format!(
@@ -2413,7 +2465,7 @@ impl Runner {
                 error
             }
         })
-        .and_then(|()| thread::free(&self.repo, home, &thread))
+        .and_then(|()| thread::free_checked(&self.repo, home, &thread))
         .map(|trashed| {
             if let Some(trashed) = trashed {
                 trashed.delete_later();
@@ -2646,7 +2698,11 @@ impl Runner {
             if kept {
                 continue;
             }
-            fs::remove_file(&file).map_err(|source| Error::WriteRun { path: file, source })?;
+            match fs::remove_file(&file) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => return Err(Error::WriteRun { path: file, source }),
+            }
             deleted.push(id);
         }
         {
@@ -2819,8 +2875,10 @@ impl Runner {
             }
         }
         // The agents are gone first, so nothing they report lands after the end. `closed`
-        // drops their events anyway.
+        // drops their events anyway. Stop pipelines before the synchronous git cleanup loop so
+        // an in-flight `TurnEnded` callback cannot advance a pipeline while closing.
         drop(released);
+        self.stop_all_pipelines();
         for (run, thread) in runs {
             // An analysis merging its reply ends the run itself, as a forced Stop leaves it,
             // and ends its thread then.
@@ -2836,7 +2894,6 @@ impl Runner {
             }
             self.end_analysis_thread(&run, &thread);
         }
-        self.stop_all_pipelines();
     }
 
     fn slots(&self) -> MutexGuard<'_, Slots> {
@@ -3167,24 +3224,27 @@ impl Runner {
         if block.is_empty() {
             return;
         }
-        let mut slots = self.slots();
-        if slots.let_go(id, pending.generation) {
-            return;
-        }
-        let Some(chain) = slots
-            .by_thread
-            .get_mut(id)
-            .and_then(|slot| slot.chain.as_mut())
-        else {
-            return;
+        let work = {
+            let mut slots = self.slots();
+            if slots.let_go(id, pending.generation) {
+                return;
+            }
+            let Some(chain) = slots
+                .by_thread
+                .get_mut(id)
+                .and_then(|slot| slot.chain.as_mut())
+            else {
+                return;
+            };
+            // Only the first stage recalls (`Runner::review`), and the first of a chain proposes.
+            debug_assert!(
+                !chain.stage.judges(),
+                "a review's memories are recalled for its first stage, which proposes"
+            );
+            chain.work.memories = block;
+            chain.work.clone()
         };
-        // Only the first stage recalls (`Runner::review`), and the first of a chain proposes.
-        debug_assert!(
-            !chain.stage.judges(),
-            "a review's memories are recalled for its first stage, which proposes"
-        );
-        chain.work.memories = block;
-        let base = review::propose_prompt(&chain.work);
+        let base = review::propose_prompt(&work);
         let guidance = standards::RepoGuidance::discover(self.repo.root());
         let with_standards =
             standards::attach_to_prompt(&base, standards::Role::ReviewPropose, &guidance);
@@ -3631,7 +3691,10 @@ fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: Event) {
         #[cfg(test)]
         runner.pass_next_stage_gate();
         runner.advance(id, &ended);
-    } else if ends_turn && let Some(ended) = &run {
+    } else if ends_turn
+        && let Some(ended) = &run
+        && !runner.slots().closed
+    {
         runner.advance_pipeline(id, ended, ended_well && !edited);
     }
 }

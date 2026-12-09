@@ -156,9 +156,19 @@ fn rules_file(root: &Path) -> Option<std::path::PathBuf> {
     (!in_git && std::fs::metadata(&real).is_ok_and(|meta| meta.is_file())).then_some(real)
 }
 
-/// `O_NONBLOCK` and `O_NOFOLLOW` of macOS's `<sys/fcntl.h>`.
+/// `O_NONBLOCK` and `O_NOFOLLOW` from the platform's `<fcntl.h>`.
+#[cfg(target_os = "macos")]
 const O_NONBLOCK: i32 = 0x0004;
+#[cfg(target_os = "macos")]
 const O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const O_NONBLOCK: i32 = 0x0800;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const O_NOFOLLOW: i32 = 0x10000;
+#[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
+const O_NONBLOCK: i32 = 0x0800;
+#[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
+const O_NOFOLLOW: i32 = 0x20000;
 
 /// Reads at most [`MAX_CUSTOM_RULES_BYTES`] + 1 bytes from `.postil/rules.md` and caps the
 /// content to [`MAX_CUSTOM_RULES_BYTES`] on a UTF-8 char boundary, so an oversized file is never

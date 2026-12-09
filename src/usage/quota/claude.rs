@@ -170,7 +170,7 @@ impl std::fmt::Debug for ClaudeTokenRefresh {
 pub(super) fn probe_claude() -> QuotaReport {
     let mut creds = match read_claude_credentials() {
         Ok(Some(mut creds)) => {
-            take_up_unsaved_sign_in(&mut lock(unsaved_sign_in()), &mut creds, |creds| {
+            take_up_unsaved_sign_in_unlocked(unsaved_sign_in(), &mut creds, |creds| {
                 persist_claude_credentials(creds).is_ok()
             });
             creds
@@ -438,16 +438,28 @@ fn refresh_claude_credentials(creds: &mut ClaudeCredentials) -> Result<(), Refre
                     "Could not refresh Claude session (unreadable OAuth reply)".to_owned(),
                 )
             })?;
-            let mut unsaved = lock(unsaved_sign_in());
-            let replaced = stored_token(unsaved.as_ref(), creds);
+            let replaced = {
+                let unsaved = lock(unsaved_sign_in());
+                stored_token(unsaved.as_ref(), creds)
+            };
             apply_claude_refresh(creds, &refreshed);
             // Written back so Claude Code and later probes share the rotated refresh token. The
             // old one is spent: when the write fails, the new sign-in is kept here until it is
-            // saved, or the next probe would refresh with a token the server has revoked.
-            *unsaved = persist_claude_credentials(creds)
-                .is_err()
-                .then(|| replaced.map(|replaced| (replaced, creds.clone())))
-                .flatten();
+            // saved, or the next probe would refresh with a token the server has revoked. Run
+            // the potentially blocking Keychain subprocess outside `unsaved_sign_in()`.
+            let persisted = persist_claude_credentials(creds).is_ok();
+            let mut unsaved = lock(unsaved_sign_in());
+            if persisted {
+                if let Some(ref replaced) = replaced
+                    && unsaved
+                        .as_ref()
+                        .is_some_and(|(stored, _)| stored == replaced)
+                {
+                    *unsaved = None;
+                }
+            } else if let Some(replaced) = replaced {
+                *unsaved = Some((replaced, creds.clone()));
+            }
             Ok(())
         }
         400 | 401 | 403 => {
@@ -582,6 +594,46 @@ fn stored_token(
 /// `save` says whether it was saved. A store holding anything else (a new login, or Claude
 /// Code's own refresh) is newer, and the unsaved sign-in is let go. Returns whether `creds`
 /// were replaced.
+/// Applies any matching unsaved sign-in to `creds` and persists it without holding `mutex`
+/// across the potentially blocking Keychain subprocess. Clears stale unsaved entries when the
+/// credential store already holds a newer token.
+fn take_up_unsaved_sign_in_unlocked(
+    mutex: &Mutex<Option<(String, ClaudeCredentials)>>,
+    creds: &mut ClaudeCredentials,
+    save: impl FnOnce(&ClaudeCredentials) -> bool,
+) -> bool {
+    let matching = {
+        let mut unsaved = lock(mutex);
+        match unsaved.as_ref() {
+            Some((replaced, refreshed))
+                if creds.refresh_token.as_deref() == Some(replaced.as_str()) =>
+            {
+                Some((replaced.clone(), refreshed.clone()))
+            }
+            Some(_) => {
+                *unsaved = None;
+                None
+            }
+            None => None,
+        }
+    };
+    let Some((replaced, refreshed)) = matching else {
+        return false;
+    };
+    *creds = refreshed;
+    if save(creds) {
+        let mut unsaved = lock(mutex);
+        if unsaved
+            .as_ref()
+            .is_some_and(|(stored, _)| stored == &replaced)
+        {
+            *unsaved = None;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
 fn take_up_unsaved_sign_in(
     unsaved: &mut Option<(String, ClaudeCredentials)>,
     creds: &mut ClaudeCredentials,
