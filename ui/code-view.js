@@ -88,6 +88,8 @@ export function codeView({
     return (await openFileFor(path, { onlyFound: false })) === "shown";
   }
 
+  let openSeq = 0;
+
   // As `openFile`, saying why a file was not shown: "held" (a draft note keeps the pane),
   // "superseded" (a newer open overtook this one), "failed" (the read got no answer, which a
   // toast says), or, with `onlyFound`, "missing" (the file cannot be read, and the open file
@@ -102,6 +104,7 @@ export function codeView({
     if (beforeOpen() === false) return "held";
     const hadComposer = state.composer !== null;
     const before = state.wanted;
+    const seq = ++openSeq;
     state.composer = null;
     state.wanted = path;
     let reply;
@@ -110,12 +113,12 @@ export function codeView({
     } catch (error) {
       // A read that never got an answer: the open file stays as it was, and the empty
       // composer that was let go of is drawn away.
-      if (state.wanted === path) state.wanted = before;
+      if (seq === openSeq && state.wanted === path) state.wanted = before;
       if (hadComposer) renderCode({ force: true });
       showToast(`Cannot open ${path}: ${error?.message ?? error}`);
       return "failed";
     }
-    if (state.wanted !== path) return "superseded";
+    if (seq !== openSeq || state.wanted !== path) return "superseded";
     // A note begun on the open file while this one was read holds the pane, as one begun
     // before: drawn over this file, it would be saved on it, at the other's lines.
     if (state.composer) {
@@ -213,13 +216,17 @@ export function codeView({
     codeEl.addEventListener(type, release, { passive: true });
   }
 
+  let anchorSeq = 0;
+
   // Opens the file of the map's code reference `anchor` (diagram.js), with its lines a third
   // of the way down and tinted, or at the top for a whole file. A folder has no file: the
   // caller shows it in the file list.
   async function showAnchor(anchor) {
+    const seq = ++anchorSeq;
     const lines = anchor.target === "lines" ? anchor.lines : null;
-    mapped = lines && { path: anchor.path, start: lines.start - 1, end: lines.end - 1 };
     if (state.file?.path !== anchor.path && !(await openFile(anchor.path))) return;
+    if (seq !== anchorSeq) return;
+    mapped = lines && { path: anchor.path, start: lines.start - 1, end: lines.end - 1 };
     held = lines && lines.start - 1;
     redecorateRows();
     const top = lines ? lineTop(lines.start - 1) - codeEl.clientHeight / 3 : 0;
@@ -580,6 +587,10 @@ export function codeView({
     (event) => {
       // A refresh while dragging can drop the selection (the file shrank below it).
       if (!dragging || !state.selection) return;
+      if ((event.buttons & 1) === 0) {
+        dragging = false;
+        return;
+      }
       const line = lineOfEvent(event);
       if (line === null || line === state.selection.head) return;
       const prevHead = state.selection.head;
@@ -661,6 +672,11 @@ export function codeView({
 
   document.addEventListener("selectionchange", () => {
     if (textDrag) textDrag.lines = currentDragLines(textDrag.lines);
+  });
+
+  window.addEventListener("blur", () => {
+    dragging = false;
+    textDrag = null;
   });
 
   window.addEventListener("mouseup", (event) => {

@@ -145,6 +145,7 @@ const files = fileList({
         showToast("No uncommitted working-tree diff against HEAD.");
         return;
       }
+      tray.closeSend();
       showCode();
       changes.showRawDiff("Working tree changes", data.diff);
     } catch (error) {
@@ -1756,7 +1757,7 @@ function guardDraft(action, { views = true } = {}) {
     hideHub();
     hideRuns();
     hideReviews();
-    welcome.hide();
+    welcome.hide({ keepQuestion: true });
     showCode();
     changes.holdDraft(action);
     return true;
@@ -1847,13 +1848,13 @@ async function refresh() {
     : false;
   if (repo) showRepo(repo);
   applyNotes(notes);
-  const countsChanged = !sameCounts(prevCounts, state.noteCountByPath);
   if (file) {
     code.showFile(path, file, { keepView: true });
     // Read again, the file may have moved its lines: matches found in the old text would
     // jump to the wrong lines, or past the end.
     if (codeFindBar && !codeFindBar.hidden) computeCodeFindMatches({ keep: true });
   } else indexNotes();
+  const countsChanged = !sameCounts(prevCounts, state.noteCountByPath);
   tray.render();
   // The Runs view lists each thread's notes, with their text and state.
   drawViews();
@@ -2363,7 +2364,10 @@ async function start() {
       return null;
     }),
   ]);
-  if (notes) applyNotes(notes);
+  if (notes) {
+    applyNotes(notes);
+    indexNotes();
+  }
   files.render();
   tray.render();
   updateReviewsBadge();

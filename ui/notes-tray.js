@@ -57,7 +57,11 @@ export function notesTray({
     // A ticked note deleted, or gone in a refresh, during the send step is no longer in it:
     // the count and the prompt shown say what Send would send.
     if (state.send) {
-      const known = new Set(state.notes.map((note) => note.id));
+      const known = new Set(
+        state.notes
+          .filter((note) => !isResolved(note) && !isAsk(note))
+          .map((note) => note.id),
+      );
       const gone = [...state.send.ticked].filter((id) => !known.has(id));
       for (const id of gone) state.send.ticked.delete(id);
       if (gone.length) showPrompt();

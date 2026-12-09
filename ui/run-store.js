@@ -443,7 +443,10 @@ export function runStore({ render, onChange, onLoaded, onError }) {
       const state = record?.pullRequest?.state;
       if (!state || state === "merged") continue;
       post("api/thread/pr/state", { thread: id }).then(
-        () => forgetThread(id),
+        () => {
+          forgetThread(id);
+          render();
+        },
         // A failure shows in the thread as `pullRequestWork`; nothing more to say here.
         () => {},
       );

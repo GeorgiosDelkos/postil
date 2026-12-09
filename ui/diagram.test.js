@@ -347,6 +347,7 @@ test("a layout is kept per diagram and run, and each call gives that call's node
 
   layoutDiagram({ ...after, run: "R2" }, counting, cache);
   assert.equal(layouts, 2, "a new run is laid out");
+  assert.equal(cache.size, 1, "a new run replaces the prior run's cached layout");
 });
 
 test("an update under the same run lays the diagram out again when its shape changed", () => {

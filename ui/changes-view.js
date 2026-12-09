@@ -717,7 +717,7 @@ export function changesView({
   }
 
   function appendSplitLines(block, file, lines, marks, limit) {
-    const pairs = intralinePairs(lines, limit);
+    const pairs = intralinePairs(lines, lines.length);
     let consumed = 0;
     let i = 0;
     while (i < lines.length && consumed < limit) {

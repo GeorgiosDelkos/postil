@@ -299,6 +299,39 @@ export function modelReports({ onChange, onError }) {
   let models = {};
   // Counts requests, so the reply of one that a newer request replaced is dropped.
   let generation = 0;
+  let failedRetries = 0;
+  let pending = null;
+  const MAX_FAILED_RETRIES = 6;
+  const hasDoc = typeof document !== "undefined";
+
+  function clearPending() {
+    clearTimeout(timer);
+    timer = null;
+    pending = null;
+  }
+
+  function schedule(body, id, delay) {
+    clearTimeout(timer);
+    if (hasDoc && document.hidden) {
+      pending = { body, id };
+      timer = null;
+      return;
+    }
+    pending = null;
+    timer = setTimeout(() => {
+      timer = null;
+      void poll(body, id);
+    }, delay);
+  }
+
+  if (hasDoc) {
+    document.addEventListener?.("visibilitychange", () => {
+      if (document.hidden || !pending) return;
+      const { body, id } = pending;
+      pending = null;
+      if (id === generation) void poll(body, id);
+    });
+  }
 
   async function poll(body, id) {
     try {
@@ -307,8 +340,14 @@ export function modelReports({ onChange, onError }) {
       const changed = JSON.stringify(reply.models) !== JSON.stringify(models);
       models = reply.models;
       const failed = Object.values(models).some((report) => report.status === "failed");
-      if (reply.loading) timer = setTimeout(() => poll(body, id), SCAN_POLL_MS);
-      else if (failed) timer = setTimeout(() => poll(body, id), FAILED_POLL_MS);
+      if (reply.loading) {
+        failedRetries = 0;
+        schedule(body, id, SCAN_POLL_MS);
+      } else if (failed && failedRetries < MAX_FAILED_RETRIES) {
+        const delay = FAILED_POLL_MS * Math.min(1 << failedRetries, 12);
+        failedRetries += 1;
+        schedule(body, id, delay);
+      }
       if (changed) onChange(models);
     } catch (error) {
       if (id !== generation) return;
@@ -329,15 +368,17 @@ export function modelReports({ onChange, onError }) {
       if (body === asked) return;
       asked = body;
       generation += 1;
-      clearTimeout(timer);
-      if (agents.length > 0) poll(body, generation);
+      failedRetries = 0;
+      clearPending();
+      if (agents.length > 0) void poll(body, generation);
     },
     // Forgets what was asked and stops asking, so the next request asks again: after a
     // rescan, or when the dialog closes.
     reset() {
       asked = null;
       generation += 1;
-      clearTimeout(timer);
+      failedRetries = 0;
+      clearPending();
     },
   };
 }
