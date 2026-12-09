@@ -1,4 +1,4 @@
-// Pure state, filtering, summary, and pane-layout rules for the dedicated Runs main view.
+// Pure state, filtering and summary rules for the Runs view and the rail's inbox.
 // Kept free of DOM globals so `node --test ui/runs-overview.test.js` runs them directly.
 
 import { MAX_LIVE } from "./run-store.js";
@@ -13,44 +13,12 @@ import {
 } from "./run.js";
 import { latestOfThreads, reportOf } from "./status.js";
 
-export const RUNS_PANE_DEFAULTS = { list: 348 };
-export const RUNS_PANE_LIMITS = { list: [260, 520] };
-export const RUNS_DETAIL_MIN = 420;
-const RUNS_DIVIDER_WIDTH = 10;
-
 // Cap eager historical fetches to stay safely below `runStore`'s `MAX_OTHERS` (40) LRU limit.
 export const MAX_OVERVIEW_RUNS = 36;
 
 // How far back the overview follows one thread's follow-ups to find its first run.
 // Arbitrary: past any thread an engineer follows by hand.
 const MAX_CHAIN_STEPS = 64;
-
-const clamp = (value, [min, max]) => Math.min(Math.max(value, min), max);
-
-export function fitRunsPanes(layout, totalWidth) {
-  const raw = Number.isFinite(layout?.list) ? layout.list : RUNS_PANE_DEFAULTS.list;
-  let list = clamp(raw, RUNS_PANE_LIMITS.list);
-  const maxList = Math.max(
-    RUNS_PANE_LIMITS.list[0],
-    totalWidth - RUNS_DIVIDER_WIDTH - RUNS_DETAIL_MIN,
-  );
-  list = Math.min(list, maxList);
-  return { list: Math.round(list) };
-}
-
-export function dragRunsPane(layout, localX, totalWidth) {
-  const fitted = fitRunsPanes({ list: localX - RUNS_DIVIDER_WIDTH / 2 }, totalWidth);
-  return { ...layout, list: fitted.list };
-}
-
-export function stepRunsPane(layout, delta, totalWidth) {
-  const current = fitRunsPanes(layout, totalWidth).list;
-  return fitRunsPanes({ list: current + delta }, totalWidth);
-}
-
-export function resetRunsPane() {
-  return { ...RUNS_PANE_DEFAULTS };
-}
 
 export function isPipelineActive(pipeline) {
   return pipeline?.status === "running" || pipeline?.status === "awaitingGate";

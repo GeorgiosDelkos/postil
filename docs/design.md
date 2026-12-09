@@ -257,7 +257,7 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `src/acp.rs` | The ACP client: starting an agent, opening a session, sending prompts and passing on what it reports, over `wire.rs` and `connection.rs`. |
 | `src/testing.rs` | Test helpers: temporary folders and named pipes. |
 | `ui/hub.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), and the repositories, the ranked queue and the inspector with its lane picker. |
-| `ui/runs-overview.js`, `ui/runs-view.js`, `ui/plan-gate.js` | The Runs view: its rules (tested with `node --test`), its two panes, and the pipelines store it and the Reviews view share. |
+| `ui/runs-overview.js`, `ui/runs-view.js`, `ui/plan-gate.js` | The Runs view: its rules (tested with `node --test`), its one pane (the filters the rail's inbox follows as the list, and the detail of what it selected), and the pipelines store it and the Reviews view share. |
 | `ui/reviews-overview.js`, `ui/reviews-view.js` | The Reviews view: its rules (tested with `node --test`), and its two panes, the second of which submits a pull request review. |
 | `ui/run-store.js`, `ui/run-tab.js`, `ui/run-dialog.js` | Reading the runs and following the live ones; the tray's Run tab; a run's dialog. |
 | `ui/inbox.js` | The rail's inbox: the runs and pipelines as Needs you, Working and Done, and its summary under the file list. |
@@ -1038,7 +1038,7 @@ Three things end a thread, each one of the engineer's clicks:
   navigates away. Not supported: a fork (pushing to one remote and opening the pull request
   on another); with several remotes and no default set, gh refuses rather than guessing.
 - **A pull request's later actions** (built, `src/run/pull.rs`). Once a thread has an open
-  pull request, its row in the Runs view offers these, each refused (400) while other pull
+  pull request, its detail in the Runs view offers these, each refused (400) while other pull
   request work on the thread is under way, and for a pull request that is not open:
   - **Push** sends the commits made since the last push to the pull request's head branch,
     under the thread's lock, as Open does. It refuses a branch outside `postil/`, and a head

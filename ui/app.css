@@ -650,6 +650,12 @@ body:is(.hub-mode, .runs-mode, .reviews-mode) .inbox-summary {
   color: var(--text-soft);
 }
 
+/* The row Runs shows. */
+.inbox-row.selected {
+  background: var(--card);
+  border-color: var(--border-strong);
+}
+
 .inbox-mark {
   width: 28px;
   height: 28px;
@@ -9187,9 +9193,11 @@ body.reviews-mode > .divider {
   flex-direction: column;
 }
 
+/* Runs is one pane (Dusk): the filters, which the rail's inbox follows as the list, then what
+   the inbox selected. */
 .runs-shell {
   display: grid;
-  grid-template-columns: var(--runs-list-width, 348px) var(--gap) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   height: 100%;
   min-height: 0;
 }
@@ -9263,9 +9271,17 @@ body.reviews-mode > .divider {
 }
 
 .runs-filter-bar {
+  flex: none;
   display: flex;
-  flex-direction: column;
+  align-items: center;
   gap: 8px;
+  padding: 14px var(--pane-pad) 6px;
+}
+
+/* Inside a card with a filter bar of its own (Reviews), the bar stacks and keeps its rule. */
+.reviews-list-pane .runs-filter-bar {
+  flex-direction: column;
+  align-items: stretch;
   padding: 8px var(--pane-pad);
   border-bottom: 1px solid var(--border);
 }
@@ -9274,6 +9290,8 @@ body.reviews-mode > .divider {
    below starts at the same height in every pane width. The scrollbar stays, thin, so tabs
    past the edge can be reached with a mouse that has no sideways scroll. */
 .runs-filter-tabs {
+  flex: 1;
+  min-width: 0;
   display: flex;
   gap: 4px;
   overflow-x: auto;
@@ -9309,7 +9327,30 @@ body.reviews-mode > .divider {
 }
 
 .runs-search {
+  flex: none;
+  width: 240px;
+}
+
+.reviews-list-pane .runs-search {
   width: 100%;
+}
+
+.runs-filter-count {
+  margin-left: 6px;
+  color: var(--text-muted);
+}
+
+.runs-filter-count:empty {
+  display: none;
+}
+
+.runs-filter-btn.tone-attention {
+  background: var(--note-wash);
+  color: var(--attention);
+}
+
+.runs-filter-btn.tone-attention .runs-filter-count {
+  color: inherit;
 }
 
 .runs-list-body {
@@ -9474,7 +9515,9 @@ body.reviews-mode > .divider {
 
 .runs-empty-actions {
   display: flex;
+  justify-content: center;
   gap: 8px;
+  margin-top: 12px;
 }
 
 .runs-detail-header {

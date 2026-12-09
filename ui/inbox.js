@@ -14,10 +14,11 @@ export const DONE_SHOWN = 6;
  * Sorts `pipelines` and `threads` (runs-overview.js, `collectRunThreads`) into the inbox's
  * three groups. Returns `{ needsYou, working, done }`, each a list of
  * `{ kind: "pipeline" | "run", id, title, sub, tone }`, in the order given. `done` holds the
- * newest `DONE_SHOWN` of both kinds; `doneCount` is how many there were. A run that could not
- * be read is listed under Done with why.
+ * newest `DONE_SHOWN` of both kinds, or all of them with `everything` (in Runs, where the
+ * inbox is the list); `doneCount` is how many there were. A run that could not be read is
+ * listed under Done with why.
  */
-export function groupInbox({ pipelines = [], threads = [] }) {
+export function groupInbox({ pipelines = [], threads = [], everything = false }) {
   const needsYou = [];
   const working = [];
   const done = [];
@@ -62,7 +63,8 @@ export function groupInbox({ pipelines = [], threads = [] }) {
   }
   // A pipeline's id is its first run's, and run ids count up, so the higher one started later.
   done.sort((a, b) => runNumber(b.id) - runNumber(a.id));
-  return { needsYou, working, done: done.slice(0, DONE_SHOWN), doneCount: done.length };
+  const shown = everything ? done : done.slice(0, DONE_SHOWN);
+  return { needsYou, working, done: shown, doneCount: done.length };
 }
 
 // The number in a run id (`R12` is 12); 0 for any other id, which then keeps its place.
@@ -89,8 +91,9 @@ export function inboxSummary({ needsYou, working }) {
 
 /**
  * Draws the inbox in `listEl` and its summary in `summaryEl`. `data()` gives
- * `{ pipelines, threads }`; `open({ kind, id })` opens one in Runs; `showInbox()` shows the
- * inbox in place of the file list. Returns `{ render }`.
+ * `{ pipelines, threads, selected, everything }`: `selected` the `{ kind, id }` Runs shows,
+ * `everything` true while Runs shows, which filters what is given. `open({ kind, id })` opens
+ * one in Runs; `showInbox()` shows the inbox in place of the file list. Returns `{ render }`.
  */
 export function inboxView({ listEl, summaryEl, data, open, showInbox }) {
   let lastDigest = null;
@@ -100,8 +103,10 @@ export function inboxView({ listEl, summaryEl, data, open, showInbox }) {
     (listEl.querySelector(".inbox-row") ?? listEl).focus();
   });
 
-  function row(item) {
-    const btn = el("button", `inbox-row tone-${item.tone}`);
+  function row(item, selected) {
+    const isSelected = selected?.kind === item.kind && selected?.id === item.id;
+    const btn = el("button", `inbox-row tone-${item.tone}${isSelected ? " selected" : ""}`);
+    if (isSelected) btn.setAttribute("aria-current", "true");
     btn.type = "button";
     btn.dataset.kind = item.kind;
     btn.dataset.id = item.id;
@@ -116,24 +121,29 @@ export function inboxView({ listEl, summaryEl, data, open, showInbox }) {
     return btn;
   }
 
-  function group(name, items, tone, count = items.length) {
+  function group(name, items, selected, tone, count = items.length) {
     const head = el("div", `inbox-group${tone ? ` tone-${tone}` : ""}`);
     head.append(el("span", "", name), el("span", "", String(count)));
-    return [head, ...items.map(row)];
+    return [head, ...items.map((item) => row(item, selected))];
   }
 
   function render() {
-    const groups = groupInbox(data());
-    const digest = JSON.stringify(groups);
+    const given = data();
+    const groups = groupInbox(given);
+    const { selected = null, everything = false } = given;
+    const digest = JSON.stringify([groups, selected, everything]);
     if (digest === lastDigest) return;
     lastDigest = digest;
     const { needsYou, working, done, doneCount } = groups;
     const nodes = [];
-    if (needsYou.length) nodes.push(...group("Needs you", needsYou, "attention"));
-    if (working.length) nodes.push(...group("Working", working));
-    if (done.length) nodes.push(...group("Done", done, null, doneCount));
+    if (needsYou.length) nodes.push(...group("Needs you", needsYou, selected, "attention"));
+    if (working.length) nodes.push(...group("Working", working, selected));
+    if (done.length) nodes.push(...group("Done", done, selected, null, doneCount));
     if (!nodes.length) {
-      nodes.push(el("div", "inbox-empty", "No runs yet. Write a note and send it to an agent."));
+      const text = everything
+        ? "Nothing matches this filter."
+        : "No runs yet. Write a note and send it to an agent.";
+      nodes.push(el("div", "inbox-empty", text));
     }
     listEl.replaceChildren(...nodes);
     const summary = inboxSummary(groups);

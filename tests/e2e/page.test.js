@@ -157,7 +157,7 @@ test("Stop in the Runs view keeps the focus when the detail is drawn again", asy
   await startRun(page, api, [note]);
   await page.locator("#toggle-runs").click();
   const view = page.locator("#runs-view");
-  await view.locator('[data-focus-key^="card:run:"]').first().click();
+  await page.locator('#inbox .inbox-row[data-kind="run"]').first().click();
   await view.getByRole("button", { name: "Stop", exact: true }).focus();
   await page.evaluate(() => {
     window.drawnTitle = document.querySelector("#runs-view .runs-detail-title-group");
@@ -178,7 +178,7 @@ test("the Runs view's detail has the follow-up box on top, then the summary, act
   await startRun(page, api, [await addNote(api, "Rename two.")]);
   await page.locator("#toggle-runs").click();
   const view = page.locator("#runs-view");
-  await view.locator('[data-focus-key^="card:run:"]').first().click();
+  await page.locator('#inbox .inbox-row[data-kind="run"]').first().click();
   await view.getByRole("button", { name: "Stop", exact: true }).click();
   await page.locator("#run-header .stop").waitFor({ state: "detached" });
 
@@ -216,7 +216,7 @@ test("a question's field in the Runs view keeps the focus when the detail is dra
   await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
   await page.locator("#toggle-runs").click();
   const view = page.locator("#runs-view");
-  await view.locator('[data-focus-key^="card:run:"]').first().click();
+  await page.locator('#inbox .inbox-row[data-kind="run"]').first().click();
   const why = view.locator("form.question").getByLabel("Why");
   await why.fill("it is");
   await page.evaluate(() => {
@@ -277,7 +277,7 @@ test("a stage's run that cannot be read opens as why, not as the run shown befor
   await page.evaluate(() => window.postil.runChanged());
   await page.locator("#toggle-runs").click();
   const view = page.locator("#runs-view");
-  await view.locator('[data-focus-key="card:pipeline:R78"]').click();
+  await page.locator('#inbox .inbox-row[data-kind="pipeline"][data-id="R78"]').click();
   await view.locator(".runs-stage-card", { hasText: "R77" }).click();
   await detail.getByText("no run R77").waitFor();
   assert.equal(await detail.locator("#run-detail-title").textContent(), "R77");
@@ -4233,7 +4233,7 @@ test("an inbox row opens its run in Runs", async (t) => {
   await row.click();
   await page.locator("#runs-view").waitFor();
   assert.equal(await page.locator("#toggle-runs").getAttribute("aria-pressed"), "true");
-  await page.locator(`#runs-view [data-focus-key="card:run:${id}"].selected`).waitFor();
+  await page.locator(`#inbox .inbox-row[data-id="${id}"].selected`).waitFor();
 });
 
 test("a long branch is cut before the project name in the rail's pill", async (t) => {
@@ -4786,7 +4786,7 @@ test("a follow-up typed on a pipeline outlives its thread being read again, and 
   });
   await page.locator("#toggle-runs").click();
   const view = page.locator("#runs-view");
-  await view.getByText("Tidy the slot lock").first().click();
+  await page.locator("#inbox .inbox-row", { hasText: "Tidy the slot lock" }).click();
   const box = view.locator(".runs-followup-input");
   await box.fill("Also rename the guard.");
 
@@ -4825,7 +4825,7 @@ test("a Plan Gate approved with instructions sends them, and its box no longer h
   });
   await page.locator("#toggle-runs").click();
   const view = page.locator("#runs-view");
-  await view.getByText("Split the slot lock").first().click();
+  await page.locator("#inbox .inbox-row", { hasText: "Split the slot lock" }).click();
   const extra = view.locator('[data-focus-key="gate-extra:R-gate"]');
   await extra.fill("Keep the old lock for reads.");
 
