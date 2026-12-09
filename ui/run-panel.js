@@ -88,6 +88,8 @@ export function runPanel({
     stop: tab.stop,
     keydown,
     byId: store.byId,
+    // A run the engineer chose to see: read again if the cache let it go.
+    want: store.want,
     knownViews: store.knownViews,
     startReview: store.startReview,
     answerQuestion: store.answerQuestion,
@@ -124,6 +126,7 @@ export function runPanel({
     thread: store.thread,
     endThread: store.endThread,
     openPullRequest: store.openPullRequest,
+    refreshThread: store.refreshThread,
     answer: store.answer,
     post: store.post,
     onRender: (listener) => {

@@ -1,0 +1,21 @@
+# cargo-mutants settings, read by a local run and by .github/workflows/mutants.yml.
+#
+# Each pattern below names mutants no test that cargo-mutants runs can catch, so a run that
+# reported them would only repeat what is known. They are matched against the mutant's name as
+# `cargo mutants --list` prints it, file included.
+exclude_re = [
+    # The window, its event loop and the check for a screen: only the real window reaches
+    # them, in tests/window.rs, an ignored test run on a desktop session (the page-e2e job in
+    # test.yml), not in the `cargo test` that cargo-mutants runs. Run with it (`cargo mutants
+    # --no-config -j 1 -f src/shell.rs -- --test window -- --ignored`), it
+    # catches a window that never opens, paints or closes; each menu, drag, theme or dictation
+    # event's own arm would need the window driven through Accessibility, which it is not.
+    '^src/shell\.rs:\d+:\d+: .*\b(in|replace) (serve|on_event|has_screen)\b',
+    # Equivalent: the highlight time budget is crossed at `>` and at `>=` alike, as the clock
+    # never reads exactly the budget at a check.
+    '^src/highlight\.rs:\d+:\d+: replace > with >= in Highlighter::lines_within$',
+    # Not to be run: the guard that keeps `kill -KILL -- -0` (this process's group) and `-1`
+    # (every process the user owns) from being sent. A test of it, or a mutant of it reached by
+    # one, would end the test run or the user's session. No caller passes 0 or 1.
+    '^src/agents\.rs:\d+:\d+: .* in kill_group$',
+]

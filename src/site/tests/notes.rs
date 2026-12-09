@@ -44,13 +44,29 @@ fn notes_are_stored_in_the_git_dir_and_survive_a_restart() {
         file.display()
     );
     let stored: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(stored["version"], 6);
+    assert_eq!(stored["version"], 7);
+    assert_eq!(stored["nextId"], 2);
     assert_eq!(stored["notes"], review["notes"]);
     assert_eq!(note["state"], serde_json::json!({ "kind": "open" }));
 
     // A new process reads the same file.
     let restarted = repo.site();
     assert_eq!(get_json(&restarted, NOTES), review);
+    // Read once, the notes are kept while neither the review file nor a file they are on
+    // changed: one that cannot be read now, with the same length and time (`chmod` changes
+    // neither), is not read again.
+    let mode = |mode| {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o000);
+    let (status, body) = get(&restarted, NOTES);
+    mode(0o644);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+        review
+    );
     let review = post_note(&restarted, "src/a.rs", 1, 1, "Second.");
     assert_eq!(
         anchors(&review),
@@ -173,9 +189,10 @@ fn notes_written_into_the_file_by_hand_are_read_and_ids_continue_after_them() {
         [anchor("N5", 2, 2, "found"), anchor("N6", 1, 1, "found")]
     );
     // A version 1 file has no states or targets: its notes read as open and on lines, and
-    // the write that added N6 made it version 6.
+    // the write that added N6 made it version 7, the next id after it kept.
     let stored: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(stored["version"], 6);
+    assert_eq!(stored["version"], 7);
+    assert_eq!(stored["nextId"], 7);
     assert_eq!(
         stored["notes"][0]["state"],
         serde_json::json!({ "kind": "open" })
@@ -195,8 +212,14 @@ fn bad_note_requests_are_refused_and_nothing_is_written() {
         (new_note("a.txt", 0, 1, "x", "b"), "1-based"),
         (new_note("a.txt", 2, 1, "y", "b"), "1-based"),
         (new_note("a.txt", 1, 1, "x", " \n"), "no text"),
+        (
+            new_note("a.txt", 1, 1, "x", &"é".repeat(32 * 1024 + 1)),
+            "at most 64 KiB; this is 65 KiB",
+        ),
         (new_note("a.txt", 1, 2, "x", "b"), "does not have 2 lines"),
         (new_note("../a.txt", 1, 1, "x", "b"), "inside"),
+        (new_note("a\ntxt", 1, 1, "x", "b"), "line break"),
+        (new_note("a.txt\r", 1, 1, "x", "b"), "line break"),
         (
             r#"{"path":"a.txt","lines":{"start":1,"end":1},"snippet":"x"}"#.to_owned(),
             "body",
@@ -219,6 +242,20 @@ fn bad_note_requests_are_refused_and_nothing_is_written() {
     let (status, reply) = post(&site, NOTES, &new_note("a.txt", 2, 3, "y\nz", "b"));
     assert_eq!(status, StatusCode::CONFLICT, "{reply}");
     assert!(reply.contains("select the lines again"), "{reply}");
+    // So did one deleted, no longer text, or grown past what is read since it was shown.
+    repo.write("binary.bin", "x\n");
+    fs::write(repo.root.join("binary.bin"), [0xff, 0xfe, b'\n']).unwrap();
+    repo.write("big.txt", "x\n");
+    let big = fs::File::options()
+        .write(true)
+        .open(repo.root.join("big.txt"))
+        .unwrap();
+    big.set_len(crate::repo::MAX_READ + 1).unwrap();
+    for path in ["gone.txt", "binary.bin", "big.txt"] {
+        let (status, reply) = post(&site, NOTES, &new_note(path, 1, 1, "x", "b"));
+        assert_eq!(status, StatusCode::CONFLICT, "{path}: {reply}");
+        assert!(reply.contains("select the lines again"), "{path}: {reply}");
+    }
     assert!(!site.repo().unwrap().review_file().exists());
 
     assert_eq!(put(&site, NOTES, "").0, StatusCode::METHOD_NOT_ALLOWED);
@@ -264,7 +301,14 @@ fn a_note_s_text_is_edited_in_place_and_a_blank_or_unknown_one_is_refused() {
     assert!(fs::read_to_string(&file).unwrap().contains("\"second\""));
 
     let before = fs::read_to_string(&file).unwrap();
+    let long = serde_json::json!({ "body": "x".repeat(64 * 1024 + 1) }).to_string();
     for (uri, body, status, why) in [
+        (
+            format!("{NOTES}?id=N1"),
+            long.as_str(),
+            StatusCode::BAD_REQUEST,
+            "at most 64 KiB",
+        ),
         (
             format!("{NOTES}?id=N1"),
             r#"{"body": "   "}"#,
@@ -302,7 +346,7 @@ fn a_note_s_text_is_edited_in_place_and_a_blank_or_unknown_one_is_refused() {
 }
 
 #[test]
-fn a_deleted_note_is_gone_and_ids_above_the_highest_left_are_reused() {
+fn a_deleted_note_is_gone_and_its_id_is_never_given_again() {
     let repo = TempRepo::new("notes-delete");
     repo.write("a.txt", "x\ny\nz\n");
     let site = repo.site();
@@ -321,13 +365,16 @@ fn a_deleted_note_is_gone_and_ids_above_the_highest_left_are_reused() {
     let stored = fs::read_to_string(site.repo().unwrap().review_file()).unwrap();
     assert!(!stored.contains("\"N2\""), "{stored}");
 
-    // Once N3 is gone too, the highest left is N1: N2 is handed out again.
+    // Once N3, the highest, is gone too, the next note is N4: a page still holding N3 finds
+    // no note, not a newer one.
     delete(&site, &format!("{NOTES}?id=N3"));
     let review = post_note(&site, "a.txt", 2, 2, "again");
     assert_eq!(
         anchors(&review),
-        [anchor("N1", 1, 1, "found"), anchor("N2", 2, 2, "found")]
+        [anchor("N1", 1, 1, "found"), anchor("N4", 2, 2, "found")]
     );
+    let (status, body) = delete(&site, &format!("{NOTES}?id=N3"));
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
 
 #[test]
@@ -373,7 +420,14 @@ fn a_note_is_resolved_with_its_run_and_reopened_to_where_it_was() {
     let (status, body) = send(&site, &["N2"]);
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("N2 is resolved: reopen it"), "{body}");
-    notes::mark_sent(&site.repo().unwrap(), &["N1".to_owned()], "R9").unwrap();
+    let repo = site.repo().unwrap();
+    notes::mark_sent(
+        &repo,
+        &["N1".to_owned()],
+        "R9",
+        "Notes:\n\n[N1] a.txt:1\n> a\none",
+    )
+    .unwrap();
     assert_eq!(
         states(&site),
         [
@@ -397,7 +451,7 @@ fn a_note_is_resolved_with_its_run_and_reopened_to_where_it_was() {
     );
     let stored: serde_json::Value =
         serde_json::from_slice(&fs::read(site.repo().unwrap().review_file()).unwrap()).unwrap();
-    assert_eq!(stored["version"], 6);
+    assert_eq!(stored["version"], 7);
 }
 
 #[test]
@@ -419,6 +473,8 @@ fn changing_a_missing_or_malformed_id_says_so_and_changes_nothing() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     for (uri, status) in [
         (format!("{NOTES}/resolve?id=N9"), StatusCode::NOT_FOUND),
+        // One note has one id: `N01` is not N1, as the runs and threads naming it read it.
+        (format!("{NOTES}/resolve?id=N01"), StatusCode::BAD_REQUEST),
         (format!("{NOTES}/reopen?id=nine"), StatusCode::BAD_REQUEST),
         (format!("{NOTES}/resolve"), StatusCode::BAD_REQUEST),
     ] {
@@ -448,8 +504,8 @@ fn a_broken_review_file_is_reported_and_never_overwritten() {
     let cases = [
         ("{\"version\": 1, \"notes\": [", "cannot parse".to_owned()),
         (
-            r#"{"version": 7, "notes": []}"#,
-            "version 7, but this build of Postil reads versions 1 to 6".to_owned(),
+            r#"{"version": 8, "notes": []}"#,
+            "version 8, but this build of Postil reads versions 1 to 7".to_owned(),
         ),
         (r#"{"version": 0, "notes": []}"#, "version 0".to_owned()),
         (r#"{"notes": []}"#, "cannot parse".to_owned()),
@@ -485,6 +541,21 @@ fn a_broken_review_file_is_reported_and_never_overwritten() {
         (
             r#"{"version": 4, "notes": [{"id":"N1","path":"a.txt","target":"lines","body":"b"}]}"#,
             "N1: a note on lines needs `lines` and `snippet`".to_owned(),
+        ),
+        // What a new note is refused for is refused in the file too.
+        (
+            &*format!(
+                r#"{{"version": 4, "notes": [{}]}}"#,
+                note.replace(r#""path":"a.txt""#, r#""path":"a.txt\n> forged""#)
+            ),
+            "N1: its path has a line break".to_owned(),
+        ),
+        (
+            &*format!(
+                r#"{{"version": 4, "notes": [{}]}}"#,
+                note.replace(r#""snippet":"x""#, r#""snippet":"x\ny""#)
+            ),
+            "N1: its snippet does not have 1 lines".to_owned(),
         ),
         (
             &*format!(
@@ -845,4 +916,158 @@ fn a_file_or_folder_note_on_a_path_of_another_kind_or_none_is_refused() {
         assert!(reply.contains(expected), "{request}: {reply}");
     }
     assert!(!site.repo().unwrap().review_file().exists());
+}
+
+/// Rewrites the review file as version 6 wrote it, with no next id kept: its next note takes
+/// the highest id left plus one, a deleted note's id among them, as a file from before
+/// version 7 may already have done.
+fn as_version_6_wrote_it(site: &Site) {
+    let file = site.repo().unwrap().review_file();
+    let mut stored: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let fields = stored.as_object_mut().unwrap();
+    fields.remove("nextId");
+    fields.insert("version".to_owned(), 6.into());
+    fs::write(&file, stored.to_string()).unwrap();
+}
+
+#[test]
+fn a_file_from_version_6_gives_no_deleted_id_again_once_read() {
+    let repo = TempRepo::new("notes-v6-next-id");
+    repo.write("a.txt", "x\ny\n");
+    let site = repo.site();
+    post_note(&site, "a.txt", 1, 1, "one");
+    post_note(&site, "a.txt", 2, 2, "two");
+    as_version_6_wrote_it(&site);
+    // Read as version 6 by the delete, which saves the next id it reads: after N2.
+    let (status, body) = delete(&site, &format!("{NOTES}?id=N2"));
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let review = post_note(&site, "a.txt", 2, 2, "again");
+    assert_eq!(
+        anchors(&review),
+        [anchor("N1", 1, 1, "found"), anchor("N3", 2, 2, "found")]
+    );
+}
+
+#[test]
+fn a_new_note_that_took_a_deleted_note_s_id_is_not_marked_sent_by_the_old_run() {
+    let repo = TempRepo::new("notes-reused-id");
+    repo.write("a.txt", "one\ntwo\n");
+    repo.write("b.txt", "b\n");
+    let (site, _nudges) = run_site(&repo, "plain");
+    post_note(&site, "a.txt", 1, 1, "one");
+    // Sent as N1 on a.txt; deleted before the agent took the turn, and a new N1 written.
+    let prompt = "These are review notes.\n\n[N1] a.txt:1\n> one\none";
+    let (status, body) = delete(&site, &format!("{NOTES}?id=N1"));
+    assert_eq!(status, StatusCode::OK, "{body}");
+    as_version_6_wrote_it(&site);
+    post_note(&site, "b.txt", 1, 1, "other");
+
+    notes::mark_sent(&site.repo().unwrap(), &["N1".to_owned()], "R1", prompt).unwrap();
+    assert_eq!(states(&site), [serde_json::json!({ "kind": "open" })]);
+}
+
+#[test]
+fn a_new_note_on_a_path_that_starts_the_deleted_note_s_path_is_not_marked_sent() {
+    let repo = TempRepo::new("notes-reused-id-prefix");
+    repo.write("a.txt", "one\n");
+    repo.write("a", "x\n");
+    let (site, _nudges) = run_site(&repo, "plain");
+    post_note(&site, "a.txt", 1, 1, "one");
+    // Sent as N1 on a.txt; deleted, and the new N1 is on `a`, which `a.txt:1` starts with.
+    let prompt = "These are review notes.\n\n[N1] a.txt:1\n> one\none";
+    let (status, body) = delete(&site, &format!("{NOTES}?id=N1"));
+    assert_eq!(status, StatusCode::OK, "{body}");
+    as_version_6_wrote_it(&site);
+    post_note(&site, "a", 1, 1, "x");
+
+    notes::mark_sent(&site.repo().unwrap(), &["N1".to_owned()], "R1", prompt).unwrap();
+    assert_eq!(states(&site), [serde_json::json!({ "kind": "open" })]);
+    // Quoted as it is, on lines it has since moved from, it is marked sent.
+    notes::mark_sent(
+        &site.repo().unwrap(),
+        &["N1".to_owned()],
+        "R1",
+        "\n[N1] a:7-9\n> x\n",
+    )
+    .unwrap();
+    assert_eq!(
+        states(&site),
+        [serde_json::json!({ "kind": "sent", "run": "R1" })]
+    );
+}
+
+#[test]
+fn a_note_from_a_diff_of_a_file_with_crlf_endings_is_placed_and_kept_without_them() {
+    let repo = TempRepo::new("notes-crlf");
+    repo.write("a.txt", "one\r\ntwo\r\nthree\r\n");
+    let site = repo.site();
+    // The Changes view splits the diff on `\n`, so each line it shows keeps its `\r`.
+    let request = new_note("a.txt", 2, 3, "two\r\nthree\r", "Join these.");
+    let (status, reply) = post(&site, NOTES, &request);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let review: serde_json::Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(review["notes"][0]["snippet"], "two\nthree");
+    assert_eq!(anchors(&review), [anchor("N1", 2, 3, "found")]);
+
+    // A last line with no newline keeps the `\r` it ends with, as the page shows it.
+    repo.write("b.txt", "one\r\ntwo\r");
+    let request = new_note("b.txt", 2, 2, "two\r", "On the last.");
+    let (status, reply) = post(&site, NOTES, &request);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let review: serde_json::Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(review["notes"][1]["snippet"], "two\r");
+    assert_eq!(anchors(&review)[1], anchor("N2", 2, 2, "found"));
+}
+
+#[test]
+fn a_new_note_on_the_deleted_note_s_file_is_not_marked_sent_unless_its_lines_were_quoted() {
+    let repo = TempRepo::new("notes-reused-id-same-file");
+    repo.write("a.txt", "one\ntwo\nthree\n");
+    let (site, _nudges) = run_site(&repo, "plain");
+    post_note(&site, "a.txt", 1, 1, "one");
+    // Sent as N1 on a.txt:1; deleted, and the new N1 is on another line of the same file.
+    let prompt = "These are review notes.\n\n[N1] a.txt:1\n> one\nfix\n";
+    let (status, body) = delete(&site, &format!("{NOTES}?id=N1"));
+    assert_eq!(status, StatusCode::OK, "{body}");
+    as_version_6_wrote_it(&site);
+    post_note(&site, "a.txt", 2, 3, "other");
+
+    let mark = |prompt: &str| {
+        notes::mark_sent(&site.repo().unwrap(), &["N1".to_owned()], "R1", prompt).unwrap();
+    };
+    mark(prompt);
+    assert_eq!(states(&site), [serde_json::json!({ "kind": "open" })]);
+    // Only some of its lines quoted is not it either.
+    mark("\n[N1] a.txt:2-3\n> two\nfix\n");
+    assert_eq!(states(&site), [serde_json::json!({ "kind": "open" })]);
+    // Quoted whole, lost since or not, it is.
+    mark(
+        "\n[N1] a.txt:2-3\n(These lines are no longer in the file; they were:)\n> two\n> three\nfix\n",
+    );
+    assert_eq!(
+        states(&site),
+        [serde_json::json!({ "kind": "sent", "run": "R1" })]
+    );
+}
+
+#[test]
+fn a_same_length_edit_within_the_volume_s_time_resolution_is_not_served_from_the_cache() {
+    let repo = TempRepo::new("notes-cache-same-length");
+    repo.write("a.txt", "x\n");
+    let site = repo.site();
+    post_note(&site, "a.txt", 1, 1, "teh");
+    let file = site.repo().unwrap().review_file();
+    assert_eq!(get_json(&site, NOTES)["notes"][0]["body"], "teh");
+    let modified = fs::metadata(&file).unwrap().modified().unwrap();
+
+    let (status, body) = patch(&site, &format!("{NOTES}?id=N1"), r#"{"body": "the"}"#);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // As a volume with times in whole seconds would leave it: same time, same length.
+    fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(get_json(&site, NOTES)["notes"][0]["body"], "the");
 }

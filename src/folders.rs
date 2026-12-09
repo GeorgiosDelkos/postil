@@ -9,6 +9,9 @@
 //!
 //! Windows on one working tree do not share open folders live: each `PUT` replaces the whole
 //! list, and the last window to save decides what the next one opens with.
+//!
+//! A `PUT` names the project its folders are of, and is refused once another is open: a save
+//! sent as the window changes project must not land in the next one.
 
 use std::path::Path;
 
@@ -20,13 +23,30 @@ use crate::files::{Stored, is_newer_version, load_versioned, save_json_relaxed};
 /// The format version this build reads and writes.
 const VERSION: u32 = 1;
 
-/// The open folders, as `GET /api/folders` gives them and `PUT /api/folders` takes them: paths
-/// relative to the repository root, as the file list names them.
+/// The open folders, as `GET /api/folders` gives them: paths relative to the repository root,
+/// as the file list names them. `PUT /api/folders` takes them with their project's root
+/// ([`SaveFolders`]).
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Folders {
     open: Vec<String>,
+}
+
+/// `PUT /api/folders`'s body: the open folders, and the root of the project they are of, as
+/// `GET /api/repo` gave it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SaveFolders {
+    pub(crate) root: String,
+    open: Vec<String>,
+}
+
+impl SaveFolders {
+    /// The folders to save.
+    pub(crate) fn folders(self) -> Folders {
+        Folders { open: self.open }
+    }
 }
 
 #[derive(Serialize, Deserialize)]

@@ -18,6 +18,7 @@ use crate::anchor::Target;
 use crate::error::{Error, Result};
 use crate::notes::ASK_RULES;
 use crate::repo::{PathKind, Repo};
+use crate::review::one_line;
 
 /// The longest question a flow takes, in characters (docs/review-assist-plan.md, 8.5).
 /// Arbitrary: a question is a sentence, and the thread's branch is named from it.
@@ -26,6 +27,11 @@ const MAX_QUESTION: usize = 300;
 /// The most paths not on the map an update names. Arbitrary, from the plan (8.5): a
 /// repository of generated files can add thousands, which no agent reads one by one.
 const MAX_NEW_FILES: usize = 200;
+
+/// The most bytes of outdated code an update prompt quotes, over every node and edge: past it a
+/// citation is named, not quoted, and the agent reads the file. A snippet is up to 64 KiB, so a
+/// large refactor could otherwise quote tens of MiB. Arbitrary: a long prompt, still small.
+const MAX_QUOTED_BYTES: usize = 1 << 20;
 
 /// What kind of analysis a run is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +62,11 @@ pub(crate) struct AnalysisRun {
     /// or delete, so an update cannot rewrite the whole diagram. Empty for the other kinds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) nodes: Vec<NodeId>,
+    /// For an update, whether only the Architecture diagrams were asked about: a forced update
+    /// ([`plan_architecture_update`]), whose reply may not touch a Flow or User Flow diagram.
+    /// Missing (false) in a log written before it, where every update was the engineer's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) architecture_only: bool,
 }
 
 /// `POST /api/analysis`, as the page sends it.
@@ -184,6 +195,7 @@ fn record(kind: AnalysisKind, of: Option<String>) -> AnalysisRun {
         kind,
         of,
         nodes: Vec::new(),
+        architecture_only: false,
     }
 }
 
@@ -202,12 +214,18 @@ fn subject(repo: &Repo, of: &str) -> Result<String> {
             .flat_map(|diagram| &diagram.nodes)
             .find(|node| node.id == id)
             .ok_or_else(|| Error::BadRequest(format!("the analysis has no node {of}")))?;
+        // An agent wrote the label, summary and detail, from the repository's code: one line
+        // each, and the detail, Markdown over lines, in a fence it cannot close.
+        let detail = node.detail.trim();
+        let fence = crate::standards::fence_for(detail);
         let mut text = format!(
-            "the node {} of the analysis, \"{}\": {}\n{}\nIt cites",
-            node.id, node.label, node.summary, node.detail
+            "the node {} of the analysis, \"{}\": {}\n{fence}text\n{detail}\n{fence}\nIt cites",
+            node.id,
+            one_line(&node.label),
+            one_line(&node.summary),
         );
         for anchor in &node.anchors {
-            write!(text, " {}", anchor.path).expect("writing to a String cannot fail");
+            write!(text, " {}", one_line(&anchor.path)).expect("writing to a String cannot fail");
             if let RefDetail::Verified {
                 target: Target::Lines { lines, .. },
                 ..
@@ -275,6 +293,7 @@ fn plan_update(repo: &Repo, request: UpdateRequest) -> Result<Plan> {
                 kind: AnalysisKind::Update,
                 of: scope.map(|id| id.to_string()),
                 nodes: outdated,
+                architecture_only: false,
             },
             title: "update analysis".to_owned(),
             prompt,
@@ -307,6 +326,7 @@ pub(super) fn plan_architecture_update(
             kind: AnalysisKind::Update,
             of: None,
             nodes: outdated,
+            architecture_only: true,
         },
         title: "update analysis".to_owned(),
     })
@@ -356,8 +376,9 @@ const DIAGRAMS: &str = "End your reply with one JSON object in a code block fenc
      responsibilities and entry points, at most 4000 characters), group (the key of the boundary \
      node drawn around it, or null) and anchors, a list of citations of the primary code entry \
      points it stands for. A citation is an object with path (relative to the repository root), \
-     lines (the first and last line, as an array of two numbers) and first (the first cited line, \
-     exactly as the file has it); for a whole file or folder give only path. Every node cites \
+     lines (the first and last line, as an array of two numbers, at most 400 lines in all) and \
+     first (the first cited line, exactly as the file has it); for a whole file or folder, or \
+     more than 400 lines, give only path. Every node cites \
      code so a reviewer can click it to dig deeper: a subsystem or user stage cites its main \
      entry point or handler, a store the code that reads and writes it, an external system the \
      code that calls it. Each edge is an object with from and to (node keys), label (the \
@@ -410,7 +431,7 @@ fn flow_prompt(question: &str, from: Option<&str>) -> String {
     )
 }
 
-fn update_prompt(
+pub(super) fn update_prompt(
     analysis: &Analysis,
     in_scope: impl Fn(&Diagram) -> bool,
     outdated: &[NodeId],
@@ -422,14 +443,14 @@ fn update_prompt(
          cite it.\n",
     );
     let line = "writing to a String cannot fail";
+    let mut quotable = MAX_QUOTED_BYTES;
     for diagram in analysis.diagrams.iter().filter(|diagram| in_scope(diagram)) {
         let stale: Vec<_> = diagram
             .nodes
             .iter()
             .filter(|node| outdated.contains(&node.id))
             .collect();
-        let maps_files =
-            matches!(diagram.kind, DiagramKind::Architecture) && diagram.parent.is_none();
+        let maps_files = diagram.maps_files();
         let lists_files = maps_files && !new_files.is_empty();
         if stale.is_empty() && !lists_files {
             continue;
@@ -437,7 +458,9 @@ fn update_prompt(
         write!(
             text,
             "\nDiagram {} ({:?}), \"{}\". Its nodes:\n",
-            diagram.id, diagram.kind, diagram.title
+            diagram.id,
+            diagram.kind,
+            one_line(&diagram.title)
         )
         .expect(line);
         for node in &diagram.nodes {
@@ -446,17 +469,19 @@ fn update_prompt(
             } else {
                 ""
             };
-            writeln!(text, "- {} \"{}\"{mark}", node.id, node.label).expect(line);
+            writeln!(text, "- {} \"{}\"{mark}", node.id, one_line(&node.label)).expect(line);
         }
         for node in stale {
             write!(
                 text,
                 "\nOutdated node {}, \"{}\": {}\n",
-                node.id, node.label, node.summary
+                node.id,
+                one_line(&node.label),
+                one_line(&node.summary)
             )
             .expect(line);
             for anchor in &node.anchors {
-                write_outdated(&mut text, "It cited", anchor);
+                write_outdated(&mut text, "It cited", anchor, &mut quotable);
             }
             // A replaced node loses its edges out (`merge::update_one`): the reply gives back
             // those that still hold, an outdated one cited anew.
@@ -471,7 +496,7 @@ fn update_prompt(
                      still hold, citing the code as it is now:\n",
                 );
                 for edge in edges {
-                    write_edge(&mut text, edge);
+                    write_edge(&mut text, edge, &mut quotable);
                 }
             }
         }
@@ -482,7 +507,8 @@ fn update_prompt(
              Architecture where it belongs, as a new node:\n",
         );
         for file in new_files.iter().take(MAX_NEW_FILES) {
-            writeln!(text, "- {file}").expect(line);
+            // A file's name may hold a line break (git keeps it whole).
+            writeln!(text, "- {}", one_line(file)).expect(line);
         }
         if new_files.len() > MAX_NEW_FILES {
             writeln!(
@@ -503,25 +529,41 @@ fn update_prompt(
          the ids of outdated nodes whose code is gone. Each edge in edges is added, with from \
          and to (node ids or new keys), label and anchor. A citation is an object with path \
          (relative to the repository root), lines (the first and last line, as an array of \
-         two numbers) and first (the first cited line, exactly as the file has it); for a \
-         whole file or folder give only path.\n\n",
+         two numbers, at most 400 lines in all) and first (the first cited line, exactly as \
+         the file has it); for a whole file or folder, or more than 400 lines, give only \
+         path.\n\n",
     );
     text.push_str(ASK_RULES);
     text
 }
 
 /// Writes what `anchor` cited, after `lead`, when it is outdated; nothing otherwise.
-fn write_outdated(text: &mut String, lead: &str, anchor: &CodeRef) {
+fn write_outdated(text: &mut String, lead: &str, anchor: &CodeRef, quotable: &mut usize) {
     let line = "writing to a String cannot fail";
     match &anchor.detail {
         RefDetail::Verified {
             target: Target::Lines { lines, snippet },
             placed: VerifiedState::Outdated,
+        } if snippet.len() > *quotable => {
+            writeln!(
+                text,
+                "{lead} {} lines {} to {}, not quoted here, as the prompt quotes enough \
+                 already: read the file.",
+                one_line(&anchor.path),
+                lines.start,
+                lines.end,
+            )
+            .expect(line);
+        }
+        RefDetail::Verified {
+            target: Target::Lines { lines, snippet },
+            placed: VerifiedState::Outdated,
         } => {
+            *quotable -= snippet.len();
             write!(
                 text,
                 "{lead} {} lines {} to {}, which read:\n{}\n",
-                anchor.path,
+                one_line(&anchor.path),
                 lines.start,
                 lines.end,
                 indented(snippet)
@@ -531,16 +573,16 @@ fn write_outdated(text: &mut String, lead: &str, anchor: &CodeRef) {
         RefDetail::Verified {
             placed: VerifiedState::Outdated,
             ..
-        } => writeln!(text, "{lead} {}, which is gone.", anchor.path).expect(line),
+        } => writeln!(text, "{lead} {}, which is gone.", one_line(&anchor.path)).expect(line),
         RefDetail::Verified { .. } | RefDetail::Unverified { .. } => {}
     }
 }
 
 /// Writes `edge` as a line of an outdated node's edges out: where it goes, its label, and what it
 /// cites, quoted when that is outdated.
-fn write_edge(text: &mut String, edge: &Edge) {
+fn write_edge(text: &mut String, edge: &Edge, quotable: &mut usize) {
     let line = "writing to a String cannot fail";
-    write!(text, "- to {}, \"{}\"", edge.to, edge.label).expect(line);
+    write!(text, "- to {}, \"{}\"", edge.to, one_line(&edge.label)).expect(line);
     let Some(anchor) = &edge.anchor else {
         text.push_str(".\n");
         return;
@@ -551,7 +593,7 @@ fn write_edge(text: &mut String, edge: &Edge) {
             ..
         } => {
             text.push_str(": ");
-            write_outdated(text, "it cited", anchor);
+            write_outdated(text, "it cited", anchor, quotable);
         }
         RefDetail::Verified {
             target: Target::Lines { lines, .. },
@@ -559,13 +601,15 @@ fn write_edge(text: &mut String, edge: &Edge) {
         } => writeln!(
             text,
             ": it cites {} lines {} to {}.",
-            anchor.path, lines.start, lines.end
+            one_line(&anchor.path),
+            lines.start,
+            lines.end
         )
         .expect(line),
         RefDetail::Verified {
             target: Target::Path(_),
             placed: VerifiedState::Found,
-        } => writeln!(text, ": it cites {}.", anchor.path).expect(line),
+        } => writeln!(text, ": it cites {}.", one_line(&anchor.path)).expect(line),
         RefDetail::Unverified { .. } => text.push_str(".\n"),
     }
 }

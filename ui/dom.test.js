@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { actOnSecondClick } from "./dom.js";
+import {
+  ARMED_FOR_MS,
+  actOnSecondClick,
+  composingGate,
+  isComposing,
+  keepFocus,
+  latestOnly,
+  radioArrowKeys,
+  webUrl,
+} from "./dom.js";
 
 // A button and its area as plain event targets, and a log of what the helper called.
 function setUp({ withArea }) {
@@ -48,4 +57,294 @@ test("without an area, the pointer leaving the button keeps it armed", () => {
   fire(button, "mouseleave");
   fire(button, "click");
   assert.deepEqual(calls, ["arm", "act"]);
+});
+
+test("an armed button disarms on its own after a while, and acting starts over", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { button, calls, fire } = setUp({ withArea: false });
+  fire(button, "click");
+  t.mock.timers.tick(ARMED_FOR_MS - 1);
+  assert.deepEqual(calls, ["arm"]);
+  t.mock.timers.tick(1);
+  assert.deepEqual(calls, ["arm", "disarm"]);
+  fire(button, "click");
+  assert.deepEqual(calls, ["arm", "disarm", "arm"], "a click after it arms again");
+
+  // Acted on: the next click arms again, and no late timer disarms it.
+  fire(button, "click");
+  fire(button, "click");
+  assert.deepEqual(calls.slice(3), ["act", "arm"]);
+  t.mock.timers.tick(ARMED_FOR_MS - 1);
+  assert.deepEqual(calls.slice(3), ["act", "arm"]);
+  // A blur while not armed does nothing.
+  t.mock.timers.tick(1);
+  fire(button, "blur");
+  assert.deepEqual(calls.slice(3), ["act", "arm", "disarm"]);
+});
+
+test("latestOnly sends one body at a time and skips those a newer one replaced", async () => {
+  const sent = [];
+  const waiting = [];
+  const send = latestOnly(async (body) => {
+    sent.push(body);
+    await new Promise((resolve) => waiting.push(resolve));
+    if (body === "b") throw new Error("lost");
+  });
+  const first = send("a");
+  send("b");
+  send("c");
+  assert.deepEqual(sent, ["a"], "the next waits for the first");
+  waiting.shift()();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(sent, ["a", "c"], "b was replaced before it went");
+  send("d");
+  waiting.shift()();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(sent, ["a", "c", "d"]);
+  waiting.shift()();
+  await first;
+
+  // A send that throws does not stop the next one.
+  const failing = latestOnly(async (body) => {
+    sent.push(body);
+    if (body === "x") throw new Error("lost");
+  });
+  failing("x");
+  await failing("y");
+  assert.deepEqual(sent.slice(-2), ["x", "y"]);
+});
+
+test("a key of an input method's composition is told from a command", () => {
+  assert.equal(isComposing({ isComposing: true, keyCode: 27 }), true);
+  assert.equal(isComposing({ isComposing: false, keyCode: 229 }), true);
+  assert.equal(isComposing({ isComposing: false, keyCode: 27 }), false);
+  assert.equal(isComposing({ keyCode: 13 }), false);
+});
+
+test("webUrl passes a web address and refuses one that would run in the page", () => {
+  assert.equal(webUrl("https://github.com/o/r/pull/1"), "https://github.com/o/r/pull/1");
+  assert.equal(webUrl("http://ci.example/job/2"), "http://ci.example/job/2");
+  for (const bad of [
+    "javascript:fetch('api/run')",
+    " JavaScript:alert(1)",
+    "data:text/html,<script>1</script>",
+    "api/run",
+    "",
+    null,
+    undefined,
+    42,
+  ]) {
+    assert.equal(webUrl(bad), "", String(bad));
+  }
+});
+
+test("the arrow keys move between a group's radios and choose the one they reach", () => {
+  const log = [];
+  const radio = (name, disabled = false) => {
+    const node = new EventTarget();
+    node.disabled = disabled;
+    node.focus = () => log.push(`focus ${name}`);
+    node.click = () => log.push(`click ${name}`);
+    return node;
+  };
+  const [a, b, c, d] = [radio("a"), radio("b", true), radio("c"), radio("d")];
+  radioArrowKeys([a, b, c, d]);
+  const press = (target, key, mods = {}) => {
+    const event = new Event("keydown", { cancelable: true });
+    Object.assign(event, { key, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false });
+    Object.assign(event, mods);
+    target.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  assert.equal(press(a, "ArrowRight"), true);
+  assert.deepEqual(log.splice(0), ["focus c", "click c"], "the disabled one passed over");
+  press(a, "ArrowLeft");
+  assert.deepEqual(log.splice(0), ["focus d", "click d"], "round from the first");
+  press(d, "ArrowDown");
+  assert.deepEqual(log.splice(0), ["focus a", "click a"], "round from the last");
+  press(c, "ArrowUp");
+  assert.deepEqual(log.splice(0), ["focus a", "click a"]);
+  press(c, "Home");
+  press(a, "End");
+  assert.deepEqual(log.splice(0), ["focus a", "click a", "focus d", "click d"]);
+  // On the one it is: focused, not chosen again.
+  press(a, "Home");
+  assert.deepEqual(log.splice(0), ["focus a"]);
+  // Other keys, and a key with a modifier, are the browser's.
+  assert.equal(press(a, "Enter"), false);
+  assert.equal(press(a, "ArrowRight", { shiftKey: true }), false);
+  assert.deepEqual(log, []);
+});
+
+// A page of boxes: each has a key and a caret; `document.activeElement` follows focus().
+function focusPage() {
+  const body = { isConnected: true };
+  const doc = { body, activeElement: body };
+  const inside = new Set();
+  const box = (key, look = "", text = "") => {
+    const node = {
+      isConnected: true,
+      dataset: key ? { focusKey: key } : {},
+      textContent: text,
+      getAttribute: (name) => (name === "class" ? look : null),
+      value: "hello",
+      selectionStart: 2,
+      selectionEnd: 3,
+      selectionDirection: "forward",
+      focus(options) {
+        doc.activeElement = node;
+        node.focusOptions = options ?? null;
+      },
+      focusOptions: null,
+      setSelectionRange(start, end, direction) {
+        Object.assign(node, {
+          selectionStart: start,
+          selectionEnd: end,
+          selectionDirection: direction,
+        });
+      },
+    };
+    inside.add(node);
+    return node;
+  };
+  const container = {
+    contains: (node) => inside.has(node),
+    querySelector: (selector) =>
+      [...inside].find(
+        (node) => node.isConnected && selector.includes(`"${node.dataset.focusKey}"`),
+      ) ?? null,
+    getElementsByClassName: (look) =>
+      [...inside].filter((node) => node.isConnected && node.getAttribute("class") === look),
+  };
+  // Takes `node` out, as replaceChildren does, which drops its focus.
+  const takeOut = (node) => {
+    node.isConnected = false;
+    if (doc.activeElement === node) doc.activeElement = body;
+  };
+  return { doc, body, box, container, takeOut };
+}
+
+test("keepFocus gives the focus back to a box put back as it was, unless another took it", (t) => {
+  const page = focusPage();
+  const saved = globalThis.document;
+  globalThis.document = page.doc;
+  globalThis.CSS ??= { escape: (text) => text };
+  t.after(() => {
+    globalThis.document = saved;
+  });
+  const form = page.box(null);
+  form.focus();
+  keepFocus(page.container, () => {
+    page.takeOut(form);
+    form.isConnected = true;
+  });
+  assert.equal(page.doc.activeElement, form, "a kept node without a key gets it back");
+
+  const other = page.box(null);
+  keepFocus(page.container, () => {
+    page.takeOut(form);
+    form.isConnected = true;
+    other.focus();
+  });
+  assert.equal(page.doc.activeElement, other, "the box the rebuild focused keeps it");
+
+  const old = page.box("k");
+  old.focus();
+  old.selectionStart = 1;
+  old.selectionEnd = 4;
+  const fresh = page.box("k");
+  fresh.isConnected = false;
+  keepFocus(page.container, () => {
+    page.takeOut(old);
+    fresh.isConnected = true;
+  });
+  assert.equal(page.doc.activeElement, fresh, "a replaced box, by its key");
+  assert.deepEqual([fresh.selectionStart, fresh.selectionEnd], [1, 4], "with its caret");
+
+  const keyless = page.box(null);
+  keyless.focus();
+  keepFocus(page.container, () => page.takeOut(keyless));
+  assert.equal(page.doc.activeElement, page.body, "a replaced box without a key is let go");
+});
+
+test("a redraw asked for while an input method composes waits for its end, once", () => {
+  const dialog = new EventTarget();
+  let drawn = 0;
+  const gate = composingGate(dialog, () => (drawn += 1));
+  assert.equal(gate.held(), false, "nothing composes yet");
+
+  dialog.dispatchEvent(new Event("compositionstart"));
+  assert.equal(gate.held(), true);
+  assert.equal(gate.held(), true);
+  assert.equal(drawn, 0);
+  dialog.dispatchEvent(new Event("compositionend"));
+  assert.equal(drawn, 1, "two held redraws are one");
+
+  // A composition with no redraw asked for draws nothing at its end.
+  dialog.dispatchEvent(new Event("compositionstart"));
+  dialog.dispatchEvent(new Event("compositionend"));
+  assert.equal(drawn, 1);
+  assert.equal(gate.held(), false);
+});
+
+test("a dialog closed mid-composition holds nothing back when opened again", () => {
+  const dialog = new EventTarget();
+  let drawn = 0;
+  const gate = composingGate(dialog, () => (drawn += 1));
+  dialog.dispatchEvent(new Event("compositionstart"));
+  assert.equal(gate.held(), true);
+  dialog.dispatchEvent(new Event("close"));
+  assert.equal(gate.held(), false);
+  dialog.dispatchEvent(new Event("compositionend"));
+  assert.equal(drawn, 0, "the redraw held before the close is not drawn after it");
+});
+
+test("keepFocus by look finds a replaced control by its class and text, else the fallback", (t) => {
+  const page = focusPage();
+  const saved = globalThis.document;
+  globalThis.document = page.doc;
+  t.after(() => {
+    globalThis.document = saved;
+  });
+  const old = page.box(null, "button stop", "Stop");
+  old.focus();
+  const other = page.box(null, "button stop", "Force stop");
+  const fresh = page.box(null, "button stop", "Stop");
+  fresh.isConnected = false;
+  other.isConnected = false;
+  keepFocus(
+    page.container,
+    () => {
+      page.takeOut(old);
+      other.isConnected = true;
+      fresh.isConnected = true;
+    },
+    { byLook: true },
+  );
+  assert.equal(page.doc.activeElement, fresh, "the same class and text");
+  assert.deepEqual(fresh.focusOptions, { preventScroll: true });
+
+  // The only one of its class, whatever its text: a label that changed.
+  const only = page.box(null, "button apply", "Apply");
+  only.isConnected = false;
+  fresh.focus();
+  fresh.getAttribute = () => "button apply";
+  keepFocus(
+    page.container,
+    () => {
+      page.takeOut(fresh);
+      only.isConnected = true;
+    },
+    { byLook: true },
+  );
+  assert.equal(page.doc.activeElement, only, "the only one with its class");
+
+  // None like it: the fallback, and without `byLook` nothing.
+  const dialog = page.box(null, "dialog");
+  keepFocus(page.container, () => page.takeOut(only), { byLook: true, otherwise: dialog });
+  assert.equal(page.doc.activeElement, dialog, "the fallback");
+  const gone = page.box(null, "gone", "x");
+  gone.focus();
+  keepFocus(page.container, () => page.takeOut(gone), { otherwise: dialog });
+  assert.equal(page.doc.activeElement, page.body, "only by look");
 });

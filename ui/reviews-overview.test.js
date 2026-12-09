@@ -7,10 +7,15 @@ import {
   collectReviewRuns,
   collectReviewSummary,
   dragReviewsPane,
+  draftsLeftAfterPost,
   filterReviews,
   fitReviewsPanes,
+  pruneStale,
   resetReviewsPane,
   stepReviewsPane,
+  movedSinceReview,
+  draftsLeftOut,
+  shownCommit,
 } from "./reviews-overview.js";
 
 const makeNote = (id, overrides = {}) => ({
@@ -127,4 +132,53 @@ test("collectPrPipelines, collectReviewSummary, and filterReviews filter accurat
   });
   assert.equal(prsOnly.prPipelines.length, 1);
   assert.equal(prsOnly.notes.length, 0);
+});
+
+test("the diff comments added while a review was posted are kept, and only those", () => {
+  const a = { path: "a.rs", line: 1, body: "x" };
+  const alike = { path: "a.rs", line: 1, body: "x" };
+  const added = { path: "b.rs", line: 2, body: "y" };
+  assert.deepEqual(draftsLeftAfterPost([a, alike, added], [a, alike]), [added]);
+  assert.deepEqual(draftsLeftAfterPost([a, added], [a, alike]), [added]);
+  assert.deepEqual(draftsLeftAfterPost([alike], [a]), [alike], "alike, but not the one sent");
+  assert.deepEqual(draftsLeftAfterPost(), []);
+});
+
+test("what was kept for reviews no longer listed goes, but not what the engineer wrote", () => {
+  const map = new Map([
+    ["R1", { text: "" }],
+    ["R2", { text: "" }],
+    ["R3", { text: "half a summary" }],
+  ]);
+  pruneStale(map, new Set(["R1"]), (v) => Boolean(v.text));
+  assert.deepEqual([...map.keys()], ["R1", "R3"]);
+  pruneStale(map, new Set());
+  assert.deepEqual([...map.keys()], []);
+});
+
+test("the diff section says when the pull request moved on since its review", () => {
+  assert.equal(movedSinceReview(null), null);
+  assert.equal(movedSinceReview({ headOid: "abc1234567" }), null, "an older record");
+  assert.equal(movedSinceReview({ headOid: "abc1234567", reviewedOid: "abc1234567" }), null);
+  assert.equal(movedSinceReview({ reviewedOid: "abc1234567" }), null);
+  assert.equal(
+    movedSinceReview({ headOid: "def9876543", reviewedOid: "abc1234567" }),
+    "The pull request has new commits since this review: this is the diff the review read, " +
+      "at abc1234, and comments are posted on it.",
+  );
+});
+
+test("the saved diff comments the review body had no room for stay drafts", () => {
+  const sent = [{ body: "a" }, { body: "b" }, { body: "c" }];
+  // Two findings came first: the drafts are comments 2 to 4; 0 is a finding left out.
+  assert.deepEqual(draftsLeftOut(sent, 2, [0, 3, 4]), [{ body: "b" }, { body: "c" }]);
+  assert.deepEqual(draftsLeftOut(sent, 2, []), []);
+  assert.deepEqual(draftsLeftOut(sent, 2, undefined), [], "an older server says nothing");
+  assert.deepEqual(draftsLeftOut(), []);
+});
+
+test("a comment is saved with the commit of the diff it was written on", () => {
+  assert.equal(shownCommit({ headOid: "new", reviewedOid: "old" }), "old");
+  assert.equal(shownCommit({ headOid: "new" }), "new");
+  assert.equal(shownCommit(null), null);
 });

@@ -240,6 +240,39 @@ fn short_of_space_an_idle_thread_loses_its_build_folders_then_its_worktree() {
 }
 
 #[test]
+fn short_of_space_a_thread_with_work_not_committed_keeps_its_build_folders_and_is_named() {
+    let (_repo, site, nudges, first) = written("room-floor-kept");
+    fs::create_dir_all(first.join("target")).unwrap();
+    fs::write(first.join("target/app"), "built\n").unwrap();
+    fs::write(first.join("mine.txt"), "mine\n").unwrap();
+    site.runner().unwrap().set_test_disk(TestDisk {
+        free_space: Some(Box::new(|| FLOOR - 1)),
+        ..TestDisk::default()
+    });
+    post_note(&site, "a.txt", 1, 1, "two");
+
+    send(&site, &["N2"]);
+    let failed = wait_for(&site, &nudges, "failed");
+
+    let error = failure(&failed);
+    assert!(
+        error.contains("under the 20 GB")
+            && error.contains("kept: R1 (")
+            && error.contains("mine.txt"),
+        "{error}"
+    );
+    assert_eq!(
+        fs::read_to_string(first.join("mine.txt")).unwrap(),
+        "mine\n"
+    );
+    assert!(
+        first.join("target/app").is_file(),
+        "nothing of a thread that is kept is deleted"
+    );
+    assert_eq!(thread(&site, "R1")["state"], "open");
+}
+
+#[test]
 fn a_run_in_a_worktree_on_disk_evicts_nothing_under_the_floor() {
     let (_repo, site, nudges, first) = written("room-made-floor");
     send_ended(&site, &nudges, "two", "R2");
@@ -326,6 +359,48 @@ fn a_record_of_version_1_is_read_and_written_back_as_the_current_version() {
 }
 
 #[test]
+fn a_thread_marked_evicted_whose_worktree_is_still_there_takes_it_back() {
+    let (repo, site, nudges, worktree) = written("room-evict-cut-short");
+    // An eviction cut short after the thread was marked, before its worktree was freed.
+    let file = repo.root.join(".git/postil/threads.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    record["threads"][0]["state"] = "evicted".into();
+    fs::write(&file, record.to_string()).unwrap();
+    fs::write(worktree.join("kept.txt"), "kept\n").unwrap();
+
+    assert_eq!(follow(&site, "R1").0, StatusCode::OK);
+    let run = wait_for_run(&site, &nudges, "R2");
+    assert_eq!(run["status"], "ended", "{run}");
+    assert_eq!(thread(&site, "R1")["state"], "open");
+    assert_eq!(
+        fs::read_to_string(worktree.join("kept.txt")).unwrap(),
+        "kept\n",
+        "the worktree as it was, not made again"
+    );
+    // Taken back as open, the agent this window kept goes on: no thread so far retold.
+    let prompt = run["prompt"].as_str().unwrap();
+    assert!(!prompt.contains("R1 was asked"), "{prompt}");
+}
+
+#[test]
+fn an_evicted_thread_whose_folder_went_but_not_git_s_record_is_made_again() {
+    let (repo, site, nudges, worktree) = written("room-evict-record-left");
+    // A free cut short: the folder moved away, git's (locked) record of it left behind.
+    let file = repo.root.join(".git/postil/threads.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    record["threads"][0]["state"] = "evicted".into();
+    fs::write(&file, record.to_string()).unwrap();
+    fs::remove_dir_all(&worktree).unwrap();
+    assert!(git_out(&repo.root, &["worktree", "list"]).contains("/r1"));
+
+    assert_eq!(follow(&site, "R1").0, StatusCode::OK);
+    let run = wait_for_run(&site, &nudges, "R2");
+    assert_eq!(run["status"], "ended", "{run}");
+    assert!(worktree.is_dir(), "made again");
+    assert_eq!(thread(&site, "R1")["state"], "open");
+}
+
+#[test]
 fn opening_a_project_frees_a_clean_worktree_no_thread_names_and_keeps_one_with_work() {
     let (repo, site, nudges, first) = written("room-sweep");
     send_ended(&site, &nudges, "two", "R2");
@@ -336,6 +411,24 @@ fn opening_a_project_frees_a_clean_worktree_no_thread_names_and_keeps_one_with_w
     let record = repo.root.join(".git/postil/threads.json");
     fs::write(&record, r#"{"version": 2, "threads": []}"#).unwrap();
     drop(site);
+    // The first in a folder of another id, as one made before a toolchain update changed the
+    // hash that names it: swept all the same.
+    let group = first.parent().unwrap();
+    let name = group.file_name().unwrap().to_str().unwrap();
+    let older = group
+        .with_file_name(format!("{}-00000000", &name[..name.len() - 9]))
+        .join("r1");
+    fs::create_dir_all(older.parent().unwrap()).unwrap();
+    // Postil locks its worktrees: moving a locked one takes the force twice.
+    repo.git(&[
+        "worktree",
+        "move",
+        "--force",
+        "--force",
+        first.to_str().unwrap(),
+        older.to_str().unwrap(),
+    ]);
+    let first = older;
 
     let (_site, _nudges) = run_site(&repo, "plain");
 
@@ -355,4 +448,57 @@ fn opening_a_project_frees_a_clean_worktree_no_thread_names_and_keeps_one_with_w
         branch,
         "the branch is not freed with the folder"
     );
+}
+
+/// A thread made by another window, open on a linked worktree of the same repository, is in
+/// that worktree's record, not this one's; git's worktree records are shared, so only that
+/// record tells it from a folder left behind. The sweep keeps it, and frees it once no
+/// working tree names it.
+#[test]
+fn a_sweep_keeps_a_thread_a_linked_worktree_of_the_repository_records() {
+    let (repo, site, _nudges, first) = written("room-sweep-linked");
+    let record = repo.root.join(".git/postil/threads.json");
+    let threads = fs::read_to_string(&record).unwrap();
+    drop(site);
+    repo.git(&["worktree", "add", "--detach", "linked"]);
+    let linked_record = repo.root.join(".git/worktrees/linked/postil/threads.json");
+    fs::create_dir_all(linked_record.parent().unwrap()).unwrap();
+    fs::write(&linked_record, threads).unwrap();
+    fs::write(&record, r#"{"version": 2, "threads": []}"#).unwrap();
+    // `<home>/worktrees/<repo>-<id>/r1`, home and the repository on one volume.
+    let home = first.ancestors().nth(3).unwrap();
+    let opened = crate::repo::Repo::open(&repo.root).unwrap();
+
+    crate::thread::sweep(&opened, home).unwrap();
+    assert!(first.is_dir(), "the linked worktree's thread is kept");
+
+    fs::write(&linked_record, r#"{"version": 2, "threads": []}"#).unwrap();
+    crate::thread::sweep(&opened, home).unwrap();
+    assert!(!first.exists(), "named by no working tree, it is freed");
+}
+
+#[test]
+fn a_thread_another_window_is_running_in_is_kept_and_a_send_past_the_cap_is_refused() {
+    let (repo, site, nudges, first) = written("room-elsewhere");
+    site.runner().unwrap().set_test_disk(TestDisk {
+        max_worktrees: Some(1),
+        ..TestDisk::default()
+    });
+    // Another window's run holds R1's lock.
+    let lock = repo.root.join(".git/postil/threads/R1.lock");
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let held = fs::File::create(&lock).unwrap();
+    // The first run let go of it, though a child another test forked may hold it a moment.
+    crate::testing::lock_when_free(&held);
+    post_note(&site, "a.txt", 1, 1, "two");
+
+    send(&site, &["N2"]);
+    let failed = wait_for(&site, &nudges, "failed");
+    let error = failure(&failed);
+    assert!(
+        error.contains("kept: R1 (at work in another run)"),
+        "{error}"
+    );
+    assert!(first.is_dir(), "its worktree is left as it is");
+    drop(held);
 }

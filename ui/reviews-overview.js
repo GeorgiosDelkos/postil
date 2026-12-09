@@ -59,6 +59,51 @@ export function collectReviewRuns({ knownViews = [] }) {
   return items;
 }
 
+// What the diff section says when the pull request moved on since its review (`detail` from
+// `GET api/pr/diff`, src/site.rs `pr_diff_detail`): the diff shown is the one the review read,
+// at `reviewedOid`, and the comments go on it. Null when it did not move, or is not known to.
+export function movedSinceReview(detail) {
+  const reviewed = detail?.reviewedOid;
+  const now = detail?.headOid;
+  if (!reviewed || !now || reviewed === now) return null;
+  return (
+    `The pull request has new commits since this review: this is the diff the review read, ` +
+    `at ${reviewed.slice(0, 7)}, and comments are posted on it.`
+  );
+}
+
+// The saved diff comments `sent`, sent from index `first` of a review's comments, that the
+// server left out of its body for want of room (`leftOut`, the indexes it reports,
+// src/github.rs `PrReviewOutcome`): posted nowhere, so kept as drafts.
+export function draftsLeftOut(sent = [], first = 0, leftOut = []) {
+  return sent.filter((_, index) => (leftOut ?? []).includes(first + index));
+}
+
+// The commit whose diff the diff section shows (`detail` from `GET api/pr/diff`): the one its
+// review read, else the pull request's head. A comment added there is saved with it.
+export function shownCommit(detail) {
+  return detail?.reviewedOid ?? detail?.headOid ?? null;
+}
+
+/**
+ * The diff comments still to send after a post that sent `sent`: those added while it was
+ * posted. The same objects, so two comments alike are told apart.
+ */
+export function draftsLeftAfterPost(current = [], sent = []) {
+  return current.filter((comment) => !sent.includes(comment));
+}
+
+/**
+ * Drops from `map` each entry whose key is not in `live` (a pipeline or pull request gone)
+ * unless `keep` says it holds what the engineer wrote: a page open all day must not keep
+ * every diff it loaded.
+ */
+export function pruneStale(map, live, keep = () => false) {
+  for (const [key, value] of map) {
+    if (!live.has(key) && !keep(value)) map.delete(key);
+  }
+}
+
 export function collectPrPipelines(pipelines = []) {
   return pipelines.filter((p) => p.kind === "pullRequest");
 }

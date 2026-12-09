@@ -1,8 +1,8 @@
 // Team memory on the page (docs/review-assist.md, "Postil shows memory"): the rules the
 // Memory tab (memory-tab.js), the run dialog's Memory section and a memory's dialog
 // (memory-dialog.js) share, and how they ask src/memory.rs. A route answers `{state:
-// "pending"}` until the answer is in, and the page asks again every 250 ms while it is: the
-// owner chose that over a new nudge on 2026-11-26.
+// "pending"}` until the answer is in, and the page asks again while it is, each wait
+// doubling up to MEMORY_POLL_MAX_MS: the owner chose asking over a new nudge on 2026-11-26.
 
 // How often a pending answer is asked for again, in ms: the settings dialog's rescan poll's.
 export const MEMORY_POLL_MS = 250;
@@ -111,29 +111,44 @@ export function replyProblem(reply) {
   return null;
 }
 
-// Asks `url` with `method`, and `body` when given, and again every MEMORY_POLL_MS while the
-// answer is pending, calling `onReply(reply)` with each answer, pending ones included. A failed
-// request is a failed answer. Returns a function that stops asking; no `onReply` comes after it.
-// Progressive backoff for pending memory replies, capped so long waits do not hammer IPC.
+// How long, at most, the pause between asks grows to while an answer stays pending: each wait
+// doubles from MEMORY_POLL_MS, so a quick answer is seen at once and a slow one asks every 2 s.
 const MEMORY_POLL_MAX_MS = 2000;
-const MEMORY_POLL_TIMEOUT_MS = 60_000;
 
+// How long the page keeps asking while the window shows, before it says hippius-mem did not
+// answer. Far past the server's own limits, which end a call and answer how it ended: 120 s
+// for a just-started server's first call (src/memory.rs, `FIRST_CALL_TIMEOUT`), 180 s for set
+// up, and a call may wait in the queue behind others first. It bounds only a server that never
+// answers at all, which would otherwise leave a Save or a list on "pending" for good.
+export const MEMORY_POLL_TIMEOUT_MS = 10 * 60_000;
+
+// Asks `url` with `method`, and `body` when given, and again while the answer is pending (after
+// MEMORY_POLL_MS, doubling up to MEMORY_POLL_MAX_MS), calling `onReply(reply)` with each answer,
+// pending ones included. A failed request is a failed answer, and so is no answer within
+// MEMORY_POLL_TIMEOUT_MS of asking. While the window is hidden it does not ask; shown again,
+// it asks at once, and the time starts over. Every ask after the first carries the header
+// X-Postil-Again, so the server answers a save or refresh it already ran however long ago it
+// ended, and never runs it again (src/memory.rs, `Memory::remember`). Returns a function that
+// stops asking; no `onReply` comes after it.
 export function pollMemory(url, { method = "GET", body, onReply }) {
   let stopped = false;
   let inFlight = false;
   let timer = null;
   let delay = MEMORY_POLL_MS;
-  const startedAt = Date.now();
+  let startedAt = Date.now();
+  let asked = false;
   const hasVisibility =
     typeof document !== "undefined" && typeof document.addEventListener === "function";
   const detachVisibility = () => {
     if (hasVisibility) document.removeEventListener("visibilitychange", onVisible);
   };
-  const timedOut = () => Date.now() - startedAt >= MEMORY_POLL_TIMEOUT_MS;
   const schedule = () => {
     if (stopped) return;
-    if (timedOut()) {
+    if (Date.now() - startedAt >= MEMORY_POLL_TIMEOUT_MS) {
+      stopped = true;
       detachVisibility();
+      const minutes = MEMORY_POLL_TIMEOUT_MS / 60_000;
+      onReply({ state: "failed", error: `hippius-mem did not answer in ${minutes} minutes.` });
       return;
     }
     if (hasVisibility && document.hidden) return;
@@ -141,12 +156,10 @@ export function pollMemory(url, { method = "GET", body, onReply }) {
     delay = Math.min(delay * 2, MEMORY_POLL_MAX_MS);
   };
   const onVisible = () => {
-    if (stopped || timedOut()) {
-      detachVisibility();
-      return;
-    }
+    if (stopped) return;
     if (hasVisibility && !document.hidden && !inFlight && timer === null) {
       delay = MEMORY_POLL_MS;
+      startedAt = Date.now();
       void ask();
     }
   };
@@ -158,7 +171,11 @@ export function pollMemory(url, { method = "GET", body, onReply }) {
     inFlight = true;
     let reply;
     try {
-      const response = await fetch(url, body === undefined ? { method } : { method, body });
+      const init = { method };
+      if (body !== undefined) init.body = body;
+      if (asked) init.headers = { "X-Postil-Again": "1" };
+      asked = true;
+      const response = await fetch(url, init);
       reply = response.ok
         ? await response.json()
         : { state: "failed", error: await response.text() };

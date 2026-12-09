@@ -30,6 +30,10 @@ jobs:
       cancel-in-progress: true
     runs-on: macos-latest
     name: cargo mutants (PR diff)
+    # A hang ends here, not at GitHub's 6 h. A PR's diff of 50 mutants takes about half an
+    # hour (each mutant a build and the suite); the bound leaves room for a diff several times
+    # that, past which the PR is better split.
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
         with:
@@ -39,13 +43,22 @@ jobs:
       - name: Diff against the base branch
         env:
           BASE_REF: ${{ github.base_ref }}
+        # `shell: bash` adds pipefail: a diff that fails must fail the job, not leave an empty
+        # git.diff that tests nothing and passes.
+        shell: bash
         run: git diff "origin/$BASE_REF.." | tee git.diff
+      # `cargo test` runs the page's logic tests in Node (tests/page_logic.rs): the version
+      # the other test jobs pin, not the runner image's, which changes without notice.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # tag=v7.1.0
+        with:
+          node-version: "26.13.0"
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - name: cargo install cargo-mutants
         uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # tag=v2.90.5
         with:
-          tool: cargo-mutants
+          # Pinned, as cargo-deny is in deny.yml; the README names the same version.
+          tool: cargo-mutants@27.1.0
       - name: cargo mutants
         run: cargo mutants --no-shuffle -vV --in-diff git.diff --cargo-arg=--locked
       - name: Keep the results

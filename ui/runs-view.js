@@ -6,13 +6,24 @@
 // drop focus, caret position, draft text, or scroll offsets.
 
 import { fillMarkdown, reviewSection } from "./dialog-parts.js";
-import { actOnSecondClick, agentLogoIcon, el, postilCheckbox, statusIcon, uiIcon } from "./dom.js";
+import {
+  actOnSecondClick,
+  agentLogoIcon,
+  el,
+  keepFocus,
+  postilCheckbox,
+  statusIcon,
+  uiIcon,
+  webUrl,
+} from "./dom.js";
 import { laneLabel } from "./hub.js";
 import { shortPlace } from "./note-place.js";
 import { BIG_STEP, STEP } from "./panes.js";
 import { keptQuestion } from "./question-form.js";
 import {
   RUNS_PANE_DEFAULTS,
+  checkState,
+  checkTone,
   collectAttentionItems,
   collectRunThreads,
   collectSessionSummary,
@@ -20,6 +31,7 @@ import {
   filterRunsAndPipelines,
   fitRunsPanes,
   isPipelineActive,
+  pullWorkText,
   resetRunsPane,
   stepRunsPane,
 } from "./runs-overview.js";
@@ -258,9 +270,16 @@ export function runsView({
         saveRunsLayout(ui.layout);
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        window.removeEventListener("blur", onUp);
       };
       window.addEventListener("pointermove", onMove);
+      // A drag also ends when the system takes the pointer or the window loses focus
+      // (Cmd-Tab mid-drag), where no pointerup comes: otherwise the listeners and the
+      // "resizing" state would stay, and the divider follow the mouse.
       window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+      window.addEventListener("blur", onUp);
     });
     divider.addEventListener("dblclick", () => {
       ui.layout = resetRunsPane();
@@ -369,6 +388,7 @@ export function runsView({
     if (!ui.shown) return;
     ensureShell();
     const { pipelines, liveRuns, knownViews, threads, attention, summary } = gatherData();
+    forgetGoneExtras(pipelines, threads);
     const filtered = filterRunsAndPipelines({
       pipelines,
       threads,
@@ -377,8 +397,9 @@ export function runsView({
     });
     ui.selected = resolveSelection(filtered.pipelines, filtered.threads, pipelines, threads);
 
-    renderListPane(summary, attention, filtered);
-    renderDetailPane(pipelines, threads, liveRuns, knownViews);
+    // A card drawn again keeps the focus it had (Enter on it redraws the list).
+    keepFocus(viewEl, () => renderListPane(summary, attention, filtered));
+    keepFocus(viewEl, () => renderDetailPane(pipelines, threads, liveRuns, knownViews));
     syncClock(liveRuns.length > 0);
   }
 
@@ -445,7 +466,7 @@ export function runsView({
         checksOf(t.latest),
         (t.root?.notes ?? []).map((id) => {
           const n = noteOf(id);
-          return n ? `${id}:${n.state}:${n.path}` : `${id}:deleted`;
+          return n ? `${id}:${n.state}:${shortPlace(n)}` : `${id}:deleted`;
         }),
       ]),
     ]);
@@ -561,7 +582,8 @@ export function runsView({
     listBody.replaceChildren(...children);
   }
 
-  function renderAttentionCard(item) {
+  // `where` tells the card on the list from the one in the detail, for the focus keys.
+  function renderAttentionCard(item, where = "list") {
     if (item.kind === "permission") {
       const card = el("div", "permission open runs-attention-card");
       card.append(
@@ -574,6 +596,7 @@ export function runsView({
         const primary = option.kind === "allow_once";
         const btn = el("button", primary ? "button primary" : "button");
         btn.type = "button";
+        btn.dataset.focusKey = `perm:${where}:${item.run.id}:${item.permission.request}:${option.id}`;
         btn.append(option.name);
         const key = keyFor(keys, option.id);
         if (key) btn.append(el("kbd", "", key));
@@ -623,6 +646,7 @@ export function runsView({
     const selected = ui.selected?.kind === "pipeline" && ui.selected.id === pipeline.id;
     const card = el("button", `runs-card runs-pipeline-card${selected ? " selected" : ""}`);
     card.type = "button";
+    card.dataset.focusKey = `card:pipeline:${pipeline.id}`;
     if (pipeline.status === "running") card.classList.add("is-live");
     if (pipeline.status === "awaitingGate") card.classList.add("is-gate");
 
@@ -657,6 +681,7 @@ export function runsView({
     const selected = ui.selected?.kind === "run" && ui.selected.id === entry.id;
     const card = el("button", `runs-card runs-thread-card${selected ? " selected" : ""}`);
     card.type = "button";
+    card.dataset.focusKey = `card:run:${entry.id}`;
     if (entry.live) card.classList.add("is-live");
     if (entry.needsAttention) card.classList.add("is-gate");
 
@@ -708,6 +733,8 @@ export function runsView({
   }
 
   function selectItem(kind, id) {
+    // Chosen by the engineer: a run the cache let go is read again (run-store.js, `want`).
+    if (kind === "run") runs.want(id);
     ui.selected = { kind, id };
     ui.listDigest = null;
     ui.detailDigest = null;
@@ -746,12 +773,16 @@ export function runsView({
 
     const view = runs.byId(ui.selected.id);
     if (!view) {
-      const loadSig = `loading:${ui.selected.id}`;
+      // A read that failed says why, rather than loading for good.
+      const failure = runs.failure(ui.selected.id);
+      const loadSig = `loading:${ui.selected.id}:${failure ?? ""}`;
       if (ui.detailDigest === loadSig) return;
       ui.detailDigest = loadSig;
       detailHeader.replaceChildren(el("span", "hub-pane-title", ui.selected.id));
       detailFooter.hidden = true;
-      detailBody.replaceChildren(el("div", "empty", "Loading run…"));
+      detailBody.replaceChildren(
+        el("div", "empty", failure ? `Could not read the run: ${failure}` : "Loading run…"),
+      );
       return;
     }
     renderRunDetail(view, liveRuns, knownViews);
@@ -773,7 +804,7 @@ export function runsView({
   }
 
   async function postGate(route, body) {
-    if (ui.gateBusy) return;
+    if (ui.gateBusy) return false;
     ui.gateBusy = true;
     ui.detailDigest = null;
     render();
@@ -781,8 +812,10 @@ export function runsView({
       const response = await fetch(route, { method: "POST", body: JSON.stringify(body) });
       if (!response.ok) throw new Error(await response.text());
       await Promise.all([runs.sync(), pipelineGate.sync()]);
+      return true;
     } catch (error) {
       onError(String(error?.message ?? error));
+      return false;
     } finally {
       ui.gateBusy = false;
       ui.detailDigest = null;
@@ -900,6 +933,10 @@ export function runsView({
       detailFooter.hidden = true;
       ui.followBox = null;
       detailFooter.replaceChildren();
+      // The thread was applied or discarded: a follow-up typed on it can no longer go, and
+      // must not hold a quit for a box that is gone. Its record being read again (after any
+      // run's change) says nothing yet: the draft waits for it.
+      if (record) ui.followDrafts.delete(root.id);
     }
 
     const sections = [];
@@ -1047,6 +1084,7 @@ export function runsView({
     const extraLabel = el("label", "plan-gate-field");
     extraLabel.append(el("span", "hub-subhead", "Extra instructions for Implementer (optional)"));
     const extraBox = el("textarea", "field");
+    extraBox.dataset.focusKey = `gate-extra:${pipeline.id}`;
     extraBox.rows = 2;
     extraBox.value = st.extra;
     extraBox.disabled = ui.gateBusy;
@@ -1059,6 +1097,7 @@ export function runsView({
     const revLabel = el("label", "plan-gate-field");
     revLabel.append(el("span", "hub-subhead", "Or ask Planner to revise (optional)"));
     const revBox = el("input", "field");
+    revBox.dataset.focusKey = `gate-feedback:${pipeline.id}`;
     revBox.type = "text";
     revBox.value = st.feedback;
     revBox.disabled = ui.gateBusy;
@@ -1082,8 +1121,16 @@ export function runsView({
       },
       act: () => {
         const root = repoRoot?.();
-        if (!root) return;
-        void postGate("api/lane/gate/discard", { repo: root, pipeline: pipeline.id });
+        if (!root) {
+          onError("Open the project to discard its Plan Gate.");
+          return;
+        }
+        void postGate("api/lane/gate/discard", { repo: root, pipeline: pipeline.id }).then(
+          (sent) => {
+            // The gate is gone, and what was typed at it with it: no longer a draft.
+            if (sent) ui.gateState.delete(pipeline.id);
+          },
+        );
       },
     });
 
@@ -1096,8 +1143,14 @@ export function runsView({
         return;
       }
       const feedback = st.feedback.trim();
-      st.feedback = "";
-      void postGate("api/lane/gate/revise", { pipeline: pipeline.id, feedback });
+      // Clear the box only once the Planner has the feedback: a failed request keeps it, so
+      // the user can retry without retyping.
+      void postGate("api/lane/gate/revise", { pipeline: pipeline.id, feedback }).then((sent) => {
+        if (sent && st.feedback.trim() === feedback) {
+          st.feedback = "";
+          render();
+        }
+      });
     });
 
     const approveBtn = el("button", "button primary hub-icon-btn");
@@ -1112,6 +1165,9 @@ export function runsView({
         pipeline: pipeline.id,
         acceptedProposals: [...st.checked],
         extraInstructions: st.extra.trim() || null,
+      }).then((sent) => {
+        // The Implementer has the instructions: no longer a draft that holds a quit.
+        if (sent) ui.gateState.delete(pipeline.id);
       });
     });
 
@@ -1166,6 +1222,7 @@ export function runsView({
       changeMapState(),
       ui.followSending.has(root.id),
       extrasSig,
+      reviewers(),
     ]);
     if (sig === ui.detailDigest) return;
     ui.detailDigest = sig;
@@ -1204,6 +1261,7 @@ export function runsView({
         stopping ? (canForce ? "Force stop" : "Stopping…") : "Stop",
       );
       stopBtn.type = "button";
+      stopBtn.dataset.focusKey = `stop:${root.id}`;
       stopBtn.dataset.runId = activeRun.id;
       stopBtn.disabled = stopping && !canForce;
       stopBtn.addEventListener("click", () => void runs.stopRun(activeRun.id));
@@ -1214,17 +1272,20 @@ export function runsView({
     if (hasBeforeSnapshot(root)) {
       const diffBtn = el("button", "button", "Walkthrough");
       diffBtn.type = "button";
+      diffBtn.dataset.focusKey = `diff:${root.id}`;
       diffBtn.addEventListener("click", () => showChanges(root.id, latest.id));
       actions.append(diffBtn);
     }
     if (hasBeforeSnapshot(root) && changeMapState() === "ready") {
       const mapBtn = el("button", "button", "Change map");
       mapBtn.type = "button";
+      mapBtn.dataset.focusKey = `map:${root.id}`;
       mapBtn.addEventListener("click", () => showChangeMap(root.id, latest.id));
       actions.append(mapBtn);
     }
     const dialogBtn = el("button", "button", "Full dialog");
     dialogBtn.type = "button";
+    dialogBtn.dataset.focusKey = `dialog:${root.id}`;
     dialogBtn.addEventListener("click", () => runs.openRun(root.id));
     actions.append(dialogBtn);
 
@@ -1238,7 +1299,9 @@ export function runsView({
       const items = foldRun(live.entries).items;
       const perm = openPermission(items);
       if (perm) {
-        sections.push(renderAttentionCard({ kind: "permission", run: live, permission: perm }));
+        sections.push(
+          renderAttentionCard({ kind: "permission", run: live, permission: perm }, "detail"),
+        );
       }
       ui.asking = keptQuestion(ui.asking, live, runs.answerQuestion);
       if (ui.asking) {
@@ -1336,7 +1399,12 @@ export function runsView({
         reviewed: Boolean(review),
         names: reviewers(),
         busy: Boolean(busy),
-        start: () => void runs.startReview(latest.id),
+        // Drawn again once it is asked, failed or not: the button disabled itself on click.
+        start: () =>
+          void runs.startReview(latest.id).finally(() => {
+            ui.detailDigest = null;
+            render();
+          }),
         hintClass: "hub-insp-hint",
       });
       if (review) {
@@ -1383,6 +1451,42 @@ export function runsView({
     }
   }
 
+  /**
+   * What holds a draft the engineer can still see and send: a follow-up typed on a thread
+   * that is still listed, or text at a Plan Gate still waiting. `null` when nothing does. A
+   * gate passed, or a thread gone, holds none: a quit is not refused for a box that is no
+   * longer drawn.
+   */
+  function draftHolder() {
+    const pipelines = pipelineGate.pipelines();
+    for (const [id, gate] of ui.gateState) {
+      const waiting = pipelines.some((p) => p.id === id && p.status === "awaitingGate");
+      if (waiting && (gate.extra?.trim() || gate.feedback?.trim())) {
+        return { kind: "pipeline", id };
+      }
+    }
+    for (const [id, draft] of ui.followDrafts) {
+      if (!draft.trim()) continue;
+      const pipeline = pipelines.find((p) => p.id === id);
+      if (pipeline) return { kind: "pipeline", id };
+      // Listed by the server, not only cached: a run the cache let go still holds its draft.
+      if (runs.ids().includes(id) || runs.byId(id)) return { kind: "run", id };
+    }
+    return null;
+  }
+
+  /**
+   * Lets go of the checks and comments loaded for pipelines and threads no longer listed: a
+   * page open all day must not keep them all. One still loading or acting is kept.
+   */
+  function forgetGoneExtras(pipelines, threads) {
+    const live = new Set([...pipelines.map((p) => p.id), ...threads.map((t) => t.id)]);
+    for (const [id, st] of ui.prExtras) {
+      const busy = st.checksLoading || st.commentsLoading || st.actionBusy;
+      if (!live.has(id) && !busy && !runs.byId(id)) ui.prExtras.delete(id);
+    }
+  }
+
   function prExtrasFor(threadId) {
     let st = ui.prExtras.get(threadId);
     if (!st) {
@@ -1414,19 +1518,25 @@ export function runsView({
     st.checksOpen = true;
     st.checksLoading = true;
     st.checksError = null;
+    // Only the latest load's answer counts: one asked before a hide and show may end later.
+    const seq = (st.checksSeq = (st.checksSeq ?? 0) + 1);
     ui.detailDigest = null;
     render();
+    let checks;
+    let checksError = null;
     try {
       const res = await fetch(`api/pr/checks?target=${encodeURIComponent(prUrl)}`);
       if (!res.ok) throw new Error(await res.text());
-      st.checks = await res.json();
+      checks = await res.json();
     } catch (error) {
-      st.checksError = String(error?.message ?? error);
-    } finally {
-      st.checksLoading = false;
-      ui.detailDigest = null;
-      render();
+      checksError = String(error?.message ?? error);
     }
+    if (seq !== st.checksSeq) return;
+    if (checksError === null) st.checks = checks;
+    st.checksError = checksError;
+    st.checksLoading = false;
+    ui.detailDigest = null;
+    render();
   }
 
   async function toggleThreadComments(threadId, prNumber) {
@@ -1440,31 +1550,41 @@ export function runsView({
     st.commentsOpen = true;
     st.commentsLoading = true;
     st.commentsError = null;
+    // As for the checks: a late answer to an earlier load must not replace the comments, nor
+    // the selection the engineer made of them.
+    const seq = (st.commentsSeq = (st.commentsSeq ?? 0) + 1);
     ui.detailDigest = null;
     render();
+    let comments;
+    let commentsError = null;
     try {
       const res = await fetch(`api/pr/comments?number=${encodeURIComponent(prNumber)}`);
       if (!res.ok) throw new Error(await res.text());
-      st.comments = await res.json();
-      st.selectedComments = new Set((st.comments ?? []).map((c) => c.id));
+      comments = await res.json();
     } catch (error) {
-      st.commentsError = String(error?.message ?? error);
-    } finally {
-      st.commentsLoading = false;
-      ui.detailDigest = null;
-      render();
+      commentsError = String(error?.message ?? error);
     }
+    if (seq !== st.commentsSeq) return;
+    if (commentsError === null) {
+      st.comments = comments;
+      st.selectedComments = new Set((comments ?? []).map((c) => c.id));
+    }
+    st.commentsError = commentsError;
+    st.commentsLoading = false;
+    ui.detailDigest = null;
+    render();
   }
 
-  async function runThreadPrAction(threadId, route, payload) {
+  // Runs `act` for thread `threadId` with its actions disabled meanwhile, so a second click
+  // sends nothing; one while they are is dropped.
+  async function busyWhile(threadId, act) {
     const st = prExtrasFor(threadId);
     if (st.actionBusy) return;
     st.actionBusy = true;
     ui.detailDigest = null;
     render();
     try {
-      await runs.post(route, payload);
-      await runs.sync();
+      await act();
     } catch (error) {
       onError(String(error?.message ?? error));
     } finally {
@@ -1472,6 +1592,16 @@ export function runsView({
       ui.detailDigest = null;
       render();
     }
+  }
+
+  function runThreadPrAction(threadId, route, payload) {
+    return busyWhile(threadId, async () => {
+      await runs.post(route, payload);
+      // The thread's record says what the action changed (its pull request merged, pushed,
+      // or a 3-way Apply ending it): read again, as an Apply or Open PR has it.
+      runs.refreshThread(threadId);
+      await runs.sync();
+    });
   }
 
   function renderThreadBar(root, latest, record, busy) {
@@ -1497,7 +1627,7 @@ export function runsView({
         "md-link",
         `${prNumber ? `PR #${prNumber}` : "PR"} (${pr.state}${draftTag}) ↗`,
       );
-      link.href = pr.url;
+      link.href = webUrl(pr.url);
       link.rel = "noopener noreferrer";
       info.append(link);
     }
@@ -1507,12 +1637,17 @@ export function runsView({
     if (record.state === "open" && !isReadOnly) {
       const applyBtn = el("button", "button primary", "Apply");
       applyBtn.type = "button";
+      applyBtn.dataset.focusKey = `apply:${root.id}`;
       applyBtn.disabled = actionsDisabled;
-      applyBtn.addEventListener("click", () => void runs.endThread(root.id, "apply"));
+      applyBtn.addEventListener(
+        "click",
+        () => void busyWhile(root.id, () => runs.endThread(root.id, "apply")),
+      );
       btns.append(applyBtn);
 
       const threeWayBtn = el("button", "button", "3-Way Apply");
       threeWayBtn.type = "button";
+      threeWayBtn.dataset.focusKey = `threeWay:${root.id}`;
       threeWayBtn.title = "Apply with git apply --3way to merge overlapping local edits";
       threeWayBtn.disabled = actionsDisabled;
       threeWayBtn.addEventListener(
@@ -1528,8 +1663,12 @@ export function runsView({
       if (!pr) {
         const prBtn = el("button", "button", "Open PR");
         prBtn.type = "button";
+        prBtn.dataset.focusKey = `pr:${root.id}`;
         prBtn.disabled = actionsDisabled;
-        prBtn.addEventListener("click", () => void runs.openPullRequest(root.id));
+        prBtn.addEventListener(
+          "click",
+          () => void busyWhile(root.id, () => runs.openPullRequest(root.id)),
+        );
         btns.append(prBtn);
       } else if (pr.state === "open") {
         const ahead = Boolean(pr.lastPushed && record.tip && pr.lastPushed !== record.tip);
@@ -1539,6 +1678,7 @@ export function runsView({
           ahead ? "Push Updates" : "Push PR",
         );
         pushBtn.type = "button";
+        pushBtn.dataset.focusKey = `push:${root.id}`;
         pushBtn.disabled = actionsDisabled;
         pushBtn.addEventListener(
           "click",
@@ -1549,6 +1689,7 @@ export function runsView({
         if (pr.isDraft !== false) {
           const readyBtn = el("button", "button", "Mark Ready");
           readyBtn.type = "button";
+          readyBtn.dataset.focusKey = `ready:${root.id}`;
           readyBtn.disabled = actionsDisabled;
           readyBtn.addEventListener(
             "click",
@@ -1559,6 +1700,7 @@ export function runsView({
 
         const mergeBtn = el("button", "button", "Merge");
         mergeBtn.type = "button";
+        mergeBtn.dataset.focusKey = `merge:${root.id}`;
         mergeBtn.disabled = actionsDisabled;
         actOnSecondClick(mergeBtn, {
           arm: () => {
@@ -1578,6 +1720,7 @@ export function runsView({
 
         const checksBtn = el("button", "button", extras.checksOpen ? "Hide CI" : "CI Checks");
         checksBtn.type = "button";
+        checksBtn.dataset.focusKey = `checks:${root.id}`;
         checksBtn.addEventListener("click", () => void toggleThreadChecks(root.id, pr.url));
         btns.append(checksBtn);
 
@@ -1588,6 +1731,7 @@ export function runsView({
             extras.commentsOpen ? "Hide Comments" : "PR Comments",
           );
           commentsBtn.type = "button";
+          commentsBtn.dataset.focusKey = `comments:${root.id}`;
           commentsBtn.addEventListener(
             "click",
             () => void toggleThreadComments(root.id, Number(prNumber)),
@@ -1597,6 +1741,7 @@ export function runsView({
 
         const refreshPrBtn = el("button", "button", "Refresh PR");
         refreshPrBtn.type = "button";
+        refreshPrBtn.dataset.focusKey = `refreshPr:${root.id}`;
         refreshPrBtn.title = "Refresh PR state and draft status from GitHub";
         refreshPrBtn.disabled = actionsDisabled;
         refreshPrBtn.addEventListener(
@@ -1610,6 +1755,7 @@ export function runsView({
         pr && (pr.state === "merged" || pr.state === "closed") ? "Clean Up Worktree" : "Discard";
       const discardBtn = el("button", "button", discardLabel);
       discardBtn.type = "button";
+      discardBtn.dataset.focusKey = `discard:${root.id}`;
       discardBtn.disabled = actionsDisabled;
       actOnSecondClick(discardBtn, {
         arm: () => {
@@ -1618,7 +1764,7 @@ export function runsView({
         disarm: () => {
           discardBtn.textContent = discardLabel;
         },
-        act: () => void runs.endThread(root.id, "discard"),
+        act: () => void busyWhile(root.id, () => runs.endThread(root.id, "discard")),
       });
       btns.append(discardBtn);
     }
@@ -1629,6 +1775,8 @@ export function runsView({
     if (record.pullRequestWork?.kind === "failed") {
       wrap.append(el("div", "hub-banner", `PR error: ${record.pullRequestWork.error}`));
     }
+    const doing = pullWorkText(record.pullRequestWork);
+    if (doing) wrap.append(el("div", "meta", doing));
 
     // Expandable CI Checks drawer + Fix Failing CI button
     if (pr?.state === "open" && extras.checksOpen) {
@@ -1642,28 +1790,17 @@ export function runsView({
       } else {
         let hasFailing = false;
         for (const chk of extras.checks) {
-          const stateText = chk.conclusion || chk.status || "PENDING";
-          const upper = stateText.toUpperCase();
-          const failed =
-            upper === "FAILURE" ||
-            upper === "ERROR" ||
-            upper === "TIMED_OUT" ||
-            upper === "CANCELLED" ||
-            upper === "STARTUP_FAILURE";
-          if (failed) hasFailing = true;
-          const tone = failed
-            ? "failed"
-            : upper === "SUCCESS" || upper === "NEUTRAL" || upper === "SKIPPED"
-              ? "done"
-              : "working";
+          const upper = checkState(chk);
+          const tone = checkTone(chk);
+          if (tone === "failed") hasFailing = true;
           const row = el("div", "hub-mem-hit");
           row.append(
-            el("span", `run-entry-status tone-${tone}`, stateText.toLowerCase()),
+            el("span", `run-entry-status tone-${tone}`, upper.toLowerCase()),
             el("span", "", chk.workflowName ? `${chk.workflowName} / ${chk.name}` : chk.name),
           );
-          if (chk.detailsUrl) {
+          if (webUrl(chk.detailsUrl)) {
             const link = el("a", "md-link", "Log ↗");
-            link.href = chk.detailsUrl;
+            link.href = webUrl(chk.detailsUrl);
             link.rel = "noopener noreferrer";
             link.style.marginLeft = "auto";
             row.append(link);
@@ -1708,7 +1845,9 @@ export function runsView({
               else extras.selectedComments.delete(c.id);
             },
           });
-          const where = c.path ? `${c.path}${c.line ? `:${c.line}` : ""}` : "General";
+          const where = c.path
+            ? `${c.path}${c.line ? `:${c.line}` : ""}${c.outdated ? " (outdated)" : c.before ? " (before the change)" : ""}`
+            : "General";
           const infoEl = el("div", "proposal-text");
           infoEl.append(
             el("div", "proposal-title", `@${c.author || "reviewer"} · ${where}`),
@@ -1899,14 +2038,17 @@ export function runsView({
       syncClock(false);
     },
     isShown: () => ui.shown,
-    hasDraft() {
-      for (const draft of ui.followDrafts.values()) {
-        if (draft.trim()) return true;
-      }
-      for (const gate of ui.gateState.values()) {
-        if (gate.extra?.trim() || gate.feedback?.trim()) return true;
-      }
-      return false;
+    hasDraft: () => draftHolder() !== null,
+    // Selects what holds the draft `hasDraft` found, so the box it is in is on screen.
+    revealDraft() {
+      const holder = draftHolder();
+      if (!holder) return;
+      // A run the cache let go holds a draft too: read again, as a click on it would.
+      if (holder.kind === "run") runs.want(holder.id);
+      ui.selected = holder;
+      ui.listDigest = null;
+      ui.detailDigest = null;
+      if (ui.shown) render();
     },
     render,
     badgeState,
@@ -1917,6 +2059,7 @@ export function runsView({
       if (ui.shown) render();
     },
     selectRun(id) {
+      runs.want(id);
       ui.selected = { kind: "run", id };
       ui.listDigest = null;
       ui.detailDigest = null;

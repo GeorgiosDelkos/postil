@@ -1,7 +1,7 @@
 // The file list in the sidebar: the repository's files as a tree, or, while the filter has
 // text, the best fuzzy matches. ui/tree.js and ui/fuzzy.js have the rules.
 
-import { el, icon, showToast } from "./dom.js";
+import { el, icon, isComposing, latestOnly, showToast } from "./dom.js";
 import { preparePaths, rank } from "./fuzzy.js";
 import { fileIcon, folderIcon } from "./icons.js";
 import { ancestors, folderCounts, visibleRows } from "./tree.js";
@@ -19,6 +19,9 @@ const INDENT_BASE = 4;
 const ROW_HEIGHT = 26;
 const TREE_OVERSCAN = 20;
 const TREE_PADDING_BOTTOM = 8;
+
+// How the server begins a refused save of another project's folders (`Error::ProjectChanged`).
+const PROJECT_CHANGED = "another project opened";
 
 const rowSelector = (path) => `[data-path="${CSS.escape(path)}"]`;
 
@@ -140,6 +143,9 @@ export function fileList({
   let treeIndexByPath = new Map();
   let treeWindow = { first: 0, last: 0 };
   let tabStopPath = null;
+  // The flat list drawn last in Search or Changed mode, `{ mode, key }`: what it was drawn
+  // from, to tell a redraw of the same list from another.
+  let shownList = null;
 
   function renderFiles() {
     const statusMap = state.repo?.fileStatus ?? {};
@@ -150,6 +156,13 @@ export function fileList({
     }
 
     if (sidebarMode === "search") {
+      // Drawn again with the same results (a change of the git status or of the notes), the
+      // list keeps its scroll and the hit that has the focus.
+      const search = [filterEl.value.trim(), searchBusy, searchError, searchResults];
+      if (shownList?.mode === "search" && search.every((part, i) => part === shownList.key[i])) {
+        return;
+      }
+      shownList = { mode: "search", key: search };
       filesEl.removeAttribute("role");
       filesEl.style.paddingTop = "";
       filesEl.style.paddingBottom = "";
@@ -168,10 +181,14 @@ export function fileList({
       : null;
 
     if (sidebarMode === "changed") {
+      // The same list drawn again (the status changed) keeps its scroll, and the focus on the
+      // same file's row; another filter starts at the top.
+      const same = shownList?.mode === "changed" && shownList.key === needle;
+      const scroll = same ? filesEl.scrollTop : 0;
+      shownList = { mode: "changed", key: needle };
       filesEl.removeAttribute("role");
       filesEl.style.paddingTop = "";
       filesEl.style.paddingBottom = "";
-      filesEl.scrollTop = 0;
       treeData = [];
       treeIndexByPath = new Map();
       treeWindow = { first: 0, last: 0 };
@@ -198,8 +215,11 @@ export function fileList({
           }),
         );
       }
+      filesEl.scrollTop = scroll;
+      if (focused) filesEl.querySelector(rowSelector(focused))?.focus({ preventScroll: true });
       return;
     }
+    shownList = null;
 
     if (needle) {
       filesEl.removeAttribute("role");
@@ -252,9 +272,17 @@ export function fileList({
     const newLast = Math.min(count, visibleLast + TREE_OVERSCAN);
     treeWindow = { first: newFirst, last: newLast };
 
-    const activePath =
+    let activePath =
       focused ??
       (filesEl.contains(document.activeElement) ? document.activeElement.dataset.path : null);
+    // A row not drawn can hold neither Tab's stop nor the focus: both move to the first row
+    // in view, or Tab would pass the tree by and the arrow keys would stop with the focus lost.
+    const drawn = (path) => {
+      const index = treeIndexByPath.get(path);
+      return index !== undefined && index >= newFirst && index < newLast;
+    };
+    if (!drawn(tabStopPath)) tabStopPath = treeData[visibleFirst]?.path ?? null;
+    if (activePath && !drawn(activePath)) activePath = tabStopPath;
     let nextTabStopRow = null;
     const fragment = document.createDocumentFragment();
     for (let index = newFirst; index < newLast; index += 1) {
@@ -303,7 +331,8 @@ export function fileList({
     container.replaceChildren(fragment);
   }
 
-  // Cached pre-lowercased file paths for fuzzy filtering, refreshed when `state.repo.files` changes.
+  // Cached pre-lowercased file paths for fuzzy filtering, refreshed when `state.repo.files`
+  // changes.
   let preparedSource = null;
   let preparedFiles = [];
 
@@ -472,17 +501,42 @@ export function fileList({
 
   // Saves the open folders a moment after the last change: a key held on a folder, or opening
   // a file deep in the tree, changes several at once.
+  // Saves go one at a time, the latest last, so a slow save is never written after a newer one.
+  // Each names its project: one the server reads once another is open is refused (409, with
+  // `PROJECT_CHANGED`'s words), and is dropped without a word, as the folders it would keep
+  // are of a project no longer shown. Any other refusal says why.
   let foldersTimer = null;
+  const putFolders = latestOnly(async (body) => {
+    try {
+      const response = await fetch("api/folders", { method: "PUT", body });
+      if (response.ok) return;
+      const why = await response.text();
+      if (response.status !== 409 || !why.startsWith(PROJECT_CHANGED)) showToast(why);
+    } catch (error) {
+      showToast(String(error));
+    }
+  });
+  // Settles once every save asked for so far is written.
+  let foldersSaved = Promise.resolve();
+  function sendFolders() {
+    foldersTimer = null;
+    const open = [...state.expanded].sort();
+    foldersSaved = putFolders(JSON.stringify({ root: state.repo.root, open }));
+  }
+  // A change made while another project opens could land in that project: it waits for the
+  // open to end (`state.whenSettled`). A refused open lets it go; one that opens reloads the
+  // page, which drops what waited.
+  function sendWhenSettled() {
+    foldersTimer = null;
+    if (!state.switching) {
+      sendFolders();
+    } else if (!state.whenSettled.includes(sendFolders)) {
+      state.whenSettled.push(sendFolders);
+    }
+  }
   function saveFolders() {
     clearTimeout(foldersTimer);
-    foldersTimer = setTimeout(() => {
-      const body = JSON.stringify({ open: [...state.expanded].sort() });
-      fetch("api/folders", { method: "PUT", body })
-        .then(async (response) => {
-          if (!response.ok) showToast(await response.text());
-        })
-        .catch((error) => showToast(String(error)));
-    }, 300);
+    foldersTimer = setTimeout(sendWhenSettled, 300);
   }
 
   // Opens the folders around `path` so its row exists, marks it as the open file, and scrolls
@@ -639,6 +693,8 @@ export function fileList({
     renderFiles();
   });
   filterEl.addEventListener("keydown", (event) => {
+    // An input method's keys pick its candidate: none of them moves, opens or clears here.
+    if (isComposing(event)) return;
     if (sidebarMode === "search") {
       if (event.key === "Escape") {
         event.stopPropagation();
@@ -661,8 +717,8 @@ export function fileList({
       rows[activeMatch].classList.add("active");
       rows[activeMatch].scrollIntoView({ block: "nearest" });
     } else if (event.key === "Enter") {
-      // During IME composition Enter confirms the text; with no filter text there is no match.
-      if (event.isComposing || (!filterEl.value.trim() && sidebarMode !== "changed")) return;
+      // With no filter text there is no match.
+      if (!filterEl.value.trim() && sidebarMode !== "changed") return;
       const active = filesEl.querySelector(".file.active") ?? filesEl.querySelector(".file");
       const { line } = parseFilterNeedle(filterEl.value);
       // Focus moves to the code so the next `c` opens the composer instead of typing a letter.
@@ -688,7 +744,9 @@ export function fileList({
     // A filter shows matching files only, never a folder's row.
     filterEl.value = "";
     for (const folder of [...ancestors(path), path]) state.expanded.add(folder);
-    renderFiles();
+    // Search and Changed show no tree: the folder's row is in the files'.
+    if (sidebarMode === "files") renderFiles();
+    else setMode("files");
     saveFolders();
     focusTreePath(path);
   }
@@ -697,6 +755,14 @@ export function fileList({
     render: renderFiles,
     reveal: revealFile,
     showFolder,
+    // Shows the files whose paths match `query` in the filter, in the files' mode, whichever
+    // mode the sidebar was in: in Search the text would be searched for in the files instead.
+    findFiles(query) {
+      if (sidebarMode !== "files") setMode("files");
+      filterEl.value = query;
+      filterEl.dispatchEvent(new Event("input"));
+      filterEl.focus();
+    },
     openSearch() {
       setMode("search");
       filterEl.focus();
@@ -710,7 +776,15 @@ export function fileList({
       return row ? { path: row.dataset.path, target: rowTarget(row) } : null;
     },
     loadFolders,
-    // A save still waiting would land in the next project: its folders are dropped instead.
-    dropPendingSave: () => clearTimeout(foldersTimer),
+    // Sends a save still waiting now, and settles once every save is written: called before
+    // another project opens, so the folders land in this project rather than the next, and are
+    // kept when the open is refused. Four workers answer the page, so the open must wait.
+    flushPendingSave: () => {
+      if (foldersTimer !== null) {
+        clearTimeout(foldersTimer);
+        sendFolders();
+      }
+      return foldersSaved;
+    },
   };
 }

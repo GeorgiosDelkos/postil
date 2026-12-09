@@ -4,8 +4,8 @@
 //! An agent's list changes with its releases, so it is never written down here: a probe
 //! starts the agent, opens a session (`initialize`, `session/new`), reads the model select it
 //! reports, and stops it. Probes run on threads of their own, since one takes seconds (Claude's
-//! adapter starts through `npx`) and the thread that answers the page serves one request at a
-//! time; the page asks again while a probe runs.
+//! adapter starts through `npx`) and the page's workers are few (four); the page asks again while a
+//! probe runs.
 //!
 //! # Invariants
 //!

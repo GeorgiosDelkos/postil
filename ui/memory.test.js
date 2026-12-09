@@ -4,10 +4,12 @@ import { mock, test } from "node:test";
 import {
   MEMORY_BODY_LIMIT,
   MEMORY_POLL_MS,
+  MEMORY_POLL_TIMEOUT_MS,
   checkMemoryDraft,
   cutBody,
   isMemoryId,
   isNearDuplicateError,
+  pollMemory,
   memoryAge,
   partitionPointers,
   replyProblem,
@@ -138,21 +140,31 @@ class FakeElement extends EventTarget {
     this.attributes.set(name, String(value));
   }
 
+  // As the DOM's: text nodes are among them here too.
+  get childNodes() {
+    return this.children;
+  }
+
   append(...items) {
     for (const item of items) {
-      if (typeof item === "string") {
-        const text = new FakeElement("#text");
-        text.textContent = item;
-        this.children.push(text);
-      } else {
-        this.children.push(item);
-      }
+      const node = typeof item === "string" ? new FakeElement("#text") : item;
+      if (typeof item === "string") node.textContent = item;
+      node.remove?.();
+      node.parentNode = this;
+      this.children.push(node);
     }
   }
 
   replaceChildren(...items) {
+    for (const child of this.children) child.parentNode = null;
     this.children = [];
     this.append(...items);
+  }
+
+  remove() {
+    if (!this.parentNode) return;
+    this.parentNode.children = this.parentNode.children.filter((child) => child !== this);
+    this.parentNode = null;
   }
 
   showModal() {
@@ -196,7 +208,15 @@ async function withPage(answer, run) {
   const asked = [];
   // Beside the requests, by index, and left out of comparisons of `asked`.
   Object.defineProperty(asked, "bodies", { value: [] });
-  globalThis.document = { createElement: (tag) => new FakeElement(tag) };
+  // The page's elements by id, made as asked for: the toast, say.
+  const byId = new Map();
+  globalThis.document = {
+    createElement: (tag) => new FakeElement(tag),
+    getElementById: (id) => {
+      if (!byId.has(id)) byId.set(id, new FakeElement("div"));
+      return byId.get(id);
+    },
+  };
   globalThis.fetch = async (url, { method = "GET", body } = {}) => {
     asked.push(`${method} ${url}`);
     asked.bodies.push(body);
@@ -212,6 +232,131 @@ async function withPage(answer, run) {
     globalThis.fetch = previous.fetch;
   }
 }
+
+// Runs `run({ asked, replies, page, inits })` with `fetch` answering pending, a fake visible
+// document `page` (`page.hidden`, `page.show()` fires `visibilitychange`), and mock time;
+// `inits` holds each ask's fetch options.
+async function withPoll(run) {
+  const previous = { document: globalThis.document, fetch: globalThis.fetch };
+  const asked = [];
+  const replies = [];
+  const inits = [];
+  const listeners = new Set();
+  const page = {
+    hidden: false,
+    addEventListener: (type, listener) => listeners.add(listener),
+    removeEventListener: (type, listener) => listeners.delete(listener),
+    listeners,
+    show() {
+      this.hidden = false;
+      for (const listener of listeners) listener();
+    },
+  };
+  globalThis.document = page;
+  globalThis.fetch = async (url, init) => {
+    asked.push(url);
+    inits.push(init);
+    return { ok: true, json: async () => ({ state: "pending" }) };
+  };
+  mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  try {
+    await run({ asked, replies, page, inits });
+  } finally {
+    mock.timers.reset();
+    globalThis.document = previous.document;
+    globalThis.fetch = previous.fetch;
+  }
+}
+
+test("a pending answer is asked for again sooner first, then every 2 s", () =>
+  withPoll(async ({ asked, replies }) => {
+    pollMemory("api/memory", { onReply: (reply) => replies.push(reply.state) });
+    await settle();
+    // The waits double from MEMORY_POLL_MS (250, 500, 1000) and stay at 2000.
+    for (const wait of [250, 500, 1000, 2000, 2000]) {
+      const before = asked.length;
+      mock.timers.tick(wait - 1);
+      await settle();
+      assert.equal(asked.length, before, `not before ${wait} ms`);
+      mock.timers.tick(1);
+      await settle();
+      assert.equal(asked.length, before + 1, `asked after ${wait} ms`);
+    }
+    assert.ok(replies.every((state) => state === "pending"));
+  }));
+
+test("only the first ask may start the work: every ask after it, after a hidden window too, says it asks again", () =>
+  withPoll(async ({ page, inits }) => {
+    pollMemory("api/memory/remember", { method: "POST", body: "{}", onReply: () => {} });
+    await settle();
+    mock.timers.tick(250);
+    await settle();
+    page.hidden = true;
+    mock.timers.tick(60_000);
+    await settle();
+    page.show();
+    await settle();
+    assert.ok(inits.length >= 3, `${inits.length} asks`);
+    assert.deepEqual(inits[0], { method: "POST", body: "{}" });
+    for (const init of inits.slice(1)) {
+      assert.deepEqual(init, { method: "POST", body: "{}", headers: { "X-Postil-Again": "1" } });
+    }
+  }));
+
+test("an answer pending past the limit is said to have failed, and asking stops", () =>
+  withPoll(async ({ asked, replies, page }) => {
+    pollMemory("api/memory", { onReply: (reply) => replies.push(reply) });
+    await settle();
+    for (let elapsed = 0; elapsed <= MEMORY_POLL_TIMEOUT_MS; elapsed += 2000) {
+      mock.timers.tick(2000);
+      await settle();
+    }
+    const last = replies.at(-1);
+    assert.equal(last.state, "failed");
+    assert.match(last.error, /did not answer in 10 minutes/);
+    assert.equal(replies.filter((reply) => reply.state === "failed").length, 1, "said once");
+    const count = asked.length;
+    mock.timers.tick(60_000);
+    page.show();
+    await settle();
+    assert.equal(asked.length, count, "no ask after giving up");
+    assert.equal(page.listeners.size, 0, "it stops listening for the window");
+  }));
+
+test("a hidden window is not asked for, and shown again asks at once with the time anew", () =>
+  withPoll(async ({ asked, replies, page }) => {
+    pollMemory("api/memory", { onReply: (reply) => replies.push(reply.state) });
+    await settle();
+    page.hidden = true;
+    mock.timers.tick(250);
+    await settle();
+    const hiddenAt = asked.length;
+    // Hidden past the limit: nothing is asked, and nothing fails meanwhile.
+    mock.timers.tick(MEMORY_POLL_TIMEOUT_MS + 60_000);
+    await settle();
+    assert.equal(asked.length, hiddenAt);
+    assert.ok(!replies.includes("failed"));
+    page.show();
+    await settle();
+    assert.equal(asked.length, hiddenAt + 1, "asked at once");
+    mock.timers.tick(250);
+    await settle();
+    assert.equal(asked.length, hiddenAt + 2, "and soon again, the time started over");
+    assert.ok(!replies.includes("failed"));
+  }));
+
+test("a stopped poll asks nothing more and reports nothing", () =>
+  withPoll(async ({ asked, replies, page }) => {
+    const stop = pollMemory("api/memory", { onReply: (reply) => replies.push(reply.state) });
+    await settle();
+    stop();
+    mock.timers.tick(MEMORY_POLL_TIMEOUT_MS * 2);
+    page.show();
+    await settle();
+    assert.equal(asked.length, 1);
+    assert.deepEqual(replies, ["pending"]);
+    assert.equal(page.listeners.size, 0);
+  }));
 
 // Lets the replies of the requests made so far arrive.
 async function settle() {
@@ -561,6 +706,47 @@ test("Remember drafts in the thread, checks for a duplicate, and saves the text 
   );
 });
 
+test("a Save still pending when its dialog closes goes on, and says how it went", () => {
+  let saves = 0;
+  let outcome = { state: "ready", id: "mem_01NEW", repo: "postil" };
+  return withPage(
+    (url) => {
+      if (url === "api/memory/draft") return { kind: "run", run: "R2", fallback: "" };
+      if (url.startsWith("api/run?")) {
+        return { total: 5, draft: { state: "ready", summary: "a.txt is one line", body: "Why." } };
+      }
+      if (url.startsWith("api/memory/recall")) return { state: "ready", pointers: [] };
+      saves += 1;
+      return saves % 2 === 1 ? { state: "pending" } : outcome;
+    },
+    async (asked) => {
+      const toast = document.getElementById("toast");
+      for (const expected of ["saved", "failed"]) {
+        const dialogEl = new FakeElement("dialog");
+        const { dialog, told } = rememberOn(dialogEl);
+        dialog.open({ note: "N1", where: "N1 · a.txt:1", body: "" });
+        await settle();
+        one(dialogEl, "remember-save").click();
+        await settle();
+        // Esc while the server writes: the dialog closes, the Save goes on.
+        dialogEl.close();
+        await settle();
+        mock.timers.tick(MEMORY_POLL_MS);
+        await settle();
+        if (expected === "saved") {
+          assert.deepEqual(told.saved, [outcome], "the tab is told, as after a Save in view");
+          assert.equal(toast.textContent, "Saved to team memory.");
+          outcome = { state: "failed", error: "vault locked" };
+        } else {
+          assert.deepEqual(told.saved, []);
+          assert.equal(toast.textContent, "Memory not saved: vault locked");
+        }
+      }
+      assert.equal(asked.filter((line) => line === "POST api/memory/remember").length, 4);
+    },
+  );
+});
+
 test("a check that cannot run leaves Save, and a near-duplicate offers Save anyway", () => {
   let saves = 0;
   return withPage(
@@ -683,3 +869,38 @@ test("closing before the draft's start is answered stops the run it started", ()
       assert.ok(!asked.some((line) => line.startsWith("GET api/run?")), "nothing follows it");
     },
   ));
+
+test("fillMarkdown keeps the nodes of the blocks that did not change and redraws the rest", async () => {
+  const { fillMarkdown } = await import("./dialog-parts.js");
+  const previous = globalThis.document;
+  globalThis.document = { createElement: (tag) => new FakeElement(tag) };
+  try {
+    const view = new FakeElement("div");
+    fillMarkdown(view, "First paragraph.\n\n```rust\nfn a() {}\n```\n\nStreaming");
+    const [first, code] = view.children;
+    assert.equal(view.children.length, 3);
+
+    // The reply streams on: only its last block changes.
+    fillMarkdown(view, "First paragraph.\n\n```rust\nfn a() {}\n```\n\nStreaming more");
+    assert.equal(view.children.length, 3);
+    assert.equal(view.children[0], first, "an unchanged block keeps its node");
+    assert.equal(view.children[1], code);
+    assert.match(
+      view.children[2].textContent +
+        [...view.children[2].nodes()].map((n) => n.textContent).join(""),
+      /Streaming more/,
+    );
+
+    // An earlier block changed: it and every block after it are drawn again.
+    fillMarkdown(view, "Changed.\n\n```rust\nfn a() {}\n```");
+    assert.equal(view.children.length, 2);
+    assert.notEqual(view.children[0], first);
+
+    // Nodes moved away by someone else: the view starts over rather than reuse them.
+    view.replaceChildren();
+    fillMarkdown(view, "Changed.\n\n```rust\nfn a() {}\n```");
+    assert.equal(view.children.length, 2);
+  } finally {
+    globalThis.document = previous;
+  }
+});

@@ -11,11 +11,10 @@
 //! `<git dir>/postil/threads.json` lists every thread with its worktree's path, its branch,
 //! the commit it started from (`fork`) and the last commit Postil made or found on it
 //! (`tip`), when its latest run started (`lastRun`), and whether it is open, evicted, or how
-//! it ended. It is written before the worktree is
-//! made, so a crash leaves a record naming whatever was made. Every change reads the file,
-//! changes one thread, and writes it whole, under an exclusive lock on `threads.lock` beside
-//! it, so two windows on one repository keep each other's changes. A file that cannot be read
-//! or parsed is reported and never written over.
+//! it ended. It is written before the worktree is made, so a crash leaves a record naming whatever
+//! was made. Every change reads the file, changes one thread, and writes it whole, under an
+//! exclusive lock on `threads.lock` beside it, so two windows on one repository keep each other's
+//! changes. A file that cannot be read or parsed is reported and never written over.
 //!
 //! # Places
 //!
@@ -56,12 +55,10 @@ use crate::files::{save_json, version_of};
 use crate::repo::{Checkout, Repo};
 
 /// The format version of `threads.json`. Version 2 added `lastRun` and the evicted state,
-/// version 3 `pullRequest`, version 4 `mode`; every older version is still read, version 1 as
-/// threads with no time of a last run, and versions 1 to 3 as threads that work.
-/// Version of `threads.json`.
-///
-/// Version 5 adds `isDraft` and `lastPushed` on `PullRequest`.
-/// Version 6 adds `targetRef` on `PullRequest` for pushing to an existing PR's head branch.
+/// version 3 `pullRequest`, version 4 `mode`, version 5 `isDraft` and `lastPushed` on a pull
+/// request, and version 6 its `targetRef`, the head branch a push to an existing pull request
+/// goes to. Every older version is still read, version 1 as threads with no time of a last
+/// run, and versions 1 to 3 as threads that work.
 const THREADS_VERSION: u32 = 6;
 
 /// The longest slug a branch name takes from a note, in characters. Arbitrary: long enough to
@@ -197,7 +194,7 @@ pub(crate) fn plan(
     Ok(Thread {
         id: id.to_owned(),
         path,
-        branch: branch_name(&folder, title),
+        branch: free_branch(repo, branch_name(&folder, title))?,
         fork: fork.to_owned(),
         base,
         tip: fork.to_owned(),
@@ -232,6 +229,17 @@ pub(crate) fn make(repo: &Repo, thread: &Thread) -> Result<Vec<String>> {
         path: parent.to_owned(),
         source,
     })?;
+    // git's record of a worktree here whose folder is gone (a free cut short between moving
+    // the folder and dropping the record) would make git refuse the add: dropped, as `free`
+    // would have.
+    if thread.path.symlink_metadata().is_err()
+        && let Ok(Some(record)) = repo.worktree_record(&thread.path)
+    {
+        fs::remove_dir_all(&record).map_err(|source| Error::WriteWorktree {
+            path: record,
+            source,
+        })?;
+    }
     let checkout = match thread.state {
         State::Evicted => Checkout::Existing {
             branch: &thread.branch,
@@ -241,7 +249,17 @@ pub(crate) fn make(repo: &Repo, thread: &Thread) -> Result<Vec<String>> {
             fork: &thread.fork,
         },
     };
-    repo.add_worktree(&thread.path, checkout)?;
+    if let Err(error) = repo.add_worktree(&thread.path, checkout) {
+        // git keeps the branch `worktree add -b` made when its checkout then fails (a filter
+        // that fails, a full disk): deleted, as no record names it any more. Not one another
+        // working tree made meanwhile, which git refused to make again, nor one that moved.
+        if let Checkout::New { branch, fork } = checkout
+            && !matches!(&error, Error::Git { stderr, .. } if stderr.contains("already exists"))
+        {
+            drop(repo.delete_branch_at(branch, fork));
+        }
+        return Err(error);
+    }
     // The worktree is made from here on: what fails now is something it was not given, not a
     // failed make, which would drop the thread and leave the worktree with no owner.
     let tree = match Repo::open(&thread.path) {
@@ -281,10 +299,12 @@ pub(crate) fn make(repo: &Repo, thread: &Thread) -> Result<Vec<String>> {
     Ok(skipped)
 }
 
-/// Clones the folder `from` to `to` in one call. When that fails for another reason than a
-/// volume without clones, copies it with `cp -c -R`, which clones file by file. A volume
-/// that cannot clone at all (another volume, HFS+, exFAT, a network share) is refused: a full
-/// copy of a build folder on every send costs the disk this is meant to save.
+/// Clones the folder `from` to `to` in one call. A volume that cannot clone at all (another
+/// volume, HFS+, exFAT, a network share that says so) is refused: a full copy of a build
+/// folder on every send costs the disk this is meant to save. When the clone fails for another
+/// reason, copies it with `cp -c -R`, which clones file by file and copies in full only a file
+/// it cannot clone. A share that reports a missing clone feature with another error is copied
+/// in full.
 fn clone_or_copy(from: &Path, to: &Path) -> io::Result<()> {
     match clone_folder(from, to) {
         Ok(()) => return Ok(()),
@@ -313,9 +333,17 @@ fn clone_or_copy(from: &Path, to: &Path) -> io::Result<()> {
         return Ok(());
     }
     drop(fs::remove_dir_all(to));
-    Err(io::Error::other(
-        String::from_utf8_lossy(&copied.stderr).trim().to_owned(),
-    ))
+    Err(io::Error::other(cp_failure(&copied)))
+}
+
+/// What a failed `cp` said, or how it ended when it said nothing (a signal, say).
+fn cp_failure(output: &std::process::Output) -> String {
+    let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    if said.is_empty() {
+        format!("cp {}", output.status)
+    } else {
+        said
+    }
 }
 
 /// Every thread of `repo`, in the order they were added.
@@ -422,8 +450,13 @@ fn move_to_trash(repo: &Repo, home: &Path, path: &Path, name: &str) -> io::Resul
     // A unique name in the trash only: nothing is ordered by it.
     static TRASHED: AtomicU64 = AtomicU64::new(0);
     let trash = trash_for(repo.root(), home);
+    // The time too: a process that reuses a crashed one's id would otherwise meet the folder
+    // that one left half deleted under the same name.
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
     let to = trash.join(format!(
-        "{name}-{}-{}",
+        "{name}-{}-{started}-{}",
         std::process::id(),
         TRASHED.fetch_add(1, Ordering::Relaxed)
     ));
@@ -542,11 +575,24 @@ pub(crate) fn available_space(repo: &Repo, home: &Path) -> Option<u64> {
 /// As [`all`]. A folder that cannot be freed is not an error: it is kept.
 pub(crate) fn sweep(repo: &Repo, home: &Path) -> Result<()> {
     let home = resolved(home);
-    let Ok(entries) = fs::read_dir(worktrees_dir(repo.root(), &home)) else {
+    // Every `<repo>-<id>` folder, not only this build's: the id hashes the repository's path
+    // with Rust's `DefaultHasher`, which a toolchain update may change, and the folders made
+    // before would never be swept. Another repository of the same name has a folder there
+    // too; its worktrees name no record of this one, and are skipped below.
+    let name = repo_name(repo.root());
+    let Ok(groups) = fs::read_dir(base_for(repo.root(), &home).join("worktrees")) else {
         return Ok(());
     };
-    let folders: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-    let named: HashSet<PathBuf> = all(repo)?.iter().map(|t| resolved(&t.path)).collect();
+    let folders: Vec<PathBuf> = groups
+        .flatten()
+        .filter(|group| is_repo_folder(&name, &group.file_name()))
+        .filter_map(|group| fs::read_dir(group.path()).ok())
+        .flat_map(|entries| entries.flatten().map(|entry| entry.path()))
+        .collect();
+    let named: HashSet<PathBuf> = in_every_working_tree(repo)?
+        .iter()
+        .map(|t| resolved(&t.path))
+        .collect();
     for path in folders {
         if named.contains(&resolved(&path)) {
             continue;
@@ -581,6 +627,29 @@ pub(crate) fn sweep(repo: &Repo, home: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The threads every working tree of `repo`'s repository records: its main one's and each
+/// linked worktree's (`<common git dir>/worktrees/<name>/postil`). Each keeps its own record,
+/// but git's worktree records are shared, so a thread of another window open on a linked
+/// worktree of the repository passes [`Repo::worktree_record`] here, and must count as named.
+///
+/// # Errors
+///
+/// As [`all`], for any working tree's record: one that cannot be read leaves its threads
+/// unknown, and none is swept.
+fn in_every_working_tree(repo: &Repo) -> Result<Vec<Thread>> {
+    let mut threads = all(repo)?;
+    let common = repo.common_dir()?;
+    let linked = fs::read_dir(common.join("worktrees"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path());
+    for git_dir in std::iter::once(common.to_owned()).chain(linked) {
+        threads.extend(read(&git_dir.join("postil").join("threads.json"))?.threads);
+    }
+    Ok(threads)
 }
 
 /// Milliseconds since the Unix epoch, for [`Thread::last_run`]: seconds would make two runs
@@ -707,15 +776,11 @@ pub(crate) fn check_place(repo: &Repo, home: &Path, thread: &Thread) -> Result<(
     let path = resolved(&thread.path);
     let worktrees = base_for(repo.root(), &resolved(home)).join("worktrees");
     let name = repo_name(repo.root());
-    // `<repo>-` and eight hex digits, so `app` does not take `app-web-1a2b3c4d`.
-    let named = |folder: &std::ffi::OsStr| {
-        folder
-            .to_str()
-            .and_then(|folder| folder.strip_prefix(&format!("{name}-")))
-            .is_some_and(|id| id.len() == 8 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
-    };
     let ours = path.parent().is_some_and(|parent| {
-        parent.parent() == Some(worktrees.as_path()) && parent.file_name().is_some_and(named)
+        parent.parent() == Some(worktrees.as_path())
+            && parent
+                .file_name()
+                .is_some_and(|folder| is_repo_folder(&name, folder))
     });
     if ours {
         Ok(())
@@ -843,6 +908,16 @@ fn worktrees_dir(root: &Path, home: &Path) -> PathBuf {
     base.join("worktrees").join(format!("{name}-{id:08x}"))
 }
 
+/// Whether `folder` is a folder of worktrees of a repository named `name`, whatever the id
+/// after it ([`worktrees_dir`]): `<name>-` and eight hex digits, so `app` does not take
+/// `app-web-1a2b3c4d`.
+fn is_repo_folder(name: &str, folder: &std::ffi::OsStr) -> bool {
+    folder
+        .to_str()
+        .and_then(|folder| folder.strip_prefix(name)?.strip_prefix('-'))
+        .is_some_and(|id| id.len() == 8 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
 /// The name that starts the folder of the repository at `root`'s worktrees: its folder's,
 /// with each colon a dash, which keeps colons out of worktrees' paths ([`plan`]).
 fn repo_name(root: &Path) -> String {
@@ -907,6 +982,22 @@ fn branch_name(folder: &str, title: &str) -> String {
     }
 }
 
+/// `name`, or when a branch has it already, the first of `name-2`, `name-3`… none has.
+/// Branches are shared by every working tree of a repository, and each numbers its runs from
+/// R1: the main checkout's R1 and a linked worktree's R1 would claim one branch.
+fn free_branch(repo: &Repo, name: String) -> Result<String> {
+    if repo.branch_commit(&name)?.is_none() {
+        return Ok(name);
+    }
+    for n in 2.. {
+        let next = format!("{name}-{n}");
+        if repo.branch_commit(&next)?.is_none() {
+            return Ok(next);
+        }
+    }
+    unreachable!("a count without end finds a free name")
+}
+
 /// `threads.json` of `repo`.
 fn threads_file(repo: &Repo) -> PathBuf {
     repo.runs_dir().with_file_name("threads.json")
@@ -962,14 +1053,15 @@ fn change(repo: &Repo, update: impl FnOnce(&mut Vec<Thread>) -> Result<()>) -> R
     let file = threads_file(repo);
     let lock_path = file.with_extension("lock");
     // Bounded wait matches `notes::lock` so a stalled process never wedges a page worker.
-    let _lock = crate::files::lock(&lock_path).map_err(|error| Error::WriteThreads {
-        path: lock_path.clone(),
-        source: match error {
-            TryLockError::WouldBlock => io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "another window is changing the threads record",
-            ),
-            TryLockError::Error(source) => source,
+    // A lock held too long is a conflict to try again (409), as for the review file.
+    let _lock = crate::files::lock(&lock_path).map_err(|error| match error {
+        TryLockError::WouldBlock => Error::RecordLocked {
+            path: lock_path.clone(),
+            seconds: crate::files::LOCK_WAIT.as_secs(),
+        },
+        TryLockError::Error(source) => Error::WriteThreads {
+            path: lock_path.clone(),
+            source,
         },
     })?;
     let mut threads = read(&file)?;
@@ -981,6 +1073,20 @@ fn change(repo: &Repo, update: impl FnOnce(&mut Vec<Thread>) -> Result<()>) -> R
 mod tests {
     use super::*;
     use crate::testing::TempDir;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_cp_that_fails_saying_nothing_says_how_it_ended() {
+        use std::os::unix::process::ExitStatusExt;
+        let output = |raw, stderr: &[u8]| std::process::Output {
+            status: std::process::ExitStatus::from_raw(raw),
+            stdout: Vec::new(),
+            stderr: stderr.to_vec(),
+        };
+        assert_eq!(cp_failure(&output(256, b"cp: no space\n")), "cp: no space");
+        assert_eq!(cp_failure(&output(9, b" \n")), "cp signal: 9 (SIGKILL)");
+        assert_eq!(cp_failure(&output(256, b"")), "cp exit status: 1");
+    }
 
     #[test]
     fn a_repository_on_another_volume_keeps_its_folders_at_that_volume_s_root() {
@@ -1076,6 +1182,24 @@ mod tests {
     }
 
     #[test]
+    fn a_change_while_another_writer_holds_the_lock_is_a_conflict_and_writes_nothing() {
+        let dir = TempDir::new("thread-locked");
+        let repo = Repo::init(dir.path()).unwrap();
+        let file = threads_file(&repo);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let held = fs::File::create(file.with_extension("lock")).unwrap();
+        held.lock().unwrap();
+
+        let error = change(&repo, |_| Ok(())).unwrap_err();
+        assert!(matches!(error, Error::RecordLocked { .. }), "{error:?}");
+        assert!(!file.exists(), "nothing was written");
+
+        drop(held);
+        change(&repo, |_| Ok(())).unwrap();
+        assert!(file.exists());
+    }
+
+    #[test]
     fn emptying_the_trash_deletes_everything_in_it_and_keeps_the_folder() {
         let dir = TempDir::new("thread-trash");
         let trash = dir.path().join("trash");
@@ -1098,5 +1222,202 @@ mod tests {
         let long = branch_name("r1", &"word ".repeat(20));
         assert!(long.len() <= "postil/r1-".len() + SLUG_LENGTH, "{long}");
         assert!(!long.ends_with('-'), "{long}");
+    }
+
+    /// A branch another working tree of the repository already has (its own R1's) is not
+    /// claimed again: the thread takes the next free name.
+    #[test]
+    fn a_thread_s_branch_is_one_no_other_working_tree_has() {
+        let dir = TempDir::new("thread-branch-taken");
+        let repo = Repo::init(dir.path()).unwrap();
+        git(
+            dir.path(),
+            &["commit", "--quiet", "--allow-empty", "-m", "tip"],
+        );
+        let tip = git(dir.path(), &["rev-parse", "HEAD"]);
+        let home = dir.path().join("home");
+        let planned = |title: &str| plan(&repo, Some(&home), "R1", &tip, title).unwrap().branch;
+        assert_eq!(planned("Σωστό"), "postil/r1");
+        git(dir.path(), &["branch", "postil/r1"]);
+        assert_eq!(planned("Σωστό"), "postil/r1-2");
+        git(dir.path(), &["branch", "postil/r1-2"]);
+        assert_eq!(planned("Σωστό"), "postil/r1-3");
+        assert_eq!(planned("typo"), "postil/r1-typo");
+    }
+
+    /// A new thread's worktree git could not check out leaves no branch behind: none names it.
+    #[test]
+    fn a_worktree_that_cannot_be_checked_out_leaves_no_branch() {
+        let dir = TempDir::new("thread-make-fails");
+        let repo = Repo::init(dir.path()).unwrap();
+        fs::write(dir.path().join(".gitattributes"), "*.txt filter=broken\n").unwrap();
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        git(dir.path(), &["add", "--all"]);
+        git(dir.path(), &["commit", "--quiet", "-m", "tip"]);
+        git(dir.path(), &["config", "filter.broken.smudge", "false"]);
+        git(dir.path(), &["config", "filter.broken.required", "true"]);
+        let tip = git(dir.path(), &["rev-parse", "HEAD"]);
+        let home = dir.path().join("home");
+        let thread = plan(&repo, Some(&home), "R1", &tip, "typo").unwrap();
+        make(&repo, &thread).unwrap_err();
+        assert_eq!(repo.branch_commit(&thread.branch).unwrap(), None);
+    }
+
+    /// Runs git in `dir` with `args`, and returns its output trimmed.
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    #[test]
+    fn a_thread_with_no_worktree_ends_at_its_branch_only_when_the_branch_follows_the_tip() {
+        let dir = TempDir::new("thread-check-gone");
+        let repo = Repo::init(dir.path()).unwrap();
+        git(
+            dir.path(),
+            &["commit", "--quiet", "--allow-empty", "-m", "tip"],
+        );
+        let tip = git(dir.path(), &["rev-parse", "HEAD"]);
+        let thread = Thread {
+            id: "r1".to_owned(),
+            path: dir.path().join("gone/r1"),
+            branch: "postil/r1".to_owned(),
+            fork: tip.clone(),
+            base: None,
+            tip: tip.clone(),
+            last_run: 1,
+            state: State::Open,
+            skipped: Vec::new(),
+            pull_request: None,
+            mode: Mode::Work,
+        };
+        // No branch: the tip.
+        assert_eq!(check(&repo, dir.path(), &thread).unwrap(), tip);
+
+        // A branch past the tip: the engineer's commit there is where the thread ends.
+        git(dir.path(), &["branch", "postil/r1"]);
+        git(dir.path(), &["checkout", "--quiet", "postil/r1"]);
+        git(
+            dir.path(),
+            &["commit", "--quiet", "--allow-empty", "-m", "theirs"],
+        );
+        let past = git(dir.path(), &["rev-parse", "HEAD"]);
+        assert_eq!(check(&repo, dir.path(), &thread).unwrap(), past);
+
+        // A branch moved off the tip, onto history of its own: the tip.
+        git(dir.path(), &["checkout", "--quiet", "--orphan", "other"]);
+        git(
+            dir.path(),
+            &["commit", "--quiet", "--allow-empty", "-m", "unrelated"],
+        );
+        git(dir.path(), &["branch", "--force", "postil/r1", "other"]);
+        assert_eq!(check(&repo, dir.path(), &thread).unwrap(), tip);
+    }
+
+    #[test]
+    fn only_a_folder_in_a_repository_s_worktrees_folder_is_postil_s_to_free() {
+        let dir = TempDir::new("thread-place");
+        let root = dir.path().join("app");
+        fs::create_dir(&root).unwrap();
+        let repo = Repo::init(&root).unwrap();
+        let home = dir.path().join("home");
+        let worktrees = base_for(repo.root(), &resolved(&home)).join("worktrees");
+        let folder = format!("{}-0a1b2c3d", repo_name(repo.root()));
+        let at = |path: PathBuf| Thread {
+            id: "r1".to_owned(),
+            path,
+            branch: "postil/r1".to_owned(),
+            fork: "f".to_owned(),
+            base: None,
+            tip: "t".to_owned(),
+            last_run: 1,
+            state: State::Open,
+            skipped: Vec::new(),
+            pull_request: None,
+            mode: Mode::Work,
+        };
+        let place = |path: PathBuf| check_place(&repo, &home, &at(path));
+
+        assert!(place(worktrees.join(&folder).join("r1")).is_ok());
+        // A folder named as Postil names them, somewhere else.
+        let error = place(dir.path().join("elsewhere").join(&folder).join("r1")).unwrap_err();
+        assert!(matches!(error, Error::NotAWorktree { .. }), "{error:?}");
+        // In the worktrees folder, but another repository's, or not eight hex digits.
+        for name in ["other-0a1b2c3d", "app-0a1b2c3", "app-0a1b2c3g"] {
+            let error = place(worktrees.join(name).join("r1")).unwrap_err();
+            assert!(
+                matches!(error, Error::NotAWorktree { .. }),
+                "{name}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_record_that_does_not_parse_says_why_and_names_its_version_only_when_unknown() {
+        let dir = TempDir::new("thread-read");
+        let file = dir.path().join("threads.json");
+        let problem = |json: &str| {
+            fs::write(&file, json).unwrap();
+            match read(&file).unwrap_err() {
+                Error::ReadThreads { problem, .. } => problem,
+                other => panic!("{other:?}"),
+            }
+        };
+        // A version this Postil reads: the parse error, not the version.
+        let known = problem(r#"{"version":1,"threads":"none"}"#);
+        assert!(known.contains("invalid type"), "{known}");
+        // A newer one whose new fields fail the parse: the version.
+        let newer = problem(r#"{"version":99,"threads":"none"}"#);
+        assert!(
+            newer.starts_with("version 99, and this Postil reads"),
+            "{newer}"
+        );
+        let zero = problem(r#"{"version":0,"threads":[]}"#);
+        assert!(
+            zero.starts_with("version 0, and this Postil reads"),
+            "{zero}"
+        );
+        // No file: no threads.
+        fs::remove_file(&file).unwrap();
+        assert_eq!(read(&file).unwrap().threads.len(), 0);
+    }
+
+    #[test]
+    fn the_worktrees_volume_s_free_space_is_measured_before_its_folders_are_made() {
+        let dir = TempDir::new("thread-space");
+        let repo = Repo::init(dir.path()).unwrap();
+        let free = available_space(&repo, &dir.path().join("home/not/made")).unwrap();
+        assert!(free > 0);
+    }
+
+    #[test]
+    fn a_folder_deleted_later_goes_with_the_whole_trash_on_a_thread_of_its_own() {
+        let dir = TempDir::new("thread-trash-later");
+        let trash = dir.path().join("trash");
+        for name in ["r1-1-0/target", "r2-1-1"] {
+            fs::create_dir_all(trash.join(name)).unwrap();
+        }
+        fs::write(trash.join("r1-1-0/target/app"), "built\n").unwrap();
+        Trashed(trash.join("r1-1-0")).delete_later();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while fs::read_dir(&trash).unwrap().count() > 0 {
+            assert!(Instant::now() < deadline, "the trash was not emptied");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(trash.is_dir(), "the trash folder itself stays");
     }
 }

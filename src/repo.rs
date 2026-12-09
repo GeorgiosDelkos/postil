@@ -23,6 +23,29 @@ use crate::error::{Error, Result};
 /// their JSON) while the request thread works on it.
 pub(crate) const MAX_READ: u64 = 20_000_000;
 
+/// `git diff` as the page reads it (`ui/patch.js`): a unified diff with three lines of
+/// context, renames shown as a removal and an addition, paths after `a/` and `b/`. The options
+/// and settings fix the format whatever the engineer's git config says: prefixes (not
+/// `diff.mnemonicPrefix`'s), quoting only of paths with control characters, quotes or
+/// backslashes, blank context lines kept, no textconv drivers, whose text would not match
+/// the files, and a submodule's move as a diff of its commit (not `diff.submodule=log`'s
+/// summary, which has no diff header).
+const PAGE_DIFF: [&str; 13] = [
+    "-c",
+    "core.quotePath=false",
+    "-c",
+    "diff.suppressBlankEmpty=false",
+    "diff",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-renames",
+    "--unified=3",
+    "--submodule=short",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+];
+
 /// The branch a new linked worktree checks out ([`Repo::add_worktree`]).
 // `Copy`: a small value of two borrows, passed by value (clippy's `needless_pass_by_value`).
 #[derive(Debug, Clone, Copy)]
@@ -39,6 +62,36 @@ pub(crate) struct Upstream {
     pub(crate) remote: String,
     /// Its name there: `develop` for a local `dev` that tracks `origin/develop`.
     pub(crate) branch: String,
+}
+
+/// What tells one version of a file from another: its time, length and inode. Time and
+/// length alone miss a change of the same length within the volume's time resolution (1 or
+/// 2 s on HFS+, exFAT and SMB), as a typo fixed: most editors and agents save a file by
+/// renaming a new one over it, which gives it a new inode. The change time is left out: a
+/// `chmod` moves it, and changes nothing a reader of the text sees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    modified: SystemTime,
+    len: u64,
+    inode: u64,
+}
+
+impl FileStamp {
+    /// The stamp of a file whose metadata is `meta`; `None` when it is not a file.
+    pub(crate) fn of(meta: &fs::Metadata) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt as _;
+        meta.is_file().then_some(())?;
+        Some(Self {
+            modified: meta.modified().ok()?,
+            len: meta.len(),
+            inode: meta.ino(),
+        })
+    }
+
+    /// The stamp of the file at `path`, following links; `None` when it is not a file.
+    pub(crate) fn at(path: &Path) -> Option<Self> {
+        Self::of(&fs::metadata(path).ok()?)
+    }
 }
 
 /// Maximum number of immutable commit file-sets cached per [`Repo`] by [`Repo::files_at`].
@@ -100,6 +153,9 @@ pub(crate) struct Repo {
     files_in_flight: Mutex<Option<Arc<InFlightFiles>>>,
     /// Bounded LRU cache of immutable commit tree file sets returned by [`Repo::files_at`].
     files_at_cache: Mutex<Vec<(String, Arc<HashSet<String>>)>>,
+    /// The git directory every worktree of this repository shares (`git rev-parse
+    /// --git-common-dir`), absolute, asked once: it does not change for a working tree.
+    common_dir: std::sync::OnceLock<PathBuf>,
     /// How many times a copy of the real index was started, for tests: git
     /// replaces the index file on every write, so nothing on disk tells a copy apart.
     #[cfg(test)]
@@ -108,6 +164,35 @@ pub(crate) struct Repo {
 
 /// Maximum number of matches returned by [`Repo::grep`].
 const MAX_SEARCH_MATCHES: usize = 200;
+
+/// Whether `git grep`'s fatal error is about the query typed: a regular expression it cannot
+/// read (the system's regex library, or PCRE's "command line, '…'") or a path it refuses,
+/// rather than the repository (a corrupt or locked index, a missing object).
+fn names_the_query(stderr: &str) -> bool {
+    const ABOUT_THE_QUERY: [&str; 13] = [
+        "command line",
+        "expression",
+        "repetition",
+        "bracket",
+        "parenthes",
+        "backslash",
+        "character class",
+        "collat",
+        "pattern",
+        "regex",
+        "unmatched",
+        "pathspec",
+        // A path filter that climbs out: "'../x' is outside repository at …".
+        "outside repository",
+    ];
+    // Only git's last fatal line, the one that ended it: the warnings before it, and the paths
+    // a message about the repository names, can hold any of these words.
+    let Some(fatal) = stderr.lines().rev().find(|line| line.starts_with("fatal:")) else {
+        return false;
+    };
+    let said = fatal.to_ascii_lowercase();
+    ABOUT_THE_QUERY.iter().any(|word| said.contains(word))
+}
 
 /// One match returned by [`Repo::grep`].
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -168,6 +253,7 @@ impl Repo {
             memory_name_cache: Mutex::new(None),
             files_in_flight: Mutex::new(None),
             files_at_cache: Mutex::new(Vec::new()),
+            common_dir: std::sync::OnceLock::new(),
             #[cfg(test)]
             copies: AtomicU64::new(0),
         })
@@ -428,8 +514,8 @@ impl Repo {
     ///
     /// # Errors
     ///
-    /// [`Error::BadRequest`] when `commit` is not a hexadecimal object id, and the git error,
-    /// such as a commit the repository does not have.
+    /// [`Error::BadRequest`] when `commit` is not a hexadecimal object id,
+    /// [`Error::NoSuchCommit`] when the repository has no such commit or tree, and the git error.
     pub(crate) fn files_at(&self, commit: &str) -> Result<Arc<HashSet<String>>> {
         check_object_id("commit", commit)?;
         {
@@ -444,7 +530,27 @@ impl Repo {
                 return Ok(set);
             }
         }
-        let listed = git(&self.root, &["ls-tree", "-r", "-z", "--full-tree", commit])?;
+        let listed =
+            git(&self.root, &["ls-tree", "-r", "-z", "--full-tree", commit]).map_err(|error| {
+                // Asked only once listing failed: a commit gone (a history rewritten, or one
+                // pruned) is the caller's to report as missing, not a git failure. Only git's
+                // own answer that it has no such object says so: one that could not be asked
+                // (git did not start), or a repository git cannot read (its `.git` deleted, its
+                // objects unreadable), keeps the listing's error.
+                let present = git(
+                    &self.root,
+                    &["cat-file", "-e", &format!("{commit}^{{tree}}")],
+                );
+                if matches!(&present, Err(Error::Git { stderr, .. })
+                    if stderr.contains("Not a valid object name"))
+                {
+                    Error::NoSuchCommit {
+                        commit: commit.to_owned(),
+                    }
+                } else {
+                    error
+                }
+            })?;
         // `<mode> <type> <object>\t<path>`. A submodule is mode 160000, a gitlink.
         let set: Arc<HashSet<String>> = Arc::new(
             listed
@@ -481,10 +587,11 @@ impl Repo {
     /// whenever the two track different ignored files (one force-added, or one taken out of
     /// git and added to `.gitignore`), which `git add --all` cannot reconcile; each copy
     /// hashes the untracked files in full once. A snapshot index git cannot read is copied
-    /// again at once; one that fails `git add` or `write-tree` is removed, so the next snapshot
-    /// starts afresh. `git add` runs the repository's clean filters (git-lfs copies a changed
-    /// file into `.git/lfs`). The tree and its blobs are objects no ref holds, so `git gc` may
-    /// prune them once they are older than its prune period (two weeks by default).
+    /// again at once; one that fails `git add` or `write-tree`, other than on another
+    /// snapshot's lock on it, is removed, so the next snapshot starts afresh. `git add` runs
+    /// the repository's clean filters (git-lfs copies a changed file into `.git/lfs`). The
+    /// tree and its blobs are objects no ref holds, so `git gc` may prune them once they are
+    /// older than its prune period (two weeks by default).
     ///
     /// # Errors
     ///
@@ -499,10 +606,20 @@ impl Repo {
         if !index.exists() || self.ignored_differ(&index) {
             self.copy_index(&index)?;
         }
-        let tree = run_git(&self.root, Some(&index), &["add", "--all"])
+        // `--sparse`: a file written outside a sparse checkout's patterns is the run's work
+        // too, which git otherwise refuses to add. No hook runs (`post-index-change`): this
+        // index is Postil's, not the engineer's.
+        let add = ["-c", "core.hooksPath=/dev/null", "add", "--all", "--sparse"];
+        let tree = run_git(&self.root, Some(&index), &add)
             .and_then(|_| run_git(&self.root, Some(&index), &["write-tree"]));
-        if tree.is_err() {
-            // An index git cannot use would fail every later snapshot too.
+        // An index git cannot use would fail every later snapshot too. One another window's
+        // snapshot holds git's lock on is not that: copied again, every untracked file would be
+        // hashed again in full.
+        let unusable = matches!(
+            &tree,
+            Err(Error::Git { stderr, .. }) if !stderr.contains("index.lock")
+        );
+        if unusable {
             drop(fs::remove_file(&index));
         }
         Ok(tree?.trim_end().to_owned())
@@ -589,12 +706,8 @@ impl Repo {
         }
     }
 
-    /// The changes from snapshot `before` to snapshot `after` ([`Repo::snapshot`]), as
-    /// `git diff` prints them: a unified diff with three lines of context, renames shown as a
-    /// removal and an addition, paths after `a/` and `b/`. The options and settings given
-    /// fix the format whatever the engineer's git config says (`ui/patch.js` reads it):
-    /// prefixes, quoting only of paths with control characters, quotes or backslashes, blank
-    /// context lines kept, and no textconv drivers, whose text would not match the files.
+    /// The changes from snapshot `before` to snapshot `after` ([`Repo::snapshot`]), in the
+    /// format [`PAGE_DIFF`] fixes.
     ///
     /// # Errors
     ///
@@ -606,22 +719,8 @@ impl Repo {
         check_object_id("snapshot", after)?;
         git(
             &self.root,
-            &[
-                "-c",
-                "core.quotePath=false",
-                "-c",
-                "diff.suppressBlankEmpty=false",
-                "diff",
-                "--no-color",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-renames",
-                "--unified=3",
-                "--src-prefix=a/",
-                "--dst-prefix=b/",
-                before,
-                after,
-            ],
+            // `--`: a file named like an id (a short one, from a hand-edited log) is no path.
+            &[PAGE_DIFF.as_slice(), &[before, after, "--"]].concat(),
         )
     }
 
@@ -678,11 +777,33 @@ impl Repo {
     /// every file out, running the repository's smudge filters, so it takes as long as a
     /// checkout. Leaves this working tree's files, index and branch alone.
     ///
+    /// One add at a time per repository, across windows: each reads every other worktree's
+    /// record, and one being added beside it has its `commondir` file there empty for a moment,
+    /// which git fails on ("failed to read .../commondir"). A retry would not do: the failed
+    /// add may have made its new branch already.
+    ///
     /// # Errors
     ///
     /// The git error, such as a new branch whose name exists already, an existing branch that
-    /// is gone or checked out elsewhere, or `path` that exists and is not empty.
+    /// is gone or checked out elsewhere, or `path` that exists and is not empty;
+    /// [`Error::WriteWorktree`] when the lock file in the common git dir cannot be made.
     pub(crate) fn add_worktree(&self, path: &Path, checkout: Checkout<'_>) -> Result<()> {
+        let lock_path = self.common_dir()?.join("postil").join("worktree-add.lock");
+        let lock_error = |source| Error::WriteWorktree {
+            path: lock_path.clone(),
+            source,
+        };
+        fs::create_dir_all(lock_path.parent().expect("the lock is in a folder"))
+            .map_err(lock_error)?;
+        let lock = fs::File::options()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(lock_error)?;
+        // Waits as long as the other add takes, a checkout; released when `lock` is dropped,
+        // or its process ends.
+        lock.lock().map_err(lock_error)?;
         // No hooks: the checkout runs `post-checkout`, which may install or build, and the
         // worktree is Postil's, not a checkout the engineer made.
         // Absolute pointers between the worktree and git's record of it, whatever the
@@ -716,12 +837,25 @@ impl Repo {
         run_git_with(&self.root, Search::Here, None, &args, None).map(drop)
     }
 
+    /// The git directory every worktree of this repository shares, asked of git once.
+    pub(crate) fn common_dir(&self) -> Result<&Path> {
+        if let Some(dir) = self.common_dir.get() {
+            return Ok(dir);
+        }
+        let common = self.root.join(rev_parse_path(
+            &self.root,
+            Search::Here,
+            "--git-common-dir",
+        )?);
+        Ok(self.common_dir.get_or_init(|| common))
+    }
+
     /// The folder in which git keeps its record of the linked worktree at `path`
     /// (`<common git dir>/worktrees/<name>`): the one the worktree's `.git` file names, and
     /// whose own `gitdir` file names `path` back, as git checks; or, when the worktree's
-    /// folder is gone, the one whose `gitdir` file names `path`. `None`
-    /// when git has none. Deleting that folder is what `git worktree prune` does for one
-    /// worktree, without touching any other whose folder is missing (a disk not mounted).
+    /// folder is gone, the one whose `gitdir` file names `path`. `None` when git has none. Deleting
+    /// that folder is what `git worktree prune` does for one worktree, without touching any other
+    /// whose folder is missing (a disk not mounted).
     ///
     /// # Errors
     ///
@@ -732,8 +866,7 @@ impl Repo {
         let not_ours = || Error::NotAWorktree {
             path: path.to_owned(),
         };
-        let common = rev_parse_path(&self.root, Search::Here, "--git-common-dir")?;
-        let records = self.root.join(common).join("worktrees");
+        let records = self.common_dir()?.join("worktrees");
         let pointer = match fs::read_to_string(path.join(".git")) {
             Ok(pointer) => pointer,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -853,11 +986,11 @@ impl Repo {
     pub(crate) fn commits_between(&self, from: &str, to: &str, most: usize) -> Result<Vec<String>> {
         let range = format!("{from}..{to}");
         let count = format!("--max-count={most}");
-        let log = git(&self.root, &["log", &count, "--format=%h %s", &range])?;
+        let log = git(&self.root, &["log", &count, "--format=%h %s", &range, "--"])?;
         Ok(log.lines().map(str::to_owned).collect())
     }
 
-    /// Pushes local branch `branch` to the branch of the same name on `remote`, with the login
+    /// Pushes `commit` to the branch named `branch` on `remote`, with the login
     /// shell's `search_path` as `PATH`: git runs the credential helpers the engineer set up
     /// (`gh auth git-credential`, `osxkeychain`) and their `pre-push` hook by it, and the app
     /// started from the Dock has a minimal `PATH`. The hook runs, unlike for Postil's own
@@ -870,29 +1003,43 @@ impl Repo {
     pub(crate) fn push_branch(
         &self,
         remote: &str,
+        commit: &str,
         branch: &str,
         search_path: &OsStr,
     ) -> Result<()> {
-        self.push_branch_to(remote, branch, branch, search_path)
+        self.push_commit_to(remote, commit, branch, search_path)
     }
 
-    /// Pushes local `local_branch` to `remote`'s `remote_branch` (strict fast-forward).
+    /// Pushes `commit` to `remote`'s `remote_branch` (strict fast-forward). The commit, not a
+    /// local branch: what is recorded as pushed is what was, whatever a commit made on the
+    /// branch meanwhile moved it to.
     ///
     /// # Errors
     ///
     /// The git error, such as a non-fast-forward rejection or missing credential.
-    pub(crate) fn push_branch_to(
+    pub(crate) fn push_commit_to(
         &self,
         remote: &str,
-        local_branch: &str,
+        commit: &str,
         remote_branch: &str,
         search_path: &OsStr,
     ) -> Result<()> {
-        let refspec = format!("refs/heads/{local_branch}:refs/heads/{remote_branch}");
+        let refspec = format!("{commit}:refs/heads/{remote_branch}");
         let args = ["push", "--quiet", remote, refspec.as_str()].map(OsStr::new);
         let mut command = git_command(&self.root, Search::Here);
         command.args(args).env("PATH", search_path);
         output_of(command, &args, None).map(drop)
+    }
+
+    /// The branch `remote`'s HEAD names, as the last clone or `git remote set-head` recorded
+    /// it (`refs/remotes/<remote>/HEAD`): its default branch. `None` when none is recorded.
+    pub(crate) fn remote_head(&self, remote: &str) -> Option<String> {
+        let head = format!("refs/remotes/{remote}/HEAD");
+        let target = git(&self.root, &["symbolic-ref", "--quiet", &head]).ok()?;
+        target
+            .trim()
+            .strip_prefix(&format!("refs/remotes/{remote}/"))
+            .map(str::to_owned)
     }
 
     /// The remote to use for repository-wide operations (such as fetching a pull request ref):
@@ -922,10 +1069,10 @@ impl Repo {
         Ok(first)
     }
 
-    /// Fetches `pull/<number>/head` from `remote` into a PR-scoped ref
-    /// (`refs/postil/pr/<number>`) without writing `FETCH_HEAD` or touching any local branch,
-    /// and returns the resolved commit OID. Uses `search_path` so credential helpers on the
-    /// user's `PATH` work when Postil is launched from the Dock.
+    /// Fetches `pull/<number>/head` from `remote` into a PR-scoped ref (`refs/postil/pr/<number>`)
+    /// without writing `FETCH_HEAD` or touching any local branch, and returns the resolved commit
+    /// OID. Uses `search_path` so credential helpers on the user's `PATH` work when Postil is
+    /// launched from the Dock.
     ///
     /// # Errors
     ///
@@ -1022,6 +1169,7 @@ impl Repo {
             "--no-ext-diff",
             from,
             to,
+            "--",
         ];
         let listed = git(&self.root, &args)?;
         // `<status>\0<path>\0` for each path: with `-z` the path is written as it is, unquoted.
@@ -1060,12 +1208,13 @@ impl Repo {
     /// as not ignored: its one caller then leaves the folder out, the safe side.
     pub(crate) fn is_ignored(&self, path: &str) -> bool {
         // Exit 0 is "ignored", 1 "not ignored", and anything else an error.
-        git(&self.root, &["check-ignore", "--quiet", path]).is_ok()
+        git(&self.root, &["check-ignore", "--quiet", "--", path]).is_ok()
     }
 
     /// Puts the working tree back to branch `branch` at commit `commit`: the branch is checked
     /// out and moved there, tracked files are restored, and untracked files that are not
-    /// ignored are deleted. Ignored files (the cloned build folders) stay. No hook runs. For a
+    /// ignored are deleted, a repository cloned among them included. Ignored files (the cloned
+    /// build folders) stay, and so do a submodule's own changes. No hook runs. For a
     /// thread's worktree only: it throws work away, a commit made on another branch since
     /// included.
     ///
@@ -1076,7 +1225,8 @@ impl Repo {
         let no_hooks = ["-c", "core.hooksPath=/dev/null"];
         let checkout = ["checkout", "--quiet", "--force", "-B", branch, commit];
         git(&self.root, &[&no_hooks[..], &checkout[..]].concat())?;
-        let clean = ["clean", "-d", "--force", "--quiet"];
+        // Forced twice: a repository an agent cloned inside the worktree goes too.
+        let clean = ["clean", "-d", "--force", "--force", "--quiet"];
         git(&self.root, &[&no_hooks[..], &clean[..]].concat()).map(drop)
     }
 
@@ -1178,7 +1328,14 @@ impl Repo {
         let status = run_git(
             &self.root,
             None,
-            &["status", "--porcelain", "-z", "--untracked-files=all"],
+            // Without taking the index's lock: the engineer may be using git in this worktree.
+            &[
+                "--no-optional-locks",
+                "status",
+                "--porcelain",
+                "-z",
+                "--untracked-files=all",
+            ],
         )?;
         Ok(status_entries(&status)
             .into_iter()
@@ -1197,8 +1354,7 @@ impl Repo {
     /// (`--cleanup=verbatim`, so a note's line starting with `#` stays). It is not signed: it
     /// runs on the page's request thread or an agent's reader thread, where a signer asking for
     /// a passphrase would stall every request or the run, and it is Postil's snapshot, not the
-    /// engineer's commit. The author
-    /// follows the git config.
+    /// engineer's commit. The author follows the git config.
     ///
     /// # Errors
     ///
@@ -1262,10 +1418,15 @@ impl Repo {
                 "--no-textconv",
                 "--binary",
                 "--find-renames",
+                // A submodule's move as `Subproject commit` lines `git apply` takes, whatever
+                // `diff.submodule` or `diff.ignoreSubmodules` say: else it is left out.
+                "--submodule=short",
+                "--ignore-submodules=none",
                 "--src-prefix=a/",
                 "--dst-prefix=b/",
                 from,
                 to,
+                "--",
             ],
         )
     }
@@ -1285,20 +1446,52 @@ impl Repo {
         run_git_with(&self.root, Search::Here, None, &args, Some(patch)).map(drop)
     }
 
-    /// Applies `patch` with `--3way` fallback so overlapping local edits are merged with
-    /// standard conflict markers instead of failing outright. Returns `Ok(())` both when the
-    /// patch applies cleanly and when git writes 3-way conflict markers into the working tree;
-    /// returns `Err` only on a hard git failure where nothing was applied.
+    /// Applies `patch` with `git apply --3way`, so a hunk that overlaps the engineer's own
+    /// edits is merged, with conflict markers where it clashes, instead of refusing the whole
+    /// patch. Returns `Ok(())` both when the patch applies cleanly and when git writes conflict
+    /// markers into the working tree; `Err` only when git applied nothing.
+    ///
+    /// `--3way` stages what it applies, and wants each file it patches to match the index: it
+    /// runs through an index of Postil's own instead, the engineer's with every tracked change
+    /// of the working tree added, which is deleted after. The engineer's index is left as it
+    /// was, and unstaged edits are what the patch merges into.
     ///
     /// # Errors
     ///
-    /// The git error when git cannot apply or 3-way merge the patch.
+    /// [`Error::CopyIndex`] when the index cannot be copied; [`Error::ReadWorkingTree`] when
+    /// the working tree's tracked changes cannot be added to it; the git error when git cannot
+    /// apply or 3-way merge the patch.
     pub(crate) fn apply_three_way(&self, patch: &[u8]) -> Result<()> {
+        // A unique name only: two windows may apply at once.
+        static APPLIES: AtomicU64 = AtomicU64::new(0);
         if patch.is_empty() {
             return Ok(());
         }
-        let args = ["apply", "--3way", "--whitespace=nowarn", "-"].map(OsStr::new);
-        match run_git_with(&self.root, Search::Here, None, &args, Some(patch)) {
+        let index = self.postil_dir().join("apply").join(format!(
+            "{}.{}.index",
+            std::process::id(),
+            APPLIES.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _removed = RemovedOnDrop(index.clone());
+        self.copy_index(&index)?;
+        // Told apart from the apply's own failure: a tracked file git cannot read here is no
+        // conflict of the patch's.
+        let no_hooks = ["-c", "core.hooksPath=/dev/null"];
+        let add = [&no_hooks[..], &["add", "--update"]].concat();
+        run_git(&self.root, Some(&index), &add).map_err(|error| match error {
+            Error::Git { stderr, .. } => Error::ReadWorkingTree { stderr },
+            error => error,
+        })?;
+        let args = [
+            "-c",
+            "core.hooksPath=/dev/null",
+            "apply",
+            "--3way",
+            "--whitespace=nowarn",
+            "-",
+        ]
+        .map(OsStr::new);
+        match run_git_with(&self.root, Search::Here, Some(&index), &args, Some(patch)) {
             Ok(_) => Ok(()),
             Err(Error::Git { stderr, .. }) if stderr.contains("with conflicts") => Ok(()),
             Err(error) => Err(error),
@@ -1310,7 +1503,8 @@ impl Repo {
     ///
     /// # Errors
     ///
-    /// [`Error::BadRequest`] when `query` is empty, or the git error (such as an invalid regex).
+    /// [`Error::BadRequest`] when `query` is empty or git cannot read it (an invalid regular
+    /// expression, a bad path glob), or the git error.
     pub(crate) fn grep(
         &self,
         query: &str,
@@ -1321,7 +1515,7 @@ impl Repo {
         if query.is_empty() {
             return Err(Error::BadRequest("search query cannot be empty".to_owned()));
         }
-        let mut args: Vec<&str> = vec!["grep", "-n", "--column", "-I", "--no-color"];
+        let mut args: Vec<&str> = vec!["grep", "-z", "-n", "--column", "-I", "--no-color"];
         if !case_sensitive {
             args.push("--ignore-case");
         }
@@ -1336,38 +1530,72 @@ impl Repo {
             args.push("--");
             args.push(glob);
         }
-        let output = match git(&self.root, &args) {
-            Ok(out) => out,
-            // Exit 1 with empty stderr means zero matches.
-            Err(Error::Git { stderr, .. }) if stderr.trim().is_empty() => return Ok(Vec::new()),
-            Err(error) => return Err(error),
-        };
-        let mut matches = Vec::new();
-        for raw in output.lines() {
-            if matches.len() >= MAX_SEARCH_MATCHES {
-                break;
+        let mut command = git_command(&self.root, Search::Here);
+        command
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().map_err(Error::SpawnGit)?;
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let stderr = child.stderr.take().expect("stderr is piped");
+        let (matches, stderr, capped) = std::thread::scope(|scope| {
+            // git's message, read beside the matches so neither pipe fills while the other is
+            // read; bounded, since only its first lines are shown. The rest is read and let go:
+            // a pipe closed early would kill git with SIGPIPE at its next warning.
+            let message = scope.spawn(move || read_stderr(stderr));
+            let mut matches = Vec::new();
+            let mut reader = io::BufReader::new(stdout);
+            let mut line = Vec::new();
+            let mut capped = false;
+            // Streamed: a query that matches most of a large repository stops git at the
+            // cap instead of holding all of its output first.
+            loop {
+                match io::BufRead::read_until(&mut reader, b'\n', &mut line) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    // Stdout no longer read: git is stopped, or it would block on a full
+                    // pipe, and the stderr thread wait for it for ever.
+                    Err(_) => {
+                        drop(child.kill());
+                        break;
+                    }
+                }
+                // With `-z` the path is written as it is: a newline in it is not the record's
+                // end, which comes after its three NULs.
+                if line.split(|&byte| byte == 0).nth(3).is_none() {
+                    continue;
+                }
+                if let Some(found) = parse_grep_line(&line) {
+                    matches.push(found);
+                    if matches.len() >= MAX_SEARCH_MATCHES {
+                        capped = true;
+                        drop(child.kill());
+                        break;
+                    }
+                }
+                line.clear();
             }
-            let Some((path, rest)) = raw.split_once(':') else {
-                continue;
-            };
-            let Some((line_str, rest)) = rest.split_once(':') else {
-                continue;
-            };
-            let Some((col_str, text)) = rest.split_once(':') else {
-                continue;
-            };
-            let (Ok(line), Ok(column)) = (line_str.parse::<u64>(), col_str.parse::<u64>()) else {
-                continue;
-            };
-            let trimmed: String = text.chars().take(300).collect();
-            matches.push(SearchMatch {
-                path: path.to_owned(),
-                line,
-                column,
-                text: trimmed,
-            });
+            (matches, message.join().unwrap_or_default(), capped)
+        });
+        let status = child.wait().map_err(Error::SpawnGit)?;
+        if capped || status.success() {
+            return Ok(matches);
         }
-        Ok(matches)
+        match status.code() {
+            // Exit 1 with nothing said means zero matches.
+            Some(1) if stderr.trim().is_empty() => Ok(Vec::new()),
+            // What was typed, such as a regular expression git cannot read: the engineer's to
+            // fix, so a 400 that shows git's words. Git ends every fatal error with 128 (a
+            // corrupt or locked index too), so only one that names the query is the query's.
+            Some(128) if names_the_query(&stderr) => {
+                Err(Error::BadRequest(stderr.trim().to_owned()))
+            }
+            _ => Err(Error::Git {
+                command: args.join(" "),
+                stderr,
+            }),
+        }
     }
 
     /// Per-file git status codes (`"M"`, `"A"`, `"D"`, `"R"`, `"?"`) for the working tree.
@@ -1387,14 +1615,17 @@ impl Repo {
         };
         let mut entries = raw.split('\0');
         while let Some(entry) = entries.next() {
-            if entry.len() < 4 {
+            // `XY path`: the two status columns are ASCII, the path any UTF-8.
+            let (Some(xy), Some(path)) = (entry.get(..2), entry.get(3..)) else {
+                continue;
+            };
+            if path.is_empty() {
                 continue;
             }
-            let xy = &entry[..2];
-            let path = &entry[3..];
-            // Renames/copies emit a second NUL-terminated original path; consume it.
-            if xy.starts_with('R') || xy.starts_with('C') {
-                let _ = entries.next();
+            // A rename or copy is followed by its source as a field of its own, whichever
+            // column shows it: `R ` once staged, ` R` for a moved file added with `add -N`.
+            if xy.bytes().any(|column| matches!(column, b'R' | b'C')) {
+                entries.next();
             }
             let code = if xy == "??" {
                 "?"
@@ -1413,18 +1644,40 @@ impl Repo {
     }
 
     /// Unified diff of all uncommitted changes in the working tree against `HEAD` (or the index
-    /// when the repository has no commits yet).
+    /// when the repository has no commits yet), in the format [`PAGE_DIFF`] fixes, at most
+    /// [`MAX_READ`] bytes of it, the limit a file opened in the page has. Untracked files are
+    /// not in it.
     ///
     /// # Errors
     ///
-    /// The git error.
+    /// The git error, and [`Error::BadRequest`] for a diff over the limit: a generated file
+    /// rewritten would otherwise send the page a reply it cannot draw.
     pub(crate) fn working_diff(&self) -> Result<String> {
-        let args: &[&str] = if self.head()?.is_some() {
-            &["diff", "--no-ext-diff", "--no-color", "HEAD"]
+        // `--`: a file named `HEAD` (or `head`, the file system ignoring case) is no revision.
+        let against: &[&str] = if self.head()?.is_some() {
+            &["HEAD", "--"]
         } else {
-            &["diff", "--no-ext-diff", "--no-color"]
+            &["--"]
         };
-        git(&self.root, args)
+        let args = [PAGE_DIFF.as_slice(), against].concat();
+        // Read up to the limit only: a diff of a large rewritten file is not held whole.
+        let Some(read) = git_capped(&self.root, &args)? else {
+            return Err(Error::BadRequest(format!(
+                "the working tree's diff is over the {} MB limit: open the changed files one \
+                 by one",
+                MAX_READ / 1_000_000
+            )));
+        };
+        let bytes = read.map_err(|source| Error::Git {
+            command: args.join(" "),
+            stderr: format!("its output could not be read: {source}"),
+        })?;
+        // A change to a file not in UTF-8 (Latin-1, say) is shown with a replacement
+        // character, as `run_git` reads git's output, not made to fail the whole diff.
+        Ok(match String::from_utf8(bytes) {
+            Ok(diff) => diff,
+            Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+        })
     }
 
     /// The ignored folders at the top of the working tree that are on disk, such as `target`
@@ -1472,13 +1725,22 @@ impl Repo {
         self.read_with_stamp(file).map(|(text, _)| text)
     }
 
-    /// Reads one file as text and returns its `(modified, len)` stamp from the already-open file
+    /// Reads one file as text and returns its [`FileStamp`] from the already-open file
     /// descriptor when it is a regular file, avoiding extra `stat` syscalls.
-    pub(crate) fn read_with_stamp(
-        &self,
-        file: &str,
-    ) -> Result<(String, Option<(SystemTime, u64)>)> {
+    pub(crate) fn read_with_stamp(&self, file: &str) -> Result<(String, Option<FileStamp>)> {
         let path = self.inside(file)?;
+        // A named pipe (or a link to one) would hold the open until something writes to it,
+        // and the page worker with it: only a file or a folder (refused as one below) is
+        // opened. A device or socket is no text to show either.
+        if let Ok(meta) = fs::metadata(&path)
+            && !meta.is_file()
+            && !meta.is_dir()
+        {
+            return Err(Error::Read {
+                path,
+                source: io::Error::new(io::ErrorKind::InvalidData, "not a regular file"),
+            });
+        }
         let opened = File::open(&path).map_err(|source| Error::Read {
             path: path.clone(),
             source,
@@ -1496,7 +1758,7 @@ impl Repo {
                     bytes: meta.len(),
                 });
             }
-            stamp = meta.modified().ok().map(|modified| (modified, meta.len()));
+            stamp = FileStamp::of(&meta);
             #[expect(
                 clippy::cast_possible_truncation,
                 reason = "meta.len() <= MAX_READ (20 MB), which always fits in usize"
@@ -1547,41 +1809,18 @@ impl Repo {
         check_object_id("commit", commit)?;
         let path = self.inside(file)?;
         let object = format!("{commit}:{file}");
-        let args = ["show", "--no-color", "--no-textconv", object.as_str()].map(OsStr::new);
-        let mut child = git_command(&self.root, Search::Here)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(Error::SpawnGit)?;
-        // At most one byte past the limit is read, as `Repo::read` reads a file, so a large
-        // blob is refused without holding it. git's error output is a line or two, which the
-        // pipe holds while stdout is read.
-        let stdout = child.stdout.take().expect("stdout is piped above");
-        let mut bytes = Vec::new();
-        let read = stdout.take(MAX_READ + 1).read_to_end(&mut bytes);
-        if bytes.len() as u64 > MAX_READ {
-            // git is still writing the rest: stopped, as nothing more of it is read. Its exit
-            // status says nothing once it is killed.
-            drop(child.kill());
-            drop(child.wait());
+        let args = ["show", "--no-color", "--no-textconv", object.as_str()];
+        let Some(read) = git_capped(&self.root, &args)? else {
             // The blob's size is not read: one past the limit is the floor, as for `read`.
             return Err(Error::FileTooLarge {
                 path,
                 bytes: MAX_READ + 1,
             });
-        }
-        let output = child.wait_with_output().map_err(Error::SpawnGit)?;
-        if !output.status.success() {
-            return Err(Error::Git {
-                command: args.map(OsStr::to_string_lossy).join(" "),
-                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-            });
-        }
-        if let Err(source) = read {
-            return Err(Error::Read { path, source });
-        }
+        };
+        let bytes = read.map_err(|source| Error::Read {
+            path: path.clone(),
+            source,
+        })?;
         String::from_utf8(bytes).map_err(|error| Error::Read {
             path,
             source: io::Error::new(io::ErrorKind::InvalidData, error.utf8_error()),
@@ -1701,11 +1940,14 @@ impl Repo {
     }
 
     /// What `path` is in the working tree now: a file, a folder, or `None` when nothing is
-    /// there or it is neither (a socket, a FIFO). One `lstat`; reads no file.
+    /// there or it is neither (a socket, a FIFO). An `lstat`, after [`Repo::inside`] resolves
+    /// the path; reads no file.
     ///
-    /// A symlink at `path` is a file, wherever it points, and is not followed: git tracks the
-    /// link itself, so [`Repo::files`] lists it and the file list shows it as a file, even when
-    /// it points at a folder. A symlink earlier in `path` is followed, as for [`Repo::read`].
+    /// A symlink at `path` is a file, wherever else it points, and is not followed: git tracks
+    /// the link itself, so [`Repo::files`] lists it and the file list shows it as a file, even
+    /// when it points at a folder. One that resolves into git's own files is refused, as
+    /// [`Repo::inside`] refuses it. A symlink earlier in `path` is followed, as for
+    /// [`Repo::read`].
     ///
     /// An `lstat` that fails for another reason (no permission to look) also gives `None`: a
     /// note's caller can only say "not a file or folder" either way, and no error variant
@@ -1724,12 +1966,13 @@ impl Repo {
         })
     }
 
-    /// Checks that `path` is written as git writes paths, as [`Repo::read`] does, without
-    /// looking at the disk: it need not exist.
+    /// Checks that `path` is written as git writes paths, as [`Repo::read`] does: it need not
+    /// exist. One that does is resolved (a `realpath`), as a link may lead into git's own
+    /// files.
     ///
     /// # Errors
     ///
-    /// [`Error::OutsideRepository`] when it is not.
+    /// [`Error::OutsideRepository`] when it is not, or it resolves into git's own files.
     pub(crate) fn check_path(&self, path: &str) -> Result<()> {
         self.inside(path).map(drop)
     }
@@ -1739,18 +1982,42 @@ impl Repo {
     /// The path comes from the page. It must be written as git writes paths: names joined by
     /// single `/`, none of them `.` or `..`, with no leading or trailing `/`. So it cannot
     /// climb above the root or be absolute, and each file or folder has one spelling, the one
-    /// a note stores and a prompt shows.
+    /// a note stores and a prompt shows. No name is `.git` in any case (the file system is
+    /// not case-sensitive): git's own files, such as a remote's address with its token in
+    /// `.git/config`, are no part of the repository's files. Nor is a link that resolves into
+    /// them, though other links are followed wherever they point.
     pub(crate) fn inside(&self, file: &str) -> Result<PathBuf> {
         let plain = !file.is_empty()
-            && file
-                .split('/')
-                .all(|name| !name.is_empty() && name != "." && name != "..");
+            && file.split('/').all(|name| {
+                !name.is_empty()
+                    && name != "."
+                    && name != ".."
+                    && !name.eq_ignore_ascii_case(".git")
+            });
         if !plain {
             return Err(Error::OutsideRepository {
                 path: file.to_owned(),
             });
         }
-        Ok(self.root.join(file))
+        let full = self.root.join(file);
+        // A link may lead into git's own files all the same (`x -> .git`, committed in a
+        // clone). Only a path whose real place differs from its name is looked into further.
+        if let Ok(real) = fs::canonicalize(&full)
+            && real != full
+            && self.is_git_files(&real)
+        {
+            return Err(Error::OutsideRepository {
+                path: file.to_owned(),
+            });
+        }
+        Ok(full)
+    }
+
+    /// Whether `real`, a resolved path, is in this working tree's git directory or the one
+    /// every worktree shares.
+    fn is_git_files(&self, real: &Path) -> bool {
+        let under = |dir: &Path| fs::canonicalize(dir).is_ok_and(|dir| real.starts_with(dir));
+        under(&self.git_dir) || self.common_dir().is_ok_and(under)
     }
 }
 
@@ -1807,12 +2074,12 @@ fn is_home_or_root(dir: &Path) -> bool {
 
 /// The repository name in the git remote `url`, read as hippius-mem reads it, so Postil's
 /// recalls name the repository its agents' notes are kept under: `normalize_remote` and
-/// `resolve_profile` in hippius-mem at db9261b
-/// (`hippius-mem/src/resolver.rs`, `hippius-mem/src/main.rs`), which take the last segment of
-/// `host/org/.../repo` once one trailing `.git` and any trailing `/` are gone. Its three
-/// shapes: `https://host/org/repo`, `ssh://user@host:22/org/repo` and the scp-like
-/// `user@host:org/repo`. `None` for a path with fewer than two segments (an org alone), a
-/// local path, or a one-character host (a Windows drive letter).
+/// `resolve_profile` in hippius-mem at db9261b (`hippius-mem/src/resolver.rs`,
+/// `hippius-mem/src/main.rs`), which take the last segment of `host/org/.../repo` once one trailing
+/// `.git` and any trailing `/` are gone. Its three shapes: `https://host/org/repo`,
+/// `ssh://user@host:22/org/repo` and the scp-like `user@host:org/repo`. `None` for a path with
+/// fewer than two segments (an org alone), a local path, or a one-character host (a Windows drive
+/// letter).
 fn memory_repo_name(url: &str) -> Option<&str> {
     let url = url.trim();
     // `://` first, so the scheme's colon is never read as the scp-like form's.
@@ -1847,6 +2114,54 @@ fn check_object_id(kind: &str, id: &str) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// Reads git's error output: its first 64 KiB, which is all a message shows, and the rest let
+/// go. Read to the end, not closed early, which would kill git with `SIGPIPE` at its next
+/// warning; and beside stdout, on a thread of its own, so neither pipe fills while the other
+/// is read (`git diff` can print a warning for every file).
+fn read_stderr(mut stderr: std::process::ChildStderr) -> String {
+    let mut text = Vec::new();
+    drop((&mut stderr).take(64 * 1024).read_to_end(&mut text));
+    drop(io::copy(&mut stderr, &mut io::sink()));
+    String::from_utf8_lossy(&text).into_owned()
+}
+
+/// Runs git with `args` in `dir`, reading at most [`MAX_READ`] bytes of its output: `None`
+/// when it wrote more (git is then stopped), else the bytes it wrote, or the error reading them.
+/// git's own errors are [`Error::Git`].
+fn git_capped(dir: &Path, args: &[&str]) -> Result<Option<io::Result<Vec<u8>>>> {
+    let mut child = git_command(dir, Search::Here)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(Error::SpawnGit)?;
+    let stdout = child.stdout.take().expect("stdout is piped above");
+    let stderr = child.stderr.take().expect("stderr is piped above");
+    let (read, bytes, stderr) = std::thread::scope(|scope| {
+        let message = scope.spawn(move || read_stderr(stderr));
+        // At most one byte past the limit is read, as `Repo::read` reads a file. The pipe is
+        // closed once read (`take` owns it): git, over the limit or after a failed read, ends
+        // at its next write (`SIGPIPE`) rather than block on a pipe nobody reads, and the
+        // stderr thread, which waits for it to end, ends with it. Its exit status then says
+        // nothing.
+        let mut bytes = Vec::new();
+        let read = stdout.take(MAX_READ + 1).read_to_end(&mut bytes);
+        (read, bytes, message.join().unwrap_or_default())
+    });
+    let status = child.wait().map_err(Error::SpawnGit)?;
+    if bytes.len() as u64 > MAX_READ {
+        return Ok(None);
+    }
+    if read.is_ok() && !status.success() {
+        return Err(Error::Git {
+            command: args.join(" "),
+            stderr,
+        });
+    }
+    Ok(Some(read.map(|_| bytes)))
 }
 
 /// Runs `git` in `dir` and returns what it printed.
@@ -1910,6 +2225,25 @@ fn run_git_bytes(dir: &Path, index: Option<&Path>, args: &[&str]) -> Result<Vec<
     run_git_with(dir, Search::Here, index, &args, None)
 }
 
+/// One line of `git grep -z -n --column` output, `path\0line\0column\0text\n`, as a
+/// [`SearchMatch`] with its text cut to 300 characters. The path is git's verbatim (`-z`), so
+/// a name with a colon or a character git would otherwise quote comes through whole.
+fn parse_grep_line(raw: &[u8]) -> Option<SearchMatch> {
+    let raw = raw.strip_suffix(b"\n").unwrap_or(raw);
+    let mut fields = raw.splitn(4, |&byte| byte == 0);
+    let path = fields.next().filter(|path| !path.is_empty())?;
+    let number = |field: Option<&[u8]>| std::str::from_utf8(field?).ok()?.parse::<u64>().ok();
+    let line = number(fields.next())?;
+    let column = number(fields.next())?;
+    let text = String::from_utf8_lossy(fields.next()?);
+    Some(SearchMatch {
+        path: String::from_utf8_lossy(path).into_owned(),
+        line,
+        column,
+        text: text.chars().take(300).collect(),
+    })
+}
+
 /// Where git looks for the repository of the folder it runs in.
 #[derive(Debug)]
 enum Search {
@@ -1924,6 +2258,15 @@ enum Search {
     /// colon (see [`run_git_with`]), which a thread's worktree is never put in
     /// ([`crate::thread::plan`]).
     Here,
+}
+
+/// A file deleted when this is dropped, whatever happened meanwhile; one already gone is fine.
+struct RemovedOnDrop(PathBuf);
+
+impl Drop for RemovedOnDrop {
+    fn drop(&mut self) {
+        drop(fs::remove_file(&self.0));
+    }
 }
 
 /// Runs `git` in `dir` with arguments that may be paths, writes `input` to its standard input
@@ -1996,7 +2339,10 @@ fn git_command(dir: &Path, search: Search) -> Command {
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR")
-        .env_remove("GIT_INDEX_FILE");
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+        .env_remove("GIT_NAMESPACE");
     command
 }
 
@@ -2038,6 +2384,16 @@ fn output_of(mut command: Command, args: &[&OsStr], input: Option<&[u8]>) -> Res
 mod tests {
     use super::*;
     use crate::testing::TempDir;
+
+    #[test]
+    fn a_folder_named_like_an_option_is_still_asked_about_as_a_path() {
+        let dir = TempDir::new("repo-ignored-dash");
+        let repo = Repo::init(dir.path()).unwrap();
+        fs::write(dir.path().join(".gitignore"), "-build/\ntarget/\n").unwrap();
+        assert!(repo.is_ignored("-build/"), "not read as an option");
+        assert!(repo.is_ignored("target/"));
+        assert!(!repo.is_ignored("src/"));
+    }
 
     #[test]
     fn the_memory_name_is_the_remote_s_last_segment_as_hippius_mem_reads_it() {
@@ -2105,6 +2461,197 @@ mod tests {
         );
     }
 
+    /// Each `git worktree add` reads every other worktree's record, which one being added
+    /// beside it holds half written for a moment: started together, every add still succeeds.
+    #[test]
+    fn worktrees_added_at_once_are_all_made() {
+        let dir = TempDir::new("repo-worktrees-at-once");
+        let root = dir.path().join("repo");
+        fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "--quiet"]).unwrap();
+        fs::write(root.join("a.txt"), "one\n").unwrap();
+        let repo = Repo::open(&root).unwrap();
+        let fork = repo.commit_all("first").unwrap();
+        let fork = fork.as_str();
+        for round in 0..8 {
+            std::thread::scope(|scope| {
+                let adds: Vec<_> = (0..16)
+                    .map(|n| {
+                        let (repo, dir) = (&repo, &dir);
+                        scope.spawn(move || {
+                            let branch = format!("w{round}-{n}");
+                            let path = dir.path().join(&branch);
+                            repo.add_worktree(
+                                &path,
+                                Checkout::New {
+                                    branch: &branch,
+                                    fork,
+                                },
+                            )
+                        })
+                    })
+                    .collect();
+                for add in adds {
+                    add.join().unwrap().unwrap();
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn working_diff_is_against_head_or_the_index_and_refuses_a_diff_over_the_limit() {
+        let dir = TempDir::new("repo-working-diff");
+        git(dir.path(), &["init", "--quiet"]).unwrap();
+        let repo = Repo::open(dir.path()).unwrap();
+        fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        git(dir.path(), &["add", "a.txt"]).unwrap();
+        // No commit yet: against the index, which already has a.txt.
+        assert_eq!(repo.working_diff().unwrap(), "");
+        fs::write(dir.path().join("a.txt"), "two\n").unwrap();
+        let unborn = repo.working_diff().unwrap();
+        assert!(unborn.contains("-one\n+two\n"), "{unborn}");
+
+        repo.commit_all("first").unwrap();
+        assert_eq!(repo.working_diff().unwrap(), "");
+        // Staged and unstaged changes alike are against HEAD.
+        fs::write(dir.path().join("a.txt"), "three\n").unwrap();
+        git(dir.path(), &["add", "a.txt"]).unwrap();
+        let staged = repo.working_diff().unwrap();
+        assert!(staged.contains("-two\n+three\n"), "{staged}");
+        // The format is the page's whatever the config: a rename is a removal and an addition,
+        // under `a/` and `b/`.
+        repo.commit_all("second").unwrap();
+        git(dir.path(), &["config", "diff.mnemonicPrefix", "true"]).unwrap();
+        git(dir.path(), &["config", "diff.renames", "true"]).unwrap();
+        git(dir.path(), &["mv", "a.txt", "b.txt"]).unwrap();
+        let moved = repo.working_diff().unwrap();
+        assert!(!moved.contains("rename from"), "{moved}");
+        // A file named like the revision is no revision.
+        fs::write(dir.path().join("head"), "a file\n").unwrap();
+        assert_eq!(repo.working_diff().unwrap(), moved);
+        fs::remove_file(dir.path().join("head")).unwrap();
+        assert!(moved.contains("--- a/a.txt\n+++ /dev/null\n"), "{moved}");
+        assert!(moved.contains("--- /dev/null\n+++ b/b.txt\n"), "{moved}");
+
+        let line = format!("{}\n", "x".repeat(99));
+        let lines = usize::try_from(MAX_READ).unwrap() / line.len() + 1;
+        fs::write(dir.path().join("large.txt"), line.repeat(lines)).unwrap();
+        git(dir.path(), &["add", "large.txt"]).unwrap();
+        let error = repo.working_diff().unwrap_err();
+        assert!(
+            matches!(&error, Error::BadRequest(message) if message.contains("over the 20 MB limit")),
+            "{error:?}"
+        );
+    }
+
+    /// A diff with a change to a file not in UTF-8 is shown, with a replacement character;
+    /// and git's warnings, one a file, are read beside the diff, so a flood of them (more than
+    /// a pipe holds) does not leave git and Postil each waiting on the other.
+    #[test]
+    fn working_diff_shows_a_latin_1_change_and_outlasts_a_warning_for_every_file() {
+        let dir = TempDir::new("repo-working-diff-stderr");
+        git(dir.path(), &["init", "--quiet"]).unwrap();
+        let repo = Repo::open(dir.path()).unwrap();
+        fs::write(dir.path().join("latin.txt"), b"caf\xe9\n").unwrap();
+        let files = 1500;
+        for file in 0..files {
+            fs::write(dir.path().join(format!("f{file}.txt")), "one\n").unwrap();
+        }
+        repo.commit_all("first").unwrap();
+        fs::write(dir.path().join("latin.txt"), b"th\xe9\n").unwrap();
+        let diff = repo.working_diff().unwrap();
+        assert!(diff.contains("+th\u{fffd}\n"), "{diff}");
+
+        // Each changed file has git warn that its line endings will change.
+        git(dir.path(), &["config", "core.autocrlf", "true"]).unwrap();
+        for file in 0..files {
+            fs::write(dir.path().join(format!("f{file}.txt")), "two\n").unwrap();
+        }
+        let (done, finished) = std::sync::mpsc::channel();
+        let root = dir.path().to_owned();
+        std::thread::spawn(move || {
+            let repo = Repo::open(&root).unwrap();
+            drop(done.send(repo.working_diff().map(|diff| diff.matches("+two").count())));
+        });
+        let counted = finished
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the diff ended");
+        assert_eq!(counted.unwrap(), files);
+    }
+
+    /// A file written outside a sparse checkout's patterns is in the snapshot, which git's
+    /// `add --all` refuses without `--sparse`.
+    #[test]
+    fn a_snapshot_in_a_sparse_checkout_holds_a_file_outside_its_patterns() {
+        let dir = TempDir::new("repo-snapshot-sparse");
+        let root = dir.path();
+        git(root, &["init", "--quiet"]).unwrap();
+        git(root, &["config", "user.name", "Postil Test"]).unwrap();
+        git(root, &["config", "user.email", "test@example.invalid"]).unwrap();
+        fs::create_dir_all(root.join("a")).unwrap();
+        fs::create_dir_all(root.join("b")).unwrap();
+        fs::write(root.join("a/x"), "x\n").unwrap();
+        fs::write(root.join("b/y"), "y\n").unwrap();
+        git(root, &["add", "--all"]).unwrap();
+        git(root, &["commit", "--quiet", "-m", "first"]).unwrap();
+        git(root, &["sparse-checkout", "set", "a"]).unwrap();
+        let repo = Repo::open(root).unwrap();
+        fs::create_dir_all(root.join("b")).unwrap();
+        fs::write(root.join("b/z"), "z\n").unwrap();
+        let tree = repo.snapshot().unwrap();
+        let listed = git(root, &["ls-tree", "-r", "--name-only", &tree]).unwrap();
+        assert!(listed.lines().any(|path| path == "b/z"), "{listed}");
+    }
+
+    /// A submodule moved by a commit is in the commit's patch as git apply reads it, whatever
+    /// the engineer's `diff.submodule`.
+    #[test]
+    fn a_patch_holds_a_submodule_s_move_whatever_the_config() {
+        let dir = TempDir::new("repo-patch-submodule");
+        let root = dir.path();
+        git(root, &["init", "--quiet"]).unwrap();
+        git(root, &["config", "user.name", "Postil Test"]).unwrap();
+        git(root, &["config", "user.email", "test@example.invalid"]).unwrap();
+        fs::write(root.join("a.txt"), "a\n").unwrap();
+        git(root, &["add", "--all"]).unwrap();
+        git(root, &["commit", "--quiet", "-m", "first"]).unwrap();
+        let first = git(root, &["rev-parse", "HEAD"]).unwrap().trim().to_owned();
+        let second = "1111111111111111111111111111111111111111";
+        let gitlink = format!("160000,{second},sub");
+        git(root, &["update-index", "--add", "--cacheinfo", &gitlink]).unwrap();
+        git(root, &["commit", "--quiet", "-m", "sub"]).unwrap();
+        let moved = git(root, &["rev-parse", "HEAD"]).unwrap().trim().to_owned();
+        git(root, &["config", "diff.submodule", "log"]).unwrap();
+        git(root, &["config", "diff.ignoreSubmodules", "all"]).unwrap();
+        let repo = Repo::open(root).unwrap();
+        let patch = String::from_utf8(repo.patch(&first, &moved).unwrap()).unwrap();
+        assert!(
+            patch.contains(&format!("+Subproject commit {second}")),
+            "{patch}"
+        );
+    }
+
+    #[test]
+    fn a_snapshot_another_holds_the_lock_on_keeps_its_index() {
+        let dir = TempDir::new("repo-snapshot-locked");
+        git(dir.path(), &["init", "--quiet"]).unwrap();
+        let repo = Repo::open(dir.path()).unwrap();
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        repo.snapshot().unwrap();
+        let copies = repo.index_copies();
+        let index = repo.snapshot_dir().join("index");
+        let lock = repo.snapshot_dir().join("index.lock");
+        fs::write(dir.path().join("a.txt"), "b\n").unwrap();
+        fs::write(&lock, "").unwrap();
+
+        let error = repo.snapshot().unwrap_err();
+        assert!(matches!(&error, Error::Git { stderr, .. } if stderr.contains("index.lock")));
+        assert!(index.exists(), "kept for the next snapshot");
+        fs::remove_file(&lock).unwrap();
+        repo.snapshot().unwrap();
+        assert_eq!(repo.index_copies(), copies, "not copied again");
+    }
+
     #[test]
     fn read_at_reads_the_blob_and_refuses_what_is_not_text_within_the_limit() {
         let dir = TempDir::new("repo-read-at");
@@ -2114,6 +2661,8 @@ mod tests {
         fs::write(dir.path().join("binary"), [0xff, 0xfe]).unwrap();
         let too_large = usize::try_from(MAX_READ + 1).expect("20 MB fits in usize");
         fs::write(dir.path().join("large"), vec![b'x'; too_large]).unwrap();
+        // Exactly the limit is read whole.
+        fs::write(dir.path().join("full"), vec![b'x'; too_large - 1]).unwrap();
         let tree = repo.snapshot().unwrap();
         fs::write(dir.path().join("a.txt"), "now\n").unwrap();
 
@@ -2126,6 +2675,7 @@ mod tests {
         assert!(not_text, "{binary:?}");
         let large = repo.read_at(&tree, "large").unwrap_err();
         assert!(matches!(large, Error::FileTooLarge { .. }), "{large:?}");
+        assert_eq!(repo.read_at(&tree, "full").unwrap().len() as u64, MAX_READ);
         let missing = repo.read_at(&tree, "gone.txt").unwrap_err();
         assert!(matches!(missing, Error::Git { .. }), "{missing:?}");
         let outside = repo.read_at(&tree, "../a.txt").unwrap_err();
@@ -2196,6 +2746,254 @@ mod tests {
         );
         let named = repo.changed_paths("HEAD~1", &to).unwrap_err();
         assert!(matches!(named, Error::BadRequest(_)), "{named:?}");
+    }
+
+    #[test]
+    fn grep_keeps_paths_whole_caps_its_matches_and_refuses_a_bad_expression() {
+        let dir = TempDir::new("repo-grep");
+        let root = dir.path();
+        git(root, &["init", "--quiet"]).unwrap();
+        // Names git quotes without `-z` (a letter that is not ASCII) or that hold the field
+        // separator git uses without it (a colon).
+        fs::write(root.join("café.rs"), "let needle = 1;\n").unwrap();
+        fs::write(root.join("a:b.txt"), "x\nneedle: here\n").unwrap();
+        let many = "needle\n".repeat(MAX_SEARCH_MATCHES + 50);
+        fs::write(root.join("many.txt"), &many).unwrap();
+        git(root, &["add", "--all"]).unwrap();
+        let repo = Repo::open(root).unwrap();
+
+        let found = repo.grep("needle", true, false, Some("*.rs")).unwrap();
+        assert_eq!(
+            found,
+            [SearchMatch {
+                path: "café.rs".to_owned(),
+                line: 1,
+                column: 5,
+                text: "let needle = 1;".to_owned(),
+            }]
+        );
+        // A newline in a path, which `-z` writes as it is.
+        fs::write(root.join("new\nline.txt"), "a needle\n").unwrap();
+        git(root, &["add", "--all"]).unwrap();
+        let newline = repo.grep("a needle", true, false, None).unwrap();
+        assert_eq!(newline.len(), 1, "{newline:?}");
+        assert_eq!(newline[0].path, "new\nline.txt");
+        let colon = repo.grep("needle:", true, false, None).unwrap();
+        assert_eq!(colon.len(), 1);
+        assert_eq!((colon[0].path.as_str(), colon[0].line), ("a:b.txt", 2));
+
+        let capped = repo.grep("NEEDLE", false, false, None).unwrap();
+        assert_eq!(capped.len(), MAX_SEARCH_MATCHES);
+
+        assert_eq!(repo.grep("absent", true, false, None).unwrap(), []);
+        let bad = repo.grep("(", true, true, None).unwrap_err();
+        assert!(matches!(bad, Error::BadRequest(_)), "{bad:?}");
+        let bad = repo.grep("a{99999}", true, true, None).unwrap_err();
+        assert!(matches!(bad, Error::BadRequest(_)), "{bad:?}");
+        let empty = repo.grep("", true, false, None).unwrap_err();
+        assert!(matches!(empty, Error::BadRequest(_)), "{empty:?}");
+        // A broken repository fails git as fatally (128), but is no fault of the query.
+        fs::write(root.join(".git/index"), "not an index").unwrap();
+        let broken = repo.grep("needle", true, false, None).unwrap_err();
+        assert!(matches!(broken, Error::Git { .. }), "{broken:?}");
+    }
+
+    /// A tracked file git cannot read leaves the search incomplete: with no match found, that
+    /// is an error that names the file, not a claim that nothing matched.
+    #[test]
+    fn a_search_that_could_not_read_a_file_and_found_nothing_says_so() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = TempDir::new("repo-grep-unreadable");
+        let root = dir.path();
+        git(root, &["init", "--quiet"]).unwrap();
+        fs::create_dir(root.join("locked")).unwrap();
+        fs::write(root.join("locked/b.txt"), "hay\n").unwrap();
+        fs::write(root.join("a.txt"), "hay\n").unwrap();
+        git(root, &["add", "--all"]).unwrap();
+        let repo = Repo::open(root).unwrap();
+        let locked = root.join("locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let missing = repo.grep("absent", true, false, None);
+        let found = repo.grep("hay", true, false, None);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let error = missing.unwrap_err();
+        assert!(matches!(error, Error::Git { .. }), "{error:?}");
+        assert!(error.to_string().contains("b.txt"), "{error}");
+        // What it did find is still worth showing.
+        let found = found.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, "a.txt");
+    }
+
+    /// More of git's warnings than the message keeps (64 KiB) are still read to the end: a
+    /// pipe closed early would kill git at its next warning, and lose what it found.
+    #[test]
+    fn a_search_past_a_flood_of_warnings_still_finds_its_matches() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = TempDir::new("repo-grep-flood");
+        let root = dir.path();
+        git(root, &["init", "--quiet"]).unwrap();
+        fs::create_dir(root.join("locked")).unwrap();
+        // Each unreadable file is a warning of about 200 bytes: 600 of them pass 64 KiB.
+        let long = "x".repeat(160);
+        for n in 0..600 {
+            fs::write(root.join(format!("locked/{long}{n}.txt")), "hay\n").unwrap();
+        }
+        fs::write(root.join("z.txt"), "hay\n").unwrap();
+        git(root, &["add", "--all"]).unwrap();
+        let repo = Repo::open(root).unwrap();
+        let locked = root.join("locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let found = repo.grep("hay", true, false, None);
+        let missing = repo.grep("absent", true, false, None);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let found = found.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, "z.txt");
+        // With nothing found, git's words are the error: as much of them as is kept.
+        let Err(Error::Git { stderr, .. }) = missing else {
+            panic!("{missing:?}");
+        };
+        assert_eq!(stderr.len(), 64 * 1024);
+    }
+
+    /// Only git's last fatal line is read for words about the query: a warning, or a path in a
+    /// message about the repository, may hold them too.
+    #[test]
+    fn only_git_s_fatal_line_says_a_search_s_query_was_at_fault() {
+        assert!(names_the_query(
+            "fatal: command line, 'a(': Unmatched ( or \\(\n"
+        ));
+        assert!(names_the_query(
+            "warning: could not open x\nfatal: ../y: '../y' is outside repository at '/r'\n"
+        ));
+        assert!(!names_the_query(
+            "warning: in /src/regex-engine/pattern.c\nfatal: index file corrupt\n"
+        ));
+        assert!(!names_the_query("error: unable to read the regex cache\n"));
+    }
+
+    /// A commit the repository does not have is told apart from a repository git cannot read:
+    /// only the first is `NoSuchCommit`.
+    #[test]
+    fn a_commit_gone_is_no_such_commit_and_a_repository_gone_is_git_s_error() {
+        let dir = TempDir::new("repo-files-at");
+        git(dir.path(), &["init", "--quiet"]).unwrap();
+        fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        let repo = Repo::open(dir.path()).unwrap();
+        repo.commit_all("first").unwrap();
+        let head = repo.head().unwrap().unwrap();
+        assert!(repo.files_at(&head).unwrap().contains("a.txt"));
+
+        let gone = repo
+            .files_at("0123456789012345678901234567890123456789")
+            .unwrap_err();
+        assert!(matches!(gone, Error::NoSuchCommit { .. }), "{gone:?}");
+
+        fs::rename(dir.path().join(".git"), dir.path().join("moved")).unwrap();
+        let unread = repo
+            .files_at("1123456789012345678901234567890123456789")
+            .unwrap_err();
+        assert!(matches!(unread, Error::Git { .. }), "{unread:?}");
+    }
+
+    /// A three-way apply merges into the working tree's tracked changes; one git cannot read
+    /// is no conflict of the patch's, and is told apart from one. Nothing is applied.
+    #[test]
+    fn a_three_way_apply_that_cannot_read_the_working_tree_says_so_apart_from_a_conflict() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = TempDir::new("repo-apply-three-way");
+        let root = dir.path();
+        git(root, &["init", "--quiet"]).unwrap();
+        fs::write(root.join("a.txt"), "one\n").unwrap();
+        fs::write(root.join("secret.txt"), "mine\n").unwrap();
+        let repo = Repo::open(root).unwrap();
+        repo.commit_all("first").unwrap();
+        let fork = repo.head().unwrap().unwrap();
+        fs::write(root.join("a.txt"), "two\n").unwrap();
+        repo.commit_all("second").unwrap();
+        let tip = repo.head().unwrap().unwrap();
+        let patch = repo.patch(&fork, &tip).unwrap();
+        git(root, &["reset", "--hard", "--quiet", &fork]).unwrap();
+
+        // A tracked file changed and then made unreadable.
+        fs::write(root.join("secret.txt"), "changed\n").unwrap();
+        fs::set_permissions(root.join("secret.txt"), fs::Permissions::from_mode(0o000)).unwrap();
+        let refused = repo.apply_three_way(&patch);
+        fs::set_permissions(root.join("secret.txt"), fs::Permissions::from_mode(0o644)).unwrap();
+        let error = refused.unwrap_err();
+        assert!(matches!(error, Error::ReadWorkingTree { .. }), "{error:?}");
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "one\n");
+
+        repo.apply_three_way(&patch).unwrap();
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "two\n");
+    }
+
+    #[test]
+    fn parse_grep_line_needs_all_four_fields() {
+        let found = parse_grep_line(b"a b\x003\x007\x00text: with\x00nul\n").unwrap();
+        assert_eq!(
+            (
+                found.path.as_str(),
+                found.line,
+                found.column,
+                found.text.as_str()
+            ),
+            ("a b", 3, 7, "text: with\u{0}nul")
+        );
+        assert!(parse_grep_line(b"path\x003\n").is_none());
+        assert!(parse_grep_line(b"\x003\x007\x00t\n").is_none());
+        assert!(parse_grep_line(b"p\x00x\x007\x00t\n").is_none());
+        let long = [b"p\x001\x001\x00".as_slice(), "é".repeat(400).as_bytes()].concat();
+        assert_eq!(parse_grep_line(&long).unwrap().text.chars().count(), 300);
+    }
+
+    #[test]
+    fn file_statuses_skips_a_rename_s_source_in_either_column() {
+        let dir = TempDir::new("repo-file-statuses");
+        let root = dir.path();
+        git(root, &["init", "--quiet"]).unwrap();
+        git(root, &["config", "user.name", "Postil Test"]).unwrap();
+        git(
+            root,
+            &["config", "user.email", "postil-test@example.invalid"],
+        )
+        .unwrap();
+        // A source name whose third byte is inside a character: read as an entry of its own,
+        // it was once sliced there and panicked.
+        fs::write(root.join("aé.txt"), "the same text\n").unwrap();
+        fs::write(root.join("staged.txt"), "staged text\n").unwrap();
+        fs::write(root.join("kept.txt"), "kept\n").unwrap();
+        git(root, &["add", "--all"]).unwrap();
+        git(root, &["commit", "--quiet", "--message", "c"]).unwrap();
+
+        // ` R`: moved in the working tree, the new name added with `add -N`.
+        fs::rename(root.join("aé.txt"), root.join("b.txt")).unwrap();
+        git(root, &["add", "-N", "b.txt"]).unwrap();
+        // `R `: a staged rename.
+        git(root, &["mv", "staged.txt", "moved.txt"]).unwrap();
+        fs::write(root.join("kept.txt"), "edited\n").unwrap();
+        fs::write(root.join("new.txt"), "new\n").unwrap();
+
+        let statuses = Repo::open(root).unwrap().file_statuses();
+        let mut found: Vec<(&str, &str)> = statuses
+            .iter()
+            .map(|(path, code)| (path.as_str(), code.as_str()))
+            .collect();
+        found.sort_unstable();
+        assert_eq!(
+            found,
+            [
+                ("b.txt", "R"),
+                ("kept.txt", "M"),
+                ("moved.txt", "R"),
+                ("new.txt", "?"),
+            ]
+        );
     }
 
     #[test]

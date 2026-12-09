@@ -110,6 +110,35 @@ test("parseMermaid handles spaceless arrows and arrows inside quoted labels", ()
   assert.equal(ir.edges[1].style, "dotted");
 });
 
+test("a long run of blanks and a large flowchart are read and drawn in time", () => {
+  // Each took seconds: a run of blanks read again from each of its blanks, and dagre laying
+  // out a graph of hundreds of nodes.
+  let started = performance.now();
+  parseMermaid(`flowchart LR\n  A${" ".repeat(40_000)}B`);
+  assert.ok(performance.now() - started < 1000, `parsed in ${performance.now() - started} ms`);
+  // The first blank of a run still starts a connector, however long the run.
+  const spaced = parseMermaid(`flowchart LR\n  A${" ".repeat(400)}-->${" ".repeat(400)}B`);
+  assert.deepEqual([...spaced.nodes.keys()], ["A", "B"]);
+  assert.equal(spaced.edges.length, 1);
+
+  const lines = ["flowchart TD"];
+  for (let i = 0; i < 600; i += 1) {
+    lines.push(`  N${i} --> N${i + 1}`);
+    if (i % 3 === 0 && i > 2) lines.push(`  N${i} --> N${Math.floor(i / 2)}`);
+  }
+  const large = parseMermaid(lines.join("\n"));
+  assert.ok(large.nodes.size > 600);
+  const previous = globalThis.document;
+  globalThis.document = makeFakeDocument();
+  try {
+    started = performance.now();
+    assert.ok(renderMermaidSvg(large, dagre));
+    assert.ok(performance.now() - started < 1000, `drawn in ${performance.now() - started} ms`);
+  } finally {
+    globalThis.document = previous;
+  }
+});
+
 test("parseMermaid returns null for unsupported or empty diagrams", () => {
   assert.equal(parseMermaid(""), null);
   assert.equal(parseMermaid('pie title Pets\n  "Dogs" : 386'), null);
@@ -133,4 +162,63 @@ test("renderMermaidSvg builds SVG elements for flowchart (with dagre) and sequen
   } finally {
     globalThis.document = prevDoc;
   }
+});
+
+test("parseMermaid reads names that start with a keyword as names, not keywords", () => {
+  const sequence = parseMermaid(`
+    sequenceDiagram
+      Parser->>DB: query
+      Android->>Server: hi
+      Options->>Altered: x
+      loop every second
+        Parser->>DB: poll
+      end
+  `);
+  assert.equal(sequence.events.filter((e) => e.type === "message").length, 4);
+  assert.equal(sequence.events.filter((e) => e.type === "frameStart").length, 1);
+  assert.equal(sequence.events.filter((e) => e.type === "frameElse").length, 0);
+  assert.deepEqual(
+    sequence.participants.map((p) => p.id),
+    ["Parser", "DB", "Android", "Server", "Options", "Altered"],
+  );
+
+  const state = parseMermaid(`
+    stateDiagram-v2
+      Notify --> Sent
+      Classify --> Route
+      StyleCheck --> Done
+      note right of Sent
+        Retry: after 5s
+      end note
+      note left of Route : one line
+  `);
+  assert.deepEqual([...state.nodes.keys()].sort(), [
+    "Classify",
+    "Done",
+    "Notify",
+    "Route",
+    "Sent",
+    "StyleCheck",
+  ]);
+
+  const flow = parseMermaid(`
+    flowchart LR
+      click-handler --> api
+      class A important
+  `);
+  assert.ok(flow.nodes.has("click-handler"));
+  assert.equal(flow.edges.length, 1);
+});
+
+test("a line of many unclosed labeled links is read in linear time", () => {
+  // Each ` -- ` once had its label read to the end of the line: 2.4 s for this one.
+  const source = `flowchart TD\nA${" -- x".repeat(32000)}\n`;
+  const started = performance.now();
+  parseMermaid(source);
+  const took = performance.now() - started;
+  assert.ok(took < 1000, `${took} ms`);
+  // A label of a few hundred characters is still one.
+  const label = "y".repeat(400);
+  const parsed = parseMermaid(`flowchart TD\nA -- ${label} --> B\n`);
+  assert.equal(parsed.edges[0].label, label);
 });

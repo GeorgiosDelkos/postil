@@ -1,5 +1,5 @@
 # Derived from rust-style/templates/ci/test.yml (jonhoo/rust-ci-conf @ de512da1e85b with house
-# additions), adapted for an application that ships on macOS only: one job, on macOS, with the
+# additions), adapted for an application that ships on macOS only: two jobs, on macOS, with the
 # toolchain rust-toolchain.toml pins. `cargo test` rather than nextest: it also runs the doc
 # tests, and the suite takes seconds. It needs Node.js for the page tests (tests/page_logic.rs),
 # pinned to the version those tests were checked with: `node --test ui/*.test.js` expands the
@@ -15,7 +15,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}-${{ github.event.pull_request.draft }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.draft }}
   cancel-in-progress: true
 name: test
 jobs:
@@ -23,6 +23,8 @@ jobs:
     if: ${{ !github.event.pull_request.draft }}
     runs-on: macos-latest
     name: macos / test
+    # A hang ends here, not at GitHub's 6 h: a few minutes, most of it the build.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
         with:
@@ -32,12 +34,19 @@ jobs:
           node-version: "26.13.0"
       - name: Install the pinned toolchain
         run: rustup toolchain install
+      # The dependencies' build, kept between runs: three macOS jobs build the whole tree on
+      # every pull request. Only main writes the cache, so a pull request cannot poison what
+      # main and the other pull requests read back.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # tag=v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo test --locked
         run: cargo test --locked --all-features
   # The page's end-to-end tests (tests/e2e/, src/site/tests/page_e2e.rs): the page in
-  # Playwright's WebKit against real sites and the fake agent. A job of its own, because it
-  # downloads a browser that the other tests do not need. Playwright's version comes from
-  # tests/e2e/package-lock.json, and `install` fetches the WebKit build that version pins.
+  # Playwright's WebKit against real sites and the fake agent; then the app's real window
+  # (tests/window.rs). A job of its own, because it downloads a browser that the other tests do
+  # not need. Playwright's version comes from tests/e2e/package-lock.json, and `install`
+  # fetches the WebKit build that version pins.
   page-e2e:
     if: ${{ !github.event.pull_request.draft }}
     runs-on: macos-latest
@@ -53,11 +62,31 @@ jobs:
           node-version: "26.13.0"
       - name: Install the pinned toolchain
         run: rustup toolchain install
+      # The dependencies' build, kept between runs: three macOS jobs build the whole tree on
+      # every pull request. Only main writes the cache, so a pull request cannot poison what
+      # main and the other pull requests read back.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # tag=v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: npm ci
         run: npm ci --ignore-scripts
         working-directory: tests/e2e
       - name: Install WebKit
         run: npx --no-install playwright-core install webkit
         working-directory: tests/e2e
+      # Each ignored test is named exactly, and the step fails unless it ran: a test renamed
+      # would otherwise match nothing, and `cargo test` passes when no test runs.
       - name: cargo test page_end_to_end
-        run: cargo test --locked page_end_to_end -- --ignored
+        shell: bash
+        run: |
+          cargo test --locked --lib site::tests::page_e2e::page_end_to_end -- --ignored --exact \
+            | tee e2e.log
+          grep -q "test result: ok. 1 passed" e2e.log
+      # The app's own window (tests/window.rs): `postil --bench` opens the window, the webview
+      # and the menu bar on the runner's desktop session, which unit tests cannot reach.
+      - name: cargo test --test window
+        shell: bash
+        run: |
+          cargo test --locked --test window -- --ignored --exact \
+            the_window_opens_on_a_repository_shows_a_file_and_closes_by_itself | tee window.log
+          grep -q "test result: ok. 1 passed" window.log

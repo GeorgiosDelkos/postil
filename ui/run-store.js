@@ -13,6 +13,9 @@ import { appendEntries, isLive } from "./run.js";
 // them is refused, so the page offers none.
 export const MAX_LIVE = 3;
 
+// How long a thread whose read failed waits before it is read again, in ms.
+const THREAD_RETRY_MS = 5000;
+
 // `render()` is called after anything the store holds changed; `onChange(run, previous,
 // { liveEnded })` after every fetch that changed the latest run, `liveEnded` whether a live run
 // other than the latest ended in it (an analysis, or a run that frees one of the 3 places);
@@ -24,8 +27,24 @@ export function runStore({ render, onChange, onLoaded, onError }) {
   // thread of each of its live runs, by run id, read with the list (`GET api/runs`).
   const liveViews = new Map();
   let liveThreads = new Map();
+  // The latest read of each thread, by a number that only grows.
+  const threadAsk = new Map();
+  let threadAsks = 0;
+  // Forgets thread `id`'s record, and with it any read of it on its way: that read was asked
+  // before the change that made it stale, so its answer is dropped, though none newer was asked.
+  function forgetThread(id) {
+    threads.delete(id);
+    threadAsk.delete(id);
+  }
+  // The same for every thread, after a change to which ones is not known.
+  function forgetThreads() {
+    threads.clear();
+    threadAsk.clear();
+  }
   let fetching = false;
   let again = false;
+  // The passes under way, which a sync asked for while they run waits for too.
+  let passes = Promise.resolve();
   // How long to wait before fetching again after a failed fetch: doubled each failure.
   let retryIn = 1000;
   // The one retry waiting, or null.
@@ -101,13 +120,27 @@ export function runStore({ render, onChange, onLoaded, onError }) {
       onChange(run, prev, { liveEnded: ended });
     });
   }
+  // A run evicted stays asked for: a draw that needs more runs than the cache holds would
+  // otherwise read the evicted one again, which evicts another the draw needs, and every read
+  // draws again, without end. `forget` lets it be read once more, at the page's next refresh.
+  const evicted = new Set();
+  // Which read of a run is its latest, by id: an older one's answer, or failure, is dropped.
+  // A run let go to be read again (`unask`) has none, so a read on its way then is dropped
+  // too: it was asked before what made the run's view stale.
+  const runAsk = new Map();
+  let runAsks = 0;
+  function unask(id) {
+    asked.delete(id);
+    runAsk.delete(id);
+  }
   function rememberOther(id, view) {
     others.delete(id);
+    evicted.delete(id);
     others.set(id, view);
     if (others.size > MAX_OTHERS) {
       const oldest = others.keys().next().value;
       others.delete(oldest);
-      asked.delete(oldest);
+      evicted.add(oldest);
     }
   }
   // Threads by their first run's id (`api/thread`): the worktree, branch and state, or null
@@ -148,13 +181,13 @@ export function runStore({ render, onChange, onLoaded, onError }) {
     for (const id of others.keys()) {
       if (!valid.has(id)) {
         others.delete(id);
-        asked.delete(id);
+        unask(id);
       }
     }
     for (const id of failed.keys()) {
       if (!valid.has(id)) {
         failed.delete(id);
-        asked.delete(id);
+        unask(id);
       }
     }
     liveThreads = new Map((reply.live ?? []).map((live) => [live.id, live.thread]));
@@ -195,7 +228,7 @@ export function runStore({ render, onChange, onLoaded, onError }) {
       liveViews.delete(id);
       rememberOther(id, view);
       asked.add(id);
-      threads.clear();
+      forgetThreads();
       listStale = true;
       ended = true;
     }
@@ -205,19 +238,32 @@ export function runStore({ render, onChange, onLoaded, onError }) {
     return ended;
   }
 
-  async function sync() {
+  // Reads the latest run, and what changed with it. A sync asked for while one runs makes it
+  // read again when it ends, and resolves after that read, so a caller that awaits it acts on
+  // what the server says now. A read that fails resolves it too, not to leave the caller
+  // waiting on a server that may stay down: the failure is told (`onError`), the read tried
+  // again later, and what it then reads drawn (`onChange`).
+  function sync() {
     if (fetching) {
       again = true;
-      return;
+      return passes;
     }
+    passes = readPasses();
+    return passes;
+  }
+
+  async function readPasses() {
     fetching = true;
     // This fetch is the retry: one waiting would start a second chain of retries beside it.
     clearTimeout(retryTimer);
     retryTimer = null;
+    // The run as last told to `onChange`: a pass that fails after reading the run puts it
+    // back, so the retry still reports the change (an end, a question) the failed pass saw.
+    let previous = run;
     try {
       do {
         again = false;
-        const previous = run;
+        previous = run;
         const next = await fetchRun();
         // With no latest run there is nothing to read, unless a live run of another thread is
         // followed: an analysis is never the latest run (src/run.rs, `Runner::analyze`).
@@ -229,16 +275,20 @@ export function runStore({ render, onChange, onLoaded, onError }) {
         const liveEnded = await followLive(previous);
         // A run that started or ended changed its thread: the worktree was made (`skipped`),
         // its tip moved, or a run elsewhere ended it.
-        if (previous?.id !== run?.id || previous?.status !== run?.status) threads.clear();
+        if (previous?.id !== run?.id || previous?.status !== run?.status) forgetThreads();
         // A pull request being opened or read is done when the server nudges: read again.
         for (const [id, record] of threads) {
           const work = record?.pullRequestWork;
-          if (work && work.kind !== "failed") threads.delete(id);
+          if (work && work.kind !== "failed") forgetThread(id);
         }
         notifySync(previous, liveEnded);
       } while (again);
       retryIn = 1000;
     } catch (error) {
+      run = previous;
+      // Latest again, it is no live run beside the latest: `followLive` may have made it one
+      // before the pass failed.
+      if (previous) liveViews.delete(previous.id);
       onError(String(error.message ?? error));
       // The nudge behind the failed fetch may have been the run's last, so the fetch is
       // tried again, less often each time it fails.
@@ -264,41 +314,61 @@ export function runStore({ render, onChange, onLoaded, onError }) {
     }
     if (asked.has(id)) return null;
     asked.add(id);
+    const ask = (runAsks += 1);
+    runAsk.set(id, ask);
+    const mine = () => runAsk.get(id) === ask;
     fetch(`api/run?id=${encodeURIComponent(id)}`)
       .then(async (response) => {
         if (!response.ok) throw new Error(await response.text());
-        rememberOther(id, await response.json());
+        const view = await response.json();
+        // Dropped, it draws all the same: what shows the run asks for it again (`byId`).
+        if (!mine()) return scheduleNotify(false);
+        rememberOther(id, view);
         scheduleNotify(true);
       })
       // The run's card says why, and its notes say "Sent in R2": the tray stays usable.
       .catch((error) => {
+        if (!mine()) return scheduleNotify(false);
         failed.set(id, String(error.message ?? error));
         scheduleNotify(false);
       });
     return null;
   }
 
+  // Lets run `id` be read again if the cache let it go: the engineer opened it, once, so no
+  // draw can turn this into a loop. A run still held, or still being read, is left as it is.
+  function want(id) {
+    if (evicted.delete(id)) unask(id);
+  }
+
   // Drops the older runs that may still change, and reads the list again: the page's
   // refresh, when another window may have moved on. Only an ended or failed run is final; a
-  // run another window is running reads from its log as unfinished.
+  // run another window is running reads from its log as unfinished. A read on its way was
+  // asked before the refresh: it is dropped, and the run read again.
   function forget() {
     for (const [id, view] of others) {
       if (view.status === "ended" || view.status === "failed") continue;
       others.delete(id);
-      asked.delete(id);
+      unask(id);
     }
-    for (const id of failed.keys()) asked.delete(id);
+    // The rest asked for and not held: failed, evicted, or still being read, from before.
+    for (const id of asked) {
+      if (!others.has(id)) unask(id);
+    }
+    evicted.clear();
     failed.clear();
-    threads.clear();
+    forgetThreads();
     listStale = true;
   }
 
   // Drops every run read, after a note's delete may have deleted runs, and fetches again.
   function reload() {
     others.clear();
+    evicted.clear();
     asked.clear();
+    runAsk.clear();
     failed.clear();
-    threads.clear();
+    forgetThreads();
     listStale = true;
     return sync();
   }
@@ -308,16 +378,30 @@ export function runStore({ render, onChange, onLoaded, onError }) {
   function thread(id) {
     if (threads.has(id)) return threads.get(id);
     threads.set(id, undefined);
+    // A read started after this one (the entry was cleared meanwhile) owns the entry: this
+    // one's answer, older, is dropped.
+    const ask = (threadAsks += 1);
+    threadAsk.set(id, ask);
+    const mine = () => threadAsk.get(id) === ask;
     fetch(`api/thread?id=${encodeURIComponent(id)}`)
       .then(async (response) => {
         if (!response.ok) throw new Error(await response.text());
-        threads.set(id, await response.json());
+        const record = await response.json();
+        // Dropped, it draws all the same: what shows the thread asks for it again, as a
+        // forget draws nothing itself.
+        if (!mine()) return render();
+        threads.set(id, record);
         render();
       })
       .catch((error) => {
-        // Asked again at the next draw that needs it.
-        threads.delete(id);
+        if (!mine()) return render();
         onError(String(error.message ?? error));
+        // Asked again after a while, not at the next draw: draws come with every update,
+        // and a server that keeps failing would be asked, and toast, on each.
+        setTimeout(() => {
+          if (mine() && threads.get(id) === undefined) forgetThread(id);
+          render();
+        }, THREAD_RETRY_MS);
       });
     return undefined;
   }
@@ -327,7 +411,7 @@ export function runStore({ render, onChange, onLoaded, onError }) {
   function endThread(id, ending) {
     return post(`api/thread/${ending}`, { thread: id }).then(
       () => {
-        threads.delete(id);
+        forgetThread(id);
         render();
         return true;
       },
@@ -343,7 +427,7 @@ export function runStore({ render, onChange, onLoaded, onError }) {
   function openPullRequest(id) {
     return post("api/thread/pr", { thread: id }).then(
       () => {
-        threads.delete(id);
+        forgetThread(id);
         render();
         return true;
       },
@@ -362,7 +446,7 @@ export function runStore({ render, onChange, onLoaded, onError }) {
       const state = record?.pullRequest?.state;
       if (!state || state === "merged") continue;
       post("api/thread/pr/state", { thread: id }).then(
-        () => threads.delete(id),
+        () => forgetThread(id),
         // A failure shows in the thread as `pullRequestWork`; nothing more to say here.
         () => {},
       );
@@ -439,6 +523,7 @@ export function runStore({ render, onChange, onLoaded, onError }) {
   return {
     sync,
     byId,
+    want,
     forget,
     reload,
     post,
@@ -458,6 +543,12 @@ export function runStore({ render, onChange, onLoaded, onError }) {
     thread,
     endThread,
     openPullRequest,
+    // Thread `id` changed by a request made elsewhere (a pull request's merge, push or
+    // refresh): its record is read again when next drawn, and a read on its way is dropped.
+    refreshThread(id) {
+      forgetThread(id);
+      render();
+    },
     checkPullRequests,
     knownViews,
     run: () => run,

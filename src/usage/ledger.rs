@@ -4,13 +4,14 @@
 //! line that does not parse, or one written by a newer format version, is skipped on read, so
 //! the report stays readable across crashes and upgrades. An append that finds the file
 //! ending inside a line (a write cut short by a crash) starts its record on a new line, so a
-//! torn line costs only itself. Only counters, timestamps, the repository path, the agent
-//! name and the model id are stored: never prompts, notes or source code.
+//! torn line costs only itself. A record holds the run's id, the repository path, the agent
+//! name, the model id, what started the run and how it ended, its timestamps, its counters
+//! and the cost the agent reported: never prompts, notes or source code.
 //!
 //! Appends are not synced to disk: the ledger holds statistics, and a crash that loses the
 //! last few records loses nothing the runs' own logs do not keep.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::fs::FileExt;
@@ -70,7 +71,8 @@ impl Range {
         }
     }
 
-    /// Inclusive lower bound on `started_at` (Unix seconds) for records in this range.
+    /// Inclusive lower bound on `started_at` (Unix seconds) for records in this range: a
+    /// run or session is in the range it started in, whole.
     fn cutoff(self, now: u64) -> u64 {
         match self {
             Self::Day => now.saturating_sub(DAY_SECS),
@@ -140,6 +142,10 @@ pub(crate) struct LedgerRecord {
     /// its own model row without counting as a second session in overall or per-agent totals.
     #[serde(skip)]
     pub(crate) secondary_model: bool,
+    /// Read from a Claude session's `cost-state`, the totals of its whole process, its
+    /// subagents' requests included: they are not scanned again. Never written.
+    #[serde(skip)]
+    pub(crate) whole_process: bool,
 }
 
 impl LedgerRecord {
@@ -212,13 +218,14 @@ impl Totals {
         );
         add(&mut self.thought_tokens, record.tokens.thought_tokens);
         add(&mut self.total_tokens, Some(record.total_tokens()));
+        // A session's time is counted once; its subagents' tool calls are calls all the same.
         if count_session {
             add(
                 &mut self.duration_secs,
                 Some(record.ended_at.saturating_sub(record.started_at)),
             );
-            add(&mut self.tool_calls, Some(record.tool_calls));
         }
+        add(&mut self.tool_calls, Some(record.tool_calls));
         self.cost.add(record.cost.as_ref());
     }
 }
@@ -443,20 +450,28 @@ pub(crate) fn aggregate<'a>(
     let mut summary = Totals::default();
     let mut by_agent: BTreeMap<&'a str, (Totals, BTreeMap<&'a str, Totals>)> = BTreeMap::new();
 
-    let kept = records.into_iter().filter(|record| {
-        record.started_at >= cutoff
-            && repo.is_none_or(|root| repo_matches_project(&record.repo, root))
-    });
+    let mut kept: Vec<&LedgerRecord> = records
+        .into_iter()
+        .filter(|record| {
+            record.started_at >= cutoff
+                && repo.is_none_or(|root| repo_matches_project(&record.repo, root))
+        })
+        .collect();
+    // A session's own records first, so a model row counts the session once, with its time,
+    // before its subagents' and other models' slices of it add to that row.
+    kept.sort_by_key(|record| record.secondary_model);
+    let mut model_runs: HashSet<(&str, &str, &str)> = HashSet::new();
     for record in kept {
         let count_session = !record.secondary_model;
         summary.add(record, count_session);
         let agent_name = canonical_agent_name(&record.agent, remap_legacy_gemini);
         let (agent_totals, models) = by_agent.entry(agent_name).or_default();
         agent_totals.add(record, count_session);
-        models
-            .entry(record.model_label())
-            .or_default()
-            .add(record, true);
+        // A model row's runs are the sessions that used the model: a session whose three
+        // subagents ran on its model is one run of it, not four.
+        let model = record.model_label();
+        let first = model_runs.insert((agent_name, record.run_id.as_str(), model));
+        models.entry(model).or_default().add(record, first);
     }
 
     let activities = by_agent
@@ -514,6 +529,7 @@ mod tests {
             cost: None,
             tool_calls: 2,
             secondary_model: false,
+            whole_process: false,
         }
     }
 
@@ -530,6 +546,40 @@ mod tests {
             currency: "USD".to_owned(),
         });
         record
+    }
+
+    #[test]
+    fn a_sessions_subagents_on_its_model_are_one_run_of_it_and_their_tool_calls_count() {
+        let main = sample("S1", "/a", "Claude", Some("sonnet"), 1000);
+        // Three subagents on the session's model, listed before it, and one on another.
+        let mut slices: Vec<LedgerRecord> = (0..3)
+            .map(|_| sample("S1", "/a", "Claude", Some("sonnet"), 1010))
+            .chain([sample("S1", "/a", "Claude", Some("haiku"), 1020)])
+            .collect();
+        for slice in &mut slices {
+            slice.secondary_model = true;
+        }
+        let records: Vec<LedgerRecord> = slices.into_iter().chain([main]).collect();
+        let (summary, agents) = aggregate(records.iter(), None, Range::All, 2000, false);
+        assert_eq!(summary.runs, 1);
+        assert_eq!(summary.tool_calls, 10, "every record's 2 calls");
+        assert_eq!(summary.duration_secs, 30, "the session's time once");
+        let claude = &agents["Claude"];
+        assert_eq!(claude.totals.runs, 1);
+        assert_eq!(claude.totals.tool_calls, 10);
+        let row = |name: &str| {
+            &claude
+                .models
+                .iter()
+                .find(|row| row.model == name)
+                .unwrap()
+                .totals
+        };
+        assert_eq!(row("sonnet").runs, 1, "not 4");
+        assert_eq!(row("sonnet").duration_secs, 30, "the session's own");
+        assert_eq!(row("sonnet").tool_calls, 8);
+        assert_eq!(row("haiku").runs, 1);
+        assert_eq!(row("haiku").tool_calls, 2);
     }
 
     #[test]

@@ -16,6 +16,13 @@ repos:
         language: system
         files: '(\.rs|rust-toolchain\.toml)$'
         pass_filenames: false
+      # The Rust and JavaScript files changed, as their names; not the vendored library.
+      - id: comment-width
+        name: comment width
+        entry: scripts/comment-width.sh
+        language: system
+        files: '\.(rs|js|mjs)$'
+        exclude: '^ui/vendor/'
       # CARGO_BUILD_WARNINGS rather than `-D warnings`, as in check.yml: the build stays
       # shared with `cargo test` instead of compiling the crate again with other flags.
       - id: cargo-clippy
@@ -34,13 +41,33 @@ repos:
         pass_filenames: false
       - id: oxlint
         name: oxlint --deny-warnings
-        entry: npx --yes oxlint@1.93.0 --deny-warnings ui/ tests/e2e/
+        entry: npx --yes oxlint@1.93.0 --deny-warnings ui/ tests/e2e/ tests/fake-agent.mjs
         language: system
-        files: '^(ui/.*\.js|tests/e2e/.*\.js|\.oxlintrc\.json)$'
+        files: '^(ui/.*\.js|tests/e2e/.*\.js|tests/fake-agent\.mjs|\.oxlintrc\.json)$'
         pass_filenames: false
       - id: oxfmt
         name: oxfmt --check
-        entry: npx --yes oxfmt@0.78.0 --check 'ui/**/*.js' 'tests/e2e/*.js'
+        entry: npx --yes oxfmt@0.78.0 --check 'ui/**/*.js' 'tests/e2e/*.js' tests/fake-agent.mjs
         language: system
-        files: '^(ui/.*\.js|tests/e2e/.*\.js|\.oxfmtrc\.json)$'
+        files: '^(ui/.*\.js|tests/e2e/.*\.js|tests/fake-agent\.mjs|\.oxfmtrc\.json)$'
+        pass_filenames: false
+      # The scripts and workflows, as check.yml's `workflows` job checks them.
+      - id: shellcheck
+        name: shellcheck
+        entry: shellcheck
+        language: system
+        # The scripts changed, as their names: a hook's entry is not run by a shell, so a glob
+        # in it would reach shellcheck unexpanded.
+        files: '^scripts/.*\.sh$'
+      - id: actionlint
+        name: actionlint
+        entry: actionlint
+        language: system
+        files: '^\.github/workflows/.*\.yml$'
+        pass_filenames: false
+      - id: zizmor
+        name: zizmor --offline
+        entry: zizmor --offline .github/workflows
+        language: system
+        files: '^\.github/workflows/.*\.yml$'
         pass_filenames: false

@@ -5,8 +5,11 @@
 //! numbers are a hint. [`locate`] keeps it where its snippet still is, or moves it to the only
 //! other copy of the snippet, or else finds nothing. A snippet found several times elsewhere
 //! is not guessed: a short line such as `}` repeats, and the nearest copy is often the wrong
-//! one. Notes and the analysis's code references are placed this way (`notes.rs`,
-//! `analysis.rs`), and both are on a [`Target`].
+//! one. The snippet is all it knows of the lines, so it cannot tell copies apart: an edit
+//! that moves another copy onto the old line numbers keeps the place there, on that copy, and
+//! when the place's own lines are gone, the only copy left is taken as theirs. Notes and the
+//! analysis's code references are placed this way (`notes.rs`, `analysis.rs`), and both are
+//! on a [`Target`].
 
 use std::fmt;
 
@@ -123,12 +126,22 @@ pub(crate) fn locate_lines(lines: &[&str], snippet: &str, last: LineRange) -> Op
     }
 
     let wanted: Vec<&str> = snippet.split('\n').collect();
+    // Windows are compared only where the snippet's longest line is, the likeliest to be rare:
+    // comparing every window costs the file's lines times the snippet's, 10^9 for a long
+    // snippet of blank lines in a 20 MB file of them.
+    let (pivot, pivot_line) = wanted
+        .iter()
+        .enumerate()
+        .max_by_key(|(index, line)| (line.len(), std::cmp::Reverse(*index)))
+        .expect("a split has at least one part");
 
     let mut found = lines
-        .windows(wanted.len())
+        .iter()
         .enumerate()
-        .filter(|(_, window)| *window == wanted.as_slice())
-        .map(|(index, _)| LineRange {
+        .filter(|(_, line)| *line == pivot_line)
+        .filter_map(|(at, _)| at.checked_sub(pivot))
+        .filter(|&index| lines.get(index..index + wanted.len()) == Some(wanted.as_slice()))
+        .map(|index| LineRange {
             start: index + 1,
             end: index + wanted.len(),
         });
@@ -219,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn a_repeated_snippet_stays_put_or_is_lost_but_never_jumps_to_another_copy() {
+    fn a_repeated_snippet_stays_where_a_copy_is_or_is_lost_but_is_not_guessed_elsewhere() {
         // `}` is on lines 2, 4, and 8.
         let text = "a\n}\nb\n}\nc\nd\ne\n}\n";
         assert_eq!(locate(text, "}", range(4, 4)), Some(range(4, 4)));
@@ -230,6 +243,53 @@ mod tests {
         assert_eq!(locate(text, "}", range(6, 6)), None);
         // One copy left: it is the note's, wherever it moved.
         assert_eq!(locate("x\n}\n", "}", range(6, 6)), Some(range(2, 2)));
+    }
+
+    #[test]
+    fn a_moved_snippet_is_found_by_its_longest_line_wherever_that_line_falls() {
+        // The longest line is the snippet's last, its first, its middle, or one of two of
+        // equal length (`ab`, `cd`).
+        let text = "q\nshort\nthe longest line\nend\nz\n";
+        for (snippet, at) in [
+            ("short\nthe longest line", range(2, 3)),
+            ("the longest line\nend", range(3, 4)),
+            ("short\nthe longest line\nend", range(2, 4)),
+        ] {
+            assert_eq!(
+                locate(text, snippet, range(10, 12)),
+                Some(at),
+                "{snippet:?}"
+            );
+        }
+        assert_eq!(
+            locate("x\nab\ncd\n", "ab\ncd", range(7, 8)),
+            Some(range(2, 3))
+        );
+        // The longest line where the snippet cannot start (too near the top), and copies that
+        // overlap: no single copy.
+        assert_eq!(locate("long line\nb\n", "a\nlong line", range(5, 6)), None);
+        assert_eq!(locate("a\na\na\n", "a\na", range(7, 8)), None);
+        // At the end of the file, the window ends with its last line.
+        assert_eq!(
+            locate("x\ny\nlong\n", "y\nlong", range(5, 6)),
+            Some(range(2, 3))
+        );
+        assert_eq!(locate("x\ny\nlong\n", "y\nlong\nmore", range(5, 7)), None);
+    }
+
+    /// A long snippet of blank lines with one line of text, in a large file of blank lines:
+    /// windows are compared only where that line is, not at each of the file's lines.
+    #[test]
+    fn a_long_snippet_in_a_file_of_its_lines_is_looked_for_in_one_pass() {
+        let snippet = format!("{}x", "\n".repeat(1_000));
+        let text = "\n".repeat(1_000_000);
+        let started = std::time::Instant::now();
+        assert_eq!(locate(&text, &snippet, range(5, 1_005)), None);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

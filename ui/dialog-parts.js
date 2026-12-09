@@ -83,9 +83,35 @@ const ALERT_TITLES = {
 
 // Fills `view` with Markdown as elements, built node by node: its text is never parsed as HTML.
 // Styled by `.run-message` or `.hub-prose` in app.css.
+// What `fillMarkdown` drew last in each view: per block, its source and its nodes.
+const drawnBlocks = new WeakMap();
+
+// A view filled again (a streaming reply, a frame at a time) keeps the nodes of the blocks
+// that did not change, and draws only from the first that did: a finished Mermaid diagram is
+// not laid out again on every frame, and keeps its Diagram or Source choice.
 export function fillMarkdown(view, text) {
-  view.replaceChildren();
-  appendBlocks(view, markdownBlocks(text.trim()));
+  const blocks = markdownBlocks(text.trim());
+  const keys = blocks.map((block) => JSON.stringify(block));
+  const before = drawnBlocks.get(view) ?? [];
+  // Nodes someone else moved or removed since: start over.
+  const intact = before.every((drawn) => drawn.nodes.every((node) => node.parentNode === view));
+  let same = 0;
+  if (intact) {
+    while (same < before.length && same < keys.length && before[same].key === keys[same]) {
+      same += 1;
+    }
+    for (const stale of before.slice(same)) for (const node of stale.nodes) node.remove();
+  } else {
+    view.replaceChildren();
+  }
+  if (before.length === 0) view.replaceChildren();
+  const drawn = before.slice(0, same);
+  for (let index = same; index < blocks.length; index += 1) {
+    const start = view.childNodes.length;
+    appendBlocks(view, [blocks[index]]);
+    drawn.push({ key: keys[index], nodes: [...view.childNodes].slice(start) });
+  }
+  drawnBlocks.set(view, drawn);
 }
 
 function appendBlocks(view, blocks) {

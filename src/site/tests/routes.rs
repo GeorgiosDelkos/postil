@@ -33,7 +33,11 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
         &[Method::GET, Method::PUT],
         "GET the settings or PUT new ones",
     ),
-    ("/api/settings/reset", &[Method::POST], "POST with no body"),
+    (
+        "/api/settings/reset",
+        &[Method::POST],
+        "POST the revision the reset starts from",
+    ),
     ("/api/agents/rescan", &[Method::POST], "POST with no body"),
     (
         "/api/agents/models",

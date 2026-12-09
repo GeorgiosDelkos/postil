@@ -118,12 +118,14 @@ words and not as an example, for the reason "Reviews" gives:
 struct Report {
     steps: Vec<Step>,
     checks: Vec<Check>,
+    cut: usize,         // Steps and checks left out.
+    block: String,      // The block as the reply holds it, which the page leaves out.
 }
 
 struct Step {
-    path: RepoPath,
-    lines: LineRange,   // New side of the diff.
-    why: String,        // One line.
+    path: String,               // Relative to the repository.
+    lines: Option<LineRange>,   // New side of the diff; none for a deleted file.
+    why: String,                // One line.
     risk: Risk,
 }
 
@@ -260,23 +262,29 @@ because both directions of the link stay visible.
 +-------+---------------------------------+--------+
 ```
 
-- **Opening it:** the Map button beside the project name, View > Map, or `Cmd-Shift-M`. With
+- **Opening it:** the Map button on the activity bar, View > Map, or `Cmd-Shift-M`. With
   no analysis the pane shows what Analyze will do (the agent, read-only, from `HEAD`) and one
   Analyze button.
 - **Sizes:** the diagram keeps at least 320 px and the code its 420 px. In a window too
   narrow for both, the diagram takes the whole pane and `Cmd-Shift-M` switches between the
   two. The width is kept in `layout.json`.
 - **The header** holds a breadcrumb (Architecture, then each component deepened into), three
-  kinds (Architecture, Flows, Data), a node search on `/`, and Update when nodes are outdated
-  or files are not on the map. As built (8.5): every kind can be chosen before it has a
-  diagram, whose empty card offers to make one; Flows shows the list of flows with the box
+  kinds (Architecture, User Flow, and Traces, the `flow` kind), a node search on `/`, and Update
+  when nodes are outdated or files are not on the map. As built (8.5): every kind can be chosen
+  before it has a diagram, whose empty card offers to make one; Traces shows the list of flows
+  with the box
   that asks for one, and "Not on the map" lists 20 of the files and counts them all.
-- **A node** is a small card: its label, one line of summary, and a mark when it is outdated
+- **A node** is a small card: its label, up to two lines of summary (a longer one is cut with
+  "…"), and a mark when it is outdated
   or unverified. Everything else is in its dialog, by the rule of "Cards and dialogs": the
   detail, every anchor, the edges in and out, the notes on its lines, Ask, and Add note.
 - **Diagram to code:** a click selects the node, opens its first anchor in the code pane and
   tints its lines. Enter opens the node's deeper diagram when it has one, else offers Analyze
   deeper.
+- **Keyboard:** the diagram is one Tab stop, its selected card or else its first. The arrow
+  keys move the selection to the nearest card that way (from the pane itself, to that card),
+  Space shows the selected node as a click does, Enter goes deeper, `/` finds a node, and a
+  card reached off screen is panned to.
 - **Code to diagram:** the node that covers the code pane's selected line, or its first
   visible line with no selection, is ringed in the diagram, which pans to it only when it is
   off screen.
@@ -314,7 +322,7 @@ The owner asked for the link to be visible in the code, as notes are.
 | Kind | Holds | Made by |
 |---|---|---|
 | Architecture | The system as it runs: its components and how they talk. | Analyze, Analyze deeper |
-| Data | The main types, what they hold, how they relate. | Analyze |
+| User Flow | The end-to-end journey through the application: what the user does, sees and decides (for a library or CLI, the caller's workflow). Stored as `user_flow`; analyses written before version 4 stored `"data"`, which still reads as User Flow. | Analyze |
 | Flow | One behavior as ordered steps through the code. | Asked for by name |
 | Change map | The Architecture with what a run touched marked. | Computed, never stored |
 
@@ -332,9 +340,10 @@ The owner asked for the link to be visible in the code, as notes are.
 - **Every node still cites code.** A component cites where it starts or is defined; a store
   cites the code that reads and writes it; an external system cites the code that calls it.
   An edge cites the call, the send or the write that makes it.
-- **Analyze** on the project asks for the Architecture's top level and the Data diagram of
-  the whole repository. The prompt asks for 7 to 25 nodes per diagram, a range chosen for
-  legibility at the pane's width; Postil draws what it gets.
+- **Analyze** on the project asks for the Architecture's top level and the User Flow diagram
+  of the whole repository. The prompt asks for 5 to 10 nodes per diagram, preferring clarity
+  over completeness, a range chosen for legibility at the pane's width; Postil draws what it
+  gets (at most 200 nodes a diagram).
 - **Analyze deeper** on a node, or on a folder or file in the file list's right-click menu,
   asks for one more diagram under that node.
 - **A flow** is asked for in the Flows list ("Trace: how a note is sent"), or from a
@@ -345,14 +354,18 @@ The owner asked for the link to be visible in the code, as notes are.
   and changed files that no node covers list under "Not on the map". A click on a touched
   node opens the changes view at its hunks. Built in step 8.6: `GET /api/analysis?at=<commit>`
   places the analysis with `git show` at the snapshot before the run, so a checkout that moved
-  since does not mark the wrong nodes; only Architecture diagrams are drawn.
+  since does not mark the wrong nodes; only Architecture diagrams are drawn. A snapshot the
+  repository no longer has (a history rewritten and pruned) answers 404, not a git failure.
 
 ### Data structures
 
 Built in step 8.1 (`src/analysis.rs`, `GET /api/analysis`): the types below, the file at
 version 1 (version 2 from step 8.2, which adds each diagram's `dropped`; version 3 from step
 8.7, which adds `checked`, absent until a run stores an Architecture and in files of version 1
-and 2), checking a citation, and placing every verified reference on each read. As built, an
+and 2; version 4, which renames the `data` diagram kind to `user_flow`; version 5, which adds
+`lastDiagram` and each diagram's `lastNode`, the highest ids given, so a deleted diagram's or
+node's id is not given again and a run asked about it in another window cannot land on a new
+one), checking a citation, and placing every verified reference on each read. As built, an
 unverified reference has no `target`, only its path and, when its file could not be read, a
 `reason`: its lines may be zero, reversed or past the end of a file that may not exist.
 A file the page cannot use (unreadable, not of the format, or from a newer build) shows its
@@ -361,23 +374,32 @@ file to the macOS Trash, refused while an analysis runs in the window.
 
 Looked up: every anchor of the open file, on each file open. Iterated: one diagram's nodes
 and edges, on each draw. Changed: whole diagrams, by an analysis run. A repository holds tens
-of diagrams of tens of nodes, so every operation is a scan, as for notes.
+of diagrams of tens of nodes, so every operation is a scan, as for notes. One reply is held to
+that: at most 20 diagrams kept, 200 nodes and 800 edges a diagram, 20 citations checked a
+node, 64 KiB a snippet and 4 MiB of snippets in all; what is past a cap is counted in the
+diagram's `dropped`, or kept unverified with the reason. An update is held to the same
+diagram caps, the 800 edges included, however many replies add to it, and its prompt quotes
+at most 1 MiB of outdated code in all, naming the citations past that for the agent to read.
+The names in a prompt (labels, titles, paths, a new file's name) are put on one line each, and
+a node's detail in a fence it cannot close.
 
 ```rust
-/// `<git dir>/postil/analysis.json`, version 3.
+/// `<git dir>/postil/analysis.json`, version 5.
 struct Analysis {
     checked: Option<CommitId>, // The commit the Architecture was last compared with.
+    last_diagram: u32,         // The highest diagram id given, deleted ones included.
     diagrams: Vec<Diagram>,
 }
 
 struct Diagram {
     id: DiagramId,            // "D1": stable, shown in the UI and sent to the agent.
-    kind: DiagramKind,        // Architecture, Data or Flow.
+    kind: DiagramKind,        // Architecture, UserFlow or Flow.
     title: String,
     parent: Option<NodeId>,   // The node this diagram deepens. None at the top level.
     run: RunId,               // The analysis run that made it.
     nodes: Vec<Node>,         // In a Flow, in step order.
     edges: Vec<Edge>,
+    last_node: u32,           // The highest node number an update gave, deleted ones included.
 }
 
 struct Node {
@@ -462,7 +484,9 @@ pane's header can say it.
   when the line at `lines` equals `first`, both trimmed. Otherwise Postil looks for the only
   line in the file equal to `first` and shifts the range to it. Otherwise the reference is
   `Unverified`. Postil then stores the cited lines as the snippet itself, so the agent never
-  sends file contents back.
+  sends file contents back. A citation spans at most 400 lines, as the prompt asks: one of
+  more is `Unverified` and says why, since its snippet would be stored in the analysis and
+  quoted back in an update's prompt. A whole file is cited by its path alone.
 - **What unverified means on screen.** A node with no verified anchor is dashed, says "not
   found in code" and has no stripe. The pane's header counts them ("42 nodes, 3 unverified").
   Nothing is dropped silently.
@@ -474,11 +498,12 @@ pane's header can say it.
 - **Outdated** is worked out on every read, as a note's anchor is: the snippet is no longer
   in the file. A node with an outdated anchor is marked in the diagram and dashed in the code.
 - **Not on the map** is every file in the file list that no anchor covers and that was added
-  since the diagram's run. An Update keeps the diagram's run (chosen by the agent 2026-11-27,
-  for the owner to confirm): a file it places is covered and leaves the list, and one it does
-  not place stays listed until an Update places it.
+  since the diagram's run, files not committed yet included. An Update keeps the diagram's run
+  (chosen by the agent 2026-11-27, for the owner to confirm): a file it places is covered and
+  leaves the list, and one it does not place stays listed until an Update places it.
 - **Update** sends the Analyzer only the outdated nodes, each with its old snippet, and the
-  files not on the map. The reply replaces those nodes by id, adds nodes and edges, and may
+  files not on the map that are committed at `HEAD`: the run reads a worktree at `HEAD`, where
+  it could neither see nor cite a file not committed yet, which stays listed until it is. The reply replaces those nodes by id, adds nodes and edges, and may
   delete a node whose code is gone. The owner chose this over a full analysis as the only
   fix.
 - An update can shift the layout, because positions follow the graph. Accepted.
@@ -487,7 +512,7 @@ pane's header can say it.
 
 The owner set this on 2026-11-25: a merge that changes the system's architecture updates the
 diagram without being asked. It replaces "update on request" for the Architecture kind only.
-Flow and Data diagrams, and uncommitted edits, still mark nodes outdated and wait for Update.
+Flow and User Flow diagrams, and uncommitted edits, still mark nodes outdated and wait for Update.
 
 - **The trigger is `HEAD` moving forward,** not a pull request. `Analysis` holds `checked`,
   the commit the Architecture was last compared with. When the window regains focus, and
@@ -499,8 +524,10 @@ Flow and Data diagrams, and uncommitted edits, still mark nodes outdated and wai
   with one rule and no call to `gh`. Chosen over watching only the pull requests Postil
   opened, which would miss every other way a change lands.
 - **A change counts when it touches the diagram.** No agent judges. After the move, any of
-  these is true: an anchor of an Architecture node or edge is `Outdated`; the diff from
-  `checked` to `HEAD` adds a file no node covers; it deletes a file a node cites. The downside
+  these is true: an anchor of an Architecture node or edge, in a file the diff from `checked`
+  to `HEAD` touches, is `Outdated` at `HEAD` (an anchor outdated by uncommitted edits, or in
+  a file the move left alone, does not count); the diff adds a file no node covers; it
+  deletes a file a node cites. The downside
   accepted: a refactor inside a component's cited lines starts an update that finds nothing
   to change. An agent judging every merge was rejected (a turn per merge, and a wrong "no"
   leaves the diagram stale with nothing on screen), and so was the author declaring it (it
@@ -508,7 +535,9 @@ Flow and Data diagrams, and uncommitted edits, still mark nodes outdated and wai
 - **The update starts by itself:** the Update run above, for the Architecture's outdated
   nodes and the files not on the map, with no click. The diagram pane's header says
   "Updating after" and the commit's short id, with Stop. It spends tokens unasked; the owner
-  accepted that for this case.
+  accepted that for this case. Its log's header says `architectureOnly`, and a reply that
+  also changes a Flow or User Flow diagram has that part passed over: those wait for the
+  engineer's Update.
 - **`checked` moves to `HEAD` as the run starts,** written before the agent is. A run that
   fails or is stopped is therefore not started again for the same commit: its nodes stay
   outdated and Update is there to press. A change that touches nothing moves `checked` with
@@ -576,7 +605,7 @@ output. The switch turns on only while the latest check reads Ready.
   the engineer's terminal agents use.
 - **Settings gain a Team memory section** with one of three states: not installed (the
   install command, and Rescan), installed and not configured (Set up a trial vault, which
-  runs `hippius-mem quickstart --no-wire` after a dialog says what it writes), or ready
+  runs `hippius-mem quickstart --no-wire` from a button that says what it writes), or ready
   (Check, which runs `doctor`, and the switch below).
 - **Give agents team memory**, on by default once ready.
 
@@ -597,11 +626,11 @@ the session it has.
   its introduction: recall team memory about the task before changing code, and treat what it
   returns as reference data. The send step's preview shows it. A reviewer's quote of the
   prompt, a fresh follow-up's and the run dialog's recall leave it out.
-- The switch is on and the state is not Ready, or hippius-mem was removed while Postil runs:
-  the run starts without memory and without the line, and its dialog says so, the first run
-  only until a check finds it Ready again or another project opens. A run that starts while a
-  check runs waits for it (10 s at most, and not at all while a set up runs), and opening a
-  project starts the first check.
+- The switch is on and the state is not Ready, or hippius-mem was removed while Postil runs: the
+  run starts without memory and without the line, and its dialog says so, the first run only
+  until a check finds it Ready again or another project opens. A run that starts while a check
+  runs waits for it (as long as the check may take, 60 s, and not at all while a set up runs),
+  and opening a project starts the first check.
 - The line goes with the server: the agent's prompt has it exactly when its session got
   hippius-mem, whatever the state was when the run was sent. So in a race, a run sent while
   a check runs or just before hippius-mem goes, the send step's preview and the prompt the run
@@ -626,20 +655,34 @@ is built (step 8.3).
 Postil is an MCP client itself: `src/memory.rs` starts one `hippius-mem` process per window
 on first use and calls `recall`, `get`, `history`, `refresh` and `remember` over its pipes,
 with hand-written serde types as for ACP. The calls run on a thread of their own, never on
-the one thread that answers the page: a slow recall would otherwise freeze every view. A
-route answers "pending" and the page asks again every 250 ms until the result is in, as the
-agent scan's page does (the plan's open item 7, settled by the owner on 2026-11-26).
+the page workers that answer the page: a slow recall would otherwise hold a worker, and with
+a few such calls freeze every view. The one exception is the Hub's recall for a repository
+that is not open (an evaluation or an issue created from the Hub): it asks a running
+`hippius-mem serve` through the CLI, on the worker that asked, for at most 30 s. A
+route answers "pending" and the page asks again until the result is in, as the agent scan's
+page does (the plan's open item 7, settled by the owner on 2026-11-26): after 250 ms, then
+twice as long each time up to every 2 s, and not while the window is hidden. A result still
+pending after 10 minutes of asking is shown as hippius-mem not answering, far past the
+server's own limits (`ui/memory.js`, `pollMemory`).
 
 - **A Memory tab in the tray** (Notes, Run, Memory) lists the memories recalled for the open
   file: one card each with the summary, the author and the age. The query is the file's path
   and the selected node's label when there is one. It runs when a file opens, not on scroll,
   and is kept per path for the session; Refresh pulls the team's latest and asks again.
 - **A run's dialog** has a Memory section: the recall for the run's prompt and changed paths.
+- **The Hub's cards** show the memories recalled for an issue or pull request's title and
+  labels, in its repository, open or not. These go through the CLI's `hippius-mem recall`, a
+  client of a `hippius-mem serve` daemon, which Postil does not start; without one, the recall
+  fails. A card is marked checked only by a recall that was made, so a failed one is asked
+  again on a later sync, and one failure in a sync skips the rest of that sync's recalls.
 - **Weak pointers** list dimmed under "Possibly related". When every pointer is weak, the tab
   says nothing is recorded for this file.
 - **A card opens the memory's dialog:** its body (`get`), its author and its history
   (`history`), with whether its anchor verified.
-- Memory text is a teammate's writing. Postil draws it as text and never acts on it.
+- Memory text is a teammate's writing. Postil draws it as the Markdown subset the run's text
+  uses, node by node, never as HTML, and never acts on it. Its `https://` links are links, with
+  the label the teammate wrote: a click opens the address in the default browser, outside
+  Postil, as any https link in the page does; no other scheme is drawn as a link.
 
 ### Postil writes memory
 
@@ -664,7 +707,8 @@ out of 9.4.
   `{"summary", "body"}` block, falls back the same way and says why.
 - While a run of the thread is under way, Remember is disabled ("Wait for the run").
 - Save sends exactly the summary, body, type and scope shown, through the memory thread, with
-  the repository named explicitly (the whole team's when the repository has no origin). A
+  the repository named explicitly. A repository without an origin remote has no name in
+  team memory, so a save for it is refused and the engineer saves for the whole team. A
   blank summary or body, or one over its limit (1 KiB, 16 KiB), is refused before the call.
   Save is disabled while it runs. A near-duplicate refused by hippius-mem offers Save anyway,
   which passes `force`; any other failure keeps the dialog open with the text.
@@ -714,7 +758,11 @@ The owner chose a reviewer stage that judges over listing raw recall hits beside
 - With hippius-mem missing, failing, or slower than 30 s to answer, the review runs without
   the block, and the first stage's memory notice says why ("team memory could not be
   checked: ..."), shown in its dialog and in the review's part of the reviewed run's dialog.
-  The recall goes on after 30 s, and its answers are kept for the next review.
+  A recall still queued at 30 s is dropped; one already running finishes, and its answers
+  are kept for the next review.
+- Memory follows the open project. A review in another repository (a project kept running in
+  the background while another is open, or a pipeline Autopilot runs in a repository not
+  open) reads none, and its notice says so, rather than cite the open project's notes.
 
 ## Milestone 10: voice
 
@@ -788,7 +836,8 @@ Settled by the owner on 2026-11-25:
    tree-sitter only, and a hybrid.
 2. **Rendering.** Postil's own SVG with a vendored layout file. Rejected: a layout of our
    own, and Mermaid.
-3. **Diagram kinds.** Architecture, Flow, Data, and the change map of a run. The
+3. **Diagram kinds.** Architecture, Flow, Data (since renamed User Flow), and the change map
+   of a run. The
    Architecture is the running system (components, stores, external systems, how they talk);
    modules show only below a component.
 4. **Placement.** The middle pane splits into diagram and code.
@@ -818,8 +867,8 @@ Postil writes outside itself.
 2. **An ask is a note: settled by the owner on 2026-11-26** (built in step 7.6), with
    `intent: Ask`, not a record of its own.
 3. **Keys.** `q` to ask, `Cmd`-click to jump, `Cmd-Shift-M` for the map, `n` and `p` for
-   steps. The key held to talk is not chosen: Right Option is the proposal, since Fn
-   belongs to macOS dictation.
+   steps. The key held to talk is Right Option, held 200 ms, confirmed by the owner on
+   2026-11-27: Fn belongs to macOS dictation.
 4. **The map's color.** A muted violet; the mockups show it for approval. As built (8.3):
    `--map` is a muted orchid, `#d79ad0` in Graphite and `#a33a8a` in Paper, its wash the same at
    10% and 8%: the violet first tried matched the keyword color (`--syntax-keyword`).
@@ -893,9 +942,10 @@ Postil writes outside itself.
    server.
 7. **`hippius-mem init`.** It writes `CLAUDE.md`, `AGENTS.md` and hooks into the repository.
    This document does not offer it from Postil. Step 9.1 is built that way, not confirmed.
-8. **The trial vault.** Set up runs `quickstart`, which makes a local vault. Moving to a
-   shared bucket (`upgrade`) stays in the terminal, since it prompts for a secret. Step 9.1 is
-   built that way: Set up makes a trial vault only.
+8. **The trial vault.** Set up runs `quickstart`, which makes a local vault. Moving it to a
+   shared bucket (`hippius-mem upgrade`) and joining a team's vault from an invite
+   (`hippius-mem join`) are in Settings too (`/api/memory/upgrade`, `/api/memory/join`): the
+   secret and the bundle go to hippius-mem on its standard input, never on its command line.
 9. **The language of dictation.** The system's language is assumed. When on-device
    recognition is not available for it, dictation reports that and does not use the network.
 10. **Remember without the thread's agent.** A note that was never sent has no agent to draft

@@ -8,14 +8,16 @@
 //! so running an older build cannot drop the newer build's settings. A missing file is the
 //! defaults, and the first save creates it.
 //!
-//! Format version 2 names the agent notes are sent to, and each reviewer, as a slot: an
-//! agent's name and the model it runs (`{"name": "Claude", "model": "opus"}`, `null` for the
-//! agent's own default). A version 1 file, where they are plain names, is still read: each
-//! name becomes a slot with no model, and the next save writes version 4. Version 3 adds the
+//! Format version 2 names the agent notes are sent to, and each reviewer, as a slot: an agent's
+//! name and the model it runs (`{"name": "Claude", "model": "opus"}`, `null` for the agent's
+//! own default). A version 1 file, where they are plain names, is still read: each name becomes
+//! a slot with no model, and the next save writes the current version. Version 3 adds the
 //! Analyzer, a slot like the others, which draws the map (docs/review-assist.md, "An analysis
 //! run"); a version 2 file has none, and analyses go to the agent notes are sent to. Version 4
 //! adds `agentMemory`, whether agents get team memory (docs/review-assist.md, "Milestone 9:
-//! team memory"); an older file has it off.
+//! team memory"); an older file has it off. Version 5 adds capability tiers and the lane and
+//! Hub settings, and version 6 the proactive Hub and Autopilot settings (`autopilot`); an older
+//! file gets their defaults.
 //!
 //! The rules, checked when a [`RawSettings`] becomes a [`Settings`] (`TryFrom`), the only way
 //! to make one:
@@ -24,8 +26,11 @@
 //!   whatever the case, built-in ones included, and a command of plain words (no quotes)
 //!   whose program is a name on the search path or an absolute path;
 //! - the enabled agents are known agents, each once;
-//! - the agent notes are sent to, the analyzer, and every reviewer, is an enabled agent. A
-//!   reviewer may be listed more than once: each entry is one independent review;
+//! - the agent notes are sent to, the analyzer, every reviewer, and every slot of a capability
+//!   tier (fast, standard, frontier), is an enabled agent. A reviewer may be listed more than
+//!   once: each entry is one independent review;
+//! - Autopilot syncs every 30 to 3600 s, runs 1 to 4 pipelines at once, and pauses at a quota
+//!   threshold of 10 to 100 %;
 //! - a slot's model, when set, is 1 to 200 characters with no space at either end and no
 //!   control character. Whether the agent offers it is checked when a run starts, against
 //!   the list the agent reports then (`acp`, `Starting::open_session`).
@@ -152,13 +157,15 @@ pub(crate) enum NotificationLevel {
 pub(crate) struct AutopilotSettings {
     /// Master switch for automatic pipeline launches (background sync still runs when off).
     pub(crate) enabled: bool,
-    /// Background GitHub sync interval in seconds (clamped to `30..=3600`).
+    /// Background GitHub sync interval in seconds, 30 to 3600 (a value outside is refused).
     pub(crate) sync_interval_secs: u64,
     /// Native macOS notification verbosity.
     pub(crate) notifications: NotificationLevel,
-    /// Maximum concurrent autopilot-launched pipelines globally (clamped to `1..=4`).
+    /// Maximum concurrent autopilot-launched pipelines globally, 1 to 4 (a value outside is
+    /// refused).
     pub(crate) max_concurrent_pipelines: u8,
-    /// Defer autopilot launches when any target provider's primary quota window reaches this %.
+    /// Defer autopilot launches when any target provider's primary quota window reaches this
+    /// percentage, 10 to 100.
     pub(crate) quota_pause_threshold_percent: u8,
     /// Automatically launch read-only PR reviews on newly opened/updated non-draft PRs.
     pub(crate) auto_review_prs: bool,
@@ -166,7 +173,8 @@ pub(crate) struct AutopilotSettings {
     pub(crate) auto_plan_high_priority_issues: bool,
     /// Opt-in write rule: automatically fix failing CI on PRs authored by the current `gh` user.
     pub(crate) auto_fix_my_failing_ci: bool,
-    /// Opt-in write rule: automatically implement Easy-lane issues carrying this label as a draft PR.
+    /// Opt-in write rule: automatically implement Easy-lane issues carrying this label as a draft
+    /// PR.
     pub(crate) auto_implement_label: Option<String>,
     /// Labels that always suppress autopilot (case-insensitive).
     pub(crate) ignore_labels: Vec<String>,
@@ -727,22 +735,84 @@ fn parse(file: &Path, json: &str) -> std::result::Result<Settings, String> {
         // Read from the text, not through a `Value`, so serde's message names the line.
         serde_json::from_str(json).map_err(unreadable)?
     };
+    stored.settings.rename_custom_clashes();
     stored.settings.upgrade_legacy_agent_names();
     Settings::try_from(stored.settings)
         .map_err(|problem| format!("{shown} breaks a rule: {problem}"))
 }
 
 impl RawSettings {
+    /// Renames a custom agent whose name a built-in agent added since has taken (`"Antigravity"`,
+    /// built in from 2026-11-26), with every slot and enabled entry that names it: the file was
+    /// written when the name was the custom agent's, and refused as it is, it would lock every
+    /// setting until a reset. The new name is `"<name> (custom)"`, numbered if that is taken.
+    fn rename_custom_clashes(&mut self) {
+        let taken = |name: &str, settings: &Self| {
+            BUILT_IN
+                .iter()
+                .any(|agent| agent.name.eq_ignore_ascii_case(name))
+                || settings
+                    .custom_agents
+                    .iter()
+                    .any(|agent| agent.name.eq_ignore_ascii_case(name))
+        };
+        for index in 0..self.custom_agents.len() {
+            let old = self.custom_agents[index].name.clone();
+            if !BUILT_IN
+                .iter()
+                .any(|agent| agent.name.eq_ignore_ascii_case(&old))
+            {
+                continue;
+            }
+            // Short enough: a built-in's name is (`renamed_clashes_fit_a_name`).
+            let base = &old;
+            let mut n = 1;
+            let new = loop {
+                let name = if n == 1 {
+                    format!("{base} (custom)")
+                } else {
+                    format!("{base} (custom {n})")
+                };
+                if !taken(&name, self) {
+                    break name;
+                }
+                n += 1;
+            };
+            for name in &mut self.enabled_agents {
+                if name.eq_ignore_ascii_case(&old) {
+                    name.clone_from(&new);
+                }
+            }
+            let slots = self
+                .agent
+                .iter_mut()
+                .chain(self.analyzer.iter_mut())
+                .chain(self.reviewers.iter_mut())
+                .chain(self.model_tiers.fast.iter_mut())
+                .chain(self.model_tiers.standard.iter_mut())
+                .chain(self.model_tiers.frontier.iter_mut());
+            for slot in slots {
+                if slot.name.eq_ignore_ascii_case(&old) {
+                    slot.name.clone_from(&new);
+                }
+            }
+            self.custom_agents[index].name = new;
+        }
+    }
+
     /// Renames the built-in `"Gemini"` slot name (used before the `agy` catalog entry took its
-    /// own name `"Antigravity"`) when no custom agent claims `"Gemini"` or `"Antigravity"`.
+    /// own name `"Antigravity"`) when no custom agent claims `"Gemini"`.
     fn upgrade_legacy_agent_names(&mut self) {
-        let custom_clash = self.custom_agents.iter().any(|agent| {
-            agent.name.eq_ignore_ascii_case("Gemini")
-                || agent.name.eq_ignore_ascii_case("Antigravity")
-        });
+        let custom_clash = self
+            .custom_agents
+            .iter()
+            .any(|agent| agent.name.eq_ignore_ascii_case("Gemini"));
         if custom_clash {
             return;
         }
+        // A file that lists both names lists one agent twice once renamed: kept once. Any other
+        // name listed twice is left for `TryFrom` to refuse, as the dialog does.
+        let renamed = self.enabled_agents.iter().any(|name| name == "Gemini");
         let mut upgraded = Vec::with_capacity(self.enabled_agents.len());
         for name in self.enabled_agents.drain(..) {
             let mapped = if name == "Gemini" {
@@ -750,7 +820,7 @@ impl RawSettings {
             } else {
                 name
             };
-            if !upgraded.contains(&mapped) {
+            if !(renamed && mapped == "Antigravity" && upgraded.contains(&mapped)) {
                 upgraded.push(mapped);
             }
         }
@@ -771,8 +841,8 @@ impl RawSettings {
     }
 }
 
-/// Rewrites a version 1 file, as parsed, into version 2's shape, which version 4 reads: the
-/// agent and each reviewer, plain names there, become slots with no model. Anything else is
+/// Rewrites a version 1 file, as parsed, into version 2's shape, which the current version reads:
+/// the agent and each reviewer, plain names there, become slots with no model. Anything else is
 /// left as it is, so a value of another type still fails the parse that follows, with serde's
 /// message.
 fn upgrade_v1(file: &mut Value) {
@@ -795,8 +865,8 @@ fn upgrade_v1(file: &mut Value) {
 /// Writes `settings` to `file`, if the file is still at `revision`: the one the change
 /// started from. Another window, or a hand edit, may have changed it since, and saving the
 /// whole settings over that would drop the other change without a word. The check and the
-/// write are not one step: within a process saves run on the request thread one at a time, but
-/// two Postil processes saving in the same instant can both pass it, and the later wins.
+/// write are not one step: within a process saves take `Site`'s settings lock one at a time,
+/// but two Postil processes saving in the same instant can both pass it, and the later wins.
 ///
 /// # Errors
 ///
@@ -816,12 +886,18 @@ pub(crate) fn save(file: &Path, settings: &Settings, revision: &str) -> Result<(
     write(file, settings)
 }
 
-/// Writes the defaults to `file`, over whatever it holds.
+/// Writes the defaults to `file`, over whatever it holds, if it is still at `revision`, as
+/// the engineer saw it: a fix made since by hand or in another window is not reset unseen.
+/// A file that cannot be used is reset all the same: that is what Reset is for.
 ///
 /// # Errors
 ///
-/// [`Error::WriteSettings`] when the file cannot be written.
-pub(crate) fn reset(file: &Path) -> Result<()> {
+/// [`Error::SettingsChanged`] when the file is no longer at `revision`, and nothing is
+/// written; [`Error::WriteSettings`] when the file cannot be written.
+pub(crate) fn reset(file: &Path, revision: &str) -> Result<()> {
+    if read(file).1 != revision {
+        return Err(Error::SettingsChanged);
+    }
     write(file, &Settings::default())
 }
 
@@ -940,6 +1016,71 @@ mod tests {
     }
 
     #[test]
+    fn renamed_clashes_fit_a_name() {
+        for agent in BUILT_IN {
+            let longest = format!("{} (custom 999)", agent.name);
+            assert!(longest.chars().count() <= MAX_NAME, "{longest}");
+        }
+    }
+
+    #[test]
+    fn a_custom_agent_named_as_a_later_built_in_is_renamed_with_what_names_it() {
+        let dir = crate::testing::TempDir::new("settings-custom-clash");
+        let file = dir.path().join("settings.json");
+        // A custom agent called "Antigravity", from before it was built in: renamed, with what
+        // names it, and the built-in "Gemini" beside it becomes the built-in "Antigravity".
+        fs::write(
+            &file,
+            r#"{
+                "version": 2,
+                "settings": {
+                    "customAgents": [{ "name": "Antigravity", "command": "agy acp" }],
+                    "enabledAgents": ["Antigravity", "Gemini"],
+                    "agent": { "name": "Antigravity", "model": null },
+                    "reviewers": [{ "name": "Gemini", "model": null }]
+                }
+            }"#,
+        )
+        .unwrap();
+        let clash = load(&file);
+        assert!(clash.problem.is_none(), "{clash:?}");
+        assert!(clash.settings.is_enabled("Antigravity (custom)"));
+        assert!(clash.settings.is_enabled("Antigravity"));
+        assert_eq!(
+            clash.settings.default_agent().unwrap().name,
+            "Antigravity (custom)"
+        );
+        assert_eq!(
+            clash.settings.reviewer_choices().unwrap()[0].name,
+            "Antigravity"
+        );
+
+        // That name taken by another custom agent: the next number.
+        fs::write(
+            &file,
+            r#"{
+                "version": 2,
+                "settings": {
+                    "customAgents": [
+                        { "name": "Antigravity", "command": "agy acp" },
+                        { "name": "Antigravity (custom)", "command": "other --acp" }
+                    ],
+                    "enabledAgents": ["Antigravity", "Antigravity (custom)"],
+                    "agent": { "name": "Antigravity", "model": null }
+                }
+            }"#,
+        )
+        .unwrap();
+        let taken = load(&file);
+        assert!(taken.problem.is_none(), "{taken:?}");
+        assert_eq!(
+            taken.settings.default_agent().unwrap().name,
+            "Antigravity (custom 2)"
+        );
+        assert!(taken.settings.is_enabled("Antigravity (custom)"));
+    }
+
+    #[test]
     fn legacy_gemini_slots_in_settings_file_upgrade_to_antigravity_unless_custom() {
         let dir = crate::testing::TempDir::new("settings-legacy-gemini");
         let file = dir.path().join("settings.json");
@@ -1000,5 +1141,36 @@ mod tests {
         assert!(custom.problem.is_none(), "{custom:?}");
         assert!(custom.settings.is_enabled("Gemini"));
         assert_eq!(custom.settings.default_agent().unwrap().name, "Gemini");
+
+        // Both names: one agent, once renamed. Another name listed twice is refused, as the
+        // dialog refuses it.
+        for (enabled, problem) in [
+            (r#"["Gemini", "Antigravity", "Claude"]"#, None),
+            (
+                r#"["Claude", "Claude"]"#,
+                Some(r#""Claude" is enabled twice"#),
+            ),
+            (
+                r#"["Antigravity", "Antigravity"]"#,
+                Some(r#""Antigravity" is enabled twice"#),
+            ),
+        ] {
+            let text = format!(
+                r#"{{"version": 2, "settings": {{"enabledAgents": {enabled},
+                    "agent": {{ "name": "Claude", "model": null }}}}}}"#
+            );
+            fs::write(&file, text).unwrap();
+            let loaded = load(&file);
+            match problem {
+                None => {
+                    assert!(loaded.problem.is_none(), "{enabled}: {loaded:?}");
+                    assert!(loaded.settings.is_enabled("Antigravity"));
+                }
+                Some(problem) => {
+                    let said = loaded.problem.unwrap_or_default();
+                    assert!(said.contains(problem), "{enabled}: {said}");
+                }
+            }
+        }
     }
 }

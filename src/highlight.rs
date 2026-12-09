@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use serde::ser::SerializeSeq;
 use serde::{Serialize, Serializer};
@@ -27,9 +28,60 @@ thread_local! {
 
 /// The largest text [`Highlighter::lines`] colors, in bytes: 2 MB, the owner's choice
 /// (2026-11-23). A larger file comes back as plain lines: tree-sitter parses the whole text
-/// with no way to stop it, and the file is not worth seconds of a busy request thread. The
+/// before the first color, and the file is not worth seconds of a busy request thread. The
 /// definitions index (`definitions.rs`) skips larger files for the same reason.
 pub(crate) const MAX_HIGHLIGHTED: usize = 2_000_000;
+
+/// How long coloring a file may take before it gives up and the file comes back as plain
+/// lines. A grammar with a locals query (JavaScript, TypeScript) resolves each name against
+/// every definition in scope, which grows with the square of a minified file's names: 6.7 s
+/// was measured on a 2 MB file with 20,000 names in one scope. Arbitrary above the second a
+/// large ordinary file takes.
+const HIGHLIGHT_BUDGET: Duration = Duration::from_millis(1500);
+
+/// How many highlight events pass between two looks at the clock. Few: with a locals query
+/// one event can scan every definition in scope, so 4,096 of them could run far past the
+/// budget, and a look at the clock costs tens of nanoseconds. The clock alone does not bound
+/// the time: the highlighter resolves names, and passes over captures with no color, without
+/// any event between them (a file of 20,000 names added together gives none until its end).
+/// So a watchdog also sets the highlighter's cancellation flag at the budget, which it reads
+/// every 100 of its own steps and during the parse ([`Cancel`]).
+const EVENTS_PER_CHECK: u32 = 256;
+
+/// Sets a highlight's cancellation flag once `budget` has passed, from a thread of its own,
+/// unless the highlight ends first: dropping this ends the thread at once.
+struct Cancel {
+    flag: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    done: Option<std::sync::mpsc::Sender<()>>,
+}
+
+impl Cancel {
+    fn after(budget: Duration) -> Self {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (done, ended) = std::sync::mpsc::channel::<()>();
+        let set = std::sync::Arc::clone(&flag);
+        let spawned = std::thread::Builder::new()
+            .name("highlight-budget".to_owned())
+            .spawn(move || {
+                // A message never comes: the sender is dropped when the highlight ends.
+                if ended.recv_timeout(budget) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                    set.store(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        // No thread: the clock checks between events still bound most files.
+        drop(spawned);
+        Self {
+            flag,
+            done: Some(done),
+        }
+    }
+}
+
+impl Drop for Cancel {
+    fn drop(&mut self) {
+        drop(self.done.take());
+    }
+}
 
 /// A run of text and the CSS class the page gives it. The class is empty for plain text.
 pub(crate) type Token<'a> = (&'static str, &'a str);
@@ -354,18 +406,28 @@ impl Highlighter {
     }
 
     /// Splits `text` into lines of tokens. `path` picks the grammar by extension; a file with
-    /// no known grammar, or over [`MAX_HIGHLIGHTED`] bytes, comes back as plain lines.
+    /// no known grammar, over [`MAX_HIGHLIGHTED`] bytes, or that takes longer than
+    /// [`HIGHLIGHT_BUDGET`] to color, comes back as plain lines.
     ///
     /// # Errors
     ///
     /// [`Error::Highlight`], naming `path`, when tree-sitter fails on the text.
     pub(crate) fn lines<'a>(&self, path: &str, text: &'a str) -> Result<HighlightedLines<'a>> {
-        let mut lines = Lines::new(text);
+        self.lines_within(path, text, HIGHLIGHT_BUDGET)
+    }
 
+    /// [`Self::lines`], giving up on color after `budget`.
+    fn lines_within<'a>(
+        &self,
+        path: &str,
+        text: &'a str,
+        budget: Duration,
+    ) -> Result<HighlightedLines<'a>> {
         // Check size before compiling the grammar's highlight query.
         let grammar = (text.len() <= MAX_HIGHLIGHTED)
             .then(|| self.configuration(path))
             .flatten();
+        let mut lines = Lines::new(text, grammar.is_some());
         if let Some(configuration) = grammar {
             let failed = |source| Error::Highlight {
                 path: path.to_owned(),
@@ -373,14 +435,50 @@ impl Highlighter {
             };
             HIGHLIGHTER.with(|cell| {
                 let mut highlighter = cell.borrow_mut();
-                let events = highlighter
-                    .highlight(configuration, text.as_bytes(), None, None, |_| None)
-                    .map_err(failed)?;
+                // The budget counts the parse, which `highlight` does whole before it returns.
+                let started = Instant::now();
+                let cancel = Cancel::after(budget);
+                let plain = |lines: &mut Lines<'a>| {
+                    *lines = Lines::new(text, false);
+                    lines.push("", 0..text.len());
+                };
+                let events = match highlighter.highlight(
+                    configuration,
+                    text.as_bytes(),
+                    None,
+                    Some(&cancel.flag),
+                    |_| None,
+                ) {
+                    Ok(events) => events,
+                    Err(tree_sitter_highlight::Error::Cancelled) => {
+                        plain(&mut lines);
+                        return Ok(());
+                    }
+                    Err(error) => return Err(failed(error)),
+                };
 
                 // Captures nest (a string inside a macro call); the innermost one colors the text.
                 let mut open: Vec<&'static str> = Vec::new();
+                // The first event is checked: a parse that took the budget ends it at once.
+                let mut until_check = 1;
                 for event in events {
-                    match event.map_err(failed)? {
+                    until_check -= 1;
+                    if until_check == 0 {
+                        until_check = EVENTS_PER_CHECK;
+                        if started.elapsed() > budget {
+                            plain(&mut lines);
+                            return Ok(());
+                        }
+                    }
+                    let event = match event {
+                        Ok(event) => event,
+                        Err(tree_sitter_highlight::Error::Cancelled) => {
+                            plain(&mut lines);
+                            return Ok(());
+                        }
+                        Err(error) => return Err(failed(error)),
+                    };
+                    match event {
                         HighlightEvent::HighlightStart(highlight) => {
                             open.push(STYLES[highlight.0].1);
                         }
@@ -484,8 +582,11 @@ struct Lines<'a> {
 }
 
 impl<'a> Lines<'a> {
-    fn new(text: &'a str) -> Self {
-        let estimated_lines = text.len() / 40 + 1;
+    /// Lines for `text`, with room for the tokens a colored file of its size has when
+    /// `colored`; a plain file is one token a line, and reserves nothing by its size, which can
+    /// be far more than a long-lined file has lines.
+    fn new(text: &'a str, colored: bool) -> Self {
+        let estimated_lines = if colored { text.len() / 40 + 1 } else { 16 };
         Self {
             text,
             tokens: Vec::with_capacity(estimated_lines.saturating_mul(2)),
@@ -678,12 +779,48 @@ mod tests {
         text.push_str(&"/".repeat(MAX_HIGHLIGHTED - text.len()));
         assert_eq!(text.len(), MAX_HIGHLIGHTED);
 
-        let at = highlighter.lines("big.rs", &text).unwrap();
+        // With time enough: a debug build takes longer than the budget on 2 MB.
+        let at = highlighter
+            .lines_within("big.rs", &text, Duration::from_secs(600))
+            .unwrap();
         assert_eq!(at[0][0], ("k", "fn"), "at the limit the file is colored");
 
         text.push('/');
         let over = highlighter.lines("big.rs", &text).unwrap();
         assert_eq!(over[0], [("", "fn a() {}")], "over it, plain");
+    }
+
+    #[test]
+    fn a_file_that_takes_too_long_to_color_comes_back_plain_with_its_text() {
+        let highlighter = Highlighter::new();
+        let text = "var a = 1;\n".repeat(5_000);
+        let colored = highlighter
+            .lines_within("big.js", &text, Duration::from_secs(60))
+            .unwrap();
+        assert_eq!(colored[0][0], ("k", "var"));
+
+        let plain = highlighter
+            .lines_within("big.js", &text, Duration::ZERO)
+            .unwrap();
+        assert_eq!(plain.len(), colored.len());
+        assert_eq!(plain[0], [("", "var a = 1;")]);
+        assert_eq!(plain[4_999], [("", "var a = 1;")]);
+    }
+
+    /// Names resolved against every definition in scope, with no colored capture between
+    /// them: the highlighter emits no event, so only its cancellation flag ends the work.
+    #[test]
+    fn a_file_with_no_event_to_check_the_clock_at_still_stops_at_the_budget() {
+        let highlighter = Highlighter::new();
+        let names: Vec<String> = (0..8_000).map(|n| format!("a{n}")).collect();
+        let text = format!("var {};\n{};\n", names.join(","), names.join("+"));
+        let budget = Duration::from_millis(100);
+        let started = Instant::now();
+        let plain = highlighter.lines_within("big.js", &text, budget).unwrap();
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(2), "took {took:?}");
+        assert_eq!(plain.len(), 2);
+        assert_eq!(plain[1].len(), 1, "the names come back plain, not colored");
     }
 
     #[test]

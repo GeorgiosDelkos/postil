@@ -27,7 +27,8 @@ pub enum Error {
         /// What `git` wrote to standard error.
         stderr: String,
     },
-    /// The page asked for a path that is not a plain relative path inside the repository.
+    /// The page asked for a path that is not a plain relative path inside the repository, or
+    /// one in git's own `.git`.
     OutsideRepository {
         /// The path as the page sent it.
         path: String,
@@ -59,8 +60,18 @@ pub enum Error {
     Webview(wry::Error),
     /// The thread that answers the page's requests could not be started.
     SpawnWorker(io::Error),
+    /// The editor a file was to open in could not be started.
+    OpenEditor(io::Error),
     /// The window was closed before the benchmark page reported its measurements.
     BenchInterrupted,
+    /// No display to put the window on: started over SSH, or in a sandbox, a launch daemon or
+    /// another context without a window server.
+    NoScreen,
+    /// The benchmark did not report within its limit (the window never painted, for one).
+    BenchTimedOut {
+        /// The limit, in seconds.
+        limit: u64,
+    },
     /// The page sent a request this process cannot read; the text says why.
     BadRequest(String),
     /// No note has the id the page named; another window or a hand edit removed it.
@@ -70,6 +81,9 @@ pub enum Error {
     },
     /// The page asked for something that needs an open project, and none is open.
     NoProject,
+    /// The page asked for something in a project that is no longer the open one: another
+    /// opened since it asked (a save sent late, as a project changes).
+    ProjectChanged,
     /// The path given to open is not a directory.
     NotAFolder {
         /// The path as given.
@@ -131,9 +145,9 @@ pub enum Error {
         /// The underlying I/O error.
         source: io::Error,
     },
-    /// Another writer (a window, a run, a script) held the review file's lock for as long as a
-    /// change waits for it.
-    ReviewLocked {
+    /// Another writer (a window, a run, a script) held the lock of a record (the review file,
+    /// the threads record) for as long as a change waits for it.
+    RecordLocked {
         /// The lock file's path.
         path: PathBuf,
         /// How long the change waited, in seconds.
@@ -277,6 +291,13 @@ pub enum Error {
         /// The underlying I/O error.
         source: io::Error,
     },
+    /// The working tree's tracked changes could not be read into the index a three-way apply
+    /// merges through (a file git cannot read, a clean filter that failed): nothing was
+    /// applied, and the thread's patch is not at fault.
+    ReadWorkingTree {
+        /// What git said.
+        stderr: String,
+    },
     /// The git index could not be copied to the index a snapshot of the working tree is
     /// written through.
     CopyIndex {
@@ -290,6 +311,56 @@ pub enum Error {
     /// The open folders of the file list could not be saved.
     WriteFolders {
         /// `folders.json`.
+        path: PathBuf,
+        /// The underlying I/O error.
+        source: io::Error,
+    },
+    /// A pipeline request that its pipeline's state rules out now: not at its gate, already
+    /// running, another pipeline active for the same item, or stopped meanwhile. The text says
+    /// which.
+    PipelineConflict(String),
+    /// A pipeline is already active for the item a start or retry names, in this window or in
+    /// the pipelines file (another window's). The text names it. Autopilot reads this as a
+    /// launch to skip, not a failure.
+    PipelineActive(String),
+    /// This window could not take its owner lock on the repository's pipelines for now:
+    /// another window was looking at it. A pipeline it started would read as gone to others.
+    PipelineOwnerBusy,
+    /// A review of pull request `number` was posted, but the pipeline that made it could not
+    /// record so: sent again, it would be posted twice.
+    ReviewNotRecorded {
+        /// The pull request.
+        number: u64,
+    },
+    /// Apply wrote thread `thread`'s changes into the working tree, and then the thread could
+    /// not be recorded applied (`source`): it stays open, and applied again, its changes would
+    /// conflict with themselves.
+    AppliedNotRecorded {
+        /// The thread.
+        thread: String,
+        /// Why the record was not written.
+        source: Box<Self>,
+    },
+    /// A pipeline was named that this project's runner does not have.
+    NoSuchPipeline {
+        /// The id as asked for.
+        id: String,
+    },
+    /// A commit or tree was named that the repository does not have: never made, or gone
+    /// since (a history rewritten and pruned).
+    NoSuchCommit {
+        /// The id as asked for.
+        commit: String,
+    },
+    /// A pull request's draft review comments were saved by a newer Postil, whose file this
+    /// one cannot read: written over, they would be lost.
+    NewerPrDrafts {
+        /// The pull request's number.
+        number: u64,
+    },
+    /// A pull request's draft review comments could not be saved or cleared.
+    WritePrDrafts {
+        /// `<git dir>/postil/pr-reviews/PR<n>.json`.
         path: PathBuf,
         /// The underlying I/O error.
         source: io::Error,
@@ -439,10 +510,22 @@ impl fmt::Display for Error {
             Self::Window(_) => write!(f, "cannot create the window"),
             Self::Webview(_) => write!(f, "cannot create the webview"),
             Self::SpawnWorker(_) => write!(f, "cannot start the thread that answers the page"),
+            Self::OpenEditor(_) => write!(f, "cannot start the editor"),
+            Self::NoScreen => write!(
+                f,
+                "no display to open the window on (start Postil from a logged-in desktop session)"
+            ),
             Self::BenchInterrupted => write!(f, "window closed before the benchmark finished"),
+            Self::BenchTimedOut { limit } => write!(
+                f,
+                "the benchmark did not finish within {limit} s (is the window on screen, and \
+                 the screen not locked?)"
+            ),
             Self::BadRequest(problem) => write!(f, "{problem}"),
             Self::NoSuchNote { id } => write!(f, "there is no note {id}"),
             Self::NoProject => write!(f, "no project is open (open a folder first)"),
+            // The page knows this refusal by its first words (ui/file-list.js).
+            Self::ProjectChanged => write!(f, "another project opened since this was asked"),
             Self::NotAFolder { path } => write!(f, "{} is not a folder", path.display()),
             Self::NotARepository { path } => {
                 write!(f, "{} is not in a git repository", path.display())
@@ -485,7 +568,7 @@ impl fmt::Display for Error {
                 "cannot write {} (check that its directory is writable; the change was not saved)",
                 path.display()
             ),
-            Self::ReviewLocked { path, seconds } => write!(
+            Self::RecordLocked { path, seconds } => write!(
                 f,
                 "another writer held {} for {seconds} s, so the change was not saved (try \
                  again; `lsof` on that file names the process)",
@@ -620,6 +703,12 @@ impl fmt::Display for Error {
                 "cannot write the run log {} (check that the directory is writable)",
                 path.display()
             ),
+            Self::ReadWorkingTree { stderr } => write!(
+                f,
+                "cannot read the working tree's changes to merge the thread into them, so \
+                 nothing was applied: {}",
+                stderr.trim()
+            ),
             Self::CopyIndex { from, to, .. } => write!(
                 f,
                 "cannot copy the git index {} to {} for a snapshot of the working tree (check \
@@ -630,6 +719,38 @@ impl fmt::Display for Error {
             Self::WriteFolders { path, .. } => write!(
                 f,
                 "cannot save the open folders to {} (check that the git directory is writable)",
+                path.display()
+            ),
+            Self::NoSuchPipeline { id } => write!(f, "there is no pipeline {id:?}"),
+            Self::ReviewNotRecorded { number } => write!(
+                f,
+                "the review was posted to PR #{number}, but Postil could not record it in \
+                 .git/postil/pipelines.json: it is on GitHub, so do not send it again"
+            ),
+            Self::AppliedNotRecorded { thread, .. } => write!(
+                f,
+                "the changes of thread {thread} are in your working tree, but Postil could not \
+                 record it applied, so it stays open: do not apply it again; Discard frees its \
+                 worktree"
+            ),
+            Self::PipelineConflict(text) | Self::PipelineActive(text) => f.write_str(text),
+            Self::PipelineOwnerBusy => f.write_str(
+                "another Postil window was checking this repository's pipelines: try again",
+            ),
+            Self::NoSuchCommit { commit } => write!(
+                f,
+                "the repository has no commit {commit} (it may be gone since a history was \
+                 rewritten)"
+            ),
+            Self::NewerPrDrafts { number } => write!(
+                f,
+                "the draft comments of PR #{number} were saved by a newer Postil: add them \
+                 there, or update this one"
+            ),
+            Self::WritePrDrafts { path, .. } => write!(
+                f,
+                "cannot save the pull request's draft comments to {} (check that the git \
+                 directory is writable)",
                 path.display()
             ),
             Self::ReadUsage { path, .. } => {
@@ -760,6 +881,7 @@ impl std::error::Error for Error {
         match self {
             Self::SpawnGit(source)
             | Self::SpawnWorker(source)
+            | Self::OpenEditor(source)
             | Self::StartMemory(source)
             | Self::Read { source, .. }
             | Self::ReadReview { source, .. }
@@ -773,6 +895,7 @@ impl std::error::Error for Error {
             | Self::WriteRun { source, .. }
             | Self::CopyIndex { source, .. }
             | Self::WriteFolders { source, .. }
+            | Self::WritePrDrafts { source, .. }
             | Self::WriteLayout { source, .. }
             | Self::ReadUsage { source, .. }
             | Self::ReadRun { source, .. }
@@ -781,14 +904,18 @@ impl std::error::Error for Error {
             Self::ParseReview { source, .. } | Self::ParseAnalysis { source, .. } => Some(source),
             Self::Highlight { source, .. } => Some(source),
             Self::Window(source) => Some(source),
+            Self::AppliedNotRecorded { source, .. } => Some(source.as_ref()),
             Self::Webview(source) => Some(source),
             Self::Git { .. }
             | Self::OutsideRepository { .. }
             | Self::FileTooLarge { .. }
+            | Self::NoScreen
             | Self::BenchInterrupted
+            | Self::BenchTimedOut { .. }
             | Self::BadRequest(_)
             | Self::NoSuchNote { .. }
             | Self::NoProject
+            | Self::ProjectChanged
             | Self::NotAFolder { .. }
             | Self::NotARepository { .. }
             | Self::TooBroad { .. }
@@ -796,7 +923,7 @@ impl std::error::Error for Error {
             | Self::InvalidNote(_)
             | Self::NoteTextChanged { .. }
             | Self::InvalidReview { .. }
-            | Self::ReviewLocked { .. }
+            | Self::RecordLocked { .. }
             | Self::InvalidAnalysis { .. }
             | Self::AnalysisLocked { .. }
             | Self::AnalysisRefused(_)
@@ -826,11 +953,19 @@ impl std::error::Error for Error {
             | Self::NoSuchRequest
             | Self::NoSuchRun { .. }
             | Self::NoCommit
+            | Self::NoSuchCommit { .. }
+            | Self::NoSuchPipeline { .. }
+            | Self::PipelineConflict(_)
+            | Self::PipelineActive(_)
+            | Self::PipelineOwnerBusy
+            | Self::NewerPrDrafts { .. }
+            | Self::ReviewNotRecorded { .. }
             | Self::ColonInPath { .. }
             | Self::ReadThreads { .. }
             | Self::ThreadChanged { .. }
             | Self::NotAWorktree { .. }
-            | Self::ApplyConflict { .. } => None,
+            | Self::ApplyConflict { .. }
+            | Self::ReadWorkingTree { .. } => None,
         }
     }
 }
@@ -857,5 +992,47 @@ mod tests {
             offered(9).to_string(),
             format!("{start}m1, m2, m3, m4, m5, m6, m7, m8, and 1 more)")
         );
+    }
+
+    #[test]
+    fn no_screen_says_where_to_start_postil_instead_and_is_not_an_io_error() {
+        let error = Error::NoScreen;
+        assert!(
+            error.to_string().contains("logged-in desktop session"),
+            "{error}"
+        );
+        assert!(std::error::Error::source(&error).is_none());
+    }
+
+    #[test]
+    fn errors_an_engineer_can_act_on_name_the_thing_and_what_to_do() {
+        let cases = [
+            (
+                Error::AgentSilent {
+                    step: "initialize",
+                    seconds: 30,
+                },
+                vec!["initialize", "30 s", "sign in"],
+            ),
+            (
+                Error::AnalysisLocked {
+                    path: PathBuf::from("/r/.git/postil/analysis.lock"),
+                    seconds: 2,
+                },
+                vec!["/r/.git/postil/analysis.lock", "2 s", "lsof"],
+            ),
+            (
+                Error::ColonInPath {
+                    path: PathBuf::from("/Volumes/a:b/w"),
+                },
+                vec!["/Volumes/a:b/w", "colon", "rename"],
+            ),
+        ];
+        for (error, words) in cases {
+            let message = error.to_string();
+            for word in words {
+                assert!(message.contains(word), "{word:?} in {message:?}");
+            }
+        }
     }
 }

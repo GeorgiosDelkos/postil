@@ -41,7 +41,7 @@ line directly).
 1. **Open** a repository: `postil .`, the Open Folder dialog, a recent project, or a folder
    dropped on the window. A folder that is not a repository is offered `git init`.
 2. **Read** the code: a file tree, a fuzzy finder, and a code pane with syntax colors for Rust,
-   JavaScript, TypeScript, Python, Go, JSON and TOML.
+   JavaScript, TypeScript, Python, Go, JSON, TOML and shell (Bash).
 3. **Note** a line range: select lines and press `c` (or right-click, Add note), type, and
    press `Cmd-Enter`. A note keeps the text of its lines, so it follows that text when the file
    changes. For a note on a whole file or folder, right-click it in the file tree and choose
@@ -74,12 +74,22 @@ Every view uses small cards; a card opens a dialog with everything about its not
 
 ## Requirements
 
-- macOS (the app uses the system WebKit through [wry](https://github.com/tauri-apps/wry)).
+- macOS (the app uses the system WebKit through [wry](https://github.com/tauri-apps/wry)), in
+  a logged-in desktop session: started over SSH, or anywhere else without a display, it says
+  so and exits 1.
 - [Rust](https://rustup.rs). The toolchain is pinned in `rust-toolchain.toml` (1.100.0);
   rustup installs it on the first build.
 - git, on the `PATH`.
-- [Node.js](https://nodejs.org), for the page's tests and for the agents started with `npx`.
+- macOS 15 or later for `scripts/install.sh`, which moves an older copy to the Trash with
+  macOS's `trash`.
+- [Node.js](https://nodejs.org) 21 or later (CI pins 26.13.0), for the page's tests and for the
+  agents started with `npx`.
 - At least one ACP agent (see [Agents](#agents)).
+- Optional: the [GitHub CLI](https://cli.github.com) (`gh`), signed in, for pull requests,
+  the Hub and Autopilot; and `hippius-mem` for team memory. Postil works without either and
+  says what is missing where it would use it. The Hub's cards recall memories through
+  `hippius-mem recall`, which needs a `hippius-mem serve` daemon running; without one, the
+  cards show none (docs/review-assist.md, "Postil shows memory").
 
 ## Build and run
 
@@ -94,6 +104,12 @@ cargo run --release -- /path/to/a/repository
 ```text
 usage: postil [DIR] [--bench FILE]
 ```
+
+`--bench FILE` opens the window on `DIR`'s repository, shows `FILE`, scrolls through it, lays
+out a 200-node map, prints the measurements (`launch_to_paint_ms`, then the page's report as
+JSON) and quits: exit 1 when the map's layout misses its budget, or when the run does not
+finish within two minutes. It brings its window to the front: WebKit gives a window hidden
+behind others no frames to measure.
 
 To build a macOS app bundle with the icon:
 
@@ -170,6 +186,7 @@ own: if a run fails at start, run the agent's command in a terminal once.
 | `Cmd-Enter`          | Save a note; in a dialog, send it or save the edit                             |
 | `Cmd-Shift-Enter`    | Open the send step; press again to send                                        |
 | `Esc`                | Stop the run; close a dialog, find bar, send step, or overlay view             |
+| Arrow keys, `Home` / `End` | In a set of choices (Issues / PRs, a setting's options, a time range), choose the next, previous, first or last |
 | `Right Option` (hold)| On-device voice dictation / voice commands                                     |
 | `Cmd-Shift-U`        | Usage and live provider quotas                                                 |
 | `Cmd-,`              | Settings                                                                       |
@@ -185,12 +202,21 @@ JSON, so a script or an agent can read and write them too.
 | `<git dir>/postil/runs/R<n>.jsonl`     | Each run's log: its prompt and every event     |
 | `<git dir>/postil/threads.json`        | Each thread's worktree, branch and state       |
 | `<git dir>/postil/folders.json`        | The folders open in the file list              |
+| `<git dir>/postil/analysis.json`       | The repository's diagrams and their citations  |
+| `<git dir>/postil/pipelines.json`      | The Hub's pipelines, their stages and gates    |
+| `<git dir>/postil/pipelines/<id>.diff` | A pipeline's pull request diff                 |
+| `<git dir>/postil/pr-reviews/PR<n>.json` | Draft review comments on a pull request      |
+| `<git dir>/postil/hub-cache.json`      | The Hub's last snapshot of issues and PRs      |
 | `<git dir>/postil/snapshot/index`      | The index Postil writes snapshots through      |
 | `~/.postil/worktrees/<repo>-<id>/r<n>` | Each open thread's worktree                    |
 | `~/.postil/trash/`                     | Worktrees of ended threads, being deleted      |
 | `~/.config/postil/settings.json`       | Agents, the default agent, reviewers, the look |
 | `~/.config/postil/layout.json`         | The widths of the panes                        |
 | `~/.config/postil/recent.json`         | The recent projects                            |
+| `~/.config/postil/usage.jsonl`         | Each run's tokens and cost                     |
+| `~/.config/postil/hub.json`            | The repositories the Hub monitors              |
+| `~/.config/postil/hub-events.json`     | The Hub's event feed                           |
+| `~/.config/postil/autopilot-history.json` | What Autopilot did, and why                 |
 
 `<git dir>` is the repository's `.git` directory, or the worktree's own git directory for a
 linked worktree, so each worktree keeps its own notes. `~/.config` is `$XDG_CONFIG_HOME` when
@@ -204,18 +230,41 @@ default).
 
 ```sh
 cargo fmt --check
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked          # Rust tests, and the page's tests through Node
-node --test ui/              # the page's tests alone
+scripts/comment-width.sh             # Rust and JS comments within the formatters' 100 columns
+CARGO_BUILD_WARNINGS=deny cargo clippy --locked --all-targets --all-features
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked --all-features
+cargo test --locked --all-features   # Rust tests, and the page's tests through Node
+node --test ui/*.test.js             # the page's tests alone
+npx --yes oxlint@1.93.0 --deny-warnings ui/ tests/e2e/ tests/fake-agent.mjs
+npx --yes oxfmt@0.78.0 --check 'ui/**/*.js' 'tests/e2e/*.js' tests/fake-agent.mjs
+shellcheck scripts/*.sh              # 0.11.0
+actionlint                           # 1.7.12
+zizmor --offline .github/workflows   # 1.29.0
 ```
 
+These are CI's commands, at the versions CI pins.
+
 [prek](https://github.com/j178/prek) (`cargo install --locked prek`)
-runs CI's lints (rustfmt, clippy, rustdoc, oxlint, oxfmt) on every commit from
+runs CI's lints (rustfmt, comment width, clippy, rustdoc, oxlint, oxfmt, shellcheck, actionlint, zizmor) on
+every commit from
 `.pre-commit-config.yaml`, once `prek install` has been run in the clone.
 
 The Rust tests run end to end: they drive the app's HTTP routes against real git repositories
 in temporary directories and a fake ACP agent (`tests/fake-agent.mjs`) over real pipes. One
-test runs a real agent when `POSTIL_REAL_AGENT` is set.
+ignored test runs a real agent:
+`POSTIL_REAL_AGENT='<command>' cargo test real_agent -- --ignored`.
+
+The window itself (the event loop, the webview, the menu bar) is built only on the main thread
+of a logged-in macOS session, which `cargo test` does not run tests on. `tests/window.rs` opens
+it for real through `postil --bench`, for a few seconds; it is ignored unless asked for. The
+screen must not be locked: macOS draws nothing then, and the page never paints.
+
+```sh
+cargo test --locked --test window -- --ignored
+```
+
+CI runs it on the macOS runner's desktop session, in the same job as the page's end-to-end
+tests.
 
 The page's end-to-end tests (`tests/e2e/page.test.js`) click through the page in Playwright's
 WebKit while a run streams, against real sites served over HTTP on localhost by
@@ -229,16 +278,29 @@ cargo test --locked page_end_to_end -- --ignored
 ```
 
 Before a pull request is marked ready, run mutation testing over its changes and kill or
-explain each surviving mutant:
+explain each surviving mutant, with the cargo-mutants CI pins:
 
 ```sh
+cargo install --locked cargo-mutants@27.1.0
 git diff origin/main...HEAD -- src > /tmp/pr.diff
 cargo mutants --in-diff /tmp/pr.diff
 ```
 
-CI runs formatting, clippy and the tests on macOS for every pull request that is ready for
-review, and `cargo deny` (advisories, licenses, sources) when the dependencies change and every
-night. Every day it also runs the tests on the nightly toolchain, and after `cargo update` with
+`.cargo/mutants.toml` leaves out the mutants no such run can catch, each with its reason: the
+window's own code, which only `tests/window.rs` reaches, and one equivalent mutant. It also
+leaves out the guard in `kill_group` (`src/agents.rs`), whose mutants are never run: one
+would signal the test's own process group, or every process the user owns.
+
+CI runs formatting (on Linux), clippy and the tests (on macOS) for every pull request that is
+ready for review, and `cargo deny` (advisories, licenses, bans, sources) when the dependencies
+change and every night. To run that one here, with the version CI pins:
+
+```sh
+cargo install --locked cargo-deny@0.19.0
+cargo deny --locked check
+```
+
+Every day CI also runs the tests on the nightly toolchain, and after `cargo update` with
 deprecations denied (`.github/workflows/scheduled.yml`).
 
 [`docs/design.md`](docs/design.md) is the design: the loop, the data structures, the ACP
@@ -250,19 +312,32 @@ Read it before a change of any size.
 | Path                   | What it is                                                         |
 | ---------------------- | ------------------------------------------------------------------ |
 | `src/main.rs`          | The `postil` command                                               |
-| `src/shell.rs`         | The window, the webview, and the thread that answers the page      |
+| `src/shell.rs`         | The window, the webview, and the workers that answer the page      |
 | `src/site.rs`, `src/site/` | The HTTP routes the page calls, and their tests                |
 | `src/acp.rs`, `src/acp/` | The ACP client: starting an agent, prompts, permissions, questions |
 | `src/run.rs`, `src/run/` | Runs: sending notes, the run log, follow-ups, snapshots          |
 | `src/thread.rs`        | Threads: their worktrees, branches, record, Apply and Discard      |
-| `src/clone.rs`         | Copy-on-write clones of build folders (the one `unsafe` call)      |
+| `src/clone.rs`         | Copy-on-write clones of build folders (one of two `unsafe` modules) |
 | `src/review.rs`        | Review chains: prompts and findings                                |
 | `src/notes.rs`         | Notes and `review.json`                                            |
 | `src/repo.rs`          | git: the file list, snapshots, diffs                               |
+| `src/anchor.rs`        | Finding a note's lines again in the file as it is now              |
+| `src/highlight.rs`     | Syntax colors                                                      |
+| `src/definitions.rs`   | Go to definition: an index of where each name is defined           |
 | `src/agents.rs`        | Detecting the agents on the `PATH`                                 |
 | `src/settings.rs`      | Settings and `settings.json`                                       |
+| `src/analysis.rs`, `src/analysis/` | Diagrams of the repository: prompts, checks, updates   |
+| `src/hub.rs`, `src/hub/` | The Hub: monitored repositories, GitHub sync, scoring, events    |
+| `src/autopilot.rs`     | Autopilot: what the Hub's events start without a click             |
+| `src/lane.rs`          | Pipeline lanes and the agents each stage runs                      |
+| `src/github.rs`        | `gh`: issues, pull requests, checks and reviews                    |
+| `src/memory.rs`, `src/memory/` | Team memory through `hippius-mem`                          |
+| `src/usage.rs`, `src/usage/` | Tokens, cost and quota, Postil's and the agents' own         |
+| `src/standards.rs`, `src/skills.rs` | The engineering standards and skills in agent prompts |
+| `src/dictation.rs`     | On-device dictation (the other `unsafe` module)                    |
+| `src/menu.rs`, `src/dialog.rs` | The menu bar and the Open Folder dialog                    |
 | `ui/`                  | The page: plain HTML, CSS and JavaScript modules, no build step    |
-| `tests/`               | The fake ACP agent and the command-line and page tests             |
+| `tests/`               | The fake ACP agent, and the command-line, window and page tests    |
 | `scripts/bundle.sh`    | Builds `Postil.app`                                                |
 | `scripts/install.sh`   | Builds `Postil.app` and installs it in `/Applications`             |
 | `scripts/sign.sh`      | Signs `Postil.app` with a Developer ID, and notarizes it           |

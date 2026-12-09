@@ -5,7 +5,8 @@
 //! [`save_json`]. [`version_of`] reads that field alone, so a file in a newer format is told
 //! apart before its new fields fail the parse. The recent projects, the layout and the open
 //! folders are the app's own conveniences and read through [`load_versioned`], which never
-//! fails; the settings and the notes are the engineer's and say why a file cannot be used.
+//! fails, and keeps a copy of a file it cannot parse before the next save replaces it; the
+//! settings and the notes are the engineer's and say why a file cannot be used.
 //! The review file is changed under [`lock`], on a lock file beside it, from its read to its
 //! write, so two windows cannot drop each other's changes.
 
@@ -31,8 +32,29 @@ pub(crate) enum Stored<T> {
     /// A file a newer build wrote: not read, and not to be replaced.
     Newer,
     /// No file, or one that cannot be read or parsed, or of an older version: the next save
-    /// replaces it.
+    /// replaces it. One that was read but cannot be parsed is first copied beside it
+    /// ([`unreadable_copy`]), so what it held is not lost to that save.
     Nothing,
+}
+
+/// Where [`load_versioned`] keeps a copy of `file` it could read but not parse:
+/// `<file>.unreadable`, beside it. One copy, the latest.
+pub(crate) fn unreadable_copy(file: &Path) -> PathBuf {
+    let mut name = file.as_os_str().to_owned();
+    name.push(".unreadable");
+    PathBuf::from(name)
+}
+
+/// Copies `bytes`, a file's contents that could not be parsed, to [`unreadable_copy`] and
+/// returns nothing: the copy is best effort, and its failure changes nothing for the caller.
+/// A copy that already holds these bytes is not written again, so a broken file read on every
+/// request costs one comparison.
+fn keep_unreadable(file: &Path, bytes: &[u8]) {
+    let copy = unreadable_copy(file);
+    if fs::read(&copy).is_ok_and(|kept| kept == bytes) {
+        return;
+    }
+    drop(write_atomically(&copy, bytes));
 }
 
 /// Reads `file` as a `T` when its `version` is `version`, the one this build writes.
@@ -43,17 +65,28 @@ pub(crate) fn load_versioned<T: DeserializeOwned>(file: &Path, version: u32) -> 
     // Files written by `save_json` always put `"version": <u32>` as the first key. Peeking it
     // directly lets the matching-version fast path deserialize the file in a single pass instead
     // of parsing the entire JSON twice.
+    let parse = |bytes: &[u8]| {
+        if let Ok(stored) = serde_json::from_slice(bytes) {
+            Stored::Current(stored)
+        } else {
+            keep_unreadable(file, bytes);
+            Stored::Nothing
+        }
+    };
     if let Some(stored) = peek_leading_version(&bytes)
         && stored == version
     {
-        return serde_json::from_slice(&bytes).map_or(Stored::Nothing, Stored::Current);
+        return parse(&bytes);
     }
     match version_of(&bytes) {
         Ok(stored) if stored > version => Stored::Newer,
-        Ok(stored) if stored == version => {
-            serde_json::from_slice(&bytes).map_or(Stored::Nothing, Stored::Current)
+        Ok(stored) if stored == version => parse(&bytes),
+        // An older version is replaced as intended: what it held is migrated or let go.
+        Ok(_) => Stored::Nothing,
+        Err(_) => {
+            keep_unreadable(file, &bytes);
+            Stored::Nothing
         }
-        Ok(_) | Err(_) => Stored::Nothing,
     }
 }
 
@@ -130,7 +163,8 @@ pub(crate) fn save_json<T: Serialize>(file: &Path, value: &T) -> io::Result<()> 
 
 /// Writes `value` to `file` as pretty JSON ending in a newline using an atomic rename without
 /// `fsync`. Suitable for convenience UI-state files (`folders.json`, `layout.json`, `recent.json`)
-/// where a partial write must never be visible, but power-loss durability is unnecessary.
+/// where a running reader must never see a partial write, but power-loss durability is
+/// unnecessary: after a power loss the file may be empty, and is then read as missing.
 ///
 /// # Errors
 ///
@@ -141,7 +175,7 @@ pub(crate) fn save_json_relaxed<T: Serialize>(file: &Path, value: &T) -> io::Res
          and the app's files have neither",
     );
     json.push(b'\n');
-    write_atomically_mode(file, &json, false)
+    write_atomically_mode(file, &json, false, 0o666)
 }
 
 /// Writes `bytes` to a temporary file beside `file`, syncs it, and renames it over `file`, so
@@ -169,12 +203,19 @@ pub(crate) fn save_json_relaxed<T: Serialize>(file: &Path, value: &T) -> io::Res
 /// process or another, never write into each other's; the last rename wins. A crash between
 /// creating the temporary and the rename leaves it behind; readers ignore it.
 pub(crate) fn write_atomically(file: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_atomically_mode(file, bytes, true)
+    write_atomically_mode(file, bytes, true, 0o666)
 }
 
-fn write_atomically_mode(file: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
+/// As [`write_atomically`], but a new file is the owner's alone (`0600`): for secrets, as an
+/// agent's sign-in tokens.
+pub(crate) fn write_private_atomically(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomically_mode(file, bytes, true, 0o600)
+}
+
+/// [`write_atomically`], syncing or not, and creating a new file with `new_mode`.
+fn write_atomically_mode(file: &Path, bytes: &[u8], sync: bool, new_mode: u32) -> io::Result<()> {
     let real = follow_links(file);
-    let written = replace(&real, bytes, sync);
+    let written = replace(&real, bytes, sync, new_mode);
     if real == file {
         return written;
     }
@@ -186,7 +227,7 @@ fn write_atomically_mode(file: &Path, bytes: &[u8], sync: bool) -> io::Result<()
 static WRITES: AtomicU64 = AtomicU64::new(0);
 
 /// [`write_atomically`] for a `file` that is not a link.
-fn replace(file: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
+fn replace(file: &Path, bytes: &[u8], sync: bool, new_mode: u32) -> io::Result<()> {
     let invalid = |problem| io::Error::new(io::ErrorKind::InvalidInput, problem);
     let dir = file
         .parent()
@@ -204,11 +245,11 @@ fn replace(file: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
         Err(error) => return Err(error),
     };
     // Access is checked when a file is opened, so the temporary is created with the old mode
-    // rather than narrowed after: another user cannot open it in between. `0o666` is what
-    // `File::create` uses for a new file.
+    // rather than narrowed after: another user cannot open it in between. `0o666`, the usual
+    // `new_mode`, is what `File::create` uses for a new file.
     let mode = permissions
         .as_ref()
-        .map_or(0o666, |permissions| permissions.mode() & 0o7777);
+        .map_or(new_mode, |permissions| permissions.mode() & 0o7777);
 
     // Creating the temporary claims its name. A leftover of a crashed process that had this
     // pid holds a name already, so the next one is taken: the leftover is never reused with
@@ -267,7 +308,7 @@ const MAX_LINKS: usize = 32;
 /// After [`MAX_LINKS`] links it stops and returns the path it reached, still a link: the
 /// system then refuses that path with ELOOP ("too many levels of symbolic links") at the
 /// first use, so a cycle fails with the system's own message instead of looping here.
-fn follow_links(file: &Path) -> PathBuf {
+pub(crate) fn follow_links(file: &Path) -> PathBuf {
     let mut file = file.to_owned();
     for _ in 0..MAX_LINKS {
         // `readlink` fails with EINVAL on a path that is not a link and with ENOENT on a
@@ -420,6 +461,24 @@ mod tests {
         }
     }
 
+    /// A file written again keeps its mode, and only its permission bits; a new private one
+    /// is the owner's alone, whatever the umask.
+    #[test]
+    fn a_file_keeps_its_mode_and_a_new_private_one_is_the_owner_s() {
+        let dir = TempDir::new("files-mode");
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let kept = dir.path().join("kept.json");
+        fs::write(&kept, "old").unwrap();
+        fs::set_permissions(&kept, fs::Permissions::from_mode(0o640)).unwrap();
+        write_atomically(&kept, b"new").unwrap();
+        assert_eq!(mode(&kept), 0o640);
+        let private = dir.path().join("private.json");
+        write_private_atomically(&private, b"secret").unwrap();
+        assert_eq!(mode(&private), 0o600);
+        write_private_atomically(&kept, b"again").unwrap();
+        assert_eq!(mode(&kept), 0o640, "an existing file keeps its own");
+    }
+
     #[test]
     fn a_path_without_a_file_name_is_refused_before_anything_is_written() {
         let error = write_atomically(Path::new("/"), b"x").unwrap_err();
@@ -548,6 +607,29 @@ mod tests {
         ] {
             assert!(matches!(loaded(name, contents), Stored::Nothing), "{name}");
         }
+
+        // What was read but not parsed is kept beside the file; a missing or older one is not.
+        let dir = TempDir::new("files-kept");
+        let file = dir.path().join("probe.json");
+        for (contents, kept) in [
+            ("{ not json", true),
+            (r#"{"version": 2, "value": 7, "x": 1}"#, true),
+            (r#"{"version": 1, "value": 7}"#, false),
+        ] {
+            drop(fs::remove_file(unreadable_copy(&file)));
+            fs::write(&file, contents).unwrap();
+            assert!(matches!(load_versioned::<Probe>(&file, 2), Stored::Nothing));
+            let copy = fs::read_to_string(unreadable_copy(&file)).ok();
+            assert_eq!(copy.as_deref(), kept.then_some(contents), "{contents}");
+        }
+
+        // The copy is the latest broken contents: a file broken another way replaces it.
+        fs::write(&file, "{ broken again").unwrap();
+        assert!(matches!(load_versioned::<Probe>(&file, 2), Stored::Nothing));
+        assert_eq!(
+            fs::read_to_string(unreadable_copy(&file)).unwrap(),
+            "{ broken again"
+        );
 
         // A directory where the file should be: it exists, and reading it fails.
         let dir = TempDir::new("files-unreadable");

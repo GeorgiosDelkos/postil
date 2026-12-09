@@ -20,17 +20,22 @@ export function questionFields(schema) {
     const title = typeof field.title === "string" ? field.title : key;
     const description = typeof field.description === "string" ? field.description : "";
     const base = { key, title, description };
-    if (field.type === "array") {
+    // A nullable field lists its type with "null" (`["string", "null"]`): it is read as the
+    // other type, and left out when skipped, as any field is.
+    const type = Array.isArray(field.type)
+      ? field.type.find((each) => each !== "null")
+      : field.type;
+    if (type === "array") {
       const options = choices(field.items);
       if (options.length) fields.push({ ...base, kind: "many", options });
-    } else if (field.type === "string" || field.type === undefined) {
+    } else if (type === "string" || type === undefined) {
       const options = choices(field);
       fields.push(
         options.length ? { ...base, kind: "one", options } : { ...base, kind: "text", options: [] },
       );
-    } else if (field.type === "number" || field.type === "integer") {
-      fields.push({ ...base, kind: "number", options: [] });
-    } else if (field.type === "boolean") {
+    } else if (type === "number" || type === "integer") {
+      fields.push({ ...base, kind: "number", integer: type === "integer", options: [] });
+    } else if (type === "boolean") {
       fields.push({ ...base, kind: "yesno", options: [] });
     }
   }
@@ -59,7 +64,7 @@ function choices(field) {
 // The reply's content from `values`, the engineer's input by field key: a chosen value, a
 // list of them, typed text, or a yes/no. Empty input is left out, so a field the engineer
 // skipped is absent, as Claude's adapter reads it ("skipped"). A number that does not parse
-// is left out too.
+// is left out too, and so is a fraction where the field asks for an integer.
 export function questionContent(fields, values) {
   const content = {};
   for (const field of fields) {
@@ -73,7 +78,8 @@ export function questionContent(fields, values) {
         break;
       case "number": {
         const number = typeof value === "string" && value.trim() ? Number(value) : NaN;
-        if (Number.isFinite(number)) content[field.key] = number;
+        if (field.integer ? Number.isInteger(number) : Number.isFinite(number))
+          content[field.key] = number;
         break;
       }
       case "yesno":

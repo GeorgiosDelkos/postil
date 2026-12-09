@@ -1,19 +1,19 @@
 //! On-demand background probes for live provider account quotas and rate-limit windows.
 //!
 //! Each probe runs on a short-lived thread; every subprocess it starts has a hard timeout,
-//! and its process group is killed when done, matching `agents::Scanner`. Results are cached
-//! briefly in memory so reopening the Usage dialog does not spam provider endpoints, and
-//! nothing runs while the dialog is closed. Secrets (OAuth tokens) are piped to
-//! `/usr/bin/curl` over stdin (`--config -`), never passed in process arguments.
+//! and its process group is killed once its output ends or at the timeout, matching
+//! `agents::Scanner` (`run_timed`). Results are cached briefly in memory so reopening the Usage
+//! dialog does not spam provider endpoints, and nothing runs while the dialog is closed. Secrets
+//! (OAuth tokens) are piped to `/usr/bin/curl` over stdin (`--config -`), never passed in process
+//! arguments.
 
 use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::hash::BuildHasher;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
@@ -39,6 +39,15 @@ const CACHE_TTL: Duration = Duration::from_secs(300);
 /// failing endpoint.
 const ERROR_CACHE_TTL: Duration = Duration::from_secs(60);
 
+/// How old a report may be for Autopilot's quota gate to act on it: three [`CACHE_TTL`]s, so
+/// the page's polls keep it current while it shows, and numbers from a page hidden since are
+/// not trusted.
+const GATE_MAX_AGE: Duration = Duration::from_mins(15);
+
+/// How far ahead of the clock a report's time may be and still be trusted by the gate: a step
+/// back that small (an NTP correction) is not a clock gone back. Arbitrary.
+const CLOCK_SKEW: Duration = Duration::from_mins(1);
+
 /// Minimum cooldown after a provider returns HTTP 429 (rate-limited).
 const RATE_LIMIT_CACHE_TTL: Duration = Duration::from_mins(5);
 
@@ -46,16 +55,18 @@ const RATE_LIMIT_CACHE_TTL: Duration = Duration::from_mins(5);
 const RATE_LIMIT_MAX_BACKOFF: Duration = Duration::from_mins(15);
 
 /// Hard limit on one subprocess a probe runs (`security`, `curl`, `codex app-server`,
-/// `agy -p /usage`, or `grok agent stdio`).
-/// A probe runs up to two of them one after the other (Claude: the Keychain read, then the
-/// usage request), so a probe can take up to twice this. Arbitrary:
-/// long enough for `agy` to start its local language server when cold, short enough that the
-/// dialog does not show "Loading" for long.
+/// `agy -p /usage`, or `grok agent stdio`). Most probes run one; Claude's usually two (the
+/// Keychain read, then the usage request), and more when its token needs a refresh (see
+/// [`LOADING_TIMEOUT`]). Arbitrary: long enough for `agy` to start its local language server
+/// when cold, short enough that the dialog does not show "Loading" for long.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How long an in-flight `Loading` entry stays fresh before a later poll replaces its probe.
-/// Three [`PROBE_TIMEOUT`]s (Claude can run Keychain read, OAuth refresh, and usage fetch in
-/// sequence) plus 4 s of margin, so only a probe stuck past its own timeouts is replaced.
+/// Three [`PROBE_TIMEOUT`]s (the Keychain read, the OAuth refresh and the usage fetch) plus 4 s
+/// of margin. A Claude probe whose token needs a refresh can run longer than this (the
+/// sign-in read again under the refresh lock, its write-back, a usage call before and after),
+/// so a later poll may start a second probe beside it; the refresh lock in
+/// `try_refresh_claude_credentials` keeps the two from spending one refresh token twice.
 const LOADING_TIMEOUT: Duration = Duration::from_secs(3 * PROBE_TIMEOUT.as_secs() + 4);
 
 /// State of a live quota probe for one agent.
@@ -264,7 +275,17 @@ impl QuotaPoller {
 
     /// Returns the highest primary-window usage percentage currently cached for any of `names`,
     /// without starting network probes. Used by Autopilot's quota gate before launching runs.
+    ///
+    /// Only what still holds counts: a window whose `resets_at` has passed is skipped, and so is
+    /// a report fetched more than [`GATE_MAX_AGE`] ago. Probes run while the page polls, and a
+    /// hidden page does not: old numbers would hold Autopilot back after the window reset, or
+    /// let it run past a limit reached since.
     pub(crate) fn cached_max_used_percent(&self, names: &[&str]) -> Option<(String, f64)> {
+        self.max_used_percent_at(names, now_secs())
+    }
+
+    /// [`Self::cached_max_used_percent`] as of `now`, in seconds since the Unix epoch.
+    fn max_used_percent_at(&self, names: &[&str], now: u64) -> Option<(String, f64)> {
         let state = lock(&self.state);
         let mut worst: Option<(String, f64)> = None;
         for &name in names {
@@ -276,12 +297,21 @@ impl QuotaPoller {
             } else {
                 entry.last_ok.as_ref()
             };
-            let Some(report) = report else {
+            let Some(report) = report.filter(|report| {
+                // One fetched "later" than now was read before the clock went back: how old it is
+                // is unknown, so it is not trusted, past a minute's skew.
+                report.fetched_at.is_some_and(|at| {
+                    at <= now.saturating_add(CLOCK_SKEW.as_secs())
+                        && now.saturating_sub(at) <= GATE_MAX_AGE.as_secs()
+                })
+            }) else {
                 continue;
             };
             let has_primary = report.windows.iter().any(|w| w.short_label.is_some());
             for window in &report.windows {
-                if has_primary && window.short_label.is_none() {
+                if (has_primary && window.short_label.is_none())
+                    || window.resets_at.is_some_and(|at| at <= now)
+                {
                     continue;
                 }
                 if worst
@@ -592,7 +622,7 @@ enum ClaudeCredentialSource {
     Env,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct ClaudeCredentials {
     access_token: String,
     refresh_token: Option<String>,
@@ -602,16 +632,46 @@ struct ClaudeCredentials {
     source: ClaudeCredentialSource,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The tokens and the file they came from stay out of what `{:?}` writes: a failed
+/// assertion or a log line would print them whole.
+impl std::fmt::Debug for ClaudeCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClaudeCredentials")
+            .field("access_token", &"…")
+            .field("refresh_token", &self.refresh_token.as_ref().map(|_| "…"))
+            .field("expires_at_ms", &self.expires_at_ms)
+            .field("plan", &self.plan)
+            .field("source", &self.source)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
 struct ClaudeTokenRefresh {
     access_token: String,
     refresh_token: Option<String>,
     expires_at_ms: Option<u64>,
 }
 
+/// As for [`ClaudeCredentials`]: the tokens stay out of `{:?}`.
+impl std::fmt::Debug for ClaudeTokenRefresh {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClaudeTokenRefresh")
+            .field("access_token", &"…")
+            .field("refresh_token", &self.refresh_token.as_ref().map(|_| "…"))
+            .field("expires_at_ms", &self.expires_at_ms)
+            .finish()
+    }
+}
+
 fn probe_claude() -> QuotaReport {
     let mut creds = match read_claude_credentials() {
-        Ok(Some(creds)) => creds,
+        Ok(Some(mut creds)) => {
+            take_up_unsaved_sign_in(&mut lock(unsaved_sign_in()), &mut creds, |creds| {
+                persist_claude_credentials(creds).is_ok()
+            });
+            creds
+        }
         Ok(None) => {
             clear_claude_backoffs();
             if std::env::var_os("ANTHROPIC_API_KEY").is_some_and(|val| !val.is_empty()) {
@@ -791,7 +851,58 @@ fn is_token_past_expiry(expires_at_ms: Option<u64>, now_secs: u64) -> bool {
     expires_ms <= now_secs.saturating_mul(1000)
 }
 
+/// Refreshes `creds` with their refresh token, one refresh at a time in this process. The
+/// server may rotate the refresh token, and the old one then fails: so, holding the lock, the
+/// stored sign-in is read again first, and when someone has refreshed since `creds` were read
+/// (another probe, or Claude Code itself) that sign-in is taken instead of spending the old token.
 fn try_refresh_claude_credentials(creds: &mut ClaudeCredentials) -> Result<(), RefreshOutcome> {
+    refresh_unless_refreshed(creds, read_claude_credentials, refresh_claude_credentials)
+}
+
+/// [`try_refresh_claude_credentials`] with the stored sign-in read by `read_stored` and the
+/// refresh made by `refresh`.
+///
+/// A refresh refused as spent is checked against the store once more: Claude Code does not
+/// take Postil's lock, and may have rotated the token while Postil's request was out, which
+/// is no reason to tell the engineer to sign in again.
+fn refresh_unless_refreshed(
+    creds: &mut ClaudeCredentials,
+    mut read_stored: impl FnMut() -> Result<Option<ClaudeCredentials>, String>,
+    refresh: impl FnOnce(&mut ClaudeCredentials) -> Result<(), RefreshOutcome>,
+) -> Result<(), RefreshOutcome> {
+    static REFRESHING: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = lock(&REFRESHING);
+    if let Ok(Some(stored)) = read_stored()
+        && adopt_newer_sign_in(creds, stored, now_secs())
+    {
+        return Ok(());
+    }
+    match refresh(creds) {
+        Err(RefreshOutcome::ReauthRequired)
+            if read_stored()
+                .ok()
+                .flatten()
+                .is_some_and(|stored| adopt_newer_sign_in(creds, stored, now_secs())) =>
+        {
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+/// Takes `stored` in place of `creds` when it is a different sign-in from the one `creds` hold
+/// (another refresh token) and its access token has not expired at `now`. Returns whether it did.
+fn adopt_newer_sign_in(creds: &mut ClaudeCredentials, stored: ClaudeCredentials, now: u64) -> bool {
+    let newer = stored.refresh_token.is_some()
+        && stored.refresh_token != creds.refresh_token
+        && !is_token_expired(stored.expires_at_ms, now);
+    if newer {
+        *creds = stored;
+    }
+    newer
+}
+
+fn refresh_claude_credentials(creds: &mut ClaudeCredentials) -> Result<(), RefreshOutcome> {
     let Some(refresh_token) = creds.refresh_token.as_deref() else {
         return Err(RefreshOutcome::ReauthRequired);
     };
@@ -824,10 +935,16 @@ fn try_refresh_claude_credentials(creds: &mut ClaudeCredentials) -> Result<(), R
                     "Could not refresh Claude session (unreadable OAuth reply)".to_owned(),
                 )
             })?;
+            let mut unsaved = lock(unsaved_sign_in());
+            let replaced = stored_token(unsaved.as_ref(), creds);
             apply_claude_refresh(creds, &refreshed);
-            // Best-effort write-back so Claude Code and future Postil probes share the rotated
-            // refresh token and fresh access token.
-            persist_claude_credentials(creds);
+            // Written back so Claude Code and later probes share the rotated refresh token. The
+            // old one is spent: when the write fails, the new sign-in is kept here until it is
+            // saved, or the next probe would refresh with a token the server has revoked.
+            *unsaved = persist_claude_credentials(creds)
+                .is_err()
+                .then(|| replaced.map(|replaced| (replaced, creds.clone())))
+                .flatten();
             Ok(())
         }
         400 | 401 | 403 => {
@@ -919,44 +1036,86 @@ fn apply_claude_refresh(creds: &mut ClaudeCredentials, refreshed: &ClaudeTokenRe
     }
 }
 
-fn persist_claude_credentials(creds: &ClaudeCredentials) {
-    let Ok(serialized) = serde_json::to_string(&creds.raw_json) else {
-        return;
-    };
+/// Writes `creds` back where they were read from, or says why it could not.
+fn persist_claude_credentials(creds: &ClaudeCredentials) -> Result<(), String> {
+    let serialized = serde_json::to_string(&creds.raw_json).map_err(|err| err.to_string())?;
     match &creds.source {
         ClaudeCredentialSource::Keychain { service, account } => {
             let resolved = account.clone().or_else(|| read_keychain_account(service));
-            write_keychain_secret(service, resolved.as_deref(), &serialized);
+            write_keychain_secret(service, resolved.as_deref(), &serialized)
         }
         ClaudeCredentialSource::File(path) => {
-            drop(write_credentials_file_atomic(path, &serialized));
+            write_credentials_file_atomic(path, &serialized).map_err(|err| err.to_string())
         }
-        ClaudeCredentialSource::Env => {}
+        ClaudeCredentialSource::Env => Ok(()),
     }
 }
 
+/// A refreshed sign-in whose write-back failed, with the refresh token it replaced: see
+/// [`take_up_unsaved_sign_in`].
+fn unsaved_sign_in() -> &'static Mutex<Option<(String, ClaudeCredentials)>> {
+    static UNSAVED: Mutex<Option<(String, ClaudeCredentials)>> = Mutex::new(None);
+    &UNSAVED
+}
+
+/// The refresh token the store holds for `creds` about to be refreshed: their own, unless they
+/// are the unsaved sign-in, taken up in place of what the store holds, which is then the token
+/// that one replaced. Kept as the token a new unsaved sign-in replaced, so a second refresh
+/// whose write fails too is still taken up ([`take_up_unsaved_sign_in`]).
+fn stored_token(
+    unsaved: Option<&(String, ClaudeCredentials)>,
+    creds: &ClaudeCredentials,
+) -> Option<String> {
+    match unsaved {
+        Some((replaced, held)) if held.refresh_token == creds.refresh_token => {
+            Some(replaced.clone())
+        }
+        _ => creds.refresh_token.clone(),
+    }
+}
+
+/// Takes the refreshed sign-in in `unsaved` in place of `creds`, read from the store, when the
+/// store still holds the refresh token that refresh replaced, and tries to save it again;
+/// `save` says whether it was saved. A store holding anything else (a new login, or Claude
+/// Code's own refresh) is newer, and the unsaved sign-in is let go. Returns whether `creds`
+/// were replaced.
+fn take_up_unsaved_sign_in(
+    unsaved: &mut Option<(String, ClaudeCredentials)>,
+    creds: &mut ClaudeCredentials,
+    save: impl FnOnce(&ClaudeCredentials) -> bool,
+) -> bool {
+    let Some((replaced, refreshed)) = unsaved.take() else {
+        return false;
+    };
+    if creds.refresh_token.as_deref() != Some(replaced.as_str()) {
+        return false;
+    }
+    *creds = refreshed;
+    if !save(creds) {
+        *unsaved = Some((replaced, creds.clone()));
+    }
+    true
+}
+
+/// Writes `contents` to `path` atomically, as [`crate::files::write_private_atomically`]
+/// does: a link (into a dotfiles repository, say) stays one and its target gets the new tokens,
+/// the file keeps its mode or is the owner's alone when new, and the rename is synced, so a
+/// power loss does not bring back a refresh token the server has spent.
 fn write_credentials_file_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let tmp = parent.join(format!(".credentials.json.postil-{}", std::process::id()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    file.write_all(contents.as_bytes())?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&tmp, path)
+    crate::files::write_private_atomically(path, contents.as_bytes())
 }
 
 /// Claude Code's OAuth token and plan, from the Keychain, its credentials file, or
 /// `CLAUDE_CODE_OAUTH_TOKEN`. `Ok(None)` means not signed in; an error means the file exists
-/// but cannot be read.
+/// but cannot be read, or none holds a sign-in and the Keychain could not be read.
 fn read_claude_credentials() -> Result<Option<ClaudeCredentials>, String> {
-    if let Some(raw) = read_keychain_secret(CLAUDE_KEYCHAIN_SERVICE)
+    // A Keychain that could not be read is not a sign-out: the file and the environment are
+    // tried, and when neither holds a sign-in the probe fails rather than saying "Not signed
+    // in", so the last good numbers stay.
+    let keychain = read_keychain_secret(CLAUDE_KEYCHAIN_SERVICE);
+    if let Ok(Some(raw)) = &keychain
         && let Some(parsed) = parse_claude_credentials(
-            &raw,
+            raw,
             ClaudeCredentialSource::Keychain {
                 service: CLAUDE_KEYCHAIN_SERVICE,
                 // Fetched lazily in `persist_claude_credentials` only when a token is refreshed.
@@ -988,7 +1147,10 @@ fn read_claude_credentials() -> Result<Option<ClaudeCredentials>, String> {
             source: ClaudeCredentialSource::Env,
         }));
     }
-    Ok(None)
+    match keychain {
+        Err(why) => Err(format!("Claude's sign-in could not be read: {why}")),
+        Ok(_) => Ok(None),
+    }
 }
 
 /// Largest credentials file read, in bytes. Arbitrary: the files hold a few tokens as JSON,
@@ -1386,18 +1548,29 @@ fn parse_codex_quota(account: Option<&Value>, limits: Option<&Value>) -> QuotaRe
         return QuotaReport::unavailable("API key mode — no subscription quota window");
     }
 
+    // An account read that names no account: signed out, so there is no quota to read.
+    let account_result = account.and_then(|msg| msg.get("result"));
+    if account_result
+        .and_then(|res| res.get("account"))
+        .is_some_and(Value::is_null)
+    {
+        return QuotaReport::unavailable("Not signed in — run `codex login` in a terminal");
+    }
+
+    // Signed in (the account read said so) but no limits: a failed call, as when offline, not
+    // a missing quota source, so the last good numbers stay and the probe is retried soon.
     let Some(limits_msg) = limits else {
-        return QuotaReport::unavailable("Codex did not return rate limit data");
+        return QuotaReport::error("Codex did not return rate limit data");
     };
-    if let Some(error) = limits_msg.get("error") {
+    if let Some(error) = limits_msg.get("error").filter(|error| !error.is_null()) {
         let message = error
             .get("message")
             .and_then(Value::as_str)
-            .unwrap_or("sign in with `codex` in a terminal");
-        return QuotaReport::unavailable(bounded_provider_text(message));
+            .unwrap_or("Codex could not read its rate limits");
+        return QuotaReport::error(bounded_provider_text(message));
     }
     let Some(result) = limits_msg.get("result") else {
-        return QuotaReport::unavailable("Codex did not return rate limit data");
+        return QuotaReport::error("Codex did not return rate limit data");
     };
 
     let mut windows = Vec::new();
@@ -1424,8 +1597,9 @@ fn parse_codex_quota(account: Option<&Value>, limits: Option<&Value>) -> QuotaRe
         }
     }
 
+    // Signed in (the account read named one), with no window to read: not a sign-out.
     if windows.is_empty() && credits.is_none() {
-        return QuotaReport::unavailable("Not signed in — run `codex` in a terminal to sign in");
+        return QuotaReport::unavailable("Codex reported no active quota windows");
     }
     QuotaReport {
         status: QuotaStatus::Ok,
@@ -1553,10 +1727,14 @@ fn probe_antigravity(search_path: &OsStr) -> QuotaReport {
 
 fn parse_antigravity_quota(stdout: &str, exit_ok: bool) -> QuotaReport {
     let Some(json) = extract_antigravity_json(stdout) else {
-        return if exit_ok {
+        // A failed run with no answer is signed out only when its words say so: a crash or a
+        // dropped connection keeps the last good numbers (docs/design.md, "Usage").
+        return if !exit_ok && says_signed_out(stdout) {
+            QuotaReport::unavailable("Not signed in — run `agy login` in a terminal")
+        } else if exit_ok {
             QuotaReport::error("unreadable reply from agy /usage")
         } else {
-            QuotaReport::unavailable("Not signed in — run `agy login` in a terminal")
+            QuotaReport::error("agy /usage failed without an answer")
         };
     };
 
@@ -1651,17 +1829,13 @@ fn antigravity_error_report(json: &Value) -> Option<QuotaReport> {
         .or_else(|| json.get("message").and_then(Value::as_str))
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    // A failure that says nothing: a failed call, which keeps the last good numbers.
     let Some(msg) = message else {
-        return Some(QuotaReport::unavailable(
-            "Not signed in — run `agy login` in a terminal",
-        ));
+        return Some(QuotaReport::error("agy /usage failed without saying why"));
     };
-    let lower = msg.to_ascii_lowercase();
-    let auth_issue = ["login", "sign in", "signed in", "auth", "credential"]
-        .iter()
-        .any(|needle| lower.contains(needle));
+    // `says_signed_out`, not any "auth": "OAuth server unavailable" is a failed call.
     let bounded = bounded_provider_text(msg);
-    Some(if auth_issue {
+    Some(if says_signed_out(msg) {
         QuotaReport::unavailable(bounded)
     } else {
         QuotaReport::error(bounded)
@@ -1825,9 +1999,31 @@ fn collect_grok_reply(
     Ok(billing)
 }
 
+/// Whether a provider's error `message` says the account is signed out or its credentials are
+/// no good, rather than that the call failed.
+fn says_signed_out(message: &str) -> bool {
+    let message = message.to_lowercase();
+    [
+        "credential",
+        "sign in",
+        "signed in",
+        "sign-in",
+        "log in",
+        "logged in",
+        "login",
+        "unauthenticated",
+        "unauthorized",
+        "not authenticated",
+        "api key",
+    ]
+    .iter()
+    .any(|words| message.contains(words))
+}
+
 fn parse_grok_quota(billing: Option<&Value>, has_api_key: bool) -> QuotaReport {
+    // No reply at all is a failed call, not a missing quota source: the last good numbers stay.
     let Some(billing_msg) = billing else {
-        return QuotaReport::unavailable("Grok did not return billing data");
+        return QuotaReport::error("Grok did not return billing data");
     };
     if let Some(error) = billing_msg.get("error").filter(|v| !v.is_null()) {
         if error.get("code").and_then(Value::as_i64) == Some(METHOD_NOT_FOUND) {
@@ -1840,10 +2036,16 @@ fn parse_grok_quota(billing: Option<&Value>, has_api_key: bool) -> QuotaReport {
             .map(str::trim)
             .find(|s| !s.is_empty())
             .unwrap_or("Not signed in — run `grok login` in a terminal");
-        return QuotaReport::unavailable(bounded_provider_text(message));
+        // Only signing in again ends an error about credentials: there is no quota to read.
+        // Another (a billing service that timed out, say) keeps the last reading.
+        return if says_signed_out(message) || message.starts_with("Not signed in") {
+            QuotaReport::unavailable(bounded_provider_text(message))
+        } else {
+            QuotaReport::error(bounded_provider_text(message))
+        };
     }
     let Some(result) = billing_msg.get("result").filter(|v| v.is_object()) else {
-        return QuotaReport::unavailable("Grok did not return billing data");
+        return QuotaReport::error("Grok did not return billing data");
     };
 
     let plan = ["subscription_tier", "subscriptionTier"]
@@ -1949,29 +2151,48 @@ fn cents_usd(field: Option<&Value>) -> Option<f64> {
     (cents.is_finite() && cents >= 0.0).then_some(cents / 100.0)
 }
 
-/// Reads a generic password secret from the macOS Keychain, bounded by [`PROBE_TIMEOUT`].
+/// `security`'s exit status when the Keychain has no such item (`errSecItemNotFound`).
 #[cfg(target_os = "macos")]
-fn read_keychain_secret(service: &str) -> Option<String> {
-    let output = run_timed(
+const KEYCHAIN_ITEM_NOT_FOUND: i32 = 44;
+
+/// Reads a generic password secret from the macOS Keychain, bounded by [`PROBE_TIMEOUT`]:
+/// `None` when there is no such item (or it is empty), an error when the Keychain could not be
+/// read, as when it is locked and its prompt waits, or the engineer denied the read.
+#[cfg(target_os = "macos")]
+fn read_keychain_secret(service: &str) -> Result<Option<String>, String> {
+    let output = run_timed_keeping_stderr(
         Command::new("/usr/bin/security")
             .args(["find-generic-password", "-s", service, "-w"])
             .stdin(Stdio::null()),
         None,
         PROBE_TIMEOUT,
-    )
-    // The credentials file is the fallback, whatever stopped the Keychain read.
-    .ok()?;
-    if !output.status.success() {
-        return None;
+    )?;
+    keychain_secret(&output)
+}
+
+/// What `security find-generic-password -w` printed, read as [`read_keychain_secret`] says.
+#[cfg(target_os = "macos")]
+fn keychain_secret(output: &Output) -> Result<Option<String>, String> {
+    if output.status.code() == Some(KEYCHAIN_ITEM_NOT_FOUND) {
+        return Ok(None);
     }
-    let secret = String::from_utf8(output.stdout).ok()?;
+    if !output.status.success() {
+        let why = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "the Keychain could not be read ({}): {}",
+            output.status,
+            why.trim()
+        ));
+    }
+    let secret = String::from_utf8(output.stdout.clone())
+        .map_err(|_| "the Keychain item is not UTF-8".to_owned())?;
     let trimmed = secret.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
 }
 
 #[cfg(not(target_os = "macos"))]
-fn read_keychain_secret(_service: &str) -> Option<String> {
-    None
+fn read_keychain_secret(_service: &str) -> Result<Option<String>, String> {
+    Ok(None)
 }
 
 /// Reads the account attribute (`"acct"<blob>="..."`) of a generic password item in macOS
@@ -2015,7 +2236,7 @@ fn parse_keychain_account(output: &str) -> Option<String> {
 /// Updates a generic password secret in macOS Keychain via `security -i` over stdin so the
 /// token payload never appears in process arguments.
 #[cfg(target_os = "macos")]
-fn write_keychain_secret(service: &str, account: Option<&str>, secret: &str) {
+fn write_keychain_secret(service: &str, account: Option<&str>, secret: &str) -> Result<(), String> {
     let fallback_user = std::env::var("USER").unwrap_or_default();
     let acct = account.unwrap_or(fallback_user.as_str());
     let mut cmd = format!("add-generic-password -U -s {}", curl_quote(service));
@@ -2023,17 +2244,40 @@ fn write_keychain_secret(service: &str, account: Option<&str>, secret: &str) {
         cmd.push_str(&format!(" -a {}", curl_quote(acct)));
     }
     cmd.push_str(&format!(" -w {}\n", curl_quote(secret)));
-    drop(run_timed(
+    let output = run_timed_keeping_stderr(
         Command::new("/usr/bin/security")
             .arg("-i")
             .stdin(Stdio::piped()),
         Some(cmd.as_bytes()),
         PROBE_TIMEOUT,
-    ));
+    )?;
+    keychain_written(&output)
+}
+
+/// Whether `security -i`, as `output` says, wrote the item. It exits 0 when a command in it
+/// failed: what it printed to stderr says so.
+#[cfg(target_os = "macos")]
+fn keychain_written(output: &Output) -> Result<(), String> {
+    let why = String::from_utf8_lossy(&output.stderr);
+    if output.status.success() && why.trim().is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the Keychain could not be written ({}): {}",
+            output.status,
+            why.trim()
+        ))
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn write_keychain_secret(_service: &str, _account: Option<&str>, _secret: &str) {}
+fn write_keychain_secret(
+    _service: &str,
+    _account: Option<&str>,
+    _secret: &str,
+) -> Result<(), String> {
+    Ok(())
+}
 
 /// Calls `/usr/bin/curl` with URL and headers supplied over stdin (`--config -`) so bearer
 /// tokens never appear in process arguments. Returns `(http_status, body)`.
@@ -2129,21 +2373,48 @@ fn curl_quote(value: &str) -> String {
 /// Maximum bytes read from a quota probe child's stdout so a runaway probe cannot exhaust memory.
 const MAX_PROBE_STDOUT_BYTES: u64 = 256 * 1024;
 
+/// Maximum bytes kept of what `security` prints to stderr: why it failed, in a line or two.
+const MAX_KEPT_STDERR_BYTES: u64 = 16 * 1024;
+
 /// Runs `cmd` in its own process group with optional stdin bytes and a hard `timeout`,
 /// killing the entire process group if the timeout elapses. The error says which step
-/// failed: starting the program, writing its stdin, or waiting for it.
+/// failed: starting the program, writing its stdin, or waiting for it. Its stderr is
+/// discarded: curl's can echo request details ([`run_timed_keeping_stderr`] keeps it).
 fn run_timed(
     cmd: &mut Command,
     stdin_bytes: Option<&[u8]>,
     timeout: Duration,
+) -> Result<Output, String> {
+    run_timed_as(cmd, stdin_bytes, timeout, false)
+}
+
+/// As [`run_timed`], with the start of its stderr in the output: `security -i` exits 0 when
+/// a command in it failed, and says so only there.
+#[cfg(target_os = "macos")]
+fn run_timed_keeping_stderr(
+    cmd: &mut Command,
+    stdin_bytes: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<Output, String> {
+    run_timed_as(cmd, stdin_bytes, timeout, true)
+}
+
+fn run_timed_as(
+    cmd: &mut Command,
+    stdin_bytes: Option<&[u8]>,
+    timeout: Duration,
+    keep_stderr: bool,
 ) -> Result<Output, String> {
     use std::io::Read;
     let program = cmd.get_program().to_string_lossy().into_owned();
     let mut child = cmd
         .process_group(0)
         .stdout(Stdio::piped())
-        // Discarded: no caller shows it, and curl's can echo request details.
-        .stderr(Stdio::null())
+        .stderr(if keep_stderr {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .spawn()
         .map_err(|error| format!("cannot start {program}: {error}"))?;
     let pid = child.id();
@@ -2158,15 +2429,37 @@ fn run_timed(
     let waiter = std::thread::Builder::new()
         .name("quota-wait".to_owned())
         .spawn(move || {
+            // Read beside stdout, so that neither pipe fills while the other is read; what is
+            // past the cap is read and dropped, so the child never blocks on it.
+            let stderr_reader = child.stderr.take().map(|err| {
+                std::thread::spawn(move || {
+                    let mut kept = Vec::new();
+                    let mut err = err;
+                    drop(
+                        (&mut err)
+                            .take(MAX_KEPT_STDERR_BYTES)
+                            .read_to_end(&mut kept),
+                    );
+                    drop(std::io::copy(&mut err, &mut std::io::sink()));
+                    kept
+                })
+            });
             let mut stdout = Vec::new();
             let read_result = child.stdout.take().map_or(Ok(0), |out| {
                 out.take(MAX_PROBE_STDOUT_BYTES).read_to_end(&mut stdout)
             });
+            // What it left running in its group goes too, before it is reaped (so its pid, the
+            // group's id, cannot have been reused). A helper that holds the output open is only
+            // reached at the timeout.
+            agents::kill_group(pid);
+            let stderr = stderr_reader
+                .and_then(|reader| reader.join().ok())
+                .unwrap_or_default();
             let result = read_result.and_then(|_| {
                 child.wait().map(|status| Output {
                     status,
                     stdout,
-                    stderr: Vec::new(),
+                    stderr,
                 })
             });
             drop(sender.send(result));
@@ -2724,6 +3017,195 @@ mod tests {
     }
 
     #[test]
+    fn a_refresh_is_made_only_when_nobody_refreshed_since_and_says_how_it_failed() {
+        let creds = |refresh: &str, access: &str, expires_at_ms: u64| ClaudeCredentials {
+            access_token: access.to_owned(),
+            refresh_token: Some(refresh.to_owned()),
+            expires_at_ms: Some(expires_at_ms),
+            plan: None,
+            raw_json: Value::Null,
+            source: ClaudeCredentialSource::File(PathBuf::from("/nowhere")),
+        };
+        let later_ms = (now_secs() + 3_600) * 1000;
+        let refreshed = |held: &mut ClaudeCredentials| {
+            held.access_token = "at-refreshed".to_owned();
+            Ok(())
+        };
+
+        // Someone refreshed since: their sign-in is taken, and the old token is not spent.
+        let mut held = creds("rt-old", "at-old", 0);
+        let stored = creds("rt-new", "at-new", later_ms);
+        let result = refresh_unless_refreshed(
+            &mut held,
+            || Ok(Some(stored.clone())),
+            |_| panic!("the old refresh token is spent"),
+        );
+        assert!(result.is_ok());
+        assert_eq!(held.access_token, "at-new");
+
+        // Nobody did, or the stored sign-in cannot be read: the refresh is made.
+        for stored in [
+            Ok(Some(creds("rt-old", "at-old", 0))),
+            Ok(None),
+            Err("locked".to_owned()),
+        ] {
+            let mut held = creds("rt-old", "at-old", 0);
+            assert!(refresh_unless_refreshed(&mut held, || stored.clone(), refreshed).is_ok());
+            assert_eq!(held.access_token, "at-refreshed");
+        }
+
+        // A refresh that fails says why.
+        let mut held = creds("rt-old", "at-old", 0);
+        let failed = refresh_unless_refreshed(
+            &mut held,
+            || Ok(None),
+            |_| Err(RefreshOutcome::ReauthRequired),
+        );
+        assert!(matches!(failed, Err(RefreshOutcome::ReauthRequired)));
+
+        // Refused because Claude Code rotated the token meanwhile: its sign-in is taken.
+        let mut held = creds("rt-old", "at-old", 0);
+        let mut reads = 0;
+        let result = refresh_unless_refreshed(
+            &mut held,
+            || {
+                reads += 1;
+                Ok(Some(if reads == 1 {
+                    creds("rt-old", "at-old", 0)
+                } else {
+                    creds("rt-rotated", "at-rotated", later_ms)
+                }))
+            },
+            |_| Err(RefreshOutcome::ReauthRequired),
+        );
+        assert!(result.is_ok());
+        assert_eq!(held.access_token, "at-rotated");
+    }
+
+    #[test]
+    fn a_refreshed_sign_in_that_was_not_saved_is_used_until_it_is() {
+        let creds = |refresh: &str, access: &str| ClaudeCredentials {
+            access_token: access.to_owned(),
+            refresh_token: Some(refresh.to_owned()),
+            expires_at_ms: None,
+            plan: None,
+            raw_json: Value::Null,
+            source: ClaudeCredentialSource::File(PathBuf::from("/nowhere")),
+        };
+        let unsaved = || Some(("rt-spent".to_owned(), creds("rt-rotated", "at-rotated")));
+
+        // Nothing kept: the stored sign-in is used, and no save is tried.
+        let mut held = creds("rt-spent", "at-old");
+        assert!(!take_up_unsaved_sign_in(&mut None, &mut held, |_| panic!(
+            "saved"
+        )));
+        assert_eq!(held.access_token, "at-old");
+
+        // The store still holds the spent token: the kept sign-in replaces it and is saved.
+        let mut slot = unsaved();
+        let mut held = creds("rt-spent", "at-old");
+        assert!(take_up_unsaved_sign_in(&mut slot, &mut held, |c| {
+            c.access_token == "at-rotated"
+        }));
+        assert_eq!(held.access_token, "at-rotated");
+        assert!(slot.is_none());
+
+        // Saving fails again: it is kept for the next probe.
+        let mut slot = unsaved();
+        let mut held = creds("rt-spent", "at-old");
+        assert!(take_up_unsaved_sign_in(&mut slot, &mut held, |_| false));
+        assert_eq!(held.access_token, "at-rotated");
+        assert_eq!(
+            slot.map(|(replaced, _)| replaced).as_deref(),
+            Some("rt-spent")
+        );
+
+        // The store holds another sign-in (a new login): that is newer, and the kept one goes.
+        let mut slot = unsaved();
+        let mut held = creds("rt-login", "at-login");
+        assert!(!take_up_unsaved_sign_in(&mut slot, &mut held, |_| panic!(
+            "saved"
+        )));
+        assert_eq!(held.access_token, "at-login");
+        assert!(slot.is_none());
+    }
+
+    #[test]
+    fn a_second_refresh_of_an_unsaved_sign_in_is_kept_for_the_token_the_store_still_holds() {
+        let creds = |refresh: &str| ClaudeCredentials {
+            access_token: format!("at-{refresh}"),
+            refresh_token: Some(refresh.to_owned()),
+            expires_at_ms: None,
+            plan: None,
+            raw_json: Value::Null,
+            source: ClaudeCredentialSource::File(PathBuf::from("/nowhere")),
+        };
+        // The store holds rt0; rt1 replaced it and was not saved.
+        let slot = ("rt0".to_owned(), creds("rt1"));
+        // Taken up, rt1 is refreshed again: the store still holds rt0, not rt1.
+        assert_eq!(
+            stored_token(Some(&slot), &creds("rt1")).as_deref(),
+            Some("rt0")
+        );
+        // A sign-in read from the store replaces its own token.
+        assert_eq!(
+            stored_token(Some(&slot), &creds("rt0")).as_deref(),
+            Some("rt0")
+        );
+        assert_eq!(stored_token(None, &creds("rt5")).as_deref(), Some("rt5"));
+
+        // So the next probe, reading rt0 from the store, takes up rt2.
+        let mut slot = Some(("rt0".to_owned(), creds("rt2")));
+        let mut held = creds("rt0");
+        assert!(take_up_unsaved_sign_in(&mut slot, &mut held, |_| true));
+        assert_eq!(held.access_token, "at-rt2");
+    }
+
+    #[test]
+    fn a_refresh_takes_a_sign_in_someone_else_refreshed_instead_of_spending_the_old_token() {
+        let creds =
+            |refresh: Option<&str>, access: &str, expires_at_ms: Option<u64>| ClaudeCredentials {
+                access_token: access.to_owned(),
+                refresh_token: refresh.map(str::to_owned),
+                expires_at_ms,
+                plan: None,
+                raw_json: Value::Null,
+                source: ClaudeCredentialSource::File(PathBuf::from("/nowhere")),
+            };
+        let now = 1_000_000;
+        let later_ms = Some((now + 3_600) * 1000);
+        let past_ms = Some((now - 10) * 1000);
+
+        let mut held = creds(Some("rt-old"), "at-old", past_ms);
+        assert!(adopt_newer_sign_in(
+            &mut held,
+            creds(Some("rt-new"), "at-new", later_ms),
+            now
+        ));
+        assert_eq!(held.access_token, "at-new");
+
+        // The same refresh token: nobody refreshed, so the refresh goes ahead.
+        let mut held = creds(Some("rt-old"), "at-old", past_ms);
+        assert!(!adopt_newer_sign_in(
+            &mut held,
+            creds(Some("rt-old"), "at-old", past_ms),
+            now
+        ));
+        // Rotated but already expired, or with no refresh token: not worth taking.
+        assert!(!adopt_newer_sign_in(
+            &mut held,
+            creds(Some("rt-new"), "at-new", past_ms),
+            now
+        ));
+        assert!(!adopt_newer_sign_in(
+            &mut held,
+            creds(None, "at-new", later_ms),
+            now
+        ));
+        assert_eq!(held.access_token, "at-old");
+    }
+
+    #[test]
     fn claude_refresh_backoff_escalates_and_bypasses_when_token_changes() {
         let mut backoff = TokenRateLimitBackoff::default();
         let t0 = Instant::now();
@@ -2880,6 +3362,43 @@ mod tests {
         let contents = r#"{"claudeAiOauth":{"accessToken":"fresh-at","refreshToken":"fresh-rt"}}"#;
         write_credentials_file_atomic(&path, contents).expect("atomic write succeeds");
         assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+        // A new file holding tokens is the owner's alone.
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&path).unwrap().permissions())
+                & 0o777,
+            0o600
+        );
+
+        // Through a link: the link stays, and its target holds the new tokens.
+        let target = dir.path().join("dotfiles-credentials.json");
+        fs::write(&target, "old").unwrap();
+        let link = dir.path().join("linked").join(".credentials.json");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        write_credentials_file_atomic(&link, contents).expect("written through the link");
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), contents);
+
+        // A rename that fails (the target is a folder with something in it) leaves no
+        // temporary file with the tokens behind.
+        let blocked = dir.path().join("blocked");
+        fs::create_dir_all(blocked.join("inside")).unwrap();
+        assert!(write_credentials_file_atomic(&blocked, contents).is_err());
+        let names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| {
+                Path::new(name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+            })
+            .collect();
+        assert_eq!(names, Vec::<String>::new());
 
         let keychain_meta = concat!(
             "keychain: \"/Users/alice/Library/Keychains/login.keychain-db\"\n",
@@ -3105,6 +3624,27 @@ mod tests {
     }
 
     #[test]
+    fn claude_tokens_stay_out_of_debug() {
+        let refresh = ClaudeTokenRefresh {
+            access_token: "sk-ant-oat-secret".into(),
+            refresh_token: Some("sk-ant-ort-secret".into()),
+            expires_at_ms: Some(1),
+        };
+        let creds = ClaudeCredentials {
+            access_token: "sk-ant-oat-secret".into(),
+            refresh_token: Some("sk-ant-ort-secret".into()),
+            expires_at_ms: Some(1),
+            plan: Some("max".into()),
+            raw_json: serde_json::json!({ "claudeAiOauth": { "accessToken": "sk-ant-oat-secret" } }),
+            source: ClaudeCredentialSource::Env,
+        };
+        for written in [format!("{refresh:?}"), format!("{creds:?}")] {
+            assert!(!written.contains("secret"), "{written}");
+            assert!(written.contains("expires_at_ms: Some(1)"), "{written}");
+        }
+    }
+
+    #[test]
     fn codex_error_text_is_cut_to_the_bound() {
         let at_bound = "é".repeat(MAX_PROVIDER_TEXT_CHARS);
         let over = format!("{at_bound}x");
@@ -3118,6 +3658,87 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_limits_call_is_an_error_that_keeps_the_last_numbers_not_a_sign_out() {
+        for limits in [
+            None,
+            Some(serde_json::json!({ "id": 3, "error": { "message": "offline" } })),
+            Some(serde_json::json!({ "id": 3 })),
+        ] {
+            let report = parse_codex_quota(None, limits.as_ref());
+            assert_eq!(report.status, QuotaStatus::Error, "{limits:?}");
+        }
+        let report = parse_codex_quota(None, Some(&serde_json::json!({ "id": 3, "error": {} })));
+        assert_eq!(
+            report.message.as_deref(),
+            Some("Codex could not read its rate limits")
+        );
+        // Signed in: the same failure keeps the last numbers.
+        let signed_in =
+            serde_json::json!({ "id": 2, "result": { "account": { "type": "chatgpt" } } });
+        let offline = serde_json::json!({ "id": 3, "error": { "message": "offline" } });
+        let report = parse_codex_quota(Some(&signed_in), Some(&offline));
+        assert_eq!(report.status, QuotaStatus::Error);
+        // An account read that names no account is a sign-out: no quota to read.
+        let signed_out = serde_json::json!({ "id": 2, "result": { "account": null } });
+        let report = parse_codex_quota(Some(&signed_out), Some(&offline));
+        assert_eq!(report.status, QuotaStatus::Unavailable, "{report:?}");
+        assert!(report.message.unwrap().contains("codex login"));
+        // Signed in, with limits that name no window: no quota to read, and no sign-out said.
+        let empty = serde_json::json!({ "id": 3, "result": { "rateLimits": null } });
+        let report = parse_codex_quota(Some(&signed_in), Some(&empty));
+        assert_eq!(report.status, QuotaStatus::Unavailable, "{report:?}");
+        assert_eq!(
+            report.message.as_deref(),
+            Some("Codex reported no active quota windows")
+        );
+        for billing in [None, Some(serde_json::json!({ "id": 2, "result": null }))] {
+            let report = parse_grok_quota(billing.as_ref(), false);
+            assert_eq!(report.status, QuotaStatus::Error, "{billing:?}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_keychain_that_cannot_be_read_is_told_from_one_without_the_item() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::ExitStatus;
+        let output = |code: i32, stdout: &str, stderr: &str| Output {
+            status: ExitStatus::from_raw(code << 8),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+        };
+        assert_eq!(
+            keychain_secret(&output(0, " {\"a\":1}\n", "")),
+            Ok(Some("{\"a\":1}".to_owned()))
+        );
+        assert_eq!(keychain_secret(&output(0, " \n", "")), Ok(None));
+        assert_eq!(
+            keychain_secret(&output(KEYCHAIN_ITEM_NOT_FOUND, "", "not found")),
+            Ok(None)
+        );
+        let denied =
+            keychain_secret(&output(128, "", " User canceled the operation.\n")).unwrap_err();
+        assert!(
+            denied.ends_with("): User canceled the operation."),
+            "{denied}"
+        );
+        let bytes = Output {
+            stdout: vec![0xff],
+            ..output(0, "", "")
+        };
+        assert_eq!(
+            keychain_secret(&bytes),
+            Err("the Keychain item is not UTF-8".to_owned())
+        );
+
+        // A write: only a clean exit with nothing said is one that took.
+        assert_eq!(keychain_written(&output(0, "", "\n")), Ok(()));
+        let said = keychain_written(&output(0, "", "SecKeychainItemModify: denied\n")).unwrap_err();
+        assert!(said.ends_with("): SecKeychainItemModify: denied"), "{said}");
+        assert!(keychain_written(&output(1, "", "")).is_err());
+    }
+
+    #[test]
     fn curl_quote_keeps_a_hostile_token_inside_one_config_value() {
         let token = "a\"b\\c\nurl = \"https://evil.example\"\r";
         let quoted = curl_quote(token);
@@ -3126,6 +3747,68 @@ mod tests {
             !quoted.contains(['\n', '\r']),
             "a newline would start a new option"
         );
+    }
+
+    /// `security -i` exits 0 when its command failed, and says so on stderr: a real child's
+    /// stderr reaches [`keychain_written`], and a run that keeps none drops it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_write_that_exits_0_but_says_it_failed_is_not_written() {
+        let failing = || {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args([
+                "-c",
+                "cat >/dev/null; echo 'SecKeychainItemModify: denied' >&2",
+            ])
+            .stdin(Stdio::piped());
+            cmd
+        };
+        let output = run_timed_keeping_stderr(
+            &mut failing(),
+            Some(b"add-generic-password\n"),
+            PROBE_TIMEOUT,
+        )
+        .unwrap();
+        assert!(output.status.success());
+        let said = keychain_written(&output).unwrap_err();
+        assert!(said.ends_with("): SecKeychainItemModify: denied"), "{said}");
+
+        let dropped = run_timed(&mut failing(), Some(b"x\n"), PROBE_TIMEOUT).unwrap();
+        assert!(dropped.stderr.is_empty(), "curl's stderr is not kept");
+
+        // More than is kept, and more than a pipe holds: the child is not blocked on it.
+        let loud = run_timed_keeping_stderr(
+            Command::new("/bin/sh").args(["-c", "head -c 200000 /dev/zero >&2; echo done"]),
+            None,
+            PROBE_TIMEOUT,
+        )
+        .unwrap();
+        assert_eq!(loud.stdout, b"done\n");
+        assert_eq!(loud.stderr.len(), 16 * 1024);
+    }
+
+    #[test]
+    fn a_probe_s_helper_left_in_its_group_ends_with_it() {
+        let output = run_timed(
+            Command::new("/bin/sh").args(["-c", "/bin/sleep 30 >/dev/null 2>&1 & echo $!"]),
+            None,
+            PROBE_TIMEOUT,
+        )
+        .unwrap();
+        let pid = String::from_utf8(output.stdout).unwrap();
+        let alive = || {
+            Command::new("/bin/kill")
+                .args(["-0", pid.trim()])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while alive() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(), "the helper {} still runs", pid.trim());
     }
 
     #[test]
@@ -3273,6 +3956,46 @@ mod tests {
         assert!((prepaid_credits.remaining.unwrap() - 25.0).abs() < 1e-6);
     }
 
+    /// Only a Grok billing error about credentials drops the last reading.
+    #[test]
+    fn a_grok_billing_error_keeps_the_last_reading_unless_it_says_signed_out() {
+        let blank_err =
+            serde_json::json!({ "id": 2, "error": { "code": -32000, "message": "  " } });
+        let internal = serde_json::json!({
+            "id": 2,
+            "error": {
+                "code": -32603,
+                "message": "Internal error",
+                "data": "Billing service error: Invalid or expired credentials"
+            }
+        });
+        let report = parse_grok_quota(Some(&internal), false);
+        assert_eq!(
+            report.status,
+            QuotaStatus::Unavailable,
+            "signed out: no quota"
+        );
+        assert_eq!(
+            parse_grok_quota(Some(&blank_err), false).status,
+            QuotaStatus::Unavailable
+        );
+        // A billing service that failed keeps the last reading, and is asked again soon.
+        let upstream = serde_json::json!({
+            "id": 2,
+            "error": {
+                "code": -32603,
+                "message": "Internal error",
+                "data": "Billing service error: upstream timeout"
+            }
+        });
+        let report = parse_grok_quota(Some(&upstream), false);
+        assert_eq!(report.status, QuotaStatus::Error, "{report:?}");
+        assert_eq!(
+            report.message.as_deref(),
+            Some("Billing service error: upstream timeout")
+        );
+    }
+
     #[test]
     fn grok_quota_handles_fallbacks_errors_and_api_key_modes() {
         assert_eq!(
@@ -3311,8 +4034,9 @@ mod tests {
                 "data": "Billing service error: Invalid or expired credentials"
             }
         });
+        let report = parse_grok_quota(Some(&internal), false);
         assert_eq!(
-            parse_grok_quota(Some(&internal), false).message.as_deref(),
+            report.message.as_deref(),
             Some("Billing service error: Invalid or expired credentials")
         );
         let long_msg = "x".repeat(MAX_PROVIDER_TEXT_CHARS + 5);
@@ -3525,8 +4249,18 @@ mod tests {
         assert_eq!(server_err.status, QuotaStatus::Error);
         assert_eq!(server_err.message.as_deref(), Some("backend down"));
 
+        // A failed run that says nothing, or names a failed server, keeps the last numbers.
         let unreadable_fail = parse_antigravity_quota("", false);
-        assert_eq!(unreadable_fail.status, QuotaStatus::Unavailable);
+        assert_eq!(unreadable_fail.status, QuotaStatus::Error);
+        let signed_out_text = parse_antigravity_quota("Please log in with agy login\n", false);
+        assert_eq!(signed_out_text.status, QuotaStatus::Unavailable);
+        let silent = parse_antigravity_quota(r#"{"status":"ERROR"}"#, false);
+        assert_eq!(silent.status, QuotaStatus::Error, "{silent:?}");
+        let oauth_down = parse_antigravity_quota(
+            r#"{"status":"ERROR","message":"OAuth server unavailable"}"#,
+            false,
+        );
+        assert_eq!(oauth_down.status, QuotaStatus::Error, "{oauth_down:?}");
         let unreadable_ok = parse_antigravity_quota("not json", true);
         assert_eq!(unreadable_ok.status, QuotaStatus::Error);
 
@@ -3606,10 +4340,11 @@ mod tests {
             Some("grok agent stdio refused initialize")
         );
 
-        // Immediate exit closes stdin before or during write (`BrokenPipe` safe) -> Unavailable.
+        // Immediate exit closes stdin before or during write (`BrokenPipe` safe): a failed
+        // call, which keeps the last good numbers, not a missing quota source.
         fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
         let fast = probe_grok(dir.path().as_os_str());
-        assert_eq!(fast.status, QuotaStatus::Unavailable);
+        assert_eq!(fast.status, QuotaStatus::Error);
         assert_eq!(
             fast.message.as_deref(),
             Some("Grok did not return billing data")
@@ -3676,15 +4411,84 @@ mod tests {
 
         // Primary window of Claude is 62% (ignoring 95% secondary model bucket); Codex is 84%.
         let (agent, pct) = poller
-            .cached_max_used_percent(&["Claude", "Codex"])
+            .max_used_percent_at(&["Claude", "Codex"], 100)
             .expect("cached reports present");
         assert_eq!(agent, "Codex");
         assert!((pct - 84.0).abs() < 1e-6);
 
         let (claude_agent, claude_pct) = poller
-            .cached_max_used_percent(&["Claude"])
+            .max_used_percent_at(&["Claude"], 100)
             .expect("claude cached");
         assert_eq!(claude_agent, "Claude");
         assert!((claude_pct - 62.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_quota_gate_skips_windows_that_reset_and_reports_too_old_to_trust() {
+        let window = |label: &str, used_percent: f64, resets_at: Option<u64>| QuotaWindow {
+            label: label.to_owned(),
+            short_label: Some(label.to_owned()),
+            model: None,
+            used_percent,
+            resets_at,
+            detail: None,
+        };
+        let poller = QuotaPoller::new(move |_, _| QuotaReport {
+            status: QuotaStatus::Ok,
+            plan: None,
+            windows: vec![window("5h", 92.0, Some(1_000)), window("wk", 40.0, None)],
+            credits: None,
+            message: None,
+            fetched_at: Some(900),
+            retry_after: None,
+        });
+        let _ = poller.query(&["Claude"], OsStr::new(""), QuotaFetch::Refresh);
+        poller.join_probes();
+
+        // Before the 5-hour window resets, it is the highest.
+        let (_, pct) = poller.max_used_percent_at(&["Claude"], 999).unwrap();
+        assert!((pct - 92.0).abs() < 1e-6, "{pct}");
+        // Once it has reset its 92% is gone; the weekly window still holds.
+        let (_, pct) = poller.max_used_percent_at(&["Claude"], 1_000).unwrap();
+        assert!((pct - 40.0).abs() < 1e-6, "{pct}");
+        // A report as old as the limit is still acted on; one older is not.
+        let limit = GATE_MAX_AGE.as_secs();
+        assert!(
+            poller
+                .max_used_percent_at(&["Claude"], 900 + limit)
+                .is_some()
+        );
+        assert_eq!(poller.max_used_percent_at(&["Claude"], 901 + limit), None);
+        // Fetched ten minutes "later" than now: the clock went back, and its age is unknown.
+        assert_eq!(poller.max_used_percent_at(&["Claude"], 900 - 600), None);
+        let skew = CLOCK_SKEW.as_secs();
+        assert!(
+            poller
+                .max_used_percent_at(&["Claude"], 900 - skew)
+                .is_some()
+        );
+
+        // The gate reads as of now: a reading just fetched counts.
+        let fresh = QuotaPoller::new(|_, _| QuotaReport {
+            status: QuotaStatus::Ok,
+            plan: None,
+            windows: vec![QuotaWindow {
+                label: "wk".to_owned(),
+                short_label: Some("wk".to_owned()),
+                model: None,
+                used_percent: 70.0,
+                resets_at: None,
+                detail: None,
+            }],
+            credits: None,
+            message: None,
+            fetched_at: Some(now_secs()),
+            retry_after: None,
+        });
+        let _ = fresh.query(&["Codex"], OsStr::new(""), QuotaFetch::Refresh);
+        fresh.join_probes();
+        let (agent, pct) = fresh.cached_max_used_percent(&["Codex"]).unwrap();
+        assert_eq!(agent, "Codex");
+        assert!((pct - 70.0).abs() < 1e-6, "{pct}");
     }
 }

@@ -7,9 +7,10 @@
 //! add their own (Grok puts its model list in `_meta`). The schema marks most of what the app
 //! reads as "default on error", so the app reads leniently where a message would otherwise be
 //! lost: an enum value it does not know reads as `Other` (a newer agent's tool kind must not
-//! hide its tool call), a `null` list or kind reads as its default, and an error object reads
-//! whatever code and message it has. A value of another type (a number for a title) still
-//! makes the message unreadable, and the run says so.
+//! hide its tool call), a `null` list, or a tool call's `null` kind or status, reads as its
+//! default (a permission option's kind and a plan entry's status, which the schema requires,
+//! do not), and an error object reads whatever code and message it has. A value of another type (a
+//! number for a title) still makes the message unreadable, and the run says so.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -103,10 +104,31 @@ where
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
+/// Reads a value that is only informative (token counts, a cost): one that is not the shape
+/// expected reads as `None`, so the message carrying it is not lost with it.
+fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Ok(serde_json::from_value(Value::deserialize(deserializer)?).ok())
+}
+
+/// Reads a count as [`u64_lenient`] does: a number, or a string of digits (proto3's `int64`);
+/// anything else, a negative or fractional number included, as `None`.
+fn lenient_count<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(u64_lenient(&Value::deserialize(deserializer)?))
+}
+
 /// JSON-RPC's code for a method the receiver does not implement.
 pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
 /// JSON-RPC's code for params the receiver cannot read.
 pub(crate) const INVALID_PARAMS: i64 = -32602;
+/// JSON-RPC's code for a request that is not a valid one: here, one whose id is already open.
+pub(crate) const INVALID_REQUEST: i64 = -32600;
 
 /// `initialize` params.
 #[derive(Debug, Serialize)]
@@ -138,6 +160,7 @@ pub(crate) struct ElicitationCapabilities {
 #[derive(Debug, Serialize)]
 pub(crate) struct Empty {}
 
+/// The file reads and writes the client offers the agent (`initialize`).
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FsCapabilities {
@@ -184,6 +207,7 @@ pub(crate) struct EnvVariable {
     pub(crate) value: String,
 }
 
+/// The answer to `session/new`: the session and the models it offers.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NewSessionResult {
@@ -305,6 +329,10 @@ impl NewSessionResult {
     /// The active model id, when the agent reported one: the model select's current value,
     /// else `models.currentModelId`, else `_meta`.
     pub(crate) fn current_model(&self) -> Option<String> {
+        // Each source blank is no answer: the next one is asked.
+        fn given(model: Option<&str>) -> Option<&str> {
+            model.map(str::trim).filter(|model| !model.is_empty())
+        }
         let from_config = self.model_config().and_then(|config| config.current);
         let from_models = self
             .models
@@ -320,12 +348,9 @@ impl NewSessionResult {
                 })
                 .and_then(Value::as_str)
         };
-        from_config
-            .as_deref()
-            .or(from_models)
-            .or_else(from_meta)
-            .map(str::trim)
-            .filter(|model| !model.is_empty())
+        given(from_config.as_deref())
+            .or_else(|| given(from_models))
+            .or_else(|| given(from_meta()))
             .map(str::to_owned)
     }
 }
@@ -338,12 +363,14 @@ pub(crate) struct PromptParams<'a> {
     pub(crate) prompt: &'a [ContentBlock],
 }
 
+/// The answer to `session/prompt`, when the turn ends.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PromptResult {
     pub(crate) stop_reason: StopReason,
-    /// Token counts the agent reports when a prompt turn ends (optional in ACP).
-    #[serde(default)]
+    /// Token counts the agent reports when a prompt turn ends (optional in ACP). Read
+    /// leniently: a malformed count must not fail a turn that ended well.
+    #[serde(default, deserialize_with = "lenient")]
     usage: Option<PromptUsage>,
     /// Extra metadata an agent attaches to `session/prompt` (Grok places its per-turn token
     /// counts and `costUsdTicks` under `_meta.usage`).
@@ -413,8 +440,8 @@ fn u64_lenient(val: &Value) -> Option<u64> {
         .or_else(|| val.as_str()?.trim().parse::<u64>().ok())
 }
 
-/// Token counts reported on a `session/prompt` reply. Also the token part of a usage ledger
-/// record (`usage/ledger.rs`), which stores them as received.
+/// The token counts of a turn, in a `session/prompt` answer. Also the token part of a usage
+/// ledger record (`usage/ledger.rs`), which stores them as received.
 #[expect(
     clippy::struct_field_names,
     reason = "the fields are named as the protocol names them"
@@ -422,17 +449,41 @@ fn u64_lenient(val: &Value) -> Option<u64> {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PromptUsage {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_count"
+    )]
     pub(crate) input_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_count"
+    )]
     pub(crate) output_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_count"
+    )]
     pub(crate) thought_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_count"
+    )]
     pub(crate) cached_read_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_count"
+    )]
     pub(crate) cached_write_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_count"
+    )]
     pub(crate) total_tokens: Option<u64>,
 }
 
@@ -513,11 +564,11 @@ pub(crate) enum SessionUpdate {
     /// Context window and optional cumulative cost reported while a session runs.
     #[serde(rename_all = "camelCase")]
     UsageUpdate {
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_count")]
         used: Option<u64>,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_count")]
         size: Option<u64>,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient")]
         cost: Option<UsageCost>,
     },
     /// The slash commands and skills available in this session (full snapshot replacement).
@@ -541,7 +592,7 @@ pub(crate) struct AvailableCommand {
     pub(crate) name: String,
 }
 
-/// A tool call the agent started.
+/// A `tool_call` session update: a tool the agent started.
 #[expect(
     clippy::struct_field_names,
     reason = "the fields are named as the protocol names them"
@@ -583,6 +634,7 @@ pub(crate) struct ToolCallUpdate {
     pub(crate) raw_output: Option<Value>,
 }
 
+/// What a tool call does, as the agent classes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ToolKind {
@@ -601,6 +653,7 @@ pub(crate) enum ToolKind {
     Other,
 }
 
+/// Where a tool call is: pending, in progress, completed or failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ToolCallStatus {
@@ -643,6 +696,7 @@ pub(crate) struct Location {
     pub(crate) line: Option<u32>,
 }
 
+/// A step of a `plan` session update.
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 pub(crate) struct PlanEntry {
@@ -650,6 +704,7 @@ pub(crate) struct PlanEntry {
     pub(crate) status: PlanEntryStatus,
 }
 
+/// Where a plan step is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PlanEntryStatus {
@@ -678,6 +733,7 @@ pub(crate) struct PermissionOption {
     pub(crate) kind: PermissionKind,
 }
 
+/// What an answer to a permission request does: allow or reject, once or always.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PermissionKind {
@@ -730,6 +786,7 @@ pub(crate) struct PermissionResult<'a> {
     pub(crate) outcome: PermissionOutcome<'a>,
 }
 
+/// The client's answer to `session/request_permission`.
 #[derive(Debug, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub(crate) enum PermissionOutcome<'a> {
@@ -742,6 +799,68 @@ pub(crate) enum PermissionOutcome<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The model select's value, else `models`, else `_meta`; a blank one is passed over.
+    #[test]
+    fn the_current_model_is_the_first_source_that_names_one() {
+        let session = |config: &str, models: &str, meta: &str| -> NewSessionResult {
+            serde_json::from_value(serde_json::json!({
+                "sessionId": "S1",
+                "configOptions": [{
+                    "type": "select", "id": "model", "category": "model",
+                    "currentValue": config, "options": []
+                }],
+                "models": { "currentModelId": models },
+                "_meta": { "currentModelId": meta },
+            }))
+            .unwrap()
+        };
+        let current = |config, models, meta| session(config, models, meta).current_model();
+        assert_eq!(current(" opus ", "sonnet", "x").as_deref(), Some("opus"));
+        assert_eq!(current("", "sonnet", "x").as_deref(), Some("sonnet"));
+        assert_eq!(current("  ", " ", "grok-5").as_deref(), Some("grok-5"));
+        assert_eq!(current("", "", " "), None);
+    }
+
+    #[test]
+    fn malformed_usage_reads_as_unknown_and_never_loses_the_turn_or_update() {
+        let read = |usage: Value| -> PromptResult {
+            serde_json::from_value(serde_json::json!({ "stopReason": "end_turn", "usage": usage }))
+                .unwrap()
+        };
+        // A count as a string is read; a negative or fractional one is unknown.
+        let usage = read(serde_json::json!({
+            "inputTokens": "22137",
+            "outputTokens": -3,
+            "thoughtTokens": 1.5,
+            "totalTokens": 40
+        }))
+        .token_usage();
+        assert_eq!(
+            usage,
+            Some(PromptUsage {
+                input_tokens: Some(22137),
+                total_tokens: Some(40),
+                ..PromptUsage::default()
+            })
+        );
+        // Not an object at all: no usage, and the turn's stop reason still reads.
+        let odd = read(serde_json::json!("lots"));
+        assert_eq!(odd.stop_reason, StopReason::EndTurn);
+        assert_eq!(odd.token_usage(), None);
+
+        let update: SessionUpdate = serde_json::from_value(serde_json::json!({
+            "sessionUpdate": "usage_update",
+            "used": "1200",
+            "size": null,
+            "cost": { "amount": "free" }
+        }))
+        .unwrap();
+        let SessionUpdate::UsageUpdate { used, size, cost } = update else {
+            panic!("{update:?}");
+        };
+        assert_eq!((used, size, cost.is_none()), (Some(1200), None, true));
+    }
 
     #[test]
     fn prompt_result_prefers_standard_usage_and_falls_back_to_grok_meta_usage() {

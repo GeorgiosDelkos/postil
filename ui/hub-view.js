@@ -8,7 +8,16 @@
 // never drop focus, caret position, or scroll offsets.
 
 import { fillMarkdown } from "./dialog-parts.js";
-import { agentLogoIcon, el, postilCheckbox, uiIcon } from "./dom.js";
+import {
+  actOnSecondClick,
+  agentLogoIcon,
+  el,
+  keepFocus,
+  postilCheckbox,
+  radioArrowKeys,
+  uiIcon,
+  webUrl,
+} from "./dom.js";
 import {
   AUTO_SYNC_INTERVAL_MS,
   HUB_PANE_DEFAULTS,
@@ -23,6 +32,7 @@ import {
   formatAge,
   groupByPriority,
   itemKey,
+  keepMarkedReady,
   laneLabel,
   laneSummary,
   memoryBackendSummary,
@@ -31,6 +41,7 @@ import {
   stepHubPane,
 } from "./hub.js";
 import { BIG_STEP, STEP } from "./panes.js";
+import { checkTone, isFailingCheck } from "./runs-overview.js";
 import {
   modelReports,
   modelSelect,
@@ -41,6 +52,8 @@ import {
 } from "./settings-controls.js";
 
 const POLL_SYNC_MS = 1000;
+// How often the Hub looks again while only Autopilot launches wait to start.
+const POLL_DEFERRED_MS = 10_000;
 const HUB_LAYOUT_KEY = "postil.hub.layout";
 
 function sentenceCase(text) {
@@ -102,6 +115,9 @@ export function hubView({
 }) {
   const ui = {
     shown: false,
+    // A quiet reload after a run changed is under way, and another is owed after it.
+    refreshing: false,
+    refreshAgain: false,
     data: null,
     autopilot: null,
     recent: [],
@@ -119,10 +135,20 @@ export function hubView({
     evaluating: false,
     launching: false,
     pollTimer: null,
+    // Background loads failed in a row: the poll waits longer after each.
+    pollFailures: 0,
     lastAutoSyncMs: 0,
     badgeInFlight: false,
     lastBadgeMs: 0,
     loadSeq: 0,
+    // Bumped by a pause or resume: a load that started before it does not put the old state back.
+    autopilotSeq: 0,
+    // Pull requests marked ready here, by item key, until a snapshot reads them back ready.
+    // Item key to when (seconds) it was marked ready here (`keepMarkedReady`).
+    markedReady: new Map(),
+    // Pipelines whose Plan Gate is being discarded ("repo\npipeline"): their button stays off
+    // through a redraw.
+    discarding: new Set(),
     layout: loadHubLayout(),
     dragging: null,
     dom: null,
@@ -130,6 +156,8 @@ export function hubView({
     reposDigest: null,
     queueDigest: null,
     inspDigest: null,
+    // The minute the inspector's ages were drawn in: see `render`.
+    inspMinute: null,
   };
 
   const models = modelReports({
@@ -147,6 +175,18 @@ export function hubView({
     );
   }
 
+  // An item's text for the draw's digest, kept per item object: a keystroke in the search
+  // box draws the same objects again, and would otherwise serialize every body and check.
+  const itemDigests = new WeakMap();
+  function itemDigest(item) {
+    let digest = itemDigests.get(item);
+    if (digest === undefined) {
+      digest = JSON.stringify(item);
+      itemDigests.set(item, digest);
+    }
+    return digest;
+  }
+
   async function fetchJson(route, init) {
     const response = await fetch(route, init);
     const text = await response.text();
@@ -156,6 +196,7 @@ export function hubView({
 
   async function load({ sync = false, background = false } = {}) {
     const seq = ++ui.loadSeq;
+    const autopilotSeq = ui.autopilotSeq;
     if (sync) ui.lastAutoSyncMs = Date.now();
     try {
       const hubPromise = fetchJson(
@@ -173,9 +214,10 @@ export function hubView({
         autopilotPromise,
       ]);
       if (seq !== ui.loadSeq) return;
-      ui.data = hub;
+      ui.pollFailures = 0;
+      setHub(hub);
       ui.recent = recent;
-      ui.autopilot = autopilot;
+      if (autopilotSeq === ui.autopilotSeq) ui.autopilot = autopilot;
       onUnreadChange?.(hub.unreadEvents ?? 0);
       const latestRepoSync = (hub.repos ?? []).reduce(
         (max, r) => Math.max(max, r.lastSynced ? r.lastSynced * 1000 : 0),
@@ -189,9 +231,42 @@ export function hubView({
       syncPoll();
       render();
     } catch (error) {
-      if (seq !== ui.loadSeq) return;
+      // A sync the engineer asked for says why it failed, even once newer state is drawn.
       if (!background) onError(String(error.message ?? error));
+      // A newer load replaced this one: its own end schedules the next poll.
+      if (seq !== ui.loadSeq) return;
+      // Polling goes on while the last state read says there is something to wait for, less
+      // often each time it fails, or one failure would leave "Syncing…" up for good.
+      ui.pollFailures += 1;
+      syncPoll();
     }
+  }
+
+  /**
+   * Reloads the Hub quietly after a run changed: as a background load (a failure says nothing,
+   * the recent projects are kept), one at a time, and one more after it for every nudge that
+   * came while it ran, however many. A run streaming output nudges many times a second.
+   */
+  async function refreshInBackground() {
+    if (ui.refreshing) {
+      ui.refreshAgain = true;
+      return;
+    }
+    ui.refreshing = true;
+    try {
+      do {
+        ui.refreshAgain = false;
+        await load({ background: true });
+      } while (ui.refreshAgain && ui.shown);
+    } finally {
+      ui.refreshing = false;
+    }
+  }
+
+  // Puts `hub`, a reply of the server's, on screen, with each pull request marked ready here
+  // still drawn ready until a snapshot reads it back (`keepMarkedReady`).
+  function setHub(hub) {
+    ui.data = keepMarkedReady(hub, ui.markedReady);
   }
 
   async function markEventsRead(id = null) {
@@ -200,8 +275,12 @@ export function hubView({
         method: "POST",
         body: JSON.stringify({ id }),
       });
-      ui.data = updated;
+      // Newer than any load under way: one landing after would put the old state back. That
+      // load's end would have polled again, so this does.
+      ++ui.loadSeq;
+      setHub(updated);
       onUnreadChange?.(updated.unreadEvents ?? 0);
+      syncPoll();
       render();
     } catch (error) {
       onError(String(error?.message ?? error));
@@ -226,9 +305,10 @@ export function hubView({
 
   // Background sync is now owned by the Rust Hub scheduler; keep a light focus refresh so
   // returning to the window shows any updates that landed while unfocused.
+  // Coming back to the window fires both events at once: a load already under way serves both.
   function maybeRefreshOnFocus() {
-    if (!ui.shown || document.hidden) return;
-    void load({ background: true });
+    if (!ui.shown || document.hidden || ui.refreshing) return;
+    void refreshInBackground();
   }
 
   document.addEventListener("visibilitychange", maybeRefreshOnFocus);
@@ -238,28 +318,53 @@ export function hubView({
     clearTimeout(ui.pollTimer);
     const hasRunning = Boolean(ui.data?.items?.some((item) => item.pipeline?.status === "running"));
     const scanning = Boolean(ui.data?.ghScanning);
-    if (ui.shown && (ui.data?.syncing || hasRunning || scanning)) {
-      const delay = scanning ? 400 : ui.data?.syncing ? POLL_SYNC_MS : 1500;
+    // Launches Autopilot put off (no free slot, or a quota window) start on the server's own
+    // clock: a slow poll shows them start.
+    // Not while the window is hidden: coming back to it loads anyway.
+    const deferred =
+      !document.hidden &&
+      ui.autopilot?.enabled &&
+      !ui.autopilot.paused &&
+      ui.autopilot.pendingCount > 0;
+    if (ui.shown && (ui.data?.syncing || hasRunning || scanning || deferred)) {
+      const base = scanning
+        ? 400
+        : ui.data?.syncing
+          ? POLL_SYNC_MS
+          : hasRunning
+            ? 1500
+            : POLL_DEFERRED_MS;
+      const delay = Math.min(base * 2 ** Math.min(ui.pollFailures, 5), 15000);
       ui.pollTimer = setTimeout(() => {
         void load({ background: true });
       }, delay);
     }
   }
 
+  /** Discards a pipeline's Plan Gate. Resolves to whether it was discarded. */
   async function discardGate(item, pipe) {
     try {
       const updatedHub = await fetchJson("api/lane/gate/discard", {
         method: "POST",
         body: JSON.stringify({ repo: item.repoPath, pipeline: pipe.id }),
       });
-      ui.data = updatedHub;
+      ++ui.loadSeq;
+      setHub(updatedHub);
       syncPoll();
       render();
+      return true;
     } catch (error) {
       onError(String(error?.message ?? error));
+      return false;
     }
   }
 
+  /**
+   * Adds, removes or selects repositories. A load started meanwhile wins the data, as it is
+   * newer; an error is reported all the same, as nothing else will. A load this change made
+   * older draws nothing and schedules no poll, so this change does, failed or not. Resolves to
+   * the Hub the server replied with, or null when the change failed.
+   */
   async function mutateRepo(payload) {
     const seq = ++ui.loadSeq;
     try {
@@ -267,14 +372,48 @@ export function hubView({
         method: "POST",
         body: JSON.stringify(payload),
       });
-      if (seq !== ui.loadSeq) return;
-      ui.data = next;
-      syncPoll();
-      render();
+      if (seq === ui.loadSeq) {
+        setHub(next);
+        syncPoll();
+        render();
+      }
+      return next;
     } catch (error) {
-      if (seq !== ui.loadSeq) return;
       onError(String(error.message ?? error));
+      if (seq === ui.loadSeq) syncPoll();
+      return null;
     }
+  }
+
+  /**
+   * Opens the item `ev` is about, selecting its repository first when it is not (the Hub sends
+   * only selected repositories' items), and marks the event read. An item gone since (closed,
+   * merged) is said so, and its event is read all the same: nothing more is to come of it.
+   */
+  async function openEvent(ev) {
+    const find = (hub) =>
+      (hub?.items ?? []).find(
+        (it) => it.repoPath === ev.repoPath && it.kind === ev.kind && it.number === ev.number,
+      );
+    let match = find(ui.data);
+    const repo = (ui.data?.repos ?? []).find((r) => r.path === ev.repoPath);
+    if (!match && repo && !repo.selected) {
+      // The reply, not `ui.data`: a load started meanwhile may hold the data, from before.
+      const next = await mutateRepo({ action: "select", path: repo.path, selected: true });
+      if (!next) return;
+      match = find(next);
+    }
+    if (!match) {
+      onError(`#${ev.number} is no longer in ${ev.repoName}'s list.`);
+      void markEventsRead(ev.id);
+      return;
+    }
+    ui.kind = match.kind;
+    ui.priority = "all";
+    ui.query = "";
+    if (ui.dom) ui.dom.searchInput.value = "";
+    selectItem(match);
+    void markEventsRead(ev.id);
   }
 
   function visibleItems() {
@@ -305,7 +444,9 @@ export function hubView({
     const previewLane = lane === "custom" ? (ui.baseLane ?? "middle") : lane;
     const modeTag = kind === "pullRequest" && writablePr ? "fix" : "review";
     const key = `${previewLane}:${kind}:${modeTag}`;
-    if (ui.stagePreviewKey === key && (ui.stagePreview || ui.stagePreviewError)) return;
+    // Asked already, answered or not: a draw while the answer is on its way asks nothing more.
+    // Choosing another item or lane clears the key, which asks again.
+    if (ui.stagePreviewKey === key) return;
     ui.stagePreviewKey = key;
     ui.stagePreview = null;
     ui.stagePreviewError = null;
@@ -358,6 +499,10 @@ export function hubView({
         const idx = ui.data.items.findIndex((each) => itemKey(each) === itemKey(updated));
         if (idx >= 0) ui.data.items[idx] = updated;
       }
+      // A load asked before this answer may hold the item as it was scored before: it draws
+      // nothing now, and the poll it would have scheduled is scheduled here.
+      ui.loadSeq += 1;
+      syncPoll();
       if (ui.selectedKey === targetKey) {
         ui.chosenLane = updated.recommendedLane;
         ui.baseLane = updated.recommendedLane;
@@ -372,6 +517,10 @@ export function hubView({
     }
   }
 
+  /**
+   * Starts `lane` on `item`. A writable PR run is told its failing CI by the server, as the Hub
+   * read it, apart from `extraInstructions`, which are the engineer's.
+   */
   async function startSelected(item, lane, extraInstructions = null) {
     if (ui.launching) return;
     ui.launching = true;
@@ -432,10 +581,17 @@ export function hubView({
           repo: item.repoPath,
         }),
       });
-      await load({ sync: true });
+      // Ready now, though the sync that reads it back is still to come: drawn so at once, so
+      // the button does not come back to mark it ready again. A new object, as each item's
+      // redraw check is kept by object.
+      ui.markedReady.set(itemKey(item), Math.floor(Date.now() / 1000));
+      if (ui.data) {
+        ui.data = keepMarkedReady(ui.data, ui.markedReady);
+        render();
+      }
+      void load({ sync: true });
     } catch (error) {
       onError(String(error?.message ?? error));
-    } finally {
       button.disabled = false;
       button.textContent = prev;
     }
@@ -559,7 +715,8 @@ export function hubView({
             labels: parseIssueLabels(labelsInput.value),
           }),
         });
-        ui.data = reply.hub;
+        ++ui.loadSeq;
+        setHub(reply.hub);
         ui.kind = "issue";
         ui.priority = "all";
         ui.query = "";
@@ -597,12 +754,14 @@ export function hubView({
     const onCancel = (event) => {
       if (submitting) event.preventDefault();
     };
-    dialog.addEventListener("click", onBackdropClick);
+    // On the press, not the click: a drag that selects text in the form and ends outside the
+    // panel clicks the dialog element too, and must not close it with the draft.
+    dialog.addEventListener("mousedown", onBackdropClick);
     dialog.addEventListener("cancel", onCancel);
     dialog.addEventListener(
       "close",
       () => {
-        dialog.removeEventListener("click", onBackdropClick);
+        dialog.removeEventListener("mousedown", onBackdropClick);
         dialog.removeEventListener("cancel", onCancel);
       },
       { once: true },
@@ -662,6 +821,7 @@ export function hubView({
       kindCounts.set(value, countEl);
       kindTabs.append(btn);
     }
+    radioArrowKeys([...kindButtons.values()]);
 
     const controls = el("div", "hub-queue-controls");
     const newIssueBtn = el("button", "button primary hub-icon-btn hub-new-issue-btn");
@@ -698,10 +858,13 @@ export function hubView({
         return;
       }
       try {
-        ui.autopilot = await fetchJson("api/autopilot/pause", {
+        const next = await fetchJson("api/autopilot/pause", {
           method: "POST",
           body: JSON.stringify({ paused: !ui.autopilot.paused }),
         });
+        ui.autopilotSeq += 1;
+        ui.autopilot = next;
+        syncPoll();
         render();
       } catch (error) {
         onError(String(error?.message ?? error));
@@ -727,6 +890,18 @@ export function hubView({
     searchInput.addEventListener("input", () => {
       ui.query = searchInput.value;
       render();
+    });
+    // Escape clears what is typed, and in an empty box lets go of it, so the next Escape
+    // leaves the Hub (app.js leaves a key typed in a box to the box).
+    searchInput.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      if (searchInput.value) {
+        searchInput.value = "";
+        ui.query = "";
+        render();
+      } else {
+        searchInput.blur();
+      }
     });
     searchWrap.append(searchInput);
 
@@ -886,6 +1061,7 @@ export function hubView({
         ui.selectedKey = key;
         ui.chosenLane = selected.recommendedLane;
         ui.baseLane = selected.recommendedLane;
+        ui.prMode = "review";
         ui.customStages = null;
         ui.humanGate = settingsView?.settings?.lanes?.hardHumanGate ?? true;
       }
@@ -902,34 +1078,40 @@ export function hubView({
     const minuteBucket = Math.floor(Date.now() / 60_000);
     const reposDigest = JSON.stringify([
       ui.data?.repos ?? [],
+      Boolean(ui.data?.listNotSaved),
       ui.recent,
       settingsView?.memory ?? null,
     ]);
     const kindTotals = countItemsByKind(ui.data?.items);
-    const queueDigest = JSON.stringify([
-      minuteBucket,
-      ui.kind,
-      ui.priority,
-      ui.autopilot?.enabled ?? false,
-      ui.autopilot?.paused ?? false,
-      ui.autopilot?.activeCount ?? 0,
-      ui.autopilot?.entries?.length ?? 0,
-      ui.data?.unreadEvents ?? 0,
-      (ui.data?.events ?? []).slice(0, 6).map((e) => [e.id, e.read]),
-      Boolean(ui.data?.syncing),
-      Boolean(ui.data?.ghAvailable),
-      Boolean(ui.data?.ghScanning),
-      (ui.data?.repos ?? []).length,
-      (ui.data?.repos ?? []).some((r) => r.exists),
-      kindTotals,
-      selected ? itemKey(selected) : null,
-      items,
-    ]);
+    // Each item's digest is JSON already, with no line break in it: joined by line breaks, not
+    // serialized again, which would escape every body anew on each keystroke.
+    const queueDigest = [
+      JSON.stringify([
+        minuteBucket,
+        ui.kind,
+        ui.priority,
+        ui.autopilot?.enabled ?? false,
+        ui.autopilot?.paused ?? false,
+        ui.autopilot?.activeCount ?? 0,
+        ui.autopilot?.pendingCount ?? 0,
+        ui.autopilot?.entries?.length ?? 0,
+        ui.data?.unreadEvents ?? 0,
+        (ui.data?.events ?? []).slice(0, 6).map((e) => [e.id, e.read]),
+        Boolean(ui.data?.syncing),
+        Boolean(ui.data?.ghAvailable),
+        Boolean(ui.data?.ghScanning),
+        (ui.data?.repos ?? []).length,
+        (ui.data?.repos ?? []).some((r) => r.exists),
+        kindTotals,
+        selected ? itemKey(selected) : null,
+      ]),
+      ...items.map(itemDigest),
+    ].join("\n");
     const inspDigest = JSON.stringify([
-      minuteBucket,
-      selected,
       ui.chosenLane,
       ui.baseLane,
+      ui.prMode,
+      [...ui.discarding],
       ui.customStages,
       ui.humanGate,
       ui.stagePreview,
@@ -938,26 +1120,43 @@ export function hubView({
       ui.launching,
       ui.modelsSeq,
       settingsView?.settings?.enabledAgents ?? [],
-    ]);
+    ]).concat("\n", selected ? itemDigest(selected) : "");
 
     // Preserve scroll positions and skip unchanged panes so background polls never tear down
-    // open pickers, focus, text selection, or description scroll/resize state.
+    // open pickers, text selection, or description scroll/resize state. A pane that changed is
+    // drawn anew, and its focused control's focus goes to the one drawn in its place.
     if (reposDigest !== ui.reposDigest) {
       ui.reposDigest = reposDigest;
       const repoScroll = dom.repoList.scrollTop;
-      renderReposContent(dom, settingsView);
+      keepFocus(dom.repoList, () => renderReposContent(dom, settingsView));
       dom.repoList.scrollTop = repoScroll;
     }
     if (queueDigest !== ui.queueDigest) {
       ui.queueDigest = queueDigest;
       const queueScroll = dom.queueList.scrollTop;
+      // A card chosen with the keyboard is drawn anew (its selection is in the digest): focus
+      // goes to the new card of the same item, not to the page.
+      const focusedKey = dom.queueList.contains(document.activeElement)
+        ? document.activeElement.closest(".hub-card")?.dataset.key
+        : undefined;
       renderQueueContent(dom, items, selected);
       dom.queueList.scrollTop = queueScroll;
+      if (focusedKey !== undefined) {
+        const card = [...dom.queueList.querySelectorAll(".hub-card")].find(
+          (each) => each.dataset.key === focusedKey,
+        );
+        card?.focus();
+      }
     }
-    if (inspDigest !== ui.inspDigest) {
+    // The ages it shows ("5m ago") move each minute, but redrawn for that alone, a picker
+    // open or a field in use there would close: the ages wait while focus is inside.
+    const inspFocused = dom.inspBody.contains(document.activeElement);
+    const ageMoved = minuteBucket !== ui.inspMinute && !inspFocused;
+    if (inspDigest !== ui.inspDigest || ageMoved) {
       ui.inspDigest = inspDigest;
+      ui.inspMinute = minuteBucket;
       const inspScroll = dom.inspBody.scrollTop;
-      renderInspectorContent(dom, selected, settingsView);
+      keepFocus(dom.inspBody, () => renderInspectorContent(dom, selected, settingsView));
       dom.inspBody.scrollTop = inspScroll;
     }
   }
@@ -965,6 +1164,15 @@ export function hubView({
   function renderReposContent(dom, settingsView) {
     const frag = document.createDocumentFragment();
     const repos = ui.data?.repos ?? [];
+    if (ui.data?.listNotSaved) {
+      frag.append(
+        el(
+          "div",
+          "hub-banner",
+          "A newer Postil wrote this list: changes made to it here last only until this window closes.",
+        ),
+      );
+    }
     if (repos.length > 0) {
       const allSelected = repos.every((r) => r.selected);
       const allRow = el("label", "hub-repo-all");
@@ -973,6 +1181,7 @@ export function hubView({
         ariaLabel: "Toggle all repositories",
         onChange: (checked) => mutateRepo({ action: "selectAll", selected: checked }),
       });
+      cb.dataset.focusKey = "repos:all";
       allRow.append(cb, el("span", "", `All (${repos.length})`));
       frag.append(allRow);
 
@@ -986,8 +1195,10 @@ export function hubView({
           onChange: (checked) =>
             mutateRepo({ action: "select", path: repo.path, selected: checked }),
         });
+        toggle.dataset.focusKey = `repo:${repo.path}`;
         const nameBtn = el("button", "hub-repo-name", repo.name);
         nameBtn.type = "button";
+        nameBtn.dataset.focusKey = `repo-open:${repo.path}`;
         nameBtn.title = `Open ${repo.path} in code workspace`;
         nameBtn.disabled = !repo.exists;
         nameBtn.addEventListener("click", () => openRepo(repo.path));
@@ -1097,12 +1308,21 @@ export function hubView({
       dom.autopilotLabel.textContent = "Autopilot: Off";
       dom.autopilotBtn.title = "Configure proactive Hub & Autopilot rules in Settings";
     } else if (ap.paused) {
-      dom.autopilotLabel.textContent = "Autopilot: Paused";
+      dom.autopilotLabel.textContent =
+        ap.pendingCount > 0
+          ? `Autopilot: Paused · ${ap.pendingCount} waiting`
+          : "Autopilot: Paused";
       dom.autopilotBtn.title = `Click to resume Autopilot (${ap.entries?.length ?? 0} logged actions)`;
     } else {
+      const counts = [
+        ap.activeCount > 0 ? `${ap.activeCount} active` : "",
+        ap.pendingCount > 0 ? `${ap.pendingCount} waiting` : "",
+      ].filter(Boolean);
       dom.autopilotLabel.textContent =
-        ap.activeCount > 0 ? `Autopilot · ${ap.activeCount} active` : "Autopilot: Active";
-      dom.autopilotBtn.title = `Click to pause Autopilot (${ap.entries?.length ?? 0} logged actions)`;
+        counts.length > 0 ? `Autopilot · ${counts.join(", ")}` : "Autopilot: Active";
+      // Active counts every pipeline running in this window, the engineer's own too, as the
+      // limit on running pipelines does.
+      dom.autopilotBtn.title = `Click to pause Autopilot (${ap.entries?.length ?? 0} logged actions). Active counts every pipeline running here, yours too.`;
     }
 
     dom.syncBtn.disabled = syncing || (ui.data?.repos?.length ?? 0) === 0;
@@ -1144,19 +1364,7 @@ export function hubView({
           el("span", "hub-event-title", `${ev.repoName} #${ev.number} · ${ev.title}`),
           el("span", "hub-event-meta", formatAge(ev.timestamp)),
         );
-        row.addEventListener("click", () => {
-          const match = (ui.data?.items ?? []).find(
-            (it) => it.repoPath === ev.repoPath && it.kind === ev.kind && it.number === ev.number,
-          );
-          if (match) {
-            ui.kind = match.kind;
-            ui.priority = "all";
-            ui.query = "";
-            if (ui.dom) ui.dom.searchInput.value = "";
-            selectItem(match);
-          }
-          void markEventsRead(ev.id);
-        });
+        row.addEventListener("click", () => void openEvent(ev));
         list.append(row);
       }
       dom.eventsStrip.replaceChildren(head, list);
@@ -1207,8 +1415,13 @@ export function hubView({
             "div",
             `hub-card tone-${group.tone}${statusClass}${isSelected ? " selected" : ""}`,
           );
-          card.setAttribute("role", "button");
+          // A group named by its title, not a button: it holds buttons of its own (its runs),
+          // which a button's content could not. Focusable, and Enter or Space selects it.
+          card.setAttribute("role", "group");
+          card.setAttribute("aria-label", item.title);
+          if (isSelected) card.setAttribute("aria-current", "true");
           card.tabIndex = 0;
+          card.dataset.key = itemKey(item);
           card.addEventListener("click", () => selectItem(item));
           card.addEventListener("keydown", (event) => {
             if (event.target !== card) return;
@@ -1395,9 +1608,9 @@ export function hubView({
     metaLine.append(prioBadge, repoTag, kindTag);
     const age = formatAge(item.updatedAt);
     if (age) metaLine.append(el("span", "hub-insp-age", age));
-    if (item.url) {
+    if (webUrl(item.url)) {
       const ghLink = el("a", "md-link", "Open on GitHub ↗");
-      ghLink.href = item.url;
+      ghLink.href = webUrl(item.url);
       ghLink.rel = "noopener noreferrer";
       ghLink.style.marginLeft = "auto";
       metaLine.append(ghLink);
@@ -1409,6 +1622,7 @@ export function hubView({
     evalHead.append(el("div", "hub-subhead", "Priority & Evaluation"));
     const evalBtn = el("button", "button hub-icon-btn hub-eval-refresh");
     evalBtn.type = "button";
+    evalBtn.dataset.focusKey = "evaluate";
     evalBtn.disabled = ui.evaluating || activePipe;
     evalBtn.title = activePipe
       ? `Locked while ${pipe.id} is in progress`
@@ -1445,16 +1659,7 @@ export function hubView({
           item.checks?.length ? `CI Checks (${item.checks.length})` : "Pull Request Readiness",
         ),
       );
-      const failingChecks = (item.checks ?? []).filter((chk) => {
-        const upper = (chk.conclusion || chk.status || "").toUpperCase();
-        return (
-          upper === "FAILURE" ||
-          upper === "ERROR" ||
-          upper === "TIMED_OUT" ||
-          upper === "CANCELLED" ||
-          upper === "STARTUP_FAILURE"
-        );
-      });
+      const failingChecks = (item.checks ?? []).filter(isFailingCheck);
       const quickBar = el("div", "runs-thread-actions");
       if (failingChecks.length > 0 && !activePipe) {
         const fixCiBtn = el("button", "button primary", "Fix Failing CI with Agent");
@@ -1462,16 +1667,10 @@ export function hubView({
         fixCiBtn.disabled = ui.launching;
         fixCiBtn.addEventListener("click", () => {
           ui.prMode = "fix";
-          const summary = failingChecks
-            .map(
-              (c) =>
-                `- ${c.workflowName ? `${c.workflowName} / ` : ""}${c.name}: ${c.conclusion || c.status}`,
-            )
-            .join("\n");
           void startSelected(
             item,
             "easy",
-            `Fix the failing CI checks on PR #${item.number}:\n${summary}\n\nVerify locally with tests/lints so the PR is ready to merge.`,
+            `Fix the failing CI checks on PR #${item.number}, and verify locally with tests and lints so the PR is ready to merge.`,
           );
         });
         quickBar.append(fixCiBtn);
@@ -1488,25 +1687,15 @@ export function hubView({
         const ciList = el("div", "runs-findings-list");
         for (const chk of item.checks) {
           const stateText = chk.conclusion || chk.status || "PENDING";
-          const upper = stateText.toUpperCase();
-          const chkTone =
-            upper === "FAILURE" ||
-            upper === "ERROR" ||
-            upper === "TIMED_OUT" ||
-            upper === "CANCELLED" ||
-            upper === "STARTUP_FAILURE"
-              ? "failed"
-              : upper === "SUCCESS" || upper === "NEUTRAL" || upper === "SKIPPED"
-                ? "done"
-                : "working";
+          const chkTone = checkTone(chk);
           const row = el("div", "hub-mem-hit");
           row.append(
             el("span", `run-entry-status tone-${chkTone}`, stateText.toLowerCase()),
             el("span", "", chk.workflowName ? `${chk.workflowName} / ${chk.name}` : chk.name),
           );
-          if (chk.detailsUrl) {
+          if (webUrl(chk.detailsUrl)) {
             const link = el("a", "md-link", "Log ↗");
-            link.href = chk.detailsUrl;
+            link.href = webUrl(chk.detailsUrl);
             link.rel = "noopener noreferrer";
             link.style.marginLeft = "auto";
             row.append(link);
@@ -1551,14 +1740,7 @@ export function hubView({
       const desc = el("div", "hub-insp-section");
       const descHead = el("div", "hub-roster-head");
       descHead.append(el("div", "hub-subhead", "Description"));
-      const descMetaParts = [];
-      if (item.author) descMetaParts.push(`@${item.author}`);
-      if (item.commentsCount > 0) {
-        descMetaParts.push(`${item.commentsCount} comment${item.commentsCount === 1 ? "" : "s"}`);
-      }
-      if (descMetaParts.length) {
-        descHead.append(el("span", "hub-desc-meta", descMetaParts.join(" · ")));
-      }
+      if (item.author) descHead.append(el("span", "hub-desc-meta", `@${item.author}`));
       const descBody = el("div", "hub-insp-desc hub-prose");
       fillMarkdown(descBody, item.body.trim().slice(0, 12000));
       desc.append(descHead, descBody);
@@ -1575,10 +1757,29 @@ export function hubView({
         el("span", `hub-lane-chip lane-${pipe.lane}`, `${laneLabel(pipe.lane)} Lane`),
       );
       if (pipe.status === "awaitingGate") {
+        const discardKey = `${item.repoPath}\n${pipe.id}`;
         const discardBtn = el("button", "button hub-roster-reset", "Discard Gate");
         discardBtn.type = "button";
+        discardBtn.disabled = ui.discarding.has(discardKey);
         discardBtn.title = `Stop ${pipe.id} and unlock launching a new run`;
-        discardBtn.addEventListener("click", () => void discardGate(item, pipe));
+        actOnSecondClick(discardBtn, {
+          arm: () => {
+            discardBtn.textContent = "Confirm Discard";
+          },
+          disarm: () => {
+            discardBtn.textContent = "Discard Gate";
+          },
+          act: () => {
+            // Drawn off (its key is in the redraw check) until the request settles: a redraw
+            // meanwhile draws it off too, and one after a failure draws it on.
+            ui.discarding.add(discardKey);
+            render();
+            void discardGate(item, pipe).then((ok) => {
+              ui.discarding.delete(discardKey);
+              if (!ok) render();
+            });
+          },
+        });
         activeHeadRight.append(discardBtn);
       }
       activeHead.append(activeHeadRight);
@@ -1678,9 +1879,9 @@ export function hubView({
             : `${laneLabel(pipe.lane)} Lane · Completed — Ready to Submit Review`;
         }
         lastText.append(el("span", "hub-last-run-id", pipe.id), el("span", "", summaryText));
-        if (pr?.url) {
+        if (webUrl(pr?.url)) {
           const prLink = el("a", "md-link", `${prNum ? `PR #${prNum}` : "PR"} ↗`);
-          prLink.href = pr.url;
+          prLink.href = webUrl(pr.url);
           prLink.rel = "noopener noreferrer";
           lastText.append(prLink);
         }
@@ -1723,6 +1924,8 @@ export function hubView({
           const active = (ui.prMode ?? "review") === m.id;
           const opt = el("button", `hub-lane-opt${active ? " active" : ""}`, m.label);
           opt.type = "button";
+          opt.dataset.focusKey = `pr-mode:${m.id}`;
+          opt.setAttribute("aria-pressed", String(active));
           opt.addEventListener("click", () => {
             if (ui.prMode === m.id) return;
             ui.prMode = m.id;
@@ -1747,6 +1950,7 @@ export function hubView({
         const rec = item.recommendedLane === candidate;
         const opt = el("button", `hub-lane-opt lane-${candidate}${active ? " active" : ""}`);
         opt.type = "button";
+        opt.dataset.focusKey = `lane:${candidate}`;
         opt.addEventListener("click", () => {
           if (candidate === "custom") {
             if (!ui.customStages && ui.stagePreview?.stages) {
@@ -1804,6 +2008,7 @@ export function hubView({
         if (lane === "custom") {
           const resetBtn = el("button", "button hub-roster-reset", "Reset");
           resetBtn.type = "button";
+          resetBtn.dataset.focusKey = "roster-reset";
           resetBtn.title = `Reset to ${laneLabel(ui.baseLane ?? item.recommendedLane)} Lane defaults`;
           resetBtn.addEventListener("click", () => {
             ui.chosenLane = ui.baseLane ?? item.recommendedLane;
@@ -1965,7 +2170,7 @@ export function hubView({
       return repos.find((r) => r.exists)?.path ?? null;
     },
     refresh: () => {
-      if (ui.shown) void load();
+      if (ui.shown) void refreshInBackground();
     },
     syncBadge,
     renderMemory: () => {

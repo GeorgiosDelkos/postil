@@ -5,10 +5,14 @@
 //!
 //! Each open project has one thread, `index-definitions`, that reads the files and owns what it
 //! learned of each: its stat data and its definitions. A pass lists the files, reparses only
-//! those whose size or modification time changed, and publishes a new [`Index`] when anything
-//! did. The index is immutable once published, behind an `Arc`, so a lookup holds the lock
-//! only to clone that `Arc` and never waits on a pass. The request thread (`page-requests`)
-//! only looks up; it never reads or parses a file for this.
+//! those whose size or modification time changed, and changes the [`Index`] when anything did:
+//! built whole after the first pass, and after that changed in place, under the write lock of
+//! the `RwLock` it is behind, by the files that changed ([`Index::apply_delta`]), with every
+//! file's old definitions removed in one scan of each name's list. A lookup takes the read
+//! lock, so it waits only while a pass applies its changes, never while it reads or parses. A
+//! pass of eight or more files to parse shares them among up to eight scoped threads, largest
+//! first, each with its own parser. A page worker (`page-worker-N`) only looks up; it never
+//! reads or parses a file for this.
 //!
 //! # Invariants
 //!
@@ -23,7 +27,7 @@
 //! - Once `closed` is set, it stays set, and the thread ends at its next look at the state:
 //!   between two files, or while it waits.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::Read;
@@ -294,8 +298,8 @@ impl DefinitionKind {
     }
 }
 
-/// Every definition of the project, by name. Built whole after a pass that changed anything,
-/// then only read.
+/// Every definition of the project, by name. Built whole after the first pass, then changed
+/// in place by each pass that changed anything ([`Index::apply_delta`]).
 #[derive(Debug, Default)]
 struct Index {
     by_name: HashMap<Arc<str>, Vec<StoredDefinition>>,
@@ -331,13 +335,31 @@ impl Index {
     }
 
     fn apply_delta(&mut self, delta: &PassDelta) {
-        for (path, old_symbols) in &delta.removed {
-            self.remove_file(path, old_symbols);
+        // Every file's old definitions go in one scan of each name's list, not one scan a
+        // file: a branch switch that changes 25,000 files defining `new` would otherwise
+        // compare 25,000 paths 25,000 times, with every lookup waiting on the lock.
+        let old = delta
+            .removed
+            .iter()
+            .map(|(path, old)| (path, old))
+            .chain(delta.updated.iter().map(|(path, old, _)| (path, old)))
+            .filter(|(_, old)| !old.is_empty());
+        let mut gone: HashSet<&str> = HashSet::new();
+        let mut names: HashSet<&Arc<str>> = HashSet::new();
+        for (path, old_symbols) in old {
+            gone.insert(path.as_ref());
+            names.extend(old_symbols.iter().map(|symbol| &symbol.name));
         }
-        for (path, old_symbols, new_symbols) in &delta.updated {
-            if !old_symbols.is_empty() {
-                self.remove_file(path, old_symbols);
+        for name in names {
+            let empty = self.by_name.get_mut(name).is_some_and(|list| {
+                list.retain(|def| !gone.contains(def.path.as_ref()));
+                list.is_empty()
+            });
+            if empty {
+                self.by_name.remove(name);
             }
+        }
+        for (path, _, new_symbols) in &delta.updated {
             for symbol in new_symbols {
                 let def = StoredDefinition {
                     path: Arc::clone(path),
@@ -349,20 +371,6 @@ impl Index {
                 } else {
                     self.by_name.insert(Arc::clone(&symbol.name), vec![def]);
                 }
-            }
-        }
-    }
-
-    fn remove_file(&mut self, path: &str, old_symbols: &[FileSymbol]) {
-        for symbol in old_symbols {
-            let empty = if let Some(list) = self.by_name.get_mut(&symbol.name) {
-                list.retain(|def| def.path.as_ref() != path);
-                list.is_empty()
-            } else {
-                false
-            };
-            if empty {
-                self.by_name.remove(&symbol.name);
             }
         }
     }
@@ -1006,6 +1014,60 @@ mod tests {
         definitions.refresh();
         definitions.wait();
         assert_eq!(places(&definitions, "kept", "").1, 0);
+        definitions.close();
+    }
+
+    /// A refresh of eight or more changed files parses them on several threads, and each
+    /// one's old definitions go while every unchanged file's stay: a branch switch.
+    #[test]
+    fn a_refresh_of_many_changed_files_parses_them_in_parallel_and_keeps_the_rest() {
+        let files: Vec<(String, String)> = (0..12)
+            .map(|n| {
+                (
+                    format!("m{n}.rs"),
+                    format!("fn new() {{}}\nfn old{n}() {{}}\n"),
+                )
+            })
+            .chain(std::iter::once((
+                "kept.rs".to_owned(),
+                "fn new() {}\n".to_owned(),
+            )))
+            .collect();
+        let named: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str()))
+            .collect();
+        let (dir, repo) = repo_with("definitions-many", &named);
+        let definitions = Definitions::new(repo);
+        definitions.wait();
+        assert_eq!(places(&definitions, "new", "").1, 13);
+
+        // Ten rewritten (different sizes, so their stamps change), one deleted.
+        for n in 0..10 {
+            write(
+                dir.path(),
+                &format!("m{n}.rs"),
+                &format!("\n\nfn renamed{n}() {{}}\n"),
+            );
+        }
+        fs::remove_file(dir.path().join("m10.rs")).unwrap();
+        definitions.refresh();
+        definitions.wait();
+
+        assert_eq!(
+            places(&definitions, "new", "").1,
+            2,
+            "m11.rs and kept.rs, which did not change"
+        );
+        for n in 0..10 {
+            assert_eq!(places(&definitions, &format!("old{n}"), "").1, 0, "old{n}");
+            assert_eq!(
+                places(&definitions, &format!("renamed{n}"), "").0,
+                [format!("m{n}.rs:3 Function")]
+            );
+        }
+        assert_eq!(places(&definitions, "old10", "").1, 0);
+        assert_eq!(places(&definitions, "old11", "").1, 1);
         definitions.close();
     }
 

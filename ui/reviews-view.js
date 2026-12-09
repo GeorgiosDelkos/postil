@@ -6,7 +6,19 @@
 // caret position, inline note edits, PR review drafts, or scroll offsets.
 
 import { fillMarkdown } from "./dialog-parts.js";
-import { actOnSecondClick, agentLogoIcon, el, postilCheckbox, statusIcon, uiIcon } from "./dom.js";
+import {
+  actOnSecondClick,
+  agentLogoIcon,
+  el,
+  focusUnlessTyping,
+  isComposing,
+  keepFocus,
+  postilCheckbox,
+  showToast,
+  statusIcon,
+  uiIcon,
+  webUrl,
+} from "./dom.js";
 import { laneLabel } from "./hub.js";
 import { fullPlace } from "./note-place.js";
 import { BIG_STEP, STEP } from "./panes.js";
@@ -17,9 +29,14 @@ import {
   collectReviewRuns,
   collectReviewSummary,
   dragReviewsPane,
+  draftsLeftAfterPost,
   filterReviews,
   fitReviewsPanes,
+  movedSinceReview,
+  draftsLeftOut,
+  pruneStale,
   resetReviewsPane,
+  shownCommit,
   stepReviewsPane,
 } from "./reviews-overview.js";
 import { isAsk, isResolved, statusLine, statusWord, waitsToSend } from "./run.js";
@@ -118,6 +135,9 @@ export function reviewsView({
     prDrafts: new Map(),
     prSubmitting: new Set(),
     prErrors: new Map(),
+    // Pipelines whose review was posted but not recorded by the server: posting again would
+    // post it twice, so Post stays off for them until the page reloads.
+    prPostedUnrecorded: new Set(),
     // Loaded PR diff + manual draft comments keyed by PR number
     prDiffs: new Map(),
   };
@@ -225,9 +245,16 @@ export function reviewsView({
         saveReviewsLayout(ui.layout);
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        window.removeEventListener("blur", onUp);
       };
       window.addEventListener("pointermove", onMove);
+      // A drag also ends when the system takes the pointer or the window loses focus
+      // (Cmd-Tab mid-drag), where no pointerup comes: otherwise the listeners and the
+      // "resizing" state would stay, and the divider follow the mouse.
       window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+      window.addEventListener("blur", onUp);
     });
     divider.addEventListener("dblclick", () => {
       ui.layout = resetReviewsPane();
@@ -334,10 +361,47 @@ export function reviewsView({
     return null;
   }
 
+  // An edit held for a note since deleted (from the tray, or by a run) goes with it: no
+  // editor can show it again, and as a draft it would hold every quit.
+  function dropEditOfGoneNote() {
+    if (ui.editing && !state.notes.some((note) => note.id === ui.editing.noteId)) {
+      ui.editing = null;
+    }
+  }
+
+  // What holds a draft a quit or a project switch would lose, as `{ kind, id }` to select:
+  // a note's changed edit, a review's summary or a finding being edited, or a diff comment
+  // being written. A review no longer listed (discarded, or pruned) holds none: it cannot be
+  // shown, nor posted.
+  function draftHolder() {
+    dropEditOfGoneNote();
+    // A review being posted: leaving now would cancel the request, and its sent diff comments
+    // would stay saved, to be posted again.
+    const posting = ui.prSubmitting.values().next();
+    if (!posting.done) return { kind: "pr", id: posting.value };
+    // An editor opened and left as the note was is no draft.
+    const edit = ui.editing;
+    if (edit?.text?.trim() && edit.text !== edit.original) return { kind: "note", id: edit.noteId };
+    const listed = new Set(collectPrPipelines(pipelineGate.pipelines()).map((p) => p.id));
+    for (const [id, draft] of ui.prDrafts) {
+      if (!listed.has(id)) continue;
+      if (draft.summary?.trim() || draft.editingFinding !== null) return { kind: "pr", id };
+    }
+    for (const [number, diff] of ui.prDiffs) {
+      const composer = diff.composer;
+      if (composer?.text?.trim() && listed.has(composer.pipeline)) {
+        return { kind: "pr", id: composer.pipeline, diffOf: number };
+      }
+    }
+    return null;
+  }
+
   function render() {
     if (!ui.shown) return;
+    dropEditOfGoneNote();
     ensureShell();
     const data = gatherData();
+    forgetGonePrs(data.prPipelines);
     const filtered = filterReviews({
       notes: data.notes,
       statusOf: data.statusOf,
@@ -349,12 +413,33 @@ export function reviewsView({
     });
     ui.selected = resolveSelection(filtered, data);
 
-    renderListPane(data, filtered);
-    renderDetailPane(data);
+    // A card drawn again keeps the focus it had (Enter on it redraws the list).
+    keepFocus(viewEl, () => renderListPane(data, filtered));
+    keepFocus(viewEl, () => renderDetailPane(data));
+  }
+
+  /** Lets go of what was kept for pull request reviews no longer listed. */
+  function forgetGonePrs(prPipelines) {
+    const ids = new Set(prPipelines.map((p) => p.id));
+    const numbers = new Set(prPipelines.map((p) => p.number));
+    pruneStale(ui.prDrafts, ids, (draft) => Boolean(draft.summary?.trim()));
+    const loading = (diff) => [...diff.views.values()].some((view) => view.loading);
+    pruneStale(
+      ui.prDiffs,
+      numbers,
+      (diff) => loading(diff) || Boolean(diff.composer?.text?.trim()),
+    );
+    for (const diff of ui.prDiffs.values()) {
+      pruneStale(diff.views, ids, (view) => view.loading);
+    }
+    pruneStale(ui.prErrors, ids);
   }
 
   function selectItem(kind, id) {
-    if (ui.editing && (kind !== "note" || ui.editing.noteId !== id)) {
+    // An edit left as the note was goes; a changed one is kept for when its note is shown
+    // again, and holds a quit meanwhile (`hasDraft`, `revealDraft`).
+    const edit = ui.editing;
+    if (edit && edit.text === edit.original && (kind !== "note" || edit.noteId !== id)) {
       ui.editing = null;
     }
     ui.selected = { kind, id };
@@ -514,6 +599,7 @@ export function reviewsView({
     const selected = ui.selected?.kind === "pr" && ui.selected.id === pr.id;
     const card = el("button", `runs-card${selected ? " selected" : ""}`);
     card.type = "button";
+    card.dataset.focusKey = `card:pr:${pr.id}`;
     const top = el("div", "runs-card-top");
     const left = el("span", "runs-card-id-group");
     left.append(
@@ -539,6 +625,7 @@ export function reviewsView({
     const selected = ui.selected?.kind === "agent" && ui.selected.id === item.id;
     const card = el("button", `runs-card${selected ? " selected" : ""}`);
     card.type = "button";
+    card.dataset.focusKey = `card:agent:${item.id}`;
     const top = el("div", "runs-card-top");
     const left = el("span", "runs-card-id-group");
     left.append(
@@ -578,6 +665,7 @@ export function reviewsView({
     const row = el("div", `reviews-note-row${selected ? " selected" : ""}`);
     const btn = el("button", `runs-card reviews-note-card${selected ? " selected" : ""}`);
     btn.type = "button";
+    btn.dataset.focusKey = `card:note:${note.id}`;
     const top = el("div", "runs-card-top");
     const left = el("span", "runs-card-id-group");
     const said = card.outdated ? `${card.status.label} · outdated` : card.status.label;
@@ -735,7 +823,15 @@ export function reviewsView({
       const editBtn = el("button", "button", "Edit");
       editBtn.type = "button";
       editBtn.addEventListener("click", () => {
-        ui.editing = { noteId: note.id, text: note.body, saving: false };
+        // One edit at a time: a changed one of another note is saved or cancelled first.
+        dropEditOfGoneNote();
+        const other = ui.editing;
+        if (other && other.noteId !== note.id && other.text !== other.original) {
+          showToast(`Save or cancel your edit of ${other.noteId} first.`);
+          selectItem("note", other.noteId);
+          return;
+        }
+        ui.editing = { noteId: note.id, text: note.body, original: note.body, saving: false };
         ui.detailDigest = null;
         render();
       });
@@ -744,9 +840,15 @@ export function reviewsView({
       if (isAsk(note)) {
         const makeBtn = el("button", "button", "Make Change Note");
         makeBtn.type = "button";
+        // One note per click: a second click while the first is on its way is not another.
         makeBtn.addEventListener("click", async () => {
-          const problem = await makeNoteFromAsk(note);
-          if (problem) onError(problem);
+          makeBtn.disabled = true;
+          try {
+            const problem = await makeNoteFromAsk(note);
+            if (problem) onError(problem);
+          } finally {
+            makeBtn.disabled = false;
+          }
         });
         bodyBtns.append(makeBtn);
       }
@@ -778,6 +880,7 @@ export function reviewsView({
     if (isEditing) {
       const editor = el("div", "reviews-note-editor");
       const textarea = el("textarea", "field");
+      textarea.dataset.focusKey = `note-edit:${note.id}`;
       textarea.rows = 4;
       textarea.value = ui.editing.text;
       textarea.disabled = ui.editing.saving;
@@ -791,18 +894,29 @@ export function reviewsView({
         ui.detailDigest = null;
         render();
         const saved = await editNote(note, nextBody);
-        if (saved) ui.editing = null;
-        else if (ui.editing) ui.editing.saving = false;
+        // Only this note's edit: another may have been opened while the save was on its way.
+        if (ui.editing?.noteId === note.id) {
+          if (saved) ui.editing = null;
+          else ui.editing.saving = false;
+        }
         ui.detailDigest = null;
         render();
       };
       textarea.addEventListener("keydown", (event) => {
+        // A key that ends an input method's composition is the method's, not a command.
+        if (isComposing(event)) return;
         if (event.key === "Enter" && event.metaKey) {
           event.preventDefault();
           void saveEdit();
         } else if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
+          // A changed text is kept: Escape is too easy a key to lose it by (Cancel drops it).
+          const edit = ui.editing;
+          if (edit.text.trim() && edit.text !== edit.original) {
+            showToast("Save or cancel your edit of this note.");
+            return;
+          }
           ui.editing = null;
           ui.detailDigest = null;
           render();
@@ -824,7 +938,7 @@ export function reviewsView({
       editActions.append(cancelBtn, saveBtn);
       editor.append(textarea, editActions);
       bodySec.append(editor);
-      queueMicrotask(() => textarea.focus());
+      queueMicrotask(() => focusUnlessTyping(textarea));
     } else {
       bodySec.append(el("div", "reviews-note-body-card", note.body));
     }
@@ -1040,24 +1154,45 @@ export function reviewsView({
     detailBody.replaceChildren(...sections);
   }
 
+  // A pull request's manual diff comments, saved by its number (`api/pr/draft-comments`), and
+  // the one being written; each review's diff is kept apart, in `views` by the review's id
+  // (`diffViewOf`), as two reviews of one pull request may have read different diffs.
   function prDiffStateFor(number) {
     let st = ui.prDiffs.get(number);
     if (!st) {
       st = {
-        open: false,
-        loading: false,
-        error: null,
-        detail: null,
+        views: new Map(),
         draftComments: [],
-        composer: null, // `{ path, line, side, text }`
+        // Whether `draftComments` holds the saved ones: the detail makes this state before
+        // the diff is ever opened, and the post must not take its empty list for them.
+        draftsLoaded: false,
+        // `{ pipeline, path, line, side, text }`: shown only on that review's diff.
+        composer: null,
+        // The last save of `draftComments` asked (`persistPrDraftComments`): the next waits.
+        saving: Promise.resolve(),
       };
       ui.prDiffs.set(number, st);
     }
     return st;
   }
 
-  async function togglePrDiff(number) {
-    const st = prDiffStateFor(number);
+  // Review `id`'s diff in `st`: whether it is open, and its read.
+  function diffViewOf(st, id) {
+    let view = st.views.get(id);
+    if (!view) {
+      view = { open: false, loading: false, error: null, detail: null };
+      st.views.set(id, view);
+    }
+    return view;
+  }
+
+  // The diff of `pr`, review `pr.id` of pull request `pr.number`: the one that review read,
+  // which its comments are posted against, though the pull request moved on since
+  // (`reviewedOid`, src/site.rs `pr_diff_detail`). One read for another review of the same
+  // pull request is read again.
+  async function togglePrDiff(pr) {
+    const { number } = pr;
+    const st = diffViewOf(prDiffStateFor(number), pr.id);
     if (st.open) {
       st.open = false;
       ui.detailDigest = null;
@@ -1071,15 +1206,24 @@ export function reviewsView({
       ui.detailDigest = null;
       render();
       try {
+        const query = `number=${encodeURIComponent(number)}&pipeline=${encodeURIComponent(pr.id)}`;
+        // The saved comments are read once for the pull request, whichever of its reviews
+        // opens first: read again, they would replace those added since, or sent and not yet
+        // cleared (a second review of it shares them).
+        const drafts = prDiffStateFor(number);
         const [diffRes, draftRes] = await Promise.all([
-          fetch(`api/pr/diff?number=${encodeURIComponent(number)}`),
-          fetch(`api/pr/draft-comments?number=${encodeURIComponent(number)}`),
+          fetch(`api/pr/diff?${query}`),
+          drafts.draftsLoaded
+            ? null
+            : fetch(`api/pr/draft-comments?number=${encodeURIComponent(number)}`),
         ]);
         if (!diffRes.ok) throw new Error(await diffRes.text());
+        // Not read, the saved comments would be replaced by the next one added.
+        const saved = draftRes ? await savedDraftComments(draftRes) : null;
         st.detail = await diffRes.json();
-        if (draftRes.ok) {
-          const saved = await draftRes.json();
-          st.draftComments = Array.isArray(saved) ? saved : [];
+        if (saved && !drafts.draftsLoaded) {
+          drafts.draftComments = saved;
+          drafts.draftsLoaded = true;
         }
       } catch (error) {
         st.error = String(error?.message ?? error);
@@ -1094,18 +1238,67 @@ export function reviewsView({
     }
   }
 
-  async function persistPrDraftComments(number, comments) {
+  /** The saved diff comments `response` holds, or an error saying they could not be read. */
+  async function savedDraftComments(response) {
+    if (!response.ok) {
+      const why = (await response.text()) || `HTTP ${response.status}`;
+      throw new Error(`The saved diff comments could not be read: ${why}`);
+    }
+    const saved = await response.json();
+    return Array.isArray(saved) ? saved : [];
+  }
+
+  /**
+   * After a review of `number` was posted: its summary cleared, and the diff comments it sent
+   * taken from the drafts. Any added while it was posted stay.
+   */
+  function clearPosted(draft, number, sent) {
+    draft.summary = "";
+    const diffState = ui.prDiffs.get(number);
+    if (!diffState || sent.length === 0) return;
+    // Saved in turn behind any save still on its way, which could otherwise land after and
+    // write the posted comments back, to be posted again.
+    void persistPrDraftComments(number, draftsLeftAfterPost(diffState.draftComments, sent));
+  }
+
+  /**
+   * Whether the diff comment being written in `diffState` has text, which Escape or opening
+   * another line's box would lose: the engineer is told to add or cancel it instead.
+   */
+  function holdsComment(diffState) {
+    if (!diffState.composer?.text?.trim()) return false;
+    showToast("Add or cancel the comment you are writing first.");
+    return true;
+  }
+
+  function persistPrDraftComments(number, comments) {
     const st = prDiffStateFor(number);
     st.draftComments = comments;
     ui.detailDigest = null;
     render();
+    // One save at a time, each of the comments as they are when it is sent: two quick changes
+    // saved at once could land in either order, and the older list be kept.
+    st.saving = st.saving.then(() => saveDraftComments(number, st));
+    return st.saving;
+  }
+
+  async function saveDraftComments(number, st) {
+    // The comments stay in memory either way, and Submit sends them; what a failed save
+    // loses is the draft across a restart, so the engineer hears of it.
+    // None left: the file goes, so none of the comments a post sent comes back with it.
     try {
-      await fetch("api/pr/draft-comments", {
-        method: "POST",
-        body: JSON.stringify({ number, comments }),
-      });
-    } catch {
-      // Best-effort persistence; comments stay in memory.
+      const response =
+        st.draftComments.length > 0
+          ? await fetch("api/pr/draft-comments", {
+              method: "POST",
+              body: JSON.stringify({ number, comments: st.draftComments }),
+            })
+          : await fetch(`api/pr/draft-comments?number=${encodeURIComponent(number)}`, {
+              method: "DELETE",
+            });
+      if (!response.ok) throw new Error((await response.text()) || `HTTP ${response.status}`);
+    } catch (error) {
+      showToast(`The draft comments on PR #${number} were not saved: ${error?.message ?? error}`);
     }
   }
 
@@ -1150,13 +1343,24 @@ export function reviewsView({
   }
 
   async function submitPrReview(pr) {
-    if (ui.prSubmitting.has(pr.id)) return;
+    if (ui.prSubmitting.has(pr.id) || ui.prPostedUnrecorded.has(pr.id)) return;
     const draft = prDraftFor(pr);
     ui.prSubmitting.add(pr.id);
     ui.prErrors.delete(pr.id);
     ui.detailDigest = null;
     render();
+    try {
+      await postPrReview(pr, draft);
+    } catch (error) {
+      ui.prErrors.set(pr.id, String(error?.message ?? error));
+    } finally {
+      ui.prSubmitting.delete(pr.id);
+      ui.detailDigest = null;
+      render();
+    }
+  }
 
+  async function postPrReview(pr, draft) {
     const comments = [];
     const generalFindings = [];
     for (const finding of pr.findings ?? []) {
@@ -1171,30 +1375,25 @@ export function reviewsView({
         generalFindings.push(`- **${finding.id}**: ${body}`);
       }
     }
-    let diffState = ui.prDiffs.get(pr.number);
-    if (!diffState) {
-      // Load any persisted manual PR diff comments from disk so they are included even when
-      // submitting without opening the PR Diff section first.
-      try {
-        const res = await fetch(`api/pr/draft-comments?number=${encodeURIComponent(pr.number)}`);
-        if (res.ok) {
-          const saved = await res.json();
-          if (Array.isArray(saved) && saved.length > 0) {
-            diffState = prDiffStateFor(pr.number);
-            diffState.draftComments = saved;
-          }
-        }
-      } catch {
-        // Ignore; proceed with in-memory comments.
+    const diffState = prDiffStateFor(pr.number);
+    if (!diffState.draftsLoaded) {
+      // The saved manual diff comments go with the review though the diff was never opened.
+      // Not read, the review is not posted: it would go without them.
+      const res = await fetch(`api/pr/draft-comments?number=${encodeURIComponent(pr.number)}`);
+      const saved = await savedDraftComments(res);
+      // The diff, opened meanwhile, may have read them first and had one added since: that
+      // list is the newer one.
+      if (!diffState.draftsLoaded) {
+        diffState.draftComments = saved;
+        diffState.draftsLoaded = true;
       }
     }
-    for (const c of diffState?.draftComments ?? []) {
-      comments.push({
-        path: c.path,
-        line: c.line,
-        side: c.side || "RIGHT",
-        body: c.body,
-      });
+    // Each with the commit it was written on: the server puts one written on another commit
+    // than the review's in its body (src/github.rs, `partition_comments`).
+    const sent = [...diffState.draftComments];
+    const firstDraft = comments.length;
+    for (const { path, line, side, body, commit } of sent) {
+      comments.push({ path, line, side: side || "RIGHT", body, ...(commit ? { commit } : {}) });
     }
     for (const note of eligibleNotes()) {
       if (!draft.included.has(note.id)) continue;
@@ -1206,60 +1405,71 @@ export function reviewsView({
       finalBody = finalBody ? `${finalBody}\n\n${section}` : section;
     }
 
-    try {
-      const response = await fetch("api/pr/submit-review", {
-        method: "POST",
-        body: JSON.stringify({
-          pipeline: pr.id,
-          number: pr.number,
-          verdict: draft.verdict,
-          body: finalBody,
-          comments,
-        }),
-      });
-      if (!response.ok) throw new Error(await response.text());
-      const outcome = await response.json().catch(() => null);
-      draft.summary = "";
-      if (diffState?.draftComments?.length) {
-        diffState.draftComments = [];
-        void fetch(`api/pr/draft-comments?number=${encodeURIComponent(pr.number)}`, {
-          method: "DELETE",
-        }).catch(() => {});
-      }
-      const inlineCount = outcome?.inlinePosted ?? comments.length;
-      const foldedCount = outcome?.foldedIntoBody ?? 0;
-      const detail =
-        foldedCount > 0
-          ? `${inlineCount} inline, ${foldedCount} folded into body`
-          : `${inlineCount} inline comments`;
-      onPrSubmitted(`Submitted review to PR #${pr.number} (${detail}).`);
-    } catch (error) {
-      ui.prErrors.set(pr.id, String(error?.message ?? error));
-    } finally {
-      ui.prSubmitting.delete(pr.id);
-      ui.detailDigest = null;
-      render();
+    const response = await fetch("api/pr/submit-review", {
+      method: "POST",
+      body: JSON.stringify({
+        pipeline: pr.id,
+        number: pr.number,
+        verdict: draft.verdict,
+        body: finalBody,
+        comments,
+        // The posting this page showed: one made since, in another window, is refused.
+        lastSubmittedAt: pr.prReviewSubmitted?.submittedAt ?? null,
+      }),
+    });
+    if (!response.ok) {
+      const message = await response.text();
+      throw new Error(message || `HTTP ${response.status}`);
     }
+    const outcome = await response.json().catch(() => null);
+    // A draft the body had no room for was posted nowhere: it stays a draft.
+    const kept = draftsLeftOut(sent, firstDraft, outcome?.leftOut);
+    clearPosted(
+      draft,
+      pr.number,
+      sent.filter((comment) => !kept.includes(comment)),
+    );
+    if (outcome?.notRecorded) {
+      // On GitHub already, though its pipeline does not say so: posting again would post it
+      // twice.
+      ui.prPostedUnrecorded.add(pr.id);
+      throw new Error(outcome.notRecorded);
+    }
+    const inlineCount = outcome?.inlinePosted ?? comments.length;
+    const foldedCount = outcome?.foldedIntoBody ?? 0;
+    const detail =
+      foldedCount > 0
+        ? `${inlineCount} inline, ${foldedCount} folded into body`
+        : `${inlineCount} inline comments`;
+    const leftOut = outcome?.leftOut?.length ?? 0;
+    const unposted =
+      leftOut > 0
+        ? ` ${leftOut} did not fit in its body${kept.length > 0 ? `; ${kept.length} kept as drafts` : ""}.`
+        : "";
+    onPrSubmitted(`Submitted review to PR #${pr.number} (${detail}).${unposted}`);
   }
 
   function renderPrDiffSection(pr, diffState) {
+    const view = diffViewOf(diffState, pr.id);
     const sec = el("section", "runs-detail-section");
     const head = el("div", "hub-roster-head");
     head.append(el("div", "hub-subhead", `PR #${pr.number} Diff`));
-    if (diffState.detail?.baseRef && diffState.detail?.headRef) {
-      head.append(el("span", "meta", `${diffState.detail.headRef} → ${diffState.detail.baseRef}`));
+    if (view.detail?.baseRef && view.detail?.headRef) {
+      head.append(el("span", "meta", `${view.detail.headRef} → ${view.detail.baseRef}`));
     }
     sec.append(head);
 
-    if (diffState.loading) {
+    if (view.loading) {
       sec.append(el("p", "hub-insp-hint", "Loading PR diff from GitHub…"));
       return sec;
     }
-    if (diffState.error) {
-      sec.append(el("div", "hub-banner", `Could not load PR diff: ${diffState.error}`));
+    if (view.error) {
+      sec.append(el("div", "hub-banner", `Could not load PR diff: ${view.error}`));
       return sec;
     }
-    const files = parsePatch(diffState.detail?.diff ?? "");
+    const moved = movedSinceReview(view.detail);
+    if (moved) sec.append(el("p", "hub-insp-hint", moved));
+    const files = parsePatch(view.detail?.diff ?? "");
     if (files.length === 0) {
       sec.append(el("p", "hub-insp-hint", "No changed files in this PR diff."));
       return sec;
@@ -1299,7 +1509,9 @@ export function reviewsView({
                   btn.type = "button";
                   btn.title = `Add PR comment on ${file.path}:${line.old} (LEFT)`;
                   btn.addEventListener("click", () => {
+                    if (holdsComment(diffState)) return;
                     diffState.composer = {
+                      pipeline: pr.id,
                       path: file.path,
                       line: line.old,
                       side: "LEFT",
@@ -1318,7 +1530,9 @@ export function reviewsView({
                   btn.type = "button";
                   btn.title = `Add PR comment on ${file.path}:${line.new} (RIGHT)`;
                   btn.addEventListener("click", () => {
+                    if (holdsComment(diffState)) return;
                     diffState.composer = {
+                      pipeline: pr.id,
                       path: file.path,
                       line: line.new,
                       side: "RIGHT",
@@ -1341,6 +1555,7 @@ export function reviewsView({
 
           if (
             diffState.composer &&
+            diffState.composer.pipeline === pr.id &&
             diffState.composer.path === file.path &&
             diffState.composer.line === lineNum &&
             diffState.composer.side === side
@@ -1348,21 +1563,24 @@ export function reviewsView({
             const comp = el("div", "reviews-pr-diff-composer");
             const area = el("textarea", "field");
             area.rows = 2;
+            area.dataset.focusKey = `diff-comment:${pr.id}:${file.path}:${lineNum}:${side}`;
             area.placeholder = `Comment on ${file.path}:${lineNum} (${side})…`;
             area.value = diffState.composer.text;
             area.addEventListener("input", () => {
               diffState.composer.text = area.value;
             });
             area.addEventListener("keydown", (event) => {
+              if (isComposing(event)) return;
               if (event.key === "Escape") {
                 event.preventDefault();
                 event.stopPropagation();
+                if (holdsComment(diffState)) return;
                 diffState.composer = null;
                 ui.detailDigest = null;
                 render();
               }
             });
-            queueMicrotask(() => area.focus());
+            queueMicrotask(() => focusUnlessTyping(area));
             const compActs = el("div", "plan-gate-actions");
             const cancelBtn = el("button", "button", "Cancel");
             cancelBtn.type = "button";
@@ -1376,9 +1594,17 @@ export function reviewsView({
             addBtn.addEventListener("click", () => {
               const body = diffState.composer.text.trim();
               if (!body) return;
+              // Saved with the commit it was written on, which places it when posted.
+              const commit = shownCommit(view.detail);
               const next = [
                 ...diffState.draftComments,
-                { path: file.path, line: lineNum, side, body },
+                {
+                  path: file.path,
+                  line: lineNum,
+                  side,
+                  body,
+                  ...(commit ? { commit } : {}),
+                },
               ];
               diffState.composer = null;
               void persistPrDraftComments(pr.number, next);
@@ -1423,6 +1649,7 @@ export function reviewsView({
     const { detailHeader, detailBody } = ui.dom;
     const draft = prDraftFor(pr);
     const diffState = prDiffStateFor(pr.number);
+    const diffView = diffViewOf(diffState, pr.id);
     const submitting = ui.prSubmitting.has(pr.id);
     const submitError = ui.prErrors.get(pr.id) ?? null;
     const lineNotes = eligibleNotes();
@@ -1436,15 +1663,16 @@ export function reviewsView({
       lineNotes.map((n) => [n.id, n.path, n.lines?.end, n.body]),
       draft.editingFinding,
       draft.editingFinding === null ? draft.edits.size : null,
-      diffState.open,
-      diffState.loading,
-      diffState.error,
+      diffView.open,
+      diffView.loading,
+      diffView.error,
       diffState.draftComments.length,
       diffState.composer
         ? `${diffState.composer.path}:${diffState.composer.line}:${diffState.composer.side}`
         : null,
       submitting,
       submitError,
+      ui.prPostedUnrecorded.has(pr.id),
     ]);
     if (sig === ui.detailDigest) return;
     ui.detailDigest = sig;
@@ -1456,13 +1684,14 @@ export function reviewsView({
       el("span", "hub-pane-title", `PR #${pr.number}: ${pr.title}`),
     );
     const actions = el("div", "runs-detail-actions");
-    const diffBtn = el("button", "button", diffState.open ? "Hide PR Diff" : "View PR Diff");
+    const diffOpen = diffView.open;
+    const diffBtn = el("button", "button", diffOpen ? "Hide PR Diff" : "View PR Diff");
     diffBtn.type = "button";
-    diffBtn.addEventListener("click", () => void togglePrDiff(pr.number));
+    diffBtn.addEventListener("click", () => void togglePrDiff(pr));
     actions.append(diffBtn);
-    if (pr.url) {
+    if (webUrl(pr.url)) {
       const ghLink = el("a", "button", "GitHub ↗");
-      ghLink.href = pr.url;
+      ghLink.href = webUrl(pr.url);
       ghLink.rel = "noopener noreferrer";
       actions.append(ghLink);
     }
@@ -1473,7 +1702,7 @@ export function reviewsView({
     detailHeader.replaceChildren(titleGroup, actions);
 
     const sections = [];
-    if (diffState.open) {
+    if (diffOpen) {
       sections.push(renderPrDiffSection(pr, diffState));
     }
     if (pr.status === "running") {
@@ -1525,11 +1754,13 @@ export function reviewsView({
         if (draft.editingFinding === f.id) {
           const area = el("textarea", "field");
           area.rows = 3;
+          area.dataset.focusKey = `finding-edit:${pr.id}:${f.id}`;
           area.value = currentText;
           area.addEventListener("input", () => {
             draft.edits.set(f.id, area.value);
           });
           area.addEventListener("keydown", (event) => {
+            if (isComposing(event)) return;
             if (event.key === "Escape") {
               event.preventDefault();
               event.stopPropagation();
@@ -1538,7 +1769,7 @@ export function reviewsView({
               render();
             }
           });
-          queueMicrotask(() => area.focus());
+          queueMicrotask(() => focusUnlessTyping(area));
           const doneBtn = el("button", "button primary", "Done");
           doneBtn.type = "button";
           doneBtn.addEventListener("click", () => {
@@ -1628,6 +1859,7 @@ export function reviewsView({
     const sumLabel = el("label", "plan-gate-field");
     sumLabel.append(el("span", "hub-subhead", "Overall review summary"));
     const sumArea = el("textarea", "field");
+    sumArea.dataset.focusKey = `pr-summary:${pr.number}`;
     sumArea.rows = 3;
     sumArea.value = draft.summary;
     sumArea.disabled = submitting;
@@ -1643,11 +1875,12 @@ export function reviewsView({
     }
     const postBtn = el("button", "button primary hub-icon-btn");
     postBtn.type = "button";
-    postBtn.disabled = submitting;
-    postBtn.append(
-      el("span", "", submitting ? "Posting…" : `Post Review to PR #${pr.number}`),
-      uiIcon("arrowRight"),
-    );
+    const posted = ui.prPostedUnrecorded.has(pr.id);
+    postBtn.disabled = submitting || posted;
+    let postLabel = `Post Review to PR #${pr.number}`;
+    if (submitting) postLabel = "Posting…";
+    else if (posted) postLabel = `Posted to PR #${pr.number}`;
+    postBtn.append(el("span", "", postLabel), uiIcon("arrowRight"));
     postBtn.addEventListener("click", () => void submitPrReview(pr));
     foot.append(postBtn);
 
@@ -1678,20 +1911,24 @@ export function reviewsView({
     },
     hide() {
       ui.shown = false;
-      ui.editing = null;
+      // An inline edit is kept for when Reviews is shown again, and holds a quit meanwhile
+      // (`hasDraft`): leaving the view must not drop it without a word.
       viewEl.hidden = true;
       document.body.classList.remove("reviews-mode");
     },
     isShown: () => ui.shown,
     hasDraft() {
-      if (ui.editing?.text?.trim()) return true;
-      for (const draft of ui.prDrafts.values()) {
-        if (draft.summary?.trim() || draft.editingFinding !== null) return true;
+      return draftHolder() !== null;
+    },
+    // Shows what holds the draft `hasDraft` found, so its editor is on screen.
+    revealDraft() {
+      const holder = draftHolder();
+      if (!holder) return;
+      // A diff comment's box is drawn only in its diff, which "Hide PR Diff" may have closed.
+      if (holder.diffOf !== undefined) {
+        diffViewOf(prDiffStateFor(holder.diffOf), holder.id).open = true;
       }
-      for (const diff of ui.prDiffs.values()) {
-        if (diff.composer?.text?.trim()) return true;
-      }
-      return false;
+      selectItem(holder.kind, holder.id);
     },
     render,
     badgeState,

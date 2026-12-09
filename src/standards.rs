@@ -1,17 +1,18 @@
 //! Role-tailored engineering standards and repository guidance discovery for agent prompts.
 //!
-//! Every coding agent Postil launches — regardless of vendor or built-in slash skills — receives
-//! a concise, role-specific engineering standards block covering clean code, proper data
-//! structures, invariant preservation, and thorough testing/verification, plus pointers to any
-//! repository-level engineering docs (`AGENTS.md`, `CLAUDE.md`, `docs/design.md`, etc.) and
-//! optional custom rules in `.postil/rules.md`.
+//! Every agent run that writes or judges code (a run of notes, a pipeline stage, a review's
+//! proposals and judge, a CI fix, a pass over review comments), whatever the agent's vendor or
+//! built-in slash skills, receives a concise, role-specific engineering standards block
+//! covering clean code, proper data structures, invariant preservation, and thorough
+//! testing/verification, plus pointers to any repository-level engineering docs (`AGENTS.md`,
+//! `CLAUDE.md`, `docs/design.md`, etc.) and optional custom rules in `.postil/rules.md`.
+//! Analysis runs, which only read the code and draw diagrams, get no block.
 //!
 //! The block is placed right after the fixed prompt header (and any `Agent skills:` directive)
 //! so `Prompt::for_memory`, `skills::replace_directive`, `notes_asked`, `review::context`, and
 //! `thread_so_far` preserve their prefix invariants and strip it cleanly when quoting prior turns.
 
 use std::fmt::{self, Write as _};
-use std::fs::File;
 use std::io::Read as _;
 use std::path::Path;
 
@@ -128,7 +129,7 @@ impl RepoGuidance {
             .copied()
             .filter(|rel| root.join(rel).is_file())
             .collect();
-        let custom_rules = read_custom_rules(&root.join(CUSTOM_RULES_PATH));
+        let custom_rules = rules_file(root).and_then(|path| read_custom_rules(&path));
         Self {
             docs,
             quality_configs,
@@ -142,12 +143,42 @@ impl RepoGuidance {
     }
 }
 
+/// The real path of `.postil/rules.md` under `root`, when it is a regular file inside the
+/// repository. Not a FIFO or a device, whose `open` can block for good (and discovery runs
+/// with the runner's slots held); not a link out of the repository, which would put a file
+/// from elsewhere on the disk, `~/.aws/credentials` say, into the prompt; nor into git's own
+/// `.git`, whose `config` may hold a remote's address with its token (`Repo::inside`).
+fn rules_file(root: &Path) -> Option<std::path::PathBuf> {
+    let real = std::fs::canonicalize(root.join(CUSTOM_RULES_PATH)).ok()?;
+    let root = std::fs::canonicalize(root).ok()?;
+    let within = real.strip_prefix(&root).ok()?;
+    let in_git = within
+        .components()
+        .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"));
+    (!in_git && std::fs::metadata(&real).is_ok_and(|meta| meta.is_file())).then_some(real)
+}
+
+/// `O_NONBLOCK` and `O_NOFOLLOW` of macOS's `<sys/fcntl.h>`.
+const O_NONBLOCK: i32 = 0x0004;
+const O_NOFOLLOW: i32 = 0x0100;
+
 /// Reads at most [`MAX_CUSTOM_RULES_BYTES`] + 1 bytes from `.postil/rules.md` and caps the
 /// content to [`MAX_CUSTOM_RULES_BYTES`] on a UTF-8 char boundary, so an oversized file is never
-/// loaded wholly into memory.
+/// loaded wholly into memory. [`rules_file`] found a regular file, but another could take its
+/// place before this opens it: opened without waiting (a FIFO's `open` waits for a writer) and
+/// without following a link, it is read only when what was opened is a regular file.
 fn read_custom_rules(path: &Path) -> Option<String> {
-    let file = File::open(path).ok()?;
-    let file_len = file.metadata().ok().map(|meta| meta.len());
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK | O_NOFOLLOW)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let file_len = meta.len();
     let mut buf = Vec::with_capacity(MAX_CUSTOM_RULES_BYTES + 1);
     file.take((MAX_CUSTOM_RULES_BYTES + 1) as u64)
         .read_to_end(&mut buf)
@@ -168,7 +199,8 @@ fn read_custom_rules(path: &Path) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let reported_len = file_len.unwrap_or(buf.len() as u64);
+    // The file may have grown since it was measured: it holds at least what was read.
+    let reported_len = file_len.max(buf.len() as u64);
     let marker = format!("\n(rules cut from {reported_len} bytes)");
     let keep = MAX_CUSTOM_RULES_BYTES.saturating_sub(marker.len());
     let cut_at = trimmed.floor_char_boundary(keep.min(trimmed.len()));
@@ -176,8 +208,14 @@ fn read_custom_rules(path: &Path) -> Option<String> {
 }
 
 /// Returns the length of the longest contiguous run of backticks in `text`.
-fn longest_backtick_run(text: &str) -> usize {
+pub(crate) fn longest_backtick_run(text: &str) -> usize {
     text.split(|c| c != '`').map(str::len).max().unwrap_or(0)
+}
+
+/// A Markdown code fence that `text` cannot close: one backtick longer than its longest run,
+/// and at least three.
+pub(crate) fn fence_for(text: &str) -> String {
+    "`".repeat(longest_backtick_run(text).max(2) + 1)
 }
 
 /// Returns the core engineering rules bullets for `role`.
@@ -274,7 +312,7 @@ pub(crate) fn render(role: Role, guidance: &RepoGuidance) -> String {
         .expect("writing to String cannot fail");
     }
     if let Some(rules) = &guidance.custom_rules {
-        let fence = "`".repeat(longest_backtick_run(rules).max(2) + 1);
+        let fence = fence_for(rules);
         write!(out, "\n{CUSTOM_RULES_HEADER}{fence}\n{rules}\n{fence}\n")
             .expect("writing to String cannot fail");
     }
@@ -354,16 +392,21 @@ pub(crate) fn strip_block(text: &str) -> &str {
 /// slot where Postil places it, so user notes, issue bodies, or PR diffs mentioning
 /// `Engineering standards:` are never altered.
 pub(crate) fn remove_block(prompt: &str) -> String {
-    let start = insertion_offset(prompt);
-    let rest = &prompt[start..];
-    let stripped = strip_block(rest);
-    if stripped.len() == rest.len() {
-        return prompt.to_owned();
-    }
-    let mut out = String::with_capacity(start + stripped.len());
-    out.push_str(&prompt[..start]);
-    out.push_str(stripped);
-    out
+    // Where `attach_to_prompt` puts the block, else at the start, where it went on a prompt
+    // with no blank line: there the block's own blank line is now the prompt's first, and
+    // the slot comes after it. Taken from the start only when what is left has no blank line
+    // of its own, as the prompt it was attached to had none (`skills::remove_directive`).
+    let slot = insertion_offset(prompt);
+    [slot, 0]
+        .into_iter()
+        .find_map(|start| {
+            let rest = &prompt[start..];
+            let stripped = strip_block(rest);
+            let placed_here =
+                stripped.len() != rest.len() && (start == slot || insertion_offset(stripped) == 0);
+            placed_here.then(|| format!("{}{stripped}", &prompt[..start]))
+        })
+        .unwrap_or_else(|| prompt.to_owned())
 }
 
 #[cfg(test)]
@@ -424,6 +467,67 @@ mod tests {
         // Invalid UTF-8 bytes are rejected cleanly rather than panicking.
         fs::write(dir.path().join(".postil/rules.md"), [0xFF, 0xFE, b'a']).unwrap();
         assert!(RepoGuidance::discover(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn rules_that_are_a_fifo_a_folder_or_a_link_out_of_the_repository_are_skipped() {
+        let dir = TempDir::new("standards-rules-kinds");
+        let repo = dir.path().join("repo");
+        fs::create_dir_all(repo.join(".postil")).unwrap();
+        let rules = repo.join(".postil/rules.md");
+
+        // Opened, a FIFO with no writer would block discovery for good.
+        crate::testing::make_fifo(&rules);
+        assert!(RepoGuidance::discover(&repo).is_empty());
+        fs::remove_file(&rules).unwrap();
+
+        fs::create_dir(&rules).unwrap();
+        assert!(RepoGuidance::discover(&repo).is_empty());
+        fs::remove_dir(&rules).unwrap();
+
+        let secret = dir.path().join("secret.txt");
+        fs::write(&secret, "token=hunter2\n").unwrap();
+        std::os::unix::fs::symlink(&secret, &rules).unwrap();
+        assert!(
+            RepoGuidance::discover(&repo).is_empty(),
+            "a link out is not read"
+        );
+        fs::remove_file(&rules).unwrap();
+
+        // A link that stays inside the repository is fine.
+        fs::write(repo.join("RULES.md"), "Shared rule.\n").unwrap();
+        std::os::unix::fs::symlink("../RULES.md", &rules).unwrap();
+        assert_eq!(
+            RepoGuidance::discover(&repo).custom_rules.as_deref(),
+            Some("Shared rule.")
+        );
+        fs::remove_file(&rules).unwrap();
+
+        // Into git's own files, in any case: a remote's token is no rule.
+        fs::create_dir_all(repo.join(".GIT")).unwrap();
+        fs::write(repo.join(".GIT/config"), "url = https://token@host/r\n").unwrap();
+        std::os::unix::fs::symlink("../.GIT/config", &rules).unwrap();
+        assert!(
+            RepoGuidance::discover(&repo).is_empty(),
+            "a link into .git is not read"
+        );
+    }
+
+    /// What `rules_file` found may be swapped for a FIFO, or a link, before it is opened: the
+    /// open neither waits for a writer nor follows the link.
+    #[test]
+    fn rules_swapped_for_a_fifo_or_a_link_after_the_check_are_not_read() {
+        let dir = TempDir::new("standards-rules-swapped");
+        let fifo = dir.path().join("rules.md");
+        crate::testing::make_fifo(&fifo);
+        assert_eq!(read_custom_rules(&fifo), None);
+
+        let secret = dir.path().join("secret.txt");
+        fs::write(&secret, "token=hunter2\n").unwrap();
+        let link = dir.path().join("link.md");
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+        assert_eq!(read_custom_rules(&link), None);
+        assert_eq!(read_custom_rules(&secret).as_deref(), Some("token=hunter2"));
     }
 
     #[test]
@@ -508,6 +612,21 @@ mod tests {
         let ci_prompt = "CI checks failed on pull request #1:\n\n- test failed\n";
         let ci_with_std = attach_to_prompt(ci_prompt, Role::FixCi, &RepoGuidance::default());
         assert_eq!(remove_block(&ci_with_std), ci_prompt);
+    }
+
+    #[test]
+    fn a_block_on_a_prompt_with_no_blank_line_comes_off_whole() {
+        let guidance = RepoGuidance {
+            custom_rules: Some("Keep it short.".to_owned()),
+            ..RepoGuidance::default()
+        };
+        let prompt = "Fix the typo.";
+        let attached = attach_to_prompt(prompt, Role::Implement, &guidance);
+        assert!(attached.starts_with(STANDARDS_PREFIX), "{attached}");
+        assert_eq!(remove_block(&attached), prompt);
+        // Attached again, it replaces itself rather than stacking.
+        let again = attach_to_prompt(&remove_block(&attached), Role::Implement, &guidance);
+        assert_eq!(again, attached);
     }
 
     #[test]

@@ -129,6 +129,50 @@ test("a live run of another thread is followed while there is no latest run, as 
   assert.deepEqual(ended, [false, true]);
 });
 
+test("a pass that fails as a send starts another thread leaves the earlier run listed once", async (t) => {
+  // The failed pass's retry is not waited for.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const r1 = { id: "R1", status: "running", total: 1, entries: ["a"] };
+  const r2 = { id: "R2", status: "running", total: 1, entries: ["x"] };
+  let live = [{ id: "R1", thread: "R1" }];
+  let r1Fails = false;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url === "api/runs") return new Response(JSON.stringify({ runs: ["R2", "R1"], live }));
+    if (url === "api/run?after=0") return new Response(JSON.stringify(r1));
+    // R2 started: the latest is another run, read whole.
+    if (url === "api/run?after=1") return new Response(JSON.stringify({ ...r2, entries: [] }));
+    if (url === "api/run") return new Response(JSON.stringify(r2));
+    if (url.startsWith("api/run?id=R1") && r1Fails) return new Response("down", { status: 502 });
+    return new Response(JSON.stringify(r1));
+  });
+  const errors = [];
+  const store = runStore({
+    render() {},
+    onChange() {},
+    onLoaded() {},
+    onError: (text) => errors.push(text),
+  });
+  await store.sync();
+  assert.deepEqual(
+    store.liveRuns().map((run) => run.id),
+    ["R1"],
+  );
+  // The pass that finds R2 the latest fails as it follows R1: R1 is the latest again, once.
+  live = [
+    { id: "R1", thread: "R1" },
+    { id: "R2", thread: "R2" },
+  ];
+  r1Fails = true;
+  await store.sync();
+  assert.deepEqual(errors, ["down"]);
+  assert.equal(store.run().id, "R1");
+  assert.deepEqual(
+    store.liveRuns().map((run) => run.id),
+    ["R1"],
+    "not as the latest and as a live run beside it",
+  );
+});
+
 test("a live run that ended after forget() is read final and reported", async (t) => {
   const analysis = { id: "R1", status: "running", total: 1, entries: ["a"], analysis: {} };
   let live = [{ id: "R1", thread: "R1" }];
@@ -361,4 +405,375 @@ test("sync flushes status and run-ID transitions synchronously and cancels pendi
       meta: { liveEnded: false },
     },
   ]);
+});
+
+test("a draw that needs more runs than the cache holds reads each once, not in a loop", async (t) => {
+  const fetched = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    fetched.push(url);
+    const id = new URL(url, "postil://localhost/").searchParams.get("id");
+    return new Response(
+      JSON.stringify({ id, notes: [], prompt: "", status: "ended", total: 0, entries: [] }),
+    );
+  });
+  let draws = 0;
+  const store = runStore({
+    render() {
+      draws += 1;
+    },
+    onChange() {},
+    onLoaded() {},
+    onError: (text) => assert.fail(text),
+  });
+  const wanted = Array.from({ length: 50 }, (_, i) => `R${i + 1}`);
+  const draw = () => wanted.forEach((id) => store.byId(id));
+  draw();
+  await settle();
+  await settle();
+  assert.equal(fetched.length, 50);
+  // Drawn again, as each reply asks: the evicted ten are not read again.
+  draw();
+  draw();
+  await settle();
+  assert.equal(fetched.length, 50, "evicted runs wait for the next refresh");
+  // Unless the engineer opens one: that one is read again, once.
+  store.want("R1");
+  store.want("R1");
+  store.want("R50");
+  store.byId("R1");
+  store.byId("R50");
+  await settle();
+  assert.equal(fetched.length, 51, "R50 is still held, R1 read again");
+  assert.equal(store.byId("R1")?.id, "R1");
+  fetched.length = 50;
+  // The page's refresh lets them be read once more.
+  store.forget();
+  draw();
+  await settle();
+  assert.equal(fetched.length, 60);
+  assert.ok(draws > 0);
+});
+
+test("a sync that fails after reading the run reports its change on the retry", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let listFails = false;
+  const replies = {
+    "api/run?after=0": {
+      id: "R1",
+      notes: [],
+      prompt: "p",
+      status: "running",
+      total: 1,
+      entries: ["a"],
+    },
+    "api/run?after=1": { id: "R1", status: "ended", total: 2, entries: ["b"] },
+  };
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url === "api/runs") {
+      if (listFails) return new Response("busy", { status: 503 });
+      return new Response(JSON.stringify({ runs: ["R1"], live: [] }));
+    }
+    return new Response(JSON.stringify(replies[url]));
+  });
+  const changes = [];
+  const store = runStore({
+    render() {},
+    onChange: (run, previous) => changes.push([previous?.status, run?.status]),
+    onLoaded() {},
+    onError() {},
+  });
+  await store.sync();
+  assert.deepEqual(changes.at(-1), [undefined, "running"]);
+
+  // The run ended, and reading the list after it failed: nothing is reported yet.
+  listFails = true;
+  await store.sync();
+  assert.deepEqual(changes.at(-1), [undefined, "running"]);
+  assert.equal(store.run().status, "running", "the run read is put back");
+
+  // The retry reports the end.
+  listFails = false;
+  t.mock.timers.tick(1000);
+  await settle();
+  await settle();
+  assert.deepEqual(changes.at(-1), ["running", "ended"]);
+});
+
+// A fetch that answers the store's reads with an empty history, a thread record by id from
+// `threads`, and every POST with `{}` unless its route is in `failing`; it logs each POST.
+function fakeServer(t, { threads = {}, failing = new Set() } = {}) {
+  const posts = [];
+  const reads = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (init?.method === "POST") {
+      posts.push({ url, body: JSON.parse(init.body) });
+      if (failing.has(url)) return new Response("refused", { status: 409 });
+      return new Response("{}");
+    }
+    reads.push(url);
+    if (url.startsWith("api/thread?id=")) {
+      const id = decodeURIComponent(url.slice("api/thread?id=".length));
+      if (!(id in threads)) return new Response("no such thread", { status: 404 });
+      return new Response(JSON.stringify(threads[id]));
+    }
+    if (url.startsWith("api/runs")) return new Response(JSON.stringify({ runs: [] }));
+    return new Response("null");
+  });
+  return { posts, reads };
+}
+
+function quietStore(errors = []) {
+  let renders = 0;
+  const store = runStore({
+    render: () => (renders += 1),
+    onChange() {},
+    onLoaded() {},
+    onError: (text) => errors.push(text),
+  });
+  return { store, errors, renders: () => renders };
+}
+
+test("a thread is read once, drawn when it arrives, and asked again after a failure", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { reads } = fakeServer(t, { threads: { R1: { id: "R1", state: "open" } } });
+  const { store, errors, renders } = quietStore();
+
+  assert.equal(store.thread("R1"), undefined, "not read yet");
+  assert.equal(store.thread("R1"), undefined);
+  await settle();
+  assert.deepEqual(store.thread("R1"), { id: "R1", state: "open" });
+  assert.equal(reads.filter((url) => url === "api/thread?id=R1").length, 1);
+  assert.ok(renders() >= 1, "drawn once it arrived");
+
+  assert.equal(store.thread("R 2"), undefined);
+  await settle();
+  assert.deepEqual(errors, ["no such thread"]);
+  store.thread("R 2");
+  await settle();
+  const asked = () => reads.filter((url) => url === "api/thread?id=R%202").length;
+  assert.equal(asked(), 1, "not at every draw: a failing server would be asked on each");
+  t.mock.timers.tick(5000);
+  store.thread("R 2");
+  await settle();
+  assert.equal(asked(), 2, "asked again a while later, its id escaped");
+  assert.deepEqual(errors, ["no such thread", "no such thread"]);
+});
+
+test("a run's older read that answers after a newer one is dropped", async (t) => {
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.startsWith("api/runs")) return new Response(JSON.stringify({ runs: ["R1"] }));
+    if (!url.startsWith("api/run?id=")) return new Response("null");
+    reads += 1;
+    const status = reads === 1 ? "running" : "ended";
+    if (reads === 1) await held;
+    return new Response(JSON.stringify({ id: "R1", status }));
+  });
+  const { store } = quietStore();
+  store.byId("R1");
+  // The page's refresh, while the first read is on its way: R1 is read again.
+  store.forget();
+  store.byId("R1");
+  await settle();
+  assert.equal(store.byId("R1")?.status, "ended");
+  release();
+  await settle();
+  assert.equal(store.byId("R1")?.status, "ended", "the older answer did not replace it");
+
+  // Read again after a reload, while the older read fails: its failure is not kept.
+  reads = 0;
+  let fail;
+  const failing = new Promise((resolve) => {
+    fail = resolve;
+  });
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.startsWith("api/runs")) return new Response(JSON.stringify({ runs: ["R2"] }));
+    if (!url.startsWith("api/run?id=")) return new Response("null");
+    reads += 1;
+    if (reads === 1) {
+      await failing;
+      return new Response("gone", { status: 404 });
+    }
+    return new Response(JSON.stringify({ id: "R2", status: "ended" }));
+  });
+  store.byId("R2");
+  await store.reload();
+  store.byId("R2");
+  await settle();
+  fail();
+  await settle();
+  assert.equal(store.byId("R2")?.status, "ended");
+  assert.equal(store.failure?.("R2") ?? null, null);
+});
+
+test("a thread's older read that answers after a newer one is dropped", async (t) => {
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (!url.startsWith("api/thread")) return new Response("null");
+    reads += 1;
+    const state = reads === 1 ? "open" : "ended";
+    if (reads === 1) await held;
+    return new Response(JSON.stringify({ id: "R1", state }));
+  });
+  const { store } = quietStore();
+  store.thread("R1");
+  // The thread changed here (its run ended): its entry is dropped and read again.
+  store.forget();
+  store.thread("R1");
+  await settle();
+  assert.equal(store.thread("R1")?.state, "ended");
+  release();
+  await settle();
+  assert.equal(store.thread("R1")?.state, "ended", "the older answer did not replace it");
+});
+
+test("a thread's read from before it changed here is dropped, though none was asked since", async (t) => {
+  // Each read is held until released, so it answers after what follows it here.
+  const held = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (init?.method === "POST") return new Response("{}");
+    if (url.startsWith("api/runs")) return new Response(JSON.stringify({ runs: [] }));
+    if (!url.startsWith("api/thread")) return new Response("null");
+    await new Promise((resolve) => held.push(resolve));
+    return new Response(JSON.stringify({ id: "R1", state: "open" }));
+  });
+  const { store, renders } = quietStore();
+  store.thread("R1");
+  await settle();
+  // Applied while that read, started before, is on its way: what it answers is older.
+  assert.equal(await store.endThread("R1", "apply"), true);
+  held.shift()();
+  await settle();
+  assert.equal(store.thread("R1"), undefined, "read again, not the older answer");
+  assert.equal(held.length, 1);
+
+  // The same for every thread at once, as the page's refresh does, which draws nothing
+  // itself: the dropped answer draws, so what shows the thread asks for it again.
+  store.forget();
+  const drawn = renders();
+  held.shift()();
+  await settle();
+  assert.ok(renders() > drawn, "drawn once the older answer was dropped");
+  assert.equal(store.thread("R1"), undefined);
+  assert.equal(held.length, 1, "asked again");
+});
+
+test("ending a thread or opening its pull request says whether it was taken", async (t) => {
+  const { posts } = fakeServer(t, { failing: new Set(["api/thread/discard"]) });
+  const { store, errors } = quietStore();
+
+  assert.equal(await store.endThread("R1", "apply"), true);
+  assert.equal(await store.endThread("R1", "discard"), false);
+  assert.equal(await store.openPullRequest("R1"), true);
+  assert.deepEqual(
+    posts.map(({ url, body }) => [url, body]),
+    [
+      ["api/thread/apply", { thread: "R1" }],
+      ["api/thread/discard", { thread: "R1" }],
+      ["api/thread/pr", { thread: "R1" }],
+    ],
+  );
+  assert.deepEqual(errors, ["refused"]);
+});
+
+test("regaining focus asks again only for pull requests that are not merged", async (t) => {
+  const { posts } = fakeServer(t, {
+    threads: {
+      R1: { pullRequest: { state: "open" } },
+      R2: { pullRequest: { state: "merged" } },
+      R3: { pullRequest: null },
+      R4: { pullRequest: { state: "closed" } },
+    },
+  });
+  const { store } = quietStore();
+  for (const id of ["R1", "R2", "R3", "R4"]) store.thread(id);
+  await settle();
+
+  store.checkPullRequests();
+  await settle();
+  assert.deepEqual(
+    posts.map(({ url, body }) => [url, body.thread]),
+    [
+      ["api/thread/pr/state", "R1"],
+      ["api/thread/pr/state", "R4"],
+    ],
+  );
+});
+
+test("answers and stops are posted for their run, and a refusal is reported", async (t) => {
+  const { posts } = fakeServer(t, { failing: new Set(["api/run/question"]) });
+  const { store, errors } = quietStore();
+
+  assert.equal(await store.answerQuestion("R1", 2, { a: 1 }), false);
+  await store.answer("R1", 3, "allow");
+  await store.stop("R1");
+  assert.deepEqual(
+    posts.map(({ url, body }) => [url, body]),
+    [
+      ["api/run/question", { run: "R1", request: 2, content: { a: 1 } }],
+      ["api/run/permission", { run: "R1", request: 3, option: "allow" }],
+      ["api/run/cancel", { run: "R1" }],
+    ],
+  );
+  assert.deepEqual(errors, ["refused"]);
+});
+
+test("a sync asked for during another resolves only once the server was read again", async (t) => {
+  const asked = [];
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  let status = "running";
+  t.mock.method(globalThis, "fetch", async (url) => {
+    asked.push(url);
+    // What the server says as it is asked, though the first answer arrives later.
+    const reply =
+      url === "api/runs" ? { runs: ["R1"] } : { id: "R1", status, total: 0, entries: [] };
+    if (asked.length === 1) await held;
+    return new Response(JSON.stringify(reply));
+  });
+  const store = runStore({
+    render() {},
+    onChange() {},
+    onLoaded() {},
+    onError: (text) => assert.fail(text),
+  });
+
+  const first = store.sync();
+  // The server changes while the first read is under way; a caller asks to see it.
+  status = "ended";
+  const second = store.sync();
+  release();
+  await second;
+  assert.equal(store.run().status, "ended", "the second sync waited for the read after it");
+  await first;
+});
+
+test("a thread changed by a pull request action is read again", async (t) => {
+  let state = "open";
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (!url.startsWith("api/thread")) return new Response("null");
+    return new Response(JSON.stringify({ id: "R1", state, pr: { state: "OPEN" } }));
+  });
+  const { store, renders } = quietStore();
+  store.thread("R1");
+  await settle();
+  assert.equal(store.thread("R1")?.pr.state, "OPEN");
+  // Merged elsewhere (`api/thread/pr/merge`): the record held says open until read again.
+  state = "ended";
+  const before = renders();
+  store.refreshThread("R1");
+  assert.ok(renders() > before, "drawn again");
+  assert.equal(store.thread("R1"), undefined, "not shown as it was");
+  await settle();
+  assert.equal(store.thread("R1")?.state, "ended");
 });

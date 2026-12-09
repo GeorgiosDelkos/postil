@@ -166,8 +166,9 @@ impl Stopper {
 
 /// A running agent with one session open in the repository.
 ///
-/// Dropping it kills the agent's process group. Events already being delivered can still
-/// arrive after the drop returns; none starts after it.
+/// Dropping it kills the agent's process group. Events can still arrive after the drop
+/// returns: one being delivered, and one whose check that the agent was not dropped came just
+/// before the drop. Their receiver tells them apart (a run keeps a generation for it).
 #[derive(Debug)]
 pub(crate) struct Agent {
     process: Process,
@@ -183,8 +184,10 @@ pub(crate) struct Agent {
 impl Agent {
     /// Starts the agent's process. Its session is opened by [`Starting::open_session`].
     ///
-    /// `on_event` receives every [`Event`] from the start of the session on, on the agent's
-    /// reader thread, so it must not block for long: the agent's messages wait behind it.
+    /// `on_event` receives every [`Event`] from the moment the process starts, through
+    /// `initialize` and `session/new` ([`Event::Unreadable`], [`Event::Exited`]; a session
+    /// update outside a turn is dropped), on the agent's reader thread, so it must not block
+    /// for long: the agent's messages wait behind it.
     ///
     /// # Errors
     ///
@@ -193,6 +196,8 @@ impl Agent {
         launch: &Launch<'_>,
         on_event: impl FnMut(Event) + Send + 'static,
     ) -> Result<Starting> {
+        // Before the agent is started, not once it has been: no session could be opened.
+        cwd_text(launch.cwd)?;
         Ok(Starting {
             process: Process::spawn(launch, on_event)?,
             cwd: launch.cwd.to_owned(),
@@ -200,6 +205,16 @@ impl Agent {
             timeout: launch.timeout,
         })
     }
+}
+
+/// `cwd` as the text ACP carries it in.
+fn cwd_text(cwd: &Path) -> Result<&str> {
+    cwd.to_str().ok_or_else(|| {
+        Error::AgentProtocol(format!(
+            "the repository path {} is not UTF-8, which ACP cannot carry",
+            cwd.display()
+        ))
+    })
 }
 
 impl Starting {
@@ -252,12 +267,7 @@ impl Starting {
             )));
         }
 
-        let cwd = self.cwd.to_str().ok_or_else(|| {
-            Error::AgentProtocol(format!(
-                "the repository path {} is not UTF-8, which ACP cannot carry",
-                self.cwd.display()
-            ))
-        })?;
+        let cwd = cwd_text(&self.cwd)?;
         let NewSession {
             reply,
             servers_refused,
@@ -444,7 +454,8 @@ impl Agent {
             session_id: &self.session,
             prompt,
         };
-        self.process.send(&request(id, "session/prompt", &params))
+        self.process
+            .send_prompt(&request(id, "session/prompt", &params))
     }
 
     /// Asks the agent to stop the turn, and answers every open request `cancelled` (a
@@ -508,7 +519,8 @@ impl Agent {
         let result = PermissionResult {
             outcome: PermissionOutcome::Selected { option_id },
         };
-        self.process.send(&response(&id, Outcome::Result(result)))
+        self.process
+            .send_reply(&response(&id, Outcome::Result(result)))
     }
 
     /// Answers the question numbered `number` with `reply`: the form's values, or a skip.
@@ -535,7 +547,8 @@ impl Agent {
                 .expect("checked to be open above")
                 .id
         };
-        self.process.send(&response(&id, Outcome::Result(reply)))
+        self.process
+            .send_reply(&response(&id, Outcome::Result(reply)))
     }
 }
 
@@ -576,7 +589,7 @@ struct Process {
     group: Arc<Mutex<Option<u32>>>,
     /// Lines for the writer thread to send. A channel rather than a locked `ChildStdin`, so a
     /// caller on the request thread never blocks on an agent that stopped reading.
-    outbox: Sender<String>,
+    outbox: Sender<Outgoing>,
     shared: Arc<Shared>,
 }
 
@@ -617,6 +630,21 @@ struct State {
     /// answered, withdrawn, or closed with the turn. Ordered, so a cancel answers and reports
     /// them oldest first.
     requests: BTreeMap<usize, Open>,
+    /// What the last message written to the agent was: an error that names no request
+    /// (JSON-RPC's answer to a message it could not read) is the prompt's only after the
+    /// prompt. After a cancel or an answer to the agent's request, it may be theirs; and after
+    /// a cancel the agent may not have read by the last turn's end, even once the next prompt
+    /// is out, as it may say it could not read the cancel only then ([`Self::read_through`]).
+    last_written: Written,
+    /// Lines written so far, each numbered by its place in that count, and the number of the
+    /// last prompt, and of the last [`Line::Unanswered`] (a cancel), 0 for none.
+    written: u64,
+    prompt_line: u64,
+    unanswered_line: u64,
+    /// The lines the agent has read up to: those up to the prompt whose turn ended last, as it
+    /// reads in order. A prompt stands alone only if no cancel was written past that: one
+    /// written just before a turn ended may not have been read when it did.
+    read_through: u64,
     /// Set by [`Agent::cancel`] until the turn ends: requests that arrive meanwhile are
     /// answered `cancelled` at once.
     cancelling: bool,
@@ -631,6 +659,34 @@ struct State {
     available_commands: Option<Vec<AvailableCommand>>,
 }
 
+impl State {
+    /// Counts a line of `kind` the writer is about to write, and sets [`Self::last_written`].
+    fn wrote(&mut self, kind: Line) {
+        self.written += 1;
+        let number = self.written;
+        self.last_written = match kind {
+            Line::Prompt => {
+                self.prompt_line = number;
+                if self.unanswered_line <= self.read_through {
+                    Written::Prompt
+                } else {
+                    Written::Other
+                }
+            }
+            Line::Request | Line::Reply => Written::Other,
+            Line::Unanswered => {
+                self.unanswered_line = number;
+                Written::Other
+            }
+        };
+    }
+
+    /// Notes that the turn ended: the agent has read every line up to its prompt.
+    fn turn_ended(&mut self) {
+        self.read_through = self.prompt_line;
+    }
+}
+
 /// Where a blocked caller receives its reply.
 type Caller = SyncSender<std::result::Result<Value, RpcError>>;
 
@@ -638,8 +694,9 @@ type Caller = SyncSender<std::result::Result<Value, RpcError>>;
 enum Addressee {
     /// A caller blocked in [`Process::call`].
     Caller(Caller),
-    /// The turn, which the reply ends, with the requests that were still open.
-    Turn(BTreeMap<usize, Open>),
+    /// The turn, which the reply ends, with the requests that were still open and whether
+    /// the app had asked to cancel it.
+    Turn(BTreeMap<usize, Open>, bool),
 }
 
 impl State {
@@ -689,6 +746,13 @@ impl Process {
             // The agent starts programs of its own by name (`npx` runs `node`), so it gets the
             // path its program was found on.
             .env("PATH", launch.search_path)
+            // Its git works in the worktree it starts in: these, inherited from a terminal a
+            // script or a hook left them set in, would point it at another repository or
+            // index, as for Postil's own git (`repo::git_command`).
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_COMMON_DIR")
+            .env_remove("GIT_INDEX_FILE")
             // Its own process group, so dropping the agent ends what it started too
             // (`npx` leaves `node` running).
             .process_group(0)
@@ -729,6 +793,7 @@ impl Process {
                     shared: Arc::clone(&shared),
                     outbox: outbox.clone(),
                     on_event,
+                    lossy_reported: None,
                 };
                 spawn_thread("acp-reader", move || reader.run(stdout, &stderr_closed))
             });
@@ -759,8 +824,11 @@ impl Process {
         timeout: Duration,
     ) -> Result<R> {
         let (sender, receiver) = mpsc::sync_channel(1);
-        let id = self.state().register(sender).ok_or_else(|| self.exited())?;
-        self.send(&request(id, method, params))?;
+        // Bound first: the guard, a temporary, would last to the end of the statement, and
+        // `exited` takes the stderr lock.
+        let registered = self.state().register(sender);
+        let id = registered.ok_or_else(|| self.exited())?;
+        self.send_line(&request(id, method, params), Line::Request)?;
         match receiver.recv_timeout(timeout) {
             Ok(Ok(result)) => serde_json::from_value(result).map_err(|error| {
                 Error::AgentProtocol(format!("unreadable reply to {method}: {error}"))
@@ -782,12 +850,34 @@ impl Process {
         }
     }
 
-    /// Queues one message for the writer thread.
+    /// Queues a cancel, or a reply that answers a request `cancelled`, for the writer thread.
     fn send(&self, line: &str) -> Result<()> {
+        self.send_line(line, Line::Unanswered)
+    }
+
+    /// Queues a reply to a request the agent waits on for the writer thread.
+    fn send_reply(&self, line: &str) -> Result<()> {
+        self.send_line(line, Line::Reply)
+    }
+
+    /// Queues a turn's prompt: unlike any other message, it leaves an answer that names no
+    /// request attributable to the turn ([`State::last_written`]).
+    fn send_prompt(&self, line: &str) -> Result<()> {
+        self.send_line(line, Line::Prompt)
+    }
+
+    fn send_line(&self, line: &str, kind: Line) -> Result<()> {
         if self.state().gone {
             return Err(self.exited());
         }
-        self.outbox.send(line.to_owned()).map_err(|_| self.exited())
+        self.queue(Outgoing {
+            line: line.to_owned(),
+            kind,
+        })
+    }
+
+    fn queue(&self, outgoing: Outgoing) -> Result<()> {
+        self.outbox.send(outgoing).map_err(|_| self.exited())
     }
 
     fn exited(&self) -> Error {
@@ -820,13 +910,175 @@ impl std::fmt::Debug for Process {
     }
 }
 
+/// What the writer thread wrote last ([`State::last_written`]).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Written {
+    /// A turn's prompt.
+    Prompt,
+    /// Anything else, or nothing yet.
+    #[default]
+    Other,
+}
+
+/// What a line written to the agent is, as [`State::last_written`] needs to know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Line {
+    /// A turn's prompt.
+    Prompt,
+    /// One of the app's other requests, which the agent answers by its id.
+    Request,
+    /// A reply to a request the agent waits on: read, as the agent waits for it, before the
+    /// turn that asked goes on, let alone ends.
+    Reply,
+    /// A message that gets no answer and that the agent does not wait on: a cancel, a request
+    /// answered `cancelled`, or a reply between turns, which may cross the end of a turn, or
+    /// the next prompt, on the wire.
+    Unanswered,
+}
+
+/// A message for the writer thread, and what it is.
+#[derive(Debug)]
+struct Outgoing {
+    line: String,
+    kind: Line,
+}
+
+impl From<String> for Outgoing {
+    fn from(line: String) -> Self {
+        Self {
+            line,
+            kind: Line::Unanswered,
+        }
+    }
+}
+
 /// The reader thread: reads the agent's standard output line by line and routes each
 /// message.
 struct Reader<F> {
     shared: Arc<Shared>,
     /// For replies to the agent's requests.
-    outbox: Sender<String>,
+    outbox: Sender<Outgoing>,
     on_event: F,
+    /// The turn whose bytes that are not UTF-8 were last reported, [`u64::MAX`] for the time
+    /// between turns: an agent streaming a Latin-1 file sends them in every chunk, and once a
+    /// turn says it.
+    lossy_reported: Option<u64>,
+}
+
+/// `line` with each escaped lone UTF-16 surrogate (`\\ud83d` with no low half after it, or a
+/// low half alone) written as `\\uFFFD`. JavaScript's `JSON.stringify` writes one when an
+/// agent cuts a string in the middle of an emoji, and `serde_json` refuses the whole message for
+/// it: an error reply that ends a turn, a permission request or an update would be lost.
+fn mend_lone_surrogates(line: &str) -> std::borrow::Cow<'_, str> {
+    if !line.contains("\\u") {
+        return std::borrow::Cow::Borrowed(line);
+    }
+    let bytes = line.as_bytes();
+    let unit = |at: usize| {
+        line.get(at..at + 4)
+            .filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|hex| u16::from_str_radix(hex, 16).ok())
+    };
+    let escape_at = |at: usize| bytes.get(at) == Some(&b'\\') && bytes.get(at + 1) == Some(&b'u');
+    let mut mended: Option<String> = None;
+    let mut copied = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] != b'\\' {
+            at += 1;
+            continue;
+        }
+        // Any escape other than `\u` is two bytes: `\\` among them, so a `u` after an escaped
+        // backslash is text, not an escape.
+        let Some(code) = escape_at(at).then(|| unit(at + 2)).flatten() else {
+            at += 2;
+            continue;
+        };
+        let high = (0xD800..0xDC00).contains(&code);
+        let low = (0xDC00..0xE000).contains(&code);
+        if high && escape_at(at + 6) && unit(at + 8).is_some_and(|c| (0xDC00..0xE000).contains(&c))
+        {
+            at += 12;
+            continue;
+        }
+        if high || low {
+            let out = mended.get_or_insert_with(|| String::with_capacity(line.len()));
+            out.push_str(&line[copied..at]);
+            out.push_str("\\uFFFD");
+            copied = at + 6;
+        }
+        at += 6;
+    }
+    match mended {
+        None => std::borrow::Cow::Borrowed(line),
+        Some(mut out) => {
+            out.push_str(&line[copied..]);
+            std::borrow::Cow::Owned(out)
+        }
+    }
+}
+
+/// The number of the app's request that `id`, a reply's, names: the app writes ids as
+/// unsigned integers, and an agent may echo one back as a string of digits or as a float
+/// with no fraction (`"3"`, `3.0`), which JSON-RPC allows.
+fn request_number(id: &Value) -> Option<u64> {
+    match id {
+        Value::Number(number) => number.as_u64().or_else(|| {
+            number
+                .as_f64()
+                .filter(|float| float.fract() == 0.0 && *float >= 0.0 && *float < 2f64.powi(53))
+                .map(|float| {
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "a whole number in 0..2^53, which u64 holds exactly"
+                    )]
+                    let whole = float as u64;
+                    whole
+                })
+        }),
+        Value::String(text) if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) => {
+            text.parse().ok()
+        }
+        _ => None,
+    }
+}
+
+/// The `id` and `method` of a JSON-RPC message from its head, as far as they come before any
+/// other member but `jsonrpc`, as agents write them: a message too long to read whole still
+/// says which request it is.
+fn lead_fields(head: &[u8]) -> (Option<Value>, Option<String>) {
+    use serde::de::{Deserializer as _, Error as _, IgnoredAny, MapAccess, Visitor};
+    #[derive(Default)]
+    struct Lead {
+        id: Option<Value>,
+        method: Option<String>,
+    }
+    struct Fields<'a>(&'a mut Lead);
+    impl<'de> Visitor<'de> for Fields<'_> {
+        type Value = ();
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a JSON-RPC message")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<(), A::Error> {
+            while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                match &*key {
+                    "id" => self.0.id = Some(map.next_value()?),
+                    "method" => self.0.method = Some(map.next_value()?),
+                    "jsonrpc" => {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                    // The body: what is past it may be cut off.
+                    _ => return Err(A::Error::custom("the body")),
+                }
+            }
+            Ok(())
+        }
+    }
+    let mut lead = Lead::default();
+    let mut reader = serde_json::Deserializer::from_slice(head);
+    drop(reader.deserialize_map(Fields(&mut lead)));
+    (lead.id, lead.method)
 }
 
 impl<F: FnMut(Event)> Reader<F> {
@@ -851,14 +1103,25 @@ impl<F: FnMut(Event)> Reader<F> {
                 if stdout.skip_until(b'\n').is_err() {
                     break;
                 }
-                self.emit(Event::Unreadable(format!(
-                    "a line longer than {LINE_LIMIT} bytes, skipped: {}",
-                    excerpt(&start)
-                )));
+                let problem = format!("a line longer than {LINE_LIMIT} bytes, skipped");
+                self.emit(Event::Unreadable(format!("{problem}: {}", excerpt(&start))));
+                self.answer_skipped(&line, &problem);
+                // The buffer grew to the limit: a kept agent would hold it until its next line.
+                line = Vec::new();
                 continue;
             }
-            // Invalid UTF-8 cannot be JSON; the lossy text still names the line in the error.
+            // Bytes that are not UTF-8 (a file's Latin-1 text in a diff) are read as U+FFFD, so
+            // the rest of the message still counts, and the run says its text was changed.
             let text = String::from_utf8_lossy(&line);
+            let turn = Some(lock(&self.shared.state).turn.unwrap_or(u64::MAX));
+            if let std::borrow::Cow::Owned(_) = text
+                && std::mem::replace(&mut self.lossy_reported, turn) != turn
+            {
+                self.emit(Event::Unreadable(format!(
+                    "bytes that are not UTF-8, shown as \u{FFFD}: {}",
+                    excerpt(&text)
+                )));
+            }
             if !text.trim().is_empty() {
                 self.handle(&text);
             }
@@ -891,7 +1154,27 @@ impl<F: FnMut(Event)> Reader<F> {
         }
     }
 
+    /// A request or a reply skipped as too long, answered as far as its head says what it
+    /// was: the agent would otherwise wait on its request, and the turn on its prompt's reply,
+    /// for ever.
+    fn answer_skipped(&mut self, line: &[u8], problem: &str) {
+        let (id, method) = lead_fields(line);
+        let Some(id) = id else {
+            return;
+        };
+        let error = RpcError {
+            code: wire::INVALID_REQUEST,
+            message: problem.to_owned(),
+        };
+        if method.is_some() {
+            self.answer(&id, error);
+        } else {
+            self.reply(&id, None, Some(error));
+        }
+    }
+
     fn handle(&mut self, line: &str) {
+        let line = &*mend_lone_surrogates(line);
         let message: Incoming = match serde_json::from_str(line) {
             Ok(message) => message,
             Err(error) => return self.emit(Event::Unreadable(unreadable(line, &error))),
@@ -903,11 +1186,35 @@ impl<F: FnMut(Event)> Reader<F> {
             }
             (Some(id), Some(method)) => self.request(&id, &method, message.params.as_deref()),
             (None, Some(method)) => self.notification(&method, message.params.as_deref()),
+            // An error with no id, or `"id": null`, which JSON-RPC sends when it could not read
+            // the request's id: when the prompt is the one request waiting and the last message
+            // written, it is the prompt's answer. Dropped, the turn would never end; otherwise
+            // it may answer a cancel or a reply, and the turn goes on.
+            (None, None) if message.error.is_some() => match self.lone_turn() {
+                Some(turn) => {
+                    let error = message.error.as_ref().map(RpcError::from_value);
+                    self.reply(&Value::from(turn), None, error);
+                }
+                None => self.emit(Event::Unreadable(format!(
+                    "an error answering no request: {}",
+                    excerpt(line)
+                ))),
+            },
             (None, None) => self.emit(Event::Unreadable(format!(
                 "a message with neither an id nor a method: {}",
                 excerpt(line)
             ))),
         }
+    }
+
+    /// The id of the turn's prompt when it is the only request of the app's still waiting for
+    /// a reply and the last message the app wrote, so an answer that names no request can
+    /// only be its.
+    fn lone_turn(&self) -> Option<u64> {
+        let state = lock(&self.shared.state);
+        state
+            .turn
+            .filter(|_| state.waiters.is_empty() && state.last_written == Written::Prompt)
     }
 
     /// A reply to one of the app's requests.
@@ -917,12 +1224,19 @@ impl<F: FnMut(Event)> Reader<F> {
         result: Option<Box<serde_json::value::RawValue>>,
         error: Option<RpcError>,
     ) {
-        let addressee = id.as_u64().and_then(|id| {
+        let number = request_number(id);
+        let mut issued = false;
+        let addressee = number.and_then(|id| {
             let mut state = lock(&self.shared.state);
+            issued = id < state.next_id;
             if state.turn == Some(id) {
                 state.turn = None;
-                state.cancelling = false;
-                Some(Addressee::Turn(std::mem::take(&mut state.requests)))
+                let cancelling = std::mem::take(&mut state.cancelling);
+                state.turn_ended();
+                Some(Addressee::Turn(
+                    std::mem::take(&mut state.requests),
+                    cancelling,
+                ))
             } else {
                 state.waiters.remove(&id).map(Addressee::Caller)
             }
@@ -939,13 +1253,21 @@ impl<F: FnMut(Event)> Reader<F> {
                 };
                 drop(sender.send(outcome));
             }
-            Some(Addressee::Turn(open)) => {
+            Some(Addressee::Turn(open, cancelling)) => {
                 // A request still open when its turn ended is answered as a cancel, which
                 // ACP asks of a request its sender gave up on.
                 for open in open.values() {
-                    drop(self.outbox.send(cancelled(open)));
+                    drop(self.outbox.send(cancelled(open).into()));
                 }
                 let end = match (result, error) {
+                    // Cancelled as asked, though ACP wants `stopReason: cancelled` and some
+                    // agents answer a cancelled prompt with an error ("Request cancelled"):
+                    // a stop, not a failure that would drop the kept agent.
+                    (_, Some(_)) if cancelling => TurnEnd::Stopped {
+                        reason: StopReason::Cancelled,
+                        usage: None,
+                        cost: None,
+                    },
                     (_, Some(error)) => TurnEnd::Failed(
                         Error::AgentRefused {
                             step: "session/prompt",
@@ -972,8 +1294,13 @@ impl<F: FnMut(Event)> Reader<F> {
                 };
                 self.emit(Event::TurnEnded(end));
             }
-            // A reply to a request that timed out, or to no request at all.
-            None => {}
+            // A reply to a request whose caller timed out and left: nobody wants it.
+            None if issued => {}
+            // To no request the app made: had it meant one, the turn or a caller would wait
+            // on it for ever, so it is said.
+            None => self.emit(Event::Unreadable(format!(
+                "a reply to no request of Postil's (id {id})"
+            ))),
         }
     }
 
@@ -1060,13 +1387,30 @@ impl<F: FnMut(Event)> Reader<F> {
         }));
     }
 
-    /// Numbers `open` and keeps it until it is answered; `None`, and answered at once, while
-    /// the turn is being cancelled: the request crossed the cancel on the wire.
+    /// Numbers `open` and keeps it until it is answered; `None`, and answered at once as
+    /// cancelled, while the turn is being cancelled (the request crossed the cancel on the
+    /// wire) or when there is no turn: a kept agent's request between turns belongs to no run,
+    /// so no run would show it, and the next turn would wait on an answer nobody can give.
+    /// A request whose id is one still open is refused: its answer could not say which of the
+    /// two it answers, nor a `$/cancel_request` which it withdraws.
     fn open(&mut self, open: Open) -> Option<usize> {
         let mut state = lock(&self.shared.state);
-        if state.cancelling {
+        if state.cancelling || state.turn.is_none() {
             drop(state);
-            self.outbox.send(cancelled(&open)).ok();
+            self.outbox.send(cancelled(&open).into()).ok();
+            return None;
+        }
+        if state.requests.values().any(|held| held.id == open.id) {
+            drop(state);
+            let problem = format!("a second request with the open id {}, refused", open.id);
+            self.answer(
+                &open.id,
+                RpcError {
+                    code: wire::INVALID_REQUEST,
+                    message: problem.clone(),
+                },
+            );
+            self.emit(Event::Unreadable(problem));
             return None;
         }
         let number = state.next_request;
@@ -1105,7 +1449,13 @@ impl<F: FnMut(Event)> Reader<F> {
                 lock(&self.shared.state).available_commands = Some(available_commands);
                 self.shared.commands_ready.notify_all();
             }
-            Ok(params) => self.emit(Event::Update(params.update)),
+            // A turn's updates come before its reply (ACP): one between turns belongs to no
+            // run, and the next run, started meanwhile, would show it as its own.
+            Ok(params) => {
+                if lock(&self.shared.state).turn.is_some() {
+                    self.emit(Event::Update(params.update));
+                }
+            }
             Err(error) => self.emit(Event::Unreadable(format!(
                 "an unreadable session update: {error}"
             ))),
@@ -1133,16 +1483,24 @@ impl<F: FnMut(Event)> Reader<F> {
             found.and_then(|number| state.requests.remove_entry(&number))
         };
         if let Some((number, open)) = closed {
-            drop(self.outbox.send(cancelled(&open)));
+            drop(self.outbox.send(cancelled(&open).into()));
             self.emit(Event::Withdrawn { number });
         }
     }
 
     fn answer(&self, id: &Value, error: RpcError) {
         let line = response::<()>(id, Outcome::Error(error));
+        // A reply between turns is one no turn waits on: it may cross the next prompt on the
+        // wire, as a line that gets no answer does. Decided here, as it is queued: the next
+        // prompt may set its turn before the writer gets to the reply.
+        let kind = if lock(&self.shared.state).turn.is_some() {
+            Line::Reply
+        } else {
+            Line::Unanswered
+        };
         // Fails only once the writer is gone, when the agent has exited and the reader is
         // about to see the end of its output.
-        drop(self.outbox.send(line));
+        drop(self.outbox.send(Outgoing { line, kind }));
     }
 
     /// Delivers an event, unless the agent was dropped.
@@ -1153,8 +1511,11 @@ impl<F: FnMut(Event)> Reader<F> {
     }
 }
 
-/// The writer thread: sends each queued line, until the agent stops reading or the
-/// [`Process`] is dropped.
+/// The writer thread: sends each queued line, until the agent stops reading or every sender of its
+/// queue is gone: the [`Process`]'s, and the reader's, which answers the agent's requests, so it
+/// ends once the agent's output does. An agent that stops reading is noticed at the first write
+/// after its input is closed: a write made while it is still closing is taken into the pipe, and
+/// its turn then waits for the next one, such as the cancel of Stop.
 #[derive(Debug)]
 struct Writer {
     shared: Arc<Shared>,
@@ -1163,8 +1524,10 @@ struct Writer {
 }
 
 impl Writer {
-    fn run(self, mut stdin: ChildStdin, lines: &Receiver<String>) {
-        for line in lines {
+    fn run(self, mut stdin: ChildStdin, lines: &Receiver<Outgoing>) {
+        for Outgoing { line, kind } in lines {
+            // Before the write: the agent cannot answer a message it has not been sent.
+            lock(&self.shared.state).wrote(kind);
             let written = stdin
                 .write_all(line.as_bytes())
                 .and_then(|()| stdin.write_all(b"\n"))
@@ -1571,6 +1934,156 @@ mod tests {
     }
 
     #[test]
+    fn odd_text_and_ids_on_the_wire_are_read_as_far_as_they_can_be_and_said() {
+        let (agent, events) = start("wire-oddities").unwrap();
+        agent.prompt(&[text("x")]).unwrap();
+        said(&events);
+        said(&events);
+        // Cut in the middle of an emoji: the half is replaced, and the message kept.
+        assert_eq!(said(&events), "cut \u{FFFD}");
+        // Not UTF-8: replaced too, and the run says so.
+        match next(&events) {
+            Event::Unreadable(problem) => {
+                assert!(problem.starts_with("bytes that are not UTF-8"), "{problem}");
+            }
+            other => panic!("expected the bytes said, got {other:?}"),
+        }
+        assert_eq!(said(&events), "caf\u{FFFD}");
+        // More of them in the same turn are not said again.
+        assert_eq!(said(&events), "th\u{FFFD}");
+        // A reply to a request already answered is dropped; one to an id never used, or
+        // the next one not used yet, is said.
+        for expected in ["999", "the next id"] {
+            match next(&events) {
+                Event::Unreadable(problem) => assert!(
+                    problem.starts_with("a reply to no request of Postil's (id ")
+                        && (expected != "999" || problem.ends_with("(id 999)")),
+                    "{expected}: {problem}"
+                ),
+                other => panic!("expected the reply said, got {other:?}"),
+            }
+        }
+        // The prompt's id echoed as a string still ends its turn.
+        assert_eq!(
+            next(&events),
+            Event::TurnEnded(TurnEnd::Stopped {
+                reason: StopReason::EndTurn,
+                usage: None,
+                cost: None,
+            })
+        );
+    }
+
+    #[test]
+    fn a_reply_id_is_the_app_s_request_number_however_it_is_written() {
+        for (id, number) in [
+            (serde_json::json!(3), Some(3)),
+            (serde_json::json!(3.0), Some(3)),
+            (serde_json::json!("3"), Some(3)),
+            (serde_json::json!(3.5), None),
+            (serde_json::json!(-1), None),
+            (serde_json::json!(-1.0), None),
+            (serde_json::json!(""), None),
+            (serde_json::json!("3a"), None),
+            (serde_json::json!("+3"), None),
+            (
+                serde_json::json!(9_007_199_254_740_991.0),
+                Some(9_007_199_254_740_991),
+            ),
+            (serde_json::json!(9_007_199_254_740_992.0), None),
+            (serde_json::json!(null), None),
+            (serde_json::json!([3]), None),
+        ] {
+            assert_eq!(request_number(&id), number, "{id}");
+        }
+    }
+
+    #[test]
+    fn lone_surrogate_escapes_are_mended_and_everything_else_is_left_alone() {
+        for (line, mended) in [
+            (r#""a\ud83d""#, r#""a\uFFFD""#),
+            (r#""\udc00b""#, r#""\uFFFDb""#),
+            (r#""\ud83d\ude00""#, r#""\ud83d\ude00""#),
+            (r#""\ud83d\u0041""#, r#""\uFFFD\u0041""#),
+            // Past a pair, or a lone half, further in: each is read where it is.
+            (r#""ab\ud83d\ude00\ud83d""#, r#""ab\ud83d\ude00\uFFFD""#),
+            (r#""ab\ud83dc\udc00""#, r#""ab\uFFFDc\uFFFD""#),
+            // A low half's digits after a `u` that is text, not an escape: no pair.
+            (r#""\ud83dxudc00""#, r#""\uFFFDxudc00""#),
+            (r#""\\ud83d""#, r#""\\ud83d""#),
+            (r#""\\\ud83d""#, r#""\\\uFFFD""#),
+            (r#""é\ud83dé""#, r#""é\uFFFDé""#),
+            (r#""\u00e9\ud8""#, r#""\u00e9\ud8""#),
+            ("plain", "plain"),
+        ] {
+            assert_eq!(mend_lone_surrogates(line), mended, "{line}");
+        }
+        let parsed: String =
+            serde_json::from_str(&mend_lone_surrogates(r#""cut \ud83d""#)).unwrap();
+        assert_eq!(parsed, "cut \u{FFFD}");
+    }
+
+    #[test]
+    fn an_error_answering_a_cancelled_prompt_ends_the_turn_cancelled() {
+        let (agent, events) = start("cancel-error").unwrap();
+        agent.prompt(&[text("x")]).unwrap();
+        said(&events);
+        said(&events);
+        assert_eq!(agent.cancel().unwrap(), Vec::<usize>::new());
+        assert_eq!(
+            next(&events),
+            Event::TurnEnded(TurnEnd::Stopped {
+                reason: StopReason::Cancelled,
+                usage: None,
+                cost: None,
+            })
+        );
+    }
+
+    #[test]
+    fn a_request_between_turns_is_answered_cancelled_and_never_shown() {
+        let (agent, events) = start("between-turns").unwrap();
+        agent.prompt(&[text("x")]).unwrap();
+        said(&events);
+        said(&events);
+        assert!(matches!(next(&events), Event::TurnEnded(_)));
+        // The request and an update came before this, and no event of either.
+        match next(&events) {
+            Event::Unreadable(problem) => assert!(problem.contains("not json"), "{problem}"),
+            other => panic!("expected the marker line, got {other:?}"),
+        }
+        agent.prompt(&[text("y")]).unwrap();
+        said(&events);
+        said(&events);
+        assert_eq!(said(&events), "between turns: cancelled");
+        assert!(matches!(next(&events), Event::TurnEnded(_)));
+    }
+
+    #[test]
+    fn a_second_request_with_an_open_id_is_refused_and_the_first_stays_open() {
+        let (agent, events) = start("same-id").unwrap();
+        agent.prompt(&[text("x")]).unwrap();
+        assert_eq!(said(&events), "got x");
+        assert_eq!(said(&events), "prompt 1");
+        let first = match next(&events) {
+            Event::Permission(first) => first,
+            other => panic!("expected the first request, got {other:?}"),
+        };
+        match next(&events) {
+            Event::Unreadable(problem) => {
+                assert!(
+                    problem.contains("second request with the open id 500"),
+                    "{problem}"
+                );
+            }
+            other => panic!("expected the refusal, got {other:?}"),
+        }
+        assert_eq!(said(&events), "the second: -32600");
+        assert!(matches!(next(&events), Event::TurnEnded(_)));
+        drop(first);
+    }
+
+    #[test]
     fn a_refused_prompt_ends_the_turn_with_the_agent_s_message() {
         let (agent, events) = start("refuse-prompt").unwrap();
         agent.prompt(&[text("x")]).unwrap();
@@ -1582,6 +2095,171 @@ mod tests {
                 "the agent refused session/prompt: model overloaded (-32603)".to_owned()
             ))
         );
+    }
+
+    #[test]
+    fn a_repository_path_that_is_not_utf8_is_refused_before_an_agent_starts() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let search_path = std::env::var_os("PATH").expect("PATH is set");
+        let launch = Launch {
+            // Not there: an agent started would fail as not found.
+            command: "postil-no-such-agent",
+            cwd: Path::new(OsStr::from_bytes(b"/tmp/caf\xe9")),
+            search_path: &search_path,
+            mcp_servers: &[],
+            timeout: WAIT,
+        };
+        let error = Agent::spawn(&launch, drop).unwrap_err().to_string();
+        assert!(error.contains("is not UTF-8"), "{error}");
+    }
+
+    #[test]
+    fn a_request_or_a_reply_too_long_to_read_is_answered_all_the_same() {
+        let (agent, events) = start("long-request").unwrap();
+        agent.prompt(&[text("x")]).unwrap();
+        said(&events);
+        said(&events);
+        assert!(matches!(next(&events), Event::Unreadable(problem)
+            if problem.starts_with("a line longer than 1048576 bytes, skipped")));
+        assert_eq!(said(&events), format!("answered {}", wire::INVALID_REQUEST));
+        assert!(matches!(
+            next(&events),
+            Event::TurnEnded(TurnEnd::Stopped { .. })
+        ));
+
+        let (agent, events) = start("long-reply").unwrap();
+        agent.prompt(&[text("x")]).unwrap();
+        said(&events);
+        said(&events);
+        assert!(matches!(next(&events), Event::Unreadable(_)));
+        assert!(
+            matches!(next(&events), Event::TurnEnded(TurnEnd::Failed(why))
+                if why.contains("a line longer than 1048576 bytes, skipped")),
+        );
+    }
+
+    #[test]
+    fn an_error_with_a_null_id_ends_the_turn_it_can_only_answer() {
+        let (agent, events) = start("null-id-error").unwrap();
+        agent.prompt(&[text("x")]).unwrap();
+        said(&events);
+        said(&events);
+        assert_eq!(
+            next(&events),
+            Event::TurnEnded(TurnEnd::Failed(
+                "the agent refused session/prompt: Parse error (-32700)".to_owned()
+            ))
+        );
+        // The session goes on: the next prompt is answered as usual.
+        assert!(!matches!(
+            agent.prompt(&[text("y")]),
+            Err(Error::TurnRunning)
+        ));
+    }
+
+    #[test]
+    fn an_error_with_a_null_id_after_an_answer_leaves_the_turn_running() {
+        let (agent, events) = start("null-id-after-answer").unwrap();
+        agent.prompt(&[text("x")]).unwrap();
+        said(&events);
+        said(&events);
+        let Event::Permission(request) = next(&events) else {
+            panic!("expected a permission request");
+        };
+        agent.answer_permission(request.number, "once").unwrap();
+        // The error may answer the app's answer, not the prompt: reported, and the turn goes on.
+        let Event::Unreadable(what) = next(&events) else {
+            panic!("expected the error reported as unreadable");
+        };
+        assert!(what.starts_with("an error answering no request"), "{what}");
+        assert_eq!(said(&events), "still working");
+        assert!(matches!(
+            next(&events),
+            Event::TurnEnded(TurnEnd::Stopped { .. })
+        ));
+    }
+
+    #[test]
+    fn an_error_with_a_null_id_after_a_turn_end_cancel_leaves_the_next_turn_running() {
+        let (agent, events) = start("null-id-after-turn-end").unwrap();
+        agent.prompt(&[text("x")]).unwrap();
+        said(&events);
+        said(&events);
+        assert!(matches!(next(&events), Event::Permission(_)));
+        assert!(matches!(
+            next(&events),
+            Event::TurnEnded(TurnEnd::Stopped { .. })
+        ));
+        // The turn's end answered the open request `cancelled`, a line that gets no answer:
+        // the next prompt does not stand alone, so the error may be that line's.
+        agent.prompt(&[text("y")]).unwrap();
+        said(&events);
+        said(&events);
+        let Event::Unreadable(what) = next(&events) else {
+            panic!("expected the error reported as unreadable");
+        };
+        assert!(what.starts_with("an error answering no request"), "{what}");
+        assert_eq!(said(&events), "still working");
+        assert!(matches!(
+            next(&events),
+            Event::TurnEnded(TurnEnd::Stopped { .. })
+        ));
+    }
+
+    #[test]
+    fn an_error_with_a_null_id_after_a_reply_between_turns_leaves_the_next_turn_running() {
+        let (agent, events) = start("null-id-after-reply-between-turns").unwrap();
+        agent.prompt(&[text("x")]).unwrap();
+        said(&events);
+        said(&events);
+        assert!(matches!(next(&events), Event::TurnEnded(_)));
+        let Event::Unreadable(marker) = next(&events) else {
+            panic!("expected the marker line");
+        };
+        assert!(marker.contains("not json"), "{marker}");
+        // The app answered the request between turns: the next prompt does not stand alone.
+        agent.prompt(&[text("y")]).unwrap();
+        said(&events);
+        said(&events);
+        let what = match next(&events) {
+            Event::Unreadable(what) => what,
+            other => panic!("expected the error reported as unreadable, got {other:?}"),
+        };
+        assert!(what.starts_with("an error answering no request"), "{what}");
+        assert_eq!(said(&events), "still working");
+        assert!(matches!(
+            next(&events),
+            Event::TurnEnded(TurnEnd::Stopped { .. })
+        ));
+    }
+
+    /// The writer's count of what the agent has read, line by line: a line that gets no answer
+    /// spoils the next prompt's standing alone unless the agent read it before a turn ended.
+    #[test]
+    fn a_prompt_stands_alone_only_once_every_unanswered_line_was_read() {
+        let mut state = State::default();
+        state.wrote(Line::Prompt);
+        assert_eq!(state.last_written, Written::Prompt, "the first prompt");
+        state.wrote(Line::Request);
+        assert_eq!(state.last_written, Written::Other);
+        // A permission answered mid-turn: read before the turn's end, which waited on it.
+        state.wrote(Line::Reply);
+        state.turn_ended();
+        state.wrote(Line::Prompt);
+        assert_eq!(state.last_written, Written::Prompt, "the answer was read");
+        // A cancel written as the turn ended, past its prompt: the agent may not have read it.
+        state.wrote(Line::Unanswered);
+        state.turn_ended();
+        state.wrote(Line::Prompt);
+        assert_eq!(
+            state.last_written,
+            Written::Other,
+            "the cancel crossed the end"
+        );
+        // Once that prompt's turn ends, the cancel before it was read.
+        state.turn_ended();
+        state.wrote(Line::Prompt);
+        assert_eq!(state.last_written, Written::Prompt);
     }
 
     #[test]
@@ -1789,9 +2467,18 @@ mod tests {
         let (agent, events) = start("close-stdin").unwrap();
         // Queued at once; the writer's write then fails.
         agent.prompt(&[text("x")]).unwrap();
+        // Rarely, under load, the agent's input is not closed yet when that write is made: it
+        // is taken into the pipe, and no reply ever comes. The next write fails; the cancel the
+        // engineer would press is that write.
+        let exited = events
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap_or_else(|_| {
+                drop(agent.cancel());
+                next(&events)
+            });
         // Nothing can reach the agent any more, so it is ended: its output ends, and so does
         // the turn, which no reply would ever end.
-        assert!(matches!(next(&events), Event::Exited { .. }));
+        assert!(matches!(exited, Event::Exited { .. }), "{exited:?}");
         assert!(!agent.is_alive(), "the runner starts a fresh agent");
         assert!(
             matches!(agent.prompt(&[text("y")]), Err(Error::AgentExited { .. })),

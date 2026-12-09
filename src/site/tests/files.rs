@@ -18,6 +18,50 @@ fn file_comes_back_as_lines_of_tokens() {
     assert_eq!(view["lines"][1][0], serde_json::json!(["k", "fn"]));
 }
 
+/// A file saved by renaming a new one over it, with the same length and, as a volume with
+/// times in whole seconds leaves it, the same time: shown as it is now, not from the cache.
+#[test]
+fn a_file_replaced_with_the_same_length_and_time_is_read_again() {
+    let repo = TempRepo::new("file-same-stamp");
+    repo.write("a.rs", "fn a() {}\n");
+    let site = repo.site();
+    let url = "postil://localhost/api/file?path=a.rs";
+    let text = |site: &Site| get_json(site, url)["lines"][0].to_string();
+    assert!(text(&site).contains("\"a\""), "{}", text(&site));
+    let path = repo.root.join("a.rs");
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let new = repo.root.join("a.rs.new");
+    fs::write(&new, "fn b() {}\n").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&new)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    fs::rename(&new, &path).unwrap();
+    assert!(text(&site).contains("\"b\""), "{}", text(&site));
+}
+
+/// The other side of the same stamp: a file rewritten in place, keeping its inode, length and
+/// time, is the one change the stamp cannot see, and the view comes from the cache. Run here
+/// so that a view that stopped being cached shows.
+#[test]
+fn a_file_read_again_with_the_same_stamp_comes_from_the_cache() {
+    let repo = TempRepo::new("file-cached");
+    repo.write("a.rs", "fn a() {}\n");
+    let site = repo.site();
+    let url = "postil://localhost/api/file?path=a.rs";
+    let text = |site: &Site| get_json(site, url)["lines"][0].to_string();
+    assert!(text(&site).contains("\"a\""), "{}", text(&site));
+    let path = repo.root.join("a.rs");
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    std::io::Write::write_all(&mut &file, b"fn b() {}\n").unwrap();
+    file.set_modified(modified).unwrap();
+    drop(file);
+    assert!(text(&site).contains("\"a\""), "{}", text(&site));
+}
+
 #[test]
 fn a_file_over_the_read_limit_is_refused_with_its_size_and_one_at_it_is_shown() {
     let repo = TempRepo::new("file-too-large");
@@ -45,20 +89,52 @@ fn a_file_over_the_read_limit_is_refused_with_its_size_and_one_at_it_is_shown() 
     );
 }
 
+/// A named pipe would hold the read until something wrote to it, and the page worker with it.
+#[test]
+fn a_named_pipe_is_refused_without_waiting_for_a_writer() {
+    let repo = TempRepo::new("fifo");
+    let site = repo.site();
+    let made = std::process::Command::new("mkfifo")
+        .arg(repo.root.join("pipe"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    std::os::unix::fs::symlink("pipe", repo.root.join("to-pipe")).unwrap();
+    for path in ["pipe", "to-pipe"] {
+        let (status, body) = get(&site, &format!("postil://localhost/api/file?path={path}"));
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{path}: {body}");
+        assert!(body.contains(path), "{body}");
+    }
+}
+
 #[test]
 fn file_outside_the_repository_is_refused() {
     let repo = TempRepo::new("outside");
+    repo.write("a.txt", "a\n");
     let site = repo.site();
+    std::os::unix::fs::symlink(".git", repo.root.join("to-git")).unwrap();
+    std::os::unix::fs::symlink(".git/config", repo.root.join("to-config")).unwrap();
+    std::os::unix::fs::symlink("a.txt", repo.root.join("to-a")).unwrap();
 
     for path in [
         "..%2Fsecret",
         "src%2F..%2F..%2Fsecret",
         "%2Fetc%2Fpasswd",
         "",
+        // git's own files: a remote's address may hold a token.
+        ".git%2Fconfig",
+        ".GIT%2Fconfig",
+        "sub%2F.git%2Fconfig",
+        // Nor through a link to them, as a clone may hold.
+        "to-git%2Fconfig",
+        "to-config",
     ] {
         let (status, body) = get(&site, &format!("postil://localhost/api/file?path={path}"));
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
     }
+    // A link to a file of the repository is that file.
+    let view = get_json(&site, "postil://localhost/api/file?path=to-a");
+    assert_eq!(view["lines"].as_array().unwrap().len(), 1, "{view}");
 }
 
 #[test]
@@ -67,8 +143,19 @@ fn missing_file_and_missing_parameter_are_errors_with_a_message() {
     let site = repo.site();
 
     let (status, body) = get(&site, "postil://localhost/api/file?path=nope.rs");
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(body.contains("nope.rs"), "{body}");
+
+    // There, but not text to show: a folder, a file that is not UTF-8.
+    repo.write("src/a.rs", "fn a() {}\n");
+    fs::write(repo.root.join("bytes.bin"), [0xff, 0xfe, 0x00]).unwrap();
+    for path in ["src", "bytes.bin"] {
+        let (status, body) = get(&site, &format!("postil://localhost/api/file?path={path}"));
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{path}: {body}");
+    }
+    // A path the system cannot take as written.
+    let (status, body) = get(&site, "postil://localhost/api/file?path=a%00b");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 
     let (status, _) = get(&site, "postil://localhost/api/file");
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -173,7 +260,14 @@ fn open_folders_are_kept_per_working_tree_and_read_back() {
     let folders = "postil://localhost/api/folders";
     assert_eq!(get_json(&site, folders), serde_json::json!({ "open": [] }));
 
-    let (status, body) = put(&site, folders, r#"{"open": ["src", "src/gone"]}"#);
+    let root = get_json(&site, "postil://localhost/api/repo")["root"].clone();
+    let save =
+        |open: serde_json::Value| serde_json::json!({ "root": root, "open": open }).to_string();
+    let (status, body) = put(
+        &site,
+        folders,
+        &save(serde_json::json!(["src", "src/gone"])),
+    );
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         get_json(&repo.site(), folders),
@@ -182,9 +276,24 @@ fn open_folders_are_kept_per_working_tree_and_read_back() {
     );
     assert!(repo.root.join(".git/postil/folders.json").exists());
 
-    let (status, body) = put(&site, folders, r#"{"open": "src"}"#);
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("unreadable request"), "{body}");
+    // A save of another project's folders, sent as this one opened, is refused.
+    let other = r#"{"root": "/elsewhere", "open": ["lib"]}"#;
+    let (status, body) = put(&site, folders, other);
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("another project opened"), "{body}");
+    assert_eq!(
+        get_json(&site, folders),
+        serde_json::json!({ "open": ["src", "src/gone"] })
+    );
+
+    for bad in [
+        save(serde_json::json!("src")),
+        r#"{"open": ["src"]}"#.to_owned(),
+    ] {
+        let (status, body) = put(&site, folders, &bad);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("unreadable request"), "{body}");
+    }
     assert_eq!(post(&site, folders, "").0, StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(
         get(&repo.empty_site(), folders).0,
@@ -247,8 +356,8 @@ fn every_vendor_file_is_served() {
     }
     assert_eq!(served, ["dagre.min.js"]);
     assert!(
-        include_str!("../../../ui/diagram-view.js").contains("\"vendor/dagre.min.js\""),
-        "the map loads the served path"
+        include_str!("../../../ui/mermaid.js").contains("\"vendor/dagre.min.js\""),
+        "the map and Markdown diagrams load the served path"
     );
 
     // The bytes are the release vendored, and the license file records their hash, so an
@@ -266,4 +375,144 @@ fn every_vendor_file_is_served() {
         "ui/vendor/dagre.min.js is not the 3.1.3 release"
     );
     assert!(license.contains(&format!("sha256: {DAGRE_SHA256}")));
+}
+
+#[test]
+fn open_in_editor_hands_a_file_of_the_repository_to_the_editor_and_nothing_outside_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let repo = TempRepo::new("open-editor");
+    repo.write("src/a.rs", "fn a() {}\n");
+    // A fake `code` first on the search path, which logs what it was asked to open. Without
+    // it the route falls back to the system's `open`, which would start a real editor.
+    let bin = repo.home().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let log = bin.join("opened");
+    fs::write(
+        bin.join("code"),
+        format!("#!/bin/sh\necho \"$*\" >> '{}'\n", log.display()),
+    )
+    .unwrap();
+    fs::set_permissions(bin.join("code"), fs::Permissions::from_mode(0o755)).unwrap();
+    let outside = repo.home().join("secret.txt");
+    fs::write(&outside, "secret\n").unwrap();
+    std::os::unix::fs::symlink(&outside, repo.root.join("link.txt")).unwrap();
+    // A link inside the tree that leads into git's own files, as reading one refuses.
+    std::os::unix::fs::symlink(".git/config", repo.root.join("config-link")).unwrap();
+    let path = bin.into_os_string();
+    let site = Site::new(
+        Some(&repo.config()),
+        Some(&repo.home()),
+        None,
+        Scanner::new(move || path.clone()),
+        quiet(),
+    );
+    site.open(Repo::open(&repo.root).unwrap(), LiveRun::Stop)
+        .unwrap();
+    let open = |body: serde_json::Value| {
+        post(
+            &site,
+            "postil://localhost/api/open-editor",
+            &body.to_string(),
+        )
+    };
+
+    for (path, why) in [
+        ("", "not a relative path inside the repository"),
+        ("../secret.txt", "not a relative path inside the repository"),
+        (
+            "src/../../secret.txt",
+            "not a relative path inside the repository",
+        ),
+        (
+            outside.to_str().unwrap(),
+            "not a relative path inside the repository",
+        ),
+        ("missing.rs", "file not found"),
+        ("src", "not a regular file"),
+        ("link.txt", "path escapes repository"),
+        (".git/config", "not a relative path inside the repository"),
+        (
+            "sub/.Git/config",
+            "not a relative path inside the repository",
+        ),
+        ("config-link", "not a relative path inside the repository"),
+    ] {
+        let (status, body) = open(serde_json::json!({ "path": path }));
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+        assert!(body.contains(why), "{path}: {body}");
+    }
+    assert!(!log.exists(), "no editor was started");
+
+    assert_eq!(
+        open(serde_json::json!({ "path": " src/a.rs ", "line": 3 })),
+        (StatusCode::OK, "{}".to_owned())
+    );
+    assert_eq!(
+        open(serde_json::json!({ "path": "src/a.rs", "line": 0 })),
+        (StatusCode::OK, "{}".to_owned())
+    );
+    let file = fs::canonicalize(repo.root.join("src/a.rs")).unwrap();
+    // Each launcher is its own process: the two may log in either order.
+    let mut expected = vec![
+        format!("--goto {}:3", file.display()),
+        format!("--goto {}", file.display()),
+    ];
+    expected.sort();
+    let opened = || {
+        let mut lines: Vec<String> = fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        lines.sort();
+        lines
+    };
+    let mut tries = 0;
+    while opened() != expected {
+        tries += 1;
+        assert!(tries < 600, "{:?}", opened());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn the_file_cache_keeps_the_most_recently_used_within_its_bounds() {
+    let temp = crate::testing::TempDir::new("file-cache-bounds");
+    let (one, two) = (temp.path().join("one"), temp.path().join("two"));
+    std::fs::write(&one, "1").unwrap();
+    std::fs::write(&two, "22").unwrap();
+    let stamp = FileStamp::at(&one).unwrap();
+    let other = FileStamp::at(&two).unwrap();
+    let json = |text: &str| -> Arc<[u8]> { Arc::from(text.as_bytes()) };
+    let mut cache = FileCache::default();
+
+    cache.insert("a".to_owned(), stamp, json("A"));
+    assert_eq!(cache.get("a", stamp).as_deref(), Some(&b"A"[..]));
+    assert!(cache.get("a", other).is_none(), "another stamp is a miss");
+    assert!(cache.get("b", stamp).is_none(), "another path is a miss");
+
+    // The same path again replaces its entry, counted once.
+    cache.insert("a".to_owned(), other, json("AA"));
+    assert_eq!(cache.entries.len(), 1);
+    assert_eq!(cache.total_bytes, 2);
+    assert!(cache.get("a", stamp).is_none(), "the old version is gone");
+
+    // An entry over the per-entry bound is not kept.
+    let big: Arc<[u8]> = vec![b'x'; FILE_CACHE_MAX_ENTRY_BYTES + 1].into();
+    cache.insert("big".to_owned(), stamp, big);
+    assert!(cache.get("big", stamp).is_none());
+
+    // Full: the least recently used goes first, and "a", read just now, stays.
+    for n in 1..FILE_CACHE_CAP {
+        cache.insert(format!("f{n}"), stamp, json("F"));
+    }
+    assert!(cache.get("a", other).is_some());
+    cache.insert("last".to_owned(), stamp, json("L"));
+    assert_eq!(cache.entries.len(), FILE_CACHE_CAP);
+    assert!(
+        cache.get("f1", stamp).is_none(),
+        "the oldest unread is evicted"
+    );
+    assert!(cache.get("a", other).is_some());
+    assert_eq!(cache.total_bytes, 2 + FILE_CACHE_CAP - 1);
 }

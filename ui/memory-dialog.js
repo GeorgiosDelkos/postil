@@ -9,7 +9,7 @@
 
 import { fillMarkdown } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
-import { closeButton, el } from "./dom.js";
+import { closeButton, el, isComposing, showToast } from "./dom.js";
 import {
   MEMORY_BODY_LIMIT,
   MEMORY_POLL_MS,
@@ -96,19 +96,35 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
   // once there is one. Null while closed.
   let shown = null;
 
-  dialogEl.addEventListener("close", () => {
-    if (!shown) return;
-    for (const stop of shown.stops.values()) stop();
-    // Closed while the agent drafts: its run is stopped, as Stop would.
-    if (shown.draftRun) {
+  // Ends what `closed` had going: its timers, and a draft run still running, stopped as Stop
+  // would. A Save under way is left to finish: the server writes the memory all the same, and
+  // its answer still says how it went (`save`).
+  function release(closed) {
+    for (const [key, stop] of closed.stops) if (key !== "save") stop();
+    if (closed.draftRun) {
       void fetch("api/run/cancel", {
         method: "POST",
-        body: JSON.stringify({ run: shown.draftRun }),
+        body: JSON.stringify({ run: closed.draftRun }),
       });
     }
+  }
+
+  dialogEl.addEventListener("close", () => {
+    // `close` fires a task after `close()`: when `open` closed the dialog to show it again,
+    // it has released the old draft itself, and `shown` is the new one.
+    if (!shown || dialogEl.open) return;
+    release(shown);
     shown = null;
   });
+  // Escape and the close button keep a memory the engineer typed in, as quitting does: the form
+  // says why, and Cancel lets it go. One the agent drafted and nobody touched goes.
+  const holdEdited = () => Boolean(shown?.form?.edited) && holdDraft("closing");
+  dialogEl.addEventListener("cancel", (event) => {
+    if (holdEdited()) event.preventDefault();
+  });
   dialogEl.addEventListener("keydown", (event) => {
+    // An input method's ⌘↵ picks its candidate: the text is not yet what was typed.
+    if (isComposing(event)) return;
     if (event.key === "Enter" && event.metaKey && shown?.form) {
       event.preventDefault();
       save(false);
@@ -116,7 +132,8 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
   });
 
   function open({ note, where, body }) {
-    if (shown && dialogEl.open) dialogEl.close();
+    if (shown) release(shown);
+    if (dialogEl.open) dialogEl.close();
     shown = { note, where, fallback: body, draftRun: null, form: null, stops: new Map() };
     const drafting = shown;
     dialogEl.replaceChildren(
@@ -234,6 +251,8 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
     form.anywayEl.addEventListener("click", () => save(true));
     form.summaryEl.addEventListener("input", () => {
       form.edited = true;
+      // Save anyway was offered for the summary hippius-mem refused: another is checked again.
+      form.anywayEl.hidden = true;
       checkLater();
     });
     form.bodyEl.addEventListener("input", () => {
@@ -330,17 +349,32 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
     form.saving = true;
     form.saveEl.disabled = true;
     form.anywayEl.disabled = true;
+    // What is saved is what the boxes show: they take no more typing until the reply.
+    form.summaryEl.readOnly = true;
+    form.bodyEl.readOnly = true;
     say("Saving…", false);
     const saving = shown;
     const stop = pollMemory("api/memory/remember", {
       method: "POST",
       body: JSON.stringify(request),
       onReply: (reply) => {
-        if (reply.state === "pending" || shown !== saving) return;
+        if (reply.state === "pending") return;
         saving.stops.delete("save");
+        // Closed, or another draft opened, since: the outcome still counts, said in a toast.
+        if (shown !== saving) {
+          if (reply.state === "ready") {
+            showToast("Saved to team memory.");
+            onSaved(reply);
+          } else {
+            showToast(`Memory not saved: ${replyProblem(reply)}`);
+          }
+          return;
+        }
         form.saving = false;
         form.saveEl.disabled = false;
         form.anywayEl.disabled = false;
+        form.summaryEl.readOnly = false;
+        form.bodyEl.readOnly = false;
         if (reply.state === "ready") {
           dialogEl.close();
           onSaved(reply);
@@ -375,7 +409,9 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
     const head = el("header", "note-dialog-header");
     const heading = el("h2", "note-dialog-title", "Remember");
     heading.id = "remember-dialog-title";
-    const close = closeButton(() => dialogEl.close());
+    const close = closeButton(() => {
+      if (!holdEdited()) dialogEl.close();
+    });
     const actions = el("span", "note-dialog-actions");
     actions.append(close);
     head.append(heading, el("span", "note-dialog-where", where), actions);

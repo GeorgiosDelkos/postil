@@ -5,7 +5,7 @@ import { definitionsDialog } from "./definitions-dialog.js";
 import { NO_DEFINITION, jumpHistory, nameAt } from "./definitions.js";
 import { askWarning } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
-import { $, el, showToast } from "./dom.js";
+import { $, el, isComposing, showToast } from "./dom.js";
 import { onLines } from "./note-place.js";
 import { shouldReveal } from "./tree.js";
 
@@ -32,7 +32,8 @@ const DEFINITIONS_POLL_MS = 250;
 // - `traceFromHere(path)` opens the map's Flows box, to trace a flow from the file at `path`;
 // - `onActiveLine()` follows a change of the line the map follows (`activeLine`);
 // - `deleteNote(note)` deletes a note, from the right-click menu;
-// - `beforeOpen()` clears what covers the code pane before a file opens there;
+// - `beforeOpen()` clears what covers the code pane before a file opens there, and returns
+//   false when a draft there holds the pane;
 // - `headerHeld()` says whether another view holds the pane's header, so a file read again
 //   under it leaves the header alone;
 // - `onComposerClosed()` redraws what a saved note changes outside the code;
@@ -52,6 +53,7 @@ export function codeView({
   traceFromHere,
   onActiveLine,
   deleteNote,
+  noteChange,
   beforeOpen,
   headerHeld,
   onComposerClosed,
@@ -66,6 +68,13 @@ export function codeView({
   // The rendered window of lines: [first, last).
   let rendered = { first: 0, last: 0 };
   let composerHeight = COMPOSER_HEIGHT_GUESS;
+  // Holds the composer while its line is out of the rendered window: taken out of the page,
+  // its text box would lose a dictation under way (dictation.js cancels a box no longer in
+  // it), and the focus would not come back when the line is scrolled to again.
+  const parkEl = document.createElement("div");
+  parkEl.className = "composer-park";
+  parkEl.hidden = true;
+  rowsEl.after(parkEl);
 
   // The reply to `api/file`: { ok, body }, the body a file view or the reason it failed.
   async function fetchFile(path) {
@@ -80,22 +89,44 @@ export function codeView({
   }
 
   // As `openFile`, saying why a file was not shown: "held" (a draft note keeps the pane),
-  // "superseded" (a newer open overtook this one), or, with `onlyFound`, "missing" (the file
-  // cannot be read, and the open file stays, where `openFile` would show the reason instead).
+  // "superseded" (a newer open overtook this one), "failed" (the read got no answer, which a
+  // toast says), or, with `onlyFound`, "missing" (the file cannot be read, and the open file
+  // stays, where `openFile` would show the reason instead).
   async function openFileFor(path, { onlyFound }) {
     if (state.composer?.text.trim()) {
       state.composer.node.querySelector("textarea").focus();
       return "held";
     }
     // The changes view and the send step's prompt cover the code pane: the file opened takes
-    // their place.
-    beforeOpen();
+    // their place, unless a note being written in the changes view holds it.
+    if (beforeOpen() === false) return "held";
+    const hadComposer = state.composer !== null;
+    const before = state.wanted;
     state.composer = null;
     state.wanted = path;
-    const reply = await fetchFile(path);
+    let reply;
+    try {
+      reply = await fetchFile(path);
+    } catch (error) {
+      // A read that never got an answer: the open file stays as it was, and the empty
+      // composer that was let go of is drawn away.
+      if (state.wanted === path) state.wanted = before;
+      if (hadComposer) renderCode({ force: true });
+      showToast(`Cannot open ${path}: ${error?.message ?? error}`);
+      return "failed";
+    }
     if (state.wanted !== path) return "superseded";
+    // A note begun on the open file while this one was read holds the pane, as one begun
+    // before: drawn over this file, it would be saved on it, at the other's lines.
+    if (state.composer) {
+      state.wanted = state.file?.path ?? null;
+      return "held";
+    }
     if (onlyFound && !reply.ok) {
       state.wanted = state.file?.path ?? null;
+      // The file stays; an empty composer closed above must go from it too, or its node
+      // would stay drawn with no state behind its Save and Discard.
+      if (hadComposer) renderCode({ force: true });
       return "missing";
     }
     showFile(path, reply, { keepView: false });
@@ -206,7 +237,8 @@ export function codeView({
     onActiveLine();
     // A third of the way down reads better than the very top edge.
     const top = onLines(note) ? lineTop(note.lines.start - 1) - codeEl.clientHeight / 3 : 0;
-    codeEl.scrollTo({ top, behavior: "smooth" });
+    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    codeEl.scrollTo({ top, behavior: reduce ? "auto" : "smooth" });
   }
 
   // ---- A virtual list ---------------------------------------------------------------------
@@ -303,12 +335,31 @@ export function codeView({
       return;
     }
 
+    const composerNode = state.composer?.node;
+    const typing = composerNode?.contains(document.activeElement) ? document.activeElement : null;
+    const returning = hasComposer && composerNode.parentElement === parkEl;
     const fragment = document.createDocumentFragment();
     for (let index = newFirst; index < newLast; index += 1) {
       fragment.append(lineRow(index));
-      if (state.composer?.end === index) fragment.append(state.composer.node);
+      if (state.composer?.end === index) fragment.append(composerNode);
     }
     rowsEl.replaceChildren(fragment);
+    if (state.composer && !hasComposer) {
+      if (typing) state.composer.typing = typing;
+      parkEl.replaceChildren(composerNode);
+    } else {
+      parkEl.replaceChildren();
+    }
+    // Back in view: the box the engineer was typing in when its line was scrolled away gets
+    // the focus again, unless they have gone to another since.
+    if (returning && state.composer.typing) {
+      const box = state.composer.typing;
+      state.composer.typing = null;
+      const active = document.activeElement;
+      if (!active || active === document.body || active === codeEl) {
+        box.focus({ preventScroll: true });
+      }
+    }
     setRowsPadding();
   }
 
@@ -527,7 +578,8 @@ export function codeView({
   rowsEl.addEventListener(
     "mousemove",
     (event) => {
-      if (!dragging) return;
+      // A refresh while dragging can drop the selection (the file shrank below it).
+      if (!dragging || !state.selection) return;
       const line = lineOfEvent(event);
       if (line === null || line === state.selection.head) return;
       const prevHead = state.selection.head;
@@ -906,8 +958,9 @@ export function codeView({
       return;
     }
     const reply = await response.json();
-    // An Escape during the parse: no further ask.
-    if (asked !== jumpAsked) return;
+    // An Escape during the parse: no further ask. A dialog opened while the index made the
+    // jump wait drops it too: the list would open over that dialog, or the code under it move.
+    if (asked !== jumpAsked || document.querySelector("dialog[open]")) return;
     if (reply.state === "building") {
       jumpRetry = setTimeout(() => askDefinitions(asked, name, from, line), DEFINITIONS_POLL_MS);
       return;
@@ -970,6 +1023,16 @@ export function codeView({
     return "shown";
   }
 
+  // Shows line `line` (1-based) of the open file a third of the way down, marked as a jump
+  // marks it: find in file's match. Not the map's node mark, which would stay on the line and
+  // move the map, and at once, not smoothly, as each key typed in the find box moves it.
+  function showLine(line) {
+    if (!state.file) return;
+    jumped = { path: state.file.path, index: line - 1 };
+    redecorateRows();
+    codeEl.scrollTo({ top: lineTop(line - 1) - codeEl.clientHeight / 3, behavior: "auto" });
+  }
+
   async function stepHistory(direction) {
     if (stepping || !state.file) return;
     // A draft note keeps the pane, and its lines on screen: no step, not even in the file.
@@ -995,6 +1058,11 @@ export function codeView({
   // sends it at once to the default agent, which only reads.
   function openComposer(range = selectedRange(), { intent = "change", text = "" } = {}) {
     if (!range || state.composer) return;
+    // A line asked for by number (a diff's, of a file that has shrunk since) may be past the
+    // end: the note goes on the last line, as a composer past it would never be drawn.
+    const last = lineCount() - 1;
+    if (last < 0) return;
+    if (range.end > last) range = { start: Math.min(range.start, last), end: last };
     state.selection = { anchor: range.start, head: range.end };
 
     // The composer opens under the selection, so the selection must be on screen to see it.
@@ -1004,7 +1072,7 @@ export function codeView({
       codeEl.scrollTop = top - codeEl.clientHeight / 3;
     }
 
-    const composer = { ...range, intent, text, saving: false, node: null };
+    const composer = { ...range, intent, text, saving: false, node: null, typing: null };
     composer.node = buildComposer(composer);
     state.composer = composer;
     renderCode({ force: true });
@@ -1055,6 +1123,12 @@ export function codeView({
     const saves = save && composer.text.trim() !== "";
     if (saves) {
       composer.saving = true;
+      // What is sent is the text as it is now: an edit typed meanwhile would be lost when the
+      // composer closes, so none can be made until the save ends.
+      const textarea = composer.node.querySelector("textarea");
+      const saveButton = composer.node.querySelector("[data-action=save]");
+      textarea.readOnly = true;
+      if (saveButton) saveButton.disabled = true;
       let failure;
       try {
         failure = await saveNote(composer);
@@ -1062,6 +1136,8 @@ export function codeView({
         failure = `cannot ${composer.intent === "ask" ? "ask" : "save the note"}: ${error}`;
       } finally {
         composer.saving = false;
+        textarea.readOnly = false;
+        if (saveButton) saveButton.disabled = false;
       }
       if (failure) {
         const label = composer.node.querySelector(".composer-label");
@@ -1090,13 +1166,13 @@ export function codeView({
       snippet: linesText(composer),
       body: composer.text,
     };
-    const response =
+    const outcome = await noteChange(() =>
       composer.intent === "ask"
-        ? await fetch("api/run/ask", { method: "POST", body: JSON.stringify({ note }) })
-        : await fetch("api/notes", { method: "POST", body: JSON.stringify(note) });
-    if (!response.ok) return await response.text();
-    state.notes = (await response.json()).notes;
-    indexNotes();
+        ? fetch("api/run/ask", { method: "POST", body: JSON.stringify({ note }) })
+        : fetch("api/notes", { method: "POST", body: JSON.stringify(note) }),
+    );
+    if (!outcome.ok) return outcome.text;
+    if (outcome.taken) indexNotes();
     return null;
   }
 
@@ -1145,6 +1221,8 @@ export function codeView({
       });
     });
     textarea.addEventListener("keydown", (event) => {
+      // A candidate an input method has not confirmed yet is not the note's text.
+      if (isComposing(event)) return;
       // Cmd-Shift-Enter is Send, which the window's handler answers.
       if (event.key === "Enter" && event.metaKey && !event.shiftKey) {
         closeComposer({ save: true });
@@ -1165,7 +1243,8 @@ export function codeView({
 
   let composerMargins = null;
   function measureComposer(node) {
-    if (!node.isConnected) return;
+    // Held out of the page's flow, it has no height to measure.
+    if (!node.isConnected || node.parentElement === parkEl) return;
     if (composerMargins === null) {
       const style = getComputedStyle(node);
       composerMargins = parseFloat(style.marginTop) + parseFloat(style.marginBottom);
@@ -1210,6 +1289,7 @@ export function codeView({
     restoreHeader,
     showNote,
     showAnchor,
+    showLine,
     lineCount,
     activeLine,
     render: renderCode,

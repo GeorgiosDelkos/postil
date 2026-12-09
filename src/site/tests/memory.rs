@@ -16,12 +16,13 @@ const SETUP: &str = "postil://localhost/api/memory/setup";
 const RESCAN: &str = "postil://localhost/api/agents/rescan";
 
 /// A site with no project open whose agents and hippius-mem are looked for in `bin` only, its
-/// memory made by `memory` from the plain one.
+/// memory made by `memory` from one whose home is `repo`'s: the engineer's own hippius-mem
+/// configuration is neither read nor passed on.
 fn memory_site(repo: &TempRepo, bin: &TempDir, memory: impl FnOnce(Memory) -> Memory) -> Site {
     let path = bin.path().as_os_str().to_owned();
     let scanner = Scanner::new(move || path.clone());
     Site::new(Some(&repo.config()), None, None, scanner.clone(), quiet())
-        .with_memory(memory(Memory::new(scanner)))
+        .with_memory(memory(Memory::new(scanner).with_home(&repo.home(), None)))
 }
 
 /// Writes the fake `hippius-mem` in `bin`: a shell script running `body`. It runs with the
@@ -219,7 +220,7 @@ fn set_up_runs_quickstart_no_wire_once_and_shows_what_it_printed_as_it_printed_i
         &bin,
         &format!(
             r#"case "$*" in
-doctor) [ -f {dir}/configured ] && exit 0; exit 1 ;;
+doctor) echo >> {dir}/doctors; [ -f {dir}/configured ] && exit 0; exit 1 ;;
 "quickstart --no-wire")
   /bin/cat > /dev/null
   if [ -f {dir}/configured ]; then
@@ -273,6 +274,17 @@ esac"#
         }),
         "its standard output, which names the paths, and nothing else"
     );
+    let doctors = || {
+        fs::read_to_string(bin.path().join("doctors"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    assert_eq!(
+        doctors(),
+        2,
+        "the first check and the set up's own: the project did not change, so no other"
+    );
 
     // A second set up is refused by quickstart itself, in its own words.
     assert_eq!(post(&site, SETUP, "").0, StatusCode::OK);
@@ -299,6 +311,97 @@ fn set_up_without_the_program_says_it_is_not_installed() {
     assert_eq!(
         view["setup"],
         serde_json::json!({ "status": "failed", "error": "hippius-mem is not installed on PATH" })
+    );
+}
+
+#[test]
+fn upgrade_and_join_pass_secrets_on_standard_input_and_refuse_what_could_be_read_as_flags() {
+    const UPGRADE: &str = "postil://localhost/api/memory/upgrade";
+    const JOIN: &str = "postil://localhost/api/memory/join";
+    let repo = TempRepo::new("memory-upgrade");
+    let bin = TempDir::new("memory-upgrade-bin");
+    let dir = bin.path().display();
+    // Logs each set up's arguments and what it read on standard input; `join` with a bundle
+    // of "bad" fails, in its own words.
+    program(
+        &bin,
+        &format!(
+            r#"case "$1" in
+doctor) exit 0 ;;
+upgrade|join)
+  echo "$*" >> {dir}/args
+  input=$(/bin/cat)
+  echo "$input" >> {dir}/stdin
+  [ "$input" = bad ] && {{ echo "Error: not a bundle" >&2; exit 1; }}
+  echo "done: $1"
+  exit 0 ;;
+*) exit 9 ;;
+esac"#
+        ),
+    );
+    let site = memory_site(&repo, &bin, |memory| memory);
+    site.memory.wait();
+    let upgrade = |body: serde_json::Value| post(&site, UPGRADE, &body.to_string());
+    let request = |bucket: &str, key: &str, secret: &str| serde_json::json!({ "bucket": bucket, "accessKeyId": key, "secretAccessKey": secret });
+
+    for (body, why) in [
+        (request(" ", "AK", "s"), "bucket is required"),
+        (request("b", "", "s"), "access key ID is required"),
+        (request("b", "AK", "  "), "secret access key are required"),
+        (request("--help", "AK", "s"), "must not start with '-'"),
+        (request("b\nc", "AK", "s"), "control characters"),
+        (request("b", "AK", "s\nt"), "must not contain newlines"),
+        (
+            request("b", "AK", "s\tt"),
+            "secret access key must not contain",
+        ),
+        (
+            serde_json::json!({ "bucket": "b", "accessKeyId": "AK", "secretAccessKey": "s", "endpoint": "-x" }),
+            "endpoint must not start",
+        ),
+        (
+            serde_json::json!({ "bucket": "b", "accessKeyId": "AK", "secretAccessKey": "s", "team": "t\u{7}" }),
+            "team must not contain",
+        ),
+    ] {
+        let (status, reply) = upgrade(body.clone());
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {reply}");
+        assert!(reply.contains(why), "{body}: {reply}");
+    }
+    let (status, reply) = post(&site, JOIN, r#"{"bundle": " \n "}"#);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    assert!(
+        reply.contains("paste a hippius-mem invite bundle"),
+        "{reply}"
+    );
+    assert!(!bin.path().join("args").exists(), "nothing was started");
+
+    let (status, reply) = upgrade(serde_json::json!({
+        "bucket": " b ",
+        "accessKeyId": "AK",
+        "secretAccessKey": " s3cret ",
+        "endpoint": " ",
+        "team": "core",
+    }));
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(
+        settled(&site)["setup"],
+        serde_json::json!({ "status": "succeeded", "output": "done: upgrade" })
+    );
+    assert_eq!(post(&site, JOIN, r#"{"bundle": "bad"}"#).0, StatusCode::OK);
+    assert_eq!(
+        settled(&site)["setup"],
+        serde_json::json!({ "status": "failed", "error": "Error: not a bundle" })
+    );
+
+    // Blank options are left out; the secret and the bundle are never arguments.
+    assert_eq!(
+        fs::read_to_string(bin.path().join("args")).unwrap(),
+        "upgrade --bucket b --access-key-id AK --team core\njoin --bundle -\n"
+    );
+    assert_eq!(
+        fs::read_to_string(bin.path().join("stdin")).unwrap(),
+        "s3cret\nbad\n"
     );
 }
 
@@ -852,6 +955,43 @@ fn a_tool_error_a_json_rpc_error_and_an_unreadable_result_are_each_reported() {
 }
 
 #[test]
+fn a_server_started_while_a_check_runs_is_kept_once_it_ends() {
+    let repo = TempRepo::new("memory-check-keeps");
+    let bin = TempDir::new("memory-check-keeps-bin");
+    let gate = bin.path().join("gate");
+    fs::write(&gate, "").unwrap();
+    // `doctor` waits for the gate, as a production vault's takes seconds.
+    let script = server_script(bin.path(), "hippius-mem 0.7.1", "").replace(
+        "doctor) exit 0 ;;",
+        &format!(
+            "doctor) while [ ! -f {} ]; do /bin/sleep 0.05; done; exit 0 ;;",
+            gate.display()
+        ),
+    );
+    program(&bin, &script);
+    let site = server_site(&repo, &bin, |memory| memory);
+    assert!(matches!(site.memory.wait(), State::Ready { .. }));
+    let ready = |path: &str| {
+        let deadline = Instant::now() + WAIT;
+        while get_json(&site, &format!("{RECALL}?path={path}"))["state"] != "ready" {
+            assert!(Instant::now() < deadline, "{path} never recalled");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    fs::remove_file(&gate).unwrap();
+    assert_eq!(post(&site, CHECK, "").0, StatusCode::OK);
+    // Recalled while the check runs: its server starts then.
+    ready("a.rs");
+    assert_eq!(servers(&bin).len(), 1);
+    fs::write(&gate, "").unwrap();
+    assert!(matches!(site.memory.wait(), State::Ready { .. }));
+    // The check found what it found before: the server goes on serving.
+    ready("b.rs");
+    assert_eq!(servers(&bin).len(), 1, "started again");
+}
+
+#[test]
 fn a_start_that_fails_after_a_new_check_does_not_mark_the_server_unusable() {
     let repo = TempRepo::new("memory-check-race");
     let bin = TempDir::new("memory-check-race-bin");
@@ -994,6 +1134,36 @@ fn a_server_missing_a_required_tool_reports_both_versions() {
     assert_eq!(recall(&site, "b.rs"), reply, "not asked again");
     assert!(!calls(&bin).contains("tools/call"), "no tool is called");
     assert_eq!(servers(&bin).len(), 1);
+}
+
+/// A refresh whose server proved unusable keeps no ending: the page asking again hears why
+/// from the server's health, not that Postil lost how it ended.
+#[test]
+fn a_refresh_asked_again_after_its_server_proved_incompatible_says_so() {
+    let repo = TempRepo::new("memory-old-refresh");
+    let bin = TempDir::new("memory-old-refresh-bin");
+    server(
+        &bin,
+        "hippius-mem 0.6.0",
+        &format!(
+            "  *'\"method\":\"tools/list\"'*) reply \"$id\" '{}' ;;",
+            tool_list(&["recall", "get", "refresh"])
+        ),
+    );
+    let site = server_site(&repo, &bin, |memory| memory);
+    let (status, body) = post(&site, REFRESH, "");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    site.memory.wait_idle();
+
+    let again = Request::builder()
+        .method(Method::POST)
+        .uri(REFRESH)
+        .header("x-postil-again", "1")
+        .body(Vec::new())
+        .unwrap();
+    let reply: serde_json::Value = serde_json::from_slice(site.respond(&again).body()).unwrap();
+    assert_eq!(reply["state"], "incompatible", "{reply}");
+    assert_eq!(reply["missing"], serde_json::json!(["history", "remember"]));
 }
 
 #[test]
@@ -1385,14 +1555,15 @@ fn servers_of(run: &serde_json::Value) -> serde_json::Value {
 
 /// Waits until run `id` has ended or failed, and returns it.
 fn run_ended(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) -> serde_json::Value {
+    let deadline = Instant::now() + 3 * WAIT;
     loop {
         let run = get_json(site, &format!("{RUN}?id={id}"));
         if ["ended", "failed"].contains(&run["status"].as_str().unwrap_or("")) {
             return run;
         }
-        nudges
-            .recv_timeout(WAIT)
-            .unwrap_or_else(|_| panic!("no change while waiting for {id}: {run}"));
+        nudged(nudges, deadline, || {
+            format!("no change while waiting for {id}: {run}")
+        });
     }
 }
 
@@ -1553,10 +1724,11 @@ fn the_forced_update_gets_it_too() {
     assert_eq!(status, StatusCode::OK, "{body}");
     run_ended(&site, &nudges, "R1");
     // The check refuses an update while the analysis's thread is still open.
+    let deadline = Instant::now() + 3 * WAIT;
     while super::threads::thread(&site, "R1")["state"] == "open" {
-        nudges
-            .recv_timeout(WAIT)
-            .expect("the analysis's thread ends with its run");
+        nudged(&nudges, deadline, || {
+            "the analysis's thread ends with its run".to_owned()
+        });
     }
 
     // A commit that changes a cited line (src/a.rs line 2) starts the forced update.
@@ -1688,13 +1860,37 @@ fn unready_or_removed_memory_starts_runs_without_it_and_warns_once() {
 }
 
 /// The fake server whose `doctor` and `quickstart` wait until the file `gate` exists.
+/// The fake's `doctor` and `quickstart` wait for `gate`, at most 30 s: one the test leaves
+/// behind (its temporary folder, gate and all, gone) must not spin forever.
 fn gated(agents: &Agents, gate: &Path) -> String {
     format!(
-        "case \"$*\" in\ndoctor|'quickstart --no-wire') while [ ! -e {} ]; do /bin/sleep 0.05; \
-         done ;;\nesac\n{}",
+        "case \"$*\" in\ndoctor|'quickstart --no-wire') n=0; while [ ! -e {} ] && \
+         [ $n -lt 600 ]; do /bin/sleep 0.05; n=$((n+1)); done ;;\nesac\n{}",
         gate.display(),
         agents.serving()
     )
+}
+
+#[test]
+fn closing_the_window_ends_a_doctor_under_way() {
+    let repo = TempRepo::new("memory-close-doctor");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges, agents) = memory_runs(&repo, "echo-session", TeamMemory::On);
+    let gate = agents.log.path().join("gate");
+    agents.write(&gated(&agents, &gate));
+    assert_eq!(post(&site, CHECK, "").0, StatusCode::OK);
+    // Let the check start its doctor, which waits on a gate that never opens.
+    std::thread::sleep(Duration::from_millis(300));
+
+    let started = Instant::now();
+    site.memory.close();
+    site.memory.wait();
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the doctor ran on past the close: {:?}",
+        started.elapsed()
+    );
+    assert!(!gate.exists());
 }
 
 #[test]
@@ -2485,6 +2681,65 @@ fn a_server_that_exits_during_a_save_is_not_asked_to_write_again() {
 }
 
 #[test]
+fn a_save_that_times_out_says_it_may_have_been_written() {
+    let repo = TempRepo::new("memory-slow-save");
+    let bin = TempDir::new("memory-slow-save-bin");
+    server(
+        &bin,
+        "hippius-mem 0.7.1",
+        "  *'\"name\":\"remember\"'*) /bin/sleep 3; \
+         text \"$id\" '{\\\"id\\\":\\\"mem_01LATE\\\",\\\"repo\\\":\\\"global\\\"}' ;;",
+    );
+    let site = server_site(&repo, &bin, |memory| {
+        memory
+            .with_call_timeout(Duration::from_secs(1))
+            .with_first_call_timeout(Duration::from_secs(1))
+    });
+    let write = serde_json::json!({ "summary": "s", "body": "b", "scope": "global" });
+    assert_eq!(
+        remember(&site, &write),
+        serde_json::json!({
+            "state": "failed",
+            "error": "hippius-mem did not answer within 1 s; the save may have been written, so \
+                      check the Memory tab before saving again",
+        })
+    );
+    assert_eq!(remembered(&bin).len(), 1, "sent once");
+}
+
+#[test]
+fn a_save_that_halts_the_server_still_says_it_may_have_been_written() {
+    let repo = TempRepo::new("memory-cold-save");
+    let bin = TempDir::new("memory-cold-save-bin");
+    server(
+        &bin,
+        "hippius-mem 0.7.1",
+        "  *'\"name\":\"recall\"'*|*'\"name\":\"remember\"'*) /bin/sleep 3 ;;",
+    );
+    let site = server_site(&repo, &bin, |memory| {
+        memory
+            .with_first_call_timeout(Duration::from_secs(1))
+            .with_restart_window(Duration::from_millis(1))
+    });
+    let first = recall(&site, "a.rs");
+    assert!(
+        first["error"].as_str().unwrap().contains("did not answer"),
+        "{first}"
+    );
+    // The second cold call in a row, a save to a server started for it: both are said.
+    let write = serde_json::json!({ "summary": "s", "body": "b", "scope": "global" });
+    let reply = remember(&site, &write);
+    let error = reply["error"].as_str().unwrap();
+    assert!(error.contains("twice in a row on starting"), "{reply}");
+    assert!(
+        error.ends_with(
+            "the save may have been written, so check the Memory tab before saving again"
+        ),
+        "{reply}"
+    );
+}
+
+#[test]
 fn a_draft_or_a_follow_up_while_a_draft_runs_is_refused() {
     let repo = TempRepo::new("memory-draft-live");
     repo.write("a.txt", "a\n");
@@ -2579,6 +2834,7 @@ fn set_reviewing_agent(site: &Site, scenario: &str, reviewers: usize) {
 
 /// Waits until run `id`, which may not exist yet, has ended or failed, and returns it.
 fn stage_ended(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) -> serde_json::Value {
+    let deadline = Instant::now() + 3 * WAIT;
     loop {
         let (status, body) = get(site, &format!("{RUN}?id={id}"));
         if status == StatusCode::OK {
@@ -2587,9 +2843,9 @@ fn stage_ended(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) -> serde_json
                 return run;
             }
         }
-        nudges
-            .recv_timeout(WAIT)
-            .unwrap_or_else(|_| panic!("no change while waiting for {id}: {status} {body}"));
+        nudged(nudges, deadline, || {
+            format!("no change while waiting for {id}: {status} {body}")
+        });
     }
 }
 
@@ -2631,7 +2887,7 @@ fn recalling_arms(gate: &Path) -> String {
     let gone = r#"{"content":[{"type":"text","text":"note mem_01GONE not found"}],"isError":true}"#;
     format!(
         r#"  *'check it'*'"name":"recall"'*)
-    while [ ! -e {gate} ]; do /bin/sleep 0.05; done
+    n=0; while [ ! -e {gate} ] && [ $n -lt 600 ]; do /bin/sleep 0.05; n=$((n+1)); done
     text "$id" '{prompt}' ;;
   *'"text":"a.txt"}}'*'"name":"recall"'*) text "$id" '{a}' ;;
   *'"text":"b.txt"}}'*'"name":"recall"'*) text "$id" '{b}' ;;
@@ -3005,7 +3261,7 @@ fn a_slow_recall_is_kept_for_the_next_review() {
 fn held_arms(gate: &Path) -> String {
     format!(
         r#"  *'"name":"recall"'*)
-    while [ ! -e {gate} ]; do /bin/sleep 0.05; done
+    n=0; while [ ! -e {gate} ] && [ $n -lt 600 ]; do /bin/sleep 0.05; n=$((n+1)); done
     text "$id" '{found}' ;;"#,
         gate = gate.display(),
         found = recalled(&[("mem_01A", false)]),
@@ -3049,6 +3305,48 @@ fn two_reviews_at_once_each_get_their_memories() {
     }
 }
 
+/// Team memory follows the open project: a review in another repository (one kept running in
+/// the background, or one Autopilot runs in a repository not open) reads none, and says why,
+/// rather than cite the open project's notes as its own.
+#[test]
+fn a_review_outside_the_open_project_reads_no_memory_and_says_why() {
+    let repo = TempRepo::new("memory-review-elsewhere");
+    let elsewhere = TempRepo::new("memory-review-elsewhere-other");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges, agents) = memory_runs(&repo, "review-memory", TeamMemory::On);
+    let arms = format!(
+        r#"  *'"name":"recall"'*) text "$id" '{found}' ;;"#,
+        found = recalled(&[("mem_01A", false)]),
+    );
+    agents.write(&server_script(
+        agents.log.path(),
+        "hippius-mem 0.7.1",
+        &arms,
+    ));
+    let open = site.repo().unwrap().root().to_owned();
+    let other = site_root(&elsewhere.root);
+
+    let refused = site
+        .memory
+        .recall_review(Path::new(&other), vec!["query".to_owned()])
+        .unwrap_err();
+    assert_eq!(
+        refused,
+        "team memory follows the open project, and this review is in another"
+    );
+    assert!(
+        !calls(&agents.log).contains(r#""name":"recall""#),
+        "nothing was asked"
+    );
+
+    // The open project's own review is asked as before.
+    let found = site
+        .memory
+        .recall_review(&open, vec!["query".to_owned()])
+        .unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+}
+
 /// A review's recall queued when the window closes is answered at once, not after the wait,
 /// and one asked after it is refused.
 #[test]
@@ -3064,7 +3362,8 @@ fn closing_the_window_answers_a_review_s_recall_at_once() {
     let ask = |query: &str| {
         let memory = site.memory.clone();
         let query = query.to_owned();
-        std::thread::spawn(move || memory.recall_review(vec![query]))
+        let root = site.repo().unwrap().root().to_owned();
+        std::thread::spawn(move || memory.recall_review(&root, vec![query]))
     };
     let running = ask("first");
     while !calls(&agents.log).contains(r#""name":"recall""#) {
@@ -3083,8 +3382,369 @@ fn closing_the_window_answers_a_review_s_recall_at_once() {
     );
     assert_eq!(
         site.memory
-            .recall_review(vec!["after".to_owned()])
+            .recall_review(&repo.root, vec!["after".to_owned()])
             .unwrap_err(),
         "the window closed"
     );
+}
+
+#[test]
+fn a_hub_recall_asks_for_the_repository_s_memories_and_keeps_a_title_from_being_a_flag() {
+    let repo = TempRepo::new("memory-hub-recall");
+    let bin = TempDir::new("memory-hub-recall-bin");
+    let dir = bin.path().display();
+    program(
+        &bin,
+        &format!(
+            r#"case "$1" in
+doctor) exit 0 ;;
+recall)
+  for arg in "$@"; do last=$arg; done
+  if [ "$last" = "no daemon" ]; then echo "no daemon token" >&2; exit 1; fi
+  for arg in "$@"; do printf '%s|' "$arg"; done >> {dir}/args
+  echo >> {dir}/args
+  echo '{{"pointers":[{{"id":"mem_01J00000000000000000000001","summary":"Retry on 429","type":"gotcha"}},{{"id":"mem_01J00000000000000000000002","summary":"weak","weak":true}}]}}' ;;
+*) exit 9 ;;
+esac"#
+        ),
+    );
+    let site = memory_site(&repo, &bin, |memory| memory);
+    let recall = |repo_name: Option<&str>, query: &str, limit: usize| {
+        site.memory.recall_for_hub_repo(&memory::HubRecallRequest {
+            repo_dir: &repo.root,
+            repo_name,
+            query,
+            limit,
+            wait_for_check: true,
+        })
+    };
+
+    let hits = recall(Some("postil"), "-rf the cache", 50).unwrap();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].id, "mem_01J00000000000000000000001");
+    assert_eq!(hits[0].summary, "Retry on 429");
+    assert_eq!(hits[0].kind.as_deref(), Some("gotcha"));
+    // A repository name that could be read as a flag is left out; an empty query asks nothing.
+    assert_eq!(recall(Some("--all"), "flaky", 0).unwrap().len(), 1);
+    assert!(recall(None, "   ", 3).is_err());
+    // A recall the CLI could not make (no `hippius-mem serve` runs, say) is an error, not a
+    // recall that found nothing: the Hub then asks again rather than call the item checked.
+    let failed = recall(None, "no daemon", 3);
+    assert!(
+        matches!(&failed, Err(why) if why == "`hippius-mem recall` exited with 1: no daemon token"),
+        "{failed:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(bin.path().join("args")).unwrap(),
+        "recall|--k|10|--repo|postil|--|-rf the cache|\nrecall|--k|1|--|flaky|\n",
+        "the limit kept to 1 to 10, and the query after `--`"
+    );
+}
+
+/// A review that stops waiting takes its own recall out of the queue, and only that: a recall
+/// the page queued beside it still runs.
+#[test]
+fn a_review_that_gives_up_leaves_the_other_queued_recalls_to_run() {
+    let repo = TempRepo::new("memory-review-gives-up");
+    let (site, _nudges, agents) =
+        memory_runs_with(&repo, "review-memory", TeamMemory::On, |memory| {
+            memory.with_review_wait(Duration::from_secs(1))
+        });
+    let gate = agents.log.path().join("gate");
+    agents.write(&server_script(
+        agents.log.path(),
+        "hippius-mem 0.7.1",
+        &held_arms(&gate),
+    ));
+    let review = |query: &str| {
+        let memory = site.memory.clone();
+        let query = query.to_owned();
+        let root = site.repo().unwrap().root().to_owned();
+        std::thread::spawn(move || memory.recall_review(&root, vec![query]))
+    };
+    let running = review("first");
+    while !calls(&agents.log).contains(r#""name":"recall""#) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(matches!(
+        site.memory.recall_run("the page's".to_owned()).unwrap(),
+        memory::Reply::Pending
+    ));
+    let gives_up = review("second");
+    site.memory.wait_queued(2);
+
+    assert!(
+        gives_up
+            .join()
+            .unwrap()
+            .unwrap_err()
+            .contains("slow to answer")
+    );
+    fs::write(&gate, "").unwrap();
+    drop(running.join().unwrap());
+    site.memory.wait_idle();
+    assert!(
+        matches!(
+            site.memory.recall_run("the page's".to_owned()).unwrap(),
+            memory::Reply::Ready(_)
+        ),
+        "the page's recall ran"
+    );
+}
+
+#[test]
+fn a_save_after_the_server_died_while_idle_goes_to_a_new_server_once() {
+    let repo = TempRepo::new("memory-save-after-death");
+    repo.write("a.txt", "a\n");
+    let bin = TempDir::new("memory-save-after-death-bin");
+    // The first server closes its input, answers a recall and exits: once Postil has the
+    // answer, a write to it can only fail. The next server saves.
+    server(
+        &bin,
+        "hippius-mem 0.7.1",
+        &format!(
+            "  *'\"name\":\"recall\"'*) exec 0<&-; text \"$id\" '{}'; exit 0 ;;",
+            pointers()
+        ),
+    );
+    let site = server_site(&repo, &bin, |memory| memory);
+    post_note(&site, "a.txt", 1, 1, "keep it short");
+    assert_eq!(recall(&site, "a.rs")["state"], "ready");
+    let request = serde_json::json!({
+        "note": "N1",
+        "summary": "a.txt is one line",
+        "body": "The parser reads a.txt whole.",
+        "scope": "global",
+        "force": false,
+    });
+    let saved = remember(&site, &request);
+    assert_eq!(
+        saved["state"], "ready",
+        "nothing reached the dead one: {saved}"
+    );
+    assert_eq!(saved["id"], "mem_01SAVED");
+    assert_eq!(servers(&bin).len(), 2);
+    assert_eq!(remembered(&bin).len(), 1, "written once");
+}
+
+#[test]
+fn a_refresh_ending_left_unread_does_not_answer_the_next_click() {
+    let repo = TempRepo::new("memory-refresh-unread");
+    let bin = TempDir::new("memory-refresh-unread-bin");
+    server(&bin, "hippius-mem 0.7.1", "");
+    // An ending kept no time at all is always one the page gave up on.
+    let site = server_site(&repo, &bin, |memory| {
+        memory.with_unread_limit(Duration::ZERO)
+    });
+
+    assert_eq!(post(&site, REFRESH, "").1, r#"{"state":"pending"}"#);
+    site.memory.wait_idle();
+    // The page stopped asking: its ending is not this click's, which pulls again.
+    assert_eq!(post(&site, REFRESH, "").1, r#"{"state":"pending"}"#);
+    site.memory.wait_idle();
+    assert_eq!(calls(&bin).matches(r#""name":"refresh""#).count(), 2);
+}
+
+#[test]
+fn a_server_that_refuses_its_handshake_twice_is_not_started_again_until_rescan() {
+    let repo = TempRepo::new("memory-refuses-start");
+    let bin = TempDir::new("memory-refuses-start-bin");
+    server(
+        &bin,
+        "hippius-mem 0.7.1",
+        r#"  *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"vault locked"}}\n' "$id" ;;"#,
+    );
+    let site = server_site(&repo, &bin, |memory| memory);
+
+    let first = recall(&site, "a.rs");
+    assert_eq!(first["state"], "failed", "{first}");
+    assert!(
+        first["error"].as_str().unwrap().contains("vault locked"),
+        "{first}"
+    );
+    let second = recall(&site, "b.rs");
+    let error = second["error"].as_str().unwrap();
+    assert!(
+        error.contains("hippius-mem failed to start twice within 60 s"),
+        "{second}"
+    );
+    // Not retried: no third server for the next ask.
+    assert_eq!(recall(&site, "c.rs")["error"], second["error"]);
+    assert_eq!(servers(&bin).len(), 2);
+}
+
+#[test]
+fn a_project_opened_during_a_set_up_is_checked_once_it_ends() {
+    let repo = TempRepo::new("memory-setup-open");
+    let bin = TempDir::new("memory-setup-open-bin");
+    let dir = bin.path().display();
+    let started = bin.path().join("started");
+    let gate = bin.path().join("gate");
+    make_fifo(&started);
+    make_fifo(&gate);
+    program(
+        &bin,
+        &format!(
+            r#"case "$*" in
+doctor) /bin/pwd -P > {dir}/cwd; exit 0 ;;
+"quickstart --no-wire")
+  /bin/cat > /dev/null
+  echo started > {dir}/started
+  /bin/cat {dir}/gate > /dev/null
+  exit 0 ;;
+esac"#
+        ),
+    );
+    let site = memory_site(&repo, &bin, |memory| memory);
+    site.memory.wait();
+
+    assert_eq!(post(&site, SETUP, "").0, StatusCode::OK);
+    read_fifo(&started, WAIT);
+    site.open(Repo::open(&repo.root).unwrap(), LiveRun::Stop)
+        .unwrap();
+    fs::write(&gate, "go").unwrap();
+
+    assert_eq!(settled(&site)["setup"]["status"], "succeeded");
+    let ran_in = fs::read_to_string(bin.path().join("cwd")).unwrap();
+    assert_eq!(
+        ran_in.trim(),
+        fs::canonicalize(&repo.root).unwrap().display().to_string(),
+        "the last doctor ran in the project opened during the set up"
+    );
+}
+
+/// Posts `body` to `uri` as `pollMemory` asks after its first ask: with `X-Postil-Again`.
+fn post_again(site: &Site, uri: &str, body: &str) -> serde_json::Value {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header("X-Postil-Again", "1")
+        .body(body.as_bytes().to_vec())
+        .unwrap();
+    let reply = site.respond(&request);
+    let body = String::from_utf8(reply.body().to_vec()).unwrap();
+    assert_eq!(reply.status(), StatusCode::OK, "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+#[test]
+fn a_page_asking_again_after_its_window_was_hidden_reads_the_save_and_never_writes_it_twice() {
+    let repo = TempRepo::new("memory-save-again");
+    repo.write("a.txt", "a\n");
+    let bin = TempDir::new("memory-save-again-bin");
+    server(
+        &bin,
+        "hippius-mem 0.7.1",
+        r#"  *'"name":"remember"'*) text "$id" '{\"id\":\"mem_01SAVED\",\"repo\":\"global\"}' ;;"#,
+    );
+    // An ending kept no time at all is one a new click never reads.
+    let site = server_site(&repo, &bin, |memory| {
+        memory.with_unread_limit(Duration::ZERO)
+    });
+    post_note(&site, "a.txt", 1, 1, "keep it short");
+    let request = serde_json::json!({
+        "note": "N1",
+        "summary": "a.txt is one line",
+        "body": "The parser reads a.txt whole.",
+        "scope": "global",
+    })
+    .to_string();
+
+    assert_eq!(post(&site, REMEMBER, &request).1, r#"{"state":"pending"}"#);
+    site.memory.wait_idle();
+    // The window was hidden past the limit; shown again, the page asks again and is told.
+    let saved = post_again(&site, REMEMBER, &request);
+    assert_eq!(saved["state"], "ready", "{saved}");
+    // Read once: a page asking yet again is told the ending is gone, and nothing is written.
+    let gone = post_again(&site, REMEMBER, &request);
+    assert_eq!(gone["state"], "failed", "{gone}");
+    assert!(
+        gone["error"].as_str().unwrap().contains("no longer knows"),
+        "{gone}"
+    );
+    site.memory.wait_idle();
+    assert_eq!(remembered(&bin).len(), 1);
+
+    // Refresh alike.
+    assert_eq!(post(&site, REFRESH, "").1, r#"{"state":"pending"}"#);
+    site.memory.wait_idle();
+    assert_eq!(post_again(&site, REFRESH, "")["state"], "ready");
+    site.memory.wait_idle();
+    assert_eq!(calls(&bin).matches(r#""name":"refresh""#).count(), 1);
+}
+
+#[test]
+fn a_page_asking_again_while_its_save_runs_is_told_to_wait() {
+    let repo = TempRepo::new("memory-save-again-running");
+    repo.write("a.txt", "a\n");
+    let bin = TempDir::new("memory-save-again-running-bin");
+    let dir = bin.path().display();
+    let started = bin.path().join("started");
+    let gate = bin.path().join("gate");
+    make_fifo(&started);
+    make_fifo(&gate);
+    server(
+        &bin,
+        "hippius-mem 0.7.1",
+        &format!(
+            r#"  *'"name":"remember"'*) echo started > {dir}/started; /bin/cat {dir}/gate > /dev/null; text "$id" '{{\"id\":\"mem_01SAVED\",\"repo\":\"global\"}}' ;;"#
+        ),
+    );
+    let site = server_site(&repo, &bin, |memory| memory);
+    post_note(&site, "a.txt", 1, 1, "keep it short");
+    let request = serde_json::json!({
+        "note": "N1",
+        "summary": "a.txt is one line",
+        "body": "The parser reads a.txt whole.",
+        "scope": "global",
+    })
+    .to_string();
+
+    assert_eq!(post(&site, REMEMBER, &request).1, r#"{"state":"pending"}"#);
+    read_fifo(&started, WAIT);
+    let waiting = post_again(&site, REMEMBER, &request);
+    assert_eq!(waiting["state"], "pending", "{waiting}");
+    fs::write(&gate, "go").unwrap();
+    site.memory.wait_idle();
+    assert_eq!(post_again(&site, REMEMBER, &request)["state"], "ready");
+    assert_eq!(remembered(&bin).len(), 1);
+}
+
+#[test]
+fn a_server_whose_warmup_hangs_twice_in_a_row_is_not_started_again_until_rescan() {
+    let repo = TempRepo::new("memory-cold-hang");
+    let bin = TempDir::new("memory-cold-hang-bin");
+    let dir = bin.path().display();
+    server(
+        &bin,
+        "hippius-mem 0.7.1",
+        &format!("  *'\"name\":\"recall\"'*) /bin/sleep 30 & echo $! >> {dir}/sleepers; wait ;;"),
+    );
+    // Each first call runs out of its limit, far apart from the last: no window holds two.
+    let site = server_site(&repo, &bin, |memory| {
+        memory
+            .with_first_call_timeout(Duration::from_millis(1500))
+            .with_restart_window(Duration::from_millis(1))
+    });
+
+    let first = recall(&site, "a.rs");
+    assert!(
+        first["error"].as_str().unwrap().contains("did not answer"),
+        "{first}"
+    );
+    let second = recall(&site, "b.rs");
+    let error = second["error"].as_str().unwrap();
+    assert!(error.contains("twice in a row on starting"), "{second}");
+    // Not started again for the next ask. A server killed before its first line under load is
+    // not counted, so the count is only bounded.
+    let started = servers(&bin).len();
+    assert_eq!(recall(&site, "c.rs")["error"], second["error"]);
+    assert_eq!(servers(&bin).len(), started);
+    assert!(started <= 2, "{started}");
+    for sleeper in fs::read_to_string(bin.path().join("sleepers"))
+        .unwrap()
+        .lines()
+    {
+        wait_gone(sleeper.trim());
+    }
 }

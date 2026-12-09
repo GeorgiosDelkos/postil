@@ -482,9 +482,12 @@ mod macos {
         }
 
         fn swap_request(&self, next: Option<Retained<SFSpeechAudioBufferRecognitionRequest>>) {
-            if let Ok(mut guard) = self.request.lock() {
-                *guard = next.map(SendRequest);
-            }
+            // Never skipped, even on a poisoned lock: the `SendRequest` SAFETY argument needs
+            // the tap to have lost the old request before the main thread ends its audio.
+            *self
+                .request
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = next.map(SendRequest);
         }
     }
 
@@ -552,8 +555,9 @@ mod macos {
                         return;
                     };
                     stop_audio_capture(active);
-                    // SAFETY: `endAudio` is called on a valid `SFSpeechAudioBufferRecognitionRequest`
-                    // after the audio tap has been removed so no further buffers are appended.
+                    // SAFETY: `endAudio` is called on a valid
+                    // `SFSpeechAudioBufferRecognitionRequest` after the audio tap has been removed
+                    // so no further buffers are appended.
                     unsafe {
                         active.request.endAudio();
                     }
@@ -572,7 +576,11 @@ mod macos {
                             thread::sleep(STOP_TIMEOUT);
                             on_internal(Internal::StopTimeout { session });
                         });
-                    drop(spawned);
+                    // With no thread to time the stop, nothing would end it if the recognizer
+                    // never delivers its final result: end it now with the text heard so far.
+                    if spawned.is_err() {
+                        self.handle_internal(Internal::StopTimeout { session });
+                    }
                 }
                 State::Idle | State::Stopping | State::Denied | State::Restricted => {}
             }
@@ -1352,5 +1360,39 @@ mod tests {
             matches!(&received[0], Event::Error { message } if message.contains("Postil.app") || message.contains("macOS")),
             "{received:?}"
         );
+    }
+
+    #[test]
+    fn a_rollover_commits_the_partial_and_the_next_task_continues_it() {
+        let mut rollover = Rollover::new();
+        rollover.begin_rollover();
+        assert_eq!(rollover.text(), "", "nothing to commit");
+        rollover.on_partial("check the lock");
+        rollover.begin_rollover();
+        assert_eq!(rollover.text(), "check the lock");
+        rollover.on_partial("the lock before returning");
+        assert_eq!(rollover.text(), "check the lock before returning");
+    }
+
+    #[test]
+    fn an_idle_controller_ignores_focus_loss_cancel_and_stale_completions() {
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        let callbacks = Callbacks {
+            on_event: Arc::new(move |event| sink.lock().unwrap().push(event)),
+            on_internal: Arc::new(|_| {}),
+        };
+        assert!(format!("{callbacks:?}").contains("Callbacks"));
+        let mut dictation = Dictation::new(callbacks);
+        assert!(format!("{dictation:?}").contains("Dictation"));
+        dictation.on_focus_lost();
+        dictation.cancel();
+        dictation.stop();
+        #[cfg(target_os = "macos")]
+        dictation.handle_internal(Internal::MicPermission {
+            session: 999,
+            granted: true,
+        });
+        assert!(events.lock().unwrap().is_empty());
     }
 }

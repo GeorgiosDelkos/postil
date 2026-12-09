@@ -89,6 +89,7 @@ jobs:
       - name: Check that the tag is the app's version
         if: github.ref_type == 'tag'
         run: |
+          set -euo pipefail
           version="$(cargo metadata --locked --no-deps --format-version 1 \
             | jq -r '.packages[] | select(.name == "postil") | .version')"
           if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
@@ -102,6 +103,13 @@ jobs:
       # Not run again here: check.yml (fmt, clippy) and deny.yml (advisories, licenses). Those
       # run on the PRs that reach main, so an advisory published after the merge does not stop
       # a release.
+      # tests/page_logic.rs runs `node --test ui/*.test.js`, which needs the Node test.yml pins:
+      # the image's own changes without notice.
+      # No cache: a release builds from nothing another run could have written.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # tag=v7.1.0
+        with:
+          node-version: "26.13.0"
+          package-manager-cache: false
       - name: cargo test --locked
         run: cargo test --locked --all-features
 

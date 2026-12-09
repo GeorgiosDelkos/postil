@@ -21,9 +21,11 @@
 //! The notes live in `<git dir>/postil/review.json` (docs/design.md, "Data structures"). That
 //! file is the only copy: every request reads it, so an agent or a script that edits it is
 //! seen on the next request, and the page holds nothing that a reload would lose. The module
-//! offers [`current`] to read and [`add`], [`edit`], [`delete`], [`resolve`] and [`reopen`] to
-//! write, each of which does every step (read, relocate, and for the writers lock and write)
-//! so that no caller can skip one. [`mark_sent`] writes too, for the runner.
+//! offers [`current`] to read and [`add`] (or [`check_new`], then [`save`] or [`save_ask`]),
+//! [`edit`], [`delete`], [`resolve`], [`reopen`] and [`remember`] to write, each of which does
+//! every step (read, relocate, and for the writers lock and write) so that no caller can skip
+//! one. [`mark_sent`] writes too, for the runner. A writer saves every note where it is found
+//! then, so the lines stored catch up with the code at each write.
 //!
 //! Only those writers write. Reading the notes, which the page does whenever the
 //! window regains focus, never rewrites the file, so it cannot overwrite an edit made by
@@ -45,10 +47,11 @@
 //! a file or folder note has no `lines` or `snippet`. Version 5 added each note's `intent`
 //! (`change` or `ask`); an older file reads with every note a change. Version 6 added each
 //! note's `memory`, the id of the team memory remembered from it, written only when it has
-//! one; an older file reads with none. The next write makes an older file version 6. A path
-//! in the file must be written as git writes paths
-//! (`Repo::kind`): one written another way (`./a.rs`, `src//a.rs`), which the page never sent,
-//! reads as lost.
+//! one; an older file reads with none. Version 7 added `nextId`, the id the next note gets,
+//! so a deleted note's id is never given again; an older file reads as its highest id plus
+//! one. The next write makes an older file version 7. A path in the file must be written as git
+//! writes paths (`Repo::kind`): one written another way (`./a.rs`, `src//a.rs`), which the page
+//! never sent, reads as lost.
 //!
 //! # Asks
 //!
@@ -79,7 +82,7 @@ use crate::standards;
 
 /// The format version this build writes. It reads this one and every older one; a file with
 /// a newer version is refused, not rewritten.
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 
 /// Reads the review file and places every note: a line note where its snippet is now, a file
 /// or folder note by whether its path is still there. Does not write.
@@ -90,9 +93,24 @@ const VERSION: u32 = 6;
 /// file exists but cannot be read or accepted. A note whose own file cannot be read is not
 /// an error: its anchor is lost.
 pub(crate) fn current(repo: &Repo) -> Result<Review> {
+    Ok(current_with(repo, |_| ())?.0)
+}
+
+/// [`current`], calling `before_placing` with the notes as the review file holds them, before
+/// any source file is read to place them: what it notes of those files (a cache's stamps) is
+/// then never newer than what the placing read.
+///
+/// # Errors
+///
+/// As [`current`].
+pub(crate) fn current_with<T>(
+    repo: &Repo,
+    before_placing: impl FnOnce(&Review) -> T,
+) -> Result<(Review, T)> {
     let mut review = Review::load(&repo.review_file())?;
+    let noted = before_placing(&review);
     review.relocate(repo, HashMap::new());
-    Ok(review)
+    Ok((review, noted))
 }
 
 /// The ids of the notes, written `N1`, read from the review file as it is: no note is placed
@@ -182,7 +200,8 @@ pub(crate) struct DraftSource {
 }
 
 /// Records on note `id` that team memory `memory` was remembered from it, saves, and returns
-/// all notes. A note remembered again keeps the newest id. Its text, state and lines stay.
+/// all notes. A note remembered again keeps the newest id. Its text and state stay; its lines
+/// are where it is found now, as every write saves them.
 ///
 /// # Errors
 ///
@@ -214,11 +233,31 @@ pub(crate) fn add(repo: &Repo, new: NewNote) -> Result<Review> {
 /// The error of reading the note's file; [`Error::InvalidNote`] for a blank body, a snippet
 /// that does not span its lines, or a path that is not a file or a folder as the note says;
 /// [`Error::OutsideRepository`] for a path that leaves the root; [`Error::NoteTextChanged`]
-/// when the shown text cannot be placed in the file any more.
-pub(crate) fn check_new(repo: &Repo, new: NewNote) -> Result<CheckedNote> {
+/// when the shown text cannot be placed in the file any more, or the file is gone, is no
+/// longer text, or is past the read limit.
+pub(crate) fn check_new(repo: &Repo, mut new: NewNote) -> Result<CheckedNote> {
     let body = new.body.trim();
-    if body.is_empty() {
-        return Err(Error::InvalidNote("the note has no text".to_owned()));
+    check_body(body)?;
+    // The prompt names a note's place on one line, and the run finds it sent by that line.
+    if new.path.contains(['\n', '\r']) {
+        return Err(Error::InvalidNote(
+            "a note cannot be on a path with a line break in its name".to_owned(),
+        ));
+    }
+    // The snippet as sent, when its `\r`s are taken off below: a file's last line with no
+    // newline keeps a `\r` it ends with, as `str::lines` and the page read it.
+    let mut as_sent = None;
+    if let Target::Lines { snippet, .. } = &mut new.target {
+        // A file with CRLF endings: a snippet taken from a diff keeps each line's `\r`, which
+        // the file's lines, read as `str::lines` reads them, do not.
+        if snippet.contains('\r') {
+            as_sent = Some(snippet.clone());
+            *snippet = snippet
+                .split('\n')
+                .map(|line| line.strip_suffix('\r').unwrap_or(line))
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
     }
     if let Target::Lines { lines, snippet } = &new.target {
         let count = lines.end - lines.start + 1;
@@ -232,10 +271,35 @@ pub(crate) fn check_new(repo: &Repo, new: NewNote) -> Result<CheckedNote> {
     let mut read_cache = None;
     let target = match new.target {
         Target::Lines { lines, snippet } => {
-            let (text, stamp) = repo.read_with_stamp(&new.path)?;
-            let lines = locate(&text, &snippet, lines).ok_or_else(|| Error::NoteTextChanged {
-                path: new.path.clone(),
-            })?;
+            // A file gone, no longer text or grown past what is read changed since it was
+            // shown, as one whose lines moved did: the same 409, and the draft kept.
+            let (text, stamp) = repo
+                .read_with_stamp(&new.path)
+                .map_err(|error| match error {
+                    Error::Read { ref source, .. }
+                        if matches!(
+                            source.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
+                        ) =>
+                    {
+                        Error::NoteTextChanged {
+                            path: new.path.clone(),
+                        }
+                    }
+                    Error::FileTooLarge { .. } => Error::NoteTextChanged {
+                        path: new.path.clone(),
+                    },
+                    other => other,
+                })?;
+            let (lines, snippet) = locate(&text, &snippet, lines)
+                .map(|found| (found, snippet))
+                .or_else(|| {
+                    let raw = as_sent?;
+                    locate(&text, &raw, lines).map(|found| (found, raw))
+                })
+                .ok_or_else(|| Error::NoteTextChanged {
+                    path: new.path.clone(),
+                })?;
             read_cache = Some((stamp, text));
             Target::Lines { lines, snippet }
         }
@@ -263,7 +327,7 @@ pub(crate) fn check_new(repo: &Repo, new: NewNote) -> Result<CheckedNote> {
 /// # Errors
 ///
 /// As [`current`]; [`Error::InvalidReview`] when no note id is left; [`Error::WriteReview`]
-/// when the lock or the file cannot be written; [`Error::ReviewLocked`] when another process
+/// when the lock or the file cannot be written; [`Error::RecordLocked`] when another process
 /// holds the lock.
 pub(crate) fn save(repo: &Repo, checked: CheckedNote) -> Result<Review> {
     save_note(repo, checked, Intent::Change, NoteState::Open {})
@@ -310,13 +374,17 @@ fn save_note(
     let file = repo.review_file();
     let _lock = lock(&file)?;
     let mut review = Review::load(&file)?;
-    // The highest id plus one, not the count plus one: ids stay unique when someone removes
-    // a note by editing the file.
+    // The next id the file keeps, never one given before, and above the highest there: ids
+    // stay unique when someone adds a note by editing the file.
     let highest = review.notes.iter().map(|note| note.id.0).max().unwrap_or(0);
-    let id = highest.checked_add(1).ok_or_else(|| Error::InvalidReview {
+    let no_id_left = || Error::InvalidReview {
         path: file.clone(),
-        problem: format!("no note id is left after N{highest}"),
-    })?;
+        problem: format!("no note id is left after N{}", highest.max(review.next_id)),
+    };
+    let id = review
+        .next_id
+        .max(highest.checked_add(1).ok_or_else(no_id_left)?);
+    review.next_id = id.checked_add(1).ok_or_else(no_id_left)?;
 
     let CheckedNote {
         path,
@@ -329,9 +397,7 @@ fn save_note(
         let current_stamp = repo
             .inside(&path)
             .ok()
-            .and_then(|full| fs::metadata(full).ok())
-            .filter(fs::Metadata::is_file)
-            .and_then(|meta| meta.modified().ok().map(|modified| (modified, meta.len())));
+            .and_then(|full| crate::repo::FileStamp::at(&full));
         if current_stamp == Some(stamp) {
             pre_read.insert(path.clone(), Some(text));
         }
@@ -360,9 +426,9 @@ pub(crate) struct CheckedNote {
     target: Target,
     /// Trimmed, never blank.
     body: String,
-    /// Cached file text and `(modified, len)` stamp from [`check_new`] so [`save_note`] skips
-    /// re-reading the same file when unchanged.
-    read_cache: Option<(Option<(std::time::SystemTime, u64)>, String)>,
+    /// Cached file text and its stamp ([`crate::repo::FileStamp`]: modified, length, inode)
+    /// from [`check_new`], so [`save_note`] skips reading the same file again when unchanged.
+    read_cache: Option<(Option<crate::repo::FileStamp>, String)>,
 }
 
 impl CheckedNote {
@@ -374,16 +440,14 @@ impl CheckedNote {
 
 /// Deletes the note whose id is `id` (written `N1`), saves, and returns the other notes.
 ///
-/// The next note gets the highest id left plus one, so every id above the highest remaining
-/// note is free again, including ones deleted earlier; an id below it is not reused while
-/// that higher note remains. Never reusing any id would need the file to store the next id, a
-/// new field and so a new format version.
+/// Its id is not given again: the file keeps the next id ([`Review::next_id`]), so a page
+/// still holding the deleted note's id finds no note rather than a newer one.
 ///
 /// # Errors
 ///
 /// [`Error::BadRequest`] when `id` is not a note id, [`Error::NoSuchNote`] when no note has
 /// it, as [`current`] for reading the file, [`Error::WriteReview`] when the lock or the file
-/// cannot be written, and [`Error::ReviewLocked`] when another process holds the lock.
+/// cannot be written, and [`Error::RecordLocked`] when another process holds the lock.
 pub(crate) fn delete(repo: &Repo, id: &str) -> Result<Review> {
     change_notes(repo, id, |notes, index| drop(notes.remove(index)))
 }
@@ -424,19 +488,36 @@ pub(crate) fn reopen(repo: &Repo, id: &str) -> Result<Review> {
     })
 }
 
-/// Replaces the text of note `id` with `body`, saves, and returns all notes. Its lines,
-/// snippet and state stay: a run it was sent in got the text it had then, which the run's
-/// prompt keeps.
+/// Replaces the text of note `id` with `body`, saves, and returns all notes. Its state stays,
+/// and its lines and snippet are where it is found now, as every write saves them: a run it
+/// was sent in got the text it had then, which the run's prompt keeps.
 ///
 /// # Errors
 ///
 /// [`Error::InvalidNote`] for a blank body, and as [`delete`].
 pub(crate) fn edit(repo: &Repo, id: &str, body: &str) -> Result<Review> {
     let body = body.trim();
+    check_body(body)?;
+    change_note(repo, id, |note| body.clone_into(&mut note.body))
+}
+
+/// The most bytes of a note's text: far past what a person writes, and short of a paste of a
+/// whole file, which every read of the notes and every prompt would carry.
+const MAX_BODY: usize = 64 * 1024;
+
+/// Refuses a note's text, trimmed, when it is blank or over [`MAX_BODY`].
+fn check_body(body: &str) -> Result<()> {
     if body.is_empty() {
         return Err(Error::InvalidNote("the note has no text".to_owned()));
     }
-    change_note(repo, id, |note| body.clone_into(&mut note.body))
+    if body.len() > MAX_BODY {
+        return Err(Error::InvalidNote(format!(
+            "a note's text can be at most {} KiB; this is {} KiB",
+            MAX_BODY / 1024,
+            body.len().div_ceil(1024)
+        )));
+    }
+    Ok(())
 }
 
 /// Changes note `id` with `change` and saves, under the lock.
@@ -494,9 +575,9 @@ pub(crate) fn without_team_memory(text: &str) -> String {
 
 /// The prompt that sends the notes `ids` to an agent, in that order (docs/design.md, "The
 /// prompt"): an introduction, the [`TEAM_MEMORY`] line when `memory` is on, then each note's
-/// heading, a line note's quoted snippet, and its
-/// body. The quoted snippet travels with a line note because line numbers go stale the moment
-/// the agent edits a file. A file or folder note is its path and its body.
+/// heading, a line note's quoted snippet, and its body. The quoted snippet travels with a line note
+/// because line numbers go stale the moment the agent edits a file. A file or folder note is its
+/// path and its body.
 ///
 /// # Errors
 ///
@@ -550,7 +631,8 @@ pub(crate) const ASK_RULES: &str = "Answer from the files in this repository as 
 ///
 /// # Errors
 ///
-/// As [`current`], and [`Error::InvalidNote`] for an id that is not `N` and a number.
+/// As [`current`], and [`Error::BadRequest`] when `ids` is empty, names a note twice, or holds
+/// an id that is not `N` and a number.
 pub(crate) fn listed(repo: &Repo, ids: &[String]) -> Result<String> {
     let wanted = parse_ids(ids)?;
     let mut review = Review::load(&repo.review_file())?;
@@ -561,13 +643,59 @@ pub(crate) fn listed(repo: &Repo, ids: &[String]) -> Result<String> {
         .filter_map(|id| review.notes.iter().find(|note| note.id == *id))
     {
         text.push_str(&format!(
-            "**{}**, `{}`\n\n{}\n\n",
+            "**{}**, {}\n\n{}\n\n",
             note.id,
-            note.place(),
-            note.body.trim_end()
+            code_span(&note.place()),
+            closed_fences(note.body.trim_end())
         ));
     }
     Ok(text)
+}
+
+/// `text` as Markdown inline code: in a run of backticks longer than any it holds, with a
+/// space inside each end when it starts or ends with one, so a path with a backtick stays one
+/// span.
+fn code_span(text: &str) -> String {
+    let ticks = "`".repeat(crate::standards::longest_backtick_run(text) + 1);
+    let pad = if text.starts_with('`') || text.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{ticks}{pad}{text}{pad}{ticks}")
+}
+
+/// `body` with a code fence it opens and leaves open closed at its end, so the notes after it
+/// in a pull request's description are not read as its code.
+pub(crate) fn closed_fences(body: &str) -> std::borrow::Cow<'_, str> {
+    // The fence open, by its character and length: a line of at least as many closes it.
+    let mut open: Option<(char, usize)> = None;
+    for line in body.lines() {
+        let line = line.trim_start_matches(' ');
+        let Some(mark) = line.chars().next().filter(|c| matches!(c, '`' | '~')) else {
+            continue;
+        };
+        let run = line.chars().take_while(|&c| c == mark).count();
+        if run < 3 {
+            continue;
+        }
+        open = match open {
+            None => Some((mark, run)),
+            Some((opened, length)) if opened == mark && run >= length => {
+                // A closing fence holds nothing after its run.
+                if line[run..].trim().is_empty() {
+                    None
+                } else {
+                    open
+                }
+            }
+            still => still,
+        };
+    }
+    match open {
+        Some((mark, length)) => format!("{body}\n{}", mark.to_string().repeat(length)).into(),
+        None => body.into(),
+    }
 }
 
 /// The text of note `id`: a thread's branch is named from its first note's.
@@ -612,26 +740,29 @@ impl Prompt {
     }
 }
 
-/// Marks the notes `ids` sent in `run` and saves. The mark comes when the agent takes the
-/// turn, which can be seconds after the send. A note deleted meanwhile is skipped: the run it
-/// went to is under way, and the engineer removed it. A note resolved meanwhile stays
-/// resolved, the engineer's word being later than the send, and records `run`: the agent did
-/// get it, so its dialog shows this run and a reopen makes it sent in this run.
+/// Marks the notes `ids` sent in `run`, whose prompt is `prompt`, and saves. The mark comes when
+/// the agent takes the turn, which can be seconds after the send. A note deleted meanwhile is
+/// skipped: the run it went to is under way, and the engineer removed it. So is a note the prompt
+/// does not quote by its id and path: one that took a deleted one's id (a hand edit; Postil never
+/// gives an id twice, `nextId`) was never sent. A note resolved meanwhile stays resolved, the
+/// engineer's word being later than the send, and records `run`: the agent did get it, so its
+/// dialog shows this run and a reopen makes it sent in this run.
 ///
 /// # Errors
 ///
 /// As [`current`]; [`Error::BadRequest`] when `ids` is empty, repeats an id, or holds
 /// something that is not a note id; [`Error::WriteReview`] when the lock or the file
-/// cannot be written; [`Error::ReviewLocked`] when another process holds the lock.
-pub(crate) fn mark_sent(repo: &Repo, ids: &[String], run: &str) -> Result<()> {
+/// cannot be written; [`Error::RecordLocked`] when another process holds the lock.
+pub(crate) fn mark_sent(repo: &Repo, ids: &[String], run: &str, prompt: &str) -> Result<()> {
     let wanted = parse_ids(ids)?;
     let file = repo.review_file();
     let _lock = lock(&file)?;
     let mut review = current(repo)?;
+    let quoted = |note: &Note| quoted_in(note, prompt);
     for note in review
         .notes
         .iter_mut()
-        .filter(|note| wanted.contains(&note.id))
+        .filter(|note| wanted.contains(&note.id) && quoted(note))
     {
         match &mut note.state {
             NoteState::Resolved { run: last } => *last = Some(run.to_owned()),
@@ -643,6 +774,47 @@ pub(crate) fn mark_sent(repo: &Repo, ids: &[String], run: &str) -> Result<()> {
         }
     }
     review.save(&file)
+}
+
+/// Whether `prompt` quotes `note` as [`Note::quote`] heads it: a line of its id and its place.
+/// A line note's lines may have moved since the prompt was written, so for it any lines of its
+/// path will do, followed by its snippet as quoted: a note that took the id of a deleted one
+/// on the same file is not the one the prompt quotes. The whole line must match, so `src/a`
+/// is not found in `src/a.rs:3`.
+fn quoted_in(note: &Note, prompt: &str) -> bool {
+    let head = format!("\n[{}] ", note.id);
+    prompt.match_indices(&head).any(|(at, _)| {
+        let rest = &prompt[at + head.len()..];
+        let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
+        match &note.target {
+            Target::Lines { snippet, .. } => {
+                let placed = line
+                    .strip_prefix(note.path.as_str())
+                    .and_then(|place| place.strip_prefix(':'))
+                    .is_some_and(|lines| {
+                        let mut ends = lines.splitn(2, '-');
+                        ends.all(|end| !end.is_empty() && end.bytes().all(|b| b.is_ascii_digit()))
+                    });
+                placed && quotes_snippet(after, snippet)
+            }
+            Target::Path(_) => line == note.place(),
+        }
+    })
+}
+
+/// Whether `text`, what follows a line note's heading in a prompt, starts with `snippet`
+/// quoted as [`Note::quote`] quotes it, after the line it adds for lost lines.
+fn quotes_snippet(text: &str, snippet: &str) -> bool {
+    let mut text = text
+        .strip_prefix("(These lines are no longer in the file; they were:)\n")
+        .unwrap_or(text);
+    snippet.split('\n').all(|line| {
+        let quoted = text
+            .strip_prefix("> ")
+            .and_then(|rest| rest.strip_prefix(line))
+            .and_then(|rest| rest.strip_prefix('\n'));
+        quoted.inspect(|rest| text = rest).is_some()
+    })
 }
 
 /// Reads note ids as the page sends them: at least one, none twice.
@@ -669,6 +841,11 @@ fn parse_ids(ids: &[String]) -> Result<Vec<NoteId>> {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Review {
     version: u32,
+    /// The id the next note gets, unless a note's is as high (a hand edit): above every id
+    /// ever given, so a deleted note's id is never given again. Version 7 on; an older file
+    /// reads as the highest id plus one.
+    #[serde(rename = "nextId", default)]
+    next_id: u32,
     notes: Vec<Note>,
 }
 
@@ -849,10 +1026,15 @@ struct RawNewNote {
 struct NoteId(u32);
 
 impl NoteId {
-    /// Reads `N` and a positive number, as `Display` writes it.
+    /// Reads `N` and a positive number, as `Display` writes it: no leading zero, so one note
+    /// has one id, which run logs and threads name as text (`N01` is not `N1` to them).
     fn parse(text: &str) -> Option<Self> {
         text.strip_prefix('N')
-            .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+            .filter(|digits| {
+                !digits.is_empty()
+                    && !digits.starts_with('0')
+                    && digits.bytes().all(|b| b.is_ascii_digit())
+            })
             .and_then(|digits| digits.parse().ok())
             .filter(|&number| number > 0)
             .map(Self)
@@ -882,6 +1064,7 @@ impl Review {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(Self {
                     version: VERSION,
+                    next_id: 1,
                     notes: Vec::new(),
                 });
             }
@@ -930,6 +1113,10 @@ impl Review {
                 return Err(invalid(format!("note id {} is used twice", note.id)));
             }
         }
+        // Above every id in the file: an older file has no next id (read as 0), and one
+        // edited by hand may hold a higher note. Saturates: an add past the last id fails.
+        let highest = review.notes.iter().map(|note| note.id.0).max().unwrap_or(0);
+        review.next_id = review.next_id.max(highest.saturating_add(1));
         Ok(review)
     }
 
@@ -941,14 +1128,6 @@ impl Review {
         })
     }
 
-    /// Places every line note by [`locate`] in its file as it is now, and finds every file
-    /// and folder note's path. `read` holds the files read already, by path, `None` for one
-    /// that cannot be read; the others are read here.
-    ///
-    /// Reads each file and splits it into lines once, however many notes it has: splitting it
-    /// again for each note took 17 ms of a `GET /api/notes` with 200 notes on ten files of
-    /// 5000 lines, 2 ms once split. Then compares every position in the file with each of its
-    /// notes' snippets. A file or folder note costs one `lstat`, and reads nothing.
     /// Yields `(path, is_line_note)` for every note in the review, for cache validation.
     pub(crate) fn referenced_targets(&self) -> impl Iterator<Item = (&str, bool)> {
         self.notes.iter().map(|note| {
@@ -959,6 +1138,14 @@ impl Review {
         })
     }
 
+    /// Places every line note by [`locate`] in its file as it is now, and finds every file
+    /// and folder note's path. `read` holds the files read already, by path, `None` for one
+    /// that cannot be read; the others are read here.
+    ///
+    /// Reads each file and splits it into lines once, however many notes it has: splitting it
+    /// again for each note took 17 ms of a `GET /api/notes` with 200 notes on ten files of
+    /// 5000 lines, 2 ms once split. Then compares every position in the file with each of its
+    /// notes' snippets. A file or folder note costs one `lstat`, and reads nothing.
     fn relocate(&mut self, repo: &Repo, read: HashMap<String, Option<String>>) {
         self.relocate_filtered(repo, read, None);
     }
@@ -974,18 +1161,23 @@ impl Review {
         mut read: HashMap<String, Option<String>>,
         only: Option<&[NoteId]>,
     ) {
+        let mut line_notes: HashMap<String, usize> = HashMap::new();
         for note in &self.notes {
             if only.is_some_and(|ids| !ids.contains(&note.id)) {
                 continue;
             }
             let lines = matches!(note.target, Target::Lines { .. });
-            if lines && !read.contains_key(&note.path) {
-                read.insert(note.path.clone(), repo.read(&note.path).ok());
+            if lines {
+                *line_notes.entry(note.path.clone()).or_default() += 1;
+                if !read.contains_key(&note.path) {
+                    read.insert(note.path.clone(), repo.read(&note.path).ok());
+                }
             }
         }
-        // Lazily split each file into `Vec<&str>` only if a note in that file actually moved
-        // off its `last` range (or was lost); unchanged notes match via `anchor::locate`'s
-        // zero-allocation fast path without collecting all lines of the file.
+        // A file with one line note is checked in place without splitting it (the note at its
+        // last lines, the common case, reads only as far as them); one with several is split
+        // into lines once, so no note walks the file from its start again. Any file is split
+        // once a note in it moved or was lost.
         let mut split: HashMap<&str, Vec<&str>> = HashMap::new();
         for note in &mut self.notes {
             if only.is_some_and(|ids| !ids.contains(&note.id)) {
@@ -997,15 +1189,9 @@ impl Review {
                     match text {
                         None => false,
                         Some(text) => {
-                            if let Some(cached_lines) = split.get(note.path.as_str()) {
-                                match locate_lines(cached_lines, snippet, *lines) {
-                                    Some(now) => {
-                                        *lines = now;
-                                        true
-                                    }
-                                    None => false,
-                                }
-                            } else if matches_at_range(text, snippet, *lines) {
+                            let several = line_notes.get(note.path.as_str()) > Some(&1);
+                            let unsplit = !several && !split.contains_key(note.path.as_str());
+                            if unsplit && matches_at_range(text, snippet, *lines) {
                                 true
                             } else {
                                 let cached_lines = split
@@ -1051,7 +1237,7 @@ fn matches_at_range(text: &str, snippet: &str, range: LineRange) -> bool {
 fn lock(review_file: &Path) -> Result<File> {
     let path = review_file.with_extension("lock");
     files::lock(&path).map_err(|error| match error {
-        TryLockError::WouldBlock => Error::ReviewLocked {
+        TryLockError::WouldBlock => Error::RecordLocked {
             path,
             seconds: files::LOCK_WAIT.as_secs(),
         },
@@ -1065,6 +1251,7 @@ impl fmt::Debug for Review {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Review")
             .field("version", &self.version)
+            .field("next_id", &self.next_id)
             .field("notes", &self.notes)
             .finish()
     }
@@ -1167,6 +1354,17 @@ impl TryFrom<StoredNote> for Note {
         } = stored;
         let target = Target::read(target, lines, snippet, "note")
             .map_err(|problem| format!("{id}: {problem}"))?;
+        // As a new note is checked (`check_new`): a hand edit could otherwise write the rest
+        // of a prompt's note heading, or place a note on lines its snippet is not.
+        if path.contains(['\n', '\r']) {
+            return Err(format!("{id}: its path has a line break"));
+        }
+        if let Target::Lines { lines, snippet } = &target {
+            let count = lines.end - lines.start + 1;
+            if snippet.split('\n').count() != count {
+                return Err(format!("{id}: its snippet does not have {count} lines"));
+            }
+        }
         Ok(Self {
             id,
             path,
@@ -1233,12 +1431,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_note_in_a_pull_request_s_description_keeps_the_next_out_of_its_code() {
+        assert_eq!(code_span("src/a.rs:3"), "`src/a.rs:3`");
+        assert_eq!(code_span("a`b.rs"), "``a`b.rs``");
+        assert_eq!(code_span("`a.rs"), "`` `a.rs ``");
+
+        // Closed, or no fence: left as it is.
+        let closed = "see\n```rust\nlet x;\n```\ndone";
+        assert_eq!(closed_fences(closed), closed);
+        assert_eq!(closed_fences("``inline`` only"), "``inline`` only");
+        // Left open: closed with a fence as long, of the same kind.
+        assert_eq!(closed_fences("```\nlet x;"), "```\nlet x;\n```");
+        assert_eq!(closed_fences("~~~~\na\n~~~"), "~~~~\na\n~~~\n~~~~");
+        // A fence of the other kind, or with words after it, does not close it.
+        assert_eq!(closed_fences("```\n~~~\n``` no"), "```\n~~~\n``` no\n```");
+    }
+
+    #[test]
+    fn a_note_s_text_is_taken_up_to_its_limit() {
+        assert!(check_body(&"x".repeat(MAX_BODY)).is_ok());
+        assert!(check_body(&"x".repeat(MAX_BODY + 1)).is_err());
+        assert!(check_body("").is_err());
+    }
+
+    #[test]
     fn note_ids_read_only_n_and_a_positive_number() {
         let parse = |json: &str| serde_json::from_str::<NoteId>(json).ok();
         assert_eq!(parse("\"N1\""), Some(NoteId(1)));
         assert_eq!(parse("\"N42\""), Some(NoteId(42)));
         for bad in [
-            "\"N0\"", "\"N\"", "\"N+1\"", "\"1\"", "\"n1\"", "\"N1x\"", "1",
+            "\"N0\"", "\"N01\"", "\"N\"", "\"N+1\"", "\"1\"", "\"n1\"", "\"N1x\"", "1",
         ] {
             assert_eq!(parse(bad), None, "{bad}");
         }
@@ -1270,6 +1492,7 @@ mod tests {
         };
         let review = Review {
             version: VERSION,
+            next_id: 2,
             notes: vec![note],
         };
         let checked = CheckedNote {
@@ -1294,6 +1517,61 @@ mod tests {
         for debug in [format!("{review:?}"), format!("{new:?}")] {
             assert!(debug.contains("Lines { lines: LineRange { start: 1, end: 1 }, .. }"));
         }
+    }
+
+    #[test]
+    fn a_prompt_quotes_a_note_only_on_a_whole_head_line_of_its_place() {
+        let note = |path: &str, target| Note {
+            id: NoteId(1),
+            path: path.to_owned(),
+            target,
+            body: "Why?".to_owned(),
+            anchor: Anchor::Found,
+            state: NoteState::Open {},
+            intent: Intent::Change,
+            memory: None,
+        };
+        let lines = note(
+            "src/a.rs",
+            Target::Lines {
+                lines: LineRange { start: 2, end: 3 },
+                snippet: "b\nc".to_owned(),
+            },
+        );
+        for (prompt, quoted) in [
+            ("\n[N1] src/a.rs:2-3\n> b\n> c\nWhy?", true),
+            ("\n[N1] src/a.rs:7\n> b\n> c\n", true),
+            (
+                "\n[N1] src/a.rs:7-9\n(These lines are no longer in the file; they were:)\n> b\n> c\n",
+                true,
+            ),
+            // Not its snippet: another note that took its id, on the same file.
+            ("\n[N1] src/a.rs:2-3\n> b", false),
+            ("\n[N1] src/a.rs:2-3\n> b\n> d\n", false),
+            ("\n[N1] src/a.rs:7\n", false),
+            ("\n[N2] src/a.rs:2-3\n> b\n> c\n", false),
+            ("\n[N1] src/a.rs:\n> b\n> c\n", false),
+            ("\n[N1] src/a.rs:2-\n> b\n> c\n", false),
+            ("\n[N1] src/a.rs:x\n> b\n> c\n", false),
+            ("\n[N1] src/a.rs:2-x\n> b\n> c\n", false),
+            ("\n[N1] src/a.rs.bak:2\n> b\n> c\n", false),
+            ("[N1] src/a.rs:2\n", false),
+        ] {
+            assert_eq!(quoted_in(&lines, prompt), quoted, "{prompt:?}");
+        }
+
+        let file = note("b.rs", Target::Path(PathKind::File));
+        let folder = note("src", Target::Path(PathKind::Folder));
+        assert!(quoted_in(&file, "x\n[N1] b.rs (file)\n"));
+        assert!(!quoted_in(&file, "x\n[N1] b.rs (file) more\n"));
+        assert!(!quoted_in(&file, "x\n[N1] b.rs/ (folder)\n"));
+        assert!(quoted_in(&folder, "x\n[N1] src/ (folder)"));
+        assert!(!quoted_in(&folder, "x\n[N1] src (file)"));
+        // The second head is the note's, though the first is not.
+        assert!(quoted_in(
+            &file,
+            "\n[N1] c.rs (file)\n> x\n[N1] b.rs (file)\n"
+        ));
     }
 
     #[test]
@@ -1325,6 +1603,7 @@ mod tests {
         };
         let review = Review {
             version: VERSION,
+            next_id: 9,
             notes: vec![
                 note(1, "src/a.rs", lines(), NoteState::Open {}),
                 note(
@@ -1366,7 +1645,7 @@ mod tests {
             )
         };
         let expected = format!(
-            "{{\n  \"version\": 6,\n  \"notes\": [\n{},\n{},\n{},\n{},\n{},\n{},\n{}\n  ]\n}}\n",
+            "{{\n  \"version\": 7,\n  \"nextId\": 9,\n  \"notes\": [\n{},\n{},\n{},\n{},\n{},\n{},\n{}\n  ]\n}}\n",
             note_json(1, "src/a.rs", "lines", open, "change"),
             note_json(
                 2,

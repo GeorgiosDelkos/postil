@@ -481,3 +481,78 @@ fn usage_combines_postil_ledger_with_local_cli_transcripts_without_double_counti
     assert_eq!(agy["activity"]["runs"], 2);
     assert_eq!(agy["activity"]["totalTokens"], 1800);
 }
+
+#[test]
+fn the_ledger_cache_reads_appends_waits_out_a_torn_line_and_rereads_a_replaced_file() {
+    use std::io::Write as _;
+
+    let repo = TempRepo::new("usage-ledger-cache");
+    let config = repo.config();
+    fs::create_dir_all(&config).unwrap();
+    let file = config.join("usage.jsonl");
+    let line = |id: &str| {
+        serde_json::json!({
+            "version": 1, "runId": id, "repo": "/r", "agent": "Claude", "origin": "notes",
+            "outcome": "ended", "startedAt": 1, "endedAt": 2,
+        })
+        .to_string()
+    };
+    let ids = |records: &[crate::usage::ledger::LedgerRecord]| -> Vec<String> {
+        records.iter().map(|record| record.run_id.clone()).collect()
+    };
+    let site = Site::new(
+        Some(&config),
+        None,
+        None,
+        Scanner::new(OsString::new),
+        quiet(),
+    );
+
+    assert_eq!(
+        ids(&site.read_ledger_cached(&file).unwrap()),
+        Vec::<String>::new()
+    );
+    fs::write(&file, format!("{}\n", line("R1"))).unwrap();
+    let first = site.read_ledger_cached(&file).unwrap();
+    assert_eq!(ids(&first), ["R1"]);
+    assert!(
+        Arc::ptr_eq(&first, &site.read_ledger_cached(&file).unwrap()),
+        "unchanged: the cached records, not a copy"
+    );
+    // Unchanged in length and time, the file is not even opened: one that cannot be read now
+    // (`chmod` changes neither) still answers from the cache.
+    let mode = |mode| {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o000);
+    let unopened = site.read_ledger_cached(&file);
+    mode(0o644);
+    assert!(Arc::ptr_eq(&first, &unopened.unwrap()));
+
+    // A torn last line (a run still writing it): not parsed, and polls while it stays torn
+    // reuse the records rather than copying them each time.
+    let torn = line("R2");
+    let (head, tail) = torn.split_at(10);
+    let mut append = fs::OpenOptions::new().append(true).open(&file).unwrap();
+    append.write_all(head.as_bytes()).unwrap();
+    let during = site.read_ledger_cached(&file).unwrap();
+    assert_eq!(ids(&during), ["R1"]);
+    assert!(Arc::ptr_eq(
+        &during,
+        &site.read_ledger_cached(&file).unwrap()
+    ));
+    append.write_all(format!("{tail}\n").as_bytes()).unwrap();
+    assert_eq!(ids(&site.read_ledger_cached(&file).unwrap()), ["R1", "R2"]);
+
+    // Replaced by a shorter file (another inode): read again from the start.
+    let replacement = config.join("usage.jsonl.new");
+    fs::write(&replacement, format!("{}\n", line("R3"))).unwrap();
+    fs::rename(&replacement, &file).unwrap();
+    assert_eq!(ids(&site.read_ledger_cached(&file).unwrap()), ["R3"]);
+    fs::remove_file(&file).unwrap();
+    assert_eq!(
+        ids(&site.read_ledger_cached(&file).unwrap()),
+        Vec::<String>::new()
+    );
+}

@@ -2,7 +2,7 @@
 //!
 //! The page is served from `postil://localhost/`. It is compiled into the binary, and it
 //! gets its data by `fetch` on the same scheme, which [`Site::respond`] (`site.rs`) answers
-//! in this process, on the request thread this module starts ([`spawn_site_worker`]). No
+//! in this process, on the page workers this module starts ([`spawn_site_worker`]). No
 //! socket is opened.
 //!
 //! One window shows one project at a time. Without one, the page shows the welcome screen
@@ -45,6 +45,9 @@ use crate::site::{Reply, Site, page_asset, reply, start_site};
 /// flash white before the first frame.
 const DARK_CANVAS: (u8, u8, u8, u8) = (0x15, 0x17, 0x1b, 0xff);
 const LIGHT_CANVAS: (u8, u8, u8, u8) = (0xf4, 0xf4, 0xf1, 0xff);
+
+/// How long a benchmark may take, from launch to its report, before it is ended as failed.
+const BENCH_LIMIT: Duration = Duration::from_secs(120);
 
 /// What the benchmark measured.
 #[derive(Debug)]
@@ -94,7 +97,8 @@ pub fn run(dir: Option<&Path>) -> Result<()> {
 ///
 /// # Errors
 ///
-/// As [`run`], and [`Error::BenchInterrupted`] when the window closes first.
+/// As [`run`], [`Error::BenchInterrupted`] when the window closes first, and
+/// [`Error::BenchTimedOut`] when the page has not reported within two minutes.
 pub fn bench(dir: &Path, file: &str) -> Result<BenchReport> {
     serve(Some(dir), Some(file))?.ok_or(Error::BenchInterrupted)
 }
@@ -125,6 +129,8 @@ enum AppEvent {
     BenchPainted,
     /// The benchmark finished; the payload is its JSON report.
     BenchDone(String),
+    /// The benchmark ran past [`BENCH_LIMIT`] without finishing.
+    BenchTimedOut,
     /// The request thread has closed the site, so the app may exit ([`Job::Close`]).
     SiteClosed,
     /// The page asked to start native dictation with optional vocabulary hints.
@@ -185,6 +191,12 @@ fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>>
         }
     });
     let (site, settings) = start_site(dir, bench, notify)?;
+    // tao unwraps the main screen when it makes the window: without one it would panic. Asked
+    // only now, so a folder or a file that cannot be opened is named first, and before the
+    // site's worker starts, so nothing runs for a window that will not open.
+    if !has_screen() {
+        return Err(Error::NoScreen);
+    }
     // A failure before the event loop runs returns without waiting for the request thread to
     // drop the site: no page has started a run yet, so there is no agent to stop.
     let closed = event_loop.create_proxy();
@@ -192,8 +204,27 @@ fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>>
         // Fails only once the event loop is gone, when nobody waits for it.
         drop(closed.send_event(AppEvent::SiteClosed));
     })?;
-
     let window = build_window(&event_loop, settings.theme(), bench.is_none())?;
+    if bench.is_some() {
+        // Started from a terminal, the app is not made active, and its window can open behind
+        // the terminal's. WebKit gives an occluded window no animation frames, which the
+        // benchmark paces itself by, so it would wait for ever. macOS lets an app started
+        // from a process in the background take no focus, so the window is also kept above
+        // every other: nothing can cover it. A benchmark that still does not finish is ended
+        // at its limit.
+        window.set_always_on_top(true);
+        window.set_focus();
+        let proxy = event_loop.create_proxy();
+        drop(
+            std::thread::Builder::new()
+                .name("bench-limit".to_owned())
+                .spawn(move || {
+                    std::thread::sleep(BENCH_LIMIT);
+                    // Fails only once the event loop is gone: the benchmark ended first.
+                    drop(proxy.send_event(AppEvent::BenchTimedOut));
+                }),
+        );
+    }
 
     // The menu bar lives as long as this function, which is as long as the app.
     #[cfg(target_os = "macos")]
@@ -237,10 +268,12 @@ fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>>
         quit_by: None,
         launch_to_paint: None,
         report: None,
+        bench_timed_out: false,
     };
     event_loop.run_return(|event, _, control_flow| on_event(&mut app, event, control_flow));
     app.dictation.cancel();
     let report = app.report;
+    let timed_out = app.bench_timed_out && report.is_none();
 
     // The webview draws into the window, so it goes first. The request thread is not joined:
     // it has closed the site, or the quit deadline passed (`QUIT_WAIT`) with the site still
@@ -248,6 +281,11 @@ fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>>
     // stopped. The process ending stops it.
     drop(webview);
     drop(window);
+    if timed_out {
+        return Err(Error::BenchTimedOut {
+            limit: BENCH_LIMIT.as_secs(),
+        });
+    }
     Ok(report)
 }
 
@@ -268,6 +306,8 @@ struct App<'a> {
     launch_to_paint: Option<Duration>,
     /// The benchmark's report, once the page sent it.
     report: Option<BenchReport>,
+    /// Whether the benchmark ran past [`BENCH_LIMIT`] and was ended.
+    bench_timed_out: bool,
 }
 
 /// Handles one event of the event loop.
@@ -368,6 +408,12 @@ fn on_event(app: &mut App<'_>, event: Event<'_, AppEvent>, control_flow: &mut Co
         Event::UserEvent(AppEvent::BenchPainted) => {
             app.launch_to_paint = Some(app.started.elapsed());
         }
+        Event::UserEvent(AppEvent::BenchTimedOut) => {
+            if app.report.is_none() && !app.bench_timed_out {
+                app.bench_timed_out = true;
+                close_site(app.jobs, &mut app.quit_by, control_flow);
+            }
+        }
         Event::UserEvent(AppEvent::BenchDone(page)) => {
             app.report = Some(BenchReport {
                 // The page posts `bench-painted` before `bench:`; if it somehow did
@@ -381,11 +427,11 @@ fn on_event(app: &mut App<'_>, event: Event<'_, AppEvent>, control_flow: &mut Co
     }
 }
 
-/// How the request thread hands an answer back: to wry's responder in the app, to a channel
+/// How a page worker hands an answer back: to wry's responder in the app, to a channel
 /// in the tests.
 type Answer = Box<dyn FnOnce(Reply) + Send>;
 
-/// What the request thread is asked to do ([`spawn_site_worker`]).
+/// What the dispatcher thread is asked to do ([`spawn_site_worker`]).
 #[expect(
     clippy::large_enum_variant,
     reason = "a handful of jobs is queued at a time; boxing would save a few hundred bytes"
@@ -410,18 +456,21 @@ impl fmt::Debug for Job {
     }
 }
 
-/// Starts the thread that answers the page's requests and returns the way to send it jobs.
-/// It owns `site` and does each job in the order it arrives; on [`Job::Close`] it drops the
-/// site, then calls `closed`.
+/// Starts the threads that answer the page's requests and returns the way to send them jobs.
+/// A dispatcher thread owns `site` and hands each request to one of four page workers; on
+/// [`Job::Close`] it stops taking requests, waits for the workers, shuts the site down
+/// ([`Site::shutdown`]), then calls `closed`.
 ///
 /// wry calls the URL scheme handler on the main thread, and answering there would stop the
 /// window (input, redraws, Stop) for as long as git, a file read or highlighting takes, so
-/// the handler only queues the request. One thread rather than one per request: requests
-/// answered one at a time need no lock on `Site` (its project is a `RefCell`), `open` can
-/// check for a live run and switch projects with nothing in between, and a request the page
-/// sent first (a folder save) lands before a later one (an open). The queue is unbounded: its
-/// sender is the page's fetches, a handful at a time, and a bounded queue that filled up
-/// would block the main thread.
+/// the handler only queues the request. Four workers rather than one, so a slow request (a
+/// big file's highlighting, a commit) does not hold the others; rather than one per request,
+/// so a burst of fetches does not start a burst of threads. Requests can therefore be
+/// answered out of order: `Site` guards its state with locks (its project is behind an
+/// `RwLock`, a settings save under `settings_lock`), and the page sends saves of one kind one
+/// at a time (`ui/dom.js`, `latestOnly`). The queue is unbounded: its sender is the page's
+/// fetches, a handful at a time, and a bounded queue that filled up would block the main
+/// thread.
 ///
 /// An answer may come from any thread (wry's `RequestAsyncResponder` exists for that), but
 /// WebKit delivers it on the main thread's run loop and waits for that. So the main thread
@@ -476,7 +525,11 @@ fn spawn_site_worker(site: Site, closed: impl Fn() + Send + 'static) -> Result<S
                         for worker in workers.drain(..) {
                             drop(worker.join());
                         }
-                        drop(site.take());
+                        // Closed here, not by the drop: a background service may hold the
+                        // site a moment longer, past the app's exit.
+                        if let Some(site) = site.take() {
+                            site.shutdown();
+                        }
                         closed();
                     }
                 }
@@ -503,6 +556,14 @@ fn waiting(quit_by: Option<Instant>) -> ControlFlow {
 /// request stuck on a dead network volume does not keep a hidden app running. Exiting at the
 /// deadline can leave that run's agent behind; accepted over an app that never quits.
 const QUIT_WAIT: Duration = Duration::from_secs(10);
+
+/// How long Close or Quit waits for the page to answer that it took the command before the
+/// app quits anyway (`ask_page`). The page answers as soon as its script runs (the command
+/// itself goes on after the answer, a draft's question included), which waits for whatever the
+/// page is busy with: a large diagram's layout or a long file's colours take seconds. So the
+/// wait is far past any work the page does, which would otherwise lose a draft note the page
+/// never got to ask about, and still lets a page stuck in a loop close.
+const PAGE_ANSWER_WAIT: Duration = Duration::from_secs(30);
 
 /// Asks the request thread to close the site; the event loop exits once it has
 /// ([`AppEvent::SiteClosed`]), at `quit_by` (set to [`QUIT_WAIT`] from the first ask), or at
@@ -677,7 +738,7 @@ enum Unanswered {
     Quit,
     /// Nothing: the command was only a convenience.
     #[cfg_attr(
-        not(target_os = "macos"),
+        all(not(target_os = "macos"), not(test)),
         expect(dead_code, reason = "only the macOS menu bar sends such commands")
     )]
     Ignore,
@@ -708,22 +769,52 @@ impl fmt::Debug for Page<'_> {
 /// its guards apply, such as a draft note stopping Quit; the page posts `quit` itself when
 /// nothing stops it.
 ///
+/// Whether the page's answer to a command (`done`: it ran to the end), or the wait for one
+/// running out (`done` false), quits the app. The first of the two to come decides and marks
+/// `decided`; the other decides nothing. Only a command left undone that quits when unanswered
+/// quits.
+fn decides_to_quit(decided: &AtomicBool, done: bool, unanswered: Unanswered) -> bool {
+    !decided.swap(true, Ordering::AcqRel) && !done && matches!(unanswered, Unanswered::Quit)
+}
+
 /// The script ends in `true`, which WebKit hands back only when it ran to the end. An
 /// exception, a page whose app.js did not load (no `window.postil`), or a web content process
 /// that is gone hands back an empty string instead, and `unanswered` decides. Before the
 /// page's first navigation commits there is no answer to wait for, and no draft note to
-/// protect either (app.js has not run), so `unanswered` decides at once.
+/// protect either (app.js has not run), so `unanswered` decides at once. A page that never
+/// answers (its script stuck in a loop) cannot keep the app open: a command that quits when
+/// unanswered quits after [`PAGE_ANSWER_WAIT`] with no answer.
 fn ask_page(page: &Page<'_>, id: &'static str, unanswered: Unanswered) {
     let proxy = page.quit.clone();
-    let carried_out = move |done: bool| {
-        if !done && matches!(unanswered, Unanswered::Quit) {
-            // Fails only once the event loop is gone, when the app is quitting anyway.
-            drop(proxy.send_event(AppEvent::Quit));
+    // Set by whichever comes first, the answer or the wait's end; the other does nothing.
+    let decided = Arc::new(AtomicBool::new(false));
+    let carried_out = {
+        let decided = Arc::clone(&decided);
+        move |done: bool| {
+            if decides_to_quit(&decided, done, unanswered) {
+                // Fails only once the event loop is gone, when the app is quitting anyway.
+                drop(proxy.send_event(AppEvent::Quit));
+            }
         }
     };
     if !page.committed.get() {
         carried_out(false);
         return;
+    }
+    if matches!(unanswered, Unanswered::Quit) {
+        let proxy = page.quit.clone();
+        let decided = Arc::clone(&decided);
+        // Without a thread to wait, the app quits only on an answer: as before.
+        drop(
+            thread::Builder::new()
+                .name("page-answer-wait".to_owned())
+                .spawn(move || {
+                    thread::sleep(PAGE_ANSWER_WAIT);
+                    if decides_to_quit(&decided, false, Unanswered::Quit) {
+                        drop(proxy.send_event(AppEvent::Quit));
+                    }
+                }),
+        );
     }
     // `id` is one of the fixed ASCII command names, safe inside quotes.
     let script = format!("window.postil.menu(\"{id}\"); true");
@@ -750,6 +841,21 @@ fn window_theme(theme: settings::Theme) -> Option<Theme> {
         settings::Theme::Light => Some(Theme::Light),
         settings::Theme::Dark => Some(Theme::Dark),
     }
+}
+
+/// Whether there is a display to put a window on. There is none without a window server: over
+/// SSH, in a sandbox, or under a launch daemon. Asked after the event loop is built, which
+/// connects to the window server if there is one.
+#[cfg(target_os = "macos")]
+fn has_screen() -> bool {
+    objc2::MainThreadMarker::new()
+        .is_some_and(|main_thread| objc2_app_kit::NSScreen::mainScreen(main_thread).is_some())
+}
+
+/// Off macOS the windowing library reports a missing display itself, as an error.
+#[cfg(not(target_os = "macos"))]
+fn has_screen() -> bool {
+    true
 }
 
 /// Builds the window. Its appearance also sets the page's: WebKit answers the page's
@@ -785,6 +891,22 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn the_first_of_the_answer_and_the_wait_decides_and_only_an_undone_quit_quits() {
+        let fresh = AtomicBool::new;
+        // The page carried it out: nothing to do, and a wait ending later does not quit.
+        let decided = fresh(false);
+        assert!(!decides_to_quit(&decided, true, Unanswered::Quit));
+        assert!(!decides_to_quit(&decided, false, Unanswered::Quit));
+        // No answer, or one that failed: Quit quits, once.
+        let decided = fresh(false);
+        assert!(decides_to_quit(&decided, false, Unanswered::Quit));
+        assert!(!decides_to_quit(&decided, false, Unanswered::Quit));
+        assert!(!decides_to_quit(&decided, true, Unanswered::Quit));
+        // A command that is only a convenience never quits.
+        assert!(!decides_to_quit(&fresh(false), false, Unanswered::Ignore));
+    }
     use crate::site::tests::{
         APP_CSS, TempRepo, plain_folder, post_note, run_site, send, wait_for,
     };
@@ -848,6 +970,18 @@ mod tests {
         );
         assert_eq!(drags.handle(dropped(Vec::new())), DragOutcome::Pass);
         drop(fs::remove_dir_all(&folder));
+    }
+
+    #[test]
+    fn a_bench_that_times_out_says_how_long_it_waited_and_what_to_check() {
+        let error = Error::BenchTimedOut {
+            limit: BENCH_LIMIT.as_secs(),
+        }
+        .to_string();
+        assert!(
+            error.contains("within 120 s") && error.contains("window on screen"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -937,6 +1071,36 @@ mod tests {
         // A deadline of now has passed: the clock `waiting` reads is at or after it.
         let now = Instant::now();
         assert_eq!(waiting(Some(now)), ControlFlow::Exit);
+    }
+
+    #[test]
+    fn closing_sets_one_deadline_and_exits_at_once_without_a_request_thread() {
+        let (jobs, received) = std::sync::mpsc::channel();
+        let mut quit_by = None;
+        let mut flow = ControlFlow::Wait;
+        close_site(&jobs, &mut quit_by, &mut flow);
+        let deadline = quit_by.expect("a deadline is set");
+        assert_eq!(flow, ControlFlow::WaitUntil(deadline));
+        assert!(deadline + Duration::from_secs(1) > Instant::now() + QUIT_WAIT);
+        assert!(matches!(received.try_recv(), Ok(Job::Close)));
+
+        // Asked again, the first deadline stands: quitting twice does not wait twice as long.
+        std::thread::sleep(Duration::from_millis(5));
+        close_site(&jobs, &mut quit_by, &mut flow);
+        assert_eq!(quit_by, Some(deadline));
+        assert_eq!(flow, ControlFlow::WaitUntil(deadline));
+
+        // The request thread is gone: nothing will say the site closed.
+        drop(received);
+        close_site(&jobs, &mut quit_by, &mut flow);
+        assert_eq!(flow, ControlFlow::Exit);
+    }
+
+    #[test]
+    fn the_window_follows_the_system_unless_a_theme_is_chosen() {
+        assert_eq!(window_theme(settings::Theme::System), None);
+        assert_eq!(window_theme(settings::Theme::Light), Some(Theme::Light));
+        assert_eq!(window_theme(settings::Theme::Dark), Some(Theme::Dark));
     }
 
     #[test]

@@ -9,11 +9,13 @@
 //! folds them into the call. A run id is claimed by creating its file, so two windows on one
 //! working tree never share one.
 //!
-//! Each entry is one `write` to a file opened for appending, and nothing is synced: the log
-//! is a record for the engineer, and a crash costs at most its last lines, while syncing on
-//! every streamed message part would cost a disk flush each. After a failed write the log
-//! is not written again, so a torn line can only be the last one, and the run says the log
-//! is incomplete.
+//! Entries go whole to a file opened for appending, and nothing is synced: the log is a record
+//! for the engineer, and a crash costs at most its last lines, while syncing on every streamed
+//! message part would cost a disk flush each. The parts of a message or a thought, which
+//! stream a few words at a time, are buffered (8 KiB) and go out with the next other entry,
+//! which is written at once; the buffer holds whole lines only, so another window reading a
+//! live run sees whole entries, just later. After a failed write the log is not written again,
+//! so a torn line can only be the last one, and the run says the log is incomplete.
 //!
 //! The app never rewrites a log. It reads logs to show runs, and deletes one with the last of
 //! its notes (`Runner::delete_runs_without_notes`). `runs/active.lock` also holds the highest
@@ -27,7 +29,7 @@ use std::fmt;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -46,10 +48,17 @@ use crate::run::{FORCE_AFTER, lock};
 use crate::usage::ledger::{self, LedgerRecord, LedgerSink, RECORD_VERSION, RunOrigin, RunOutcome};
 use crate::usage::now_secs;
 
-/// How long a send waits for the run lock or a thread's lock before it reports another
-/// window's run ([`take_lock`]). Arbitrary: far longer than a fork-to-exec window, short
+/// How long a send waits for a thread's lock before it reports another window's run
+/// ([`take_lock`]). Arbitrary: far longer than a fork-to-exec window, short
 /// enough that a refused send answers at once.
 const LOCK_PATIENCE: Duration = Duration::from_millis(200);
+
+/// How long `runs/active.lock` is waited for: past the longest another window holds it
+/// ([`hold_run_lock`]).
+const ACTIVE_LOCK_PATIENCE: Duration = LOCK_PATIENCE
+    .saturating_mul(2)
+    .saturating_add(crate::files::LOCK_WAIT)
+    .saturating_add(Duration::from_secs(1));
 
 /// The most runs live at once in one repository, across windows (docs/design.md, "Keeping
 /// the disk in bounds"). Arbitrary: the engineer reads every result, and more at once is more
@@ -101,6 +110,8 @@ pub(crate) struct Run {
     /// Where a summary record is appended once this run finishes, when configured.
     usage: Option<LedgerSink>,
     state: Mutex<RunState>,
+    /// Told when git work in the run's worktree that others wait for ends ([`Run::wait_while`]).
+    git_done: Condvar,
 }
 
 /// What the agent reported about a live run's usage, kept in memory until the run ends.
@@ -160,8 +171,9 @@ impl RunUsage {
     }
 
     /// Latest known cumulative session cost for a follow-up that reuses this session. When
-    /// only per-turn costs (`direct_cost`) were reported, advances `cost_baseline` by this
-    /// turn's cost so a later `usage_update` on the same session cannot count it again.
+    /// only per-turn costs (`direct_cost`) were reported, `cost_baseline` plus this turn's
+    /// cost: the follow-up takes it as its baseline, so a later `usage_update` on the same
+    /// session cannot count this turn again. Changes nothing.
     fn session_cost(&self) -> Option<UsageCost> {
         if let Some(cost) = &self.cost {
             return Some(cost.clone());
@@ -206,6 +218,15 @@ pub(super) struct RunState {
     /// reader thread, a forced Stop, a close), so only it commits: two `git commit`s in one
     /// worktree at once would fail on its index lock. Not logged.
     pub(super) after_claimed: bool,
+    /// While the caller that claimed the snapshot after the run takes it. Another that would
+    /// end the run waits for it ([`Run::wait_while`]): ended first, the run would let go of
+    /// its thread's lock with git still committing in the worktree, and drop the snapshot.
+    /// Not logged.
+    pub(super) after_busy: bool,
+    /// While a read-only run's worktree is checked and put back (`run.rs`,
+    /// `undo_read_only`): the turn's end and a forced Stop or a close may both ask, and two
+    /// at once in one worktree would fail on git's index lock. Not logged.
+    pub(super) undo_busy: bool,
     /// Set by the first caller that ends the run while it holds the thread's lock for work
     /// after the agent's turn: an analysis run's merge (`run.rs`, `finish_analysis`), a forced
     /// Stop, or a close ([`Run::claim_end`]). The others leave the end to it: a forced Stop
@@ -226,6 +247,9 @@ pub(super) struct RunState {
     /// kind (Claude's adapter names it only on the call, Grok only on an update), and only an
     /// execute call's command is kept ([`entry_of`]).
     kinds: HashMap<String, ToolKind>,
+    /// Each tool call's output as last recorded, by call id: see
+    /// [`RunState::without_repeated_output`]. Only of this process's own run.
+    outputs: HashMap<String, Recorded>,
     /// Why the log is incomplete, the notes were not marked sent, or a review stopped here.
     pub(super) problem: Option<String>,
     /// Why the agent started without team memory, when the run was the one to say so
@@ -468,7 +492,7 @@ pub(crate) struct Place {
 }
 
 /// What a tool call produced that the run panel shows.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -485,6 +509,7 @@ pub(crate) enum Output {
     },
 }
 
+/// A step of the agent's plan, as the run panel shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Step {
     content: String,
@@ -615,7 +640,17 @@ impl Run {
         // `runs/active.lock`, held here, and the highest log on disk counts, so the number is
         // free until the file below claims it.
         let used = last_run(&mut active).map_err(error(&active_path))?;
-        let number = highest_run(dir).map_err(error(dir))?.max(used) + 1;
+        // Checked: the file can say anything, and wrapping to R0 would give a used number.
+        let number = highest_run(dir)
+            .map_err(error(dir))?
+            .max(used)
+            .checked_add(1)
+            .ok_or_else(|| {
+                error(&active_path)(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "no run number is left after the highest given",
+                ))
+            })?;
         let id = format!("R{number}");
         let Opening {
             agent,
@@ -681,6 +716,7 @@ impl Run {
             file,
             usage,
             state: Mutex::new(RunState::new(header, Some(log), Some(lock))),
+            git_done: Condvar::new(),
         })
     }
 
@@ -710,8 +746,14 @@ impl Run {
                 header.analysis.is_none() && header.remember.is_none()
             }) {
                 Ok(Some(run)) => {
+                    // Said whatever the run says of its own log: the engineer would not know
+                    // otherwise that a newer run is not shown.
                     if let Some(skipped) = skipped {
-                        run.state().problem.get_or_insert(skipped);
+                        let mut state = run.state();
+                        state.problem = Some(match state.problem.take() {
+                            Some(own) => format!("{own}; {skipped}"),
+                            None => skipped,
+                        });
                     }
                     return Ok(Some(run));
                 }
@@ -769,7 +811,8 @@ impl Run {
                     state.entries.push(entry);
                 }
                 // A torn last line, or a newer build's entry kind: the rest of the run is still
-                // worth showing.
+                // worth showing. A line another window is writing reads as torn until it ends,
+                // which its next read shows.
                 Err(error) => {
                     state.problem.get_or_insert_with(|| {
                         format!(
@@ -785,11 +828,32 @@ impl Run {
             file: file.to_owned(),
             usage: None,
             state: Mutex::new(state),
+            git_done: Condvar::new(),
         }))
     }
 
     pub(super) fn state(&self) -> MutexGuard<'_, RunState> {
         lock(&self.state)
+    }
+
+    /// The run's state once `busy` no longer holds of it: waits for the git work in its
+    /// worktree that another caller does ([`RunState::after_busy`], [`RunState::undo_busy`]),
+    /// which that caller ends with [`Run::git_ended`].
+    pub(super) fn wait_while(&self, busy: impl Fn(&RunState) -> bool) -> MutexGuard<'_, RunState> {
+        let mut state = self.state();
+        while busy(&state) {
+            state = self
+                .git_done
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        state
+    }
+
+    /// Ends git work others may wait for: `end` clears its flag, and every waiter looks again.
+    pub(super) fn git_ended(&self, end: impl FnOnce(&mut RunState)) {
+        end(&mut self.state());
+        self.git_done.notify_all();
     }
 
     /// Records the underlying model id reported by the agent's session, when known.
@@ -857,7 +921,11 @@ impl Run {
                 state.write_buf.shrink_to(64 * 1024);
             }
             if let Err(error) = result {
-                state.log = None;
+                // What its buffer still holds is dropped, not written as it closes: after a
+                // line torn here, nothing more is.
+                if let Some(log) = state.log.take() {
+                    drop(log.into_parts());
+                }
                 state.problem.get_or_insert(format!(
                     "the run log {} could not be written, so this run will not be shown whole after \
                      a restart: {error}",
@@ -896,7 +964,10 @@ impl Run {
                     state.usage.record_update(used, size, cost);
                     return None;
                 }
-                Event::Update(update) => entry_of(update, root, &state.kinds)?,
+                Event::Update(update) => {
+                    let entry = entry_of(update, root, &state.kinds)?;
+                    state.without_repeated_output(entry)
+                }
                 Event::Permission(request) => Entry::Permission {
                     request: request.number,
                     tool_call: request.tool_call.tool_call_id,
@@ -994,6 +1065,7 @@ impl Run {
             cost: state.usage.turn_cost(),
             tool_calls: state.kinds.len() as u64,
             secondary_model: false,
+            whole_process: false,
         })
     }
 
@@ -1108,6 +1180,8 @@ impl RunState {
             cancel_requested: false,
             cancel_asked: None,
             after_claimed: false,
+            after_busy: false,
+            undo_busy: false,
             end_claimed: false,
             unmarked: None,
             model: None,
@@ -1116,9 +1190,107 @@ impl RunState {
             requested: BTreeSet::new(),
             answered: BTreeSet::new(),
             kinds: HashMap::new(),
+            outputs: HashMap::new(),
             problem: None,
             memory_notice: None,
         }
+    }
+
+    /// `entry` with a tool update's output left out when it repeats what the call last
+    /// showed, or when the call, not yet done, has recorded [`MAX_CALL_OUTPUT`] already: an
+    /// update without one leaves the call's as it is, here and on the page. Agents may send a
+    /// call's whole output with every update, and kept, an execute call that streams would
+    /// hold each copy in memory, in the log and in the page's view: each up to
+    /// [`MAX_OUTPUT`], and different each time while its output grows. The update that ends
+    /// the call keeps its output, or, with none, is given the newest one left out, so the call
+    /// ends showing its last output as far as the log keeps it.
+    fn without_repeated_output(&mut self, mut entry: Entry) -> Entry {
+        let digest = |output: &[Output]| {
+            use std::hash::{Hash as _, Hasher as _};
+            let mut hasher = std::hash::DefaultHasher::new();
+            output.hash(&mut hasher);
+            hasher.finish()
+        };
+        let size = |output: &[Output]| -> usize {
+            output
+                .iter()
+                .map(|output| match output {
+                    Output::Text { text } => text.len(),
+                    Output::Diff {
+                        path,
+                        old_text,
+                        new_text,
+                    } => path.len() + old_text.as_ref().map_or(0, String::len) + new_text.len(),
+                })
+                .sum()
+        };
+        match &mut entry {
+            Entry::Tool { id, output, .. } => {
+                // Sent again for a call already shown: its output counts toward the same bound.
+                let before = self.outputs.get(id).map_or(0, |recorded| recorded.bytes);
+                let recorded = Recorded {
+                    digest: Some(digest(output)),
+                    bytes: before.saturating_add(size(output)),
+                    held: None,
+                };
+                self.outputs.insert(id.clone(), recorded);
+            }
+            Entry::ToolUpdate {
+                id,
+                output: output @ Some(_),
+                status,
+                ..
+            } => {
+                let shown = output.as_deref().unwrap_or_default();
+                let new = digest(shown);
+                let ends = matches!(
+                    status,
+                    Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
+                );
+                let recorded = self.outputs.entry(id.clone()).or_default();
+                if recorded.digest == Some(new) {
+                    *output = None;
+                    recorded.held = None;
+                } else if !ends && recorded.bytes >= MAX_CALL_OUTPUT {
+                    recorded.held = output.take();
+                } else {
+                    recorded.digest = Some(new);
+                    recorded.bytes = recorded.bytes.saturating_add(size(shown));
+                    recorded.held = None;
+                }
+            }
+            Entry::ToolUpdate {
+                id,
+                output: output @ None,
+                status: Some(ToolCallStatus::Completed | ToolCallStatus::Failed),
+                ..
+            } => {
+                if let Some(held) = self.outputs.get_mut(id).and_then(|r| r.held.take()) {
+                    *output = Some(held);
+                }
+            }
+            _ => {}
+        }
+        entry
+    }
+
+    /// Why the run did not end well, in its own words: what Postil put back after a read-only
+    /// run edited files, or else the error it failed with. `None` for one that ended well or
+    /// was stopped.
+    pub(super) fn failure(&self) -> Option<String> {
+        self.entries
+            .iter()
+            .rev()
+            .find_map(|entry| match entry {
+                Entry::Undone { text } => Some(text.clone()),
+                _ => None,
+            })
+            .or_else(|| {
+                self.entries.iter().rev().find_map(|entry| match entry {
+                    Entry::Failed { error } => Some(error.clone()),
+                    _ => None,
+                })
+            })
     }
 
     /// The agent's reply: its message parts joined, a blank line between messages.
@@ -1365,11 +1537,14 @@ impl RunState {
 
 /// Opens `runs/active.lock` in the runs directory `dir`, making both when missing, and takes
 /// its exclusive lock, held until the returned file is dropped. [`Run::create`] holds it while
-/// it takes a run number and its thread's lock, milliseconds.
+/// it takes a run number and its thread's lock, waits for a thread's lock and counts live runs
+/// again (up to [`LOCK_PATIENCE`] each), and opens the run, which for an ask saves its note
+/// (up to [`crate::files::LOCK_WAIT`] for the notes' lock): it is waited for longer than all
+/// of that, so a send in another window at the same moment waits its turn, not fails.
 ///
 /// # Errors
 ///
-/// [`Error::RunElsewhere`] while another window holds it past [`LOCK_PATIENCE`], and
+/// [`Error::RunElsewhere`] while another window holds it past [`ACTIVE_LOCK_PATIENCE`], and
 /// [`Error::WriteRun`] when the file cannot be made or locked.
 fn hold_run_lock(dir: &Path) -> Result<File> {
     let error = |path: &Path| {
@@ -1385,7 +1560,7 @@ fn hold_run_lock(dir: &Path) -> Result<File> {
         .truncate(false)
         .open(&active_path)
         .map_err(error(&active_path))?;
-    take_lock(&active).map_err(|source| match source {
+    take_lock(&active, ACTIVE_LOCK_PATIENCE).map_err(|source| match source {
         TryLockError::WouldBlock => Error::RunElsewhere,
         TryLockError::Error(source) => Error::WriteRun {
             path: active_path.clone(),
@@ -1427,7 +1602,7 @@ pub(super) fn hold_thread_lock(dir: &Path, id: &str) -> Result<File> {
             path: path.clone(),
             source,
         })?;
-    take_lock(&file).map_err(|source| match source {
+    take_lock(&file, LOCK_PATIENCE).map_err(|source| match source {
         TryLockError::WouldBlock => Error::RunElsewhere,
         TryLockError::Error(source) => Error::WriteRun { path, source },
     })?;
@@ -1526,10 +1701,10 @@ fn threads_dir(dir: &Path) -> PathBuf {
 /// A `flock` lock belongs to the open file, and a process this app forks (git, an agent)
 /// holds a copy of every open file from its fork until its exec closes them. A lock released
 /// a moment ago can so look held for microseconds, which a send right after a run ends hit in
-/// the tests. The lock is therefore tried for up to [`LOCK_PATIENCE`]; a window that really
-/// runs an agent holds it far longer.
-fn take_lock(file: &File) -> std::result::Result<(), TryLockError> {
-    let deadline = Instant::now() + LOCK_PATIENCE;
+/// the tests. The lock is therefore tried for up to `patience`; a window that really runs an
+/// agent holds a thread's lock far longer.
+fn take_lock(file: &File, patience: Duration) -> std::result::Result<(), TryLockError> {
+    let deadline = Instant::now() + patience;
     loop {
         match file.try_lock() {
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
@@ -1803,25 +1978,128 @@ fn places(locations: Vec<Location>, root: &Path) -> Vec<Place> {
         .collect()
 }
 
+/// The most bytes of one tool output's text, or of one side of a diff, that the log keeps.
+/// A write of a generated file can be megabytes, a tool that reads one prints it all, and an
+/// agent may resend the whole content with every update; the log is read whole, and its diffs
+/// go into a reviewer's prompt. Arbitrary: far above an edit a person reviews.
+const MAX_OUTPUT: usize = 64 * 1024;
+
+/// The most bytes of output one tool call records before it ends, over all its updates
+/// ([`RunState::without_repeated_output`]): sixteen updates at [`MAX_OUTPUT`].
+const MAX_CALL_OUTPUT: usize = 16 * MAX_OUTPUT;
+
+/// A tool call's output as last recorded: its digest, the bytes of output the call has
+/// recorded in all, and the newest output left out past [`MAX_CALL_OUTPUT`], which the update
+/// that ends the call is given when it carries none.
+#[derive(Default)]
+struct Recorded {
+    digest: Option<u64>,
+    bytes: usize,
+    held: Option<Vec<Output>>,
+}
+
+/// `text` cut to [`MAX_OUTPUT`] bytes on a character boundary, with a note of its length.
+fn capped(text: String) -> String {
+    if text.len() <= MAX_OUTPUT {
+        return text;
+    }
+    let kept = &text[..text.floor_char_boundary(MAX_OUTPUT)];
+    format!("{kept}\n… ({} bytes in all, cut here)", text.len())
+}
+
+/// Lines kept on each side of an edit [`capped_diff`] cuts down to.
+const DIFF_CONTEXT: usize = 3;
+
+/// The two sides of an edit, each at most about [`MAX_OUTPUT`] bytes. An agent may send whole
+/// files, and cutting each at the same length would keep their shared start and drop the
+/// change: so the lines both sides open and end with are left out first, but for
+/// [`DIFF_CONTEXT`] around the change, each run of them named by a line that reads the same on
+/// both sides (a diff shows it as unchanged). Only a change still too long is cut.
+fn capped_diff(old: Option<String>, new: String) -> (Option<String>, String) {
+    let Some(old) = old else {
+        return (None, capped(new));
+    };
+    if old.len() <= MAX_OUTPUT && new.len() <= MAX_OUTPUT {
+        return (Some(old), new);
+    }
+    let old_lines: Vec<&str> = old.split_inclusive('\n').collect();
+    let new_lines: Vec<&str> = new.split_inclusive('\n').collect();
+    let same_start = old_lines
+        .iter()
+        .zip(&new_lines)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let most_at_end = old_lines.len().min(new_lines.len()) - same_start;
+    let same_end = old_lines
+        .iter()
+        .rev()
+        .zip(new_lines.iter().rev())
+        .take(most_at_end)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let lead = same_start.saturating_sub(DIFF_CONTEXT);
+    let trail = same_end.saturating_sub(DIFF_CONTEXT);
+    let cut = |lines: &[&str]| {
+        let mut text = String::new();
+        if lead > 0 {
+            text.push_str(&format!("… ({lead} lines as before)\n"));
+        }
+        text.extend(lines[lead..lines.len() - trail].iter().copied());
+        if trail > 0 {
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&format!("… ({trail} lines as before)\n"));
+        }
+        capped(text)
+    };
+    (Some(cut(&old_lines)), cut(&new_lines))
+}
+
+/// The output of a tool call's `content`, each item capped, and at most [`MAX_CALL_OUTPUT`] of
+/// them all: past it, the rest are left out and counted, whether or not the update ends the
+/// call, as the log is read whole.
 fn outputs(content: Vec<ToolCallContent>, root: &Path) -> Vec<Output> {
-    content
-        .into_iter()
-        .filter_map(|content| match content {
-            ToolCallContent::Content {
-                content: ContentBlock::Text { text },
-            } => Some(Output::Text { text }),
-            ToolCallContent::Diff {
-                path,
-                old_text,
-                new_text,
-            } => Some(Output::Diff {
+    let mut kept: Vec<Output> = Vec::new();
+    let mut size = 0usize;
+    let mut left_out = 0usize;
+    for output in content.into_iter().filter_map(|content| match content {
+        ToolCallContent::Content {
+            content: ContentBlock::Text { text },
+        } => Some(Output::Text { text: capped(text) }),
+        ToolCallContent::Diff {
+            path,
+            old_text,
+            new_text,
+        } => {
+            let (old_text, new_text) = capped_diff(old_text, new_text);
+            Some(Output::Diff {
                 path: relative(&path, root),
                 old_text,
                 new_text,
-            }),
-            ToolCallContent::Content { .. } | ToolCallContent::Other => None,
-        })
-        .collect()
+            })
+        }
+        ToolCallContent::Content { .. } | ToolCallContent::Other => None,
+    }) {
+        let bytes = match &output {
+            Output::Text { text } => text.len(),
+            Output::Diff {
+                old_text, new_text, ..
+            } => old_text.as_ref().map_or(0, String::len) + new_text.len(),
+        };
+        if left_out > 0 || (!kept.is_empty() && size + bytes > MAX_CALL_OUTPUT) {
+            left_out += 1;
+        } else {
+            size += bytes;
+            kept.push(output);
+        }
+    }
+    if left_out > 0 {
+        kept.push(Output::Text {
+            text: format!("… ({left_out} more outputs left out of the log)"),
+        });
+    }
+    kept
 }
 
 /// `path` relative to `root` when it is inside it; agents report absolute paths.
@@ -1842,6 +2120,30 @@ fn json_line<T: Serialize>(value: &T) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_caller_waits_for_git_work_another_does_in_the_run_s_worktree() {
+        use std::sync::Arc;
+        let temp = crate::testing::TempDir::new("run-wait-while");
+        let run = Arc::new(create(&runs_in(&temp), "p"));
+        run.state().after_busy = true;
+        let (done, waited) = std::sync::mpsc::channel();
+        let waiter = Arc::clone(&run);
+        let handle = std::thread::spawn(move || {
+            let state = waiter.wait_while(|state| state.after_busy);
+            done.send(state.after_claimed).unwrap();
+        });
+        assert!(
+            waited.recv_timeout(Duration::from_millis(100)).is_err(),
+            "still waiting"
+        );
+        run.git_ended(|state| {
+            state.after_claimed = true;
+            state.after_busy = false;
+        });
+        assert_eq!(waited.recv_timeout(Duration::from_secs(5)), Ok(true));
+        handle.join().unwrap();
+    }
+
     /// What a run of note N1 by agent "Fake" opens with.
     fn opening(prompt: &str) -> Opening<'static> {
         Opening {
@@ -1855,7 +2157,184 @@ mod tests {
 
     /// A run of note N1 by agent "Fake", in a new thread, in the runs directory `dir`.
     fn create(dir: &Path, prompt: &str) -> Run {
+        assert!(
+            dir.ends_with("runs"),
+            "a test's runs folder is its own: {dir:?}"
+        );
         Run::create(dir, InThread::New, None, |_| Ok(opening(prompt))).unwrap()
+    }
+
+    /// A `runs` folder in `temp`: its thread locks go beside it, in `temp`, not in the
+    /// temporary directory every test shares, where two tests' `R1` would be one lock.
+    fn runs_in(temp: &crate::testing::TempDir) -> PathBuf {
+        let runs = temp.path().join("runs");
+        fs::create_dir_all(&runs).unwrap();
+        runs
+    }
+
+    /// The highest number a hand edit could leave is refused, not wrapped to `R0`, and the
+    /// file keeps it.
+    #[test]
+    fn no_run_is_numbered_past_the_last_number() {
+        let temp = crate::testing::TempDir::new("run-number-overflow");
+        let dir = runs_in(&temp);
+        fs::write(dir.join("active.lock"), u64::MAX.to_string()).unwrap();
+        let error = Run::create(&dir, InThread::New, None, |_| Ok(opening("p")))
+            .err()
+            .unwrap();
+        assert!(
+            matches!(&error, Error::WriteRun { source, .. } if source.kind() == io::ErrorKind::InvalidData),
+            "{error}"
+        );
+        assert_eq!(run_numbers(&dir).unwrap(), Vec::<u64>::new());
+        fs::write(dir.join("active.lock"), (u64::MAX - 1).to_string()).unwrap();
+        let run = create(&dir, "p");
+        assert_eq!(run.state().header.id, format!("R{}", u64::MAX));
+    }
+
+    #[test]
+    fn one_update_s_many_outputs_are_kept_to_a_call_s_bound() {
+        let block = |n: usize| ToolCallContent::Content {
+            content: ContentBlock::Text {
+                text: format!("{n}{}", "x".repeat(MAX_OUTPUT - 8)),
+            },
+        };
+        let kept = outputs((0..300).map(block).collect(), Path::new("/work"));
+        let sizes: usize = kept
+            .iter()
+            .map(|output| match output {
+                Output::Text { text } => text.len(),
+                Output::Diff { .. } => panic!("no diff was sent"),
+            })
+            .sum();
+        assert!(sizes <= MAX_CALL_OUTPUT + 100, "{sizes}");
+        let Some(Output::Text { text }) = kept.last() else {
+            panic!("a note of what was left out");
+        };
+        assert_eq!(
+            text,
+            &format!("… ({} more outputs left out of the log)", 300 - 16)
+        );
+        // One output past the bound alone is kept: it is capped already.
+        let one = outputs(vec![block(0)], Path::new("/work"));
+        assert_eq!(one.len(), 1);
+    }
+
+    #[test]
+    fn tool_output_and_each_side_of_a_diff_are_kept_to_a_bound() {
+        let root = Path::new("/work");
+        let big = "é".repeat(MAX_OUTPUT);
+        let kept = outputs(
+            vec![
+                ToolCallContent::Content {
+                    content: ContentBlock::Text { text: big.clone() },
+                },
+                ToolCallContent::Diff {
+                    path: "/work/src/gen.rs".to_owned(),
+                    old_text: Some("small\n".to_owned()),
+                    new_text: big.clone(),
+                },
+            ],
+            root,
+        );
+        let Output::Text { text } = &kept[0] else {
+            panic!("{kept:?}");
+        };
+        assert!(text.len() <= MAX_OUTPUT + 64, "{}", text.len());
+        assert!(text.ends_with(&format!("({} bytes in all, cut here)", big.len())));
+        let Output::Diff {
+            path,
+            old_text,
+            new_text,
+        } = &kept[1]
+        else {
+            panic!("{kept:?}");
+        };
+        assert_eq!(path, "src/gen.rs");
+        assert_eq!(
+            old_text.as_deref(),
+            Some("small\n"),
+            "a short side is whole"
+        );
+        assert!(new_text.len() <= MAX_OUTPUT + 64);
+        assert_eq!(capped("short".to_owned()), "short");
+        // The bound is far above an edit a person reviews: 60 KB is kept whole, and a cut
+        // output keeps at least that much.
+        let edit = "x".repeat(60_000);
+        assert_eq!(capped(edit.clone()), edit);
+        assert!(text.len() >= 60_000, "{}", text.len());
+    }
+
+    /// An agent that sends whole files: an edit far into one is kept, with the lines around
+    /// it, and what both sides share is left out the same way on each.
+    #[test]
+    fn a_whole_file_edit_past_the_cap_keeps_the_change() {
+        let lines = |changed: &str| {
+            (0..8000)
+                .map(|n| {
+                    if n == 6000 {
+                        format!("{changed}\n")
+                    } else {
+                        format!("let line_{n} = {n};\n")
+                    }
+                })
+                .collect::<String>()
+        };
+        let (old, new) = (lines("let before = 1;"), lines("let after = 2;"));
+        assert!(old.len() > MAX_OUTPUT);
+        let (old_cut, new_cut) = capped_diff(Some(old), new);
+        let old_cut = old_cut.unwrap();
+        assert!(old_cut.contains("let before = 1;"), "{old_cut}");
+        assert!(new_cut.contains("let after = 2;"), "{new_cut}");
+        let expected = |changed: &str| {
+            format!(
+                "… (5997 lines as before)\nlet line_5997 = 5997;\nlet line_5998 = 5998;\n\
+                 let line_5999 = 5999;\n{changed}\nlet line_6001 = 6001;\n\
+                 let line_6002 = 6002;\nlet line_6003 = 6003;\n… (1996 lines as before)\n"
+            )
+        };
+        assert_eq!(old_cut, expected("let before = 1;"));
+        assert_eq!(new_cut, expected("let after = 2;"));
+
+        // A change at the very start or end leaves out only the other side's run.
+        let tail = format!("{}end\n", "same\n".repeat(20_000));
+        let (old_cut, new_cut) = capped_diff(Some(tail.clone()), format!("{tail}more\n"));
+        assert_eq!(
+            old_cut.unwrap(),
+            "… (19998 lines as before)\nsame\nsame\nend\n"
+        );
+        assert_eq!(
+            new_cut,
+            "… (19998 lines as before)\nsame\nsame\nend\nmore\n"
+        );
+        let (old_cut, new_cut) = capped_diff(Some(tail.clone()), format!("first\n{tail}"));
+        assert_eq!(
+            old_cut.unwrap(),
+            "same\nsame\nsame\n… (19998 lines as before)\n"
+        );
+        assert_eq!(
+            new_cut,
+            "first\nsame\nsame\nsame\n… (19998 lines as before)\n"
+        );
+        // Lines both ends could claim are claimed once: a line added to a run of the same line.
+        let same = "x\n".repeat(40_000);
+        let (old_cut, new_cut) = capped_diff(Some(same.clone()), format!("{same}x\n"));
+        assert_eq!(old_cut.unwrap(), "… (39997 lines as before)\nx\nx\nx\n");
+        assert_eq!(new_cut, "… (39997 lines as before)\nx\nx\nx\nx\n");
+        // Sides under the cap are kept whole, however much they share.
+        let shared = "same\n".repeat(10);
+        let (old_cut, new_cut) = capped_diff(
+            Some(format!("{shared}a\n{shared}")),
+            format!("{shared}b\n{shared}"),
+        );
+        assert_eq!(old_cut.unwrap(), format!("{shared}a\n{shared}"));
+        assert_eq!(new_cut, format!("{shared}b\n{shared}"));
+        // Sides under the cap are kept whole, and a new file is cut as any output.
+        let (old_cut, new_cut) = capped_diff(Some("a\n".to_owned()), "b\n".to_owned());
+        assert_eq!((old_cut.as_deref(), new_cut.as_str()), (Some("a\n"), "b\n"));
+        let (none, cut) = capped_diff(None, "x".repeat(MAX_OUTPUT + 1));
+        assert!(none.is_none());
+        assert!(cut.ends_with("cut here)"));
     }
 
     #[test]
@@ -1915,6 +2394,10 @@ mod tests {
 
     /// A run like [`create`]'s whose usage record goes to `ledger`.
     fn create_with_ledger(dir: &Path, ledger: &Path) -> Run {
+        assert!(
+            dir.ends_with("runs"),
+            "a test's runs folder is its own: {dir:?}"
+        );
         let sink = LedgerSink {
             file: ledger.to_owned(),
             repo: "/repo".to_owned(),
@@ -2211,5 +2694,190 @@ mod tests {
             "{problem}"
         );
         drop(fs::remove_dir_all(dir.parent().unwrap()));
+    }
+
+    /// An execute call whose output keeps growing records it until [`MAX_CALL_OUTPUT`], then
+    /// only its status, and its end with all of its output the log keeps.
+    #[test]
+    fn a_call_s_growing_output_is_recorded_to_a_bound_and_then_at_its_end() {
+        let temp = crate::testing::TempDir::new("run-growing-output");
+        let run = create(&runs_in(&temp), "p");
+        let root = temp.path();
+        let update = |json: serde_json::Value| {
+            let update: SessionUpdate = serde_json::from_value(json).unwrap();
+            run.record_event(Event::Update(update), None, None, root);
+        };
+        let text = |text: &str| serde_json::json!([{ "type": "content", "content": { "type": "text", "text": text } }]);
+        update(serde_json::json!({
+            "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run", "kind": "execute",
+        }));
+        let mut so_far = String::new();
+        for _ in 0..40 {
+            so_far.push_str(&"x".repeat(MAX_OUTPUT / 4));
+            update(serde_json::json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "t1", "content": text(&so_far),
+            }));
+        }
+        so_far.push_str("end");
+        update(serde_json::json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "t1", "content": text(&so_far),
+            "status": "completed",
+        }));
+        let state = run.state();
+        let sizes: Vec<usize> = state
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::ToolUpdate {
+                    output: Some(output),
+                    ..
+                } => Some(
+                    output
+                        .iter()
+                        .map(|o| serde_json::to_string(o).unwrap().len())
+                        .sum(),
+                ),
+                _ => None,
+            })
+            .collect();
+        let kept: usize = sizes.iter().sum();
+        assert!(
+            kept < MAX_CALL_OUTPUT + 2 * MAX_OUTPUT + 1024,
+            "{kept} bytes in {} updates",
+            sizes.len()
+        );
+        // Kept until the bound, so a call that streams is seen growing for a while.
+        assert!(sizes.len() > 16, "{sizes:?}");
+        let calls = state.tool_calls();
+        let [Output::Text { text }] = calls[0].1 else {
+            panic!("{:?}", calls[0].1);
+        };
+        assert!(text.contains("bytes in all"), "the end is the last, cut");
+        assert!(
+            text.contains(&format!("({} bytes", so_far.len())),
+            "{}",
+            &text[text.len() - 64..]
+        );
+    }
+
+    /// A call past [`MAX_CALL_OUTPUT`] that ends with its status alone ends showing its last
+    /// output, not the one it had at the bound.
+    #[test]
+    fn a_call_past_the_bound_that_ends_with_no_output_shows_its_last() {
+        let temp = crate::testing::TempDir::new("run-bound-status-end");
+        let run = create(&runs_in(&temp), "p");
+        let root = temp.path();
+        let update = |json: serde_json::Value| {
+            let update: SessionUpdate = serde_json::from_value(json).unwrap();
+            run.record_event(Event::Update(update), None, None, root);
+        };
+        let text = |text: &str| serde_json::json!([{ "type": "content", "content": { "type": "text", "text": text } }]);
+        update(serde_json::json!({
+            "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run", "kind": "execute",
+        }));
+        for round in 0..40 {
+            let shown = format!("round {round} {}", "x".repeat(MAX_OUTPUT / 2));
+            update(serde_json::json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "t1", "content": text(&shown),
+            }));
+        }
+        update(serde_json::json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed",
+        }));
+        let state = run.state();
+        let calls = state.tool_calls();
+        let [Output::Text { text }] = calls[0].1 else {
+            panic!("{:?}", calls[0].1);
+        };
+        assert!(text.starts_with("round 39 "), "{}", &text[..16]);
+    }
+
+    /// As for text, so for an edit's diff whose sides grow: counted by both sides and the
+    /// path, so 32 updates of half of [`MAX_OUTPUT`] each fit, and the 33rd does not.
+    #[test]
+    fn a_call_s_growing_diff_is_recorded_to_a_bound() {
+        let temp = crate::testing::TempDir::new("run-growing-diff");
+        let run = create(&runs_in(&temp), "p");
+        let root = temp.path();
+        let update = |json: serde_json::Value| {
+            let update: SessionUpdate = serde_json::from_value(json).unwrap();
+            run.record_event(Event::Update(update), None, None, root);
+        };
+        let path = root.join("a.rs");
+        update(serde_json::json!({
+            "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Edit", "kind": "edit",
+        }));
+        // Each update: a path of a few bytes, and two sides of a quarter of the bound each.
+        let side = "x".repeat(MAX_OUTPUT / 4);
+        for n in 0..40 {
+            update(serde_json::json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "t1",
+                "content": [{
+                    "type": "diff", "path": path, "oldText": format!("{n}{side}"),
+                    "newText": format!("{side}{n}"),
+                }],
+            }));
+        }
+        let recorded = run
+            .state()
+            .entries
+            .iter()
+            .filter(|entry| {
+                matches!(
+                    entry,
+                    Entry::ToolUpdate {
+                        output: Some(_),
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(recorded, 32, "{recorded}");
+    }
+
+    #[test]
+    fn a_tool_update_that_repeats_its_call_s_output_is_kept_without_it() {
+        let temp = crate::testing::TempDir::new("run-repeated-output");
+        let run = create(&runs_in(&temp), "p");
+        let root = temp.path();
+        let update = |json: serde_json::Value| {
+            let update: SessionUpdate = serde_json::from_value(json).unwrap();
+            run.record_event(Event::Update(update), None, None, root);
+        };
+        let text = |text: &str| serde_json::json!([{ "type": "content", "content": { "type": "text", "text": text } }]);
+        update(serde_json::json!({
+            "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run", "kind": "execute",
+            "content": text("a"),
+        }));
+        // The whole output again, then more of it, then that again with the status.
+        for (content, status) in [("a", None), ("a\nb", None), ("a\nb", Some("completed"))] {
+            update(serde_json::json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "t1", "content": text(content),
+                "status": status,
+            }));
+        }
+        let outputs: Vec<Option<usize>> = run
+            .state()
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::ToolUpdate { output, status, .. } => {
+                    Some(output.as_ref().map(|_| usize::from(status.is_some())))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(outputs, [None, Some(0), None]);
+        // What the call shows is its last output, and it ended.
+        let state = run.state();
+        let calls = state.tool_calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            [Output::Text {
+                text: "a\nb".to_owned()
+            }]
+        );
+        assert!(calls[0].2);
     }
 }

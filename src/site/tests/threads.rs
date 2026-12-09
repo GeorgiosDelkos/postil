@@ -111,6 +111,44 @@ fn an_apply_that_does_not_fit_changes_nothing_and_discard_ends_the_thread() {
 }
 
 #[test]
+fn a_three_way_apply_merges_into_unstaged_edits_and_leaves_the_index_alone() {
+    let (repo, site, _nudges, worktree) = written("thread-three-way");
+    // The engineer has staged a file of their own, and changed the thread's line unstaged.
+    repo.write("staged.txt", "staged\n");
+    git_out(&repo.root, &["add", "staged.txt"]);
+    repo.write("a.txt", "mine\n");
+    let index_before = git_out(&repo.root, &["ls-files", "--stage"]);
+
+    let body = serde_json::json!({ "thread": "R1", "threeWay": true }).to_string();
+    let (status, reply) = post(&site, &format!("{THREAD}/apply"), &body);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+
+    // Merged into the unstaged edit, with markers where the two clash.
+    let merged = fs::read_to_string(repo.root.join("a.txt")).unwrap();
+    assert!(
+        merged.contains("<<<<<<<") && merged.contains("mine") && merged.contains("prompt 1"),
+        "{merged}"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.root.join("new.txt")).unwrap(),
+        "new\n"
+    );
+    // The engineer's index is as it was: nothing of the thread staged, their file still staged.
+    assert_eq!(git_out(&repo.root, &["ls-files", "--stage"]), index_before);
+    assert_eq!(
+        git_out(&repo.root, &["diff", "--cached", "--name-only"]),
+        "staged.txt"
+    );
+    // Postil's own index is gone.
+    let apply_dir = PathBuf::from(git_out(&repo.root, &["rev-parse", "--absolute-git-dir"]))
+        .join("postil/apply");
+    let left: Vec<_> = fs::read_dir(&apply_dir).map_or_else(|_| Vec::new(), Iterator::collect);
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(thread(&site, "R1")["state"], "applied");
+    assert!(!worktree.exists());
+}
+
+#[test]
 fn a_worktree_gets_the_ignored_build_folders_cloned_but_not_a_virtual_environment() {
     let repo = TempRepo::new("thread-clones");
     repo.write(".gitignore", "target/\n.venv/\nbuild.log\n");
@@ -528,9 +566,12 @@ fn a_branch_deleted_by_hand_does_not_keep_its_thread_from_going_with_its_note() 
 fn a_worktree_that_cannot_be_made_fails_its_run_and_leaves_no_thread() {
     let repo = TempRepo::new("thread-no-worktree");
     repo.write("a.txt", "a\n");
+    // A required filter that fails: git makes the branch, then cannot check the files out.
+    repo.write(".gitattributes", "*.txt filter=broken\n");
+    repo.git(&["config", "filter.broken.clean", "cat"]);
+    repo.git(&["config", "filter.broken.smudge", "false"]);
+    repo.git(&["config", "filter.broken.required", "true"]);
     let (site, nudges) = run_site(&repo, "plain");
-    // The branch the thread would make, there already: `git worktree add -b` refuses.
-    repo.git(&["branch", "postil/r1-one"]);
     post_note(&site, "a.txt", 1, 1, "one");
     send(&site, &["N1"]);
 
@@ -544,7 +585,10 @@ fn a_worktree_that_cannot_be_made_fails_its_run_and_leaves_no_thread() {
         .unwrap()["error"]
         .clone();
     assert!(
-        error.as_str().unwrap().contains("already exists"),
+        error
+            .as_str()
+            .unwrap()
+            .contains("smudge filter broken failed"),
         "{failed}"
     );
     // No snapshot, so no changes view: it would compare the engineer's own files.
@@ -552,15 +596,16 @@ fn a_worktree_that_cannot_be_made_fails_its_run_and_leaves_no_thread() {
     assert_eq!(
         get(&site, &format!("{THREAD}?id=R1")),
         (StatusCode::OK, "null".to_owned()),
-        "a thread that claims the branch would delete it with its note"
+        "the thread went with its worktree"
     );
     assert!(
         !repo.root.join(".git/postil/threads/R1.lock").exists(),
         "no record names R1's thread, so nothing would forget its lock file"
     );
     assert_eq!(
-        git_out(&repo.root, &["branch", "--list", "postil/r1-one"]),
-        "postil/r1-one"
+        git_out(&repo.root, &["branch", "--list", "postil/*"]),
+        "",
+        "the branch git made for it went too: no record names it"
     );
 }
 
@@ -944,6 +989,33 @@ fn a_thread_record_that_cannot_be_written_fails_the_send() {
     assert!(
         body.contains("cannot write") && body.contains("threads.lock"),
         "{body}"
+    );
+}
+
+/// Applied, and then the record cannot say so: the error says the changes are in the working
+/// tree, so the engineer does not apply them a second time, and the thread stays open.
+#[test]
+fn an_apply_whose_record_cannot_be_written_says_the_changes_are_in() {
+    if skip_as_root() {
+        return;
+    }
+    let (repo, site, _nudges, _worktree) = written("thread-applied-not-recorded");
+    let lock = repo.root.join(".git/postil/threads.lock");
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o444)).unwrap();
+
+    let (status, body) = end(&site, "apply", "R1");
+
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert!(
+        body.contains("are in your working tree") && body.contains("threads.lock"),
+        "{body}"
+    );
+    assert_eq!(thread(&site, "R1")["state"], "open");
+    assert_ne!(
+        git_out(&repo.root, &["status", "--porcelain"]),
+        "",
+        "applied"
     );
 }
 

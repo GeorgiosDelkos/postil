@@ -127,8 +127,10 @@ function splitFlowChain(line) {
   let bracketDepth = 0;
   let braceDepth = 0;
 
+  // A label is at most about 500 characters: unbounded, a line of many ` -- ` with no closing
+  // arrow had each read to its end, which grows as the square of the line.
   const labeledRe =
-    /^(?:\s+--\s+([^-][^>]*?)\s+(-->|---)\s+|\s+-\.\s+([^.]*?)\s+(\.->|\.-)\s+|\s+==\s+([^=]*?)\s+(==>|===)\s+)/;
+    /^(?:\s+--\s+([^-][^>]{0,500}?)\s+(-->|---)\s+|\s+-\.\s+([^.]{0,500}?)\s+(\.->|\.-)\s+|\s+==\s+([^=]{0,500}?)\s+(==>|===)\s+)/;
   const plainRe = /^\s*(<-->|-->|---|-\.->|-\.-|==>|===|o--o|x--x)(?:\|([^|]*)\|)?\s*/;
 
   for (let i = 0; i < line.length; i += 1) {
@@ -163,6 +165,9 @@ function splitFlowChain(line) {
       continue;
     }
     if (parenDepth > 0 || bracketDepth > 0 || braceDepth > 0) continue;
+    // Within a run of blanks only its first can start a connector, every pattern taking the
+    // run whole: tried at each, a long run is read again from each, which grows as its square.
+    if (i - 1 > segStart && /\s/.test(ch) && /\s/.test(line[i - 1])) continue;
 
     const rest = line.slice(i);
     const labeled = rest.match(labeledRe);
@@ -253,7 +258,8 @@ function parseFlowchart(lines, direction) {
   }
 
   for (const stmt of statements) {
-    if (/^(?:classDef|class|style|linkStyle|click)\b/i.test(stmt)) continue;
+    // A keyword is a whole word: `click-handler --> x` is an edge from a node so named.
+    if (/^(?:classDef|class|style|linkStyle|click)\b(?!-)/i.test(stmt)) continue;
     const dirMatch = stmt.match(/^direction\s+(TB|TD|BT|RL|LR)\b/i);
     if (dirMatch) {
       if (sgStack.length === 0) {
@@ -330,8 +336,19 @@ function parseStateDiagram(lines) {
     return rawId;
   };
 
+  // A note without a colon runs over lines until `end note`; its text is no state.
+  let inNote = false;
   for (const line of lines) {
-    if (/^(?:note|end\s+note|classDef|class|style|\{|\})/i.test(line)) continue;
+    if (inNote) {
+      if (/^end\s+note$/i.test(line)) inNote = false;
+      continue;
+    }
+    // Keywords are whole words: `Notify --> Sent` and `StyleCheck --> Done` are states.
+    if (/^note\b(?!-)/i.test(line)) {
+      if (!line.includes(":")) inNote = true;
+      continue;
+    }
+    if (/^(?:classDef|class|style)\b(?!-)|^[{}]/i.test(line)) continue;
     const dir = line.match(/^direction\s+(TB|TD|BT|RL|LR)\b/i);
     if (dir) {
       direction = dir[1].toUpperCase() === "TD" ? "TB" : dir[1].toUpperCase();
@@ -392,7 +409,7 @@ function parseSequence(lines) {
   };
 
   for (const line of lines) {
-    if (/^(?:autonumber|activate|deactivate|title|box|end\s+box)\b/i.test(line)) continue;
+    if (/^(?:autonumber|activate|deactivate|title|box|end\s+box)\b(?!-)/i.test(line)) continue;
     const decl = line.match(/^(participant|actor)\s+([A-Za-z0-9_.-]+)(?:\s+as\s+(.+))?$/i);
     if (decl) {
       ensureParticipant(
@@ -417,18 +434,20 @@ function parseSequence(lines) {
       });
       continue;
     }
-    const frameStart = line.match(/^(loop|alt|opt|par|critical|break)\s*(.*)$/i);
+    // A frame's keyword is a word of its own: `Parser->>DB: query` is a message from Parser,
+    // and `Android->>Server: hi` one from Android.
+    const frameStart = line.match(/^(loop|alt|opt|par|critical|break)(?:\s+(.*))?$/i);
     if (frameStart) {
       events.push({
         type: "frameStart",
         kind: frameStart[1].toLowerCase(),
-        label: cleanLabel(frameStart[2]),
+        label: cleanLabel(frameStart[2] ?? ""),
       });
       continue;
     }
-    const frameElse = line.match(/^(else|and)\s*(.*)$/i);
+    const frameElse = line.match(/^(else|and)(?:\s+(.*))?$/i);
     if (frameElse) {
-      events.push({ type: "frameElse", label: cleanLabel(frameElse[2]) });
+      events.push({ type: "frameElse", label: cleanLabel(frameElse[2] ?? "") });
       continue;
     }
     if (/^end$/i.test(line)) {
@@ -483,6 +502,12 @@ function measureNode(node) {
   return { width, height };
 }
 
+// The largest flowchart laid out by dagre, on the page's one thread: its time grows much faster
+// than the graph (1.3 s for 310 nodes, 36 s for 1,200, measured 2026-12-08). Past it, a block
+// of Markdown anyone wrote (an issue, a memory) is drawn with the simple layout below.
+const DAGRE_MAX_NODES = 150;
+const DAGRE_MAX_EDGES = 400;
+
 function layoutFlowchart(parsed, dagre) {
   const boxes = new Map();
   const routes = [];
@@ -491,7 +516,8 @@ function layoutFlowchart(parsed, dagre) {
     sizes.set(node.id, measureNode(node));
   }
 
-  if (dagre?.graphlib?.Graph && dagre?.layout) {
+  const small = parsed.nodes.size <= DAGRE_MAX_NODES && parsed.edges.length <= DAGRE_MAX_EDGES;
+  if (small && dagre?.graphlib?.Graph && dagre?.layout) {
     try {
       const g = new dagre.graphlib.Graph({ compound: false, multigraph: true });
       g.setGraph({
@@ -540,7 +566,7 @@ function layoutFlowchart(parsed, dagre) {
     }
   }
 
-  // Fallback layout when dagre is not available.
+  // Fallback layout when dagre is not available, or the graph is past its limit.
   const horizontal = parsed.direction === "LR" || parsed.direction === "RL";
   let cursor = 20;
   for (const node of parsed.nodes.values()) {

@@ -28,7 +28,7 @@ use crate::error::{Error, Result, error_chain};
 #[cfg(test)]
 use crate::run::lock;
 use crate::run::log::hold_thread_lock;
-use crate::run::{Held, Runner, Slot};
+use crate::run::{Held, Runner};
 use crate::thread::{self, State, Thread, Trashed};
 
 /// The most worktrees Postil keeps for one repository: Codex's default (Cursor keeps 20). One
@@ -39,14 +39,15 @@ pub(crate) const MAX_WORKTREES: usize = 15;
 /// of a Tauri app.
 pub(crate) const FLOOR: u64 = 20_000_000_000;
 
-/// The bounds a test sets in place of the real ones: the disk a test runs on has hundreds of GB
-/// free, and fifteen worktrees take long to make.
+/// The bounds a test sets in place of the real ones: fifteen worktrees take long to make, and
+/// the disk a test runs on may have less than [`FLOOR`] free, a developer's or a CI runner's.
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct TestDisk {
     /// The most worktrees, in place of [`MAX_WORKTREES`].
     pub(crate) max_worktrees: Option<usize>,
-    /// Measures the free space in place of the volume.
+    /// Measures the free space in place of the volume. Without it a test's volume is not
+    /// measured, and counts as having room: a run of the tests must not fail for a full disk.
     pub(crate) free_space: Option<Box<dyn Fn() -> u64 + Send>>,
 }
 
@@ -174,12 +175,7 @@ impl Runner {
     /// window's slots are asked before the lock too, which would otherwise keep a thread
     /// running here waiting out the lock's patience.
     fn take_idle(&self, home: &Path, other: &Thread) -> Taken {
-        let busy_here = || {
-            self.slots()
-                .by_thread
-                .get(&other.id)
-                .is_some_and(Slot::busy)
-        };
+        let busy_here = || self.thread_busy(&other.id);
         if busy_here() {
             return Taken::Kept("at work in this window".to_owned());
         }
@@ -207,15 +203,19 @@ impl Runner {
     }
 
     /// Stops the agent this window keeps in idle `thread`, whose working directory is its
-    /// worktree, moves the worktree into the trash, drops git's record of it, and marks the
-    /// thread evicted, all while the caller holds its lock. Returns the folder in the trash,
-    /// for the caller to delete once the lock is let go. Marked only once freed: a thread
-    /// marked evicted whose worktree is still there could not be made again.
+    /// worktree, marks the thread evicted, then moves the worktree into the trash and drops
+    /// git's record of it, all while the caller holds its lock. Returns the folder in the
+    /// trash, for the caller to delete once the lock is let go.
+    ///
+    /// Marked first: a quit or a failure between the two leaves a thread marked evicted whose
+    /// worktree is still there, which its next run takes back as it is ([`Runner::open_thread`]).
+    /// The other order would leave an open thread with no worktree, which its next run could not
+    /// tell from one deleted by hand, with work never committed.
     ///
     /// # Errors
     ///
-    /// As [`thread::free`], the thread then left open, and as [`thread::update`], the thread
-    /// then open with its worktree gone, which its next run says.
+    /// As [`thread::update`], nothing then freed, and as [`thread::free`], the thread then
+    /// marked open again.
     fn evict(&self, home: &Path, thread: &Thread) -> Result<Option<Trashed>> {
         let released = self
             .slots()
@@ -224,11 +224,18 @@ impl Runner {
             .map_or(Held::None, |mut slot| slot.release());
         // Dropping the agent waits for its process, so after the slots' lock.
         drop(released);
-        let trashed = thread::free(&self.repo, home, thread)?;
         thread::update(&self.repo, &thread.id, |stored| {
             stored.state = State::Evicted;
         })?;
-        Ok(trashed)
+        // Open again only while its worktree is there: one moved to the trash before git's
+        // record could be dropped stays evicted, and its next run makes it again.
+        thread::free(&self.repo, home, thread).inspect_err(|_| {
+            if thread.path.is_dir() {
+                drop(thread::update(&self.repo, &thread.id, |stored| {
+                    stored.state = State::Open;
+                }));
+            }
+        })
     }
 
     /// [`MAX_WORKTREES`], or what a test set.
@@ -248,9 +255,14 @@ impl Runner {
     /// measures.
     fn free_space(&self, home: &Path) -> Option<u64> {
         #[cfg(test)]
-        if let Some(measure) = &lock(&self.test_disk).free_space {
-            return Some(measure());
+        {
+            let _ = home;
+            return lock(&self.test_disk)
+                .free_space
+                .as_ref()
+                .map(|measure| measure());
         }
+        #[cfg(not(test))]
         thread::available_space(&self.repo, home)
     }
 

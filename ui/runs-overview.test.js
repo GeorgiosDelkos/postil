@@ -3,12 +3,17 @@ import test from "node:test";
 import {
   RUNS_PANE_DEFAULTS,
   RUNS_PANE_LIMITS,
+  checkState,
+  checkTone,
   collectAttentionItems,
   collectRunThreads,
   collectSessionSummary,
   dragRunsPane,
   filterRunsAndPipelines,
   fitRunsPanes,
+  isFailingCheck,
+  isPassingCheck,
+  pullWorkText,
   resetRunsPane,
   stepRunsPane,
 } from "./runs-overview.js";
@@ -159,4 +164,41 @@ test("collectSessionSummary and filterRunsAndPipelines handle filters and search
   );
   assert.equal(filterRunsAndPipelines({ pipelines, threads, query: "codex" }).threads.length, 1);
   assert.equal(filterRunsAndPipelines({ pipelines, threads, query: "auth" }).pipelines.length, 1);
+});
+
+test("a check fails in the states the server offers the agent fix for", () => {
+  for (const conclusion of ["FAILURE", "error", "TIMED_OUT", "STARTUP_FAILURE"]) {
+    assert.equal(isFailingCheck({ conclusion, status: "COMPLETED" }), true, conclusion);
+    assert.equal(isPassingCheck({ conclusion, status: "COMPLETED" }), false, conclusion);
+  }
+  for (const conclusion of ["SUCCESS", "NEUTRAL", "skipped"]) {
+    assert.equal(isFailingCheck({ conclusion }), false, conclusion);
+    assert.equal(isPassingCheck({ conclusion }), true, conclusion);
+  }
+  // Cancelled (most often for a newer push), or awaiting a maintainer's approval: neither.
+  for (const conclusion of ["CANCELLED", "ACTION_REQUIRED"]) {
+    assert.equal(isFailingCheck({ conclusion, status: "COMPLETED" }), false, conclusion);
+    assert.equal(isPassingCheck({ conclusion, status: "COMPLETED" }), false, conclusion);
+  }
+  // No conclusion yet: the status decides, and with neither it is pending.
+  assert.equal(checkState({ conclusion: "", status: "in_progress" }), "IN_PROGRESS");
+  assert.equal(checkState({}), "PENDING");
+  assert.equal(isFailingCheck({}), false);
+});
+
+test("a check is drawn failed, done, idle or working", () => {
+  assert.equal(checkTone({ conclusion: "TIMED_OUT", status: "COMPLETED" }), "failed");
+  assert.equal(checkTone({ conclusion: "NEUTRAL", status: "COMPLETED" }), "done");
+  assert.equal(checkTone({ conclusion: "CANCELLED", status: "COMPLETED" }), "idle");
+  assert.equal(checkTone({ conclusion: "action_required", status: "COMPLETED" }), "idle");
+  assert.equal(checkTone({ conclusion: "", status: "QUEUED" }), "working");
+  assert.equal(checkTone({}), "working");
+});
+
+test("pull request work under way is said in words, and nothing else is", () => {
+  assert.equal(pullWorkText({ kind: "fixingCi" }), "Reading the failing checks and their logs…");
+  assert.equal(pullWorkText({ kind: "pushing" }), "Pushing the new commits…");
+  for (const work of [null, undefined, { kind: "failed", error: "x" }, { kind: "toString" }, {}]) {
+    assert.equal(pullWorkText(work), "", JSON.stringify(work));
+  }
 });

@@ -1,8 +1,9 @@
 // The changes view: what a run, or a thread of runs, changed, shown in the code pane over the
 // open file (docs/design.md, "The changes view"). One unified diff per file, from the snapshot
 // before the first run to the one after the last (`GET api/run/changes`), with each note
-// beside the line its lines end on. A click on a line number of the new side opens that file
-// at that line with the composer, so the engineer writes the next note on the change itself.
+// beside the line its lines end on. A click on a line number of the new side opens a note
+// composer under that line, in the diff, so the engineer writes the next note on the change
+// itself; its "Open in file" writes it on the file instead.
 // ui/patch.js reads the diff.
 //
 // A single run with the author's report shows in Walkthrough order (docs/review-assist.md,
@@ -10,9 +11,16 @@
 // then the hunks no step names. Each hunk shows its rating, `mechanical` hunks start folded,
 // and a review's findings show beside their lines. Files order is the diff's own.
 
-import { el } from "./dom.js";
+import { el, isComposing } from "./dom.js";
 import { findingMemories, findingMemoryLink } from "./memory-tab.js";
-import { findingsByLine, hunkRisk, notesByLine, parsePatch, walkthrough } from "./patch.js";
+import {
+  findingsByLine,
+  hunkRisk,
+  intralinePairs,
+  notesByLine,
+  parsePatch,
+  walkthrough,
+} from "./patch.js";
 import { segmented } from "./settings-controls.js";
 
 // How many lines of one file, or of one step in Walkthrough order, are drawn before the rest
@@ -25,12 +33,14 @@ const LINES_SHOWN = 400;
 // behind a "Show file" button.
 const INITIAL_LINE_BUDGET = 1200;
 
-// `viewEl` is the view's element. `setHeader(title, meta, controls)` fills the code pane's
-// header, `controls` being elements to show beside the meta; `notes()` gives the notes;
-// `noteCard(note)` builds a note's card, which opens its dialog; `addNote(path, line)` writes a
-// note on 1-based line `line` of `path`; `onError(text)` shows a failure; `onClose()` runs when
-// the view closes, to give the pane back to the file; `openMemory(id)` opens the team memory a
-// finding names.
+// `viewEl` is the view's element. `setHeader(title, meta, controls)` fills the code pane's header,
+// `controls` being elements to show beside the meta; `notes()` gives the notes; `noteCard(note)`
+// builds a note's card, which opens its dialog; `addNote(path, line, text)` writes a note on
+// 1-based line `line` of `path`, in the file, starting from `text`;
+// `saveInlineNote({ path, line, snippet, body })` saves a note written in the diff and resolves to
+// null, or why it was refused; `onError(text)` shows a failure; `onClose()` runs when the view
+// closes, to give the pane back to the file; `openMemory(id)` opens the team memory a finding
+// names; `backToRuns()` shows the runs list, for the header's way back.
 export function changesView({
   viewEl,
   setHeader,
@@ -55,10 +65,13 @@ export function changesView({
   let diffMode = "unified";
   // Paths marked "Viewed" by the engineer in the current diff session.
   let viewedFiles = new Set();
-  // Active inline note composer inside the diff: `{ path, line, snippet, row } | null`.
+  // Active inline note composer inside the diff: `{ path, line, node } | null`.
   let inlineComposer = null;
   // The folded hunks a click opened, kept while the view shows the same changes.
   let opened = new Set();
+  // The lines "Show more" added to a file (`file:<path>`), a step (`step:<number>`) or the
+  // hunks no step names (`rest`), kept through a redraw while the view shows the same changes.
+  let grown = new Map();
   // The index of the current step among the drawn `.changes-step` sections.
   let current = 0;
   // The memories the findings name: patch matching memory-link elements in place as each
@@ -94,15 +107,22 @@ export function changesView({
       // A review that ended since brings its findings.
       const runChanged = shown.run !== run;
       shown.run = run;
+      // A run whose report is no longer known (its cache let it go) has no steps to walk.
+      if (order === "walkthrough" && !hasSteps()) {
+        order = "files";
+        current = 0;
+      }
       viewEl.focus();
       if (match || runChanged || viewEl.childElementCount === 0) focusOn(match);
       return;
     }
+    if (holdDraft("showing other changes")) return;
     closeInlineComposer();
     shown = { from, to, run };
     read = null;
     focus = null;
     opened = new Set();
+    grown = new Map();
     viewedFiles = new Set();
     current = 0;
     eyesFirst = false;
@@ -148,10 +168,15 @@ export function changesView({
     const scrollTarget = target;
     target = null;
     if (!scrollTarget) return;
+    // `n` and `p` go on from what was scrolled to: its step, or in Files order its hunk.
     const step = scrollTarget.closest(".changes-step");
     if (step) {
       current = steps().indexOf(step);
       markCurrent();
+    } else {
+      const block = scrollTarget.closest(".changes-hunk-block");
+      const blocks = [...viewEl.querySelectorAll(".changes-hunk-block")];
+      if (block) current = blocks.indexOf(block);
     }
     requestAnimationFrame(() => {
       if (!scrollTarget.isConnected) return;
@@ -167,9 +192,23 @@ export function changesView({
   }
 
   // Whether `focus` wants one of `entries` (`{ file, hunk }`): they are then drawn whole.
+  // Whether `entries` are drawn whole: they hold the hunk a change-map click scrolls to, or
+  // the line a note is being written on, which a redraw must not fold away with its draft.
   function holdsFocus(entries) {
-    return Boolean(focus) && entries.some(({ file, hunk }) => focus(file, hunk));
+    const draft = inlineComposer;
+    return entries.some(
+      ({ file, hunk }) =>
+        (focus && focus(file, hunk)) ||
+        (draft &&
+          hunk &&
+          file.path === draft.path &&
+          hunk.lines.some((line) => line.new === draft.line)),
+    );
   }
+
+  // The lines "Show more" added under `key` (`grown`), and one more page of them.
+  const grownBy = (key) => grown.get(key) ?? 0;
+  const grow = (key) => grown.set(key, grownBy(key) + LINES_SHOWN);
 
   // Whether any hunk in `entries` carries a placed note or finding: those files/steps are
   // exempt from collapsing under `INITIAL_LINE_BUDGET` so findings and notes are never hidden.
@@ -243,20 +282,45 @@ export function changesView({
         const entries = entriesOf(file);
         const focused = holdsFocus(entries);
         const marked = !focused && hasPlacedMarks(entries, marks);
-        const limit = focused
-          ? Infinity
-          : marked
-            ? LINES_SHOWN
-            : budget > 0
-              ? Math.min(LINES_SHOWN, budget)
-              : 0;
+        const limit =
+          (focused
+            ? Infinity
+            : marked
+              ? LINES_SHOWN
+              : budget > 0
+                ? Math.min(LINES_SHOWN, budget)
+                : 0) + grownBy(`file:${file.path}`);
         const total = file.hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0);
         parts.push(fileView(file, marks, risks, limit));
-        if (!focused && budget > 0) budget = Math.max(0, budget - Math.min(total, limit));
+        // A file ticked Viewed draws none of its lines, so it leaves them to the files below.
+        const viewed = viewedFiles.has(file.path);
+        if (!focused && !viewed && budget > 0) {
+          budget = Math.max(0, budget - Math.min(total, limit));
+        }
       }
     }
+    const typing = inlineComposer?.node.contains(document.activeElement) ?? false;
     viewEl.replaceChildren(...parts);
+    placeComposer(typing);
     markCurrent();
+  }
+
+  // A note being written stays under its line through a redraw (a file ticked Viewed, the
+  // order or the layout changed, more lines shown), with what was typed in it; it goes only
+  // with its line.
+  function placeComposer(typing) {
+    const draft = inlineComposer;
+    if (!draft) return;
+    const number = [...viewEl.querySelectorAll("[data-path][data-line]")].find(
+      (button) => button.dataset.path === draft.path && Number(button.dataset.line) === draft.line,
+    );
+    const row = number?.closest(".changes-line, .changes-split-row");
+    if (row) {
+      row.after(draft.node);
+      if (typing) draft.node.querySelector("textarea")?.focus();
+    } else {
+      inlineComposer = null;
+    }
   }
 
   // The header's controls: the order, and in Walkthrough order the rating's. Each gives focus
@@ -306,8 +370,7 @@ export function changesView({
       const runsBtn = el("button", "button", "Back to Runs");
       runsBtn.type = "button";
       runsBtn.addEventListener("click", () => {
-        close();
-        backToRuns();
+        if (close()) backToRuns();
       });
       items.push(runsBtn);
     }
@@ -387,10 +450,11 @@ export function changesView({
       ? [...named.filter(isEyes), ...named.filter((group) => !isEyes(group))]
       : named;
     let budget = INITIAL_LINE_BUDGET;
-    const takeLimit = (entries) => {
+    const takeLimit = (entries, key) => {
       if (holdsFocus(entries)) return Infinity;
       const marked = hasPlacedMarks(entries, marks);
-      const limit = marked ? LINES_SHOWN : budget > 0 ? Math.min(LINES_SHOWN, budget) : 0;
+      const limit =
+        (marked ? LINES_SHOWN : budget > 0 ? Math.min(LINES_SHOWN, budget) : 0) + grownBy(key);
       const total = entries.reduce((sum, entry) => sum + (entry.hunk?.lines.length ?? 0), 0);
       if (budget > 0) budget = Math.max(0, budget - Math.min(total, limit));
       return limit;
@@ -400,11 +464,11 @@ export function changesView({
         group,
         groups.length,
         { marks, findings: looseFindings.get(group) },
-        takeLimit(group.entries),
+        takeLimit(group.entries, `step:${group.number}`),
       ),
     );
     if (rest.length || restFindings.length) {
-      parts.push(restView(rest, marks, restFindings, takeLimit(rest)));
+      parts.push(restView(rest, marks, restFindings, takeLimit(rest, "rest")));
     }
     // A step that names no changed line is listed last, so a wrong report is visible.
     for (const group of empty) parts.push(stepView(group, groups.length, { marks, findings: [] }));
@@ -432,8 +496,10 @@ export function changesView({
     }
     if (findings.length) part.append(findingCards(findings));
     const risks = new Map(group.entries.map(({ hunk }) => [hunk, step.risk]));
-    const more = () =>
+    const more = () => {
+      grow(`step:${number}`);
       redraw(part, stepView(group, total, { marks, findings }, limit + LINES_SHOWN));
+    };
     part.append(...entriesView(group.entries, { marks, risks, limit, more }));
     return part;
   }
@@ -447,7 +513,10 @@ export function changesView({
     part.append(el("div", "changes-why", "No step of the report names these changes."));
     if (findings.length) part.append(findingCards(findings));
     const risks = new Map(entries.map(({ hunk }) => [hunk, "eyes"]));
-    const more = () => redraw(part, restView(entries, marks, findings, limit + LINES_SHOWN));
+    const more = () => {
+      grow("rest");
+      redraw(part, restView(entries, marks, findings, limit + LINES_SHOWN));
+    };
     part.append(...entriesView(entries, { marks, risks, limit, more }));
     return part;
   }
@@ -517,7 +586,10 @@ export function changesView({
       part.append(
         moreButton(
           total - used,
-          () => redraw(part, fileView(file, marks, risks, limit + LINES_SHOWN)),
+          () => {
+            grow(`file:${file.path}`);
+            redraw(part, fileView(file, marks, risks, limit + LINES_SHOWN));
+          },
           { collapsed: used === 0 },
         ),
       );
@@ -531,14 +603,28 @@ export function changesView({
     head.append(el("span", "changes-path", file.path));
     if (status) head.append(el("span", `changes-status ${file.status}`, status));
     head.append(el("span", "changes-stats", `+${file.added} -${file.removed}`));
+    // Files order alone folds a file ticked Viewed: Walkthrough order draws steps, not files.
+    if (order !== "files") return head;
     const viewedLabel = el("label", "changes-viewed");
     const checkbox = document.createElement("input");
     checkbox.type = "checkbox";
     checkbox.checked = viewedFiles.has(file.path);
+    checkbox.dataset.viewed = file.path;
     checkbox.addEventListener("change", () => {
+      // A file ticked Viewed draws no lines, and a note being written under one would go.
+      if (checkbox.checked && inlineComposer?.path === file.path && holdDraft("folding its file")) {
+        checkbox.checked = false;
+        return;
+      }
       if (checkbox.checked) viewedFiles.add(file.path);
       else viewedFiles.delete(file.path);
       draw();
+      // The box ticked was drawn again: its replacement takes the focus, so the keyboard
+      // goes on from the same file.
+      const again = [...viewEl.querySelectorAll("input[data-viewed]")].find(
+        (node) => node.dataset.viewed === file.path,
+      );
+      (again ?? viewEl).focus({ preventScroll: true });
     });
     viewedLabel.append(checkbox, el("span", "", "Viewed"));
     head.append(viewedLabel);
@@ -623,43 +709,6 @@ export function changesView({
       }
     }
     return { node: block, used };
-  }
-
-  function intralinePairs(lines, maxLines = lines.length) {
-    const map = new Map();
-    const end = Math.min(lines.length, maxLines);
-    let i = 0;
-    while (i < end) {
-      if (lines[i].kind !== "del") {
-        i += 1;
-        continue;
-      }
-      const delStart = i;
-      while (i < lines.length && lines[i].kind === "del") i += 1;
-      const addStart = i;
-      while (i < lines.length && lines[i].kind === "add") i += 1;
-      const pairCount = Math.min(addStart - delStart, i - addStart);
-      for (let k = 0; k < pairCount; k += 1) {
-        if (delStart + k >= end && addStart + k >= end) break;
-        const oldText = lines[delStart + k].text;
-        const newText = lines[addStart + k].text;
-        let pre = 0;
-        const minLen = Math.min(oldText.length, newText.length);
-        while (pre < minLen && oldText[pre] === newText[pre]) pre += 1;
-        let suf = 0;
-        while (
-          suf < minLen - pre &&
-          oldText[oldText.length - 1 - suf] === newText[newText.length - 1 - suf]
-        ) {
-          suf += 1;
-        }
-        const oldEnd = oldText.length - suf;
-        const newEnd = newText.length - suf;
-        if (pre < oldEnd) map.set(delStart + k, { start: pre, end: oldEnd });
-        if (pre < newEnd) map.set(addStart + k, { start: pre, end: newEnd });
-      }
-    }
-    return map;
   }
 
   function renderDiffText(text, range) {
@@ -805,7 +854,10 @@ export function changesView({
   // mark as the current one, and the button clicked to replace it, which held the focus, is
   // gone: both come back, so `n` and `p` go on from where they were.
   function redraw(old, node) {
+    const held = inlineComposer && old.contains(inlineComposer.node);
     old.replaceWith(node);
+    // The note being written was in the part replaced: it goes under its line in the new one.
+    if (held) placeComposer(false);
     markCurrent();
     viewEl.focus({ preventScroll: true });
   }
@@ -841,8 +893,10 @@ export function changesView({
     viewEl.scrollTo({ top, behavior: reduce ? "auto" : "smooth" });
   }
 
+  // Closes the view. Not while a note is being written in it: it says so and returns false.
   function close() {
-    if (!shown) return;
+    if (!shown) return true;
+    if (holdDraft("leaving the changes")) return false;
     closeInlineComposer();
     shown = null;
     read = null;
@@ -854,6 +908,25 @@ export function changesView({
     viewEl.hidden = true;
     viewEl.replaceChildren();
     onClose();
+    return true;
+  }
+
+  // Whether the note being written in the view holds text, which closing it would lose.
+  function hasDraft() {
+    return Boolean(inlineComposer?.node.querySelector("textarea").value.trim());
+  }
+
+  // With a note being written in the view, shows it and says to save or discard it before
+  // `action`, and returns true; else false.
+  function holdDraft(action) {
+    if (!hasDraft()) return false;
+    const label = inlineComposer.node.querySelector(".composer-label");
+    label.textContent = `Save or discard this note before ${action}.`;
+    label.classList.add("failed");
+    const area = inlineComposer.node.querySelector("textarea");
+    area.scrollIntoView({ block: "nearest" });
+    area.focus();
+    return true;
   }
 
   function closeInlineComposer() {
@@ -864,6 +937,7 @@ export function changesView({
   }
 
   function openInlineComposer(anchorEl, path, line, snippet) {
+    if (holdDraft("writing another")) return;
     closeInlineComposer();
     const row = anchorEl.closest(".changes-line, .changes-split-row");
     if (!row || !saveInlineNote) {
@@ -879,36 +953,60 @@ export function changesView({
     const acts = el("div", "plan-gate-actions");
     const jumpBtn = el("button", "button", "Open in file");
     jumpBtn.type = "button";
+    // The text written so far goes with the note to the file.
     jumpBtn.addEventListener("click", () => {
+      if (saving) return;
+      const text = area.value;
       closeInlineComposer();
       close();
-      addNote(path, line);
+      addNote(path, line, text);
     });
     const cancelBtn = el("button", "button", "Cancel");
     cancelBtn.type = "button";
-    cancelBtn.addEventListener("click", closeInlineComposer);
+    cancelBtn.addEventListener("click", () => {
+      if (!saving) closeInlineComposer();
+    });
     const saveBtn = el("button", "button primary", "Save note");
     saveBtn.type = "button";
+    // One save at a time: ⌘↵ pressed twice must not write the note twice. Nor is the box let
+    // go of meanwhile: the note it saves would go to the file a second time, or not be drawn.
+    let saving = false;
+    const busy = (on) => {
+      saving = on;
+      for (const button of [jumpBtn, cancelBtn, saveBtn]) button.disabled = on;
+    };
     async function save() {
       const body = area.value.trim();
-      if (!body) return;
-      saveBtn.disabled = true;
-      const err = await saveInlineNote({ path, line, snippet, body });
-      saveBtn.disabled = false;
+      if (!body || saving) return;
+      busy(true);
+      let err;
+      try {
+        err = await saveInlineNote({ path, line, snippet, body });
+      } catch (error) {
+        err = String(error?.message ?? error);
+      } finally {
+        busy(false);
+      }
       if (err) {
         onError(err);
-      } else {
-        closeInlineComposer();
-        cachedMarks = null;
-        draw();
+        return;
       }
+      // The view may have closed, or another composer opened, while the note was saved: this
+      // box is then gone, and what replaced it is not this save's to close.
+      if (inlineComposer?.node !== box) return;
+      closeInlineComposer();
+      if (!shown || !read) return;
+      cachedMarks = null;
+      draw();
     }
     saveBtn.addEventListener("click", () => void save());
     area.addEventListener("keydown", (e) => {
+      // Escape cancelling an input method's candidate is not Escape closing the draft.
+      if (isComposing(e)) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        closeInlineComposer();
+        if (!saving) closeInlineComposer();
       } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
         e.preventDefault();
         void save();
@@ -935,12 +1033,14 @@ export function changesView({
   });
 
   viewEl.addEventListener("keydown", (event) => {
-    if (event.target.closest("textarea, input")) return;
+    // Keys typed into a field are its own; a ticked box takes no text.
+    if (event.target.closest('textarea, input:not([type="checkbox"])')) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
+      // Pressed outside a note with text, it shows the note, where it discards it.
       if (inlineComposer) {
-        closeInlineComposer();
+        if (!holdDraft("closing it")) closeInlineComposer();
         return;
       }
       close();
@@ -992,10 +1092,13 @@ export function changesView({
 
   // Opens a raw unified diff (such as `GET api/working-diff`) directly in Changes view.
   function showRawDiff(title, diffText) {
+    if (holdDraft("showing other changes")) return;
     closeInlineComposer();
     request += 1;
     shown = { from: "", to: "", run: null, rawTitle: title };
+    focus = null;
     opened = new Set();
+    grown = new Map();
     viewedFiles = new Set();
     cachedMarks = null;
     cachedGuide = null;
@@ -1009,5 +1112,14 @@ export function changesView({
     viewEl.focus();
   }
 
-  return { show, showRawDiff, close, step, currentTarget, isOpen: () => shown !== null };
+  return {
+    show,
+    showRawDiff,
+    close,
+    hasDraft,
+    holdDraft,
+    step,
+    currentTarget,
+    isOpen: () => shown !== null,
+  };
 }

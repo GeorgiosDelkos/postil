@@ -1,0 +1,398 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+// The welcome screen's answers to opening a project, against a document of plain objects: the
+// elements welcome.js reaches by id, and a `fetch` that answers each request in turn.
+
+// An element with what welcome.js and dom.js touch.
+function fakeElement(tag = "div") {
+  return {
+    tagName: tag,
+    hidden: false,
+    textContent: "",
+    className: "",
+    children: [],
+    classList: { add() {}, remove() {} },
+    replaceChildren(...children) {
+      this.children = children;
+    },
+    focus() {},
+    listeners: {},
+    addEventListener(type, listener) {
+      this.listeners[type] = listener;
+    },
+  };
+}
+
+function setUp(replies) {
+  const elements = new Map();
+  globalThis.document = {
+    body: fakeElement("body"),
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, fakeElement());
+      return elements.get(id);
+    },
+    createElement: fakeElement,
+    createElementNS: (_, tag) => fakeElement(tag),
+  };
+  const sent = [];
+  globalThis.fetch = async (route, init) => {
+    if (route === "api/recent") return { ok: true, json: async () => [] };
+    sent.push({ route, body: JSON.parse(init.body) });
+    const reply = replies.shift();
+    if (reply instanceof Error) throw reply;
+    return { ok: reply.status === 200, status: reply.status, text: async () => reply.text ?? "" };
+  };
+  let reloaded = 0;
+  globalThis.location = { reload: () => (reloaded += 1) };
+  globalThis.window = { ipc: { postMessage() {} } };
+  return {
+    sent,
+    reloads: () => reloaded,
+    error: () => ({
+      shown: !elements.get("welcome-error")?.hidden,
+      text: elements.get("welcome-error-text")?.textContent,
+      actions: elements.get("welcome-error-actions")?.children ?? [],
+    }),
+    toast: () =>
+      elements.get("toast")?.hidden === false ? elements.get("toast").textContent : null,
+    // Clicks the element with `id` as the engineer would.
+    click: (id) => elements.get(id).listeners.click(),
+  };
+}
+
+async function screen({
+  beforeSwitch = () => {},
+  guardDraft = () => false,
+  onQuestionDropped = () => {},
+  state = { projectOpen: true, repo: { name: "here" }, switching: false },
+} = {}) {
+  const { welcomeScreen } = await import("./welcome.js");
+  return welcomeScreen({
+    state,
+    welcomeEl: fakeElement(),
+    codeEl: fakeElement(),
+    guardDraft,
+    leaveFocus() {},
+    beforeSwitch,
+    onQuestionDropped,
+  });
+}
+
+test("a run in progress offers to keep it running or stop it, and sends the choice", async () => {
+  for (const [choice, sentFlags] of [
+    [0, { stop: false, keepBackground: true }],
+    [1, { stop: true, keepBackground: false }],
+  ]) {
+    const page = setUp([{ status: 409 }, { status: 200 }]);
+    const welcome = await screen();
+    assert.equal(await welcome.requestProject("api/open", "/work/other"), "conflict");
+    assert.deepEqual(page.sent[0].body, {
+      path: "/work/other",
+      stop: false,
+      keepBackground: false,
+    });
+    const { shown, text, actions } = page.error();
+    assert.ok(shown);
+    assert.equal(text, "A run is in progress. Keep it running, or stop it, and open other?");
+    assert.deepEqual(
+      actions.map((button) => [button.textContent, button.className]),
+      [
+        ["Keep it running and open", "button primary"],
+        ["Stop the run and open", "button"],
+      ],
+    );
+
+    assert.equal(await actions[choice].onclick(), true);
+    assert.deepEqual(page.sent[1], {
+      route: "api/open",
+      body: { path: "/work/other", ...sentFlags },
+    });
+    assert.equal(page.reloads(), 1);
+  }
+});
+
+test("a folder outside a repository offers to make it one; other failures offer nothing", async () => {
+  const page = setUp([
+    { status: 422, text: "not a git repository" },
+    { status: 200 },
+    { status: 400, text: "no such folder" },
+    new Error("offline"),
+  ]);
+  let welcome = await screen();
+  assert.equal(await welcome.requestProject("api/open", "/work/plain"), false);
+  const refused = page.error();
+  assert.equal(refused.text, "not a git repository");
+  assert.deepEqual(
+    refused.actions.map((button) => button.textContent),
+    ["Make it a git repository"],
+  );
+  await refused.actions[0].onclick();
+  assert.equal(page.sent[1].route, "api/init");
+  assert.equal(page.reloads(), 1);
+
+  // The reload starts the page afresh.
+  welcome = await screen();
+  assert.equal(await welcome.requestProject("api/open", "/work/gone"), false);
+  assert.deepEqual(page.error().actions, [], "a refusal with no next step shows no button");
+  assert.equal(await welcome.requestProject("api/open", "/work/far"), false);
+  assert.equal(page.error().text, "cannot open /work/far: Error: offline");
+  assert.deepEqual(page.error().actions, []);
+});
+
+test("the two answers to a run in progress go out once, whichever is pressed first", async (t) => {
+  // The toast's own timer would keep the test process alive five seconds.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const page = setUp([{ status: 409 }, { status: 200 }, { status: 200 }]);
+  const welcome = await screen();
+  await welcome.requestProject("api/open", "/work/other");
+  const [keep, stop] = page.error().actions;
+
+  const kept = keep.onclick();
+  assert.ok(keep.disabled && stop.disabled, "both are answers to one question");
+  // A second press while the first is on its way, through the button or a fresh open: refused
+  // as busy, with a word why, and the buttons stay off while the first is still going.
+  assert.equal(await stop.onclick(), "busy");
+  assert.ok(keep.disabled && stop.disabled);
+  assert.equal(await welcome.requestProject("api/open", "/work/third"), "busy");
+  assert.equal(page.toast(), "Another project is opening.");
+  assert.equal(await kept, true);
+  assert.equal(page.sent.length, 2, "the question, then one answer");
+  assert.deepEqual(page.sent[1].body, { path: "/work/other", stop: false, keepBackground: true });
+});
+
+test("an open waits for what must be saved first, and a refused one keeps it", async () => {
+  const order = [];
+  let release;
+  const saved = new Promise((resolve) => (release = resolve));
+  const page = setUp([{ status: 409 }]);
+  const welcome = await screen({
+    beforeSwitch: () => {
+      order.push("save");
+      return saved.then(() => order.push("saved"));
+    },
+  });
+  const opening = welcome.requestProject("api/open", "/work/other");
+  await Promise.resolve();
+  assert.deepEqual(page.sent, [], "nothing is asked before the save is written");
+  release();
+  assert.equal(await opening, "conflict");
+  assert.deepEqual(order, ["save", "saved"]);
+  assert.equal(page.sent.length, 1);
+});
+
+test("an answer held back by a draft to save first gives the buttons back", async () => {
+  let draft = false;
+  const page = setUp([{ status: 409 }, { status: 200 }]);
+  const welcome = await screen({ guardDraft: () => draft });
+  await welcome.requestProject("api/open", "/work/other");
+  const [keep, stop] = page.error().actions;
+  draft = true;
+  assert.equal(await keep.onclick(), false);
+  assert.ok(!keep.disabled && !stop.disabled, "the question still stands");
+  assert.equal(page.sent.length, 1, "nothing went out");
+  draft = false;
+  assert.equal(await stop.onclick(), true);
+  assert.deepEqual(page.sent[1].body, { path: "/work/other", stop: true, keepBackground: false });
+});
+
+test("a note begun while the save is waited for holds the open back", async () => {
+  let draft = false;
+  let saved;
+  const page = setUp([{ status: 200 }]);
+  const welcome = await screen({
+    guardDraft: () => draft,
+    beforeSwitch: () => new Promise((resolve) => (saved = resolve)),
+  });
+  const opening = welcome.requestProject("api/open", "/work/other");
+  draft = true;
+  saved();
+  assert.equal(await opening, false);
+  assert.deepEqual(page.sent, [], "the open never went out");
+  assert.equal(page.reloads(), 0, "the draft is not reloaded away");
+  draft = false;
+  const again = welcome.requestProject("api/open", "/work/other");
+  saved();
+  assert.equal(await again, true, "nothing else is left switching");
+});
+
+test("a question hidden for a draft comes back with the screen, and a failed answer drops it", async () => {
+  const page = setUp([{ status: 409 }, new Error("offline")]);
+  let dropped = 0;
+  const welcome = await screen({ onQuestionDropped: () => (dropped += 1) });
+  await welcome.requestProject("api/open", "/work/other");
+  welcome.hide({ keepQuestion: true });
+  assert.equal(page.error().shown, false);
+  // The view with the draft is shown, which hides the screen again: already hidden, it stays.
+  welcome.hide();
+  welcome.show();
+  assert.equal(page.error().shown, true, "the run question still stands");
+  assert.equal(dropped, 0);
+
+  const [keep, stop] = page.error().actions;
+  assert.equal(await keep.onclick(), false);
+  assert.equal(page.error().text, "cannot open /work/other: Error: offline");
+  assert.deepEqual(page.error().actions, [], "a plain error replaces the question");
+  assert.equal(dropped, 1, "what waited on the question goes with it");
+  welcome.hide();
+  welcome.show();
+  assert.equal(page.error().shown, false, "and is not shown again");
+  assert.ok(stop.disabled, "the old question's buttons stay off");
+});
+
+test("a refusal whose reason cannot be read still says why, in place of the question", async () => {
+  const page = setUp([{ status: 409 }]);
+  const welcome = await screen();
+  await welcome.requestProject("api/open", "/work/other");
+  const [keep, stop] = page.error().actions;
+  globalThis.fetch = async () => ({
+    ok: false,
+    status: 500,
+    text: async () => {
+      throw new Error("stream cut");
+    },
+  });
+  assert.equal(await keep.onclick(), false);
+  assert.equal(page.error().text, "cannot open /work/other: Error: stream cut");
+  assert.ok(stop.disabled, "replaced by the error, not left to answer");
+});
+
+test("leaving the screen any way but for a draft drops the run question for good", async () => {
+  const page = setUp([{ status: 409 }, { status: 409 }]);
+  let dropped = 0;
+  const welcome = await screen({ onQuestionDropped: () => (dropped += 1) });
+  await welcome.requestProject("api/open", "/work/other");
+  page.click("welcome-back");
+  welcome.show();
+  assert.equal(page.error().shown, false, "the question is not asked again later");
+  assert.equal(dropped, 1, "what waited on it is dropped");
+  welcome.hide();
+  assert.equal(dropped, 1, "only once");
+
+  // Escape, the Hub, a shortcut to the files: each hides the screen plainly.
+  await welcome.requestProject("api/open", "/work/other");
+  welcome.hide();
+  welcome.show();
+  assert.equal(page.error().shown, false);
+  assert.equal(dropped, 2);
+});
+
+test("leaving the screen while an answer is on its way leaves it to the answer", async () => {
+  const page = setUp([{ status: 409 }, { status: 200 }]);
+  const dropped = [];
+  let saved;
+  const welcome = await screen({
+    beforeSwitch: () => new Promise((resolve) => (saved = resolve)),
+    onQuestionDropped: (path) => dropped.push(path),
+  });
+  const asked = welcome.requestProject("api/open", "/work/other");
+  saved();
+  await asked;
+  const [keep] = page.error().actions;
+  const kept = keep.onclick();
+  welcome.hide();
+  assert.deepEqual(dropped, [], "the Hub's task waits on the answer");
+  saved();
+  assert.equal(await kept, true);
+  assert.equal(page.reloads(), 1);
+  assert.deepEqual(dropped, []);
+});
+
+test("a question about another project drops the one standing, and one about the same goes on", async () => {
+  const page = setUp([
+    { status: 409 },
+    { status: 409 },
+    { status: 422, text: "/work/c is not in a git repository" },
+  ]);
+  const dropped = [];
+  const welcome = await screen({ onQuestionDropped: (path) => dropped.push(path) });
+  await welcome.requestProject("api/open", "/work/b");
+  await welcome.requestProject("api/open", "/work/c");
+  assert.deepEqual(dropped, ["/work/b"]);
+  const [keep] = page.error().actions;
+  assert.equal(await keep.onclick(), false);
+  assert.equal(page.error().actions[0].textContent, "Make it a git repository");
+  assert.deepEqual(dropped, ["/work/b"], "the question goes on about /work/c");
+  welcome.hide();
+  assert.deepEqual(dropped, ["/work/b", "/work/c"]);
+});
+
+test("an open the question did not ask for drops it first, and its answers do not", async () => {
+  const page = setUp([{ status: 409 }, { status: 400, text: "no such folder" }]);
+  const dropped = [];
+  let saved = () => {};
+  const welcome = await screen({
+    beforeSwitch: () => new Promise((resolve) => (saved = resolve)),
+    onQuestionDropped: (path) => dropped.push(path),
+  });
+  const asked = welcome.requestProject("api/open", "/work/a");
+  saved();
+  await asked;
+  // Another folder, chosen from the recent list: the question about /work/a goes as it
+  // starts, not once it fails, so the question is never back meanwhile to be answered.
+  const other = welcome.requestProject("api/open", "/work/b");
+  assert.deepEqual(dropped, ["/work/a"]);
+  // Nor left on screen meanwhile, to be clicked: the open may be held back without a redraw.
+  assert.equal(page.error().shown, false);
+  assert.deepEqual(page.error().actions, []);
+  welcome.hide();
+  saved();
+  assert.equal(await other, false);
+  assert.deepEqual(dropped, ["/work/a"]);
+  assert.equal(page.error().text, "no such folder");
+  assert.deepEqual(page.error().actions, [], "the old question's buttons are not back");
+  // And the Hub drops it before it keeps what to do: nothing is left to drop.
+  welcome.dropQuestion();
+  assert.deepEqual(dropped, ["/work/a"]);
+});
+
+test("a save that never settles holds an open back only so long", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const page = setUp([{ status: 200 }]);
+  const welcome = await screen({ beforeSwitch: () => new Promise(() => {}) });
+  const opening = welcome.requestProject("api/open", "/work/other");
+  await Promise.resolve();
+  assert.deepEqual(page.sent, [], "it waits for the save first");
+  t.mock.timers.tick(2000);
+  assert.equal(await opening, true);
+  assert.equal(page.reloads(), 1);
+});
+
+test("what waited for an open goes once it is refused, and not once it opens", async () => {
+  const page = setUp([{ status: 400, text: "no such folder" }, { status: 200 }]);
+  const sent = [];
+  const state = { projectOpen: true, repo: { name: "here" }, switching: false, whenSettled: [] };
+  const welcome = await screen({ state });
+  const refused = welcome.requestProject("api/open", "/work/gone");
+  assert.equal(state.switching, true);
+  state.whenSettled.push(() => sent.push(state.switching));
+  assert.equal(await refused, false);
+  assert.deepEqual(sent, [false], "sent once the open ended, in this project");
+  assert.deepEqual(state.whenSettled, [], "and only once");
+
+  const opened = welcome.requestProject("api/open", "/work/other");
+  state.whenSettled.push(() => sent.push("too late"));
+  assert.equal(await opened, true);
+  assert.equal(page.reloads(), 1);
+  assert.deepEqual(sent, [false], "the reload drops it: it would reach the next project");
+});
+
+test("a refusal whose reason is slow to read holds the switch until it is drawn", async () => {
+  setUp([]);
+  let release;
+  const body = new Promise((resolve) => (release = resolve));
+  globalThis.fetch = async (route) =>
+    route === "api/recent"
+      ? { ok: true, json: async () => [] }
+      : { ok: false, status: 422, text: () => body };
+  const state = { projectOpen: true, repo: { name: "here" }, switching: false, whenSettled: [] };
+  const welcome = await screen({ state });
+  const refused = welcome.requestProject("api/open", "/work/x");
+  // Let the refusal arrive; its reason is still being read.
+  for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+  assert.equal(state.switching, true, "the refused open still holds the switch");
+  assert.equal(await welcome.requestProject("api/open", "/work/y"), "busy");
+  release("not a repository");
+  assert.equal(await refused, false);
+  assert.equal(state.switching, false);
+});

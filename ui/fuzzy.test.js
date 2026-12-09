@@ -1,10 +1,10 @@
-// Run with `node --test ui/` (Node's built-in runner: the page has no npm packages).
+// Run with `node --test 'ui/*.test.js'` (Node's built-in runner: the page has no npm packages).
 // `cargo test` runs it too, through tests/page_logic.rs.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { rank } from "./fuzzy.js";
+import { lowerAligned, preparePaths, rank } from "./fuzzy.js";
 
 const paths = (results) => results.map((result) => result.path);
 
@@ -70,4 +70,18 @@ test("positions index the matched characters, in order", () => {
       assert.ok(increasing, `${query} in ${path}: ${positions}`);
     }
   }
+});
+
+test("a path whose lowercase is longer still marks the characters typed", () => {
+  // "İ".toLowerCase() is two code units; positions index the path itself.
+  const [found] = rank("ab", ["İİ/xab.js"], 5);
+  assert.equal(found.path, "İİ/xab.js");
+  assert.deepEqual(
+    found.positions.map((at) => found.path[at]),
+    ["a", "b"],
+  );
+  assert.equal(lowerAligned("İA/b").length, "İA/b".length);
+  assert.equal(lowerAligned("ABC"), "abc");
+  const [prepared] = rank("ab", preparePaths(["İİ/xab.js"]), 5);
+  assert.deepEqual(prepared.positions, found.positions);
 });

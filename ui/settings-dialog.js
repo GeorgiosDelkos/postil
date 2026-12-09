@@ -6,7 +6,7 @@
 // costs nothing noticeable, and one drawing function is easier to keep right than updates by
 // hand. The control that had the focus gets it back by its `data-key`.
 
-import { agentLogoIcon, asCloseButton, el, uiIcon } from "./dom.js";
+import { agentLogoIcon, asCloseButton, composingGate, el, isComposing, uiIcon } from "./dom.js";
 import { memoryBackendSummary } from "./hub.js";
 import {
   SCAN_POLL_MS,
@@ -18,6 +18,7 @@ import {
   dialogMenu,
   fetchSettingsJson,
   fontStepper,
+  hasCaret,
   modelReports,
   modelSelect,
   restoreDialogFocus,
@@ -76,6 +77,9 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     // Saves not answered yet. While there are any, the settings on screen are ahead of the
     // process's: they hold changes still waiting to be saved.
     pending: 0,
+    // Saves started so far. A reply asked for before the latest one started may have read the
+    // file before that save wrote it.
+    saves: 0,
     // The control to focus after the next redraw, when it is not the one focused now.
     focusNext: null,
     // Whether an agent scan runs. The agents of the last scan stay listed meanwhile, so the
@@ -85,8 +89,12 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     // team memory on: on by default once ready (docs/review-assist.md, "Finding and setting
     // it up").
     settingUp: false,
-    // Inline hippius-mem paid S3 upgrade or invite-bundle form: null | { kind: "s3", ... } | { kind: "join", bundle }
+    // Inline hippius-mem paid S3 upgrade or invite-bundle form: null,
+    // { kind: "s3", ... } or { kind: "join", bundle }.
     memoryForm: null,
+    // The Autopilot label being typed, until its change saves it; null when none is. Kept
+    // here so a redraw meanwhile (a model report, a poll) does not drop it.
+    implLabelDraft: null,
     pollTimer: null,
   };
 
@@ -99,21 +107,24 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     onError: fail,
   });
 
-  // Takes a reply of api/settings. Its settings replace the ones on screen only when no save
-  // is waiting: until then the screen holds changes the reply does not know of, and the next
-  // change must start from them, or a quick second change would undo the first.
+  // Takes a reply of api/settings, asked for when `ui.saves` was `sent`. Its settings and
+  // revision replace the ones on screen only when no save is waiting and none started since
+  // it was asked for: until then the screen holds changes the reply may not know of (the
+  // process answers several requests at once, so a read sent first can be answered last), and
+  // the next change must start from them, or a quick second change would undo the first.
   //
   // While a scan, or a check or set up of hippius-mem, runs, the reply is asked for again
   // shortly; a reply that changes nothing is not drawn, since a redraw replaces every control
   // and a click pressed on one of them and released on its replacement does nothing.
-  function show(view) {
-    const ahead = ui.pending > 0 && ui.view !== null;
+  function show(view, sent = ui.saves) {
+    const ahead = (ui.pending > 0 || sent !== ui.saves) && ui.view !== null;
     const scanning = view.agents === null;
     const prevSettingsJson = ui.view ? JSON.stringify(ui.view.settings) : null;
     const prevMemoryJson = ui.view ? JSON.stringify(ui.view.memory) : null;
     const next = {
       ...view,
       settings: ahead ? ui.view.settings : view.settings,
+      revision: ahead ? ui.view.revision : view.revision,
       agents: scanning ? (ui.view?.agents ?? null) : view.agents,
     };
     const unchanged = scanning === ui.scanning && JSON.stringify(next) === JSON.stringify(ui.view);
@@ -145,8 +156,9 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   }
 
   async function refresh() {
+    const sent = ui.saves;
     const view = await fetchSettingsJson();
-    show(view);
+    show(view, sent);
     return view;
   }
 
@@ -160,6 +172,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     ui.error = null;
     ui.saved = false;
     ui.pending += 1;
+    ui.saves += 1;
     ui.view = { ...ui.view, settings: next.settings };
     models.request(next.settings);
     render();
@@ -173,6 +186,8 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         ui.saved = ui.pending === 0;
         // This save carried every change before it, so an earlier failure no longer holds.
         if (ui.saved) ui.error = null;
+        // The file as this save left it, which the next save must name even while it waits.
+        ui.view = { ...ui.view, revision: reply.revision };
         show(reply);
         return true;
       } catch (error) {
@@ -193,17 +208,25 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   // control is now disabled (+ at the largest size), the first enabled control beside it
   // takes the focus; when it is gone (a removed reviewer), the dialog does, so the keyboard
   // stays inside.
+  const composition = composingGate(dialogEl, () => render());
+
   function render() {
+    if (composition.held()) return;
     const active = document.activeElement;
     const focused = ui.focusNext ?? (dialogEl.contains(active) ? active.dataset.key : undefined);
     ui.focusNext = null;
+    // Where the caret was in a field typed in: a poll's redraw must not move it.
+    const selection =
+      hasCaret(active) && active.dataset.key === focused
+        ? { start: active.selectionStart, end: active.selectionEnd }
+        : null;
     const scrolled = dialogEl.querySelector(".settings-body")?.scrollTop ?? 0;
     // The panel is replaced and the menu after it kept, so an open menu keeps the focus.
     const next = panel();
     if (dialogEl.contains(agentMenu.element)) dialogEl.firstElementChild.replaceWith(next);
     else dialogEl.replaceChildren(next, agentMenu.element);
     dialogEl.querySelector(".settings-body").scrollTop = scrolled;
-    restoreDialogFocus(dialogEl, focused);
+    restoreDialogFocus(dialogEl, focused, selection);
   }
 
   function panel() {
@@ -259,12 +282,17 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     return node;
   }
 
+  // Resets the file as the dialog shows it: changed since (by hand, or in another window),
+  // it is refused, and the dialog shows the file as it is now.
   async function resetSettings() {
     ui.confirmReset = false;
     try {
-      show(await fetchSettingsJson("api/settings/reset", { method: "POST" }));
+      const body = JSON.stringify({ revision: ui.view.revision });
+      ui.saves += 1;
+      show(await fetchSettingsJson("api/settings/reset", { method: "POST", body }));
     } catch (error) {
       fail(error);
+      await refresh().catch(() => {});
     }
   }
 
@@ -396,10 +424,11 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     ui.scanning = true;
     render();
     try {
+      const sent = ui.saves;
       const view = await fetchSettingsJson("api/agents/rescan", { method: "POST" });
       // The rescan forgot every agent's models too: they are asked for again.
       models.reset();
-      show(view);
+      show(view, sent);
     } catch (error) {
       ui.scanning = false;
       fail(error);
@@ -677,12 +706,28 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
 
     const implLabelInput = el("input", "field");
     implLabelInput.type = "text";
-    implLabelInput.value = ap.autoImplementLabel ?? "";
+    implLabelInput.dataset.key = "autopilot-impl-label";
+    implLabelInput.value = ui.implLabelDraft ?? ap.autoImplementLabel ?? "";
     implLabelInput.placeholder = "e.g. postil:auto (empty = off)";
     implLabelInput.disabled = locked() || !ap.enabled;
-    implLabelInput.addEventListener("change", () => {
-      const trimmed = implLabelInput.value.trim();
-      patch({ autoImplementLabel: trimmed || null });
+    implLabelInput.addEventListener("input", () => {
+      ui.implLabelDraft = implLabelInput.value;
+    });
+    // Saved on leaving the field or on Enter, not on `change`: an input drawn again with the
+    // draft (a model report, a poll) holds it as its value from the start, and `change` then
+    // never fires for it.
+    const commitLabel = () => {
+      if (ui.implLabelDraft === null) return;
+      const trimmed = ui.implLabelDraft.trim();
+      ui.implLabelDraft = null;
+      if (trimmed !== (ap.autoImplementLabel ?? "")) patch({ autoImplementLabel: trimmed || null });
+    };
+    // A redraw takes the input out of the page, which can blur it: that is no leaving.
+    implLabelInput.addEventListener("blur", () => {
+      if (implLabelInput.isConnected) commitLabel();
+    });
+    implLabelInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !isComposing(event)) commitLabel();
     });
 
     return settingSection(
@@ -880,9 +925,12 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   function memoryBackendForm(form) {
     const node = el("form", "agent-form");
     node.addEventListener("keydown", (event) => {
-      if (event.key !== "Escape") return;
+      // Escape cancelling an input method's candidate is not Escape closing the form.
+      if (event.key !== "Escape" || isComposing(event)) return;
       event.preventDefault();
       event.stopPropagation();
+      // Not while it is sent: its failure would then have no form to be shown in.
+      if (form.submitting) return;
       ui.memoryForm = null;
       render();
     });
@@ -975,15 +1023,21 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       form.error = null;
       render();
       try {
+        const sent = ui.saves;
         const view = await fetchSettingsJson(route, {
           method: "POST",
           body: JSON.stringify(payload),
         });
         ui.memoryForm = null;
         ui.settingUp = true;
-        show(view);
+        show(view, sent);
       } catch (error) {
         form.submitting = false;
+        // The dialog closed meanwhile, its form with it: the failure is said all the same.
+        if (ui.memoryForm !== form) {
+          fail(error);
+          return;
+        }
         form.error = String(error.message ?? error);
         render();
       }
@@ -997,9 +1051,10 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   // with an earlier set up's end cannot end this one.
   async function memoryJob(route, { setUp = false } = {}) {
     try {
+      const sent = ui.saves;
       const view = await fetchSettingsJson(route, { method: "POST" });
       if (setUp) ui.settingUp = true;
-      show(view);
+      show(view, sent);
     } catch (error) {
       fail(error);
     }
@@ -1024,6 +1079,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     models.reset();
     ui.form = null;
     ui.memoryForm = null;
+    ui.implLabelDraft = null;
     ui.confirmReset = false;
   });
   // A click on the backdrop lands on the dialog element itself, outside its panel.
@@ -1034,9 +1090,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   return {
     // Reads the settings, applies them without opening the dialog, and returns the view.
     async load() {
-      const view = await fetchSettingsJson();
-      show(view);
-      return view;
+      return refresh();
     },
     view() {
       return ui.view;

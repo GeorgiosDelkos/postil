@@ -11,6 +11,7 @@ mod hub;
 mod memory;
 mod notes;
 mod page_e2e;
+mod pipeline;
 mod projects;
 mod pull;
 mod room;
@@ -325,27 +326,42 @@ pub(crate) fn wait_for(
     nudges: &mpsc::Receiver<()>,
     status: &str,
 ) -> serde_json::Value {
+    let deadline = Instant::now() + 3 * WAIT;
     loop {
         let run = get_json(site, RUN);
         if run["status"] == status {
             return run;
         }
-        nudges
-            .recv_timeout(WAIT)
-            .unwrap_or_else(|_| panic!("no change while waiting for {status}: {run}"));
+        nudged(nudges, deadline, || {
+            format!("no change while waiting for {status}: {run}")
+        });
     }
+}
+
+/// Waits for the next nudge, failing the test with `message` once `deadline` passes or no
+/// change comes in time: changes that keep coming without reaching what is waited for are as
+/// much a failure as none.
+pub(crate) fn nudged(
+    nudges: &mpsc::Receiver<()>,
+    deadline: Instant,
+    message: impl FnOnce() -> String,
+) {
+    let left = deadline.saturating_duration_since(Instant::now());
+    let came = !left.is_zero() && nudges.recv_timeout(left).is_ok();
+    assert!(came, "{}", message());
 }
 
 /// Waits until run `id` is the latest and has ended, and returns it.
 fn wait_for_run(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) -> serde_json::Value {
+    let deadline = Instant::now() + 3 * WAIT;
     loop {
         let run = get_json(site, RUN);
         if run["id"] == id && ["ended", "failed"].contains(&run["status"].as_str().unwrap_or("")) {
             return run;
         }
-        nudges
-            .recv_timeout(WAIT)
-            .unwrap_or_else(|_| panic!("no change while waiting for {id}: {run}"));
+        nudged(nudges, deadline, || {
+            format!("no change while waiting for {id}: {run}")
+        });
     }
 }
 

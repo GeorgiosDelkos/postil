@@ -410,6 +410,10 @@ test("Escape closes the nearest thing on screen, and stops the run only when non
     [{ changeMap: true, selection: true, live: true }, "leave-change-map", "not the run"],
     [{ selection: true, live: true }, "clear-selection", ""],
     [{ live: true }, "stop", ""],
+    [{ live: true, typing: true }, null, "Escape in another text box dismisses that"],
+    [{ selection: true, changeMap: true, typing: true }, null, "nor what is behind it"],
+    [{ composer: true, typing: true, live: true }, "close-composer", "typed in the draft"],
+    [{ changes: true, typing: true }, null, "a box beside the changes view keeps it open"],
     [{}, null, "nothing to do"],
   ];
   for (const [page, action, why] of cases) {

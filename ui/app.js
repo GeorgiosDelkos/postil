@@ -20,14 +20,22 @@ import {
   stopActiveDictation,
 } from "./dictation.js";
 import { dividers } from "./dividers.js";
-import { $, backButton, el, loadIcons, showToast } from "./dom.js";
+import {
+  $,
+  backButton,
+  el,
+  isComposing,
+  keepClicksAcrossRedraws,
+  loadIcons,
+  showToast,
+} from "./dom.js";
 import { fileList } from "./file-list.js";
 import { rank as rankFiles } from "./fuzzy.js";
 import { hubView } from "./hub-view.js";
 import { memoryDialog, rememberDialog } from "./memory-dialog.js";
 import { memoryTab } from "./memory-tab.js";
 import { noteDialog } from "./note-dialog.js";
-import { fullPlace, noteMarks } from "./note-place.js";
+import { fullPlace, lineText, noteMarks } from "./note-place.js";
 import { notesTray } from "./notes-tray.js";
 import { pathNoteDialog } from "./path-note-dialog.js";
 import { planGateView } from "./plan-gate.js";
@@ -72,6 +80,8 @@ const state = {
   // question, which is never sent with the notes (run.js, `isAsk`). `memory`, when there, is
   // the id of the team memory remembered from the note.
   notes: [],
+  // Why the notes could not be read, shown in the tray in their place until a read succeeds.
+  notesError: null,
   // Derived from `notes` by `indexNotes`: the winning note on each 0-based line of the open
   // file, its stripe and chip mark (note-place.js, `noteMarks`), and the count per path.
   noteByLine: new Map(),
@@ -91,6 +101,10 @@ const state = {
   projectOpen: false,
   // Set while a project is being opened, until the page reloads into it.
   switching: false,
+  // What waits for an open that ends without a reload (a refused one) to send what it holds,
+  // so it lands in this project and not the next (file-list.js, the open folders): run once
+  // then, by the welcome screen.
+  whenSettled: [],
   // The settings in effect (`applySettings`), for the agent notes are sent to.
   settings: null,
   // The send step while it is open: the ids of the notes ticked, and the agent chosen for
@@ -162,9 +176,11 @@ const code = codeView({
   },
   onActiveLine: syncCodeToMap,
   deleteNote,
+  noteChange,
   beforeOpen: () => {
-    changes.close();
+    if (!changes.close()) return false;
     tray.closeSend();
+    return true;
   },
   headerHeld: () => changes.isOpen() || Boolean(state.send),
   onComposerClosed: () => {
@@ -278,18 +294,20 @@ const changes = changesView({
   },
   notes: () => state.notes,
   noteCard: (note) => tray.noteCard(tray.cardOf(note), () => noteDetail.open(note.id)),
-  addNote: async (path, line) => {
-    if (await code.openFile(path)) code.openComposer({ start: line - 1, end: line - 1 });
+  addNote: async (path, line, text = "") => {
+    if (await code.openFile(path)) {
+      code.openComposer({ start: line - 1, end: line - 1 }, text ? { text } : undefined);
+    }
   },
   saveInlineNote: async ({ path, line, snippet, body }) => {
-    const number = ++notesAsked;
-    const response = await fetch("api/notes", {
-      method: "POST",
-      body: JSON.stringify({ path, lines: { start: line, end: line }, snippet, body }),
-    });
-    if (!response.ok) return await response.text();
-    const { notes } = await response.json();
-    if (applyNotes({ ok: true, body: notes, number })) redrawNotes();
+    const outcome = await noteChange(() =>
+      fetch("api/notes", {
+        method: "POST",
+        body: JSON.stringify({ path, lines: { start: line, end: line }, snippet, body }),
+      }),
+    );
+    if (!outcome.ok) return outcome.text;
+    if (outcome.taken) redrawNotes();
     showToast(`Saved note on ${path}:${line}`);
     return null;
   },
@@ -423,12 +441,25 @@ const welcome = welcomeScreen({
   leaveFocus,
   beforeSwitch: () => {
     liveQuotas.closePopover();
-    files.dropPendingSave();
+    return files.flushPendingSave();
+  },
+  // What the Hub asked to do once `path` opens waits on the run question; dropped with it.
+  onQuestionDropped: (path) => {
+    for (const key of [PENDING_LANE_KEY, PENDING_PIPELINE_KEY, PENDING_VIEW_KEY]) {
+      let pending = null;
+      try {
+        pending = JSON.parse(sessionStorage.getItem(key));
+      } catch {
+        // Written by an older page: kept, and checked against the project as it opens.
+      }
+      if (pending?.repoPath === path) sessionStorage.removeItem(key);
+    }
   },
 });
 
 const PENDING_LANE_KEY = "postil:pendingLane";
 const PENDING_PIPELINE_KEY = "postil:pendingPipeline";
+const PENDING_VIEW_KEY = "postil.hub.pendingView";
 let hubPickPending = false;
 
 const pipelineGate = planGateView();
@@ -479,14 +510,21 @@ const hub = hubView({
   getSettingsView: () => settings.view(),
   openSettings: () => settings.open(),
   openRepo: (path) => {
+    if (welcome.refuseWhileOpening()) return;
     hideHub();
     void welcome.requestProject("api/open", path);
   },
+  // Refused while a project opens, even for the open one: the server may have opened the
+  // next by the time it reads the request.
   openPipeline: async ({ repoPath, pipelineId, runId }) => {
+    if (welcome.refuseWhileOpening()) return;
     if (state.projectOpen && state.repo?.root === repoPath) {
       await focusPipelineInCurrentRepo(pipelineId, runId);
       return;
     }
+    // A draft refuses the open before the question standing is dropped for it.
+    if (guardDraft("opening another project")) return;
+    welcome.dropQuestion();
     sessionStorage.setItem(PENDING_PIPELINE_KEY, JSON.stringify({ repoPath, pipelineId, runId }));
     hideHub();
     const outcome = await welcome.requestProject("api/open", repoPath);
@@ -500,10 +538,13 @@ const hub = hubView({
   },
   launchLane: async (payload) => {
     const { repoPath, ...lanePayload } = payload;
+    if (welcome.refuseWhileOpening()) return;
     if (state.projectOpen && state.repo?.root === repoPath) {
       await startLaneInCurrentRepo(lanePayload);
       return;
     }
+    if (guardDraft("opening another project")) return;
+    welcome.dropQuestion();
     sessionStorage.setItem(PENDING_LANE_KEY, JSON.stringify({ repoPath, lanePayload }));
     hideHub();
     const outcome = await welcome.requestProject("api/open", repoPath);
@@ -607,35 +648,42 @@ const reviewsMain = reviewsView({
   createNoteFromFinding: async (finding) => {
     const fix = finding.fix ? `\n\nSuggested fix: ${finding.fix}` : "";
     const noteBody = `${finding.text}${fix}`;
+    // The finding's line as the file reads now, if it can be read: a note on it, or else on
+    // the whole file.
+    let snippet = null;
     if (finding.line && finding.line >= 1) {
       try {
         const res = await fetch(`api/file?path=${encodeURIComponent(finding.path)}`);
         if (res.ok) {
-          const data = await res.json();
-          const tokens = data.lines?.[finding.line - 1];
-          if (tokens !== undefined) {
-            const snippet = Array.isArray(tokens) ? tokens.map((t) => t.text).join("") : "";
-            const number = ++notesAsked;
-            const save = await fetch("api/notes", {
-              method: "POST",
-              body: JSON.stringify({
-                path: finding.path,
-                lines: { start: finding.line, end: finding.line },
-                snippet,
-                body: noteBody,
-              }),
-            });
-            if (save.ok) {
-              const { notes } = await save.json();
-              if (applyNotes({ ok: true, body: notes, number })) redrawNotes();
-              showToast(`Created note on ${finding.path}:${finding.line}`);
-              return null;
-            }
-          }
+          const tokens = (await res.json()).lines?.[finding.line - 1];
+          if (tokens !== undefined) snippet = lineText(tokens);
         }
       } catch {
-        // Fall back to a file-level note below.
+        // A note on the file below.
       }
+    }
+    if (snippet !== null) {
+      // A save refused, or one whose reply was lost, is said: a note on the file instead could
+      // hide why, or be a second note beside one the server kept.
+      try {
+        const save = await noteChange(() =>
+          fetch("api/notes", {
+            method: "POST",
+            body: JSON.stringify({
+              path: finding.path,
+              lines: { start: finding.line, end: finding.line },
+              snippet,
+              body: noteBody,
+            }),
+          }),
+        );
+        if (!save.ok) return save.text || "The note was not saved.";
+        if (save.taken) redrawNotes();
+      } catch (error) {
+        return `The note may not have been saved: ${error?.message ?? error}`;
+      }
+      showToast(`Created note on ${finding.path}:${finding.line}`);
+      return null;
     }
     const prefix = finding.line ? `Line ${finding.line}: ` : "";
     const err = await addPathNote(finding.path, "file", `${prefix}${noteBody}`);
@@ -773,9 +821,10 @@ function hideReviews() {
   }
 }
 
-const PENDING_VIEW_KEY = "postil.hub.pendingView";
-
 async function openWorkspaceFromHub({ openMap = false, targetView = null } = {}) {
+  // Refused while a project opens, as the Hub's other requests are: the views it shows read
+  // from a server that may have opened the next project by then.
+  if (welcome.refuseWhileOpening()) return;
   if (state.projectOpen) {
     hideHub();
     if (targetView === "runs") {
@@ -792,8 +841,11 @@ async function openWorkspaceFromHub({ openMap = false, targetView = null } = {})
   }
   const repoPath = hub.preferredRepoPath();
   if (repoPath) {
+    if (guardDraft("opening another project")) return;
+    welcome.dropQuestion();
     const pending = targetView ?? (openMap ? "map" : null);
-    if (pending) sessionStorage.setItem(PENDING_VIEW_KEY, pending);
+    if (pending)
+      sessionStorage.setItem(PENDING_VIEW_KEY, JSON.stringify({ repoPath, view: pending }));
     else sessionStorage.removeItem(PENDING_VIEW_KEY);
     hideHub();
     const outcome = await welcome.requestProject("api/open", repoPath);
@@ -835,9 +887,9 @@ $("toggle-reviews").addEventListener("click", () => {
 // ---- Notes --------------------------------------------------------------------------------
 
 // The reply to `api/notes`: { ok, body }, the body the notes or the reason they failed.
-// Every notes reply is numbered as it is asked for, and one older than a reply already shown
-// is dropped: a run's updates read the notes again and again, and an older file must not be
-// painted over a newer one.
+// Every read of the notes is numbered as it is asked for, and a change's reply as it arrives
+// (`noteChange`); one older than a reply already shown is dropped: a run's updates read the
+// notes again and again, and an older file must not be painted over a newer one.
 let notesAsked = 0;
 let notesShown = 0;
 
@@ -848,18 +900,34 @@ async function fetchNotes() {
   return { ok: response.ok, body, number };
 }
 
-// Takes a reply of `fetchNotes`. A failure (an unreadable review file) is shown in the tray,
-// and the notes drawn so far stay.
+// Takes a reply of `fetchNotes`. A failure (an unreadable review file) is kept in
+// `state.notesError`, which the tray shows until a read succeeds; `state.notes` stays.
 function applyNotes(reply) {
   if (reply.number < notesShown) return false;
   notesShown = reply.number;
   if (reply.ok) state.notes = reply.body;
-  else notesEl.replaceChildren(el("div", "empty", reply.body));
+  state.notesError = reply.ok ? null : reply.body;
   return reply.ok;
 }
 
 async function loadNotes() {
   if (applyNotes(await fetchNotes())) redrawNotes();
+  else tray.render();
+}
+
+// Sends a change whose reply holds every note (`send` makes the request), and draws them.
+// Numbered as its reply arrives, not as it is sent: a read asked meanwhile may be answered
+// first, by another of the page's workers, from before the change was written, and numbered
+// later it would drop the change's own reply, the note shown as it was. A read answered after
+// this reply that held something newer is dropped instead; the next read shows it. Resolves
+// to `{ ok: true, taken }`, `taken` whether its notes were drawn, or to `{ ok: false, text }`
+// with the refusal.
+async function noteChange(send) {
+  const response = await send();
+  if (!response.ok) return { ok: false, text: await response.text() };
+  const { notes } = await response.json();
+  const number = ++notesAsked;
+  return { ok: true, taken: applyNotes({ ok: true, body: notes, number }) };
 }
 
 // Draws again everything that shows the notes, after `state.notes` changed.
@@ -899,16 +967,11 @@ function indexMarks() {
 // Stores a note on the whole file or folder at `path` (`target` "file" or "folder") and draws
 // the notes the reply holds. Resolves to null when stored, or the reason it was refused.
 async function addPathNote(path, target, body) {
-  // Numbered as a read is: a read sent before the save that answers after it holds the notes
-  // without this one, and `applyNotes` drops it instead of drawing it over them.
-  const number = ++notesAsked;
-  const response = await fetch("api/notes", {
-    method: "POST",
-    body: JSON.stringify({ path, target, body }),
-  });
-  if (!response.ok) return await response.text();
-  const { notes } = await response.json();
-  if (applyNotes({ ok: true, body: notes, number })) redrawNotes();
+  const outcome = await noteChange(() =>
+    fetch("api/notes", { method: "POST", body: JSON.stringify({ path, target, body }) }),
+  );
+  if (!outcome.ok) return outcome.text;
+  if (outcome.taken) redrawNotes();
   return null;
 }
 
@@ -916,14 +979,14 @@ async function addPathNote(path, target, body) {
 // default agent (src/run.rs, `Runner::ask`), and draws the notes the reply holds, the ask
 // among them. Resolves to null when asked, or the reason it was refused: nothing is saved then.
 async function askAboutPath(path, target, body) {
-  const number = ++notesAsked;
-  const response = await fetch("api/run/ask", {
-    method: "POST",
-    body: JSON.stringify({ note: { path, target, body } }),
-  });
-  if (!response.ok) return await response.text();
-  const { notes } = await response.json();
-  if (applyNotes({ ok: true, body: notes, number })) redrawNotes();
+  const outcome = await noteChange(() =>
+    fetch("api/run/ask", {
+      method: "POST",
+      body: JSON.stringify({ note: { path, target, body } }),
+    }),
+  );
+  if (!outcome.ok) return outcome.text;
+  if (outcome.taken) redrawNotes();
   await runs.sync();
   return null;
 }
@@ -937,26 +1000,25 @@ async function makeNote(ask) {
   const note = onLines
     ? { path: ask.path, lines: ask.lines, snippet: ask.snippet, body: ask.body }
     : { path: ask.path, target: ask.target === "folder" ? "folder" : "file", body: ask.body };
-  const number = ++notesAsked;
-  const response = await fetch("api/notes", { method: "POST", body: JSON.stringify(note) });
-  if (!response.ok) return await response.text();
-  const { notes } = await response.json();
-  if (applyNotes({ ok: true, body: notes, number })) redrawNotes();
+  const outcome = await noteChange(() =>
+    fetch("api/notes", { method: "POST", body: JSON.stringify(note) }),
+  );
+  if (!outcome.ok) return outcome.text;
+  if (outcome.taken) redrawNotes();
   return null;
 }
 
 // Deletes the note, and with it every run none of whose notes is left (src/run.rs,
 // `delete_runs_without_notes`): the runs read before are dropped and the latest is fetched again.
 async function deleteNote(note) {
-  const response = await fetch(`api/notes?id=${encodeURIComponent(note.id)}`, {
-    method: "DELETE",
-  });
-  if (!response.ok) {
+  const outcome = await noteChange(() =>
+    fetch(`api/notes?id=${encodeURIComponent(note.id)}`, { method: "DELETE" }),
+  );
+  if (!outcome.ok) {
     // A run log that could not be removed: the note may be gone all the same.
-    showToast(await response.text());
+    showToast(outcome.text);
     await loadNotes();
-  } else {
-    state.notes = (await response.json()).notes;
+  } else if (outcome.taken) {
     redrawNotes();
   }
   await runs.reload();
@@ -965,15 +1027,17 @@ async function deleteNote(note) {
 // Saves a note's new text, and draws the notes the reply holds. Resolves to whether it was
 // saved; a refusal is shown, and the editor stays open with the text.
 async function editNote(note, body) {
-  const response = await fetch(`api/notes?id=${encodeURIComponent(note.id)}`, {
-    method: "PATCH",
-    body: JSON.stringify({ body }),
-  });
-  if (!response.ok) {
-    showToast(await response.text());
+  const outcome = await noteChange(() =>
+    fetch(`api/notes?id=${encodeURIComponent(note.id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ body }),
+    }),
+  );
+  if (!outcome.ok) {
+    showToast(outcome.text);
     return false;
   }
-  state.notes = (await response.json()).notes;
+  if (!outcome.taken) return true;
   // Not the file list: a new text changes no count, and a rebuild would move the tree's tab
   // stop back to the open file.
   indexNotes();
@@ -985,16 +1049,15 @@ async function editNote(note, body) {
 // Resolves or reopens a note (`action` is the route's last part, src/site.rs), and draws
 // the notes the reply holds.
 async function changeNote(action, note) {
-  const response = await fetch(`api/notes/${action}?id=${encodeURIComponent(note.id)}`, {
-    method: "POST",
-  });
-  if (!response.ok) {
-    showToast(await response.text());
+  const outcome = await noteChange(() =>
+    fetch(`api/notes/${action}?id=${encodeURIComponent(note.id)}`, { method: "POST" }),
+  );
+  if (!outcome.ok) {
+    showToast(outcome.text);
     await loadNotes();
     return;
   }
-  state.notes = (await response.json()).notes;
-  redrawNotes();
+  if (outcome.taken) redrawNotes();
   // Resolving an ask ended its thread (src/run.rs, `Runner::end_ask`): the thread the run
   // dialog holds is read again, or it would offer Discard on a thread already ended.
   if (action === "resolve" && isAsk(note)) {
@@ -1016,7 +1079,7 @@ function beforeSend() {
     return false;
   }
   // The prompt covers the code, and with it a note being written.
-  if (guardDraft("sending")) return false;
+  if (guardDraft("sending", { views: false })) return false;
   if (state.composer) code.closeComposer({ save: false });
   menu.close();
   changes.close();
@@ -1103,8 +1166,23 @@ const codeFindClose = $("code-find-close");
 let codeFindMatches = [];
 let codeFindIndex = 0;
 
-function computeCodeFindMatches() {
+// `keep`: the file was read again (a refresh), and the engineer is still where they were: the
+// find goes on from the match at or after the line last shown, not from the first.
+// Each line of a file read, as find in file compares it: its text, lowercased. Made once per
+// read of the file, not on every key typed in the find box.
+const searchable = new WeakMap();
+function searchableLines(lines) {
+  let texts = searchable.get(lines);
+  if (!texts) {
+    texts = lines.map((tokens) => lineText(tokens).toLowerCase());
+    searchable.set(lines, texts);
+  }
+  return texts;
+}
+
+function computeCodeFindMatches({ keep = false } = {}) {
   const raw = codeFindInput?.value ?? "";
+  const was = keep ? codeFindMatches[codeFindIndex] : undefined;
   codeFindMatches = [];
   codeFindIndex = 0;
   if (!state.file || !raw) {
@@ -1123,17 +1201,17 @@ function computeCodeFindMatches() {
     return;
   }
   const needle = raw.toLowerCase();
-  const lines = state.file.lines ?? [];
+  const lines = searchableLines(state.file.lines ?? []);
   for (let i = 0; i < lines.length; i += 1) {
-    const tokens = lines[i];
-    const text = Array.isArray(tokens) ? tokens.map((t) => t.text).join("") : String(tokens ?? "");
-    if (text.toLowerCase().includes(needle)) {
-      codeFindMatches.push(i + 1);
-    }
+    if (lines[i].includes(needle)) codeFindMatches.push(i + 1);
+  }
+  if (was !== undefined && codeFindMatches.length > 0) {
+    const at = codeFindMatches.findIndex((line) => line >= was);
+    codeFindIndex = at === -1 ? codeFindMatches.length - 1 : at;
   }
   if (codeFindCount) {
     codeFindCount.textContent = codeFindMatches.length
-      ? `1 / ${codeFindMatches.length}`
+      ? `${codeFindIndex + 1} / ${codeFindMatches.length}`
       : "0 matches";
   }
 }
@@ -1145,11 +1223,7 @@ function jumpCodeFind(delta) {
   if (codeFindCount && !codeFindInput.value.startsWith(":")) {
     codeFindCount.textContent = `${codeFindIndex + 1} / ${codeFindMatches.length}`;
   }
-  void code.showAnchor({
-    path: state.file.path,
-    target: "lines",
-    lines: { start: line, end: line },
-  });
+  code.showLine(line);
 }
 
 function openCodeFind(initial = "") {
@@ -1175,6 +1249,7 @@ codeFindInput?.addEventListener("input", () => {
   }
 });
 codeFindInput?.addEventListener("keydown", (event) => {
+  if (isComposing(event)) return;
   if (event.key === "Escape") {
     event.preventDefault();
     event.stopPropagation();
@@ -1198,10 +1273,13 @@ codeFindClose?.addEventListener("click", closeCodeFind);
 // ---- Input --------------------------------------------------------------------------------
 
 window.addEventListener("keydown", (event) => {
-  // Cmd-Q, Cmd-W, Cmd-O, Cmd-Shift-O, Cmd-P and Cmd-\ belong to the menu bar (src/menu.rs),
-  // which calls `window.postil.menu`. The page leaves them alone, so each shortcut is defined
-  // once. A dialog and the welcome screen cover the panes: their keys must not act on what
-  // cannot be seen. Each dialog handles its own keys (Escape closes it).
+  // A key that picks or cancels an input method's candidate (Japanese, Chinese) is the input
+  // method's: as a command, Escape would throw away the draft it was typed in.
+  if (isComposing(event)) return;
+  // Cmd-Q, Cmd-W, Cmd-O, Cmd-Shift-O, Cmd-P, Cmd-B, Cmd-Shift-M, Cmd-Shift-U, Cmd-, and Cmd-\
+  // belong to the menu bar (src/menu.rs), which calls `window.postil.menu`. The page leaves them
+  // alone, so each shortcut is defined once. A dialog and the welcome screen cover the panes: their
+  // keys must not act on what cannot be seen. Each dialog handles its own keys (Escape closes it).
   if (document.querySelector("dialog[open]")) return;
   if (event.metaKey && event.key === "1") {
     event.preventDefault();
@@ -1236,7 +1314,10 @@ window.addEventListener("keydown", (event) => {
     return;
   }
   if (hub.isShown()) {
-    if (event.key === "Escape" && state.projectOpen) hideHub();
+    // Escape in the filter box clears what is typed there, or lets go of the box
+    // (hub-view.js), as in Runs and Reviews.
+    const typing = event.target.matches("input, textarea");
+    if (event.key === "Escape" && !typing && state.projectOpen) hideHub();
     return;
   }
   if (runsMain.isShown()) {
@@ -1287,7 +1368,8 @@ window.addEventListener("keydown", (event) => {
     return;
   }
 
-  const typing = event.target.matches("input, textarea");
+  // A dropdown too: its letters jump to an option.
+  const typing = event.target.matches("input, textarea, select, [contenteditable]");
   // Cmd-[ and Cmd-] go back and forward through the places jumped from and to (code-view.js).
   // Claimed even when they do nothing, so WebKit never takes them for page history.
   if (event.metaKey && (event.key === "[" || event.key === "]")) {
@@ -1306,14 +1388,22 @@ window.addEventListener("keydown", (event) => {
     }
     // A jump still waiting for the index is not wanted any more.
     code.cancelJump();
+    // In another text box (the map's search) Escape is that box's: a note being written is
+    // not thrown away by it. An empty composer may close from anywhere.
+    const composerHeld =
+      Boolean(state.composer) &&
+      (!typing || state.composer.node.contains(event.target) || !state.composer.text.trim());
     const action = escapeAction({
       focusMode: inFocus(),
-      composer: Boolean(state.composer),
+      composer: composerHeld,
       send: Boolean(state.send),
       changes: changes.isOpen(),
       changeMap: map.showsChangeMap(),
       selection: Boolean(state.selection),
       live: runs.live(),
+      // A box of the changes view's own (its inline composer) is the view's: Escape there
+      // closes it, as anywhere in it.
+      typing: typing && !event.target.closest("#changes-view"),
     });
     if (action === "leave-focus") leaveFocus();
     else if (action === "close-composer") code.closeComposer({ save: false });
@@ -1323,21 +1413,37 @@ window.addEventListener("keydown", (event) => {
     else if (action === "clear-selection") code.clearSelection();
     else if (action === "stop") runs.stop();
   } else if (state.send) {
-    // The code is covered by the prompt: no key acts on it.
-  } else if (event.key === "c" && event.metaKey && !typing && state.file && state.selection) {
+    // The page is covered by the prompt: no key acts on what is behind it.
+  } else if (
+    event.key === "c" &&
+    event.metaKey &&
+    !typing &&
+    state.file &&
+    state.selection &&
+    !changes.isOpen()
+  ) {
+    // With the changes view over the code, Cmd-C copies what is selected in the view, as
+    // the page would.
     if (code.copyLines()) event.preventDefault();
-  } else if (event.key === "c" && !typing && !event.metaKey && !event.ctrlKey) {
-    event.preventDefault();
-    // On a row of the file list, a note on that whole file or folder.
+  } else if (
+    (event.key === "c" || event.key === "q") &&
+    !typing &&
+    !event.metaKey &&
+    !event.ctrlKey
+  ) {
+    const intent = event.key === "q" ? "ask" : "note";
+    // On a row of the file list, which the changes view leaves in sight, a note on (or a
+    // question about) that whole file or folder; else on the selected lines, unless the
+    // changes view covers them.
     const row = files.focusedRow();
-    if (row) pathNote.open(row.path, row.target);
-    else code.openComposer();
-  } else if (event.key === "q" && !typing && !event.metaKey && !event.ctrlKey) {
-    event.preventDefault();
-    // A question about the selected lines, or the file or folder of a row of the file list.
-    const row = files.focusedRow();
-    if (row) pathNote.open(row.path, row.target, { intent: "ask" });
-    else code.askOnSelection();
+    if (row) {
+      event.preventDefault();
+      pathNote.open(row.path, row.target, intent === "ask" ? { intent } : undefined);
+    } else if (!changes.isOpen()) {
+      event.preventDefault();
+      if (intent === "ask") code.askOnSelection();
+      else code.openComposer();
+    }
   }
 });
 
@@ -1420,7 +1526,7 @@ async function runVoiceCommand(transcript) {
           showToast("Nothing selected.");
           return;
         }
-        changes.close();
+        if (!changes.close()) return;
         if (state.file?.path !== target.path && !(await code.openFile(target.path))) return;
         const line = Math.max(0, target.line - 1);
         code.openComposer({ start: line, end: line }, { intent, text: cmd.text });
@@ -1442,14 +1548,12 @@ async function runVoiceCommand(transcript) {
       } else {
         leaveFocus();
         showFiles();
-        filterEl.value = cmd.query;
-        filterEl.dispatchEvent(new Event("input"));
-        filterEl.focus();
+        files.findFiles(cmd.query);
       }
       break;
     }
     case "goto":
-      changes.close();
+      if (!changes.close()) break;
       tray.closeSend();
       showCode();
       await code.jumpToName(cmd.name);
@@ -1458,7 +1562,7 @@ async function runVoiceCommand(transcript) {
       showMap();
       break;
     case "show-code":
-      changes.close();
+      if (!changes.close()) break;
       tray.closeSend();
       showCode();
       break;
@@ -1499,7 +1603,8 @@ function startVoiceCommandSession() {
   const bridge = window.postil?.dictation;
   if (!bridge) return;
   if (voiceUnsub) {
-    // Cleanly cancel any previous stopping session before starting a new one so listeners never leak.
+    // Cleanly cancel any previous stopping session before starting a new one so listeners never
+    // leak.
     voiceUnsub();
     voiceUnsub = null;
     bridge.cancel();
@@ -1601,27 +1706,31 @@ window.addEventListener("blur", () => {
 
 // A draft note lives only in the page, so anything that would end the page (quitting,
 // switching projects) first sends the engineer back to it. Returns whether there is one.
-function guardDraft(action) {
+// `views: false` passes over the drafts the Runs and Reviews views keep, as the send step
+// does: it covers the code, not those views, which keep their drafts while hidden.
+function guardDraft(action, { views = true } = {}) {
   // A draft in an open dialog (a note's text being edited, a follow-up) keeps its dialog,
   // which says why.
   if ([noteDetail, pathNote, runs, remember].some((dialog) => dialog.holdDraft(action))) {
     return true;
   }
-  if (runsMain.hasDraft()) {
+  if (views && runsMain.hasDraft()) {
     for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
     hideHub();
     hideReviews();
-    welcome.hide();
+    welcome.hide({ keepQuestion: true });
     showRuns();
+    runsMain.revealDraft();
     showToast(`Send or clear your draft in Runs before ${action}.`);
     return true;
   }
-  if (reviewsMain.hasDraft()) {
+  if (views && reviewsMain.hasDraft()) {
     for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
     hideHub();
     hideRuns();
-    welcome.hide();
+    welcome.hide({ keepQuestion: true });
     showReviews();
+    reviewsMain.revealDraft();
     showToast(`Save or discard your draft in Reviews before ${action}.`);
     return true;
   }
@@ -1632,9 +1741,20 @@ function guardDraft(action) {
     hideHub();
     hideRuns();
     hideReviews();
-    welcome.hide();
+    welcome.hide({ keepQuestion: true });
     showMap();
     map.holdDraft(action);
+    return true;
+  }
+  // A note being written in the changes view: the view must be in view to save or discard it.
+  if (changes.hasDraft()) {
+    for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+    hideHub();
+    hideRuns();
+    hideReviews();
+    welcome.hide();
+    showCode();
+    changes.holdDraft(action);
     return true;
   }
   if (!state.composer?.text.trim()) return false;
@@ -1643,7 +1763,7 @@ function guardDraft(action) {
   hideHub();
   hideRuns();
   hideReviews();
-  welcome.hide();
+  welcome.hide({ keepQuestion: true });
   const label = state.composer.node.querySelector(".composer-label");
   const draft =
     state.composer.intent === "ask" ? "Ask or discard this question" : "Save or discard this note";
@@ -1709,14 +1829,25 @@ async function refresh() {
   if (state.composer || state.wanted !== path || generation !== refreshes) return;
 
   const prevFiles = state.repo?.files ?? null;
+  const prevStatus = state.repo?.fileStatus ?? {};
   const prevCounts = state.noteCountByPath;
-  const filesChanged = repo ? !sameStrings(prevFiles, repo.files) : false;
+  // A file edited outside, though listed already, changes its git status: the Changed count,
+  // the file's letter and the Diff button are drawn from it.
+  const filesChanged = repo
+    ? !sameStrings(prevFiles, repo.files) || !sameStatus(prevStatus, repo.fileStatus ?? {})
+    : false;
   if (repo) showRepo(repo);
   applyNotes(notes);
   const countsChanged = !sameCounts(prevCounts, state.noteCountByPath);
-  if (file) code.showFile(path, file, { keepView: true });
-  else indexNotes();
+  if (file) {
+    code.showFile(path, file, { keepView: true });
+    // Read again, the file may have moved its lines: matches found in the old text would
+    // jump to the wrong lines, or past the end.
+    if (codeFindBar && !codeFindBar.hidden) computeCodeFindMatches({ keep: true });
+  } else indexNotes();
   tray.render();
+  // The Runs view lists each thread's notes, with their text and state.
+  runsMain.render();
   reviewsMain.render();
   updateReviewsBadge();
   void hub.syncBadge();
@@ -1727,6 +1858,11 @@ function sameStrings(a, b) {
   if (!a || !b || a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
   return true;
+}
+
+function sameStatus(a, b) {
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
 }
 
 function sameCounts(a, b) {
@@ -1740,8 +1876,14 @@ window.addEventListener("focus", () => {
   // pull request on GitHub while away.
   runs.checkPullRequests();
   liveQuotas.refresh();
-  refresh().catch((error) => notesEl.replaceChildren(el("div", "empty", String(error))));
+  refresh().catch((error) => {
+    state.notesError = String(error);
+    tray.render();
+  });
 });
+
+// A click that a redraw took the pressed node from still lands (dom.js).
+keepClicksAcrossRedraws();
 
 // The window has no title bar, so the page says where it can be dragged from.
 window.addEventListener("mousedown", (event) => {
@@ -1805,6 +1947,7 @@ window.postil = {
       void hub.addMonitoredRepo(path);
       return;
     }
+    if (welcome.refuseWhileOpening()) return;
     hideHub();
     hideRuns();
     hideReviews();
@@ -2206,7 +2349,7 @@ async function start() {
   const [, notes, analysis] = await Promise.all([
     files.loadFolders().catch(() => {}),
     fetchNotes().catch((error) => {
-      notesEl.replaceChildren(el("div", "empty", String(error)));
+      state.notesError = String(error);
       return null;
     }),
     map.fetchAnalysis().catch((error) => {
@@ -2225,9 +2368,20 @@ async function start() {
   // Finish awaiting the latest run and pipeline gate started in parallel above.
   await Promise.all([runsSync, gateSync]);
 
-  const pendingView = sessionStorage.getItem(PENDING_VIEW_KEY);
-  if (pendingView) {
+  // The view the Hub asked for, only in the repository it was asked for: a key left by an open
+  // that never happened must not land in another project.
+  const pendingViewRaw = sessionStorage.getItem(PENDING_VIEW_KEY);
+  let pendingView = null;
+  if (pendingViewRaw) {
     sessionStorage.removeItem(PENDING_VIEW_KEY);
+    try {
+      const pending = JSON.parse(pendingViewRaw);
+      if (pending?.repoPath === repo.root) pendingView = pending.view;
+    } catch {
+      // Written by an older page: dropped, as the repository it was for is unknown.
+    }
+  }
+  if (pendingView) {
     if (pendingView === "map") setMapOpen(true);
     else if (pendingView === "runs") showRuns();
     else if (pendingView === "reviews") showReviews();

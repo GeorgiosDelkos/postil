@@ -6,9 +6,10 @@
 // so the order never depends on the input order.
 const collator = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
 
-// Fast ASCII natural comparator matching `Intl.Collator("en", { numeric: true, sensitivity: "base" })`
-// for typical filenames (ASCII letters, digits, and common path punctuation). Falls back to
-// `collator.compare` on any non-ASCII code unit.
+// Fast ASCII natural comparator matching
+// `Intl.Collator("en", { numeric: true, sensitivity: "base" })` for typical filenames (ASCII
+// letters, digits, and common path punctuation). Falls back to `collator.compare` on any
+// non-ASCII code unit.
 function compareNatural(a, b) {
   const lenA = a.length;
   const lenB = b.length;

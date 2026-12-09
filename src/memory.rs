@@ -15,7 +15,8 @@
 //! doctor picks its profile by the git origin of its working directory, so it runs in the
 //! open project's root when one is open (the agents run in worktrees of that repository,
 //! which share its origin), and in the temporary directory otherwise. Opening another project
-//! checks again ([`Memory::open_project`]).
+//! checks again ([`Memory::open_project`]); one opened while a set up runs is checked once the
+//! set up ends, since the set up's own doctor ran in the directory it started in.
 //!
 //! # Configuration
 //!
@@ -36,9 +37,11 @@
 //! Ready, and starts without it otherwise; its dialog says so the first time in a spell of
 //! not being Ready, which a Ready check or another project ends ([`Memory::for_run`]).
 //!
-//! Both run on threads of their own: the thread that answers the page serves one request at
-//! a time, and a `doctor` that hangs, or a first `quickstart` that downloads its model, would
-//! freeze every view. The page asks again every 250 ms while a job runs
+//! # Checks and set ups
+//!
+//! Both run on threads of their own: the page is answered by a few worker threads, and a
+//! `doctor` that hangs, or a first `quickstart` that downloads its model, would hold one, and
+//! a few of them every view. The page asks again every 250 ms while a job runs
 //! (`ui/settings-dialog.js`).
 //!
 //! # Invariants
@@ -54,15 +57,18 @@
 //!
 //! The page's recalls, a memory's body and history, Refresh and Remember are calls to one
 //! hippius-mem MCP server per window (`client.rs`), started on the first call, in the open
-//! project's root for the reason doctor runs there. Every call runs on the thread named
-//! `memory`, which alone owns the server; the routes only queue a task and answer with what is
-//! known: the answer, or "pending", and the page asks again every 250 ms (owner decision,
-//! 2026-11-26: no new nudge). The queue holds [`QUEUE_CAP`] tasks at most, each once; a full
-//! queue drops the oldest recall for a file that is no longer open, then the oldest other
-//! recall or read, and never a refresh or a remember. Answers are kept for the session, a
-//! failure only until it is read once, so asking again runs the call again. Refresh, a
-//! remember, a new check, a set up, a Rescan and another project drop them. A remember's own
-//! answer is read once, failed or not ([`Memory::remember`]).
+//! project's root for the reason doctor runs there. Every call runs on the thread named `memory`,
+//! which alone owns the server; the routes only queue a task and answer with what is known: the
+//! answer, or "pending", and the page asks again, after 250 ms and then less often, up to every 2 s
+//! (owner decision, 2026-11-26: no new nudge; `ui/memory.js`, `pollMemory`). The queue holds
+//! [`QUEUE_CAP`] tasks at most, each once; a full queue drops the oldest recall for a file that is
+//! no longer open, then the oldest other recall or read, and never a refresh or a remember. Answers
+//! are kept for the session, the latest 256 recalls and 256 reads, a failure only until it is read
+//! once, so asking again runs the call again. A refresh or a remember that succeeds, a new check, a
+//! set up, a Rescan and another project drop them. A remember's own answer, and a refresh's ending,
+//! is read once, failed or not ([`Memory::remember`]): a new click reads it only within
+//! [`UNREAD_LIMIT`], so a click long after cannot be answered with an older one's ending, and the
+//! page still waiting for it reads it however old, so a hidden window never runs it twice.
 //!
 //! - The first call on a server that just started has [`FIRST_CALL_TIMEOUT`], its start
 //!   included, and every later one [`CALL_TIMEOUT`]. A call that runs out of its limit is
@@ -72,13 +78,24 @@
 //! - A server that exits is started again once, at once, and the call runs again; a second
 //!   exit within [`RESTART_WINDOW`] is reported, and no server starts again until a new check
 //!   (Rescan, or Check in Settings). A server stopped for a timeout, another project, or the
-//!   window closing did not exit on its own and counts for nothing. A remember is never sent
+//!   window closing did not exit on its own and counts for nothing. A server that exited
+//!   while idle, found when the next request cannot be written to it, counts the same way,
+//!   and that request goes to the new server. A handshake that is refused counts as a death
+//!   too, so a server that cannot start is not started again for every task. A handshake or a
+//!   first call that runs out of [`FIRST_CALL_TIMEOUT`] cannot come twice within the window:
+//!   the second in a row, with no answer between, stops the server starting until a new check,
+//!   so a warmup that hangs (an unreachable bucket) does not hold every queued task for its
+//!   whole limit. A remember is never sent
 //!   again once its request went out: the server may have written it before it exited, so it
 //!   fails saying so, and the exit still counts.
 //! - A remember's answer is stored once the memory thread took it, whatever check ended
 //!   meanwhile; only another project or the window closing drop it.
 //! - A server whose `tools/list` lacks a tool Postil calls, or that cannot start for want of
 //!   the program or its configuration, is not asked again until a new check either.
+//! - A check stops the server as it starts, and what was begun before it stores nothing. A
+//!   server started while it runs is kept once it ends, with what it was asked: a recall made
+//!   during a long `doctor` is not asked of a second cold server. A set up, an upgrade or a
+//!   join is another server: one started while it ran stops when it ends.
 //!
 //! Every recall passes the repository explicitly, named as hippius-mem names it
 //! ([`Repo::memory_name`]): a server in a checkout that `hippius-mem init` did not provision
@@ -87,9 +104,10 @@
 //! A review's recall ([`Memory::recall_review`]) is one task too: a recall per query, then a
 //! `get` per memory kept, on the same server, with the same limits and restarts. Its caller,
 //! the first stage's start thread, waits for it up to [`REVIEW_MEMORY_WAIT`] and then starts
-//! the stage without it; the task runs on, and its recalls are kept for the next ask. A full
-//! queue never drops it: the start thread waits on its answer. Closing the window empties the
-//! queue, so that thread is answered at once.
+//! the stage without it. A task still queued then leaves the queue; one already running
+//! finishes, and its recalls are kept for the next ask. A full queue never drops it: the start
+//! thread waits on its answer. Closing the window empties the queue, so that thread is answered at
+//! once.
 //!
 //! Only the engineer's Save writes memory (docs/review-assist.md, "Postil writes memory"): a
 //! remember sends exactly the summary, body, kind and scope the Remember dialog showed, with
@@ -102,7 +120,9 @@
 //! under it; the memory thread takes `review.lock` to mark a note with none held. Opening
 //! another project and closing the window kill the server's group under it, by the pid the
 //! worker clears under it before it reaps the process, so neither signals a pid that was
-//! reused.
+//! reused. Closing the window also ends every one-shot command under way (`doctor`,
+//! `quickstart`, `upgrade`, a recall, the version), each in a process group of its own that
+//! the app's exit would not reach, and any that starts after it.
 
 mod client;
 
@@ -167,24 +187,43 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(2);
 /// From the plan's edge case: "a second death in a minute".
 const RESTART_WINDOW: Duration = Duration::from_secs(60);
 
+/// How long the ending of a refresh or a save answers a new click. The page asks every 2 s at
+/// most while it waits (`ui/memory.js`); an ending left unread longer was given up on (the page
+/// stopped asking), and must not answer the next click as if that click had run. A page still
+/// waiting for it, which asks again after its window was hidden for any time, is answered with
+/// it however old it is ([`Memory::remember`]).
+const UNREAD_LIMIT: Duration = Duration::from_secs(30);
+
+/// The most save endings kept unread. Arbitrary: far above the saves a page waits for at once.
+const REMEMBERED_CAP: usize = 64;
+
+/// The failure a page still waiting for a save or refresh reads when its ending is gone.
+const LOST_ENDING: &str = "Postil no longer knows how this ended: open Team memory to see \
+                           what it holds before trying again.";
+
 /// The most tasks queued for the memory thread. Arbitrary: far above the files an engineer
 /// opens in the seconds a slow recall takes, and small enough that the oldest is still wanted.
 const QUEUE_CAP: usize = 32;
 
 /// The longest recall text sent, in bytes. Arbitrary: a query that long is no sharper, and it
-/// keeps a request far below a pipe's 16 KiB buffer (`client.rs`, module docs).
-const RECALL_TEXT_LIMIT: usize = 4096;
+/// keeps a request below a pipe's 16 KiB buffer (`client.rs`, module docs) even escaped as JSON,
+/// where a control character takes six bytes (`\u001b`).
+const RECALL_TEXT_LIMIT: usize = 2048;
 
 /// The longest summary a remember sends, in UTF-8 bytes. Arbitrary: a summary is the one line
 /// a recall shows, and a kilobyte is far past any line.
 const SUMMARY_WRITE_LIMIT: usize = 1024;
 
-/// The longest body a remember sends, in UTF-8 bytes: the plan's limit
-/// (docs/review-assist-plan.md, step 9.4, "a body over 16 KiB: refused before the call").
+/// The longest body a remember sends, in UTF-8 bytes: the plan's limit (docs/review-assist-plan.md,
+/// step 9.4, "a body over 16 KiB: refused before the call").
 const BODY_WRITE_LIMIT: usize = 16 * 1024;
 
 /// Why a review's recall got no memories once the window closed ([`Memory::close`]).
 const WINDOW_CLOSED: &str = "the window closed";
+
+/// Why a review outside the open project reads no team memory ([`Memory::recall_review`]).
+const NOT_THE_OPEN_PROJECT: &str =
+    "team memory follows the open project, and this review is in another";
 
 /// The words doctor's and the server's error has when there is no configuration (spike S3).
 const NO_CONFIGURATION: &str = "failed to load configuration";
@@ -313,6 +352,8 @@ pub(crate) struct Memory {
     first_call_timeout: Duration,
     /// Always [`RESTART_WINDOW`] outside tests.
     restart_window: Duration,
+    /// Always [`UNREAD_LIMIT`] outside tests.
+    unread_limit: Duration,
     /// Always [`REVIEW_MEMORY_WAIT`] outside tests.
     review_wait: Duration,
     /// The home the program runs in, in tests of the real program: the engineer's own
@@ -327,6 +368,19 @@ struct Shared {
     changed: Condvar,
     /// Wakes the memory thread: a task was queued, the project changed, or the window closed.
     work: Condvar,
+    /// The one-shot commands under way (`doctor`, `quickstart`, `upgrade`, a recall, the
+    /// version), each in a process group of its own, so [`Memory::close`] can end them.
+    children: Mutex<Children>,
+}
+
+/// [`Shared::children`]: the process groups of the one-shot commands under way, and whether
+/// the window closed, after which a command is ended as soon as it starts. Without it a
+/// command running as the app quits would outlive it: its group is its own, so the app's end
+/// does not reach it.
+#[derive(Debug, Default)]
+struct Children {
+    groups: std::collections::HashSet<u32>,
+    closed: bool,
 }
 
 /// Locked only to read a field, replace one whole, or change one with a single std call (a
@@ -380,11 +434,13 @@ impl Memory {
                 inner: Mutex::new(Inner::default()),
                 changed: Condvar::new(),
                 work: Condvar::new(),
+                children: Mutex::default(),
             }),
             doctor_timeout: DOCTOR_TIMEOUT,
             call_timeout: CALL_TIMEOUT,
             first_call_timeout: FIRST_CALL_TIMEOUT,
             restart_window: RESTART_WINDOW,
+            unread_limit: UNREAD_LIMIT,
             review_wait: REVIEW_MEMORY_WAIT,
             #[cfg(test)]
             isolation: None,
@@ -392,8 +448,9 @@ impl Memory {
     }
 
     /// What is known now. Never waits for a job. The first call starts the first check, so a
-    /// launch that never asks runs no `doctor`. Looks at the disk once when the state names
-    /// the program: a program removed since its check is [`State::Missing`] at once.
+    /// launch that never asks runs no `doctor`. Reads the configuration's backend each time,
+    /// and looks for the program on disk when the state names it: a program removed since its
+    /// check is [`State::Missing`] at once.
     pub(crate) fn status(&self) -> Status {
         let backend = self.detect_backend();
         let (path_to_check, state, setup) = {
@@ -477,7 +534,7 @@ impl Memory {
                     .to_owned(),
             ));
         }
-        if secret.chars().any(|c| c == '\0' || c == '\n' || c == '\r') {
+        if secret.chars().any(char::is_control) {
             return Err(Error::BadRequest(
                 "secret access key must not contain newlines or control characters".to_owned(),
             ));
@@ -582,6 +639,12 @@ impl Memory {
         inner.job = number;
         if is_check {
             inner.state = None;
+            // A start or call begun before this check stores nothing of what it finds, and
+            // its server stops (module docs, "The memory server"). One begun during it goes
+            // on: the check ends with what it learnt, and a server it would only start again
+            // is kept (`Calls::recheck`).
+            inner.calls.new_epoch();
+            self.shared.work.notify_all();
         } else {
             inner.setup = Some(Setup::Running);
         }
@@ -615,6 +678,7 @@ impl Memory {
         let mut inner = self.lock();
         // A set up is always the latest job when it ends (module docs, "Invariants"); its
         // `Running` is cleared only here.
+        let set_up = setup.is_some();
         if let Some(setup) = setup {
             inner.setup = Some(setup);
         }
@@ -624,12 +688,27 @@ impl Memory {
             }
             inner.state = Some(state);
             // The state the engineer sees is new, so the memory server's is too: what it found
-            // unusable is asked again, and a start or call begun before this check can neither
-            // store what it finds nor mark the server unusable (module docs, "The memory
-            // server"). Here, at the end, and not when the check starts: a server start that
-            // fails during the check would otherwise latch its finding over the new state.
-            inner.calls.reset();
+            // unusable is asked again. Here, at the end, and not only when the check starts:
+            // a server start that fails during the check would otherwise latch its finding
+            // over the new state. After a set up, an upgrade or a join, the server is another
+            // one: nothing begun before stores what it finds, and the running one stops.
+            if set_up {
+                inner.calls.reset();
+            } else {
+                inner.calls.recheck();
+            }
             self.shared.work.notify_all();
+        }
+        // A project opened while the set up ran was not checked ([`Memory::open_project`]),
+        // and the state above is the old directory's: check the one now open.
+        let moved = inner
+            .project
+            .as_ref()
+            .map_or_else(std::env::temp_dir, |project| project.root.clone())
+            != dir;
+        if set_up && moved && inner.job == number {
+            // Fails only when the process is out of threads, as in `open_project`.
+            drop(self.start(&mut inner, Job::Check));
         }
         #[cfg(test)]
         {
@@ -649,7 +728,7 @@ impl Memory {
                 };
             }
         };
-        let problem = match run(command, self.doctor_timeout) {
+        let problem = match run(command, self.doctor_timeout, &self.shared.children) {
             Outcome::Exited { code: Some(0), .. } => return State::Ready { path },
             // It exits 1 for every error, so only its message says why (module docs).
             Outcome::Exited { stderr, .. } if !stderr.is_empty() => Some(stderr),
@@ -675,30 +754,7 @@ impl Memory {
     fn quickstart(&self, path: &Path, at: &Place<'_>) -> Setup {
         // It writes the file `HIPPIUS_MEM_CONFIG` names (`resolve_target_path` in
         // `hippius-mem/src/join_bundle.rs` at db9261b), the one every later run reads.
-        let command = match self.command(path, at, &["quickstart", "--no-wire"]) {
-            Ok(command) => command,
-            Err(error) => return Setup::Failed { error },
-        };
-        match run(command, SETUP_TIMEOUT) {
-            Outcome::Exited {
-                code: Some(0),
-                stdout,
-                ..
-            } => Setup::Succeeded { output: stdout },
-            // Its message, such as "a config already exists", goes to standard error.
-            Outcome::Exited { stdout, stderr, .. } => Setup::Failed {
-                error: if stderr.is_empty() { stdout } else { stderr },
-            },
-            Outcome::TimedOut => Setup::Failed {
-                error: format!(
-                    "{PROGRAM} quickstart did not finish within {} s",
-                    SETUP_TIMEOUT.as_secs()
-                ),
-            },
-            Outcome::NotStarted(error) => Setup::Failed {
-                error: format!("cannot start {}: {error}", path.display()),
-            },
-        }
+        self.set_up(path, at, &["quickstart", "--no-wire"], None)
     }
 
     /// Runs `hippius-mem upgrade` with S3 secret piped via stdin (never argv).
@@ -723,39 +779,30 @@ impl Memory {
             args.push("--team");
             args.push(team);
         }
-        let command = match self.command(path, at, &args) {
-            Ok(command) => command,
-            Err(error) => return Setup::Failed { error },
-        };
-        let stdin_secret = format!("{}\n", req.secret_access_key.trim());
-        match run_with_stdin(command, Some(stdin_secret.as_bytes()), SETUP_TIMEOUT) {
-            Outcome::Exited {
-                code: Some(0),
-                stdout,
-                ..
-            } => Setup::Succeeded { output: stdout },
-            Outcome::Exited { stdout, stderr, .. } => Setup::Failed {
-                error: if stderr.is_empty() { stdout } else { stderr },
-            },
-            Outcome::TimedOut => Setup::Failed {
-                error: format!(
-                    "{PROGRAM} upgrade did not finish within {} s",
-                    SETUP_TIMEOUT.as_secs()
-                ),
-            },
-            Outcome::NotStarted(error) => Setup::Failed {
-                error: format!("cannot start {}: {error}", path.display()),
-            },
-        }
+        let secret = format!("{}\n", req.secret_access_key.trim());
+        self.set_up(path, at, &args, Some(secret.as_bytes()))
     }
 
     /// Runs `hippius-mem join --bundle -` with the bundle piped via stdin.
     fn run_join_bundle(&self, path: &Path, at: &Place<'_>, bundle: &str) -> Setup {
-        let command = match self.command(path, at, &["join", "--bundle", "-"]) {
+        self.set_up(
+            path,
+            at,
+            &["join", "--bundle", "-"],
+            Some(bundle.as_bytes()),
+        )
+    }
+
+    /// Runs set-up command `args` (its first word names it in a time-out) with the program at
+    /// `path`, giving it `input` on standard input: a secret never goes in its arguments,
+    /// which any process on the machine can read. Its message on failure, such as "a config
+    /// already exists", is the one it wrote to standard error, else to standard output.
+    fn set_up(&self, path: &Path, at: &Place<'_>, args: &[&str], input: Option<&[u8]>) -> Setup {
+        let command = match self.command(path, at, args) {
             Ok(command) => command,
             Err(error) => return Setup::Failed { error },
         };
-        match run_with_stdin(command, Some(bundle.as_bytes()), SETUP_TIMEOUT) {
+        match run_with_stdin(command, input, SETUP_TIMEOUT, &self.shared.children) {
             Outcome::Exited {
                 code: Some(0),
                 stdout,
@@ -766,7 +813,8 @@ impl Memory {
             },
             Outcome::TimedOut => Setup::Failed {
                 error: format!(
-                    "{PROGRAM} join did not finish within {} s",
+                    "{PROGRAM} {} did not finish within {} s",
+                    args.first().copied().unwrap_or_default(),
                     SETUP_TIMEOUT.as_secs()
                 ),
             },
@@ -969,9 +1017,16 @@ impl Memory {
     ///
     /// # Errors
     ///
-    /// As [`Memory::recall_file`].
-    pub(crate) fn refresh(&self) -> Result<Reply<Refreshed>> {
-        self.ask(Task::Refresh, |calls| calls.refreshed.take())
+    /// As [`Memory::recall_file`]. `again` as for [`Memory::remember`].
+    pub(crate) fn refresh(&self, again: bool) -> Result<Reply<Refreshed>> {
+        let limit = self.unread_limit;
+        self.ask_once(Task::Refresh, again, |calls| {
+            calls
+                .refreshed
+                .take()
+                .filter(|(ended, _)| again || ended.elapsed() <= limit)
+                .map(|(_, answer)| answer)
+        })
     }
 
     /// Writes `job` to team memory: the first call queues it, each call after with the same job
@@ -979,19 +1034,54 @@ impl Memory {
     /// text writes again. The note `job` names is marked with the memory's id on the memory
     /// thread as soon as hippius-mem answers, so a page that stops asking loses nothing.
     ///
+    /// `again` is a page still waiting for the job it asked for (`ui/memory.js`, `pollMemory`):
+    /// it is answered with the ending however long it was kept ([`UNREAD_LIMIT`] holds for a
+    /// new click only), and never queues the job again, so a window hidden while it ran does not
+    /// write it twice. With the ending gone (a project switch, or [`REMEMBERED_CAP`] newer
+    /// ones), it fails saying so.
+    ///
     /// # Errors
     ///
     /// As [`Memory::recall_file`], and [`Error::MemoryBusy`] when the queue is full of writes
     /// and refreshes, which it never drops.
-    pub(crate) fn remember(&self, job: RememberJob) -> Result<Reply<Remembered>> {
+    pub(crate) fn remember(&self, job: RememberJob, again: bool) -> Result<Reply<Remembered>> {
         let key = job.clone();
-        self.ask(Task::Remember(job), |calls| {
+        let limit = self.unread_limit;
+        self.ask_once(Task::Remember(job), again, |calls| {
             let removed = calls.remembered.remove(&key);
             if removed.is_some() {
                 calls.remembered_order.retain(|k| k != &key);
             }
             removed
+                .filter(|(ended, _)| again || ended.elapsed() <= limit)
+                .map(|(_, answer)| answer)
         })
+    }
+
+    /// [`Memory::ask`] for a task that writes: `again`, a page still waiting for it, finds it
+    /// running or queued, or reads how it ended, and never queues it ([`Memory::remember`]).
+    fn ask_once<T>(
+        &self,
+        task: Task,
+        again: bool,
+        answered: impl FnOnce(&mut Calls) -> Option<Answer<T>>,
+    ) -> Result<Reply<T>> {
+        if again {
+            let mut inner = self.lock();
+            let calls = &mut inner.calls;
+            if calls.running.as_ref() != Some(&task) && !calls.queue.contains(&task) {
+                // No ending kept: the server could not be asked (a handshake found it unusable,
+                // and its queue was let go of), which its health says, else the ending is lost.
+                return Ok(match answered(calls) {
+                    Some(Ok(found)) => Reply::Ready(found),
+                    Some(Err(error)) => Reply::Failed { error },
+                    None => calls.health.reply().unwrap_or_else(|| Reply::Failed {
+                        error: LOST_ENDING.to_owned(),
+                    }),
+                });
+            }
+        }
+        self.ask(task, answered)
     }
 
     /// The memories a review checks the work against, recalled for `queries`: the run's prompt
@@ -1008,9 +1098,13 @@ impl Memory {
     /// # Errors
     ///
     /// Why no memory was read, for the review's notice: hippius-mem is not ready or cannot be
-    /// asked, a call failed, the project changed, the queue is full, or the wait ran out.
+    /// asked, a call failed, the project changed, the queue is full, or the wait ran out. Or
+    /// the review is in a repository other than the open project's, at `root`: memory follows
+    /// the open project, and a review kept running in the background, or one Autopilot runs in
+    /// a repository not open, would otherwise cite another repository's notes.
     pub(crate) fn recall_review(
         &self,
+        root: &Path,
         queries: Vec<String>,
     ) -> std::result::Result<Vec<MemoryNote>, String> {
         if let Some(why) = not_ready(self.checked_state().as_ref()) {
@@ -1020,6 +1114,7 @@ impl Memory {
             return Ok(Vec::new());
         }
         let (reply, answer) = mpsc::sync_channel(1);
+        let id;
         {
             let mut inner = self.lock();
             if let Some(why) = inner.calls.health.problem() {
@@ -1029,9 +1124,13 @@ impl Memory {
             if inner.calls.closed {
                 return Err(WINDOW_CLOSED.to_owned());
             }
+            if inner.project.as_ref().is_none_or(|open| open.root != root) {
+                return Err(NOT_THE_OPEN_PROJECT.to_owned());
+            }
             inner.calls.reviews += 1;
+            id = inner.calls.reviews;
             let task = ReviewRecall {
-                id: inner.calls.reviews,
+                id,
                 queries: queries.into_iter().map(cut).collect(),
                 reply,
             };
@@ -1040,10 +1139,19 @@ impl Memory {
         }
         match answer.recv_timeout(self.review_wait) {
             Ok(found) => found,
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(format!(
-                "{PROGRAM} was slow to answer (over {})",
-                duration_words(self.review_wait)
-            )),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // No one will read its answer: a review still queued leaves the queue, so it
+                // neither runs ahead of the page's clicks nor fills the queue that a Save
+                // needs room in. One already running finishes, its answer dropped.
+                self.lock()
+                    .calls
+                    .queue
+                    .retain(|task| !matches!(task, Task::Review(review) if review.id == id));
+                Err(format!(
+                    "{PROGRAM} was slow to answer (over {})",
+                    duration_words(self.review_wait)
+                ))
+            }
             // Dropped from the queue before it ran: the server cannot be asked, another
             // project opened, or the window closed.
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(self.stopped_why()),
@@ -1051,18 +1159,28 @@ impl Memory {
     }
 
     /// Recalls strong team memories for an explicit repository name (e.g. during Hub priority
-    /// triage or pre-flight evaluation, even when no workspace project is open). Uses
-    /// `hippius-mem recall` via the same configured `HIPPIUS_MEM_CONFIG`, bounded to `CALL_TIMEOUT`.
-    /// When `req.wait_for_check` is true (background Hub sync threads), waits for the initial
-    /// `doctor` check rather than returning empty on cold start.
-    pub(crate) fn recall_for_hub_repo(&self, req: &HubRecallRequest<'_>) -> Vec<HubMemoryHit> {
+    /// triage or pre-flight evaluation, even when no workspace project is open). Uses the CLI's
+    /// `hippius-mem recall`, bounded to `CALL_TIMEOUT`: a client of a `hippius-mem serve`
+    /// daemon, which Postil does not start (its own server speaks over stdio, to the open
+    /// project). When `req.wait_for_check` is true (background Hub sync threads), waits for the
+    /// initial `doctor` check rather than answering on a cold start.
+    ///
+    /// # Errors
+    ///
+    /// Why no recall was made: memory is not ready, the query is empty, or the CLI failed (no
+    /// daemon runs, say) or took too long. The caller then counts the item unchecked, so it is
+    /// asked again, rather than as checked with nothing found.
+    pub(crate) fn recall_for_hub_repo(
+        &self,
+        req: &HubRecallRequest<'_>,
+    ) -> std::result::Result<Vec<HubMemoryHit>, String> {
         let state = if req.wait_for_check {
             self.checked_state()
         } else {
             self.status().state
         };
         let Some(State::Ready { path }) = state else {
-            return Vec::new();
+            return Err(format!("{PROGRAM} is not ready"));
         };
         let search_path = self.agents.wait();
         let at = Place {
@@ -1071,7 +1189,7 @@ impl Memory {
         };
         let cut_query = cut(req.query.to_owned());
         if cut_query.trim().is_empty() {
-            return Vec::new();
+            return Err("nothing to recall by".to_owned());
         }
         let k_str = req.limit.clamp(1, 10).to_string();
         let mut args: Vec<&str> = vec!["recall", "--k", &k_str];
@@ -1087,16 +1205,30 @@ impl Memory {
         // `-` are never parsed as CLI flags by `hippius-mem`.
         args.push("--");
         args.push(&cut_query);
-        let Ok(command) = self.command(&path, &at, &args) else {
-            return Vec::new();
-        };
-        match run(command, self.call_timeout) {
+        let command = self.command(&path, &at, &args)?;
+        match run(command, self.call_timeout, &self.shared.children) {
             Outcome::Exited {
                 code: Some(0),
                 stdout,
                 ..
-            } => parse_cli_recall(&stdout),
-            _ => Vec::new(),
+            } => Ok(parse_cli_recall(&stdout)),
+            Outcome::Exited { code, stderr, .. } => {
+                let how = code.map_or_else(|| "a signal".to_owned(), |code| format!("{code}"));
+                // Its last line says why ("no daemon", a locked vault); the rest is its log.
+                Err(
+                    match stderr.lines().rev().find(|line| !line.trim().is_empty()) {
+                        Some(why) => {
+                            format!("`{PROGRAM} recall` exited with {how}: {}", why.trim())
+                        }
+                        None => format!("`{PROGRAM} recall` exited with {how}"),
+                    },
+                )
+            }
+            Outcome::TimedOut => Err(format!(
+                "`{PROGRAM} recall` did not answer within {} s",
+                self.call_timeout.as_secs()
+            )),
+            Outcome::NotStarted(error) => Err(format!("cannot start {}: {error}", path.display())),
         }
     }
 
@@ -1108,6 +1240,18 @@ impl Memory {
         inner.calls.queue.clear();
         inner.calls.kill_server();
         self.shared.work.notify_all();
+        drop(inner);
+        let mut children = self
+            .shared
+            .children
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        children.closed = true;
+        // Killed with the lock held: a command leaves the set, under it, before it is waited
+        // for ([`run_with_stdin`]), so each id here is a child not yet reaped and not reused.
+        for group in std::mem::take(&mut children.groups) {
+            agents::kill_group(group);
+        }
     }
 
     /// The answer `answered` finds, else what stops the call, else `task` queued and
@@ -1248,7 +1392,7 @@ impl Memory {
                     if answer.is_ok() {
                         calls.clear_caches();
                     }
-                    calls.refreshed = Some(answer);
+                    calls.refreshed = Some((Instant::now(), answer));
                 });
             }
             Task::Remember(job) => self.run_remember(server, next, job),
@@ -1430,7 +1574,10 @@ impl Memory {
         let mut restarted = false;
         loop {
             let (stderr, during_call) = match self.attempt(server, next, &mut call) {
-                Ok(found) => return Done::Found(found),
+                Ok(found) => {
+                    self.lock().calls.cold_timeouts = 0;
+                    return Done::Found(found);
+                }
                 Err(Failure::Done(done)) => return done,
                 Err(Failure::TimedOut(limit)) => {
                     self.stop(server.take());
@@ -1439,11 +1586,29 @@ impl Memory {
                         duration_words(limit)
                     ));
                 }
+                Err(Failure::CallTimedOut(limit, fresh)) => {
+                    self.stop(server.take());
+                    // Stopped mid-call, a save may have been written: saying so, whatever else
+                    // is said, keeps the engineer from saving it a second time.
+                    let written = if resend == Resend::Never {
+                        "; the save may have been written, so check the Memory tab before saving \
+                         again"
+                    } else {
+                        ""
+                    };
+                    if fresh && let Some(halted) = self.timed_out_cold(next.epoch) {
+                        return Done::Failed(format!("{halted}{written}"));
+                    }
+                    return Done::Failed(format!(
+                        "{PROGRAM} did not answer within {}{written}",
+                        duration_words(limit)
+                    ));
+                }
                 Err(Failure::Exited(stderr)) => (stderr, false),
                 Err(Failure::CallExited(stderr)) => (stderr, true),
             };
             self.stop(server.take());
-            let death = self.died(next.epoch, &stderr);
+            let death = self.died(next.epoch, "exited", &stderr);
             if during_call && resend == Resend::Never {
                 return Done::Failed(format!(
                     "{PROGRAM} exited during the save: it may have been written; check the \
@@ -1467,13 +1632,17 @@ impl Memory {
         next: &Next,
         call: &mut impl FnMut(&mut Server, Instant) -> std::result::Result<T, CallError>,
     ) -> std::result::Result<T, Failure<T>> {
-        let limit = match server {
-            Some(_) => self.call_timeout,
-            None => self.first_call_timeout,
+        let fresh = server.is_none();
+        let limit = if fresh {
+            self.first_call_timeout
+        } else {
+            self.call_timeout
         };
         let deadline = Instant::now() + limit;
         let failure = |error| match error {
-            CallError::Exited { stderr } => Failure::Exited(stderr),
+            // Exited before the request reached it, while idle: a death before the call, which
+            // a save survives too, sent once more to a new server.
+            CallError::Exited { stderr } | CallError::NotSent { stderr } => Failure::Exited(stderr),
             CallError::TimedOut => Failure::TimedOut(limit),
             CallError::Refused(message) | CallError::Unreadable(message) => {
                 Failure::Done(Done::Failed(message))
@@ -1484,13 +1653,32 @@ impl Memory {
             let running = server.insert(running);
             if let Err(error) = self.handshake(running, next, deadline) {
                 self.stop(server.take());
-                return Err(error.map_or(Failure::Done(Done::Unusable), failure));
+                return Err(match error {
+                    None => Failure::Done(Done::Unusable),
+                    Some(error @ (CallError::Exited { .. } | CallError::NotSent { .. })) => {
+                        failure(error)
+                    }
+                    // A handshake that hangs: the second in a row halts the server.
+                    Some(CallError::TimedOut) => match self.timed_out_cold(next.epoch) {
+                        None => failure(CallError::TimedOut),
+                        Some(halted) => Failure::Done(Done::Failed(halted)),
+                    },
+                    // A server that refuses its handshake counts as one that died, so the second
+                    // within the window halts it, rather than every task starting one more.
+                    Some(error) => match self.died(next.epoch, "failed to start", "") {
+                        Death::Restart => failure(error),
+                        Death::Halted(halted) => Failure::Done(Done::Failed(halted)),
+                        Death::Stopped => Failure::Done(Done::Unusable),
+                    },
+                });
             }
         }
         let running = server.as_mut().expect("a server was started above");
         call(&mut running.server, deadline).map_err(|error| match error {
-            // Told apart from an exit before the call: the request may have reached the server.
+            // Told apart from an exit or a timeout before the call: the request may have
+            // reached the server.
             CallError::Exited { stderr } => Failure::CallExited(stderr),
+            CallError::TimedOut => Failure::CallTimedOut(limit, fresh),
             other => failure(other),
         })
     }
@@ -1552,9 +1740,9 @@ impl Memory {
     ) -> std::result::Result<(), Option<CallError>> {
         match running.server.handshake(deadline) {
             Ok(()) => Ok(()),
-            Err(StartError::Failed(CallError::Exited { stderr }))
-                if stderr.contains(NO_CONFIGURATION) =>
-            {
+            Err(StartError::Failed(
+                CallError::Exited { stderr } | CallError::NotSent { stderr },
+            )) if stderr.contains(NO_CONFIGURATION) => {
                 self.unusable(next, Health::Unconfigured(stderr));
                 Err(None)
             }
@@ -1584,7 +1772,7 @@ impl Memory {
             code: Some(0),
             stdout,
             ..
-        } = run(command, VERSION_TIMEOUT)
+        } = run(command, VERSION_TIMEOUT, &self.shared.children)
         else {
             return None;
         };
@@ -1604,7 +1792,7 @@ impl Memory {
 
     /// What the server's exit means: it was stopped (another project, the window closing), or
     /// it died, once or twice within the window (module docs).
-    fn died(&self, epoch: u64, stderr: &str) -> Death {
+    fn died(&self, epoch: u64, how: &str, stderr: &str) -> Death {
         let mut inner = self.lock();
         let calls = &mut inner.calls;
         if calls.closed || calls.epoch != epoch {
@@ -1619,7 +1807,7 @@ impl Memory {
             return Death::Restart;
         }
         let error = format!(
-            "{PROGRAM} exited twice within {}, and is not started again until Rescan in \
+            "{PROGRAM} {how} twice within {}, and is not started again until Rescan in \
              Settings{}",
             duration_words(self.restart_window),
             last_words(stderr)
@@ -1627,6 +1815,28 @@ impl Memory {
         calls.health = Health::Halted(error.clone());
         calls.queue.clear();
         Death::Halted(error)
+    }
+
+    /// Counts a server that ran out of [`FIRST_CALL_TIMEOUT`] at its handshake or first call
+    /// (module docs): the second in a row halts it until a new check, and is the error to give.
+    fn timed_out_cold(&self, epoch: u64) -> Option<String> {
+        let mut inner = self.lock();
+        let calls = &mut inner.calls;
+        if calls.closed || calls.epoch != epoch {
+            return None;
+        }
+        calls.cold_timeouts += 1;
+        if calls.cold_timeouts < 2 {
+            return None;
+        }
+        let error = format!(
+            "{PROGRAM} did not answer within {} twice in a row on starting, and is not started \
+             again until Rescan in Settings",
+            duration_words(self.first_call_timeout)
+        );
+        calls.health = Health::Halted(error.clone());
+        calls.queue.clear();
+        Some(error)
     }
 
     /// Stores what a task found, unless the project changed while it ran.
@@ -1852,6 +2062,8 @@ pub(crate) enum Reply<T> {
     },
 }
 
+/// Why the memory server cannot be asked, for the page to say what to do:
+/// `Missing` when it is not installed on PATH, `Unconfigured` when it is but is not set up.
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum UnavailableReason {
@@ -1936,16 +2148,20 @@ struct Calls {
     recalls_order: VecDeque<String>,
     details: HashMap<MemoryId, Answer<Detail>>,
     details_order: VecDeque<MemoryId>,
-    /// The last refresh's ending, until read.
-    refreshed: Option<Answer<Refreshed>>,
-    /// Each remember's ending, until read once ([`Memory::remember`]).
-    remembered: HashMap<RememberJob, Answer<Remembered>>,
+    /// The last refresh's ending and when it ended, until read, or until [`UNREAD_LIMIT`]
+    /// passed.
+    refreshed: Option<(Instant, Answer<Refreshed>)>,
+    /// Each remember's ending and when it ended, until read once ([`Memory::remember`]), or
+    /// until [`UNREAD_LIMIT`] passed.
+    remembered: HashMap<RememberJob, (Instant, Answer<Remembered>)>,
     remembered_order: VecDeque<RememberJob>,
     /// Counts the reviews' recalls asked, to tell each apart ([`ReviewRecall::id`]).
     reviews: u64,
     health: Health,
     /// When the server last exited on its own (module docs).
     last_death: Option<Instant>,
+    /// Servers in a row that ran out of [`FIRST_CALL_TIMEOUT`] on starting (module docs).
+    cold_timeouts: u32,
     /// The running server's pid, while the memory thread has not reaped it.
     server: Option<u32>,
 }
@@ -1986,7 +2202,7 @@ impl Calls {
 
     fn insert_remembered(&mut self, key: RememberJob, answer: Answer<Remembered>) {
         if !self.remembered.contains_key(&key) {
-            while self.remembered.len() >= 64 {
+            while self.remembered.len() >= REMEMBERED_CAP {
                 let Some(oldest) = self.remembered_order.pop_front() else {
                     break;
                 };
@@ -1994,15 +2210,27 @@ impl Calls {
             }
             self.remembered_order.push_back(key.clone());
         }
-        self.remembered.insert(key, answer);
+        self.remembered.insert(key, (Instant::now(), answer));
     }
 
     /// Forgets what made the server unusable, and the answers kept: a new check. Starts a new
     /// epoch, so nothing begun before it stores an answer or a health, and its server stops.
     fn reset(&mut self) {
+        self.new_epoch();
+        self.recheck();
+    }
+
+    /// Nothing begun before now stores an answer or a health, and the server stops.
+    fn new_epoch(&mut self) {
         self.epoch += 1;
+    }
+
+    /// Forgets what made the server unusable, and the answers kept, leaving the server and
+    /// what it is doing alone.
+    fn recheck(&mut self) {
         self.health = Health::Usable;
         self.last_death = None;
+        self.cold_timeouts = 0;
         self.clear_caches();
     }
 
@@ -2174,8 +2402,11 @@ enum Failure<T> {
     Exited(String),
     /// The server's output ended during the call, which it may have run; as `Exited`.
     CallExited(String),
-    /// No answer came within this limit.
+    /// No answer came within this limit, before the call was sent (at the start or handshake).
     TimedOut(Duration),
+    /// No answer came within this limit to the call, which the server may have run; and
+    /// whether the server started for it.
+    CallTimedOut(Duration, bool),
     Done(Done<T>),
 }
 
@@ -2417,13 +2648,6 @@ enum Outcome {
     NotStarted(io::Error),
 }
 
-/// Runs `command` with standard input closed, so it can never wait for an answer, reading its
-/// output as it runs, for at most `timeout`.
-///
-/// It runs in its own process group. Once its output is closed, or at the timeout, the group
-/// is killed ([`agents::kill_group`]) before the program is reaped, so its pid, and with it
-/// the group id, cannot have been reused, and nothing it left running stays. A program that
-/// exited is a zombie by then, which the kill does not change, so its exit code is kept.
 /// Request parameters for [`Memory::recall_for_hub_repo`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct HubRecallRequest<'a> {
@@ -2618,11 +2842,24 @@ fn parse_cli_recall(stdout: &str) -> Vec<HubMemoryHit> {
     hits
 }
 
-fn run(command: Command, timeout: Duration) -> Outcome {
-    run_with_stdin(command, None, timeout)
+fn run(command: Command, timeout: Duration, children: &Mutex<Children>) -> Outcome {
+    run_with_stdin(command, None, timeout, children)
 }
 
-fn run_with_stdin(mut command: Command, input: Option<&[u8]>, timeout: Duration) -> Outcome {
+/// Runs `command`, reading its output as it runs, for at most `timeout`. Its standard input
+/// is `input`, written whole and then closed, or closed at once when there is none, so it can
+/// never wait for an answer.
+///
+/// It runs in its own process group. Once its output is closed, or at the timeout, the group
+/// is killed ([`agents::kill_group`]) before the program is reaped, so its pid, and with it
+/// the group id, cannot have been reused, and nothing it left running stays. A program that
+/// exited is a zombie by then, which the kill does not change, so its exit code is kept.
+fn run_with_stdin(
+    mut command: Command,
+    input: Option<&[u8]>,
+    timeout: Duration,
+    children: &Mutex<Children>,
+) -> Outcome {
     let spawned = command
         .process_group(0)
         .stdin(if input.is_some() {
@@ -2637,6 +2874,17 @@ fn run_with_stdin(mut command: Command, input: Option<&[u8]>, timeout: Duration)
         Ok(child) => child,
         Err(error) => return Outcome::NotStarted(error),
     };
+    {
+        let mut children = children.lock().unwrap_or_else(PoisonError::into_inner);
+        if children.closed {
+            // The window closed while this started: it ends now. Killed, it closes its output
+            // at once, and reads as exited by a signal (no `code`), which no caller takes for
+            // an answer.
+            agents::kill_group(child.id());
+        } else {
+            children.groups.insert(child.id());
+        }
+    }
     if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
         let owned = bytes.to_vec();
         drop(
@@ -2656,6 +2904,13 @@ fn run_with_stdin(mut command: Command, input: Option<&[u8]>, timeout: Duration)
     agents::kill_group(child.id());
     // Fails when the group's kill already took it, or it had exited: both fine.
     drop(child.kill());
+    // Out of the set before the wait reaps it: once reaped its id may be reused, and the
+    // window's close must not signal whoever has it then ([`Memory::close`]).
+    children
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .groups
+        .remove(&child.id());
     let code = child.wait().ok().and_then(|status| status.code());
     match (stdout, stderr) {
         (Some(stdout), Some(stderr)) => Outcome::Exited {
@@ -2750,6 +3005,12 @@ impl Memory {
     /// Replaces how long the first call on a new server may take.
     pub(crate) fn with_first_call_timeout(mut self, timeout: Duration) -> Self {
         self.first_call_timeout = timeout;
+        self
+    }
+
+    /// Replaces how long a refresh's or a save's ending is kept unread.
+    pub(crate) fn with_unread_limit(mut self, limit: Duration) -> Self {
+        self.unread_limit = limit;
         self
     }
 
@@ -3007,6 +3268,28 @@ endpoint = "https://s3.hippius.com"
 
     /// Two reviews of the same work each wait on their own answer, so each is queued; a full
     /// queue drops a page's recall to make room, never a review's.
+    #[test]
+    fn the_kept_save_endings_stop_at_their_cap_oldest_first() {
+        let job = |n: usize| RememberJob {
+            note: None,
+            note_type: NoteType::Decision,
+            summary: format!("s{n}"),
+            body: String::new(),
+            repo: "global".to_owned(),
+            force: false,
+        };
+        let mut calls = Calls::default();
+        for n in 0..=REMEMBERED_CAP {
+            calls.insert_remembered(job(n), Err(String::new()));
+        }
+        // Kept again under the same key, an ending is not counted twice.
+        calls.insert_remembered(job(REMEMBERED_CAP), Err("again".to_owned()));
+        assert_eq!(calls.remembered.len(), REMEMBERED_CAP);
+        assert_eq!(calls.remembered_order.len(), REMEMBERED_CAP);
+        assert!(!calls.remembered.contains_key(&job(0)));
+        assert!(calls.remembered.contains_key(&job(1)));
+    }
+
     #[test]
     fn every_review_s_recall_is_queued_and_never_dropped() {
         let review = |id| {

@@ -1400,6 +1400,16 @@ body.welcome-mode > .hub {
   overflow-wrap: anywhere;
 }
 
+.welcome-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.welcome-error-actions:empty {
+  display: none;
+}
+
 .welcome-heading {
   margin: 24px 0 0;
 }
@@ -8627,29 +8637,11 @@ body.resizing .hub-divider.active::after {
   gap: 8px;
 }
 
-.pr-review-body {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
 .pr-verdict-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-}
-
-.pr-review-footer {
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.pr-review-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
 }
 
 /* ---- The Hub's repositories as a sidebar ------------------------------------------------ */

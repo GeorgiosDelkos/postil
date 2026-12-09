@@ -2,10 +2,11 @@
 // pane left of the code, with pan, zoom, search, the keyboard, and the dialog a node opens
 // (docs/review-assist.md, "What the engineer sees"). ui/diagram.js has the rules.
 //
-// The layout library, dagre (ui/vendor/dagre.LICENSE), is loaded by a script element the first
-// time the map opens, so a window that never opens it never loads it. Every label, summary and
-// detail is an agent's text: it is set as text, and the detail through the Markdown subset
-// (dialog-parts.js, `fillMarkdown`), never as HTML.
+// The layout library, dagre (ui/vendor/dagre.LICENSE), is loaded by one script element the first
+// time the map opens or a Markdown flowchart is drawn (mermaid.js, `loadDagre`), so a window that
+// does neither never loads it. Every label, summary and detail is an agent's text: it is set
+// as text, and the detail through the Markdown subset (dialog-parts.js, `fillMarkdown`), never
+// as HTML.
 
 import { fillMarkdown } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
@@ -14,6 +15,7 @@ import {
   arrowTarget,
   breadcrumb,
   centreOn,
+  cutAt,
   checkFlowQuestion,
   childDiagram,
   clampTransform,
@@ -32,15 +34,13 @@ import {
   wrapLines,
   zoomAt,
 } from "./diagram.js";
-import { actOnSecondClick, backButton, closeButton, el } from "./dom.js";
+import { actOnSecondClick, backButton, closeButton, el, isComposing, keepFocus } from "./dom.js";
+import { loadDagre } from "./mermaid.js";
 import { parsePatch } from "./patch.js";
 import { isLive } from "./run.js";
 import { formatSlot } from "./settings.js";
 
 const SVG = "http://www.w3.org/2000/svg";
-
-// The served path of the layout library (src/site.rs, `PAGE`).
-const DAGRE_SRC = "vendor/dagre.min.js";
 
 // A click's pan to a node, in ms: as the side panes move (docs/design.md, "Motion").
 const GLIDE_MS = 160;
@@ -135,6 +135,9 @@ export function diagramView({
     // diff touches there (diagram.js, `touched`). `analysis` above stays the checkout's, which
     // the code's stripes and chips show, and which the code pane's lines are compared with.
     change: null,
+    // The kind and diagram open when the change map was entered, `{ kind, diagramId }`,
+    // restored on leaving it.
+    beforeChange: null,
   };
   // Every change map asked for is numbered, and a reply to an older one, or to one left since,
   // is dropped.
@@ -189,6 +192,7 @@ export function diagramView({
     syncRings();
   });
   searchInput.addEventListener("keydown", (event) => {
+    if (isComposing(event)) return;
     if (event.key === "Enter") {
       event.preventDefault();
       const diagram = drawn?.diagram ?? current();
@@ -196,7 +200,8 @@ export function diagramView({
       const [first] = searchNodes(diagram, view.search);
       if (first) select(first, { show: false });
     } else if (event.key === "Escape" && searchInput.value) {
-      // Clears the search; an empty search lets Escape act on the page as elsewhere.
+      // Clears the search. An empty search lets Escape reach the page, which closes what is
+      // open over the code but, from a text box, never stops the run (run.js, `escapeAction`).
       event.stopPropagation();
       searchInput.value = "";
       view.search = "";
@@ -251,19 +256,10 @@ export function diagramView({
     }
     if (loading) return loading;
     view.dagre = "loading";
-    loading = new Promise((resolve) => {
-      const script = document.createElement("script");
-      script.src = DAGRE_SRC;
-      const done = () => {
-        view.dagre = window.dagre ? "ready" : "failed";
-        if (!window.dagre) script.remove();
-        loading = null;
-        resolve();
-        render();
-      };
-      script.addEventListener("load", done);
-      script.addEventListener("error", done);
-      document.head.append(script);
+    loading = loadDagre().then((dagre) => {
+      view.dagre = dagre ? "ready" : "failed";
+      loading = null;
+      render();
     });
     render();
     return loading;
@@ -481,7 +477,9 @@ export function diagramView({
         meta.append(el("span", "map-dropped", " · some left out"));
       }
     }
-    header.replaceChildren(...first, crumbs, meta);
+    // Drawn again on every render (a refresh on the window's focus, a check): the button the
+    // keyboard was on keeps the focus.
+    keepFocus(header, () => header.replaceChildren(...first, crumbs, meta), { byLook: true });
   }
 
   // Whether the analysis can be added to: there is none yet, or one that reads.
@@ -610,11 +608,14 @@ export function diagramView({
       renderFlows();
       return;
     }
-    const request = { kind: "flow", question: flowInput.value.trim() };
-    if (view.flowOf) request.of = view.flowOf.of;
+    const sent = flowInput.value;
+    const from = view.flowOf;
+    const request = { kind: "flow", question: sent.trim() };
+    if (from) request.of = from.of;
     if (!(await startRun("api/analysis", request))) return;
-    flowInput.value = "";
-    view.flowOf = null;
+    // What was typed, or the start chosen, while it was asked is the next trace's.
+    if (flowInput.value === sent) flowInput.value = "";
+    if (view.flowOf === from) view.flowOf = null;
     renderFlows();
   });
   flowInput.addEventListener("input", () => {
@@ -736,7 +737,7 @@ export function diagramView({
     // A glide under way pans the drawn diagram, which this card replaces.
     stopGlide();
     drawn = null;
-    body.replaceChildren(card);
+    keepFocus(body, () => body.replaceChildren(card), { byLook: true });
   }
 
   // The analysis file cannot be used: the server's reason, and Start over, which moves the
@@ -867,7 +868,24 @@ export function diagramView({
   // Starts an analysis run as `request` asks at `route`, and resolves to whether it started.
   // An Update with nothing to send on another history starts none: it moved `checked` (src/
   // run.rs, `Runner::analyze`), and the analysis is read again.
+  // One start at a time: a double click, or Enter twice in the Trace box, sends one, not a
+  // second the process would refuse with a confusing error. A failure is said, never left
+  // as an unhandled rejection.
+  let starting = false;
   async function startRun(route, request) {
+    if (starting) return false;
+    starting = true;
+    try {
+      return await sendStart(route, request);
+    } catch (error) {
+      onError(String(error?.message ?? error));
+      return false;
+    } finally {
+      starting = false;
+    }
+  }
+
+  async function sendStart(route, request) {
     const response = await fetch(route, { method: "POST", body: JSON.stringify(request) });
     if (!response.ok) {
       onError(await response.text());
@@ -1002,6 +1020,9 @@ export function diagramView({
     const asked = ++changeAsked;
     // A glide under way pans the diagram this replaces.
     stopGlide();
+    // The repository's diagram open before, which leaving the change map goes back to: the
+    // change map draws Architecture only, and choosing among them moves `view.diagramId`.
+    if (!view.change) view.beforeChange = { kind: view.kind, diagramId: view.diagramId };
     view.change = {
       status: "loading",
       from,
@@ -1048,6 +1069,11 @@ export function diagramView({
     if (!view.change) return false;
     view.change = null;
     changeAsked += 1;
+    if (view.beforeChange) {
+      ({ kind: view.kind, diagramId: view.diagramId } = view.beforeChange);
+      view.beforeChange = null;
+      view.selected = null;
+    }
     return true;
   }
 
@@ -1090,6 +1116,12 @@ export function diagramView({
     if (drawn && drawn.diagram === diagram && drawn.change === view.change) {
       const placed = checkoutDiagram(diagram);
       view.codeNode = view.code && nodeAtLine(placed, view.code.path, view.code.line);
+      // The diagram opened again lets its selection go (`openDiagram`): the cards say so.
+      for (const [each, card] of drawn.cards) {
+        card.classList.toggle("selected", each === view.selected);
+      }
+      syncFocus();
+      syncTabStop();
       syncRings();
       centrePending();
       return;
@@ -1178,7 +1210,18 @@ export function diagramView({
     view.codeNode = view.code && nodeAtLine(placed, view.code.path, view.code.line);
     syncRings();
     syncFocus();
+    syncTabStop();
     centrePending();
+  }
+
+  // One card is Tab's stop, the selected one else the first: a map of hundreds of nodes is one
+  // stop on the way through the page, and the arrow keys move among its cards.
+  function syncTabStop() {
+    if (!drawn) return;
+    const stop = drawn.cards.has(view.selected) ? view.selected : drawn.cards.keys().next().value;
+    for (const [each, card] of drawn.cards) {
+      card.setAttribute("tabindex", each === stop ? "0" : "-1");
+    }
   }
 
   // Quiet floating legend in the bottom-left corner showing only the kinds present here.
@@ -1303,7 +1346,7 @@ export function diagramView({
     const pillW = Math.min(box.width - 20, Math.max(52, labelText.length * 6.5 + 26));
     const head = svgEl("g", "map-group-head", {
       role: "button",
-      tabindex: "0",
+      tabindex: "-1",
       "data-node-id": box.id,
       "aria-label": `${box.node.label}, boundary${mark ? `, ${mark}` : ""}`,
     });
@@ -1446,7 +1489,7 @@ export function diagramView({
     const card = svgEl("g", `map-node kind-${node.kind} ${state}`, {
       transform: `translate(${box.x} ${box.y})`,
       role: "button",
-      tabindex: "0",
+      tabindex: "-1",
       "data-node-id": node.id,
     });
     const named = step ? `Step ${step}, ${node.label}` : node.label;
@@ -1527,7 +1570,7 @@ export function diagramView({
   }
 
   function shorten(text, length) {
-    return text.length > length ? `${text.slice(0, length - 1)}…` : text;
+    return text.length > length ? `${cutAt(text, length - 1)}…` : text;
   }
 
   // Rings the nodes the search matches and the node of the code pane's line.
@@ -1719,17 +1762,20 @@ export function diagramView({
     pinched = event.scale;
   });
 
-  // A drag on the background pans; one that starts on a card or zoom control leaves the click to it.
+  // A drag on the background pans; one that starts on a card or zoom control leaves the click to
+  // it.
   let panning = null;
   body.addEventListener("pointerdown", (event) => {
     if (!drawn || event.button !== 0 || event.target.closest("[data-node-id], .map-zoom")) return;
     stopGlide();
     body.setPointerCapture(event.pointerId);
-    panning = { x: event.clientX, y: event.clientY, from: transform() };
+    panning = { x: event.clientX, y: event.clientY, from: transform(), id: drawn.diagram.id };
     body.classList.add("panning");
   });
   body.addEventListener("pointermove", (event) => {
-    if (!panning) return;
+    // A redraw while the button is down (a run ended) may have put a card, or another
+    // diagram, in its place: the drag pans only the diagram it started on.
+    if (!panning || drawn?.diagram.id !== panning.id) return;
     const { from } = panning;
     setTransform({
       ...from,
@@ -1767,6 +1813,7 @@ export function diagramView({
     view.selected = id;
     for (const [each, card] of drawn.cards) card.classList.toggle("selected", each === id);
     syncFocus();
+    syncTabStop();
     const box = drawn.positioned.byId.get(id);
     glideTo(centreOn(box, viewport(), transform()));
     drawn.cards.get(id)?.focus({ preventScroll: true });
@@ -1796,7 +1843,8 @@ export function diagramView({
     if (card) select(card.dataset.nodeId, { show: true });
   });
 
-  // Hovering a node or edge softly highlights its connected flow so dense diagrams stay easy to read.
+  // Hovering a node or edge softly highlights its connected flow so dense diagrams stay easy to
+  // read.
   body.addEventListener("pointerover", (event) => {
     if (!drawn || panning) return;
     const card = event.target.closest("[data-node-id]");
@@ -1855,7 +1903,11 @@ export function diagramView({
     if (next === null || panning || viewport().width === 0) return;
     // The checkout's node may be one a change map does not draw.
     const box = drawn.positioned.byId.get(next);
-    if (!box) return;
+    if (box) glideIfOff(box);
+  }
+
+  // Pans to `box` when none of it is in view.
+  function glideIfOff(box) {
     const { x, y, scale } = transform();
     const { width, height } = viewport();
     const left = x + box.x * scale;
@@ -1864,6 +1916,12 @@ export function diagramView({
       left + box.width * scale < 0 || left > width || top + box.height * scale < 0 || top > height;
     if (off) glideTo(centreOn(box, viewport(), transform()));
   }
+  // A card reached with Tab is brought into view: the map clips what is outside it.
+  body.addEventListener("focusin", (event) => {
+    const card = event.target.closest?.("[data-node-id]");
+    const box = card && drawn?.positioned.byId.get(card.dataset.nodeId);
+    if (box && !panning && viewport().width > 0) glideIfOff(box);
+  });
   body.addEventListener("dblclick", (event) => {
     const card = event.target.closest("[data-node-id]");
     if (card) openNode(drawn.positioned.byId.get(card.dataset.nodeId).node);
@@ -1908,7 +1966,17 @@ export function diagramView({
       return;
     }
     const card = event.target.closest?.("[data-node-id]");
-    if (!card) return;
+    if (!card) {
+      // From the pane itself, an arrow goes to the selected card, else the first.
+      if (event.target === body && event.key.startsWith("Arrow")) {
+        event.preventDefault();
+        const first = drawn.cards.has(view.selected)
+          ? view.selected
+          : drawn.cards.keys().next().value;
+        if (first !== undefined) select(first, { show: false });
+      }
+      return;
+    }
     const id = card.dataset.nodeId;
     if (event.key === " ") {
       event.preventDefault();
@@ -2100,9 +2168,11 @@ export function diagramView({
     return foot;
   }
 
-  // A click on the backdrop lands on the dialog element itself, outside its panel.
+  // A click on the backdrop lands on the dialog element itself, outside its panel. Not the
+  // second click of a double click: the first opened the dialog, and the second, on a card
+  // outside its panel, would close it at once.
   dialogEl.addEventListener("click", (event) => {
-    if (event.target === dialogEl) dialogEl.close();
+    if (event.target === dialogEl && event.detail <= 1) dialogEl.close();
   });
 
   return {

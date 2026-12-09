@@ -11,7 +11,7 @@
 //! from an in-memory `(modified, len)` stamp cache so refreshes only parse new or updated
 //! transcripts.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
@@ -48,11 +48,32 @@ const USD_TICKS_PER_DOLLAR: f64 = 10_000_000_000.0;
 struct FileStamp {
     modified: Option<SystemTime>,
     len: u64,
+    /// The `(modified, len)` of each companion file the records were also parsed from, `None`
+    /// for one that did not exist: see [`cached_or_parse`].
+    companions: Vec<Option<(Option<SystemTime>, u64)>>,
     records: Arc<[LedgerRecord]>,
+    /// Where a large Claude transcript's read stopped, to go on from when it grows.
+    claude: Option<Arc<ClaudeResume>>,
+}
+
+/// The `(modified, len)` of each of `files`, `None` for one that is not a file.
+fn companion_stamps(files: &[PathBuf]) -> Vec<Option<(Option<SystemTime>, u64)>> {
+    files
+        .iter()
+        .map(|file| {
+            fs::metadata(file)
+                .ok()
+                .filter(fs::Metadata::is_file)
+                .map(|meta| (meta.modified().ok(), meta.len()))
+        })
+        .collect()
 }
 
 struct ScanState {
     in_flight: bool,
+    /// A Refresh asked for while a scan ran, which may have read a transcript before it
+    /// changed: the scan goes again when it ends.
+    again: bool,
     updated: Option<Instant>,
     records: Arc<Vec<LedgerRecord>>,
     cache: HashMap<PathBuf, FileStamp>,
@@ -62,6 +83,7 @@ impl Default for ScanState {
     fn default() -> Self {
         Self {
             in_flight: false,
+            again: false,
             updated: None,
             records: Arc::new(Vec::new()),
             cache: HashMap::new(),
@@ -108,6 +130,8 @@ impl SessionScanner {
             if !state.in_flight && stale {
                 state.in_flight = true;
                 should_scan = true;
+            } else if state.in_flight && matches!(fetch, QuotaFetch::Refresh) {
+                state.again = true;
             }
             (Arc::clone(&state.records), state.in_flight)
         };
@@ -122,23 +146,31 @@ impl SessionScanner {
         let spawned = std::thread::Builder::new()
             .name("usage-session-scan".to_owned())
             .spawn(move || {
+                // Ends the scan even when a parser panics (in a debug build and the tests: a
+                // release build aborts), so the next query starts another.
+                let _ended = ScanEnded(&shared);
                 let mut cache = std::mem::take(&mut lock(&shared).cache);
-                let scanned = scan_home(&home, &mut cache);
-                let mut state = lock(&shared);
-                state.records = Arc::new(scanned);
-                state.cache = cache;
-                state.updated = Some(Instant::now());
-                state.in_flight = false;
+                loop {
+                    let scanned = scan_home(&home, &mut cache);
+                    let mut state = lock(&shared);
+                    state.records = Arc::new(scanned);
+                    if !std::mem::take(&mut state.again) {
+                        state.cache = cache;
+                        break;
+                    }
+                }
             });
-        if let Ok(handle) = spawned {
+        match spawned {
             #[cfg(test)]
-            lock(&self.threads).push(handle);
+            Ok(handle) => lock(&self.threads).push(handle),
             #[cfg(not(test))]
-            drop(handle);
-        } else {
-            let mut state = lock(&self.state);
-            state.updated = Some(Instant::now());
-            state.in_flight = false;
+            Ok(handle) => drop(handle),
+            // No scan ran: the next query tries again, rather than after `CACHE_TTL`.
+            Err(_) => {
+                let mut state = lock(&self.state);
+                state.in_flight = false;
+                state.again = false;
+            }
         }
     }
 
@@ -159,6 +191,17 @@ impl fmt::Debug for SessionScanner {
             .field("in_flight", &state.in_flight)
             .field("records", &state.records.len())
             .finish_non_exhaustive()
+    }
+}
+
+/// Marks the scan over when dropped, however it ended, and its result as of now.
+struct ScanEnded<'a>(&'a Mutex<ScanState>);
+
+impl Drop for ScanEnded<'_> {
+    fn drop(&mut self) {
+        let mut state = lock(self.0);
+        state.updated = Some(Instant::now());
+        state.in_flight = false;
     }
 }
 
@@ -216,9 +259,18 @@ fn scan_home(home: &Path, cache: &mut HashMap<PathBuf, FileStamp>) -> Vec<Ledger
     out
 }
 
-/// Checks `(modified, len)` on `stamp_file` and reuses `prev`'s parsed records when unchanged.
+thread_local! {
+    /// Whether a transcript read on this thread failed partway since [`cached_or_parse`] last
+    /// cleared it: set by [`for_each_jsonl_line_matching`], so a parse need not pass it back.
+    static READ_FAILED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Checks `(modified, len)` on `stamp_file`, and on each of `companions` (other files `parse`
+/// reads, which may appear or change on their own), and reuses `prev`'s parsed records when
+/// none changed. Records parsed from a read that failed are returned but not cached.
 fn cached_or_parse(
     stamp_file: &Path,
+    companions: &[PathBuf],
     prev: &HashMap<PathBuf, FileStamp>,
     next: &mut HashMap<PathBuf, FileStamp>,
     parse: impl FnOnce(u64) -> Vec<LedgerRecord>,
@@ -231,31 +283,118 @@ fn cached_or_parse(
     }
     let modified = meta.modified().ok();
     let len = meta.len();
+    let companions = companion_stamps(companions);
     if let Some(hit) = prev.get(stamp_file)
         && hit.len == len
         && hit.modified == modified
+        && hit.companions == companions
     {
         let records = Arc::clone(&hit.records);
-        next.insert(
-            stamp_file.to_owned(),
-            FileStamp {
-                modified: hit.modified,
-                len: hit.len,
-                records: Arc::clone(&records),
-            },
-        );
+        next.insert(stamp_file.to_owned(), hit.clone());
         return records;
     }
     let fallback_ts = modified
         .and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs());
+    READ_FAILED.set(false);
     let records: Arc<[LedgerRecord]> = Arc::from(parse(fallback_ts));
+    // Records from a read that failed partway are used this once, not kept: kept, the file's
+    // usage would stay short until it changed again, which a finished session never does.
+    if READ_FAILED.replace(false) {
+        return records;
+    }
     next.insert(
         stamp_file.to_owned(),
         FileStamp {
             modified,
             len,
+            companions,
             records: Arc::clone(&records),
+            claude: None,
+        },
+    );
+    records
+}
+
+/// A Claude transcript this long is kept read up to its end, and a later scan reads only what
+/// was appended since. A shorter one is read again whole: cheap, and its state is not kept.
+const RESUME_MIN_BYTES: u64 = if cfg!(test) { 1 } else { 1 << 20 };
+
+/// The state of a Claude transcript read up to `offset`, the end of its last whole line, in
+/// the file `file` (device and inode): a session's transcript only grows, so the next read
+/// goes on from there. A file replaced (another inode) or cut shorter is read again whole.
+#[derive(Clone)]
+struct ClaudeResume {
+    file: (u64, u64),
+    offset: u64,
+    acc: ClaudeAccum,
+    /// The session ran inside `~/.postil`: none of it is counted, and nothing more is read.
+    skipped: bool,
+}
+
+/// Whose transcript a Claude file is: the session's id, and `~/.postil`, inside which a
+/// session is Postil's own and not counted.
+struct ClaudeSession<'a> {
+    id: &'a str,
+    postil_dir: &'a Path,
+}
+
+/// As [`cached_or_parse`] for a Claude transcript, read on from where the last read stopped
+/// when it has only grown since. `secondary` marks its records as a subagent's (see
+/// [`scan_claude_subagents`]).
+fn cached_claude(
+    path: &Path,
+    session: &ClaudeSession<'_>,
+    secondary: bool,
+    prev: &HashMap<PathBuf, FileStamp>,
+    next: &mut HashMap<PathBuf, FileStamp>,
+) -> Arc<[LedgerRecord]> {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = fs::metadata(path) else {
+        return Arc::from([]);
+    };
+    if !meta.is_file() {
+        return Arc::from([]);
+    }
+    let modified = meta.modified().ok();
+    let len = meta.len();
+    let file = (meta.dev(), meta.ino());
+    let hit = prev.get(path);
+    if let Some(hit) = hit
+        && hit.len == len
+        && hit.modified == modified
+    {
+        let records = Arc::clone(&hit.records);
+        next.insert(path.to_owned(), hit.clone());
+        return records;
+    }
+    let fallback_ts = modified
+        .and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    let from = hit
+        .and_then(|hit| hit.claude.as_deref())
+        .filter(|resume| resume.file == file && resume.offset <= len)
+        .cloned();
+    READ_FAILED.set(false);
+    let (mut records, resume) = match from {
+        Some(resume) if resume.skipped => (Vec::new(), Some(resume)),
+        from => parse_claude_from(path, session, fallback_ts, from, len >= RESUME_MIN_BYTES),
+    };
+    for record in &mut records {
+        record.secondary_model |= secondary;
+    }
+    let records: Arc<[LedgerRecord]> = Arc::from(records);
+    if READ_FAILED.replace(false) {
+        return records;
+    }
+    next.insert(
+        path.to_owned(),
+        FileStamp {
+            modified,
+            len,
+            companions: Vec::new(),
+            records: Arc::clone(&records),
+            claude: resume.map(|resume| Arc::new(ClaudeResume { file, ..resume })),
         },
     );
     records
@@ -335,23 +474,76 @@ fn scan_claude_projects(
         let Ok(entries) = fs::read_dir(project.path()) else {
             continue;
         };
+        let first = out.len();
+        let mut sessions_with_subagents = Vec::new();
         for entry in entries.flatten() {
-            if !entry.file_type().is_ok_and(|k| k.is_file()) {
+            let Ok(kind) = entry.file_type() else {
                 continue;
-            }
+            };
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+            if kind.is_dir() {
+                sessions_with_subagents.push(path);
                 continue;
             }
-            let records = cached_or_parse(&path, prev, next, |fallback_ts| {
-                parse_claude_session(&path, postil_dir, fallback_ts)
-            });
+            if !kind.is_file() || path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let id = file_stem_id(&path, "claude");
+            let session = ClaudeSession {
+                id: &id,
+                postil_dir,
+            };
+            let records = cached_claude(&path, &session, false, prev, next);
             out.extend_from_slice(&records);
+        }
+        // A session read from its `cost-state` already counts every request of its process,
+        // its subagents' too: theirs would count twice. (Not every such record has a cost.)
+        let priced: HashSet<String> = out[first..]
+            .iter()
+            .filter(|record| record.whole_process)
+            .map(|record| record.run_id.clone())
+            .collect();
+        for session_dir in sessions_with_subagents {
+            let run_id = format!("cli:{}", file_stem_id(&session_dir, "claude"));
+            if !priced.contains(&run_id) {
+                scan_claude_subagents(&session_dir, postil_dir, prev, next, out);
+            }
         }
     }
 }
 
-#[derive(Default)]
+/// The transcripts of a session's subagents, `<project>/<session>/subagents/*.jsonl`: their
+/// requests are in no line of the session's own file. Each is cached on its own file, and its
+/// records carry the session's id and count as more model rows of that session, not as
+/// sessions of their own.
+fn scan_claude_subagents(
+    session_dir: &Path,
+    postil_dir: &Path,
+    prev: &HashMap<PathBuf, FileStamp>,
+    next: &mut HashMap<PathBuf, FileStamp>,
+    out: &mut Vec<LedgerRecord>,
+) {
+    let Ok(entries) = fs::read_dir(session_dir.join("subagents")) else {
+        return;
+    };
+    let session_id = file_stem_id(session_dir, "claude");
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !entry.file_type().is_ok_and(|k| k.is_file())
+            || path.extension().and_then(|e| e.to_str()) != Some("jsonl")
+        {
+            continue;
+        }
+        let session = ClaudeSession {
+            id: &session_id,
+            postil_dir,
+        };
+        let records = cached_claude(&path, &session, true, prev, next);
+        out.extend_from_slice(&records);
+    }
+}
+
+#[derive(Clone, Default)]
 struct ClaudeAccum {
     cwd: String,
     first_ts: Option<u64>,
@@ -362,48 +554,210 @@ struct ClaudeAccum {
     anon_seq: u64,
 }
 
-fn parse_claude_session(path: &Path, postil_dir: &Path, fallback_ts: u64) -> Vec<LedgerRecord> {
-    let mut acc = ClaudeAccum::default();
-    let mut skipped = false;
-    for_each_jsonl_line(path, |entry| {
-        if acc.cwd.is_empty()
-            && let Some(cwd) = entry
-                .get("cwd")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-        {
-            acc.cwd = normalize_cwd(cwd);
-            if should_skip_cwd(&acc.cwd, postil_dir) {
-                skipped = true;
-                return false;
-            }
-        }
-        if let Some(ts) = entry
-            .get("timestamp")
-            .and_then(Value::as_str)
-            .and_then(parse_rfc3339_secs)
-        {
-            acc.first_ts = Some(acc.first_ts.map_or(ts, |prev| prev.min(ts)));
-            acc.last_ts = Some(acc.last_ts.map_or(ts, |prev| prev.max(ts)));
-        }
-        match entry.get("type").and_then(Value::as_str) {
-            Some("cost-state") => acc.cost_state = Some(entry),
-            Some("assistant") => record_claude_assistant(&entry, &mut acc),
-            _ => {}
-        }
-        true
-    });
+/// What every line of a Claude transcript is read for: its kind, its time, and the folder the
+/// session ran in. A field of another type than a string reads as absent, as `Value::as_str`
+/// would have it.
+#[derive(serde::Deserialize)]
+struct ClaudeLineHead<'a> {
+    #[serde(rename = "type", default, borrow, deserialize_with = "str_or_none")]
+    kind: Option<std::borrow::Cow<'a, str>>,
+    #[serde(default, borrow, deserialize_with = "str_or_none")]
+    timestamp: Option<std::borrow::Cow<'a, str>>,
+    #[serde(default, borrow, deserialize_with = "str_or_none")]
+    cwd: Option<std::borrow::Cow<'a, str>>,
+}
 
-    if skipped || should_skip_cwd(&acc.cwd, postil_dir) {
-        return Vec::new();
+/// A string field, or `None` for any other value, which is skipped without being kept.
+fn str_or_none<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<std::borrow::Cow<'de, str>>, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum StrOrOther<'a> {
+        Str(#[serde(borrow)] std::borrow::Cow<'a, str>),
+        Other(serde::de::IgnoredAny),
     }
-    let session_id = file_stem_id(path, "claude");
+    Ok(
+        match <StrOrOther<'_> as serde::Deserialize>::deserialize(deserializer)? {
+            StrOrOther::Str(text) => Some(text),
+            StrOrOther::Other(_) => None,
+        },
+    )
+}
+
+/// The records of one Claude transcript at `path`, of `session`, read from
+/// where `from` stopped (whole when `None`). With `keep`, also the state to go on from next
+/// time: as of the end of its last whole line, so a line still being written is read again.
+fn parse_claude_from(
+    path: &Path,
+    session: &ClaudeSession<'_>,
+    fallback_ts: u64,
+    from: Option<ClaudeResume>,
+    keep: bool,
+) -> (Vec<LedgerRecord>, Option<ClaudeResume>) {
+    let (start, mut acc) = from.map_or((0, ClaudeAccum::default()), |from| (from.offset, from.acc));
+    let mut skipped = false;
+    // The state before the line that is not whole yet: only the last can be.
+    let mut before_partial: Option<ClaudeAccum> = None;
+    let offset = read_lines(
+        path,
+        start,
+        |line, whole| {
+            if !whole {
+                before_partial = Some(acc.clone());
+            }
+            read_claude_line(line, &mut acc, &mut skipped, session.postil_dir)
+        },
+        claude_long_line,
+    );
+    // No read goes on from a skipped transcript (`cached_claude`): its cwd, on the first line
+    // that has one, was read here.
+    let resume = keep.then(|| ClaudeResume {
+        file: (0, 0),
+        offset,
+        acc: before_partial.unwrap_or_else(|| acc.clone()),
+        skipped,
+    });
+    if skipped {
+        return (Vec::new(), resume);
+    }
     if let Some(cost_state) = &acc.cost_state
-        && let Some(records) = claude_from_cost_state(cost_state, &acc, &session_id, fallback_ts)
+        && let Some(records) = claude_from_cost_state(cost_state, &acc, session.id, fallback_ts)
     {
-        return records;
+        return (records, resume);
     }
-    claude_from_requests(acc, &session_id, fallback_ts)
+    (claude_from_requests(acc, session.id, fallback_ts), resume)
+}
+
+/// Reads one line of a Claude transcript into `acc`. Returns false to read no more: the
+/// session ran inside `~/.postil`, which `skipped` then says.
+fn read_claude_line(
+    line: &[u8],
+    acc: &mut ClaudeAccum,
+    skipped: &mut bool,
+    postil_dir: &Path,
+) -> bool {
+    // Most of a transcript's bytes are lines read only for their time: the user's prompts
+    // and tool results holding whole files. Their head is read with the rest skipped, not
+    // copied into a `Value`; a line that is not such an object is passed over, as one that
+    // does not parse.
+    let Ok(head) = serde_json::from_slice::<ClaudeLineHead<'_>>(line) else {
+        return true;
+    };
+    if acc.cwd.is_empty()
+        && let Some(cwd) = head.cwd.as_deref().filter(|s| !s.is_empty())
+    {
+        acc.cwd = normalize_cwd(cwd);
+        if should_skip_cwd(&acc.cwd, postil_dir) {
+            *skipped = true;
+            return false;
+        }
+    }
+    if let Some(ts) = head.timestamp.as_deref().and_then(parse_rfc3339_secs) {
+        acc.first_ts = Some(acc.first_ts.map_or(ts, |prev| prev.min(ts)));
+        acc.last_ts = Some(acc.last_ts.map_or(ts, |prev| prev.max(ts)));
+    }
+    let kind = head.kind.as_deref();
+    if matches!(kind, Some("cost-state" | "assistant"))
+        && let Ok(entry) = serde_json::from_slice::<Value>(line)
+    {
+        if kind == Some("cost-state") {
+            acc.cost_state = Some(entry);
+        } else {
+            record_claude_assistant(&entry, acc);
+        }
+    }
+    true
+}
+
+/// A Claude transcript line too long to hold (a tool call writing a large file, say): what
+/// [`read_claude_line`] reads of it, as a short line, its content's blocks read for their
+/// kind only and the rest passed over as it streams. `None` when it is not such an object.
+fn claude_long_line(line: &mut dyn Read) -> Option<Vec<u8>> {
+    #[derive(serde::Deserialize)]
+    struct Line {
+        #[serde(rename = "type", default, deserialize_with = "string_or_none")]
+        kind: Option<String>,
+        #[serde(default, deserialize_with = "string_or_none")]
+        timestamp: Option<String>,
+        #[serde(default, deserialize_with = "string_or_none")]
+        cwd: Option<String>,
+        #[serde(rename = "requestId", default, deserialize_with = "string_or_none")]
+        request_id: Option<String>,
+        #[serde(default)]
+        message: Option<Message>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Message {
+        #[serde(default, deserialize_with = "string_or_none")]
+        id: Option<String>,
+        #[serde(default, deserialize_with = "string_or_none")]
+        model: Option<String>,
+        #[serde(default)]
+        usage: Option<Value>,
+        #[serde(default, deserialize_with = "tool_uses")]
+        content: u64,
+    }
+    let mut stream = serde_json::Deserializer::from_reader(line);
+    let read = <Line as serde::Deserialize>::deserialize(&mut stream).ok()?;
+    let message = read.message.map(|message| {
+        let blocks = usize::try_from(message.content).unwrap_or(usize::MAX);
+        serde_json::json!({
+            "id": message.id,
+            "model": message.model,
+            "usage": message.usage,
+            "content": vec![serde_json::json!({ "type": "tool_use" }); blocks],
+        })
+    });
+    serde_json::to_vec(&serde_json::json!({
+        "type": read.kind,
+        "timestamp": read.timestamp,
+        "cwd": read.cwd,
+        "requestId": read.request_id,
+        "message": message,
+    }))
+    .ok()
+}
+
+/// As [`str_or_none`], owned: for a line read from a stream.
+fn string_or_none<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    Ok(str_or_none(deserializer)?.map(std::borrow::Cow::into_owned))
+}
+
+/// How many of a message's content blocks are tool calls, each block read for its `type`
+/// alone and the rest of it (a whole file's text) passed over as it streams. Text, or none,
+/// holds none.
+fn tool_uses<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    #[derive(serde::Deserialize)]
+    struct Block {
+        #[serde(rename = "type", default, deserialize_with = "string_or_none")]
+        kind: Option<String>,
+    }
+    struct Count;
+    impl<'de> serde::de::Visitor<'de> for Count {
+        type Value = u64;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a message's content")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<u64, A::Error> {
+            let mut calls = 0u64;
+            while let Some(block) = seq.next_element::<Block>()? {
+                if block.kind.as_deref() == Some("tool_use") {
+                    calls += 1;
+                }
+            }
+            Ok(calls)
+        }
+        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<u64, E> {
+            Ok(0)
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<u64, E> {
+            Ok(0)
+        }
+    }
+    deserializer.deserialize_any(Count)
 }
 
 fn record_claude_assistant(entry: &Value, acc: &mut ClaudeAccum) {
@@ -525,6 +879,7 @@ fn claude_from_cost_state(
             cost: cost_usd.map(usd),
             tool_calls: if secondary { 0 } else { acc.tool_calls },
             secondary_model: secondary,
+            whole_process: true,
         });
     }
     (!out.is_empty()).then_some(out)
@@ -556,6 +911,7 @@ fn claude_from_requests(acc: ClaudeAccum, session_id: &str, fallback_ts: u64) ->
             cost: None,
             tool_calls: if secondary { 0 } else { acc.tool_calls },
             secondary_model: secondary,
+            whole_process: false,
         });
     }
     out
@@ -602,7 +958,7 @@ fn walk_codex(dir: &Path, depth: u8, walk: &mut CodexWalk<'_>) {
             walk_codex(&path, depth + 1, walk);
         } else if kind.is_file() && path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
             let postil_dir = walk.postil_dir;
-            let records = cached_or_parse(&path, walk.prev, walk.next, |fallback_ts| {
+            let records = cached_or_parse(&path, &[], walk.prev, walk.next, |fallback_ts| {
                 parse_codex_session(&path, postil_dir, fallback_ts)
             });
             walk.out.extend_from_slice(&records);
@@ -699,6 +1055,7 @@ fn parse_codex_session(path: &Path, postil_dir: &Path, fallback_ts: u64) -> Vec<
         cost: None,
         tool_calls,
         secondary_model: false,
+        whole_process: false,
     }]
 }
 
@@ -751,7 +1108,13 @@ fn scan_grok_projects(
             }
             let session_dir = session.path();
             let usage_file = session_dir.join("usage.json");
-            let records = cached_or_parse(&usage_file, prev, next, |fallback_ts| {
+            // The summary (the session's folder) and the signals (written as it ends) come and
+            // change apart from the usage.
+            let companions = [
+                session_dir.join("summary.json"),
+                session_dir.join("signals.json"),
+            ];
+            let records = cached_or_parse(&usage_file, &companions, prev, next, |fallback_ts| {
                 parse_grok_session(&session_dir, &decoded_dir, postil_dir, fallback_ts)
             });
             out.extend_from_slice(&records);
@@ -892,6 +1255,7 @@ fn grok_model_record(
         cost,
         tool_calls: if secondary { 0 } else { tool_calls },
         secondary_model: secondary,
+        whole_process: false,
     })
 }
 
@@ -914,7 +1278,7 @@ fn scan_antigravity_brain(
         let conv_dir = conv.path();
         let transcript = conv_dir.join(".system_generated/logs/transcript.jsonl");
         let conv_id = conv.file_name().to_string_lossy().into_owned();
-        let records = cached_or_parse(&transcript, prev, next, |fallback_ts| {
+        let records = cached_or_parse(&transcript, &[], prev, next, |fallback_ts| {
             parse_antigravity_transcript(&transcript, &conv_id, postil_dir, fallback_ts)
         });
         out.extend_from_slice(&records);
@@ -1018,6 +1382,7 @@ fn parse_antigravity_transcript(
             cost: None,
             tool_calls: if secondary { 0 } else { tool_calls },
             secondary_model: secondary,
+            whole_process: false,
         });
     }
     out
@@ -1053,42 +1418,148 @@ fn for_each_jsonl_line_matching(
     mut keep: impl FnMut(&[u8]) -> bool,
     mut visit: impl FnMut(Value) -> bool,
 ) {
-    let Ok(file) = File::open(path) else {
-        return;
+    for_each_line(path, |line| {
+        if keep(line)
+            && let Ok(value) = serde_json::from_slice::<Value>(line)
+        {
+            return visit(value);
+        }
+        true
+    });
+}
+
+/// Calls `visit` with each line of the file at `path`, its newline kept, until it returns
+/// false. A line of [`MAX_LINE_BYTES`] or more is skipped whole. A file that cannot be read
+/// sets [`READ_FAILED`]; one gone since it was listed does not.
+fn for_each_line(path: &Path, mut visit: impl FnMut(&[u8]) -> bool) {
+    read_lines(path, 0, |line, _| visit(line), |_| None);
+}
+
+/// The lines of the file at `path` from byte `start`, which begins a line, as
+/// [`for_each_line`]: `visit` gets each with whether it is whole (ends in a newline; the last
+/// may not yet be). A line of [`MAX_LINE_BYTES`] or more is given to `oversize` unbuffered, as
+/// a reader of its bytes (which it need not read to the end), which may make of it a short
+/// line holding what is read of it; that goes to `visit` in its place, else it is passed over.
+/// Returns the offset after the last whole line read, where a later read can go on; `start`
+/// when the file could not be read from there.
+fn read_lines(
+    path: &Path,
+    start: u64,
+    mut visit: impl FnMut(&[u8], bool) -> bool,
+    mut oversize: impl FnMut(&mut dyn Read) -> Option<Vec<u8>>,
+) -> u64 {
+    use std::io::{Seek, SeekFrom};
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) => {
+            // Gone since it was listed is no failure: there is nothing to count.
+            if error.kind() != std::io::ErrorKind::NotFound {
+                READ_FAILED.set(true);
+            }
+            return start;
+        }
     };
     let Ok(meta) = file.metadata() else {
-        return;
+        READ_FAILED.set(true);
+        return start;
     };
     if !meta.is_file() {
-        return;
+        return start;
+    }
+    if start > 0 && file.seek(SeekFrom::Start(start)).is_err() {
+        READ_FAILED.set(true);
+        return start;
     }
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
+    // The offset after the last whole line read.
+    let mut whole = start;
     loop {
         line.clear();
-        match (&mut reader)
+        let read = match (&mut reader)
             .take(MAX_LINE_BYTES as u64)
             .read_until(b'\n', &mut line)
         {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        if line.len() == MAX_LINE_BYTES && line.last() != Some(&b'\n') {
-            if reader.skip_until(b'\n').is_err() {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(_) => {
+                READ_FAILED.set(true);
+                break;
+            }
+        };
+        let ends = line.last() == Some(&b'\n');
+        if line.len() == MAX_LINE_BYTES && !ends {
+            // Too long to hold: read where it stands, then passed over to its end. One cut
+            // short at the end of the file is not whole yet, and is left for a later read.
+            let short = {
+                let mut rest = line.as_slice().chain(UntilNewline(&mut reader));
+                oversize(&mut rest)
+            };
+            let Ok(ended) = skip_line(&mut reader) else {
+                READ_FAILED.set(true);
+                break;
+            };
+            if ended {
+                let Ok(at) = reader.stream_position() else {
+                    READ_FAILED.set(true);
+                    break;
+                };
+                whole = at;
+            }
+            if let Some(short) = short
+                && !visit(&short, ended)
+            {
                 break;
             }
             continue;
         }
-        if keep(&line)
-            && let Ok(value) = serde_json::from_slice::<Value>(&line)
-            && !visit(value)
-        {
+        if ends {
+            whole += read as u64;
+        }
+        if !visit(&line, ends) {
             break;
         }
-        // Release peak line buffer capacity after giant transcript entries so the scanner stays light.
+        // Release peak line buffer capacity after giant transcript entries so the scanner stays
+        // light.
         if line.capacity() > 64 * 1024 {
             line.shrink_to(64 * 1024);
         }
+    }
+    whole
+}
+
+/// The rest of the line `0` is in, without its newline, which it leaves to be read: a reader
+/// that stops early, at bytes that are not JSON, never takes the next line with it.
+struct UntilNewline<'a, R>(&'a mut R);
+
+impl<R: BufRead> Read for UntilNewline<'_, R> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let buffer = self.0.fill_buf()?;
+        let line = buffer
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .unwrap_or(buffer.len());
+        let n = line.min(out.len());
+        out[..n].copy_from_slice(&buffer[..n]);
+        self.0.consume(n);
+        Ok(n)
+    }
+}
+
+/// Reads up to and past the next newline. Returns whether there was one: false at the end of
+/// the file.
+fn skip_line(reader: &mut impl BufRead) -> std::io::Result<bool> {
+    loop {
+        let buffer = reader.fill_buf()?;
+        if buffer.is_empty() {
+            return Ok(false);
+        }
+        if let Some(at) = buffer.iter().position(|&byte| byte == b'\n') {
+            reader.consume(at + 1);
+            return Ok(true);
+        }
+        let all = buffer.len();
+        reader.consume(all);
     }
 }
 
@@ -1116,17 +1587,24 @@ fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 fn read_small_json(path: &Path) -> Option<Value> {
-    let meta = fs::metadata(path).ok()?;
+    // A file that is there but cannot be read is a failure: its session is not cached empty.
+    let failed = |error: std::io::Error| {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            READ_FAILED.set(true);
+        }
+    };
+    let meta = fs::metadata(path).map_err(failed).ok()?;
     if !meta.is_file() || meta.len() > MAX_JSON_FILE_BYTES {
         return None;
     }
-    let file = File::open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
+    let file = File::open(path).map_err(failed).ok()?;
+    if !file.metadata().map_err(failed).ok()?.is_file() {
         return None;
     }
     let mut bytes = Vec::new();
     file.take(MAX_JSON_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
+        .map_err(failed)
         .ok()?;
     if bytes.len() as u64 > MAX_JSON_FILE_BYTES {
         return None;
@@ -1208,6 +1686,184 @@ mod tests {
     use crate::testing::TempDir;
     use crate::usage::ledger::{CostTotal, Range, aggregate};
 
+    fn test_session() -> ClaudeSession<'static> {
+        ClaudeSession {
+            id: "s",
+            postil_dir: Path::new("/none"),
+        }
+    }
+
+    /// A line past [`MAX_LINE_BYTES`] that is not an assistant's message object is passed over
+    /// whole and the next is read; a field of another type than the string a line is read for
+    /// counts as absent.
+    #[test]
+    fn a_claude_transcript_skips_an_over_long_line_and_a_field_of_another_type() {
+        let dir = TempDir::new("scanner-long-line");
+        let path = dir.path().join("s.jsonl");
+        let long = format!(
+            r#"{{"type":"user","timestamp":"2026-11-26T08:00:00Z","message":"{}"}}"#,
+            "x".repeat(MAX_LINE_BYTES)
+        );
+        let lines = [
+            r#"{"type":"user","cwd":5,"timestamp":"2026-11-26T09:00:00Z"}"#,
+            &long,
+            r#"{"type":"assistant","cwd":"/Users/me/repo","requestId":"r1","timestamp":"2026-11-26T10:00:00Z","message":{"model":"m","usage":{"input_tokens":3,"output_tokens":4}}}"#,
+            r#"{"type":7,"timestamp":"2026-11-26T11:00:00Z"}"#,
+            "[1, 2]",
+            r#"{"type":"assistant","requestId":"r2","timestamp":["no"],"message":{"model":"m","usage":{"input_tokens":5,"output_tokens":6}}}"#,
+        ];
+        fs::write(&path, lines.join("\n")).unwrap();
+
+        let (records, _) = parse_claude_from(&path, &test_session(), 0, None, false);
+
+        assert_eq!(records.len(), 1, "{records:?}");
+        let record = &records[0];
+        assert_eq!(
+            record.repo, "/Users/me/repo",
+            "the first cwd that is a string"
+        );
+        assert_eq!(record.tokens.total_tokens, Some(18));
+        // From 09:00 to 11:00: the over-long line's 08:00 is not read.
+        assert_eq!(
+            (record.started_at, record.ended_at),
+            (1_795_683_600, 1_795_690_800)
+        );
+    }
+
+    /// An assistant line too long to hold, a tool call writing a large file, still counts its
+    /// tokens, its tool calls and its time; the line after it is read.
+    #[test]
+    fn an_over_long_assistant_line_counts_its_usage_and_tool_calls() {
+        let dir = TempDir::new("scanner-long-assistant");
+        let path = dir.path().join("s.jsonl");
+        let long = format!(
+            r#"{{"type":"assistant","cwd":"/Users/me/repo","requestId":"r1","timestamp":"2026-11-26T08:00:00Z","message":{{"id":"m1","model":"m","content":[{{"type":"text","text":"hi"}},{{"type":"tool_use","input":{{"content":"{}"}}}},{{"type":"tool_use","input":{{}}}}],"usage":{{"input_tokens":3,"output_tokens":4}}}}}}"#,
+            "x".repeat(MAX_LINE_BYTES * 2)
+        );
+        let lines = [
+            long.as_str(),
+            r#"{"type":"assistant","requestId":"r2","timestamp":"2026-11-26T09:00:00Z","message":{"model":"m","usage":{"input_tokens":5,"output_tokens":6}}}"#,
+            "",
+        ];
+        fs::write(&path, lines.join("\n")).unwrap();
+        let (records, _) = parse_claude_from(&path, &test_session(), 0, None, false);
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(records[0].tokens.total_tokens, Some(18));
+        assert_eq!(records[0].tool_calls, 2);
+        assert_eq!(records[0].repo, "/Users/me/repo");
+        assert_eq!(
+            records[0].started_at, 1_795_680_000,
+            "08:00, the long line's"
+        );
+    }
+
+    /// A transcript that grew is read on from where the last scan stopped: a line half written
+    /// then is read once it is whole, and counted once. One replaced is read again whole.
+    #[test]
+    fn a_postil_session_s_transcript_stays_uncounted_as_it_grows() {
+        let dir = TempDir::new("scanner-resume-skip");
+        let path = dir.path().join("s.jsonl");
+        let postil = dir.path().join(".postil");
+        let session = ClaudeSession {
+            id: "s",
+            postil_dir: &postil,
+        };
+        let assistant = r#"{"type":"assistant","requestId":"r1","timestamp":"2026-11-26T08:00:00Z","message":{"model":"m","usage":{"input_tokens":3,"output_tokens":1}}}"#;
+        let first = format!(
+            r#"{{"type":"user","cwd":"{}","timestamp":"2026-11-26T08:00:00Z"}}"#,
+            postil.join("worktree").display()
+        );
+        fs::write(&path, format!("{first}\n{assistant}\n")).unwrap();
+        let (prev, mut next) = (HashMap::new(), HashMap::new());
+        assert!(cached_claude(&path, &session, false, &prev, &mut next).is_empty());
+        assert!(
+            next[&path]
+                .claude
+                .as_ref()
+                .is_some_and(|resume| resume.skipped)
+        );
+
+        // Lines added hold no cwd of their own: still Postil's session.
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut file, format!("{assistant}\n").as_bytes()).unwrap();
+        drop(file);
+        let prev = std::mem::take(&mut next);
+        assert!(cached_claude(&path, &session, false, &prev, &mut next).is_empty());
+    }
+
+    #[test]
+    fn a_grown_claude_transcript_is_read_on_from_where_it_stopped() {
+        let dir = TempDir::new("scanner-resume");
+        let path = dir.path().join("s.jsonl");
+        let line = |id: &str, hour: u32, input: u32| {
+            format!(
+                r#"{{"type":"assistant","requestId":"{id}","timestamp":"2026-11-26T{hour:02}:00:00Z","message":{{"model":"m","content":[{{"type":"tool_use"}}],"usage":{{"input_tokens":{input},"output_tokens":1}}}}}}"#
+            )
+        };
+        let first = line("r1", 8, 3);
+        let second = line("r2", 9, 5);
+        // The second line is being written: no newline yet.
+        let (half, rest) = second.split_at(40);
+        fs::write(&path, format!("{first}\n{half}")).unwrap();
+        let mut prev = HashMap::new();
+        let mut next = HashMap::new();
+        let scan = |prev: &HashMap<PathBuf, FileStamp>, next: &mut HashMap<PathBuf, FileStamp>| {
+            cached_claude(&path, &test_session(), false, prev, next)
+        };
+        let records = scan(&prev, &mut next);
+        assert_eq!(records[0].tokens.total_tokens, Some(4));
+        assert_eq!(records[0].tool_calls, 1);
+        let resume = next[&path].claude.clone().unwrap();
+        assert_eq!(
+            resume.offset,
+            first.len() as u64 + 1,
+            "the end of the whole line"
+        );
+
+        // The first line changed in place, at the same length, shows the read went on from
+        // where it stopped rather than from the start: the transcript only grows.
+        std::mem::swap(&mut prev, &mut next);
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        std::io::Write::write_all(
+            &mut file,
+            format!("{rest}\n{}\n", line("r3", 10, 7)).as_bytes(),
+        )
+        .unwrap();
+        drop(file);
+        let text = fs::read_to_string(&path).unwrap().replacen(
+            "\"input_tokens\":3",
+            "\"input_tokens\":9",
+            1,
+        );
+        fs::write(&path, text).unwrap();
+        let records = scan(&prev, &mut next);
+        assert_eq!(
+            records[0].tokens.total_tokens,
+            Some(4 + 6 + 8),
+            "{records:?}"
+        );
+        assert_eq!(records[0].tool_calls, 3, "the half line counted once");
+        assert_eq!(records[0].ended_at, 1_795_687_200, "10:00");
+
+        // Not changed since: the records read are given again, not read anew.
+        std::mem::swap(&mut prev, &mut next);
+        next.clear();
+        let again = scan(&prev, &mut next);
+        assert!(Arc::ptr_eq(&records, &again));
+
+        // Replaced by another file (another inode), longer than the read went, it is read
+        // whole again.
+        std::mem::swap(&mut prev, &mut next);
+        next.clear();
+        let replacement = dir.path().join("new.jsonl");
+        let padding = format!(r#"{{"type":"user","note":"{}"}}"#, "x".repeat(400));
+        fs::write(&replacement, format!("{}\n{padding}\n", line("r9", 8, 1))).unwrap();
+        fs::rename(&replacement, &path).unwrap();
+        let records = scan(&prev, &mut next);
+        assert_eq!(records[0].tokens.total_tokens, Some(2));
+        assert_eq!(records[0].tool_calls, 1);
+    }
+
     fn seed_claude_and_codex_fixtures(root: &Path) {
         let claude_dir = root.join(".claude/projects/-Users-me-repo");
         fs::create_dir_all(&claude_dir).unwrap();
@@ -1231,6 +1887,38 @@ mod tests {
             ),
         )
         .unwrap();
+        // A subagent of `sess-stream`: its requests are in no line of the session's own file.
+        let subagents = claude_dir.join("sess-stream/subagents");
+        fs::create_dir_all(&subagents).unwrap();
+        fs::write(
+            subagents.join("agent-a1.jsonl"),
+            concat!(
+                r#"{"type":"assistant","isSidechain":true,"cwd":"/Users/me/repo","requestId":"req_9","timestamp":"2026-11-26T11:00:03Z","message":{"model":"claude-haiku-4-5","content":[{"type":"tool_use"}],"usage":{"input_tokens":5,"output_tokens":7}}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        // Beside the transcripts, files that are not `.jsonl` are not read, though they hold
+        // what would parse as a request: the counts below would show one.
+        let decoy = concat!(
+            r#"{"type":"assistant","cwd":"/Users/me/repo","requestId":"req_decoy","timestamp":"2026-11-26T11:00:04Z","message":{"model":"claude-opus-4-1","content":[],"usage":{"input_tokens":100000,"output_tokens":100000}}}"#,
+            "\n",
+        );
+        fs::write(subagents.join("agent-a1.meta.json"), decoy).unwrap();
+        fs::write(claude_dir.join("sess-stream.json"), decoy).unwrap();
+        // A subagent of `sess-cost`, whose cost-state already counts it: not read again.
+        let priced_subagents = claude_dir.join("sess-cost/subagents");
+        fs::create_dir_all(&priced_subagents).unwrap();
+        fs::write(priced_subagents.join("agent-b1.jsonl"), decoy).unwrap();
+        // A cost-state that priced nothing (a cost of 0) still counts its subagents already.
+        fs::write(
+            claude_dir.join("sess-free.jsonl"),
+            r#"{"type":"cost-state","cwd":"/Users/me/repo","startTime":1795687200000,"modelUsage":{"claude-sonnet-4-6":{"inputTokens":1,"outputTokens":1,"costUSD":0}}}"#,
+        )
+        .unwrap();
+        let free_subagents = claude_dir.join("sess-free/subagents");
+        fs::create_dir_all(&free_subagents).unwrap();
+        fs::write(free_subagents.join("agent-c1.jsonl"), decoy).unwrap();
         let postil_cwd = root.join(".postil/worktrees/R1");
         fs::write(
             claude_dir.join("sess-postil.jsonl"),
@@ -1257,6 +1945,30 @@ mod tests {
             ),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_refresh_during_a_scan_has_it_go_again_and_a_failed_start_waits_for_nothing() {
+        let home = TempDir::new("scanner-again");
+        let scanner = SessionScanner::new(Some(home.path().to_owned()));
+        lock(&scanner.state).in_flight = true;
+        let (_, busy) = scanner.query(QuotaFetch::Cached);
+        assert!(busy);
+        assert!(
+            !lock(&scanner.state).again,
+            "a cached read asks for nothing"
+        );
+        scanner.query(QuotaFetch::Refresh);
+        assert!(
+            lock(&scanner.state).again,
+            "a refresh mid-scan asks for another"
+        );
+
+        // The scan sees the request when it ends, scans again, and is over after that.
+        scanner.spawn_scan(home.path().to_owned());
+        scanner.join_scans();
+        let state = lock(&scanner.state);
+        assert!(!state.in_flight && !state.again && state.updated.is_some());
     }
 
     #[test]
@@ -1325,12 +2037,16 @@ mod tests {
             now,
             true,
         );
-        // 2 Claude sessions + 1 Codex + 1 Grok + 1 Antigravity = 5 sessions (not 6: Claude's
-        // secondary Haiku bucket does not inflate session count).
-        assert_eq!(summary.runs, 5, "{summary:?}");
-        assert_eq!(agents["Claude"].totals.runs, 2);
+        // 3 Claude sessions + 1 Codex + 1 Grok + 1 Antigravity = 6 sessions (not 8: Claude's
+        // secondary Haiku bucket and the subagent's transcript do not inflate session count).
+        assert_eq!(summary.runs, 6, "{summary:?}");
+        assert_eq!(agents["Claude"].totals.runs, 3);
         assert_eq!(agents["Claude"].models.len(), 2);
-        assert_eq!(agents["Claude"].totals.total_tokens, 630 + 15 + 130);
+        // The cost-state sessions, the streamed one, and its subagent's 5 + 7.
+        assert_eq!(
+            agents["Claude"].totals.total_tokens,
+            630 + 15 + 2 + 130 + 12
+        );
         assert_eq!(agents["Codex"].totals.total_tokens, 1120);
         assert_eq!(agents["Grok"].totals.total_tokens, 2150);
         assert_eq!(agents["Antigravity"].totals.total_tokens, 7500);
@@ -1351,5 +2067,75 @@ mod tests {
             &root.join(".postil")
         ));
         assert!(!should_skip_cwd("/Users/me/repo", &root.join(".postil")));
+    }
+
+    #[test]
+    fn a_grok_session_is_parsed_again_when_its_signals_or_summary_appear() {
+        let home = TempDir::new("cli-scanner-grok-companions");
+        let session = home
+            .path()
+            .join(".grok/sessions/%2FUsers%2Fme%2Frepo/grok-sess-2");
+        fs::create_dir_all(&session).unwrap();
+        fs::write(
+            session.join("usage.json"),
+            r#"{"session":{"primaryModelId":"grok-4","totalTokens":10}}"#,
+        )
+        .unwrap();
+        let mut cache = HashMap::new();
+        let tool_calls = |cache: &mut HashMap<PathBuf, FileStamp>| -> Vec<(u64, String)> {
+            scan_home(home.path(), cache)
+                .into_iter()
+                .map(|record| (record.tool_calls, record.repo))
+                .collect()
+        };
+        assert_eq!(tool_calls(&mut cache), [(0, "/Users/me/repo".to_owned())]);
+
+        // Written as the session ends, with usage.json unchanged: the record is read again.
+        fs::write(session.join("signals.json"), r#"{"toolCallCount":3}"#).unwrap();
+        assert_eq!(tool_calls(&mut cache), [(3, "/Users/me/repo".to_owned())]);
+        fs::write(
+            session.join("summary.json"),
+            r#"{"info":{"cwd":"/Users/me/other"}}"#,
+        )
+        .unwrap();
+        assert_eq!(tool_calls(&mut cache), [(3, "/Users/me/other".to_owned())]);
+    }
+
+    #[test]
+    fn records_from_a_read_that_failed_are_used_but_not_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new("cli-scanner-read-failed");
+        let file = dir.path().join("a.jsonl");
+        fs::write(&file, "{}\n").unwrap();
+        let prev = HashMap::new();
+        let mut next = HashMap::new();
+        let records = cached_or_parse(&file, &[], &prev, &mut next, |_| {
+            READ_FAILED.set(true);
+            Vec::new()
+        });
+        assert_eq!(records.len(), 0);
+        assert!(next.is_empty(), "a failed read was cached");
+        assert!(!READ_FAILED.get(), "the flag is left for the next file");
+
+        cached_or_parse(&file, &[], &prev, &mut next, |_| Vec::new());
+        assert!(next.contains_key(&file));
+
+        // A file that cannot be opened is a failed read; one gone since it was listed is not.
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        for_each_jsonl_line(&file, |_| true);
+        assert!(READ_FAILED.replace(false));
+        for_each_jsonl_line(&dir.path().join("gone.jsonl"), |_| true);
+        assert!(!READ_FAILED.get());
+
+        // So for a session's small JSON files (Grok's `usage.json`, say).
+        let json = dir.path().join("usage.json");
+        fs::write(&json, "{}").unwrap();
+        assert_eq!(read_small_json(&json), Some(serde_json::json!({})));
+        assert!(!READ_FAILED.get());
+        fs::set_permissions(&json, fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(read_small_json(&json), None);
+        assert!(READ_FAILED.replace(false));
+        assert_eq!(read_small_json(&dir.path().join("gone.json")), None);
+        assert!(!READ_FAILED.get());
     }
 }

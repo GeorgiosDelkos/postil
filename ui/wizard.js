@@ -1,6 +1,6 @@
 // The startup wizard's pure logic, without the page: step order, smart first-run defaults,
 // draft agent toggling (which cleans up dependent selections instead of refusing), environment
-// warnings, and the final summary. Tested with `node --test ui/`.
+// warnings, and the final summary. Tested with `node --test 'ui/*.test.js'`.
 
 import { formatSlot, removeCustomAgent, saveCustomAgent, setEnabled } from "./settings.js";
 

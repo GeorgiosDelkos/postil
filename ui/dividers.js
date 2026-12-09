@@ -2,7 +2,7 @@
 // kept per Mac in layout.json (src/layout.rs); ui/panes.js has the rules. Until the kept widths
 // arrive, app.css's defaults stand.
 
-import { $, showToast } from "./dom.js";
+import { $, latestOnly, showToast } from "./dom.js";
 import { BIG_STEP, STEP, drag, fit, reset, step } from "./panes.js";
 
 // Each divider's element, the layout key it sets, and the CSS variable that width goes to.
@@ -98,11 +98,20 @@ export function dividers({ onNarrow }) {
     }
   }
 
-  async function saveLayout() {
-    const body = JSON.stringify(panes.layout);
-    const response = await fetch("api/layout", { method: "PUT", body });
+  // One save at a time, the latest last: two drags in quick succession must not be written
+  // in reverse order.
+  const putLayout = latestOnly(async (body) => {
     // The widths still apply in this window; the toast says they will not be kept.
-    if (!response.ok) showToast(await response.text());
+    try {
+      const response = await fetch("api/layout", { method: "PUT", body });
+      if (!response.ok) showToast(await response.text());
+    } catch (error) {
+      showToast(String(error));
+    }
+  });
+
+  function saveLayout() {
+    return putLayout(JSON.stringify(panes.layout));
   }
 
   for (const [divider, { id }] of Object.entries(DIVIDERS)) {

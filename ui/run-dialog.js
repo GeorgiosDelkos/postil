@@ -5,7 +5,17 @@
 
 import { diffView, fillMarkdown, reviewSection } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
-import { actOnSecondClick, agentLogoIcon, closeButton, el, statusIcon } from "./dom.js";
+import {
+  actOnSecondClick,
+  agentLogoIcon,
+  closeButton,
+  composingGate,
+  el,
+  isComposing,
+  keepFocus,
+  statusIcon,
+  webUrl,
+} from "./dom.js";
 import { shortPlace } from "./note-place.js";
 import { findingMemories, findingMemoryLink, runMemory } from "./memory-tab.js";
 import { keptQuestion } from "./question-form.js";
@@ -97,6 +107,11 @@ export function runDialog({
     following = null;
     streamed = [];
   });
+  // Escape and the close button keep a follow-up being written, as quitting does: the box
+  // says why, and Clear or Send lets the dialog go.
+  detailEl.addEventListener("cancel", (event) => {
+    if (holdDraft("closing")) event.preventDefault();
+  });
   detailEl.addEventListener("keydown", (event) => {
     if (detail?.kind !== "step" || event.metaKey || event.altKey || event.ctrlKey) return;
     if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
@@ -106,6 +121,8 @@ export function runDialog({
   });
 
   function openDetail(what) {
+    // Opened by the engineer: a run the cache let go is read again.
+    store.want(what.id);
     detail = what;
     detailDrawn = null;
     drawDetail();
@@ -139,10 +156,17 @@ export function runDialog({
 
   // Draws the dialog again when what it shows changed, keeping its scroll; otherwise writes
   // only the streamed text in place, while the run streams.
+  const composition = composingGate(detailEl, () => drawDetail());
+
   function drawDetail() {
     if (!detail) return;
+    // Drawn again, a box an input method composes in would drop the candidate being picked:
+    // the redraw waits for the composition's end.
+    if (composition.held()) return;
     const view = store.byId(detail.id);
-    if (!view) return;
+    // Not read yet, or not readable: said so, never the run drawn here before, whose buttons
+    // would act on it.
+    if (!view) return drawPlaceholder(store.failure(detail.id) ?? "Loading…");
     const steps = stepsOf(view);
     let stamp;
     let draw;
@@ -174,7 +198,7 @@ export function runDialog({
     } else if (detail.kind === "finding") {
       const review = reviewOf(view.id, store.knownViews());
       const finding = review?.findings.find((item) => item.id === detail.finding);
-      if (!finding) return;
+      if (!finding) return drawPlaceholder(`${detail.finding} is not in ${view.id}'s review.`);
       stamp = [
         `finding:${view.id}:${finding.id}`,
         JSON.stringify(finding),
@@ -183,7 +207,7 @@ export function runDialog({
       draw = () => findingDetail(view, finding);
     } else {
       const index = steps.findIndex((step) => step.key === detail.key);
-      if (index < 0) return;
+      if (index < 0) return drawPlaceholder(`This step is not in ${view.id}.`);
       const { item, index: itemIndex } = steps[index];
       // An answer as JSON, compared by its content: a question's is an object, and a fold
       // made from the whole run again (run.js, `foldRun`) builds a new one.
@@ -210,17 +234,27 @@ export function runDialog({
     const scroll = detailEl.querySelector(".note-dialog-body")?.scrollTop ?? 0;
     const same = detailEl.dataset.shown === stamp[0];
     detailEl.dataset.shown = stamp[0];
-    // The question's form is the same node across redraws; so is the control that had the
-    // focus in it, which gets it back.
-    const typing = [asking?.form, following?.form].some((form) =>
-      form?.contains(document.activeElement),
-    )
-      ? document.activeElement
-      : null;
-    detailEl.replaceChildren(...draw());
-    typing?.focus();
+    // The question's and the follow-up's forms are the same nodes across redraws, and so is
+    // the box that had the focus in them, which gets it back with its caret (`keepFocus`). A
+    // control drawn anew, a card or a button, is found again by its class and its text, else
+    // the dialog keeps the focus, never `<body>`, where the keyboard would lose its place.
+    keepFocus(detailEl, () => detailEl.replaceChildren(...draw()), {
+      byLook: true,
+      otherwise: detailEl,
+    });
     const body = detailEl.querySelector(".note-dialog-body");
     if (body && same) body.scrollTop = scroll;
+  }
+
+  // The dialog for `detail` with only `text` in it: why its run, finding or step is not shown.
+  function drawPlaceholder(text) {
+    const stamp = ["placeholder", detail.id, detail.kind, text];
+    if (detailDrawn && stamp.every((part, i) => part === detailDrawn[i])) return;
+    detailDrawn = stamp;
+    streamed = [];
+    const body = el("div", "note-dialog-body");
+    body.append(el("p", "run-detail-placeholder", text));
+    detailEl.replaceChildren(detailHeader(null, detail.id, ""), body);
   }
 
   function moveStep(by) {
@@ -235,7 +269,9 @@ export function runDialog({
     const head = el("header", "note-dialog-header");
     const heading = el("h2", "note-dialog-title", title);
     heading.id = "run-detail-title";
-    const close = closeButton(() => detailEl.close());
+    const close = closeButton(() => {
+      if (!holdDraft("closing")) detailEl.close();
+    });
     const right = el("span", "note-dialog-actions");
     right.append(...actions, close);
     head.append(...(icon ? [icon] : []), heading, el("span", "note-dialog-where", extra), right);
@@ -304,6 +340,7 @@ export function runDialog({
       );
       button.disabled = card.label === "Deleted";
       button.addEventListener("click", () => {
+        if (holdDraft("leaving it")) return;
         detailEl.close();
         openNote(card.id);
       });
@@ -376,6 +413,7 @@ export function runDialog({
           ? `What ${view.id} changed`
           : `What ${view.id} to ${latest.id} changed`;
       button.addEventListener("click", () => {
+        if (holdDraft("leaving it")) return;
         detailEl.close();
         showChanges(view.id, latest.id);
       });
@@ -409,6 +447,7 @@ export function runDialog({
         ? `What ${view.id} touched on the map`
         : `What ${view.id} to ${latest.id} touched on the map`;
     button.addEventListener("click", () => {
+      if (holdDraft("leaving it")) return;
       detailEl.close();
       showChangeMap(view.id, latest.id);
     });
@@ -519,7 +558,7 @@ export function runDialog({
     const pull = record.pullRequest;
     if (pull) {
       const link = el("a", "run-thread-link", "Pull request");
-      link.href = pull.url;
+      link.href = webUrl(pull.url);
       link.title = pull.url;
       line.append(link, el("span", "run-thread-state", pull.state));
       if (pull.state !== "open") {
@@ -694,7 +733,8 @@ export function runDialog({
       });
       form.addEventListener("submit", (event) => {
         event.preventDefault();
-        const text = input.value.trim();
+        const sent = input.value;
+        const text = sent.trim();
         if (!text || button.disabled) return;
         sending = true;
         update(target);
@@ -702,7 +742,11 @@ export function runDialog({
           .post("api/run/follow", { of: target.id, text })
           .then(
             () => {
-              input.value = "";
+              // What was typed while it was sent is the next follow-up: only the sent text goes.
+              if (input.value.startsWith(sent))
+                input.value = input.value.slice(sent.length).trimStart();
+              // Sent, the follow-up no longer holds the page: nothing says to send it.
+              if (!hasDraft()) held = "";
             },
             (error) => onError(error.message),
           )
@@ -712,6 +756,8 @@ export function runDialog({
           });
       });
       input.addEventListener("keydown", (event) => {
+        // An input method's ⌘↵ picks its candidate: the text is not yet what was typed.
+        if (isComposing(event)) return;
         if (event.key === "Enter" && event.metaKey) {
           event.preventDefault();
           event.stopPropagation();
@@ -967,6 +1013,7 @@ export function runDialog({
       const show = el("button", "button", "Open file");
       show.type = "button";
       show.addEventListener("click", () => {
+        if (holdDraft("leaving it")) return;
         detailEl.close();
         openFile(path);
       });

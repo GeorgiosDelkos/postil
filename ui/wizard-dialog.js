@@ -3,7 +3,7 @@
 // readiness summary. All edits live in an in-memory draft and commit in one `PUT /api/settings`
 // on Finish (or Skip on first run); cancelling restores the prior appearance cleanly.
 
-import { asCloseButton, el } from "./dom.js";
+import { asCloseButton, composingGate, el } from "./dom.js";
 import {
   SCAN_POLL_MS,
   THEMES,
@@ -14,6 +14,7 @@ import {
   dialogMenu,
   fetchSettingsJson,
   fontStepper,
+  hasCaret,
   modelReports,
   restoreDialogFocus,
   reviewerControls,
@@ -240,10 +241,18 @@ export function wizardDialog(
 
   // ---- Drawing --------------------------------------------------------------------------
 
+  const composition = composingGate(dialogEl, () => render());
+
   function render() {
+    if (composition.held()) return;
     const active = document.activeElement;
     const focused = ui.focusNext ?? (dialogEl.contains(active) ? active.dataset.key : undefined);
     ui.focusNext = null;
+    // Where the caret was in a field typed in: a poll's redraw must not move it.
+    const selection =
+      hasCaret(active) && active.dataset.key === focused
+        ? { start: active.selectionStart, end: active.selectionEnd }
+        : null;
     const scrolled = dialogEl.querySelector(".wizard-body")?.scrollTop ?? 0;
     // The panel is replaced and the menu after it kept, so an open menu keeps the focus.
     const next = panel();
@@ -251,7 +260,7 @@ export function wizardDialog(
     else dialogEl.replaceChildren(next, agentMenu.element);
     const body = dialogEl.querySelector(".wizard-body");
     if (body) body.scrollTop = scrolled;
-    restoreDialogFocus(dialogEl, focused);
+    restoreDialogFocus(dialogEl, focused, selection);
   }
 
   function panel() {
@@ -622,7 +631,10 @@ export function wizardDialog(
       const skip = controlButton("Skip", "wizard-skip", () =>
         commit(applyDetectedDefaults(ui.baseline, ui.view.agents)),
       );
-      skip.disabled = ui.saving || !ui.baseline;
+      // Not before the scan has found the installed agents: it would turn none on.
+      const scanning = !ui.view?.agents;
+      skip.disabled = ui.saving || !ui.baseline || scanning;
+      if (scanning) skip.title = "Wait until the installed agents are found";
       left.append(skip);
     }
     if (ui.error) {

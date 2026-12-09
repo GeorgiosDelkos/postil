@@ -5,7 +5,8 @@
 //! engineer adds others in the settings (`settings.rs`, `CustomAgent`).
 //!
 //! An agent is installed when its program is found on the search path. That path is the
-//! login shell's `PATH` followed by this process's: an app started from the Dock or Finder
+//! login shell's `PATH` followed by this process's, then `/opt/homebrew/bin` and
+//! `/usr/local/bin`, absolute folders only: an app started from the Dock or Finder
 //! gets launchd's short `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`), which leaves out
 //! `~/.local/bin`, Homebrew, nvm and the other places agents are installed, so the login
 //! shell is asked for the `PATH` a terminal would have.
@@ -84,15 +85,6 @@ pub(crate) struct AgentChoice {
 /// come, and the settings must not hang on it.
 const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The search path, found on a background thread. Asking the login shell takes up to a
-/// second (more with a slow start-up file), and the thread that serves the settings answers
-/// every page request one at a time, so none should wait behind it.
-///
-/// The first scan starts when the path is first asked for, so a launch that never opens the
-/// settings never runs the engineer's start-up files; another starts on every
-/// [`Scanner::rescan`]. While the latest scan runs, [`Scanner::path`] is `None` and the page
-/// asks again shortly. An older scan that finishes after a newer one started is dropped, so
-/// a rescan always shows its own result.
 /// Result of looking up a program on [`Scanner`]'s cached search path.
 #[derive(Debug, Clone)]
 pub(crate) enum ProgramLookup {
@@ -112,6 +104,16 @@ struct ScanState {
     programs: HashMap<String, Option<PathBuf>>,
 }
 
+/// The search path, found on a background thread. Asking the login shell takes about a second
+/// (up to [`LOGIN_SHELL_TIMEOUT`] with a slow start-up file), and the page's requests are
+/// served by a few workers: [`Scanner::path`] never waits for it, while [`Scanner::wait`],
+/// which some routes call, holds its worker until the scan ends.
+///
+/// The first scan starts when the path is first asked for, so a launch that never opens the
+/// settings never runs the engineer's start-up files; another starts on every
+/// [`Scanner::rescan`]. While the latest scan runs, [`Scanner::path`] is `None` and the page
+/// asks again shortly. An older scan that finishes after a newer one started is dropped, so
+/// a rescan always shows its own result.
 #[derive(Clone)]
 pub(crate) struct Scanner {
     find: Arc<dyn Fn() -> OsString + Send + Sync>,
@@ -260,13 +262,19 @@ pub(crate) fn search_path() -> OsString {
     // Finder/Dock if the login shell timed out or failed to print PATH.
     let fallback = Some(OsString::from("/opt/homebrew/bin:/usr/local/bin"));
     let parts = [login, own, fallback];
+    joined_absolute(parts.iter().flatten())
+}
+
+/// The folders of `paths`, each once and in order, leaving out every entry that is not an
+/// absolute path. An empty entry (a `PATH` ending in `:`) or a relative one (`./bin`,
+/// `node_modules/.bin`) means the current folder, which for an agent is the worktree: a program
+/// committed to the repository would run in place of `node` or `git`.
+fn joined_absolute<'a>(paths: impl Iterator<Item = &'a OsString>) -> OsString {
     let mut seen = HashSet::new();
     std::env::join_paths(
-        parts
-            .iter()
-            .flatten()
-            .flat_map(|path| std::env::split_paths(path))
-            .filter(|dir| seen.insert(dir.clone())),
+        paths
+            .flat_map(std::env::split_paths)
+            .filter(|dir| dir.is_absolute() && seen.insert(dir.clone())),
     )
     .expect("split_paths never yields a part holding `:`, the one thing join_paths refuses")
 }
@@ -330,6 +338,11 @@ fn login_shell_path(shell: &Path, timeout: Duration) -> Option<OsString> {
 /// gone, which is fine. Run as a command because signalling a group from Rust needs `libc`
 /// and `unsafe`.
 pub(crate) fn kill_group(leader: u32) {
+    // `-0` is this process's own group and `-1` every process the user owns: no child of ours
+    // has either id.
+    if leader <= 1 {
+        return;
+    }
     let killed = Command::new("/bin/kill")
         .args(["-KILL", "--", &format!("-{leader}")])
         .stdin(Stdio::null())
@@ -340,12 +353,20 @@ pub(crate) fn kill_group(leader: u32) {
 }
 
 /// The line between the [`START`] and [`END`] lines of `out`, read only as far as `END`.
+/// Read as bytes: a start-up file's banner that is not UTF-8 (a Latin-1 `fortune`, an 8-bit
+/// escape) must not end the read before the markers, nor a folder's name the path.
 fn marked_path(out: impl BufRead) -> Option<OsString> {
-    let mut lines = out.lines().map_while(Result::ok);
-    lines.find(|line| line == START)?;
+    use std::os::unix::ffi::OsStringExt as _;
+    let mut lines = out.split(b'\n').map_while(Result::ok).map(|mut line| {
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+        line
+    });
+    lines.find(|line| line == START.as_bytes())?;
     let path = lines.next()?;
-    let path = path.trim();
-    (lines.next()? == END && !path.is_empty()).then(|| OsString::from(path))
+    let path = path.trim_ascii();
+    (lines.next()? == END.as_bytes() && !path.is_empty()).then(|| OsString::from_vec(path.to_vec()))
 }
 
 /// Where `program` is: itself when it is a path (it contains a `/`), else the first
@@ -403,6 +424,19 @@ mod tests {
         fs::write(&path, text).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
         path
+    }
+
+    #[test]
+    fn an_agent_s_path_keeps_absolute_folders_once_and_in_order() {
+        let paths = [
+            OsString::from("/b:/a::./bin:node_modules/.bin"),
+            OsString::from("/a:/c:"),
+        ];
+        assert_eq!(joined_absolute(paths.iter()), OsString::from("/b:/a:/c"));
+        assert_eq!(
+            joined_absolute([OsString::from(":")].iter()),
+            OsString::new()
+        );
     }
 
     #[test]
@@ -538,6 +572,22 @@ mod tests {
         );
         assert_eq!(read(&format!("{START}\n/a\nnot the end\n")), None);
         assert_eq!(read("/a\n"), None, "no markers");
+
+        // A banner that is not UTF-8 before the markers, a folder whose name is not, and a
+        // line ending in CRLF.
+        let bytes = [
+            b"caf\xe9 du jour\n".as_slice(),
+            START.as_bytes(),
+            b"\r\n/a:/opt/b\xffin\n",
+            END.as_bytes(),
+            b"\n",
+        ]
+        .concat();
+        let path = marked_path(bytes.as_slice()).unwrap();
+        assert_eq!(
+            std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()),
+            b"/a:/opt/b\xffin"
+        );
     }
 
     #[test]

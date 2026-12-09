@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   findingsByLine,
   hunkRisk,
+  intralinePairs,
   notesByLine,
   parsePatch,
   unquote,
@@ -323,4 +324,33 @@ test("a finding on a hunk's lines rates it eyes, whatever the report said", () =
   // A deleted file's hunk has no new line for a finding to be on.
   assert.equal(hunkRisk("routine", old.hunks[0], on(1)), "routine");
   assert.equal(hunkRisk("routine", null, on(1)), "routine");
+});
+
+test("intralinePairs marks what changed between paired removed and added lines", () => {
+  const line = (kind, text) => ({ kind, text });
+  const lines = [
+    line("ctx", "same"),
+    line("del", "let x = 1;"),
+    line("del", "gone"),
+    line("add", "let x = 22;"),
+    line("ctx", "same"),
+  ];
+  const pairs = intralinePairs(lines);
+  assert.deepEqual(pairs.get(1), { start: 8, end: 9 });
+  assert.deepEqual(pairs.get(3), { start: 8, end: 10 });
+  assert.equal(pairs.has(2), false, "a removed line with no partner is left alone");
+  assert.equal(intralinePairs(lines, 1).size, 0, "nothing past maxLines");
+  // The removed line is shown and its partner is not: only the shown one is marked.
+  assert.deepEqual([...intralinePairs(lines, 2).keys()], [1]);
+});
+
+test("intralinePairs never cuts an emoji in half", () => {
+  const line = (kind, text) => ({ kind, text });
+  // "😀" and "😁" share their high surrogate; the cut must fall before it.
+  const pairs = intralinePairs([line("del", "a😀b"), line("add", "a😁b")]);
+  assert.deepEqual(pairs.get(0), { start: 1, end: 3 });
+  assert.deepEqual(pairs.get(1), { start: 1, end: 3 });
+  // A shared low surrogate at the end: "\u{1F600}" vs "\u{2F600}" differ in the high one.
+  const tail = intralinePairs([line("del", "x\u{1F600}"), line("add", "x\u{2F600}")]);
+  assert.deepEqual(tail.get(0), { start: 1, end: 3 });
 });

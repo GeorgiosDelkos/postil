@@ -102,13 +102,13 @@ export function runTab({ store, dialog, panelEl, headerEl, statusEl }) {
         wanted.push([key, item.title, () => permissionView(live, item)]);
       }
     }
-    // Reviewers' runs show inside the run they review, and follow-ups inside the run they
-    // follow, not here. An analysis run is not a run of notes: the map shows it (8.3); nor is a
-    // memory draft, whose dialog is the Remember dialog (memory-dialog.js). A run
-    // not read yet is left out until it is, since it may be one; a run that could not be read
-    // shows its card, which says why.
-    // Include the newest runs up to `MAX_TAB_RUNS` plus any older thread roots that have a
-    // live run or recent follow-up so active threads never disappear behind newer analysis/review runs.
+    // Reviewers' runs show inside the run they review, and follow-ups inside the run they follow,
+    // not here. An analysis run is not a run of notes: the map shows it (8.3); nor is a memory
+    // draft, whose dialog is the Remember dialog (memory-dialog.js). A run not read yet is left out
+    // until it is, since it may be one; a run that could not be read shows its card, which says
+    // why. Include the newest runs up to `MAX_TAB_RUNS` plus any older thread roots that have a
+    // live run or recent follow-up so active threads never disappear behind newer analysis/review
+    // runs.
     const candidates = list.slice(0, MAX_TAB_RUNS);
     const seen = new Set(candidates);
     const includeRoot = (rootId) => {
@@ -137,6 +137,9 @@ export function runTab({ store, dialog, panelEl, headerEl, statusEl }) {
       const empty = "No run yet. Send notes to an agent to start one.";
       panelEl.replaceChildren(el("div", "empty", empty));
       dialog.closeIfGone(list);
+      // An open dialog draws again, as after any other update: it may show a run this tab does
+      // not list, such as an analysis.
+      dialog.draw();
       return;
     }
     // A question alone, of an analysis run, has no runs to name.

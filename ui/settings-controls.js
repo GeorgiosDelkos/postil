@@ -3,7 +3,7 @@
 // markup and rules (settings.js) so settings look and behave identically in both places.
 
 import { contextMenu } from "./context-menu.js";
-import { agentLogoIcon, el } from "./dom.js";
+import { agentLogoIcon, el, isComposing, radioArrowKeys } from "./dom.js";
 import { agentState } from "./settings.js";
 
 // How long a dialog waits before asking again while the agent scan runs. Arbitrary: short
@@ -26,7 +26,10 @@ export async function fetchSettingsJson(route = "api/settings", init = undefined
 export function controlButton(text, key, onClick, className = "button") {
   const node = el("button", className, text);
   node.type = "button";
+  // Its key is its focus key too: a view drawn again gives a focused control's focus back to
+  // the one drawn in its place (`keepFocus`).
   node.dataset.key = key;
+  node.dataset.focusKey = key;
   node.addEventListener("click", onClick);
   return node;
 }
@@ -50,13 +53,16 @@ export function settingRow(label, hint, control) {
 export function segmented(key, options, current, choose, { disabled = false } = {}) {
   const node = el("div", "segmented");
   node.setAttribute("role", "radiogroup");
+  const radios = [];
   for (const [value, label] of options) {
     const option = controlButton(label, `${key}-${value}`, () => choose(value), "segment");
     option.setAttribute("role", "radio");
     option.setAttribute("aria-checked", String(value === current));
     option.disabled = disabled;
+    radios.push(option);
     node.append(option);
   }
+  radioArrowKeys(radios);
   return node;
 }
 
@@ -84,6 +90,7 @@ export function toggleSwitch(key, on, flip, { label, disabled = false } = {}) {
 export function selectBox(key, label, options, value, choose, { disabled = false } = {}) {
   const node = el("select", "select");
   node.dataset.key = key;
+  node.dataset.focusKey = key;
   node.setAttribute("aria-label", label);
   for (const [optionValue, text] of options) {
     const option = el("option", "", text);
@@ -372,9 +379,10 @@ export function customAgentForm(form, { onSubmit, onCancel }) {
     event.preventDefault();
     onSubmit();
   });
-  // Escape in the form closes the form, not the dialog.
+  // Escape in the form closes the form, not the dialog; one cancelling an input method's
+  // candidate is the method's.
   node.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || isComposing(event)) return;
     event.preventDefault();
     event.stopPropagation();
     onCancel();
@@ -491,11 +499,30 @@ export function dialogMenu(dialogEl) {
   };
 }
 
-// Restores focus inside `dialogEl` after a full redraw, using each control's `data-key`.
-export function restoreDialogFocus(dialogEl, focusedKey) {
+// Whether `node` is a field typed in that has a caret: a text area, or a text or password
+// input (a checkbox's `setSelectionRange` throws).
+export function hasCaret(node) {
+  return (
+    node instanceof HTMLTextAreaElement ||
+    (node instanceof HTMLInputElement && ["text", "password"].includes(node.type))
+  );
+}
+
+// Restores focus inside `dialogEl` after a full redraw, using each control's `data-key`;
+// a field with a caret gets back `selection` (`{ start, end }`, as it was before the redraw),
+// else the caret at the end.
+export function restoreDialogFocus(dialogEl, focusedKey, selection = null) {
   if (!focusedKey) return;
   const target = dialogEl.querySelector(`[data-key="${CSS.escape(focusedKey)}"]`);
   const enabled = "button:not(:disabled), select:not(:disabled), input:not(:disabled)";
-  if (target && !target.disabled) target.focus();
-  else (target?.parentElement?.querySelector(enabled) ?? dialogEl).focus();
+  if (target && !target.disabled) {
+    target.focus();
+    // A text field redrawn while typed in keeps the caret where it was, or at the end of
+    // what was typed when that is unknown.
+    if (hasCaret(target)) {
+      const length = target.value.length;
+      const start = Math.min(selection?.start ?? length, length);
+      target.setSelectionRange(start, Math.min(selection?.end ?? length, length));
+    }
+  } else (target?.parentElement?.querySelector(enabled) ?? dialogEl).focus();
 }

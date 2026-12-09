@@ -607,10 +607,23 @@ export function stopKey(run) {
 // Escape while it has the focus; this is for when the focus is elsewhere.
 // `page` says what is open: `{ focusMode, composer, send, changes, selection, live }`, each a
 // boolean. Returns the action's name, or null.
-export function escapeAction({ focusMode, composer, send, changes, changeMap, selection, live }) {
+export function escapeAction({
+  focusMode,
+  composer,
+  send,
+  changes,
+  changeMap,
+  selection,
+  live,
+  typing = false,
+}) {
   if (focusMode && !composer) return "leave-focus";
   if (composer) return "close-composer";
   if (send) return "close-send";
+  // In another text box (the map's search or question; one in the changes view counts as the
+  // view's, see app.js), Escape dismisses that: it must not close the changes view beside it,
+  // clear what is selected behind it, leave the map, or stop the agent without asking.
+  if (typing) return null;
   if (changes) return "close-changes";
   // The change map's own esc: back to the repository's map, before a run would be stopped.
   if (changeMap) return "leave-change-map";

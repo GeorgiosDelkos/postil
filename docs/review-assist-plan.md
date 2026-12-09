@@ -103,7 +103,7 @@ step named.
   `flood` scenario and three files (`src/site/tests/page_e2e.rs:143`); step 7.3 makes
   `POST /new` take a scenario and files, and later steps use that.
 - **Before `gh pr ready`:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
-  `cargo test`, `node --test ui/`, the e2e run, `cargo mutants --in-diff` once, the
+  `cargo test`, `node --test 'ui/*.test.js'`, the e2e run, `cargo mutants --in-diff` once, the
   `rust-style-reviewer`, and the review of the step's tier. Steps that change a persisted
   format, concurrency or `unsafe` are tier 2; the rest are tier 1.
 - **Docs.** Each step moves its part of `docs/review-assist.md` from "designed" to "built" and
@@ -201,22 +201,27 @@ step named.
 - No block, or one that does not parse: `report: None` with the problem; the run is not
   failed and the page says the report is missing.
 - A run that was stopped, failed, cut at `max_tokens` or refused: no report is read.
-- Text after the block, or two json blocks: the last one that parses as an object wins. A
+- Text after the block, or two json blocks: the last one that parses as an object with
+  `steps` or `checks` wins; a last block that is not JSON at all (a trailing comma) is no
+  report, and an earlier block is not read in its place. A
   reply that quotes the prompt's instructions cannot match, because the prompt holds no
   example block.
 - A step whose `path` is absolute or inside the worktree: made relative as `Place` paths are
   (`log.rs:1125`). A path that leaves the repository is dropped and counted: after
   `relative`, one that is still absolute or has a `..` component (`relative` returns a path
   outside the root unchanged). The unit table holds `../x`, `src/../../x` and `/etc/x`.
-- A deleted file has no new side: `lines` stays required and is ignored when the path no
-  longer exists, so the step covers the whole file and the S2 wording stays (owner,
+- A deleted file has no new side: `lines` is not needed, and ignored when given, when the
+  path no longer exists, so the step covers the whole file and the S2 wording stays (owner,
   2026-11-25). `lines` reversed or zero: the step is dropped and counted. `report::read`
   reads no file: lines past the end are not checked there, and the walkthrough (7.5) lists
   a step that names no changed lines (owner, 2026-11-25). Whether a path exists is one
   `lstat` per step.
 - An unknown `risk`: `eyes`. The safe reading of a rating Postil does not know.
-- Limits: 200 steps, 50 checks, 300 characters of `why`: more is cut and counted. The numbers
-  are arbitrary and guard the dialog, not the agent.
+- Limits: 200 steps and 50 checks, past which more are left out and counted; 300 characters
+  of `why`, past which it is cut and ends in "…", which shows it, so it is not counted. The
+  numbers are arbitrary and guard the dialog, not the agent.
+- A path naming a control character (a line break) is dropped and counted: it is written into
+  the reviewers' prompts on a line of its own.
 - The reply still holds the block: the run dialog's `replyPart` (`ui/run-dialog.js:391`)
   draws the reply without it, through a pure `withoutReport(text)` that finds the block by
   `last_json_block`'s rule (a fence that starts a line, the last that parses), and only when

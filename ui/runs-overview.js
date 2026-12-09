@@ -13,6 +13,10 @@ const RUNS_DIVIDER_WIDTH = 8;
 // Cap eager historical fetches to stay safely below `runStore`'s `MAX_OTHERS` (40) LRU limit.
 export const MAX_OVERVIEW_RUNS = 36;
 
+// How far back the overview follows one thread's follow-ups to find its first run.
+// Arbitrary: past any thread an engineer follows by hand.
+const MAX_CHAIN_STEPS = 64;
+
 const clamp = (value, [min, max]) => Math.min(Math.max(value, min), max);
 
 export function fitRunsPanes(layout, totalWidth) {
@@ -108,9 +112,11 @@ export function collectRunThreads({
   };
   for (const live of liveRuns) includeRoot(liveThread?.(live.id));
   const initialCount = candidates.length;
+  // Each chain is walked back to its first run, a bounded number of steps: a thread of
+  // hundreds of follow-ups reads no more than that many runs for one draw.
   for (let i = 0; i < initialCount; i += 1) {
     let cur = byId(candidates[i]);
-    while (cur?.followUp?.of) {
+    for (let steps = 0; cur?.followUp?.of && steps < MAX_CHAIN_STEPS; steps += 1) {
       includeRoot(cur.followUp.of);
       cur = byId(cur.followUp.of);
     }
@@ -255,4 +261,56 @@ export function filterRunsAndPipelines({
     pipelines: pipelines.filter(matchesPipeline),
     threads: threads.filter(matchesThread),
   };
+}
+
+/**
+ * States a CI check fails in: `CheckOutcome` (src/github.rs) offers the agent fix for these. A
+ * run cancelled, or awaiting a maintainer's approval (ACTION_REQUIRED), fails nothing.
+ */
+const FAILING_CHECK_STATES = new Set(["FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE"]);
+
+/** States a CI check passed in, as the server counts them. */
+const PASSING_CHECK_STATES = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
+
+/**
+ * A check's state as GitHub reports it, upper case: its conclusion once it has one, else its
+ * status, else "PENDING".
+ */
+export function checkState(check) {
+  return (check.conclusion || check.status || "PENDING").toUpperCase();
+}
+
+/** Whether a check failed, as the server counts it. */
+export function isFailingCheck(check) {
+  return FAILING_CHECK_STATES.has(checkState(check));
+}
+
+/** Whether a check passed, as the server counts it. */
+export function isPassingCheck(check) {
+  return PASSING_CHECK_STATES.has(checkState(check));
+}
+
+/**
+ * The tone a check's state is drawn in: "failed" or "done" as the server counts it, "idle" for
+ * one cancelled or awaiting approval (it fails nothing, and runs no more), else "working".
+ */
+export function checkTone(check) {
+  if (isFailingCheck(check)) return "failed";
+  if (isPassingCheck(check)) return "done";
+  const state = checkState(check);
+  return state === "CANCELLED" || state === "ACTION_REQUIRED" ? "idle" : "working";
+}
+
+// What a thread's pull request work under way is doing (`PullWork` in src/run/pull.rs), in
+// words; "" for none, a failure (shown as an error) or a kind this page does not know.
+const PULL_WORK_TEXT = {
+  opening: "Pushing the branch and opening the pull request…",
+  pushing: "Pushing the new commits…",
+  updating: "Updating the pull request on GitHub…",
+  checking: "Reading the pull request's state…",
+  fixingCi: "Reading the failing checks and their logs…",
+};
+
+export function pullWorkText(work) {
+  return Object.hasOwn(PULL_WORK_TEXT, work?.kind ?? "") ? PULL_WORK_TEXT[work.kind] : "";
 }

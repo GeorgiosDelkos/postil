@@ -20,7 +20,8 @@ export const ZOOM_MAX = 2;
 // dagre's spacing, in CSS px: compact horizontally so multi-node ranks stay legible in the map
 // pane, with generous vertical rank separation for pill edge labels and curved arrows.
 const SPACING = { nodesep: 28, ranksep: 64, edgesep: 18, marginx: 24, marginy: 28 };
-// Padding inside a boundary box around its laid-out children, with room at the top for its header pill.
+// Padding inside a boundary box around its laid-out children, with room at the top for its header
+// pill.
 const GROUP_PAD = 18;
 const GROUP_HEADER = 36;
 
@@ -33,7 +34,8 @@ const GROUP_HEADER = 36;
 // has new lines in the same shape.
 // Returns `{ width, height, nodes, groups, edges, byId }`: `nodes` the cards and `groups` the
 // boundaries with children, each `{ id, node, x, y, width, height }` with (x, y) its top left;
-// `edges` each `{ edge, points }`; `byId` every node and group by id.
+// `edges` each `{ edge, points, labelPos }`, `labelPos` where dagre put the edge's label or null;
+// `byId` every node and group by id.
 export function layoutDiagram(diagram, dagre, cache) {
   const key = `${diagram.id}:${diagram.run}`;
   const shape = JSON.stringify([
@@ -68,9 +70,10 @@ function boundaries(diagram) {
   return new Set(diagram.nodes.map((node) => node.group).filter(Boolean));
 }
 
-// `diagram`'s coordinates by dagre: `{ width, height, boxes, points }`, `boxes` each node's
-// `{ x, y, width, height }` by id, `points` each edge's route by its index in
-// `diagram.edges`, or null for one crossing boundaries, which is drawn straight.
+// `diagram`'s coordinates by dagre: `{ width, height, boxes, points, labelPos }`, `boxes` each
+// node's `{ x, y, width, height }` by id, `points` each edge's route by its index in
+// `diagram.edges`, or null for one crossing boundaries, which is drawn straight, and
+// `labelPos` its label's centre by the same index, or null.
 //
 // Laid out bottom-up with plain (non-compound) dagre graphs, one per boundary and one at the
 // top level:
@@ -141,13 +144,19 @@ function layoutWith(diagram, dagre) {
   }
 
   // Recursively lays out `container` (null for the diagram root) and returns
-  // `{ width, height, boxes, routed }`, where `boxes` maps every descendant node id to its
-  // box relative to `container`'s top-left, and `routed` maps edge indices laid out inside
-  // `container` to their point arrays.
+  // `{ width, height, boxes, routed, labelPositions }`, where `boxes` maps every descendant
+  // node id to its box relative to `container`'s top-left, and `routed` and `labelPositions`
+  // map edge indices laid out inside `container` to their point arrays and label centres.
   function layoutLevel(container) {
     const members = childrenOf.get(container) ?? [];
     if (members.length === 0) {
-      return { width: 0, height: 0, boxes: new Map(), routed: new Map() };
+      return {
+        width: 0,
+        height: 0,
+        boxes: new Map(),
+        routed: new Map(),
+        labelPositions: new Map(),
+      };
     }
 
     // First lay out any child boundaries so we know their exact dimensions.
@@ -262,8 +271,22 @@ function layoutWith(diagram, dagre) {
   return { width: root.width, height: root.height, boxes: root.boxes, points, labelPos };
 }
 
+/**
+ * The first `n` UTF-16 units of `text`, one fewer when the cut would split a surrogate pair
+ * (an emoji, say), which would draw as U+FFFD.
+ * @param {string} text
+ * @param {number} n
+ * @returns {string}
+ */
+export function cutAt(text, n) {
+  const end = Math.max(0, n);
+  const last = text.charCodeAt(end - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff && end < text.length ? end - 1 : end);
+}
+
 // Wraps `text` onto at most `maxLines` lines of at most `maxChars` characters, breaking on
-// spaces when possible and ellipsising the final line when text overflows.
+// spaces when possible and ellipsising the final line when text overflows, and a word cut to
+// fit a line.
 export function wrapLines(text, maxChars, maxLines = 2) {
   const clean = String(text ?? "")
     .trim()
@@ -281,14 +304,15 @@ export function wrapLines(text, maxChars, maxLines = 2) {
     }
     if (lines.length === maxLines - 1) {
       const rest = line ? `${line} ${words.slice(i).join(" ")}` : words.slice(i).join(" ");
-      lines.push(rest.length > maxChars ? `${rest.slice(0, maxChars - 1).trimEnd()}…` : rest);
+      lines.push(rest.length > maxChars ? `${cutAt(rest, maxChars - 1).trimEnd()}…` : rest);
       return lines;
     }
     if (line) {
       lines.push(line);
-      line = word.length > maxChars ? word.slice(0, maxChars) : word;
+      // A word longer than a line is cut, and says so, wherever it falls.
+      line = word.length > maxChars ? `${cutAt(word, maxChars - 1)}…` : word;
     } else {
-      lines.push(`${word.slice(0, maxChars - 1)}…`);
+      lines.push(`${cutAt(word, maxChars - 1)}…`);
       line = "";
     }
   }
@@ -759,7 +783,8 @@ function chipOf(winner, cited, line) {
   return { diagramId: winner.diagram.id, nodeId: winner.node.id, label: winner.node.label, others };
 }
 
-// Cached per-diagram index of anchors by path, avoiding full-diagram allocations on every scroll frame.
+// Cached per-diagram index of anchors by path, avoiding full-diagram allocations on every scroll
+// frame.
 const anchorsByPathCache = new WeakMap();
 
 function anchorsForPath(diagram, path) {

@@ -10,8 +10,9 @@ export const PRIORITY_META = {
 
 export const LANES = ["easy", "middle", "hard", "custom"];
 
-// Background auto-sync interval for the Hub view (2 minutes): responsive for active issue/PR
-// triage while staying well within GitHub API rate limits across multiple repositories.
+// The backend's default sync interval (2 minutes, `syncIntervalSecs` in settings). The Rust
+// scheduler syncs; the page only names the interval in the Sync button's tooltip, and uses this
+// until the settings have loaded.
 export const AUTO_SYNC_INTERVAL_MS = 120_000;
 
 // Parses a comma-separated labels input into a deduplicated list of trimmed label names.
@@ -39,21 +40,6 @@ export function countItemsByKind(items) {
     else if (item.kind === "issue") issue += 1;
   }
   return { issue, pullRequest };
-}
-
-// Returns true when the Hub should trigger a background auto-sync now.
-export function shouldAutoSync({
-  shown,
-  hidden = false,
-  syncing = false,
-  repoCount = 0,
-  ghAvailable = false,
-  lastSyncedMs = 0,
-  nowMs = Date.now(),
-  intervalMs = AUTO_SYNC_INTERVAL_MS,
-}) {
-  if (!shown || hidden || syncing || repoCount <= 0 || !ghAvailable) return false;
-  return nowMs - lastSyncedMs >= intervalMs;
 }
 
 // Filters Hub items by kind ("all" | "issue" | "pullRequest"), priority ("all" | "P0".."P3"),
@@ -198,6 +184,39 @@ export function formatAge(value, nowMs = Date.now()) {
 // Stable unique key for an item in the Hub priority queue.
 export function itemKey(item) {
   return `${item.repoPath}::${item.kind}::${item.number}`;
+}
+
+/**
+ * `hub` with each pull request in `marked` (item key to the time, in seconds, it was marked
+ * ready on this page) still drawn ready: a load that started before the sync that reads it
+ * back serves the snapshot from before. A mark goes once a snapshot has the item ready, or
+ * once its repository was synced after the mark, whatever that sync read: turned back into a
+ * draft on GitHub since, it is a draft again here, and Mark ready comes back. An item a
+ * snapshot leaves out keeps its mark until then. Returns `hub` itself when nothing is marked.
+ */
+export function keepMarkedReady(hub, marked) {
+  if (marked.size === 0 || !hub?.items) return hub;
+  const syncedAt = new Map((hub.repos ?? []).map((repo) => [repo.path, repo.lastSynced ?? 0]));
+  const syncedSince = (key, item) =>
+    (syncedAt.get(item?.repoPath ?? repoPathOf(key)) ?? 0) > marked.get(key);
+  const items = hub.items.map((it) => {
+    const key = itemKey(it);
+    if (!marked.has(key)) return it;
+    if (!it.isDraft || syncedSince(key, it)) {
+      marked.delete(key);
+      return it;
+    }
+    return { ...it, isDraft: false };
+  });
+  for (const key of marked.keys()) {
+    if (syncedSince(key, null)) marked.delete(key);
+  }
+  return { ...hub, items };
+}
+
+// The repository path of an item key (`itemKey`): what is before its last two fields.
+function repoPathOf(key) {
+  return key.split("::").slice(0, -2).join("::");
 }
 
 // Resizable pane widths for the 3-pane Hub shell (Monitored Repos, Priority Queue, Inspector).

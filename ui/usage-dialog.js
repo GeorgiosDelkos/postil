@@ -4,7 +4,7 @@
 // Polls while the agent scan or any live provider quota probe is in flight, and redraws only
 // when the reply changes so focus and scroll position stay put.
 
-import { agentLogoIcon, asCloseButton, el } from "./dom.js";
+import { agentLogoIcon, asCloseButton, el, radioArrowKeys } from "./dom.js";
 import {
   formatCost,
   formatCredits,
@@ -112,14 +112,29 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
   function fail(error) {
     ui.error = String(error.message ?? error);
     ui.refreshing = false;
+    // The scope and range chosen were not read: the toggles go back to those of the numbers
+    // shown.
+    if (ui.view) {
+      ui.scope = ui.view.scope;
+      ui.range = ui.view.range;
+    }
     render();
   }
 
+  // Reads the view for the scope and range chosen. A reply, or a failure, to a request a newer
+  // one replaced is dropped: the range switched from 7d to 30d shows 30d, whichever answers
+  // last.
   async function fetchView(forceRefresh = false) {
     const token = ++ui.asked;
     const base = forceRefresh ? "api/usage/refresh" : "api/usage";
     const init = forceRefresh ? { method: "POST" } : undefined;
-    const view = await request(usageUrl(base, ui.scope, ui.range), init);
+    let view;
+    try {
+      view = await request(usageUrl(base, ui.scope, ui.range), init);
+    } catch (error) {
+      if (token === ui.asked) throw error;
+      return;
+    }
     if (token !== ui.asked) return;
     show(view);
   }
@@ -206,13 +221,16 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     const node = el("div", "segmented");
     node.setAttribute("role", "radiogroup");
     node.setAttribute("aria-label", ariaLabel);
+    const radios = [];
     for (const [value, label, disabled] of options) {
       const option = button(label, `${key}-${value}`, () => choose(value), "segment");
       option.setAttribute("role", "radio");
       option.setAttribute("aria-checked", String(value === current));
       option.disabled = Boolean(disabled);
+      radios.push(option);
       node.append(option);
     }
+    radioArrowKeys(radios);
     return node;
   }
 
@@ -339,11 +357,11 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
 
   function activityBlock(activity) {
     const block = el("div", "usage-sub");
+    // The scope and range of the numbers below, which a newer choice still being read is not.
     const scopeName =
       ui.view?.scope === "project" ? (ui.view.projectName ?? "This project") : "All projects";
-    block.append(
-      el("div", "usage-sub-heading", `Activity · ${scopeName} · ${rangeLabel(ui.range)}`),
-    );
+    const range = ui.view?.range ?? ui.range;
+    block.append(el("div", "usage-sub-heading", `Activity · ${scopeName} · ${rangeLabel(range)}`));
     if (!activity || activity.runs === 0) {
       block.append(el("p", "usage-note", "No runs recorded in this period."));
       return block;
@@ -423,6 +441,9 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     async open() {
       if (dialogEl.open) return;
       ui.error = null;
+      // Each opening polls afresh: a probe that ran past the cap before does not keep this
+      // one from following it.
+      polls = 0;
       render();
       dialogEl.showModal();
       dialogEl.focus();

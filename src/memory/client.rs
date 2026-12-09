@@ -5,11 +5,12 @@
 //! One request is in flight at a time: [`Server::call_tool`] writes a request and reads until
 //! the reply with its id, skipping any other. The server had read every earlier request before
 //! it answered it, so it is reading its input when a request is written. A recall is small (its
-//! text is cut at [`super::RECALL_TEXT_LIMIT`]) and never fills the pipe. A remember carries a
-//! body of up to [`super::BODY_WRITE_LIMIT`], 16 KiB, more once escaped as JSON, which can be
-//! over a pipe's 16 KiB buffer: its write waits while the server reads it, and that wait is not
-//! bounded by the call's deadline. A server that stopped reading would hold the memory thread
-//! until it exits, or is killed with its group when the project changes or the window closes.
+//! text is cut at [`super::RECALL_TEXT_LIMIT`], under the pipe's buffer however it is escaped)
+//! and never fills the pipe. A remember carries a body of up to [`super::BODY_WRITE_LIMIT`],
+//! 16 KiB, more once escaped as JSON, which can be over a pipe's 16 KiB buffer: its write waits
+//! while the server reads it, and that wait is not bounded by the call's deadline. A server that
+//! stopped reading would hold the memory thread until it exits, or is killed with its group when
+//! the project changes or the window closes.
 
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::process::CommandExt;
@@ -30,8 +31,8 @@ pub(super) const REQUIRED_TOOLS: [&str; 5] = ["get", "history", "recall", "refre
 /// The MCP version Postil speaks: hippius-mem 0.7.1's (spike S3, 2026-11-26).
 const PROTOCOL_VERSION: &str = "2025-06-18";
 
-/// The longest line read from the server, in bytes; a longer one is skipped. Arbitrary: far
-/// above a recall's pointers or a 64 KiB note with its history.
+/// The longest line read from the server, in bytes; a longer one is skipped, and fails the
+/// request waiting. Arbitrary: far above a recall's pointers or a 64 KiB note with its history.
 const LINE_LIMIT: u64 = 16 << 20;
 
 /// How much of the server's standard error is kept, in bytes: the end, which says why it
@@ -72,6 +73,9 @@ pub(super) enum CallError {
     /// The server's output ended: it exited, or closed it. `stderr` is the end of what it
     /// printed there.
     Exited { stderr: String },
+    /// The server had exited before the request was written: the write failed, and its output
+    /// then ended. Nothing reached it, so the request may be sent again to a new one.
+    NotSent { stderr: String },
     /// No reply came by the deadline. The server may still answer: it must be stopped.
     TimedOut,
     /// The server answered with an error: its message, as it wrote it.
@@ -195,19 +199,23 @@ impl Server {
         self.next_id += 1;
         let line =
             serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        self.send(&line);
+        // Anything still queued answers a request given up on: the next reply is this one's.
+        while self.replies.try_recv().is_ok() {}
+        let sent = self.send(&line);
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.replies.recv_timeout(left) {
-                Ok(reply) if reply.id == id => {
-                    return match reply.error {
-                        Some(error) => Err(CallError::Refused(error.message)),
-                        None => Ok(reply.result.unwrap_or(Value::Null)),
-                    };
-                }
+                // One request at a time: a reply no id names is this one's.
+                Ok(reply) if reply.id.is_none_or(|of| of == id) => return reply.result,
                 // A reply to an earlier request, which ran out of time, or a second reply.
                 Ok(_) => {}
                 Err(RecvTimeoutError::Timeout) => return Err(CallError::TimedOut),
+                Err(RecvTimeoutError::Disconnected) if !sent => {
+                    let CallError::Exited { stderr } = self.exited() else {
+                        unreachable!("`exited` makes an exit")
+                    };
+                    return Err(CallError::NotSent { stderr });
+                }
                 Err(RecvTimeoutError::Disconnected) => return Err(self.exited()),
             }
         }
@@ -217,18 +225,18 @@ impl Server {
         self.send(&serde_json::json!({ "jsonrpc": "2.0", "method": method }));
     }
 
-    fn send(&mut self, message: &Value) {
+    /// Writes `message`, and returns whether it was written.
+    fn send(&mut self, message: &Value) -> bool {
         let mut line = message.to_string();
         line.push('\n');
         // A server that exited closed its input, and the write fails (Rust ignores SIGPIPE).
-        // The error is dropped: the wait for the reply then sees the output end, after the
-        // reader waited for the last words on standard error, which say why it exited (no
+        // The caller still waits for the reply: it then sees the output end, after the reader
+        // waited for the last words on standard error, which say why it exited (no
         // configuration, say). Failing here would report it without them.
-        let written = self
-            .stdin
+        self.stdin
             .write_all(line.as_bytes())
-            .and_then(|()| self.stdin.flush());
-        drop(written);
+            .and_then(|()| self.stdin.flush())
+            .is_ok()
     }
 
     fn exited(&self) -> CallError {
@@ -259,17 +267,17 @@ impl Drop for Server {
     }
 }
 
-/// One JSON-RPC reply, as the reader thread hands it over.
+/// One JSON-RPC reply, as the reader thread hands it over. `id` is `None` for one that names
+/// no request: an error with a null id (the server could not read a request), or a line too
+/// long to read.
 #[derive(Debug)]
 struct Reply {
-    id: u64,
-    result: Option<Value>,
-    error: Option<RpcError>,
+    id: Option<u64>,
+    result: Result<Value, CallError>,
 }
 
-/// Any message the server sends. Only replies (an id and no method) are read; its
-/// notifications (log lines) and requests are dropped, as Postil declares no capability a
-/// server request could need.
+/// Any message the server sends. Only replies (no method) are read; its notifications (log lines)
+/// and requests are dropped, as Postil declares no capability a server request could need.
 #[derive(Debug, Deserialize)]
 struct Incoming {
     id: Option<Value>,
@@ -296,27 +304,55 @@ fn read_replies(stdout: impl Read, replies: &SyncSender<Reply>) {
             Ok(0) | Err(_) => return,
             Ok(_) => {}
         }
-        if line.last() != Some(&b'\n') && line.len() as u64 == LINE_LIMIT {
+        let reply = if line.last() != Some(&b'\n') && line.len() as u64 == LINE_LIMIT {
             if stdout.skip_until(b'\n').is_err() {
                 return;
             }
-            continue;
-        }
-        let Ok(message) = serde_json::from_slice::<Incoming>(&line) else {
-            continue;
+            // Its id is somewhere in it: the request waiting gets this, not a timeout.
+            Reply {
+                id: None,
+                result: Err(CallError::Unreadable(format!(
+                    "hippius-mem answered with a line over {} MiB",
+                    LINE_LIMIT >> 20
+                ))),
+            }
+        } else {
+            let Ok(message) = serde_json::from_slice::<Incoming>(&line) else {
+                continue;
+            };
+            if message.method.is_some() {
+                continue;
+            }
+            let result = match message.error {
+                Some(error) => Err(CallError::Refused(error.message)),
+                None => Ok(message.result.unwrap_or(Value::Null)),
+            };
+            match message.id {
+                Some(Value::Number(id)) if id.as_u64().is_some() => Reply {
+                    id: id.as_u64(),
+                    result,
+                },
+                // An error for a request the server could not read names none.
+                // (serde reads a null id as `None`.)
+                None if result.is_err() => Reply { id: None, result },
+                _ => continue,
+            }
         };
-        let id = message.id.as_ref().and_then(Value::as_u64);
-        let (Some(id), None) = (id, message.method) else {
-            continue;
-        };
-        let reply = Reply {
-            id,
-            result: message.result,
-            error: message.error,
-        };
+        release_if_large(&mut line);
         if replies.send(reply).is_err() {
             return;
         }
+    }
+}
+
+/// The most a line buffer keeps between replies, in bytes. Arbitrary: far above a recall's.
+const KEPT_BUFFER: usize = 1 << 20;
+
+/// Frees `line`'s buffer when a long reply grew it past [`KEPT_BUFFER`]: one long reply does
+/// not keep it for the server's life.
+fn release_if_large(line: &mut Vec<u8>) {
+    if line.capacity() > KEPT_BUFFER {
+        *line = Vec::new();
     }
 }
 
@@ -539,4 +575,88 @@ struct AnchorProof {
 enum AnchorRef {
     Local(IgnoredAny),
     OnChain(IgnoredAny),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn replies_to(output: &[u8]) -> Vec<Reply> {
+        let (sender, receiver) = mpsc::sync_channel(16);
+        read_replies(output, &sender);
+        drop(sender);
+        receiver.into_iter().collect()
+    }
+
+    #[test]
+    fn an_error_naming_no_request_and_an_over_long_line_reach_the_request_waiting() {
+        let mut output = Vec::new();
+        output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n");
+        output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n");
+        output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"result\":{}}\n");
+        // A number that is no request's id names none, and is no answer to the one waiting.
+        output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":-1,\"result\":{}}\n");
+        output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":1.5,\"result\":{}}\n");
+        output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":null,\"result\":{}}\n");
+        output.extend_from_slice(
+            b"{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"parse error\"}}\n",
+        );
+        output.resize(
+            output.len() + usize::try_from(LINE_LIMIT).unwrap() + 5,
+            b' ',
+        );
+        output.extend_from_slice(b"\n{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"a\":1}}\n");
+        // The last line, which the output's end ends instead of a line break, is still read.
+        output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":2}");
+        let replies = replies_to(&output);
+        assert_eq!(replies.len(), 4, "{replies:?}");
+        assert!(
+            matches!(&replies[0], Reply { id: None, result: Err(CallError::Refused(m)) } if m == "parse error"),
+            "{replies:?}"
+        );
+        assert!(
+            matches!(&replies[1], Reply { id: None, result: Err(CallError::Unreadable(m)) } if m.contains("over 16 MiB")),
+            "{replies:?}"
+        );
+        assert!(
+            matches!(&replies[2], Reply { id: Some(7), result: Ok(v) } if v["a"] == 1),
+            "{replies:?}"
+        );
+        assert!(
+            matches!(&replies[3], Reply { id: Some(8), result: Ok(v) } if *v == 2),
+            "{replies:?}"
+        );
+    }
+
+    #[test]
+    fn a_long_reply_s_buffer_is_freed_and_an_ordinary_one_kept() {
+        for (capacity, kept) in [(KEPT_BUFFER + 1, false), (KEPT_BUFFER, true), (64, true)] {
+            let mut line = Vec::with_capacity(capacity);
+            let had = line.capacity();
+            release_if_large(&mut line);
+            assert_eq!(line.capacity() == had, kept, "{capacity}");
+        }
+    }
+
+    /// A server that answers each request first with a reply to another id, then its own.
+    #[test]
+    fn a_reply_to_another_request_is_not_taken_for_this_one_s() {
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            r#"while read -r line; do
+                 id=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+                 printf '{"jsonrpc":"2.0","id":%s,"result":"stale"}\n' "$((id + 100))"
+                 printf '{"jsonrpc":"2.0","id":%s,"result":"mine"}\n' "$id"
+               done"#,
+        ]);
+        let mut server = Server::spawn(command).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        for _ in 0..2 {
+            let answer = server
+                .request("ping", &serde_json::json!({}), deadline)
+                .unwrap();
+            assert_eq!(answer, "mine");
+        }
+    }
 }

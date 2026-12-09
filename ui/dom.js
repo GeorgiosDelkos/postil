@@ -4,6 +4,121 @@ import { agentLogo } from "./icons.js";
 
 export const $ = (id) => document.getElementById(id);
 
+// Whether `event`, a key event, belongs to an input method's composition (picking or
+// cancelling a Japanese or Chinese candidate): WebKit sets `isComposing`, and reports the key
+// as 229 while it does.
+export function isComposing(event) {
+  return Boolean(event.isComposing) || event.keyCode === 229;
+}
+
+// Holds back redraws of `dialogEl` (a dialog, or any element) while an input method composes in one
+// of its fields: the field drawn again would end the composition and drop the candidate being
+// picked. `held()` is true while it composes, and then `redraw` runs once when the composition
+// ends. A dialog closed mid-composition (which fires no `compositionend`) holds nothing back once
+// opened again.
+export function composingGate(dialogEl, redraw) {
+  let composing = false;
+  let waiting = false;
+  dialogEl.addEventListener("compositionstart", () => {
+    composing = true;
+  });
+  dialogEl.addEventListener("compositionend", () => {
+    composing = false;
+    if (!waiting) return;
+    waiting = false;
+    redraw();
+  });
+  dialogEl.addEventListener("close", () => {
+    composing = false;
+    waiting = false;
+  });
+  return {
+    held() {
+      if (composing) waiting = true;
+      return composing;
+    },
+  };
+}
+
+/**
+ * Runs `rebuild`, which may replace the elements inside `container`, and gives the focus back
+ * to the box that had it, with its caret and selection: a view drawn again because something
+ * else changed must not take the box the engineer types in, or the button they reached, away
+ * from them. A box the rebuild put back as it was (a question's form, kept across redraws)
+ * gets it back unless the rebuild gave the focus to another; one it replaced, by its
+ * `data-focus-key`. A replaced element without a key, or whose key is not drawn again, is left
+ * as the rebuild leaves it; with `byLook`, one without a key goes to the element drawn with
+ * the same class and text (or the only one with its class), else to `otherwise` when given,
+ * unless the rebuild has put the focus somewhere.
+ */
+export function keepFocus(container, rebuild, { byLook = false, otherwise = null } = {}) {
+  const doc = globalThis.document;
+  const active = doc?.activeElement;
+  const held = active && container.contains(active) ? active : null;
+  const caret =
+    held && typeof held.selectionStart === "number"
+      ? [held.selectionStart, held.selectionEnd, held.selectionDirection]
+      : null;
+  rebuild();
+  const restore = (box) => {
+    box.focus();
+    if (caret && typeof box.setSelectionRange === "function") {
+      const end = box.value?.length ?? 0;
+      box.setSelectionRange(Math.min(caret[0], end), Math.min(caret[1], end), caret[2]);
+    }
+  };
+  if (!held || doc.activeElement === held) return;
+  if (held.isConnected) {
+    // Taken out and put back, it lost the focus, unless the rebuild gave it to another box.
+    if (doc.activeElement === null || doc.activeElement === doc.body) restore(held);
+    return;
+  }
+  const key = held.dataset?.focusKey;
+  if (key) {
+    const again = container.querySelector(`[data-focus-key="${CSS.escape(key)}"]`);
+    if (again) restore(again);
+    return;
+  }
+  if (!byLook || (doc.activeElement !== null && doc.activeElement !== doc.body)) return;
+  // `getAttribute`: an SVG element's `className` is not a string.
+  const look = held.getAttribute("class");
+  const sharing = look ? [...container.getElementsByClassName(look)] : [];
+  const match =
+    sharing.find((node) => node.textContent === held.textContent) ??
+    (sharing.length === 1 ? sharing[0] : otherwise);
+  match?.focus({ preventScroll: true });
+}
+
+/**
+ * Focuses `box`, which was just drawn, unless the engineer is typing in another box: an
+ * editor drawn again with the view must not take the focus from the box beside it.
+ */
+export function focusUnlessTyping(box) {
+  const active = globalThis.document?.activeElement;
+  const typing =
+    active?.isConnected &&
+    active !== box &&
+    (active.tagName === "TEXTAREA" || active.tagName === "INPUT" || active.isContentEditable);
+  if (!typing) box.focus();
+}
+
+/**
+ * `url` if it is a web address (http or https), else "". A link's address that came from
+ * GitHub (a CI check's log, a pull request) goes through this before it is an `href`: a
+ * `javascript:` one would run in the page, which can reach every `api/` route.
+ * @param {unknown} url
+ * @returns {string}
+ */
+export function webUrl(url) {
+  if (typeof url !== "string") return "";
+  try {
+    const { protocol } = new URL(url);
+    return protocol === "https:" || protocol === "http:" ? url : "";
+  } catch {
+    return "";
+  }
+}
+
 export function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -135,22 +250,36 @@ export function icon(id) {
   return svg;
 }
 
+// How long a button that acts on its second click stays armed: a Merge clicked once and left
+// must not merge at a stray click minutes later. WebKit does not focus a clicked button, so
+// it may never see the blur that would disarm it.
+export const ARMED_FOR_MS = 5000;
+
 // Makes `button` act on its second click only, as deleting what the engineer wrote does. The
-// first click calls `arm()`, which shows that the next click acts; the second calls `act()`.
-// The button losing the focus, or the pointer leaving `area` when one is given, calls
-// `disarm()` and starts over.
+// first click calls `arm()`, which shows that the next click acts; the second calls `act()`
+// and starts over. The button losing the focus, the pointer leaving `area` when one is given,
+// or [`ARMED_FOR_MS`] passing calls `disarm()` and starts over.
 export function actOnSecondClick(button, { area = null, arm, disarm, act }) {
   let armed = false;
-  const reset = () => {
+  let timer = null;
+  const stop = () => {
     armed = false;
+    clearTimeout(timer);
+    timer = null;
+  };
+  const reset = () => {
+    if (!armed) return;
+    stop();
     disarm();
   };
   button.addEventListener("click", () => {
     if (armed) {
+      stop();
       act();
       return;
     }
     armed = true;
+    timer = setTimeout(reset, ARMED_FOR_MS);
     arm();
   });
   button.addEventListener("blur", reset);
@@ -211,4 +340,132 @@ export function showToast(text) {
   showToast.timer = setTimeout(() => {
     toast.hidden = true;
   }, 5000);
+}
+
+// Wraps `send(body)` so its calls go out one at a time, in the order made, and a body that a
+// newer one replaced while it waited is never sent. Four workers answer the page
+// (docs/design.md, "Why threads"), so two saves sent together could be written in either
+// order, the older one last. `send` reports its own failures; one that throws does not stop
+// the next. The promise returned settles once every body made so far is sent.
+export function latestOnly(send) {
+  let running = null;
+  let queued = null;
+  async function drain() {
+    while (queued) {
+      const { body } = queued;
+      queued = null;
+      try {
+        await send(body);
+      } catch {
+        // `send` shows its own failure; the next body still goes.
+      }
+    }
+    running = null;
+  }
+  return (body) => {
+    queued = { body };
+    running ??= drain();
+    return running;
+  };
+}
+
+// How far, in CSS pixels, a release may land from its press and still be the same click.
+const CLICK_SLOP = 4;
+
+// What a redraw puts back in a node's place looks the same: its tag, its classes, and the key
+// of the row it is in.
+function looks(node) {
+  const key = node.closest("[data-key]")?.dataset.key ?? "";
+  return `${node.tagName}|${node.getAttribute("class") ?? ""}|${key}`;
+}
+
+// Gives a click lost to a redraw to what the redraw put under the pointer. WebKit fires no
+// click when the node pressed is gone by the release, and a dialog drawn again while it is
+// pressed (a run's, as the run streams) replaces every node in it: the click would reach
+// nothing. A press and release at one point whose pressed node left the page is clicked again
+// on the node now there, if it looks the same (`looks`) and is in the same dialog, still open:
+// a redraw that closed the dialog, or drew something else there, takes the click with it, as
+// it must not land on what lay behind. A pressed node still on the page gets its own click, so
+// nothing is clicked twice; a drag, released elsewhere, or a disabled control gets none.
+export function keepClicksAcrossRedraws(root = document) {
+  let press = null;
+  root.addEventListener(
+    "pointerdown",
+    (event) => {
+      const node = event.target;
+      press =
+        event.button === 0 && node instanceof Element
+          ? {
+              x: event.clientX,
+              y: event.clientY,
+              node,
+              looks: looks(node),
+              dialog: node.closest("dialog"),
+            }
+          : null;
+    },
+    true,
+  );
+  root.addEventListener(
+    "pointerup",
+    (event) => {
+      const pressed = press;
+      press = null;
+      if (!pressed || pressed.node.isConnected || event.button !== 0) return;
+      const moved = Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y);
+      if (moved > CLICK_SLOP) return;
+      const at = document.elementFromPoint(event.clientX, event.clientY);
+      if (!at || at.closest(":disabled") || looks(at) !== pressed.looks) return;
+      const { dialog } = pressed;
+      if (dialog && !(dialog.isConnected && dialog.open && dialog.contains(at))) return;
+      if (!dialog && at.closest("dialog")) return;
+      const { clientX, clientY, screenX, screenY, metaKey, shiftKey, altKey, ctrlKey } = event;
+      at.dispatchEvent(
+        new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          view: window,
+          detail: 1,
+          clientX,
+          clientY,
+          screenX,
+          screenY,
+          metaKey,
+          shiftKey,
+          altKey,
+          ctrlKey,
+        }),
+      );
+    },
+    true,
+  );
+}
+
+// The keys that move between the radios of a group, as the ARIA radio group pattern has them:
+// the next radio, the previous one, the first and the last.
+const RADIO_STEPS = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+
+// Makes `radios` (the buttons of one role="radiogroup", in order) move with the arrow keys, as
+// a radio group does: an arrow focuses and chooses the next or previous radio, wrapping round,
+// Home and End the first and the last; a disabled radio is passed over. A key with a modifier
+// is left to the browser.
+export function radioArrowKeys(radios) {
+  for (const radio of radios) {
+    radio.addEventListener("keydown", (event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const enabled = radios.filter((each) => !each.disabled);
+      if (enabled.length === 0) return;
+      let next;
+      if (event.key === "Home") next = enabled[0];
+      else if (event.key === "End") next = enabled.at(-1);
+      else if (event.key in RADIO_STEPS) {
+        const at = enabled.indexOf(radio);
+        const from = at === -1 ? 0 : at;
+        next = enabled[(from + RADIO_STEPS[event.key] + enabled.length) % enabled.length];
+      } else return;
+      event.preventDefault();
+      next.focus();
+      if (next !== radio) next.click();
+    });
+  }
 }

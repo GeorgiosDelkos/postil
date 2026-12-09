@@ -89,6 +89,14 @@ test("normalization handles case, punctuation, and number words", () => {
     name: "Rollover",
     label: "Go to",
   });
+  // Said as one word, with its name's inner punctuation kept and the sentence's taken off.
+  assert.deepEqual(command("Goto: Repo::open_at?!", FULL_CONTEXT), {
+    type: "goto",
+    name: "Repo::open_at",
+    label: "Go to",
+  });
+  assert.equal(command("goto", FULL_CONTEXT), null, "no name, no command");
+  assert.equal(command("go to.", FULL_CONTEXT), null);
 });
 
 test("modal dialogs block background commands while still allowing resolve", () => {
