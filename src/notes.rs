@@ -1113,18 +1113,23 @@ impl Review {
         mut read: HashMap<String, Option<String>>,
         only: Option<&[NoteId]>,
     ) {
+        let mut line_notes: HashMap<String, usize> = HashMap::new();
         for note in &self.notes {
             if only.is_some_and(|ids| !ids.contains(&note.id)) {
                 continue;
             }
             let lines = matches!(note.target, Target::Lines { .. });
-            if lines && !read.contains_key(&note.path) {
-                read.insert(note.path.clone(), repo.read(&note.path).ok());
+            if lines {
+                *line_notes.entry(note.path.clone()).or_default() += 1;
+                if !read.contains_key(&note.path) {
+                    read.insert(note.path.clone(), repo.read(&note.path).ok());
+                }
             }
         }
-        // Lazily split each file into `Vec<&str>` only if a note in that file actually moved
-        // off its `last` range (or was lost); unchanged notes match via `anchor::locate`'s
-        // zero-allocation fast path without collecting all lines of the file.
+        // A file with one line note is checked in place without splitting it (the note at its
+        // last lines, the common case, reads only as far as them); one with several is split
+        // into lines once, so no note walks the file from its start again. Any file is split
+        // once a note in it moved or was lost.
         let mut split: HashMap<&str, Vec<&str>> = HashMap::new();
         for note in &mut self.notes {
             if only.is_some_and(|ids| !ids.contains(&note.id)) {
@@ -1136,15 +1141,9 @@ impl Review {
                     match text {
                         None => false,
                         Some(text) => {
-                            if let Some(cached_lines) = split.get(note.path.as_str()) {
-                                match locate_lines(cached_lines, snippet, *lines) {
-                                    Some(now) => {
-                                        *lines = now;
-                                        true
-                                    }
-                                    None => false,
-                                }
-                            } else if matches_at_range(text, snippet, *lines) {
+                            let several = line_notes.get(note.path.as_str()) > Some(&1);
+                            let unsplit = !several && !split.contains_key(note.path.as_str());
+                            if unsplit && matches_at_range(text, snippet, *lines) {
                                 true
                             } else {
                                 let cached_lines = split

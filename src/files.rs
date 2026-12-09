@@ -163,7 +163,8 @@ pub(crate) fn save_json<T: Serialize>(file: &Path, value: &T) -> io::Result<()> 
 
 /// Writes `value` to `file` as pretty JSON ending in a newline using an atomic rename without
 /// `fsync`. Suitable for convenience UI-state files (`folders.json`, `layout.json`, `recent.json`)
-/// where a partial write must never be visible, but power-loss durability is unnecessary.
+/// where a running reader must never see a partial write, but power-loss durability is
+/// unnecessary: after a power loss the file may be empty, and is then read as missing.
 ///
 /// # Errors
 ///
