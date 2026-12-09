@@ -213,7 +213,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/run.rs` | Runs: the prompt, the agent kept between runs. |
 | `src/run/log.rs` | The run log: a run in memory and its file on disk. |
 | `src/usage/ledger.rs`, `src/usage/quota.rs` | The usage ledger (`usage.jsonl`) and its totals; the providers' account quotas, probed on demand. |
-| `src/highlight.rs` | tree-sitter highlighting: a file becomes lines of styled tokens. A file over 2 MB, or one that takes over 1.5 s to color (a minified script, whose names the JavaScript grammar resolves in quadratic time), comes back as plain lines. The 1.5 s count the parse, which is not cut short itself, and the clock is read every 256 events. |
+| `src/highlight.rs` | tree-sitter highlighting: a file becomes lines of styled tokens. A file over 2 MB, or one that takes over 1.5 s to color (a minified script, whose names the JavaScript grammar resolves in quadratic time), comes back as plain lines. The 1.5 s count the parse: a watchdog sets the highlighter's cancellation flag at the budget, which cuts short the parse and the name resolution between events, and the clock is also read every 256 events. |
 | `src/definitions.rs` | Jump to definition: an index from a name to where it is defined, built from the grammars' tags queries on a thread per open project (`index-definitions`), which parses a pass of eight or more files on up to eight scoped threads. |
 | `ui/index.html`, `ui/app.css`, `ui/app.js` | The page. `app.css` holds the two palettes as CSS variables; `app.js` holds the page's state and wires the views. |
 | `ui/code-view.js`, `ui/file-list.js`, `ui/notes-tray.js`, `ui/context-menu.js`, `ui/welcome.js`, `ui/dividers.js` | One view each: the code pane with its selection, composer, and the map's stripes and chips, the file tree, the tray's notes and the send step, the right-click menu, the welcome screen, the pane dividers. |
@@ -615,7 +615,12 @@ Built in `src/run.rs` and `src/run/log.rs`, with the API the page calls (`src/si
   fetches the entries it has not seen. Calls are coalesced: none is queued while one is
   pending, since an agent streams its reply in many small parts.
 - Closing the project or quitting kills the agent's process group (`npx` leaves `node`
-  running), a starting agent's too. A run cut short this way reads as unfinished.
+  running), a starting agent's too. A run cut short this way reads as unfinished. Not every
+  way out goes through that: a quit from the Dock, a log out or an AppleScript `quit` ends the
+  app without asking the page or stopping the agents (tao's delegate has no
+  `applicationShouldTerminate:`, only `applicationWillTerminate:`); so do Ctrl-C and
+  `SIGTERM` when started from a terminal, and a quit whose requests still run at the 10 s
+  wait. An agent then ends with its closed standard input, and what it started may run on.
 - **Close and Quit ask the page first**, which keeps a draft note from being lost. The page
   answers as soon as its script runs; one that does not answer within 30 s (its script stuck
   in a loop) cannot keep the window open, and the app quits. The wait is far past any work

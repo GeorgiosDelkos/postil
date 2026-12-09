@@ -1272,9 +1272,9 @@ window.addEventListener("keydown", (event) => {
   // A key that picks or cancels an input method's candidate (Japanese, Chinese) is the input
   // method's: as a command, Escape would throw away the draft it was typed in.
   if (isComposing(event)) return;
-  // Cmd-Q, Cmd-W, Cmd-O, Cmd-Shift-O, Cmd-P and Cmd-\ belong to the menu bar (src/menu.rs),
-  // which calls `window.postil.menu`. The page leaves them alone, so each shortcut is defined
-  // once. A dialog and the welcome screen cover the panes: their keys must not act on what
+  // Cmd-Q, Cmd-W, Cmd-O, Cmd-Shift-O, Cmd-P, Cmd-B, Cmd-Shift-M, Cmd-Shift-U, Cmd-, and Cmd-\
+  // belong to the menu bar (src/menu.rs), which calls `window.postil.menu`. The page leaves
+  // them alone, so each shortcut is defined once. A dialog and the welcome screen cover the panes: their keys must not act on what
   // cannot be seen. Each dialog handles its own keys (Escape closes it).
   if (document.querySelector("dialog[open]")) return;
   if (event.metaKey && event.key === "1") {
