@@ -3297,6 +3297,134 @@ body.keyboard-input .slot-add:focus-visible {
   user-select: text;
 }
 
+/* The summary a run's dialog, its Runs detail and a pipeline's detail lead with, as a pull
+   request's page on GitHub leads with its checks: the status in words, a bar, and chips of
+   facts (ui/dialog-parts.js, `summaryBox`). Its tone colours the bar and the box's edge. */
+.run-summary {
+  --summary-tone: var(--text-muted);
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  padding: var(--card-pad-y) var(--card-pad-x);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--summary-tone);
+  border-radius: var(--radius-md);
+}
+
+.summary-busy {
+  --summary-tone: var(--accent);
+}
+
+.summary-done {
+  --summary-tone: var(--added);
+}
+
+.summary-failed {
+  --summary-tone: var(--removed);
+}
+
+.summary-attention {
+  --summary-tone: var(--attention);
+}
+
+.summary-pending {
+  --summary-tone: var(--border-strong);
+}
+
+.run-summary-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--gap);
+  min-width: 0;
+}
+
+.run-summary-text {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.run-progress {
+  position: relative;
+  display: flex;
+  gap: 3px;
+  height: 6px;
+  overflow: hidden;
+  background: var(--surface);
+  border-radius: var(--radius-xs);
+}
+
+.run-progress-fill {
+  height: 100%;
+  background: var(--summary-tone);
+  border-radius: inherit;
+  transition: width 200ms ease;
+}
+
+/* A live run with no plan to measure by: a stripe runs along the bar. */
+.run-progress.indeterminate .run-progress-fill {
+  position: absolute;
+  width: 30%;
+  animation: run-progress-run 1.4s ease-in-out infinite;
+}
+
+@keyframes run-progress-run {
+  from {
+    left: -30%;
+  }
+  to {
+    left: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .run-progress.indeterminate .run-progress-fill {
+    left: 0;
+    width: 100%;
+    opacity: 0.5;
+    animation: none;
+  }
+}
+
+/* A pipeline's bar: one segment per stage, each in its stage's tone. */
+.run-progress.segmented {
+  background: none;
+}
+
+.run-progress-segment {
+  flex: 1;
+  height: 100%;
+  background: var(--summary-tone);
+  border-radius: var(--radius-xs);
+}
+
+.run-progress-segment.summary-busy {
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .run-progress-segment.summary-busy {
+    animation: none;
+  }
+}
+
+.run-summary-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.run-summary-fact {
+  padding: 2px 8px;
+  font-size: var(--fs-xs);
+  color: var(--text-soft);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+}
+
 .run-notice {
   font-size: var(--fs-sm);
   color: var(--text-muted);

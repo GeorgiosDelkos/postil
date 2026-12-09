@@ -462,6 +462,39 @@ test("a pull request marked ready stays ready when a reply from before its sync 
   assert.equal(focused, "pr-mode:fix");
 });
 
+test("a run's dialog leads with its summary, then what the run came to, then its steps", async (t) => {
+  const { page, api } = await openProject(t);
+  await startRun(page, api, [await addNote(api, "Rename two.")]);
+  await page.locator("#run .run-entry").click();
+  const detail = page.locator("#run-detail");
+  // What each part of the dialog's body is, in order: the summary, or its section's label.
+  const parts = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll("#run-detail .note-dialog-body > *")].map((part) =>
+        part.classList.contains("run-summary")
+          ? "summary"
+          : (part.querySelector(".note-dialog-label")?.textContent ?? part.className),
+      ),
+    );
+
+  // Under way, with no plan to measure by: the summary says so first, and its bar runs on.
+  const summary = detail.locator(".note-dialog-body > .run-summary");
+  await summary.locator(".run-summary-text", { hasText: "Working" }).waitFor();
+  await summary.locator(".run-progress.indeterminate").waitFor();
+  assert.equal((await parts())[0], "summary");
+
+  // Stopped, the bar is full, and the reply comes before the step that led to it.
+  await detail.getByRole("button", { name: "Stop", exact: true }).click();
+  await summary.locator('.run-progress[aria-valuenow="100"]').waitFor();
+  assert.notEqual(await summary.locator(".run-summary-text").textContent(), "Working");
+  await summary.locator(".run-summary-fact", { hasText: "1 step" }).waitFor();
+  const shown = await parts();
+  assert.equal(shown[0], "summary");
+  const reply = shown.findIndex((label) => /reply$/.test(label));
+  const steps = shown.findIndex((label) => label.startsWith("Steps"));
+  assert.ok(reply > 0 && steps > reply, JSON.stringify(shown));
+});
+
 test("a follow-up being written holds the run dialog's buttons, and lets go once sent", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);

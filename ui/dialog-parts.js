@@ -1,5 +1,5 @@
-// Parts that dialogs share: a diff, a Review section, the warning an ask shows, and an
-// agent's Markdown.
+// Parts that dialogs share: a diff, a Review section, the summary a run or a pipeline leads
+// with, the warning an ask shows, and an agent's Markdown.
 
 import { el } from "./dom.js";
 import { renderMermaidBlock } from "./mermaid.js";
@@ -43,6 +43,44 @@ export function reviewSection(title, { reviewed, names, busy, start, hintClass }
     part.append(el("div", hintClass, hint));
   }
   return part;
+}
+
+// The box a run's dialog, its Runs detail and a pipeline's detail lead with, as a pull request's
+// page on GitHub leads with its checks: `summary` from status.js (`runSummary`,
+// `pipelineSummary`), drawn as its status in words, a bar, and its facts as chips. The bar
+// fills to `progress`, runs on while that is null, or shows one segment per stage when there
+// are `segments`. `meta`, when given, is a node beside the status (the time it took, say).
+export function summaryBox({ tone, text, progress, segments, facts }, meta = null) {
+  const box = el("section", `run-summary summary-${tone}`);
+  const head = el("div", "run-summary-head");
+  head.append(el("span", "run-summary-text", text));
+  if (meta) head.append(meta);
+  const bar = el("div", "run-progress");
+  bar.setAttribute("role", "progressbar");
+  bar.setAttribute("aria-label", text);
+  bar.setAttribute("aria-valuemin", "0");
+  bar.setAttribute("aria-valuemax", "100");
+  if (segments?.length) {
+    bar.classList.add("segmented");
+    for (const segment of segments)
+      bar.append(el("span", `run-progress-segment summary-${segment}`));
+  } else if (progress === null) {
+    bar.classList.add("indeterminate");
+    bar.append(el("span", "run-progress-fill"));
+  } else {
+    const fill = el("span", "run-progress-fill");
+    fill.style.width = `${Math.round(progress * 100)}%`;
+    bar.append(fill);
+  }
+  if (progress !== null) bar.setAttribute("aria-valuenow", String(Math.round(progress * 100)));
+  box.append(head, bar);
+  if (facts.length) {
+    const chips = el("div", "run-summary-facts");
+    for (const fact of facts)
+      chips.append(el("span", `run-summary-fact tone-${fact.tone}`, fact.label));
+    box.append(chips);
+  }
+  return box;
 }
 
 // What an ask says when the working tree has changes since the last commit, from

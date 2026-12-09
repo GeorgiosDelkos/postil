@@ -529,3 +529,130 @@ export function noteDialogKey(note, run, review, shown) {
     isAsk(note) ? replyText(run) : null,
   ]);
 }
+
+// What the top of a run's dialog and of its Runs detail says before anything else, as a pull
+// request's page on GitHub leads with its checks and its merge box (owner, 2026-12-09): how the
+// run stands, how far it got, and what came of it, so nobody scrolls past every step to learn
+// it. `run` is the turn shown (the thread's latest), `review` its thread's review
+// (`reviewOf`) or null. Returns `{ tone, text, progress, facts }`: `tone` and `text` as
+// `statusLine` gives them; `progress` the bar's fill from 0 to 1, or null while a live run
+// has no plan to measure by; `facts` each a `{ label, tone }`, for its plan, its steps, its
+// checks and its review, each only when it has one.
+export function runSummary(run, review = null) {
+  const { plan, items } = foldRun(run.entries);
+  const live = isLive(run);
+  const { tone, text } = statusLine(run);
+  const done = plan?.filter((step) => step.status === "completed").length ?? 0;
+  let progress = 1;
+  if (live) progress = plan?.length ? done / plan.length : null;
+  const facts = [];
+  if (plan?.length) {
+    const finished = done === plan.length;
+    facts.push({
+      label: `Plan ${done} of ${plan.length}`,
+      tone: finished ? "done" : live ? "busy" : "idle",
+    });
+  }
+  const tools = items.filter((item) => item.type === "tool");
+  if (tools.length) {
+    const failed = tools.filter((tool) => toolRow(tool, live).state === "failed").length;
+    const steps = `${tools.length} ${tools.length === 1 ? "step" : "steps"}`;
+    facts.push({
+      label: failed ? `${steps} · ${failed} failed` : steps,
+      tone: failed ? "failed" : "idle",
+    });
+  }
+  const rows = evidence(reportOf(run)?.report ?? null, items);
+  const claimed = rows.filter((row) => row.claim !== null);
+  const counted = claimed.length ? claimed : rows;
+  if (counted.length) {
+    facts.push(checksFact(claimed.length ? "Checks" : "Commands", counted, live));
+  }
+  if (review) facts.push(reviewFact(review));
+  return { tone, text, progress, facts };
+}
+
+// The fact that sums up checks `rows` (run.js, `evidence`): how many passed and how many did
+// not, worst first, toned by the worst.
+function checksFact(name, rows, live) {
+  const count = (state) => rows.filter((row) => row.state === state).length;
+  const failed = count("failed");
+  const missing = count("not-seen");
+  const stale = count("stale");
+  const unfinished = count("unfinished");
+  const passed = count("passed");
+  const parts = [];
+  if (failed) parts.push(`${failed} failed`);
+  if (missing) parts.push(`${missing} not run`);
+  if (stale) parts.push(`${stale} before later edits`);
+  if (unfinished) parts.push(`${unfinished} ${live ? "running" : "unfinished"}`);
+  if (passed) parts.push(`${passed} passed`);
+  let tone = "done";
+  if (failed || missing) tone = "failed";
+  else if (unfinished && live) tone = "busy";
+  else if (stale || unfinished) tone = "attention";
+  return { label: `${name} · ${parts.join(", ")}`, tone };
+}
+
+// The fact that sums up a thread's review: its findings and their verdicts, or that it is
+// still under way.
+function reviewFact(review) {
+  const live = review.stages.some((stage) => isLive(stage));
+  const found = review.findings.length;
+  if (found === 0) {
+    return {
+      label: live ? "Review under way" : "Review · nothing found",
+      tone: live ? "busy" : "done",
+    };
+  }
+  const words = (word) => review.findings.filter((finding) => finding.verdict.word === word).length;
+  const accepted = words("accepted");
+  const rejected = words("rejected");
+  const parts = [`${found} ${found === 1 ? "finding" : "findings"}`];
+  if (accepted) parts.push(`${accepted} accepted`);
+  if (rejected) parts.push(`${rejected} rejected`);
+  return { label: `Review · ${parts.join(", ")}`, tone: live ? "busy" : "attention" };
+}
+
+// The same summary for a pipeline (src/run/pipeline.rs, `PipelineRun`): its status, a bar with
+// one segment per stage, toned by the stage's status, and the stage under way. Returns
+// `{ tone, text, progress, segments, facts }`, `segments` each a tone.
+export function pipelineSummary(pipeline) {
+  const stages = pipeline.stages ?? [];
+  const STAGE_TONES = {
+    completed: "done",
+    skipped: "idle",
+    running: "busy",
+    failed: "failed",
+    pending: "pending",
+  };
+  const segments = stages.map((stage) => STAGE_TONES[stage.status] ?? "pending");
+  const finished = stages.filter((stage) => ["completed", "skipped"].includes(stage.status)).length;
+  const STATUS = {
+    running: ["busy", "Working"],
+    awaitingGate: ["attention", "Waiting for your approval"],
+    completed: ["done", "Completed"],
+    failed: ["failed", "Failed"],
+    stopped: ["idle", "Stopped"],
+  };
+  const [tone, text] = STATUS[pipeline.status] ?? ["idle", pipeline.status];
+  const facts = [];
+  if (stages.length) {
+    const current = stages[pipeline.currentStage];
+    const where =
+      pipeline.status === "running" && current
+        ? `Stage ${pipeline.currentStage + 1} of ${stages.length} · ${current.label}`
+        : `${finished} of ${stages.length} stages done`;
+    facts.push({ label: where, tone: pipeline.status === "running" ? "busy" : "idle" });
+  }
+  const failedStage = stages.find((stage) => stage.status === "failed");
+  if (failedStage) {
+    facts.push({ label: `${failedStage.label} failed`, tone: "failed" });
+  }
+  const found = pipeline.findings?.length ?? 0;
+  if (found) {
+    facts.push({ label: `${found} ${found === 1 ? "finding" : "findings"}`, tone: "attention" });
+  }
+  const progress = stages.length ? finished / stages.length : null;
+  return { tone, text, progress, segments, facts };
+}
