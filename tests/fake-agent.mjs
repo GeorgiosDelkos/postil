@@ -397,6 +397,23 @@ async function prompt(id, params) {
       say(`answered ${JSON.stringify(reply.result)}`);
       return send({ id, result: { stopReason: "end_turn" } });
     }
+    case "step-then-ask": {
+      // One step, then a question the engineer answers, which is a step once answered, and the
+      // run goes on until it is stopped: a step's dialog opened meanwhile sees the run gain one
+      // while nothing else about the step changes.
+      update({
+        sessionUpdate: "tool_call",
+        toolCallId: "t1",
+        title: "Read src/a.rs",
+        kind: "read",
+        status: "completed",
+        locations: [{ path: file, line: 1 }],
+      });
+      const reply = await question();
+      say(`answered ${JSON.stringify(reply.result)}`);
+      await onCancel;
+      return send({ id, result: { stopReason: "cancelled" } });
+    }
     case "ask-number": {
       // A number field beside a text field: Enter in the first is no answer yet.
       const reply = await ask("elicitation/create", {

@@ -1130,7 +1130,8 @@ fn unique_ids(mut proposals: Vec<PlanProposal>) -> Vec<PlanProposal> {
 }
 
 /// Parses per-finding verdicts (`F1: accepted ...` / `F2: rejected ...`) emitted by a PR
-/// Synthesis Judge. Returns a map of uppercase finding id -> `accepted`.
+/// Synthesis Judge. Returns a map of finding id, as findings are numbered (`f01` is `F1`), to
+/// `accepted`.
 ///
 /// The markdown a judge may wrap a verdict in is read through: a list's bullet or number, a
 /// heading's `#` or a quote's `>`, bold or code around the id or the whole line (`**F1:**
@@ -1172,8 +1173,11 @@ pub(crate) fn parse_pr_verdicts(reply: &str) -> std::collections::HashMap<String
                 None
             }
         });
-        if let Some(accepted) = verdict {
-            verdicts.insert(id.to_ascii_uppercase(), accepted);
+        // `F01` is `F1`, as the findings are numbered; a number past `u64` is no finding's.
+        if let Some(accepted) = verdict
+            && let Ok(number) = id[1..].parse::<u64>()
+        {
+            verdicts.insert(format!("F{number}"), accepted);
         }
     }
     verdicts
@@ -1394,6 +1398,8 @@ mod tests {
             "### F12: rejected\n",
             "> F13: accepted\n",
             "3 F14: rejected\n",
+            "F015: rejected\n",
+            "F99999999999999999999999: rejected\n",
         ));
         let expected: std::collections::HashMap<String, bool> = [
             ("F3", false),
@@ -1405,6 +1411,7 @@ mod tests {
             ("F11", false),
             ("F12", false),
             ("F13", true),
+            ("F15", false),
         ]
         .into_iter()
         .map(|(id, accepted)| (id.to_owned(), accepted))

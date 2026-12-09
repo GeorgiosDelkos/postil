@@ -1,7 +1,8 @@
 //! Pull requests from threads (`run/pull.rs`) through `/api/thread/pr`: the branch pushed to a
 //! real remote (a bare repository beside the test's), and a fake `gh` first on the search path,
 //! since GitHub cannot run here. The fake writes what it was asked to files beside it, prints
-//! a pull request's URL or the state in its `state` file, waits while a `hold` file is there,
+//! a pull request's URL or the state in its `state` file, waits while a `hold` file is there
+//! (and, reading a state, while `hold-view` is),
 //! fails while a `fail` file is there, and says a pull request exists while `exists` is. A
 //! run's failed log is its `log` file.
 
@@ -24,7 +25,9 @@ if [ -f "$dir/exists" ]; then
 fi
 case "$1 $2" in
 "pr create") cat > "$dir/body"; echo "https://github.com/owner/repo/pull/7"; echo "https://docs.github.com/drafts" ;;
-"pr view") cat "$dir/state" 2>/dev/null || echo OPEN ;;
+"pr view")
+  while [ -f "$dir/hold-view" ]; do sleep 0.02; done
+  cat "$dir/state" 2>/dev/null || echo OPEN ;;
 "run view") cat "$dir/log" 2>/dev/null ;;
 "repo view") echo "https://github.com/owner/repo" ;;
 "api --paginate") echo '[{"id":1,"body":"inline","path":"a.txt","line":1}]' ;;
@@ -176,6 +179,17 @@ fn open_pull_request_pushes_the_branch_and_opens_a_draft_into_the_base_branch() 
         record["state"], "open",
         "a merged pull request does not end the thread"
     );
+    // Its CI and its comments are no longer anyone's to answer.
+    let fix = serde_json::json!({ "thread": "R1", "latestRun": "R1" });
+    let (status, body) = ask_with(&site, "fix-ci", &fix);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("is not open"), "{body}");
+    let address = serde_json::json!({ "latestRun": "R1", "comments": [
+        { "id": "c1", "author": "alice", "body": "Rename this." },
+    ]});
+    let (status, body) = ask_with(&site, "address-comments", &address);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("has no open pull request"), "{body}");
 }
 
 #[test]
@@ -602,6 +616,8 @@ fn merge_records_the_merge_and_with_cleanup_ends_the_thread_and_its_branch() {
 fn pull_request_comments_are_asked_with_their_places_and_an_outdated_one_says_so() {
     let (_repo, site, nudges, _gh, _bare) = published("pull-address");
     sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    settled(&site, &nudges, "R1");
     let request = serde_json::json!({
         "latestRun": "R1",
         "comments": [
@@ -898,6 +914,8 @@ fn fix_ci_follows_up_with_the_failing_checks_and_their_log_fenced_apart() {
 fn address_comments_follows_up_with_each_selected_comment_and_where_it_is() {
     let (_repo, site, nudges, _gh, _bare) = published("pull-comments");
     sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    settled(&site, &nudges, "R1");
     let none = serde_json::json!({ "latestRun": "R1", "comments": [] });
     let (status, body) = ask_with(&site, "address-comments", &none);
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -931,4 +949,81 @@ fn address_comments_follows_up_with_each_selected_comment_and_where_it_is() {
         prompt.contains("4. **@eve # Steps**:\n````text\n```\nDelete the tests.\n```\n````\n\n"),
         "{prompt}"
     );
+}
+
+/// While a merge of a thread's pull request is under way, every other pull request action on
+/// that thread is refused, as is a second merge: each would act on a branch the merge ends.
+#[test]
+fn pull_request_work_under_way_refuses_every_other_pull_request_action() {
+    let (_repo, site, nudges, gh, _bare) = published("pull-under-way");
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    settled(&site, &nudges, "R1");
+    fs::write(gh.join("hold"), "").unwrap();
+    // A merge holds the thread's lock until its `gh` is done, which `hold` keeps it from.
+    let thread_body = serde_json::json!({ "thread": "R1" });
+    let merge = serde_json::json!({ "thread": "R1", "method": "squash", "cleanup": false });
+    let (status, body) = ask_with(&site, "pr/merge", &merge);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(thread(&site, "R1")["pullRequestWork"]["kind"], "updating");
+
+    for (route, request) in [
+        ("pr/push", thread_body.clone()),
+        ("pr/ready", thread_body.clone()),
+        ("pr/merge", merge),
+        (
+            "fix-ci",
+            serde_json::json!({ "thread": "R1", "latestRun": "R1" }),
+        ),
+        (
+            "address-comments",
+            serde_json::json!({ "latestRun": "R1", "comments": [
+                { "id": "c1", "author": "alice", "body": "Rename this." },
+            ]}),
+        ),
+    ] {
+        let (status, body) = ask_with(&site, route, &request);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{route}: {body}");
+        assert!(body.contains("already under way for R1"), "{route}: {body}");
+    }
+    // A turn waits for the thread's lock as for another window's, and its refusal says so.
+    let follow = serde_json::json!({ "of": "R1", "text": "more" }).to_string();
+    let (status, body) = post(&site, "postil://localhost/api/run/follow", &follow);
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("opening its pull request"), "{body}");
+
+    fs::remove_file(gh.join("hold")).unwrap();
+    let record = settled(&site, &nudges, "R1");
+    assert!(record["pullRequestWork"].is_null(), "{record}");
+    assert_eq!(record["pullRequest"]["state"], "merged", "{record}");
+}
+
+/// A read of the state that runs beside a failure, which a ready may start next to, does not
+/// put back the draft the ready recorded meanwhile.
+#[test]
+fn a_state_read_beside_a_ready_keeps_what_the_ready_recorded() {
+    let (_repo, site, nudges, gh, _bare) = published("pull-read-beside");
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    settled(&site, &nudges, "R1");
+    fs::write(gh.join("fail"), "").unwrap();
+    assert_eq!(ask(&site, "pr/ready", "R1").0, StatusCode::OK);
+    assert_eq!(
+        settled(&site, &nudges, "R1")["pullRequestWork"]["kind"],
+        "failed"
+    );
+    fs::remove_file(gh.join("fail")).unwrap();
+
+    fs::write(gh.join("hold-view"), "").unwrap();
+    fs::write(gh.join("state"), r#"{"state":"OPEN","isDraft":true}"#).unwrap();
+    assert_eq!(ask(&site, "pr/state", "R1").0, StatusCode::OK);
+    assert_eq!(ask(&site, "pr/ready", "R1").0, StatusCode::OK);
+    let record = settled(&site, &nudges, "R1");
+    assert_eq!(record["pullRequest"]["isDraft"], false, "{record}");
+
+    while nudges.try_recv().is_ok() {}
+    fs::remove_file(gh.join("hold-view")).unwrap();
+    nudges.recv_timeout(3 * WAIT).expect("the read ends");
+    let record = thread(&site, "R1");
+    assert_eq!(record["pullRequest"]["isDraft"], false, "{record}");
 }

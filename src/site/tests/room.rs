@@ -502,3 +502,32 @@ fn a_thread_another_window_is_running_in_is_kept_and_a_send_past_the_cap_is_refu
     assert!(first.is_dir(), "its worktree is left as it is");
     drop(held);
 }
+
+/// A thread whose run goes on in this window is no idle thread: past the cap it is kept,
+/// named as at work here, and the send that needed its room is refused.
+#[test]
+fn a_thread_at_work_in_this_window_is_kept_and_a_send_past_the_cap_is_refused() {
+    let repo = TempRepo::new("room-here");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "hang");
+    site.runner().unwrap().set_test_disk(TestDisk {
+        max_worktrees: Some(1),
+        ..TestDisk::default()
+    });
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    assert_eq!(wait_for(&site, &nudges, "running")["id"], "R1");
+    let first = worktree(&site, "R1");
+    post_note(&site, "a.txt", 1, 1, "two");
+
+    send(&site, &["N2"]);
+    let failed = wait_for(&site, &nudges, "failed");
+    assert_eq!(failed["id"], "R2");
+    let error = failure(&failed);
+    assert!(
+        error.contains("kept: R1 (at work in this window)"),
+        "{error}"
+    );
+    assert!(first.is_dir(), "its worktree is left as it is");
+    site.runner().unwrap().close();
+}

@@ -214,6 +214,8 @@ export function runDialog({
       const answer = JSON.stringify(item.answer);
       stamp = [
         `${view.id}:${detail.key}`,
+        // The nav's "Step N of M" and its buttons: a live run adds steps after this one.
+        `${index}/${steps.length}`,
         item.status,
         // A non-zero exit fails a call its status calls completed (run.js, `toolRow`).
         item.exit,

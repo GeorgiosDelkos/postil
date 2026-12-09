@@ -306,10 +306,7 @@ fn tail(reply: &str) -> ReplyTail<'_> {
             cut: false,
         };
     }
-    let mut start = reply.len() - MAX_REPLY;
-    while !reply.is_char_boundary(start) {
-        start += 1;
-    }
+    let start = reply.ceil_char_boundary(reply.len() - MAX_REPLY);
     ReplyTail {
         text: &reply[start..],
         cut: true,

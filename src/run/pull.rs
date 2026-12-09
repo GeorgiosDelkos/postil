@@ -309,10 +309,12 @@ impl Runner {
             let (state, is_draft) =
                 github::state(&program, runner.repo.root(), search_path, &pull.url)?;
             thread::update(&runner.repo, &thread_id, |stored| {
-                // A merge or push recorded while `gh` was asked is newer than its answer: only
-                // a record still in the state this read started from takes it.
+                // A merge or a ready recorded while `gh` was asked is newer than its answer:
+                // only a record still as this read found it takes it. A ready can start while
+                // this read runs, beside a failure (above).
                 if let Some(stored) = &mut stored.pull_request
                     && stored.state == pull.state
+                    && stored.is_draft == pull.is_draft
                 {
                     stored.state = state;
                     if let Some(draft) = is_draft {
@@ -331,14 +333,7 @@ impl Runner {
     /// [`Error::NoHome`], [`Error::TurnRunning`], [`Error::RunElsewhere`], [`Error::BadRequest`]
     /// when the thread has no open PR or PR work is already in flight, or git errors.
     pub(crate) fn push_pull_request(self: &Arc<Self>, id: &str) -> Result<()> {
-        if lock(&self.pull_work)
-            .get(id)
-            .is_some_and(|work| !matches!(work, PullWork::Failed { .. }))
-        {
-            return Err(Error::BadRequest(format!(
-                "pull request work is already under way for {id}"
-            )));
-        }
+        self.refuse_during_pull_work(id)?;
         let home = self.home.as_deref().ok_or(Error::NoHome)?;
         let (thread, tip, remote, held_lock) = {
             // The thread's lock is taken under the slots, as an ending takes it, and they are
@@ -475,14 +470,7 @@ impl Runner {
     ) -> Result<()> {
         // Before the thread's lock, which this window's own pull request work holds: taking it
         // again would wait out its patience and blame another window.
-        if lock(&self.pull_work)
-            .get(id)
-            .is_some_and(|work| !matches!(work, PullWork::Failed { .. }))
-        {
-            return Err(Error::BadRequest(format!(
-                "pull request work is already under way for {id}"
-            )));
-        }
+        self.refuse_during_pull_work(id)?;
         let (pull, branch, tip, held_lock) = {
             // As in `push_pull_request`: the slots are let go once the thread's lock is held.
             let slots = self.slots();
@@ -585,7 +573,7 @@ impl Runner {
     ///
     /// # Errors
     ///
-    /// [`Error::BadRequest`] when the thread has no PR, `latest_run_id` is not one of its
+    /// [`Error::BadRequest`] when the thread has no open PR, `latest_run_id` is not one of its
     /// turns, or pull request work is under way; as [`Settings::chosen_agent`].
     pub(crate) fn fix_pull_request_ci(
         self: &Arc<Self>,
@@ -596,6 +584,12 @@ impl Runner {
         let pull = thread::find(&self.repo, thread_id)?
             .and_then(|thread| thread.pull_request)
             .ok_or_else(|| Error::BadRequest(format!("{thread_id} has no pull request")))?;
+        // A fix of a merged or closed one would reach no pull request.
+        if !matches!(pull.state, PullState::Open) {
+            return Err(Error::BadRequest(format!(
+                "the pull request of {thread_id} is not open"
+            )));
+        }
         // The follow-up goes to `latest_run_id`'s thread: the failures must be its own.
         if self.root_run_id(latest_run_id)? != thread_id {
             return Err(Error::BadRequest(format!(
@@ -681,7 +675,9 @@ impl Runner {
     ///
     /// # Errors
     ///
-    /// [`Error::BadRequest`] when `comments` is empty, or follow-up errors.
+    /// [`Error::BadRequest`] when `comments` is empty, the thread has no open pull request, or
+    /// pull request work is under way for it; as [`Runner::root_run_id`] and [`thread::find`],
+    /// or follow-up errors.
     pub(crate) fn address_pr_comments(
         self: &Arc<Self>,
         latest_run_id: &str,
@@ -724,6 +720,17 @@ impl Runner {
                 idx + 1,
             ));
         }
+        let thread_id = self.root_run_id(latest_run_id)?;
+        // As the page offers it: for an open pull request only, whose comments are still asks.
+        let open = thread::find(&self.repo, &thread_id)?
+            .and_then(|thread| thread.pull_request)
+            .is_some_and(|pull| matches!(pull.state, PullState::Open));
+        if !open {
+            return Err(Error::BadRequest(format!(
+                "{thread_id} has no open pull request"
+            )));
+        }
+        self.refuse_during_pull_work(&thread_id)?;
         let guidance = standards::RepoGuidance::discover(self.repo.root());
         let prompt =
             standards::attach_to_prompt(&prompt, standards::Role::AddressComments, &guidance);
@@ -760,6 +767,21 @@ impl Runner {
         }
         body.push_str(&format!("Opened from Postil thread {id}."));
         (title, body)
+    }
+
+    /// Refuses while pull request work is under way for thread `id` in this window: the work
+    /// holds the thread's lock, which a turn or another action would wait out and then blame
+    /// on another window.
+    fn refuse_during_pull_work(&self, id: &str) -> Result<()> {
+        if lock(&self.pull_work)
+            .get(id)
+            .is_some_and(|work| !matches!(work, PullWork::Failed { .. }))
+        {
+            return Err(Error::BadRequest(format!(
+                "pull request work is already under way for {id}"
+            )));
+        }
+        Ok(())
     }
 
     /// Marks `work` under way for thread `id` and tells the page, unless other work is under
