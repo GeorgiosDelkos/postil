@@ -415,7 +415,7 @@ export function reviewsView({
     const count = (n) => (n > 0 ? String(n) : "");
     const catCounts = {
       notes: count(summary.totalNotes),
-      agent: count(summary.findingsCount),
+      agent: count(summary.runFindingsCount),
       prs: count(summary.prCount),
     };
     for (const [id, btn] of catButtons) {

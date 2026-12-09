@@ -1595,6 +1595,20 @@ async function addReviewer(dialog, name) {
   await dialog.locator(".context-menu").getByRole("menuitem", { name, exact: true }).click();
 }
 
+test("a section chosen in Settings' list stays marked where the body stops short", async (t) => {
+  const { page } = await openProject(t, "plain");
+  await page.locator("#open-settings").click();
+  const nav = page.locator("#settings .settings-nav");
+  // Autopilot sits near the end: the body scrolls to its end before Autopilot reaches its top.
+  await nav.getByRole("button", { name: "Autopilot" }).click();
+  await page.waitForTimeout(800);
+  await nav.locator('[aria-current="true"]', { hasText: "Autopilot" }).waitFor();
+  // Scrolled by hand, the list follows the body again.
+  await page.locator("#settings .settings-body").hover();
+  await page.mouse.wheel(0, -4000);
+  await nav.locator('[aria-current="true"]', { hasText: "Appearance" }).waitFor();
+});
+
 test("Settings lists the models the agent reports and saves one per slot", async (t) => {
   const { page, api } = await openProject(t, "plain");
   await page.locator("#open-settings").click();
@@ -4230,10 +4244,14 @@ test("an inbox row opens its run in Runs", async (t) => {
   const row = page.locator('#inbox .inbox-row[data-kind="run"]').first();
   await row.waitFor();
   const id = await row.getAttribute("data-id");
-  await row.click();
+  // Opened from the keyboard, the row keeps the focus as the inbox is drawn again marked.
+  await row.focus();
+  await page.keyboard.press("Enter");
   await page.locator("#runs-view").waitFor();
   assert.equal(await page.locator("#toggle-runs").getAttribute("aria-pressed"), "true");
-  await page.locator(`#inbox .inbox-row[data-id="${id}"].selected`).waitFor();
+  const opened = page.locator(`#inbox .inbox-row[data-id="${id}"].selected`);
+  await opened.waitFor();
+  assert.equal(await opened.evaluate((rowEl) => rowEl === document.activeElement), true);
 });
 
 test("a long branch is cut before the project name in the rail's pill", async (t) => {

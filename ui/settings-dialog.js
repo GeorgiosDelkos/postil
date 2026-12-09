@@ -68,6 +68,9 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     view: null,
     // The section the list beside the body marks: the one scrolled to.
     section: "appearance",
+    // A section the list was clicked to: marked until the engineer scrolls, as the body may
+    // stop short of bringing it to the top, at its end.
+    chosen: false,
     // The custom agent form: { previous, name, command, error }, `previous` null for a new one.
     form: null,
     // A refusal or failure to show in the footer, or null.
@@ -266,6 +269,10 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       }
     }
     body.addEventListener("scroll", () => followScroll(body, nav), { passive: true });
+    const scrolledByHand = () => (ui.chosen = false);
+    for (const kind of ["wheel", "touchmove", "keydown", "pointerdown"]) {
+      body.addEventListener(kind, scrolledByHand, { passive: true });
+    }
     const columns = el("div", "settings-columns");
     columns.append(nav, body);
     node.append(header, columns, footer());
@@ -294,12 +301,14 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     const section = body?.querySelector(`[data-section="${key}"]`);
     if (!section) return;
     ui.section = key;
+    ui.chosen = true;
     body.scrollTo({ top: section.offsetTop - body.offsetTop, behavior: "smooth" });
     markSection(dialogEl.querySelector(".settings-nav"), key);
   }
 
   // The list marks the section at the top of the body as it scrolls.
   function followScroll(body, nav) {
+    if (ui.chosen) return;
     const top = body.scrollTop + body.offsetTop + 24;
     let current = SECTIONS[0][0];
     for (const section of body.querySelectorAll("[data-section]")) {

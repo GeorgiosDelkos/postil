@@ -122,6 +122,8 @@ export function collectReviewSummary({ notes = [], statusOf, reviewRuns = [], pr
     resolvedCount: groups.resolved.length,
     reviewRunsCount: reviewRuns.length,
     findingsCount: runFindings + prFindings,
+    // The agent reviews' findings alone, which the Agent Reviews filter lists.
+    runFindingsCount: runFindings,
     prCount: prPipelines.length,
     pendingPrCount,
   };

@@ -7241,6 +7241,10 @@ button.hub-chip:hover {
   color: var(--text-muted);
 }
 
+.hub-repo-meta.hub-repo-error {
+  color: var(--removed);
+}
+
 /* Stop monitoring shows on the chip it is for, hovered or focused. */
 .hub-repo-remove {
   width: 18px;

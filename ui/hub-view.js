@@ -1183,6 +1183,8 @@ export function hubView({
       nameBtn.disabled = !repo.exists;
       const branch = repo.branch || (repo.exists ? "detached" : "missing");
       nameBtn.title = `Open ${repo.path} in Code (${branch})`;
+      // A failed sync says so on the chip, and why on its name's tooltip.
+      if (repo.error) nameBtn.title = `${repo.error}\n${nameBtn.title}`;
       nameBtn.addEventListener("click", () => openRepo(repo.path));
       const counts = repo.syncing
         ? "syncing…"
@@ -1199,9 +1201,14 @@ export function hubView({
       removeBtn.title = "Stop monitoring";
       removeBtn.addEventListener("click", () => mutateRepo({ action: "remove", path: repo.path }));
       chip.append(toggle, nameBtn);
-      if (counts) chip.append(el("span", "hub-repo-meta", counts));
+      if (repo.error) {
+        const failed = el("span", "hub-repo-meta hub-repo-error", "sync failed");
+        failed.title = repo.error;
+        chip.append(failed);
+      } else if (counts) {
+        chip.append(el("span", "hub-repo-meta", counts));
+      }
       chip.append(removeBtn);
-      if (repo.error) chip.title = repo.error;
       frag.append(chip);
     }
 

@@ -3,7 +3,7 @@
 // question), Working what is under way, and Done the latest of the rest. A row opens its run or
 // pipeline in Runs. In Code the file list has the rail, and a line at its foot sums the inbox.
 
-import { el } from "./dom.js";
+import { el, keepFocus } from "./dom.js";
 import { statusLine } from "./run.js";
 import { isPipelineActive, pipelineStatusLabel } from "./runs-overview.js";
 
@@ -110,6 +110,8 @@ export function inboxView({ listEl, summaryEl, data, open, showInbox }) {
     btn.type = "button";
     btn.dataset.kind = item.kind;
     btn.dataset.id = item.id;
+    // Drawn again (on opening it, or as its run moves on), it keeps the focus it had.
+    btn.dataset.focusKey = `inbox:${item.kind}:${item.id}`;
     btn.title = item.title;
     const mark = el("span", "inbox-mark", item.kind === "pipeline" ? "PR" : item.title[0]);
     if (item.kind === "pipeline" && item.sub.startsWith("Issue")) mark.textContent = "#";
@@ -145,7 +147,7 @@ export function inboxView({ listEl, summaryEl, data, open, showInbox }) {
         : "No runs yet. Write a note and send it to an agent.";
       nodes.push(el("div", "inbox-empty", text));
     }
-    listEl.replaceChildren(...nodes);
+    keepFocus(listEl, () => listEl.replaceChildren(...nodes));
     const summary = inboxSummary(groups);
     summaryEl.hidden = !summary;
     summaryEl.textContent = summary;

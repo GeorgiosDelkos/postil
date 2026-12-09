@@ -251,16 +251,17 @@ export function runsView({
     ensureShell();
     const { pipelines, liveRuns, knownViews, threads, summary } = gatherData();
     forgetGoneExtras(pipelines, threads);
+    // What the inbox lists, so the view never selects or counts a row it does not show.
+    const rows = listedThreads(pipelines, threads);
     const filtered = filterRunsAndPipelines({
       pipelines,
-      threads,
+      threads: rows,
       filter: ui.filter,
       query: ui.query,
     });
     ui.selected = resolveSelection(filtered.pipelines, filtered.threads, pipelines, threads);
 
-    // A card drawn again keeps the focus it had (Enter on it redraws the list).
-    renderFilterCounts(summary, threads, pipelines);
+    renderFilterCounts(summary, rows, pipelines);
     onListChange();
     keepFocus(viewEl, () => renderDetailPane(pipelines, threads, liveRuns, knownViews));
     syncClock(liveRuns.length > 0);
@@ -299,36 +300,48 @@ export function runsView({
 
   // Each filter's count, as the Dusk board has them: what is live of the most that may be,
   // what needs the engineer, the pipelines, and what is done.
+  // Each filter's count is the rows the inbox lists for it; Live counts the agents' slots.
   function renderFilterCounts(summary, threads, pipelines) {
-    const done =
-      threads.filter((t) => !t.live).length + pipelines.filter((p) => !isPipelineActive(p)).length;
+    const rows = (filter) => {
+      const shown = filterRunsAndPipelines({ pipelines, threads, filter });
+      return shown.pipelines.length + shown.threads.length;
+    };
+    const count = (n) => (n > 0 ? String(n) : "");
+    const attention = rows("attention");
     const counts = {
       all: "",
       live: `${summary.liveCount}/${summary.maxLive}`,
-      attention: summary.attentionCount ? String(summary.attentionCount) : "",
-      pipelines: summary.pipelineCount ? String(summary.pipelineCount) : "",
-      completed: done ? String(done) : "",
+      attention: count(attention),
+      pipelines: count(rows("pipelines")),
+      completed: count(rows("completed")),
     };
     for (const [id, btn] of ui.dom.filterButtons) {
       btn.querySelector(".runs-filter-count").textContent = counts[id] ?? "";
-      btn.classList.toggle("tone-attention", id === "attention" && summary.attentionCount > 0);
+      btn.classList.toggle("tone-attention", id === "attention" && attention > 0);
     }
   }
 
-  /**
-   * What the rail's inbox lists: the pipelines and the run threads, leaving out those a
-   * pipeline ran (its row stands for them). While this view shows, its filter and query apply
-   * and the inbox marks the selected one.
-   */
-  function inboxData() {
-    const { pipelines, threads } = gatherData();
+  // The threads the inbox lists: a pipeline's row stands for the runs it made, but a run of
+  // one that waits on a permission or a question is listed too, as it needs the engineer.
+  function listedThreads(pipelines, threads) {
     const pipelineRunIds = new Set();
     for (const p of pipelines) {
       pipelineRunIds.add(p.id);
       for (const st of p.stages ?? []) if (st.runId) pipelineRunIds.add(st.runId);
       for (const hid of p.historyRunIds ?? []) pipelineRunIds.add(hid);
     }
-    const standalone = threads.filter((t) => !pipelineRunIds.has(t.id));
+    return threads.filter((t) => t.needsAttention || !pipelineRunIds.has(t.id));
+  }
+
+  /**
+   * What the rail's inbox lists: the pipelines and the run threads, leaving out those a
+   * pipeline ran (its row stands for them) unless one needs the engineer. While this view shows, its filter and query apply
+   * and the inbox marks the selected one.
+   */
+  function inboxData() {
+    // Hidden, the view reads only the newest runs for it (`INBOX_RUN_READS`).
+    const { pipelines, threads } = gatherData({ maxRuns: ui.shown ? undefined : INBOX_RUN_READS });
+    const standalone = listedThreads(pipelines, threads);
     if (!ui.shown) return { pipelines, threads: standalone, selected: null, everything: false };
     const filtered = filterRunsAndPipelines({
       pipelines,
