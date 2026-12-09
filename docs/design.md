@@ -1263,7 +1263,8 @@ engineer turns on one by one.
 - **The `ETag` shortcut.** Each of the scheduler's syncs first asks GitHub for the
   repository's events with the `ETag` it has (`gh api -i`); a `304 Not Modified` skips the
   issue and pull request lists. It is not taken:
-  - by Sync all or the sync an add starts, which always fetch in full;
+  - by Sync all or the sync an add starts, which always fetch in full, nor by the next sync
+    of a repository Sync all found already syncing;
   - with no full fetch in the last 15 minutes, or none since the start;
   - while a pull request's checks are pending or its mergeability is unknown, which change
     without an event. Checks that wait only on a deployment's approval (which can take days)
@@ -1277,8 +1278,12 @@ engineer turns on one by one.
   for weeks, which would end the shortcut for good: it is seen at the next full fetch, within
   15 minutes, and its review waits until then. One marked ready from the Hub is drawn ready at
   once, in the cache too (`HubManager::mark_ready`), so Mark ready does not come back in the
-  meantime. A Re-evaluate that ends while a sync fetches keeps its memories and score through
-  that sync when the item's revision is the same (`carry_evaluations`). The check goes to the
+  meantime, and the next sync fetches in full, so a fetch that read the draft before GitHub
+  took the change is corrected. A Re-evaluate that ends while a sync fetches keeps its
+  memories and score through that sync when the item's revision is the same
+  (`carry_evaluations`); one that finds a newer revision keeps the item's own memories and
+  leaves it to be asked again. The events check sends its `ETag` whether or not the shortcut
+  may be taken: an unchanged feed costs no rate limit either way. The check goes to the
   host the repository's items were found on (`--hostname`, which `gh api` needs for GitHub
   Enterprise, as does the signed-in user that the CI-fix rule asks for), the newest item's
   should they name two; a repository with no item yet has no check, only full fetches.
@@ -1301,7 +1306,8 @@ engineer turns on one by one.
 - **A new snapshot** is compared with the last one, item by item, and the differences become
   events. The first sync of a repository makes none: everything would be new. Nor does the
   first after it is added again: its last snapshot shows at once, but what changed while it
-  was not monitored is not news. A pull request's checks fail or recover when they settle: a
+  was not monitored is not news. The same goes for a repository not selected: Sync all brings
+  its snapshot up to date without events, and so does its first sync once selected again. A pull request's checks fail or recover when they settle: a
   run under way keeps the state they last settled on, so a push that runs them again is no
   recovery, and a failure at a new commit is a failure again. A check still queued or
   requested counts as running, so one that fails while others run fails with them once they

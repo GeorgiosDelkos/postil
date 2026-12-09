@@ -333,6 +333,10 @@ fn merge_created(pending: &mut Vec<(HubItem, u64)>, items: &mut Vec<HubItem>, no
     });
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of one repository's sync, each read on its own"
+)]
 #[derive(Debug, Default)]
 struct RepoSyncState {
     items: Vec<HubItem>,
@@ -352,6 +356,13 @@ struct RepoSyncState {
     /// When the last full `gh issue list` and `gh pr list` fetch landed; `None` until one has
     /// in this process (a cached snapshot from disk does not count).
     last_full_fetch: Option<u64>,
+    /// The next sync fetches in full, not trusting an unchanged events feed: a change Postil
+    /// made itself (Mark ready) is not in the feed, and a Sync all that found this repository
+    /// already syncing asked for one. Taken when a fetch starts.
+    full_fetch_wanted: bool,
+    /// The repository was not selected at some point since its snapshot was taken: what
+    /// changed meanwhile is not news, so its next sync while selected raises no events.
+    unwatched: bool,
 }
 
 impl RepoSyncState {
@@ -597,10 +608,8 @@ impl HubManager {
                 // A snapshot taken before the repository was last added (removed, maybe long
                 // ago) is shown, but its first sync is a first, and raises no events for all
                 // that changed since (`hydrate`).
-                let added_at = repos
-                    .iter()
-                    .find(|r| r.path == path)
-                    .map_or(0, |r| r.added_at);
+                let listed = repos.iter().find(|r| r.path == path);
+                let added_at = listed.map_or(0, |r| r.added_at);
                 by_path.insert(
                     path,
                     RepoSyncState {
@@ -615,6 +624,9 @@ impl HubManager {
                         next_retry_at: 0,
                         events_etag: cached.events_etag,
                         last_full_fetch: None,
+                        full_fetch_wanted: false,
+                        // Not selected, its snapshot is not watched.
+                        unwatched: listed.is_some_and(|r| !r.selected),
                     },
                 );
             }
@@ -831,6 +843,12 @@ impl HubManager {
             },
             |slot| slot.is_draft = false,
         );
+        // A full fetch under way read the draft before GitHub took the change, and its items
+        // replace these: the next sync reads GitHub again rather than trust the events feed,
+        // which does not list the change.
+        if let Some(state) = lock(&self.inner).by_path.get_mut(repo_path) {
+            state.full_fetch_wanted = true;
+        }
     }
 
     /// Applies `change` to the first item of `repo_path` that `find` matches, caches the items
@@ -995,6 +1013,8 @@ impl HubManager {
                         next_retry_at: 0,
                         events_etag: cache.events_etag,
                         last_full_fetch: None,
+                        full_fetch_wanted: false,
+                        unwatched: false,
                     });
             }
             self.save_locked(&mut inner, held.as_ref());
@@ -1042,6 +1062,10 @@ impl HubManager {
             .find(|r| r.path == path || r.path == canonical)
         {
             repo.selected = selected;
+            let path = repo.path.clone();
+            if !selected {
+                inner.by_path.entry(path).or_default().unwatched = true;
+            }
             self.save_locked(&mut inner, held.as_ref());
         }
         drop(inner);
@@ -1059,6 +1083,12 @@ impl HubManager {
         let added = self.reread(&mut inner);
         for repo in &mut inner.repos {
             repo.selected = selected;
+        }
+        if !selected {
+            let paths: Vec<String> = inner.repos.iter().map(|r| r.path.clone()).collect();
+            for path in paths {
+                inner.by_path.entry(path).or_default().unwatched = true;
+            }
         }
         self.save_locked(&mut inner, held.as_ref());
         drop(inner);
@@ -1087,6 +1117,10 @@ impl HubManager {
             let mut scheduled = Vec::new();
             for path in paths {
                 if !inner.syncable(&path) {
+                    // One under way may take the events shortcut: the next one does not.
+                    if force && let Some(entry) = inner.by_path.get_mut(&path) {
+                        entry.full_fetch_wanted = true;
+                    }
                     continue;
                 }
                 inner.sync_generation += 1;
@@ -1238,9 +1272,16 @@ impl HubManager {
                     // The item as it is now is scored with the memories found, not the copy
                     // read before the recall: a sync may have landed meanwhile with a newer
                     // revision, or a CI log been stored on it, which the copy would put back
-                    // without.
-                    updated = re_score_item(slot.clone(), updated.memories.clone(), &components);
-                    updated.memories_checked = memories_checked;
+                    // without. At a newer revision (retitled, relabelled), the recall asked
+                    // after the old one: the item keeps its own memories and is asked again.
+                    if slot.revision == updated.revision {
+                        updated =
+                            re_score_item(slot.clone(), updated.memories.clone(), &components);
+                        updated.memories_checked = memories_checked;
+                    } else {
+                        updated = re_score_item(slot.clone(), slot.memories.clone(), &components);
+                        updated.memories_checked = false;
+                    }
                     *slot = updated.clone();
                 }
                 // A repository never synced writes no cache (`keep_created`).
@@ -1597,6 +1638,12 @@ impl HubManager {
         let writing = lock(&self.cache_writes);
         let (cache_to_write, emitted_events, items_snapshot) = {
             let mut inner = lock(&self.inner);
+            // One no longer listed has its events dropped below, as the other window removed it.
+            let selected = inner
+                .repos
+                .iter()
+                .find(|r| r.path == path)
+                .is_none_or(|r| r.selected);
             let Some(state) = inner.by_path.get_mut(path) else {
                 return;
             };
@@ -1623,7 +1670,10 @@ impl HubManager {
                     carry_evaluations(&state.items, &mut items);
                     let ts = now_secs();
                     let prev_items = std::mem::replace(&mut state.items, items.clone());
-                    let had_synced = state.has_synced_once;
+                    // Not selected (a Sync all takes every repository), or not since the last
+                    // snapshot: it is brought up to date, and nothing it finds is news.
+                    let watched = !std::mem::replace(&mut state.unwatched, !selected) && selected;
+                    let had_synced = state.has_synced_once && watched;
                     state.has_synced_once = true;
                     state.last_synced = Some(ts);
                     state.last_full_fetch = Some(ts);
@@ -1687,7 +1737,11 @@ impl HubManager {
             return Err("GitHub CLI (`gh`) is not installed on PATH".to_owned());
         };
         let (prev_by_key, prev_etag, shortcut) = {
-            let inner = lock(&self.inner);
+            let mut inner = lock(&self.inner);
+            let wanted = inner
+                .by_path
+                .get_mut(path)
+                .is_some_and(|s| std::mem::take(&mut s.full_fetch_wanted));
             let state = inner.by_path.get(path);
             let prev_map = state.map_or_default(|s| {
                 s.items
@@ -1696,8 +1750,8 @@ impl HubManager {
                     .collect::<HashMap<(WorkKind, u64), HubItem>>()
             });
             let etag = state.and_then(|s| s.events_etag.clone());
-            let shortcut =
-                state.is_some_and(|s| s.has_synced_once && s.etag_shortcut_allowed(now_secs()));
+            let shortcut = !wanted
+                && state.is_some_and(|s| s.has_synced_once && s.etag_shortcut_allowed(now_secs()));
             (prev_map, etag, shortcut)
         };
 
@@ -1706,9 +1760,9 @@ impl HubManager {
             repo.root(),
             &search_path,
             &prev_by_key,
-            (!force && shortcut)
-                .then_some(prev_etag.as_deref())
-                .flatten(),
+            // Sent whether or not the shortcut may be taken: an unchanged feed costs no rate
+            // limit, and a full fetch follows all the same when it may not.
+            prev_etag.as_deref(),
         );
         let new_etag = match check {
             Some(github::EtagCheck::Unchanged) if !force && shortcut => {
@@ -3896,8 +3950,8 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
         assert_eq!(lists(), before, "a 304 skips the lists");
         assert_eq!(third.items.len(), 2);
 
-        // Forced, the lists are fetched whatever the events say, and the check sends no etag:
-        // its answer cannot skip anything.
+        // Forced, the lists are fetched whatever the events say; the check still sends its
+        // etag, so an unchanged feed costs no rate limit.
         fake.sync(true);
         assert_eq!(lists(), before + 1);
         let last_check = fake
@@ -3905,7 +3959,19 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
             .into_iter()
             .rfind(|call| call.starts_with("api"))
             .unwrap();
-        assert!(!last_check.contains("If-None-Match"), "{last_check}");
+        assert!(
+            last_check.contains("If-None-Match: W/\"2\""),
+            "{last_check}"
+        );
+
+        // Marked ready here, which the events feed does not list: the next sync reads GitHub
+        // again, though the feed is unchanged.
+        fake.hub.mark_ready(&fake.repo, "7");
+        let marked = fake.sync(false);
+        assert_eq!(lists(), before + 2, "a full fetch after Mark ready");
+        assert_eq!(marked.items.len(), 2);
+        fake.sync(false);
+        assert_eq!(lists(), before + 2, "and only once");
     }
 
     #[test]
@@ -4294,6 +4360,36 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
             fake.events.try_recv().is_err(),
             "a first sync raises no events"
         );
+    }
+
+    /// Not selected, a repository is synced only by Sync all: what changed meanwhile is no
+    /// news, whether found then or by the first sync once it is selected again.
+    #[test]
+    fn a_repository_not_selected_raises_no_events_for_what_changed_meanwhile() {
+        let fake = Fake::new("hub-unselected");
+        fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
+        fake.answer("issues", &issues(&[1]), "", 0);
+        fake.answer("prs", "[]", "", 0);
+        fake.hub.add_repo(Path::new(&fake.repo), false).unwrap();
+        synced(&fake);
+        fake.hub.set_selected(&fake.repo, false);
+        let quiet = |numbers: &[u64], why: &str| {
+            fake.answer("issues", &issues(numbers), "", 0);
+            assert_eq!(fake.sync(true).items.len(), numbers.len());
+            assert!(fake.events.try_recv().is_err(), "{why}");
+        };
+        quiet(&[1, 2], "synced while not selected");
+        fake.hub.set_selected(&fake.repo, true);
+        quiet(&[1, 2, 3], "the first sync once selected again");
+        // Watched since: news again.
+        fake.answer("issues", &issues(&[1, 2, 3, 4]), "", 0);
+        fake.sync(true);
+        let events = fake
+            .events
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].number, 4);
     }
 
     /// Another window listed the repository a moment ago; its cache is weeks older. Added here,
