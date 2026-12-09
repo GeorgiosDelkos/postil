@@ -1804,3 +1804,53 @@ fn an_event_with_autopilot_off_asks_gh_nothing() {
     assert_eq!(gh_calls(&gh), "");
     assert_eq!(get_json(&site, AUTOPILOT)["entries"], serde_json::json!([]));
 }
+
+/// An agent past the quota limit holds a launch back: the item is queued, and the entry says
+/// whose quota and how far past it is.
+#[test]
+fn an_event_while_the_agent_s_quota_is_past_the_limit_is_queued_saying_so() {
+    use crate::usage::quota::{QuotaFetch, QuotaPoller, QuotaReport, QuotaStatus, QuotaWindow};
+    let repo = TempRepo::new("autopilot-quota");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let poller = QuotaPoller::new(move |_, _| QuotaReport {
+        status: QuotaStatus::Ok,
+        plan: None,
+        windows: vec![QuotaWindow {
+            label: "5h".to_owned(),
+            short_label: Some("5h".to_owned()),
+            model: None,
+            used_percent: 93.0,
+            resets_at: None,
+            detail: None,
+        }],
+        credits: None,
+        message: None,
+        fetched_at: Some(now),
+        retry_after: None,
+    });
+    drop(poller.query(&["Fake"], std::ffi::OsStr::new(""), QuotaFetch::Refresh));
+    poller.join_probes();
+    let site = site.with_quota_poller(poller);
+    enable_autopilot(&site, &[]);
+    let path = repo.root.to_string_lossy().into_owned();
+    let issue = sample_auto_issue(&path, 6, "Fix the typo");
+    site.hub.seed_snapshot(&path, vec![issue.clone()]);
+
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-6", &issue)],
+        std::slice::from_ref(&issue),
+    );
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pendingCount"], 1, "{view}");
+    let entry = &view["entries"][0];
+    assert_eq!(entry["outcome"], "deferredQuota", "{view}");
+    assert_eq!(
+        entry["detail"], "Deferred: Fake quota at 93% (limit 80%)",
+        "{view}"
+    );
+}
