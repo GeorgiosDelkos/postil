@@ -263,6 +263,10 @@ struct Slot {
     /// as busy, and the run stays live, holding the thread's lock, past a Stop or a close,
     /// until the start thread ends it. Making cannot be cut short.
     making: bool,
+    /// Whether `Runner::advance` is preparing the next review stage outside `self.slots()`:
+    /// keeps `Slot::busy()` true so `seal_if_idle`, `end_thread`, or concurrent turns cannot
+    /// race with the stage transition.
+    advancing: bool,
     /// [`Slots::launches`] at the slot's latest launch.
     used: u64,
     /// The review under way, while its stages run one after another; cleared when a stage
@@ -434,6 +438,7 @@ impl Slot {
             run: None,
             thread,
             making: false,
+            advancing: false,
             used: 0,
             chain: None,
         }
@@ -455,7 +460,7 @@ impl Slot {
     /// [`Runner::busy`]: a run under way, a review between two stages, or a worktree being
     /// made.
     fn busy(&self) -> bool {
-        if self.making {
+        if self.making || self.advancing {
             return true;
         }
         let Some(run) = &self.run else {
@@ -1503,7 +1508,7 @@ impl Runner {
             findings: Vec::new(),
             memory,
         };
-        self.start_stage(chain, Some(snapshots))
+        self.start_stage(chain, Some(snapshots), None)
     }
 
     /// Reads only the header of run `of` (line 1 of its log), avoiding full `.jsonl` entry
@@ -1601,6 +1606,7 @@ impl Runner {
         self: &Arc<Self>,
         chain: Chain,
         snapshots: Option<ReviewSnapshots>,
+        advancing: Option<(&str, &Arc<Run>)>,
     ) -> Result<()> {
         // Prepare the thread check, diff prompt, and repo guidance outside `self.slots()` so
         // disk I/O and LCS diffing never stall page requests or other live agents' callbacks.
@@ -1647,7 +1653,22 @@ impl Runner {
             stage_read_only: false,
             skill_task: Some((SkillTask::Review, access)),
         };
-        self.launch(self.slots(), new, |_| Ok(content))
+        let mut slots = self.slots();
+        if let Some((thread, ended)) = advancing {
+            let closed = slots.closed;
+            if let Some(slot) = slots.by_thread.get_mut(thread) {
+                slot.advancing = false;
+                if closed {
+                    return Err(Error::Closing("the project"));
+                }
+                if !slot.run.as_ref().is_some_and(|run| Arc::ptr_eq(run, ended)) {
+                    return Ok(());
+                }
+            } else {
+                return Ok(());
+            }
+        }
+        self.launch(slots, new, |_| Ok(content))
     }
 
     /// Starts the review's next stage, once `goes_on` moved the chain to it as stage `ended`
@@ -1656,6 +1677,17 @@ impl Runner {
     /// process but never joins its threads, and the reader holds none of the agent's locks
     /// while it delivers an event.
     fn advance(self: &Arc<Self>, thread: &str, ended: &Arc<Run>) {
+        struct ClearAdvancing<'a> {
+            runner: &'a Runner,
+            thread: &'a str,
+        }
+        impl Drop for ClearAdvancing<'_> {
+            fn drop(&mut self) {
+                if let Some(slot) = self.runner.slots().by_thread.get_mut(self.thread) {
+                    slot.advancing = false;
+                }
+            }
+        }
         let chain = {
             let mut slots = self.slots();
             // A stop, the thread's end, or another review meanwhile took the chain, or replaced
@@ -1669,9 +1701,17 @@ impl Runner {
             let Some(chain) = slot.chain.take() else {
                 return;
             };
+            slot.advancing = true;
             chain
         };
-        if let Err(error) = self.start_stage(chain, None) {
+        let _guard = ClearAdvancing {
+            runner: self,
+            thread,
+        };
+        if let Err(error) = self.start_stage(chain, None, Some((thread, ended))) {
+            if matches!(error, Error::Closing(_)) {
+                return;
+            }
             // The chain went with the stage that could not start, so the review ends, and the
             // stage that ended says why.
             ended.state().problem.get_or_insert(format!(

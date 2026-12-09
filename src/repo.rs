@@ -2264,7 +2264,7 @@ fn run_git_bytes(dir: &Path, index: Option<&Path>, args: &[&str]) -> Result<Vec<
 }
 
 /// Reads up to `MAX_GREP_LINE_BYTES` into `line` up to `\n`, discarding any remaining bytes on
-/// an oversized line so a single multi-MB minified line never allocates unbounded memory.
+/// an oversized line without extra heap allocations.
 fn read_bounded_line(
     reader: &mut impl io::BufRead,
     line: &mut Vec<u8>,
@@ -2278,14 +2278,17 @@ fn read_bounded_line(
     if n == 0 || line.ends_with(b"\n") {
         return Ok((n, false));
     }
-    let mut discard = Vec::new();
     loop {
-        discard.clear();
-        let mut limited = reader.by_ref().take(MAX_GREP_LINE_BYTES);
-        let skipped = io::BufRead::read_until(&mut limited, b'\n', &mut discard)?;
-        if skipped == 0 || discard.ends_with(b"\n") {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
             break;
         }
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            reader.consume(pos + 1);
+            break;
+        }
+        let len = buf.len();
+        reader.consume(len);
     }
     Ok((n, true))
 }

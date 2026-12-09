@@ -471,15 +471,17 @@ pub(crate) fn aggregate<'a>(
         let (agent_totals, models) = by_agent.entry(agent_name).or_default();
         agent_totals.add(record, count_session);
         // A model row's runs are the sessions that used the model: a session whose three
-        // subagents ran on its model is one run of it, not four. Include `record.repo` so
-        // per-repository Postil run IDs (`R1`, `R2`, ...) never collide under `Scope::All`.
+        // subagents ran on its model is one run of it, not four. Include `record.repo` for
+        // per-repository Postil run IDs (`R1`, `R2`, ...) so they never collide under
+        // `Scope::All`, while leaving globally unique `cli:` session IDs unscoped so subagents
+        // running in worktrees/subdirectories still deduplicate against their parent session.
         let model = record.model_label();
-        let first = model_runs.insert((
-            agent_name,
-            record.repo.as_str(),
-            record.run_id.as_str(),
-            model,
-        ));
+        let repo_key = if record.run_id.starts_with("cli:") {
+            ""
+        } else {
+            record.repo.as_str()
+        };
+        let first = model_runs.insert((agent_name, repo_key, record.run_id.as_str(), model));
         models.entry(model).or_default().add(record, first);
     }
 
