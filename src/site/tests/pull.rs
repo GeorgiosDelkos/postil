@@ -933,8 +933,8 @@ fn address_comments_follows_up_with_each_selected_comment_and_where_it_is() {
     );
 }
 
-/// While a push of a thread's pull request is under way, every other pull request action on
-/// that thread is refused, as is a second push: each would act on a branch the push moves.
+/// While a merge of a thread's pull request is under way, every other pull request action on
+/// that thread is refused, as is a second merge: each would act on a branch the merge ends.
 #[test]
 fn pull_request_work_under_way_refuses_every_other_pull_request_action() {
     let (_repo, site, nudges, gh, _bare) = published("pull-under-way");
@@ -942,19 +942,17 @@ fn pull_request_work_under_way_refuses_every_other_pull_request_action() {
     assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
     settled(&site, &nudges, "R1");
     fs::write(gh.join("hold"), "").unwrap();
-    // The push itself is git's; `hold` keeps the `gh` that reads the draft state after it.
+    // A merge holds the thread's lock until its `gh` is done, which `hold` keeps it from.
     let thread_body = serde_json::json!({ "thread": "R1" });
-    let (status, body) = ask_with(&site, "pr/push", &thread_body);
+    let merge = serde_json::json!({ "thread": "R1", "method": "squash", "cleanup": false });
+    let (status, body) = ask_with(&site, "pr/merge", &merge);
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(thread(&site, "R1")["pullRequestWork"]["kind"], "pushing");
+    assert_eq!(thread(&site, "R1")["pullRequestWork"]["kind"], "updating");
 
     for (route, request) in [
         ("pr/push", thread_body.clone()),
         ("pr/ready", thread_body.clone()),
-        (
-            "pr/merge",
-            serde_json::json!({ "thread": "R1", "method": "squash", "cleanup": false }),
-        ),
+        ("pr/merge", merge),
         (
             "fix-ci",
             serde_json::json!({ "thread": "R1", "latestRun": "R1" }),
@@ -970,8 +968,14 @@ fn pull_request_work_under_way_refuses_every_other_pull_request_action() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{route}: {body}");
         assert!(body.contains("already under way for R1"), "{route}: {body}");
     }
+    // A turn waits for the thread's lock as for another window's, and its refusal says so.
+    let follow = serde_json::json!({ "of": "R1", "text": "more" }).to_string();
+    let (status, body) = post(&site, "postil://localhost/api/run/follow", &follow);
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("opening its pull request"), "{body}");
 
     fs::remove_file(gh.join("hold")).unwrap();
     let record = settled(&site, &nudges, "R1");
     assert!(record["pullRequestWork"].is_null(), "{record}");
+    assert_eq!(record["pullRequest"]["state"], "merged", "{record}");
 }
