@@ -27,9 +27,10 @@ pub(crate) const MAX_READ: u64 = 20_000_000;
 /// context, renames shown as a removal and an addition, paths after `a/` and `b/`. The options
 /// and settings fix the format whatever the engineer's git config says: prefixes (not
 /// `diff.mnemonicPrefix`'s), quoting only of paths with control characters, quotes or
-/// backslashes, blank context lines kept, and no textconv drivers, whose text would not match
-/// the files.
-const PAGE_DIFF: [&str; 12] = [
+/// backslashes, blank context lines kept, no textconv drivers, whose text would not match
+/// the files, and a submodule's move as a diff of its commit (not `diff.submodule=log`'s
+/// summary, which has no diff header).
+const PAGE_DIFF: [&str; 13] = [
     "-c",
     "core.quotePath=false",
     "-c",
@@ -40,6 +41,7 @@ const PAGE_DIFF: [&str; 12] = [
     "--no-textconv",
     "--no-renames",
     "--unified=3",
+    "--submodule=short",
     "--src-prefix=a/",
     "--dst-prefix=b/",
 ];
@@ -604,7 +606,11 @@ impl Repo {
         if !index.exists() || self.ignored_differ(&index) {
             self.copy_index(&index)?;
         }
-        let tree = run_git(&self.root, Some(&index), &["add", "--all"])
+        // `--sparse`: a file written outside a sparse checkout's patterns is the run's work
+        // too, which git otherwise refuses to add. No hook runs (`post-index-change`): this
+        // index is Postil's, not the engineer's.
+        let add = ["-c", "core.hooksPath=/dev/null", "add", "--all", "--sparse"];
+        let tree = run_git(&self.root, Some(&index), &add)
             .and_then(|_| run_git(&self.root, Some(&index), &["write-tree"]));
         // An index git cannot use would fail every later snapshot too. One another window's
         // snapshot holds git's lock on is not that: copied again, every untracked file would be
@@ -713,7 +719,8 @@ impl Repo {
         check_object_id("snapshot", after)?;
         git(
             &self.root,
-            &[PAGE_DIFF.as_slice(), &[before, after]].concat(),
+            // `--`: a file named like an id (a short one, from a hand-edited log) is no path.
+            &[PAGE_DIFF.as_slice(), &[before, after, "--"]].concat(),
         )
     }
 
@@ -979,7 +986,7 @@ impl Repo {
     pub(crate) fn commits_between(&self, from: &str, to: &str, most: usize) -> Result<Vec<String>> {
         let range = format!("{from}..{to}");
         let count = format!("--max-count={most}");
-        let log = git(&self.root, &["log", &count, "--format=%h %s", &range])?;
+        let log = git(&self.root, &["log", &count, "--format=%h %s", &range, "--"])?;
         Ok(log.lines().map(str::to_owned).collect())
     }
 
@@ -1151,6 +1158,7 @@ impl Repo {
             "--no-ext-diff",
             from,
             to,
+            "--",
         ];
         let listed = git(&self.root, &args)?;
         // `<status>\0<path>\0` for each path: with `-z` the path is written as it is, unquoted.
@@ -1194,7 +1202,8 @@ impl Repo {
 
     /// Puts the working tree back to branch `branch` at commit `commit`: the branch is checked
     /// out and moved there, tracked files are restored, and untracked files that are not
-    /// ignored are deleted. Ignored files (the cloned build folders) stay. No hook runs. For a
+    /// ignored are deleted, a repository cloned among them included. Ignored files (the cloned
+    /// build folders) stay, and so do a submodule's own changes. No hook runs. For a
     /// thread's worktree only: it throws work away, a commit made on another branch since
     /// included.
     ///
@@ -1205,7 +1214,8 @@ impl Repo {
         let no_hooks = ["-c", "core.hooksPath=/dev/null"];
         let checkout = ["checkout", "--quiet", "--force", "-B", branch, commit];
         git(&self.root, &[&no_hooks[..], &checkout[..]].concat())?;
-        let clean = ["clean", "-d", "--force", "--quiet"];
+        // Forced twice: a repository an agent cloned inside the worktree goes too.
+        let clean = ["clean", "-d", "--force", "--force", "--quiet"];
         git(&self.root, &[&no_hooks[..], &clean[..]].concat()).map(drop)
     }
 
@@ -1307,7 +1317,14 @@ impl Repo {
         let status = run_git(
             &self.root,
             None,
-            &["status", "--porcelain", "-z", "--untracked-files=all"],
+            // Without taking the index's lock: the engineer may be using git in this worktree.
+            &[
+                "--no-optional-locks",
+                "status",
+                "--porcelain",
+                "-z",
+                "--untracked-files=all",
+            ],
         )?;
         Ok(status_entries(&status)
             .into_iter()
@@ -1391,10 +1408,15 @@ impl Repo {
                 "--no-textconv",
                 "--binary",
                 "--find-renames",
+                // A submodule's move as `Subproject commit` lines `git apply` takes, whatever
+                // `diff.submodule` or `diff.ignoreSubmodules` say: else it is left out.
+                "--submodule=short",
+                "--ignore-submodules=none",
                 "--src-prefix=a/",
                 "--dst-prefix=b/",
                 from,
                 to,
+                "--",
             ],
         )
     }
@@ -1444,11 +1466,21 @@ impl Repo {
         self.copy_index(&index)?;
         // Told apart from the apply's own failure: a tracked file git cannot read here is no
         // conflict of the patch's.
-        run_git(&self.root, Some(&index), &["add", "--update"]).map_err(|error| match error {
+        let no_hooks = ["-c", "core.hooksPath=/dev/null"];
+        let add = [&no_hooks[..], &["add", "--update"]].concat();
+        run_git(&self.root, Some(&index), &add).map_err(|error| match error {
             Error::Git { stderr, .. } => Error::ReadWorkingTree { stderr },
             error => error,
         })?;
-        let args = ["apply", "--3way", "--whitespace=nowarn", "-"].map(OsStr::new);
+        let args = [
+            "-c",
+            "core.hooksPath=/dev/null",
+            "apply",
+            "--3way",
+            "--whitespace=nowarn",
+            "-",
+        ]
+        .map(OsStr::new);
         match run_git_with(&self.root, Search::Here, Some(&index), &args, Some(patch)) {
             Ok(_) => Ok(()),
             Err(Error::Git { stderr, .. }) if stderr.contains("with conflicts") => Ok(()),
@@ -1518,6 +1550,11 @@ impl Repo {
                         drop(child.kill());
                         break;
                     }
+                }
+                // With `-z` the path is written as it is: a newline in it is not the record's
+                // end, which comes after its three NULs.
+                if line.split(|&byte| byte == 0).nth(3).is_none() {
+                    continue;
                 }
                 if let Some(found) = parse_grep_line(&line) {
                     matches.push(found);
@@ -1606,10 +1643,11 @@ impl Repo {
     /// The git error, and [`Error::BadRequest`] for a diff over the limit: a generated file
     /// rewritten would otherwise send the page a reply it cannot draw.
     pub(crate) fn working_diff(&self) -> Result<String> {
+        // `--`: a file named `HEAD` (or `head`, the file system ignoring case) is no revision.
         let against: &[&str] = if self.head()?.is_some() {
-            &["HEAD"]
+            &["HEAD", "--"]
         } else {
-            &[]
+            &["--"]
         };
         let args = [PAGE_DIFF.as_slice(), against].concat();
         // Read up to the limit only: a diff of a large rewritten file is not held whole.
@@ -2291,7 +2329,10 @@ fn git_command(dir: &Path, search: Search) -> Command {
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR")
-        .env_remove("GIT_INDEX_FILE");
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+        .env_remove("GIT_NAMESPACE");
     command
 }
 
@@ -2475,6 +2516,10 @@ mod tests {
         git(dir.path(), &["mv", "a.txt", "b.txt"]).unwrap();
         let moved = repo.working_diff().unwrap();
         assert!(!moved.contains("rename from"), "{moved}");
+        // A file named like the revision is no revision.
+        fs::write(dir.path().join("head"), "a file\n").unwrap();
+        assert_eq!(repo.working_diff().unwrap(), moved);
+        fs::remove_file(dir.path().join("head")).unwrap();
         assert!(moved.contains("--- a/a.txt\n+++ /dev/null\n"), "{moved}");
         assert!(moved.contains("--- /dev/null\n+++ b/b.txt\n"), "{moved}");
 
@@ -2522,6 +2567,58 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(60))
             .expect("the diff ended");
         assert_eq!(counted.unwrap(), files);
+    }
+
+    /// A file written outside a sparse checkout's patterns is in the snapshot, which git's
+    /// `add --all` refuses without `--sparse`.
+    #[test]
+    fn a_snapshot_in_a_sparse_checkout_holds_a_file_outside_its_patterns() {
+        let dir = TempDir::new("repo-snapshot-sparse");
+        let root = dir.path();
+        git(root, &["init", "--quiet"]).unwrap();
+        git(root, &["config", "user.name", "Postil Test"]).unwrap();
+        git(root, &["config", "user.email", "test@example.invalid"]).unwrap();
+        fs::create_dir_all(root.join("a")).unwrap();
+        fs::create_dir_all(root.join("b")).unwrap();
+        fs::write(root.join("a/x"), "x\n").unwrap();
+        fs::write(root.join("b/y"), "y\n").unwrap();
+        git(root, &["add", "--all"]).unwrap();
+        git(root, &["commit", "--quiet", "-m", "first"]).unwrap();
+        git(root, &["sparse-checkout", "set", "a"]).unwrap();
+        let repo = Repo::open(root).unwrap();
+        fs::create_dir_all(root.join("b")).unwrap();
+        fs::write(root.join("b/z"), "z\n").unwrap();
+        let tree = repo.snapshot().unwrap();
+        let listed = git(root, &["ls-tree", "-r", "--name-only", &tree]).unwrap();
+        assert!(listed.lines().any(|path| path == "b/z"), "{listed}");
+    }
+
+    /// A submodule moved by a commit is in the commit's patch as git apply reads it, whatever
+    /// the engineer's `diff.submodule`.
+    #[test]
+    fn a_patch_holds_a_submodule_s_move_whatever_the_config() {
+        let dir = TempDir::new("repo-patch-submodule");
+        let root = dir.path();
+        git(root, &["init", "--quiet"]).unwrap();
+        git(root, &["config", "user.name", "Postil Test"]).unwrap();
+        git(root, &["config", "user.email", "test@example.invalid"]).unwrap();
+        fs::write(root.join("a.txt"), "a\n").unwrap();
+        git(root, &["add", "--all"]).unwrap();
+        git(root, &["commit", "--quiet", "-m", "first"]).unwrap();
+        let first = git(root, &["rev-parse", "HEAD"]).unwrap().trim().to_owned();
+        let second = "1111111111111111111111111111111111111111";
+        let gitlink = format!("160000,{second},sub");
+        git(root, &["update-index", "--add", "--cacheinfo", &gitlink]).unwrap();
+        git(root, &["commit", "--quiet", "-m", "sub"]).unwrap();
+        let moved = git(root, &["rev-parse", "HEAD"]).unwrap().trim().to_owned();
+        git(root, &["config", "diff.submodule", "log"]).unwrap();
+        git(root, &["config", "diff.ignoreSubmodules", "all"]).unwrap();
+        let repo = Repo::open(root).unwrap();
+        let patch = String::from_utf8(repo.patch(&first, &moved).unwrap()).unwrap();
+        assert!(
+            patch.contains(&format!("+Subproject commit {second}")),
+            "{patch}"
+        );
     }
 
     #[test]
@@ -2665,6 +2762,12 @@ mod tests {
                 text: "let needle = 1;".to_owned(),
             }]
         );
+        // A newline in a path, which `-z` writes as it is.
+        fs::write(root.join("new\nline.txt"), "a needle\n").unwrap();
+        git(root, &["add", "--all"]).unwrap();
+        let newline = repo.grep("a needle", true, false, None).unwrap();
+        assert_eq!(newline.len(), 1, "{newline:?}");
+        assert_eq!(newline[0].path, "new\nline.txt");
         let colon = repo.grep("needle:", true, false, None).unwrap();
         assert_eq!(colon.len(), 1);
         assert_eq!((colon[0].path.as_str(), colon[0].line), ("a:b.txt", 2));
