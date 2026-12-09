@@ -227,10 +227,14 @@ impl Runner {
         thread::update(&self.repo, &thread.id, |stored| {
             stored.state = State::Evicted;
         })?;
+        // Open again only while its worktree is there: one moved to the trash before git's
+        // record could be dropped stays evicted, and its next run makes it again.
         thread::free(&self.repo, home, thread).inspect_err(|_| {
-            drop(thread::update(&self.repo, &thread.id, |stored| {
-                stored.state = State::Open;
-            }));
+            if thread.path.is_dir() {
+                drop(thread::update(&self.repo, &thread.id, |stored| {
+                    stored.state = State::Open;
+                }));
+            }
         })
     }
 

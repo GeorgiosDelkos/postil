@@ -195,7 +195,7 @@ pub(crate) fn plan(
     Ok(Thread {
         id: id.to_owned(),
         path,
-        branch: branch_name(&folder, title),
+        branch: free_branch(repo, branch_name(&folder, title))?,
         fork: fork.to_owned(),
         base,
         tip: fork.to_owned(),
@@ -250,7 +250,17 @@ pub(crate) fn make(repo: &Repo, thread: &Thread) -> Result<Vec<String>> {
             fork: &thread.fork,
         },
     };
-    repo.add_worktree(&thread.path, checkout)?;
+    if let Err(error) = repo.add_worktree(&thread.path, checkout) {
+        // git keeps the branch `worktree add -b` made when its checkout then fails (a filter
+        // that fails, a full disk): deleted, as no record names it any more. Not one another
+        // working tree made meanwhile, which git refused to make again, nor one that moved.
+        if let Checkout::New { branch, fork } = checkout
+            && !matches!(&error, Error::Git { stderr, .. } if stderr.contains("already exists"))
+        {
+            drop(repo.delete_branch_at(branch, fork));
+        }
+        return Err(error);
+    }
     // The worktree is made from here on: what fails now is something it was not given, not a
     // failed make, which would drop the thread and leave the worktree with no owner.
     let tree = match Repo::open(&thread.path) {
@@ -433,8 +443,13 @@ fn move_to_trash(repo: &Repo, home: &Path, path: &Path, name: &str) -> io::Resul
     // A unique name in the trash only: nothing is ordered by it.
     static TRASHED: AtomicU64 = AtomicU64::new(0);
     let trash = trash_for(repo.root(), home);
+    // The time too: a process that reuses a crashed one's id would otherwise meet the folder
+    // that one left half deleted under the same name.
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
     let to = trash.join(format!(
-        "{name}-{}-{}",
+        "{name}-{}-{started}-{}",
         std::process::id(),
         TRASHED.fetch_add(1, Ordering::Relaxed)
     ));
@@ -960,6 +975,22 @@ fn branch_name(folder: &str, title: &str) -> String {
     }
 }
 
+/// `name`, or when a branch has it already, the first of `name-2`, `name-3`… none has.
+/// Branches are shared by every working tree of a repository, and each numbers its runs from
+/// R1: the main checkout's R1 and a linked worktree's R1 would claim one branch.
+fn free_branch(repo: &Repo, name: String) -> Result<String> {
+    if repo.branch_commit(&name)?.is_none() {
+        return Ok(name);
+    }
+    for n in 2.. {
+        let next = format!("{name}-{n}");
+        if repo.branch_commit(&next)?.is_none() {
+            return Ok(next);
+        }
+    }
+    unreachable!("a count without end finds a free name")
+}
+
 /// `threads.json` of `repo`.
 fn threads_file(repo: &Repo) -> PathBuf {
     repo.runs_dir().with_file_name("threads.json")
@@ -1171,6 +1202,45 @@ mod tests {
         let long = branch_name("r1", &"word ".repeat(20));
         assert!(long.len() <= "postil/r1-".len() + SLUG_LENGTH, "{long}");
         assert!(!long.ends_with('-'), "{long}");
+    }
+
+    /// A branch another working tree of the repository already has (its own R1's) is not
+    /// claimed again: the thread takes the next free name.
+    #[test]
+    fn a_thread_s_branch_is_one_no_other_working_tree_has() {
+        let dir = TempDir::new("thread-branch-taken");
+        let repo = Repo::init(dir.path()).unwrap();
+        git(
+            dir.path(),
+            &["commit", "--quiet", "--allow-empty", "-m", "tip"],
+        );
+        let tip = git(dir.path(), &["rev-parse", "HEAD"]);
+        let home = dir.path().join("home");
+        let planned = |title: &str| plan(&repo, Some(&home), "R1", &tip, title).unwrap().branch;
+        assert_eq!(planned("Σωστό"), "postil/r1");
+        git(dir.path(), &["branch", "postil/r1"]);
+        assert_eq!(planned("Σωστό"), "postil/r1-2");
+        git(dir.path(), &["branch", "postil/r1-2"]);
+        assert_eq!(planned("Σωστό"), "postil/r1-3");
+        assert_eq!(planned("typo"), "postil/r1-typo");
+    }
+
+    /// A new thread's worktree git could not check out leaves no branch behind: none names it.
+    #[test]
+    fn a_worktree_that_cannot_be_checked_out_leaves_no_branch() {
+        let dir = TempDir::new("thread-make-fails");
+        let repo = Repo::init(dir.path()).unwrap();
+        fs::write(dir.path().join(".gitattributes"), "*.txt filter=broken\n").unwrap();
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        git(dir.path(), &["add", "--all"]);
+        git(dir.path(), &["commit", "--quiet", "-m", "tip"]);
+        git(dir.path(), &["config", "filter.broken.smudge", "false"]);
+        git(dir.path(), &["config", "filter.broken.required", "true"]);
+        let tip = git(dir.path(), &["rev-parse", "HEAD"]);
+        let home = dir.path().join("home");
+        let thread = plan(&repo, Some(&home), "R1", &tip, "typo").unwrap();
+        make(&repo, &thread).unwrap_err();
+        assert_eq!(repo.branch_commit(&thread.branch).unwrap(), None);
     }
 
     /// Runs git in `dir` with `args`, and returns its output trimmed.

@@ -566,9 +566,12 @@ fn a_branch_deleted_by_hand_does_not_keep_its_thread_from_going_with_its_note() 
 fn a_worktree_that_cannot_be_made_fails_its_run_and_leaves_no_thread() {
     let repo = TempRepo::new("thread-no-worktree");
     repo.write("a.txt", "a\n");
+    // A required filter that fails: git makes the branch, then cannot check the files out.
+    repo.write(".gitattributes", "*.txt filter=broken\n");
+    repo.git(&["config", "filter.broken.clean", "cat"]);
+    repo.git(&["config", "filter.broken.smudge", "false"]);
+    repo.git(&["config", "filter.broken.required", "true"]);
     let (site, nudges) = run_site(&repo, "plain");
-    // The branch the thread would make, there already: `git worktree add -b` refuses.
-    repo.git(&["branch", "postil/r1-one"]);
     post_note(&site, "a.txt", 1, 1, "one");
     send(&site, &["N1"]);
 
@@ -582,7 +585,10 @@ fn a_worktree_that_cannot_be_made_fails_its_run_and_leaves_no_thread() {
         .unwrap()["error"]
         .clone();
     assert!(
-        error.as_str().unwrap().contains("already exists"),
+        error
+            .as_str()
+            .unwrap()
+            .contains("smudge filter broken failed"),
         "{failed}"
     );
     // No snapshot, so no changes view: it would compare the engineer's own files.
@@ -590,15 +596,16 @@ fn a_worktree_that_cannot_be_made_fails_its_run_and_leaves_no_thread() {
     assert_eq!(
         get(&site, &format!("{THREAD}?id=R1")),
         (StatusCode::OK, "null".to_owned()),
-        "a thread that claims the branch would delete it with its note"
+        "the thread went with its worktree"
     );
     assert!(
         !repo.root.join(".git/postil/threads/R1.lock").exists(),
         "no record names R1's thread, so nothing would forget its lock file"
     );
     assert_eq!(
-        git_out(&repo.root, &["branch", "--list", "postil/r1-one"]),
-        "postil/r1-one"
+        git_out(&repo.root, &["branch", "--list", "postil/*"]),
+        "",
+        "the branch git made for it went too: no record names it"
     );
 }
 
