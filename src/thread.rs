@@ -1105,8 +1105,14 @@ mod tests {
 
         assert!(inside(&root, &root.join("tests/e2e/node_modules")));
         assert!(inside(&root, &root.join("target")));
-        assert!(!inside(&root, &root.join("scratch/cache")), "no such folder");
-        assert!(!inside(&root, &root.join("web/node_modules")), "through a symlink");
+        assert!(
+            !inside(&root, &root.join("scratch/cache")),
+            "no such folder"
+        );
+        assert!(
+            !inside(&root, &root.join("web/node_modules")),
+            "through a symlink"
+        );
     }
 
     #[test]
