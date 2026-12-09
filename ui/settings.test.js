@@ -11,9 +11,11 @@ import {
   canSetUp,
   memoryState,
   moveReviewer,
+  pickedReviewers,
   removeCustomAgent,
   removeReviewer,
   removeTierSlot,
+  reviewCandidates,
   saveCustomAgent,
   setAgent,
   setAgentModel,
@@ -385,4 +387,33 @@ test("a text field redrawn while typed in keeps the caret or selection where it 
   input.selection = null;
   restoreDialogFocus(dialog, "autopilot-enabled", { start: 1, end: 1 });
   assert.equal(input.selection, null);
+});
+
+test("a review's picker offers the settings' reviewers, ticked, then the other agents", () => {
+  const candidates = reviewCandidates(
+    [slot("Grok", "grok-4.7"), slot("Claude")],
+    ["Claude", "Grok", "Antigravity"],
+  );
+  assert.deepEqual(
+    candidates.map((each) => [each.label, each.picked]),
+    [
+      ["Grok · grok-4.7", true],
+      ["Claude", true],
+      ["Antigravity", false],
+    ],
+  );
+  const all = new Set(candidates.map((each) => each.key));
+  assert.deepEqual(
+    pickedReviewers(candidates, all).map((each) => [each.slot.name, each.role]),
+    [
+      ["Grok", "proposes"],
+      ["Claude", "proposes"],
+      ["Antigravity", "judges and fixes"],
+    ],
+  );
+  const one = new Set([candidates[1].key]);
+  assert.deepEqual(
+    pickedReviewers(candidates, one).map((each) => each.role),
+    ["judges and fixes"],
+  );
 });

@@ -505,9 +505,11 @@ export function runStore({ render, onChange, onLoaded, onError }) {
     return sync();
   }
 
-  // Starts the settings' reviewers on run `of`.
-  function startReview(of) {
-    return post("api/run/review", { of }).catch((error) => onError(error.message));
+  // Starts `reviewers` (`{ name, model }` slots, in order) on run `of`, or the settings'
+  // reviewers when none are given.
+  function startReview(of, reviewers = null) {
+    const body = reviewers ? { of, reviewers } : { of };
+    return post("api/run/review", body).catch((error) => onError(error.message));
   }
 
   // Every run read so far, to find a run's reviews among them. Read-only: must not trigger

@@ -557,10 +557,9 @@ export function runSummary(run, review = null) {
   if (tools.length) {
     const failed = tools.filter((tool) => toolRow(tool, live).state === "failed").length;
     const steps = `${tools.length} ${tools.length === 1 ? "step" : "steps"}`;
-    facts.push({
-      label: failed ? `${steps} · ${failed} failed` : steps,
-      tone: failed ? "failed" : "idle",
-    });
+    // A step that failed is how an agent works (a test run before its fix): only the run's
+    // own status says whether it failed, so the count is plain.
+    facts.push({ label: failed ? `${steps} · ${failed} failed` : steps, tone: "idle" });
   }
   const rows = evidence(reportOf(run)?.report ?? null, items);
   const claimed = rows.filter((row) => row.claim !== null);
@@ -573,7 +572,8 @@ export function runSummary(run, review = null) {
 }
 
 // The fact that sums up checks `rows` (run.js, `evidence`): how many passed and how many did
-// not, worst first, toned by the worst.
+// not, worst first, toned by the worst. A check the author claims that the log does not show
+// is "not found in the log", as the Checks rows say it.
 function checksFact(name, rows, live) {
   const count = (state) => rows.filter((row) => row.state === state).length;
   const failed = count("failed");
@@ -583,14 +583,15 @@ function checksFact(name, rows, live) {
   const passed = count("passed");
   const parts = [];
   if (failed) parts.push(`${failed} failed`);
-  if (missing) parts.push(`${missing} not run`);
+  if (missing) parts.push(`${missing} not found in the log`);
   if (stale) parts.push(`${stale} before later edits`);
   if (unfinished) parts.push(`${unfinished} ${live ? "running" : "unfinished"}`);
   if (passed) parts.push(`${passed} passed`);
   let tone = "done";
-  if (failed || missing) tone = "failed";
+  // A check claimed but not in the log is the author's word unbacked, not a failure.
+  if (failed) tone = "failed";
   else if (unfinished && live) tone = "busy";
-  else if (stale || unfinished) tone = "attention";
+  else if (missing || stale || unfinished) tone = "attention";
   return { label: `${name} · ${parts.join(", ")}`, tone };
 }
 

@@ -1,9 +1,11 @@
-// Parts that dialogs share: a diff, a Review section, the summary a run or a pipeline leads
-// with, the warning an ask shows, and an agent's Markdown.
+// Parts that dialogs share: a diff, a Review section, the review button with its picker of
+// reviewers, the summary a run or a pipeline leads with, the tabs below it, the warning an ask
+// shows, and an agent's Markdown.
 
 import { el } from "./dom.js";
 import { renderMermaidBlock } from "./mermaid.js";
 import { markdownBlocks, partLines } from "./run.js";
+import { pickedReviewers } from "./settings.js";
 
 // A diff as lines marked removed, added or unchanged (run.js, `partLines`).
 export function diffView(diff) {
@@ -43,6 +45,107 @@ export function reviewSection(title, { reviewed, names, busy, start, hintClass }
     part.append(el("div", hintClass, hint));
   }
   return part;
+}
+
+// The Review button of a run's action bar, split: the button reviews with the reviewers ticked
+// in `pick` (the settings' own until the engineer changes it), and ▾ shows the picker
+// (`reviewPicker`) to tick others. `candidates` are settings.js's `reviewCandidates`; `pick` is
+// `{ open, picked }`, `picked` a Set of keys, kept by the dialog across redraws; `start(slots)`
+// starts the review, and `redraw()` draws the dialog again once `pick` changed.
+export function reviewButton({ reviewed, candidates, pick, busy, start, redraw }) {
+  const chosen = pickedReviewers(candidates, pick.picked);
+  const group = el("span", "split-button");
+  const word = reviewed ? "Review again" : "Review";
+  const button = el("button", "button", chosen.length > 1 ? `${word} · ${chosen.length}` : word);
+  button.type = "button";
+  button.disabled = busy || chosen.length === 0;
+  button.title = chosen.length
+    ? `Reviewers in order: ${chosen.map((each) => `${each.label} (${each.role})`).join(", ")}`
+    : "Pick at least one reviewer";
+  button.addEventListener("click", () => {
+    // Once: a second click would only be refused, as a run is then under way.
+    button.disabled = true;
+    pick.open = false;
+    start(chosen.map((each) => each.slot));
+  });
+  const more = el("button", "button split-button-more", "▾");
+  more.type = "button";
+  more.title = "Pick the reviewers";
+  more.setAttribute("aria-label", "Pick the reviewers");
+  more.setAttribute("aria-expanded", String(pick.open));
+  more.disabled = candidates.length === 0;
+  more.addEventListener("click", () => {
+    pick.open = !pick.open;
+    redraw();
+  });
+  group.append(button, more);
+  return group;
+}
+
+// The picker the ▾ of `reviewButton` shows, under the action bar: a row per candidate with a
+// box to tick it and its part in the review, in the order they review.
+export function reviewPicker({ candidates, pick, redraw }) {
+  const part = el("section", "review-picker");
+  const head = el("div", "review-picker-head");
+  head.append(
+    el("span", "review-picker-title", "Reviewers for this review"),
+    el("span", "muted", "In order: the last one judges the findings and makes the changes."),
+  );
+  const roles = new Map(pickedReviewers(candidates, pick.picked).map((each) => [each.key, each]));
+  const rows = el("div", "review-picker-rows");
+  for (const candidate of candidates) {
+    const row = el("label", "review-picker-row");
+    const box = el("input");
+    box.type = "checkbox";
+    box.checked = pick.picked.has(candidate.key);
+    box.addEventListener("change", () => {
+      if (box.checked) pick.picked.add(candidate.key);
+      else pick.picked.delete(candidate.key);
+      redraw();
+    });
+    const role = roles.get(candidate.key)?.role ?? "";
+    row.append(box, el("span", "review-picker-name", candidate.label));
+    row.append(el("span", "review-picker-role muted", role));
+    rows.append(row);
+  }
+  part.append(head, rows);
+  if (pick.picked.size === 0) part.append(el("div", "note-dialog-why failed", "Pick one."));
+  return part;
+}
+
+// Tabs over a dialog's detail, as a pull request's page has Conversation, Commits and Checks:
+// `tabs` each `{ key, label, count }`, `current` the key shown, `choose(key)` shows another.
+// The arrow keys move between them, as tabs do.
+export function tabBar(tabs, current, choose) {
+  const bar = el("div", "detail-tabs");
+  bar.setAttribute("role", "tablist");
+  const buttons = tabs.map((tab) => {
+    const button = el("button", "detail-tab");
+    button.type = "button";
+    button.setAttribute("role", "tab");
+    button.dataset.tab = tab.key;
+    const selected = tab.key === current;
+    button.setAttribute("aria-selected", String(selected));
+    button.tabIndex = selected ? 0 : -1;
+    button.append(el("span", "", tab.label));
+    if (tab.count) button.append(el("span", "detail-tab-count", String(tab.count)));
+    button.addEventListener("click", () => choose(tab.key));
+    return button;
+  });
+  bar.addEventListener("keydown", (event) => {
+    const by = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+    if (!by) return;
+    event.preventDefault();
+    const at = tabs.findIndex((tab) => tab.key === current);
+    const next = tabs[(at + by + tabs.length) % tabs.length];
+    // Choosing draws the detail again, this bar too: the new tab is found where it was drawn.
+    const scope = bar.closest("dialog") ?? bar.parentElement;
+    choose(next.key);
+    const drawn = [...scope.querySelectorAll(`.detail-tab[data-tab="${next.key}"]`)];
+    drawn.find((tab) => tab.offsetParent !== null)?.focus();
+  });
+  bar.append(...buttons);
+  return bar;
 }
 
 // The box a run's dialog, its Runs detail and a pipeline's detail lead with, as a pull request's

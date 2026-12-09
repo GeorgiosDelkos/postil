@@ -17,7 +17,8 @@ import { foldRun, isLive, openPermission, permissionKey, permissionKeys } from "
 // follow it (switch tabs, re-read files), `liveEnded` whether another live run ended in it
 // (run-store.js); `onLoaded()` after an older run was read. `noteOf(id)` gives a note
 // by id, or null once it is deleted; `openNote(id)` opens its detail; `openFile(path)` shows a
-// file in the code pane; `reviewers()` names the settings' reviewers, in order;
+// file in the code pane; `reviewers()` names the settings' reviewers, in order, and
+// `reviewerChoices()` gives them as slots with the enabled agents (run-dialog.js);
 // `showChanges(from, to)` shows what runs `from` to `to` changed in the code pane;
 // `openMemory(id)` opens a team memory's dialog; `changeMapState()` and `showChangeMap(from,
 // to)` offer and show what they touched on the map (run-dialog.js).
@@ -33,6 +34,7 @@ export function runPanel({
   openNote,
   openFile,
   reviewers,
+  reviewerChoices,
   showChanges,
   openMemory,
   changeMapState,
@@ -56,6 +58,7 @@ export function runPanel({
     openNote,
     openFile,
     reviewers,
+    reviewerChoices,
     showChanges,
     openMemory,
     changeMapState,

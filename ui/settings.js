@@ -66,6 +66,36 @@ export function formatSlot(slot, report) {
   return `${slot.name} · ${option?.name ?? slot.model}`;
 }
 
+// Who may review one run, for its dialog's picker: the settings' reviewers first, in their
+// order and ticked, then each other enabled agent on its own default model, not ticked. Each
+// is `{ key, slot, label, picked }`; `key` tells two slots of one agent apart.
+export function reviewCandidates(reviewers, enabled) {
+  const key = (slot) => `${slot.name}\u0000${slot.model ?? ""}`;
+  const chosen = reviewers.map((slot) => ({ key: key(slot), slot, picked: true }));
+  const others = enabled
+    .filter((name) => !reviewers.some((slot) => slot.name === name))
+    .map((name) => ({
+      key: key({ name, model: null }),
+      slot: { name, model: null },
+      picked: false,
+    }));
+  return [...chosen, ...others].map((candidate) => ({
+    ...candidate,
+    label: formatSlot(candidate.slot),
+  }));
+}
+
+// The reviewers a pick makes, in the candidates' order, and each one's part: the last judges
+// the findings and makes the changes, the others propose (src/run.rs, `Runner::review`). One
+// alone judges its own findings.
+export function pickedReviewers(candidates, picked) {
+  const slots = candidates.filter((candidate) => picked.has(candidate.key));
+  return slots.map((candidate, index) => ({
+    ...candidate,
+    role: index === slots.length - 1 ? "judges and fixes" : "proposes",
+  }));
+}
+
 // The agents as the dialog lists them, in the scan's order: built-in ones, then custom ones.
 export function agentRows(agents, settings) {
   return agents.map((agent) => ({

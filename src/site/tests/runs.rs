@@ -3268,6 +3268,46 @@ fn a_reviewer_that_is_the_thread_s_own_agent_still_starts_fresh() {
 }
 
 #[test]
+fn a_review_runs_the_reviewers_its_request_picks() {
+    let repo = TempRepo::new("run-review-picked");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "reviewer");
+    // No reviewers in the settings: the request names its own.
+    let settings = serde_json::json!({
+        "customAgents": [{ "name": "Fake", "command": fake_agent("reviewer") }],
+        "enabledAgents": ["Fake"],
+        "agent": { "name": "Fake" },
+        "reviewers": [],
+    });
+    let (status, body) = save(&site, &settings.to_string());
+    assert_eq!(status, StatusCode::OK, "{body}");
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    assert_eq!(wait_for_run(&site, &nudges, "R1")["status"], "ended");
+
+    let review = |reviewers: serde_json::Value| {
+        let body = serde_json::json!({ "of": "R1", "reviewers": reviewers }).to_string();
+        post(&site, &format!("{RUN}/review"), &body)
+    };
+    let (status, body) = review(serde_json::json!([]));
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("pick at least one reviewer"), "{body}");
+    let (status, body) = review(serde_json::json!([{ "name": "Other", "model": null }]));
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "an agent not turned on: {body}"
+    );
+    assert!(body.contains("turn Other on in Settings"), "{body}");
+
+    let (status, body) = review(serde_json::json!([{ "name": "Fake", "model": null }]));
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let stage = wait_for_run(&site, &nudges, "R2");
+    assert_eq!(stage["agent"], "Fake", "{stage}");
+    assert_eq!(stage["review"]["of"], "R1", "{stage}");
+}
+
+#[test]
 fn the_idle_agent_used_longest_ago_is_the_one_let_go() {
     let repo = TempRepo::new("run-evict-lru");
     repo.write("a.txt", "a\n");
