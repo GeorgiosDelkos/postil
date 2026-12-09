@@ -4705,13 +4705,8 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
             .evaluate_item(&fake.repo, WorkKind::Issue, 3, false)
             .unwrap();
         assert!(evaluated.memories.is_empty(), "{evaluated:?}");
-        assert!(
-            fake.hub
-                .find_item(&fake.repo, WorkKind::Issue, 3)
-                .unwrap()
-                .memories
-                .is_empty()
-        );
+        let stored = fake.hub.find_item(&fake.repo, WorkKind::Issue, 3).unwrap();
+        assert!(stored.memories.is_empty(), "{stored:?}");
     }
 
     /// A repository never synced is not made to look synced by what is stored on its items:
