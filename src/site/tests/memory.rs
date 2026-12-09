@@ -955,6 +955,43 @@ fn a_tool_error_a_json_rpc_error_and_an_unreadable_result_are_each_reported() {
 }
 
 #[test]
+fn a_server_started_while_a_check_runs_is_kept_once_it_ends() {
+    let repo = TempRepo::new("memory-check-keeps");
+    let bin = TempDir::new("memory-check-keeps-bin");
+    let gate = bin.path().join("gate");
+    fs::write(&gate, "").unwrap();
+    // `doctor` waits for the gate, as a production vault's takes seconds.
+    let script = server_script(bin.path(), "hippius-mem 0.7.1", "").replace(
+        "doctor) exit 0 ;;",
+        &format!(
+            "doctor) while [ ! -f {} ]; do /bin/sleep 0.05; done; exit 0 ;;",
+            gate.display()
+        ),
+    );
+    program(&bin, &script);
+    let site = server_site(&repo, &bin, |memory| memory);
+    assert!(matches!(site.memory.wait(), State::Ready { .. }));
+    let ready = |path: &str| {
+        let deadline = Instant::now() + WAIT;
+        while get_json(&site, &format!("{RECALL}?path={path}"))["state"] != "ready" {
+            assert!(Instant::now() < deadline, "{path} never recalled");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    fs::remove_file(&gate).unwrap();
+    assert_eq!(post(&site, CHECK, "").0, StatusCode::OK);
+    // Recalled while the check runs: its server starts then.
+    ready("a.rs");
+    assert_eq!(servers(&bin).len(), 1);
+    fs::write(&gate, "").unwrap();
+    assert!(matches!(site.memory.wait(), State::Ready { .. }));
+    // The check found what it found before: the server goes on serving.
+    ready("b.rs");
+    assert_eq!(servers(&bin).len(), 1, "started again");
+}
+
+#[test]
 fn a_start_that_fails_after_a_new_check_does_not_mark_the_server_unusable() {
     let repo = TempRepo::new("memory-check-race");
     let bin = TempDir::new("memory-check-race-bin");
@@ -2668,6 +2705,38 @@ fn a_save_that_times_out_says_it_may_have_been_written() {
         })
     );
     assert_eq!(remembered(&bin).len(), 1, "sent once");
+}
+
+#[test]
+fn a_save_that_halts_the_server_still_says_it_may_have_been_written() {
+    let repo = TempRepo::new("memory-cold-save");
+    let bin = TempDir::new("memory-cold-save-bin");
+    server(
+        &bin,
+        "hippius-mem 0.7.1",
+        "  *'\"name\":\"recall\"'*|*'\"name\":\"remember\"'*) /bin/sleep 3 ;;",
+    );
+    let site = server_site(&repo, &bin, |memory| {
+        memory
+            .with_first_call_timeout(Duration::from_secs(1))
+            .with_restart_window(Duration::from_millis(1))
+    });
+    let first = recall(&site, "a.rs");
+    assert!(
+        first["error"].as_str().unwrap().contains("did not answer"),
+        "{first}"
+    );
+    // The second cold call in a row, a save to a server started for it: both are said.
+    let write = serde_json::json!({ "summary": "s", "body": "b", "scope": "global" });
+    let reply = remember(&site, &write);
+    let error = reply["error"].as_str().unwrap();
+    assert!(error.contains("twice in a row on starting"), "{reply}");
+    assert!(
+        error.ends_with(
+            "the save may have been written, so check the Memory tab before saving again"
+        ),
+        "{reply}"
+    );
 }
 
 #[test]

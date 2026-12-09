@@ -656,7 +656,9 @@ Postil is an MCP client itself: `src/memory.rs` starts one `hippius-mem` process
 on first use and calls `recall`, `get`, `history`, `refresh` and `remember` over its pipes,
 with hand-written serde types as for ACP. The calls run on a thread of their own, never on
 the page workers that answer the page: a slow recall would otherwise hold a worker, and with
-a few such calls freeze every view. A
+a few such calls freeze every view. The one exception is the Hub's recall for a repository
+that is not open (an evaluation or an issue created from the Hub): it asks a running
+`hippius-mem serve` through the CLI, on the worker that asked, for at most 30 s. A
 route answers "pending" and the page asks again until the result is in, as the agent scan's
 page does (the plan's open item 7, settled by the owner on 2026-11-26): after 250 ms, then
 twice as long each time up to every 2 s, and not while the window is hidden. A result still

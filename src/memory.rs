@@ -37,9 +37,11 @@
 //! Ready, and starts without it otherwise; its dialog says so the first time in a spell of
 //! not being Ready, which a Ready check or another project ends ([`Memory::for_run`]).
 //!
-//! Both run on threads of their own: the thread that answers the page serves one request at
-//! a time, and a `doctor` that hangs, or a first `quickstart` that downloads its model, would
-//! freeze every view. The page asks again every 250 ms while a job runs
+//! # Checks and set ups
+//!
+//! Both run on threads of their own: the page is answered by a few worker threads, and a
+//! `doctor` that hangs, or a first `quickstart` that downloads its model, would hold one, and
+//! a few of them every view. The page asks again every 250 ms while a job runs
 //! (`ui/settings-dialog.js`).
 //!
 //! # Invariants
@@ -90,6 +92,10 @@
 //!   meanwhile; only another project or the window closing drop it.
 //! - A server whose `tools/list` lacks a tool Postil calls, or that cannot start for want of
 //!   the program or its configuration, is not asked again until a new check either.
+//! - A check stops the server as it starts, and what was begun before it stores nothing. A
+//!   server started while it runs is kept once it ends, with what it was asked: a recall made
+//!   during a long `doctor` is not asked of a second cold server. A set up, an upgrade or a
+//!   join is another server: one started while it ran stops when it ends.
 //!
 //! Every recall passes the repository explicitly, named as hippius-mem names it
 //! ([`Repo::memory_name`]): a server in a checkout that `hippius-mem init` did not provision
@@ -193,15 +199,16 @@ const REMEMBERED_CAP: usize = 64;
 
 /// The failure a page still waiting for a save or refresh reads when its ending is gone.
 const LOST_ENDING: &str = "Postil no longer knows how this ended: open Team memory to see \
-                           whether it was saved before trying again.";
+                           what it holds before trying again.";
 
 /// The most tasks queued for the memory thread. Arbitrary: far above the files an engineer
 /// opens in the seconds a slow recall takes, and small enough that the oldest is still wanted.
 const QUEUE_CAP: usize = 32;
 
 /// The longest recall text sent, in bytes. Arbitrary: a query that long is no sharper, and it
-/// keeps a request far below a pipe's 16 KiB buffer (`client.rs`, module docs).
-const RECALL_TEXT_LIMIT: usize = 4096;
+/// keeps a request below a pipe's 16 KiB buffer (`client.rs`, module docs) even escaped as JSON,
+/// where a control character takes six bytes (`\u001b`).
+const RECALL_TEXT_LIMIT: usize = 2048;
 
 /// The longest summary a remember sends, in UTF-8 bytes. Arbitrary: a summary is the one line
 /// a recall shows, and a kilobyte is far past any line.
@@ -632,6 +639,12 @@ impl Memory {
         inner.job = number;
         if is_check {
             inner.state = None;
+            // A start or call begun before this check stores nothing of what it finds, and
+            // its server stops (module docs, "The memory server"). One begun during it goes
+            // on: the check ends with what it learnt, and a server it would only start again
+            // is kept (`Calls::recheck`).
+            inner.calls.new_epoch();
+            self.shared.work.notify_all();
         } else {
             inner.setup = Some(Setup::Running);
         }
@@ -675,11 +688,15 @@ impl Memory {
             }
             inner.state = Some(state);
             // The state the engineer sees is new, so the memory server's is too: what it found
-            // unusable is asked again, and a start or call begun before this check can neither
-            // store what it finds nor mark the server unusable (module docs, "The memory
-            // server"). Here, at the end, and not when the check starts: a server start that
-            // fails during the check would otherwise latch its finding over the new state.
-            inner.calls.reset();
+            // unusable is asked again. Here, at the end, and not only when the check starts:
+            // a server start that fails during the check would otherwise latch its finding
+            // over the new state. After a set up, an upgrade or a join, the server is another
+            // one: nothing begun before stores what it finds, and the running one stops.
+            if set_up {
+                inner.calls.reset();
+            } else {
+                inner.calls.recheck();
+            }
             self.shared.work.notify_all();
         }
         // A project opened while the set up ran was not checked ([`Memory::open_project`]),
@@ -1571,17 +1588,17 @@ impl Memory {
                 }
                 Err(Failure::CallTimedOut(limit, fresh)) => {
                     self.stop(server.take());
-                    if fresh && let Some(halted) = self.timed_out_cold(next.epoch) {
-                        return Done::Failed(halted);
-                    }
-                    // Stopped mid-call, a save may have been written: saying so keeps the
-                    // engineer from saving it a second time.
+                    // Stopped mid-call, a save may have been written: saying so, whatever else
+                    // is said, keeps the engineer from saving it a second time.
                     let written = if resend == Resend::Never {
                         "; the save may have been written, so check the Memory tab before saving \
                          again"
                     } else {
                         ""
                     };
+                    if fresh && let Some(halted) = self.timed_out_cold(next.epoch) {
+                        return Done::Failed(format!("{halted}{written}"));
+                    }
                     return Done::Failed(format!(
                         "{PROGRAM} did not answer within {}{written}",
                         duration_words(limit)
@@ -2199,7 +2216,18 @@ impl Calls {
     /// Forgets what made the server unusable, and the answers kept: a new check. Starts a new
     /// epoch, so nothing begun before it stores an answer or a health, and its server stops.
     fn reset(&mut self) {
+        self.new_epoch();
+        self.recheck();
+    }
+
+    /// Nothing begun before now stores an answer or a health, and the server stops.
+    fn new_epoch(&mut self) {
         self.epoch += 1;
+    }
+
+    /// Forgets what made the server unusable, and the answers kept, leaving the server and
+    /// what it is doing alone.
+    fn recheck(&mut self) {
         self.health = Health::Usable;
         self.last_death = None;
         self.cold_timeouts = 0;
