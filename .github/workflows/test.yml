@@ -1,5 +1,5 @@
 # Derived from rust-style/templates/ci/test.yml (jonhoo/rust-ci-conf @ de512da1e85b with house
-# additions), adapted for an application that ships on macOS only: one job, on macOS, with the
+# additions), adapted for an application that ships on macOS only: two jobs, on macOS, with the
 # toolchain rust-toolchain.toml pins. `cargo test` rather than nextest: it also runs the doc
 # tests, and the suite takes seconds. It needs Node.js for the page tests (tests/page_logic.rs),
 # pinned to the version those tests were checked with: `node --test ui/*.test.js` expands the
