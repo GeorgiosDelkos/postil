@@ -240,16 +240,16 @@ body {
 body {
   margin: 0;
   display: grid;
-  /* Row 1 is the unified top pill bar (holds macOS traffic lights, centered nav
-     pills, and repo/tool controls); row 2 holds the floating panes on a shared 10 px grid. */
-  grid-template-rows: var(--titlebar-height) minmax(0, 1fr);
+  /* One row: the left rail (window buttons, project, views, files or inbox, tools), the code
+     and the tray, on a shared 10 px grid. */
+  grid-template-rows: minmax(0, 1fr);
   grid-template-columns:
     var(--sidebar-drawn-width, 248px)
     minmax(0, 1fr)
     var(--tray-width, 320px);
   column-gap: var(--gap);
   row-gap: 0;
-  padding: 0 var(--gap) var(--gap) var(--gap);
+  padding: var(--gap);
   overflow: hidden;
   background: var(--canvas);
   color: var(--text);
@@ -258,17 +258,6 @@ body {
   /* The app is a tool, not a document: text is selectable only where it is content. */
   user-select: none;
   cursor: default;
-}
-
-/* A collapsed file list leaves its 0 px column and the gap after it, which already inset the
-   code by 10 px, so the body drops its own left padding. Only the code layout has that column:
-   the Hub, Runs and Reviews span one column and keep the padding whatever the file list does. */
-body.files-collapsed:not(.hub-mode, .runs-mode, .reviews-mode) {
-  padding-left: 0;
-}
-
-body.files-collapsed:not(.hub-mode, .runs-mode, .reviews-mode) > .titlebar {
-  padding-left: var(--gap);
 }
 
 .visually-hidden {
@@ -334,35 +323,38 @@ textarea.field {
   border-color: var(--accent);
 }
 
-/* Unified Top Pill Bar & Floating Sidebar */
+/* The left rail: what was the top bar (the window buttons' strip, the project, the views and
+   the tools) above the file list in Code, or the inbox elsewhere. It is flat on the canvas, as
+   Herdr's sidebar is; the panes beside it are the cards. */
 
-/* The window buttons sit over the left spacer; src/shell.rs places them centered in 44 px.
-   The bar aligns flush with the left edge of the first pane and right edge of the last pane. */
-.titlebar {
-  grid-column: 1 / -1;
-  height: var(--titlebar-height);
-  display: grid;
-  grid-template-columns: minmax(76px, 1fr) auto minmax(0, 1fr);
-  align-items: center;
-  gap: 12px;
-  background: var(--chrome);
+.left-rail {
+  /* Every background in the rail starts at its edge; what is inside insets itself. */
+  --pane-pad: 0px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+  background: transparent;
+  overflow: visible;
 }
 
-.titlebar-left {
-  height: 100%;
-  min-width: 76px;
+/* The window buttons sit in this strip: src/shell.rs places them centered in the 44 px from
+   the window's top, of which the body's padding is the first 10. */
+.rail-drag {
+  flex: none;
+  height: calc(var(--titlebar-height) - var(--gap) - 8px);
 }
 
-/* Kept for the welcome screen, which covers the whole window. */
 .drag-strip {
   height: var(--titlebar-height);
   flex: none;
 }
 
 .activity-bar {
-  display: inline-flex;
+  display: flex;
+  flex: none;
   align-items: center;
-  justify-content: center;
   padding: 3px;
   background: var(--pill-bg);
   border: 1px solid var(--border);
@@ -376,23 +368,14 @@ textarea.field {
   gap: 2px;
 }
 
-.titlebar-right {
-  justify-self: end;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  max-width: 100%;
-}
-
 .repo-pill {
-  display: inline-flex;
+  display: flex;
+  flex: none;
   align-items: center;
   gap: 6px;
-  height: 30px;
-  padding: 0 12px;
+  height: var(--control-lg);
+  padding: 0 var(--card-pad-x);
   min-width: 0;
-  max-width: 280px;
   background: var(--pill-bg);
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -424,7 +407,33 @@ textarea.field {
   max-width: calc(100% - 48px);
 }
 
-.titlebar-tools {
+/* The views share the rail's width by their labels; a badge sits on its pill's corner, so
+   no edge moves as the badges come and go. */
+.nav-pills {
+  flex: 1;
+  min-width: 0;
+  gap: 0;
+}
+
+.nav-pills > .activity-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0 6px;
+}
+
+.nav-pills > .activity-btn > .activity-badge-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+}
+
+.nav-pills > .activity-btn > .activity-badge-count {
+  position: absolute;
+  top: -5px;
+  right: -3px;
+}
+
+.rail-tools {
   gap: 6px;
 }
 
@@ -533,14 +542,6 @@ textarea.field {
   fill: var(--hover);
 }
 
-.left-rail {
-  display: flex;
-  min-width: 0;
-  min-height: 0;
-  background: transparent;
-  overflow: visible;
-}
-
 .sidebar {
   flex: 1;
   min-width: 0;
@@ -549,14 +550,176 @@ textarea.field {
   flex-direction: column;
 }
 
-body.files-collapsed .sidebar {
-  visibility: hidden;
-  opacity: 0;
-  overflow: hidden;
+/* The file list on the canvas, like the rest of the rail. */
+.left-rail > .sidebar {
+  background: transparent;
+  border-color: transparent;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* The rail shows the file list in Code, and the inbox when the file list is put away (Cmd-B)
+   and in the Hub, Runs and Reviews. */
+.inbox,
+body.files-collapsed .left-rail > .sidebar,
+body:is(.hub-mode, .runs-mode, .reviews-mode) .left-rail > .sidebar {
+  display: none;
+}
+
+body.files-collapsed .inbox,
+body:is(.hub-mode, .runs-mode, .reviews-mode) .inbox {
+  display: flex;
+}
+
+body.files-collapsed .inbox-summary,
+body:is(.hub-mode, .runs-mode, .reviews-mode) .inbox-summary {
+  display: none;
 }
 
 .sidebar-header {
   justify-content: flex-start;
+}
+
+/* The inbox: the runs and pipelines of this project in three groups, Needs you, Working and
+   Done, as Herdr's inbox lists agents. A row opens its run or pipeline in Runs. */
+.inbox {
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+}
+
+.inbox-group {
+  display: flex;
+  justify-content: space-between;
+  padding: 10px var(--card-pad-x) 4px;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
+.inbox-group.tone-attention {
+  color: var(--attention);
+}
+
+.inbox-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 48px;
+  padding: 8px var(--card-pad-x);
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.inbox-row:hover {
+  background: var(--hover);
+}
+
+.inbox-row:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.inbox-row.tone-attention {
+  background: var(--card);
+  border-color: var(--attention-border);
+}
+
+.inbox-row.tone-done {
+  color: var(--text-soft);
+}
+
+.inbox-mark {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--text-soft);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+
+.inbox-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.inbox-title,
+.inbox-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inbox-title {
+  color: var(--text-strong);
+}
+
+.inbox-sub {
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
+.inbox-dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+}
+
+.inbox-dot.tone-attention {
+  background: var(--attention);
+}
+
+.inbox-dot.tone-live {
+  background: var(--accent);
+}
+
+.inbox-empty {
+  padding: 10px var(--card-pad-x);
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+
+/* In Code, under the file list: what the inbox holds, in a line, which shows it. */
+.inbox-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: var(--control-lg);
+  padding: 0 var(--card-pad-x);
+  background: var(--card);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  color: var(--text-soft);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.inbox-summary.tone-attention {
+  border-color: var(--attention-border);
+  color: var(--text-strong);
+}
+
+.inbox-summary:hover {
+  background: var(--hover);
 }
 
 .repo-branch {
@@ -1414,7 +1577,6 @@ body.welcome-mode {
   padding: 0;
 }
 
-body.welcome-mode > .titlebar,
 body.welcome-mode > .left-rail,
 body.welcome-mode > .pane,
 body.welcome-mode > .hub {
@@ -1637,12 +1799,14 @@ button.repo-name:hover {
   color: var(--text-strong);
 }
 
-/* Footer of the file list (agent status and live quota strip), and the Settings dialog. */
+/* Foot of the rail (the inbox's summary, agent status, live quota strip, and the tools), and
+   the Settings dialog. */
 
 .sidebar-footer {
   flex: none;
-  padding: 10px var(--pane-pad);
-  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .sidebar-footer:not(:has(> :not([hidden]))) {
@@ -3782,7 +3946,7 @@ body.keyboard-input .slot-add:focus-visible {
 
 .divider {
   position: fixed;
-  top: var(--titlebar-height);
+  top: var(--gap);
   bottom: var(--gap);
   z-index: 3;
   width: var(--gap);
@@ -3803,10 +3967,6 @@ body.keyboard-input .slot-add:focus-visible {
   left: calc(
     var(--gap) + var(--sidebar-drawn-width, 248px) + var(--gap) + var(--map-width, 400px) - 5px
   );
-}
-
-body.files-collapsed #divider-map {
-  left: calc(var(--gap) + var(--map-width, 400px) - 5px);
 }
 
 .divider::after {
@@ -4762,11 +4922,8 @@ body.focus-mode {
     max(0px, (100% - 1120px) / 2)
     minmax(0, 1fr)
     max(0px, (100% - 1120px) / 2);
-  padding: 0 0 var(--gap) 0;
-}
-
-body.focus-mode > .titlebar {
-  padding: 0 var(--gap);
+  /* The rail is hidden; the code starts below the window buttons. */
+  padding: var(--titlebar-height) 0 var(--gap) 0;
 }
 
 body.focus-mode > .left-rail,
@@ -6795,18 +6952,17 @@ body.keyboard-input .map-node:focus .map-node-box {
 }
 
 body.hub-mode {
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-drawn-width, 248px) minmax(0, 1fr);
 }
 
-body.hub-mode > .left-rail,
 body.hub-mode > .pane,
 body.hub-mode > .divider {
   display: none;
 }
 
 .hub {
-  grid-column: 1 / -1;
-  grid-row: 2;
+  grid-column: 2 / -1;
+  grid-row: 1;
   min-width: 0;
   min-height: 0;
   background: transparent;
@@ -7064,6 +7220,21 @@ body.resizing .hub-divider.active::after {
 
 .hub-queue-header {
   gap: 8px;
+  container-type: inline-size;
+}
+
+/* A queue too narrow for the header's words keeps New Issue as its plus, then the kinds as
+   their icons and counts, each named still. */
+@container (max-width: 440px) {
+  .hub-new-issue-label {
+    display: none;
+  }
+}
+
+@container (max-width: 400px) {
+  .hub-kind-label {
+    display: none;
+  }
 }
 
 .hub-kind-tabs {
@@ -9105,13 +9276,11 @@ body.resizing .hub-divider.active::after {
 /* Dedicated Runs & Reviews Main Views */
 body.runs-mode,
 body.reviews-mode {
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-drawn-width, 248px) minmax(0, 1fr);
 }
 
-body.runs-mode > .left-rail,
 body.runs-mode > .pane,
 body.runs-mode > .divider,
-body.reviews-mode > .left-rail,
 body.reviews-mode > .pane,
 body.reviews-mode > .divider {
   display: none;
@@ -9119,8 +9288,8 @@ body.reviews-mode > .divider {
 
 .runs-view,
 .reviews-view {
-  grid-column: 1 / -1;
-  grid-row: 2;
+  grid-column: 2 / -1;
+  grid-row: 1;
   min-width: 0;
   min-height: 0;
   background: transparent;

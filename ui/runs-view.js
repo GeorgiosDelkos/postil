@@ -2105,6 +2105,19 @@ export function runsView({
       syncClock(false);
     },
     isShown: () => ui.shown,
+    // What the rail's inbox lists (inbox.js): the pipelines and the run threads, as the list.
+    inboxData() {
+      const { pipelines, threads } = gatherData();
+      return { pipelines, threads };
+    },
+    // Selects a run or pipeline the inbox opened; `show` draws it.
+    select({ kind, id }) {
+      if (kind === "run") runs.want(id);
+      ui.selected = { kind, id };
+      ui.listDigest = null;
+      ui.detailDigest = null;
+      render();
+    },
     hasDraft: () => draftHolder() !== null,
     // Selects what holds the draft `hasDraft` found, so the box it is in is on screen.
     revealDraft() {

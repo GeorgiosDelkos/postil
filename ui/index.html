@@ -10,16 +10,20 @@
 </head>
 <body>
 
-<header class="titlebar" data-drag>
-  <div class="titlebar-left" data-drag></div>
-
+<div class="left-rail">
+  <div class="rail-drag" data-drag></div>
+  <div class="repo-pill">
+    <button type="button" class="repo-name" id="repo-name" title="Switch project (⇧⌘O)"></button>
+    <span class="repo-sep" aria-hidden="true">·</span>
+    <div class="repo-branch" id="repo-branch"></div>
+  </div>
   <nav class="activity-bar" aria-label="Navigation">
     <div class="activity-group nav-pills">
       <button type="button" class="activity-btn activity-btn-hub" id="toggle-hub" aria-pressed="false" aria-controls="hub" aria-label="Hub" title="Agentic Hub (⌘1)">
         <span class="activity-label">Hub</span>
         <span class="activity-badge-count" id="hub-badge-count" hidden></span>
       </button>
-      <button type="button" class="activity-btn activity-btn-files" id="toggle-files" aria-pressed="true" aria-controls="sidebar" aria-label="Code" title="Code: show or hide the file list (⌘B)">
+      <button type="button" class="activity-btn activity-btn-files" id="toggle-files" aria-pressed="true" aria-controls="sidebar" aria-label="Code" title="Code (⌘2). In Code: the file list or the inbox (⌘B)">
         <span class="activity-label">Code</span>
       </button>
       <button type="button" class="activity-btn activity-btn-map" id="toggle-map" aria-pressed="false" aria-controls="map" aria-label="Map" title="Map (⇧⌘M)">
@@ -35,14 +39,28 @@
       </button>
     </div>
   </nav>
-
-  <div class="titlebar-right">
-    <div class="repo-pill">
-      <button type="button" class="repo-name" id="repo-name" title="Switch project (⇧⌘O)"></button>
-      <span class="repo-sep" aria-hidden="true">·</span>
-      <div class="repo-branch" id="repo-branch"></div>
+  <nav class="sidebar pane" id="sidebar" aria-label="Files">
+    <header class="pane-header sidebar-header" data-drag>
+      <div class="sidebar-modes" id="sidebar-modes">
+        <button type="button" class="sidebar-mode-btn active" id="mode-files">Files</button>
+        <button type="button" class="sidebar-mode-btn" id="mode-changed">Changed</button>
+        <button type="button" class="sidebar-mode-btn" id="mode-search" title="Search repository (⇧⌘F)">Search</button>
+        <button type="button" class="sidebar-mode-btn" id="btn-working-diff" title="View working tree diff" hidden>Diff</button>
+      </div>
+    </header>
+    <div class="repo-warning" id="repo-warning" hidden></div>
+    <div class="filter">
+      <label class="visually-hidden" for="filter">Find file</label>
+      <input class="field" id="filter" type="text" placeholder="Find file (or file:line)" autocomplete="off" spellcheck="false">
     </div>
-    <div class="activity-group titlebar-tools">
+    <div class="files" id="files"></div>
+  </nav>
+  <section class="inbox" id="inbox" aria-label="Inbox"></section>
+  <div class="sidebar-footer">
+    <button type="button" class="inbox-summary" id="inbox-summary" title="Show the inbox" hidden></button>
+    <button type="button" class="agent-status" id="agent-status" title="Show the run" hidden></button>
+    <button type="button" class="quota-strip" id="quota-strip" aria-haspopup="dialog" aria-expanded="false" title="Live provider quotas" hidden></button>
+    <div class="activity-group rail-tools">
       <button type="button" class="activity-btn activity-btn-icon activity-btn-usage" id="open-usage" aria-label="Usage" title="Usage (⇧⌘U)">
         <svg class="activity-glyph" viewBox="0 0 16 16" aria-hidden="true">
           <path d="M3.5 12.5V8.5M8 12.5V4M12.5 12.5V6.5"/>
@@ -59,29 +77,6 @@
       </button>
     </div>
   </div>
-</header>
-
-<div class="left-rail">
-  <nav class="sidebar pane" id="sidebar" aria-label="Files">
-    <header class="pane-header sidebar-header" data-drag>
-      <div class="sidebar-modes" id="sidebar-modes">
-        <button type="button" class="sidebar-mode-btn active" id="mode-files">Files</button>
-        <button type="button" class="sidebar-mode-btn" id="mode-changed">Changed</button>
-        <button type="button" class="sidebar-mode-btn" id="mode-search" title="Search repository (⇧⌘F)">Search</button>
-        <button type="button" class="sidebar-mode-btn" id="btn-working-diff" title="View working tree diff" hidden>Diff</button>
-      </div>
-    </header>
-    <div class="repo-warning" id="repo-warning" hidden></div>
-    <div class="filter">
-      <label class="visually-hidden" for="filter">Find file</label>
-      <input class="field" id="filter" type="text" placeholder="Find file (or file:line)" autocomplete="off" spellcheck="false">
-    </div>
-    <div class="files" id="files"></div>
-    <div class="sidebar-footer">
-      <button type="button" class="agent-status" id="agent-status" title="Show the run" hidden></button>
-      <button type="button" class="quota-strip" id="quota-strip" aria-haspopup="dialog" aria-expanded="false" title="Live provider quotas" hidden></button>
-    </div>
-  </nav>
 </div>
 
 <main class="pane code-pane" id="code-pane">
