@@ -1594,9 +1594,11 @@ export function runsView({
     }
   }
 
-  function runThreadPrAction(threadId, route, payload) {
+  // `sent`, when given, runs once the action is accepted, before the thread is read again.
+  function runThreadPrAction(threadId, route, payload, sent) {
     return busyWhile(threadId, async () => {
       await runs.post(route, payload);
+      sent?.();
       // The thread's record says what the action changed (its pull request merged, pushed,
       // or a 3-way Apply ending it): read again, as an Apply or Open PR has it.
       runs.refreshThread(threadId);
@@ -1835,6 +1837,24 @@ export function runsView({
       } else if (!extras.comments?.length) {
         cBox.append(el("p", "hub-insp-hint", "No review comments on this PR."));
       } else {
+        const chosenComments = () =>
+          extras.comments.filter((c) => extras.selectedComments.has(c.id));
+        const anyChosen = () => chosenComments().length > 0;
+        const addrBtn = el("button", "button primary", "Address Selected Comments with Agent");
+        addrBtn.type = "button";
+        // Enabled once a comment is ticked; the ticks are cleared once the comments are sent,
+        // so a second click does not send them again as a follow-up of the turn they started.
+        addrBtn.disabled = actionsDisabled || !anyChosen();
+        addrBtn.addEventListener("click", () => {
+          const chosen = chosenComments();
+          if (chosen.length === 0) return;
+          void runThreadPrAction(
+            root.id,
+            "api/thread/address-comments",
+            { latestRun: latest.id, comments: chosen },
+            () => extras.selectedComments.clear(),
+          );
+        });
         for (const c of extras.comments) {
           const row = el("div", "proposal-item");
           const cb = postilCheckbox({
@@ -1843,6 +1863,7 @@ export function runsView({
             onChange: (checked) => {
               if (checked) extras.selectedComments.add(c.id);
               else extras.selectedComments.delete(c.id);
+              addrBtn.disabled = actionsDisabled || !anyChosen();
             },
           });
           const where = c.path
@@ -1856,17 +1877,6 @@ export function runsView({
           row.append(cb, infoEl);
           cBox.append(row);
         }
-        const addrBtn = el("button", "button primary", "Address Selected Comments with Agent");
-        addrBtn.type = "button";
-        addrBtn.disabled = actionsDisabled;
-        addrBtn.addEventListener("click", () => {
-          const chosen = (extras.comments ?? []).filter((c) => extras.selectedComments.has(c.id));
-          if (chosen.length === 0) return;
-          void runThreadPrAction(root.id, "api/thread/address-comments", {
-            latestRun: latest.id,
-            comments: chosen,
-          });
-        });
         cBox.append(addrBtn);
       }
       wrap.append(cBox);

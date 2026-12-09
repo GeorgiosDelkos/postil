@@ -1002,6 +1002,24 @@ Three things end a thread, each one of the engineer's clicks:
   the URL, and its link opens in the default browser (`open`): the page itself never
   navigates away. Not supported: a fork (pushing to one remote and opening the pull request
   on another); with several remotes and no default set, gh refuses rather than guessing.
+- **A pull request's later actions** (built, `src/run/pull.rs`). Once a thread has an open
+  pull request, its row in the Runs view offers these, each refused (400) while other pull
+  request work on the thread is under way, and for a pull request that is not open:
+  - **Push** sends the commits made since the last push to the pull request's head branch,
+    under the thread's lock, as Open does. It refuses a branch outside `postil/`, and a head
+    that is the base branch here, on the remote, or the remote's default branch: a record
+    edited by hand could otherwise push the thread's commits there unreviewed.
+  - **Ready** marks a draft ready for review (`gh pr ready`).
+  - **Merge** runs `gh pr merge` with the method chosen and `--match-head-commit` of the
+    commit Postil last pushed, so commits someone else pushed since are never merged unseen.
+    With cleanup, it is refused while the thread has commits the pull request lacks; once
+    merged it discards the thread and deletes its `postil/` branch.
+  - **Fix CI**, from the checks drawer when a check fails, reads the failing checks and the
+    failed logs of the first two Actions runs, each in a fence longer than any in it, and sends
+    them as a follow-up of the thread's latest run, with the repository's guidance.
+  - **Address comments** sends the comments the engineer ticked in the comments drawer, inline
+    and in the conversation, as a follow-up: each fenced, with its file and line, and saying
+    when the line is of an older version of the file or of the file before the change.
 
 **The safety check:** the worktree has no uncommitted change outside ignored files, and its
 branch is at the commit Postil made last or past it. Past it is a commit the engineer made
