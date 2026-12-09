@@ -1957,6 +1957,63 @@ button.repo-name:hover {
   padding: 0 var(--dialog-pad) var(--dialog-pad);
 }
 
+/* Settings (Dusk): wide, the sections listed on the left, the body scrolling beside them. */
+#settings {
+  width: min(var(--dialog-wide), 100vw - 48px);
+  height: min(800px, 100vh - 80px);
+}
+
+#settings .settings-panel {
+  height: 100%;
+}
+
+.settings-columns {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.settings-nav {
+  flex: none;
+  width: 168px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 0 12px var(--dialog-pad);
+}
+
+.settings-nav-btn {
+  height: var(--control-lg);
+  padding: 0 12px;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings-nav-btn:hover {
+  color: var(--text-strong);
+}
+
+.settings-nav-btn[aria-current="true"] {
+  background: var(--hover);
+  color: var(--text-strong);
+}
+
+.settings-nav-btn:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.settings-lede {
+  margin: -2px 0 10px;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
 .settings-section {
   padding-top: 16px;
 }
@@ -2217,6 +2274,24 @@ button.repo-name:hover {
 
 .agent-row + .agent-row {
   border-top: 1px solid var(--border);
+}
+
+/* The agents card's last row: Add agent with its "+" under the status marks, as "+ Add
+   reviewer" ends the reviewers' card, and Rescan under the switches. */
+.agent-actions {
+  min-height: 44px;
+}
+
+.agent-actions > .slot-add {
+  margin-left: 0;
+}
+
+.agent-actions > .settings-hint {
+  margin: 0;
+}
+
+.agent-actions > .agent-rescan {
+  margin-left: auto;
 }
 
 .agent-text {

@@ -65,6 +65,8 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   const ui = {
     // The reply of api/settings, or null before the first one.
     view: null,
+    // The section the list beside the body marks: the one scrolled to.
+    section: "appearance",
     // The custom agent form: { previous, name, command, error }, `previous` null for a new one.
     form: null,
     // A refusal or failure to show in the footer, or null.
@@ -238,21 +240,84 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     header.append(title, close);
 
     const body = el("div", "settings-body");
+    const nav = el("nav", "settings-nav");
+    nav.setAttribute("aria-label", "Settings sections");
     if (!ui.view) body.append(el("p", "settings-hint", "Loading…"));
     else {
       if (ui.view.problem) body.append(problem());
-      body.append(
-        appearance(),
-        startup(),
-        agents(),
-        capabilityTiers(),
-        executionLanes(),
-        autopilotSection(),
-        teamMemory(),
-      );
+      for (const [key, label, hint, draw] of SECTIONS) {
+        const section = draw();
+        section.dataset.section = key;
+        // A section whose own hint leads it keeps that one, said once.
+        const heading = section.querySelector(".settings-heading");
+        if (!heading?.nextElementSibling?.classList.contains("settings-hint")) {
+          heading?.after(el("p", "settings-lede", hint));
+        }
+        body.append(section);
+        const link = controlButton(
+          label,
+          `section-${key}`,
+          () => goToSection(key),
+          "settings-nav-btn",
+        );
+        if (ui.section === key) link.setAttribute("aria-current", "true");
+        nav.append(link);
+      }
     }
-    node.append(header, body, footer());
+    body.addEventListener("scroll", () => followScroll(body, nav), { passive: true });
+    const columns = el("div", "settings-columns");
+    columns.append(nav, body);
+    node.append(header, columns, footer());
     return node;
+  }
+
+  // The sections, in order, as the list beside them names them (the Dusk board).
+  const SECTIONS = [
+    ["appearance", "Appearance", "How the window and the code look.", () => appearance()],
+    ["startup", "Startup", "What Postil shows when it opens.", () => startup()],
+    ["agents", "Agents", "Coding agents Postil can start over ACP.", () => agents()],
+    [
+      "tiers",
+      "Model tiers",
+      "Lanes pick models for each stage from these.",
+      () => capabilityTiers(),
+    ],
+    ["lanes", "Lanes & Hub", "How pipelines run.", () => executionLanes()],
+    ["autopilot", "Autopilot", "What Postil does without being asked.", () => autopilotSection()],
+    ["memory", "Team memory", "hippius-mem: notes the team's agents share.", () => teamMemory()],
+  ];
+
+  // Scrolls the body to a section, its heading at the top.
+  function goToSection(key) {
+    const body = dialogEl.querySelector(".settings-body");
+    const section = body?.querySelector(`[data-section="${key}"]`);
+    if (!section) return;
+    ui.section = key;
+    body.scrollTo({ top: section.offsetTop - body.offsetTop, behavior: "smooth" });
+    markSection(dialogEl.querySelector(".settings-nav"), key);
+  }
+
+  // The list marks the section at the top of the body as it scrolls.
+  function followScroll(body, nav) {
+    const top = body.scrollTop + body.offsetTop + 24;
+    let current = SECTIONS[0][0];
+    for (const section of body.querySelectorAll("[data-section]")) {
+      if (section.offsetTop <= top) current = section.dataset.section;
+    }
+    // Scrolled to the end, the last section is the one read, however short it is.
+    if (body.scrollTop + body.clientHeight >= body.scrollHeight - 2) {
+      current = SECTIONS[SECTIONS.length - 1][0];
+    }
+    if (current === ui.section) return;
+    ui.section = current;
+    markSection(nav, current);
+  }
+
+  function markSection(nav, key) {
+    for (const link of nav?.children ?? []) {
+      if (link.dataset.key === `section-${key}`) link.setAttribute("aria-current", "true");
+      else link.removeAttribute("aria-current");
+    }
   }
 
   function problem() {
@@ -392,15 +457,26 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         }),
       );
     }
-    const actions = el("div", "settings-actions");
-    const add = controlButton("Add agent…", "agent-add", () => {
-      openForm({ previous: null, name: "", command: "" });
-    });
+    // The card's last row, as "+ Add reviewer" ends the reviewers' card: Add agent under the
+    // status marks, Rescan under the switches (owner, 2026-12-09).
+    const actions = el("div", "agent-row agent-actions");
+    const add = controlButton(
+      "",
+      "agent-add",
+      () => {
+        openForm({ previous: null, name: "", command: "" });
+      },
+      "slot-add",
+    );
+    add.setAttribute("aria-label", "Add agent…");
+    add.append(el("span", "slot-lead", "+"), el("span", "", "Add agent…"));
     add.disabled = locked() || ui.form !== null;
-    const rescan = controlButton("Rescan", "rescan", rescanAgents);
+    const rescan = controlButton("Rescan", "rescan", rescanAgents, "button agent-rescan");
     rescan.disabled = ui.scanning;
+    actions.append(add);
     if (ui.scanning) actions.append(el("span", "settings-hint", "Looking for installed agents…"));
-    actions.append(add, rescan);
+    actions.append(rescan);
+    list.append(actions);
     node.append(list);
     if (ui.form) {
       node.append(
@@ -413,7 +489,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         }),
       );
     }
-    node.append(actions, chosenAgent(), analyzer(), reviewers());
+    node.append(chosenAgent(), analyzer(), reviewers());
     return node;
   }
 

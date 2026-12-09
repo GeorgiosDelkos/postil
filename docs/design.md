@@ -1601,7 +1601,9 @@ engineer turns on one by one.
 ### Settings
 
 `~/.config/postil/settings.json` (`src/settings.rs`), edited in the settings dialog: the Settings
-button at the foot of the rail, `Cmd-,`, or Postil > Settings. Every change saves at once. The
+button at the foot of the rail, `Cmd-,`, or Postil > Settings. The dialog lists its sections
+on the left (Appearance, Startup, Agents, Model tiers, Lanes & Hub, Autopilot, Team memory); a
+click scrolls to one, and the list marks the one scrolled to. Every change saves at once. The
 settings are the theme (system, light, dark), the code font size (11 to 20 px; the line
 height keeps the 22:13 proportion), the tab width (2, 4, 8), whether a start without a folder
 reopens the last project, the agents above, and whether agents get team memory
