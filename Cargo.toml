@@ -96,7 +96,8 @@ objc2-avf-audio = { version = "0.3.2", default-features = false, features = [
 # The menu bar (Tauri's menu crate, made for tao). It adds 13 crates (119 to 132), measured
 # 2026-11-22. The alternative, NSMenu through objc2-app-kit, needs an Objective-C class for the
 # menu's actions, which takes `unsafe`; the crate denies it outside `src/clone.rs` (clonefile(2),
-# 2026-11-24) and `src/dictation.rs` (Speech and AVFAudio, 2026-11-25). The default feature is GTK
+# 2026-11-24), `src/dictation.rs` (Speech and AVFAudio, 2026-11-25) and `src/limits.rs`
+# (setrlimit(2), 2026-12-09). The default feature is GTK
 # for Linux, which the app does not build for yet.
 muda = { version = "0.22.0", default-features = false }
 
@@ -114,7 +115,9 @@ baseline = true
 # Unsafe code only in `src/clone.rs` (clonefile(2), allowed 2026-11-24: a folder clone takes 3 s
 # where `cp -c -R` takes 34 s, docs/design.md, "Worktrees") and `src/dictation.rs` (Apple's
 # Speech and AVFAudio frameworks via objc2, allowed 2026-11-25, docs/review-assist.md,
-# "Dictation"). Both say so with an `expect`. No Miri job: Miri cannot run either FFI call.
+# "Dictation") and `src/limits.rs` (getrlimit(2) and setrlimit(2), allowed 2026-12-09: an app
+# opened from the Finder gives its agents 256 open files, docs/design.md, "Agents"). Each says
+# so with an `expect`. No Miri job: Miri cannot run these FFI calls.
 unsafe_code = "deny"
 # [ref] The rustc baseline: Tokio sets all five; Jon's crates and Cranelift set subsets
 # (missing_docs in nearly every library of all three).

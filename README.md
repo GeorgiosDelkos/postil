@@ -317,7 +317,7 @@ Read it before a change of any size.
 | `src/acp.rs`, `src/acp/` | The ACP client: starting an agent, prompts, permissions, questions |
 | `src/run.rs`, `src/run/` | Runs: sending notes, the run log, follow-ups, snapshots          |
 | `src/thread.rs`        | Threads: their worktrees, branches, record, Apply and Discard      |
-| `src/clone.rs`         | Copy-on-write clones of build folders (one of two `unsafe` modules) |
+| `src/clone.rs`         | Copy-on-write clones of build folders (one of three `unsafe` modules) |
 | `src/review.rs`        | Review chains: prompts and findings                                |
 | `src/notes.rs`         | Notes and `review.json`                                            |
 | `src/repo.rs`          | git: the file list, snapshots, diffs                               |
@@ -334,7 +334,8 @@ Read it before a change of any size.
 | `src/memory.rs`, `src/memory/` | Team memory through `hippius-mem`                          |
 | `src/usage.rs`, `src/usage/` | Tokens, cost and quota, Postil's and the agents' own         |
 | `src/standards.rs`, `src/skills.rs` | The engineering standards and skills in agent prompts |
-| `src/dictation.rs`     | On-device dictation (the other `unsafe` module)                    |
+| `src/dictation.rs`     | On-device dictation (another `unsafe` module)                      |
+| `src/limits.rs`        | Raises the open-file limit agents inherit (another `unsafe` module) |
 | `src/menu.rs`, `src/dialog.rs` | The menu bar and the Open Folder dialog                    |
 | `ui/`                  | The page: plain HTML, CSS and JavaScript modules, no build step    |
 | `tests/`               | The fake ACP agent, and the command-line, window and page tests    |

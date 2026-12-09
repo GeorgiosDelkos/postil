@@ -23,6 +23,7 @@ mod highlight;
 mod hub;
 mod lane;
 mod layout;
+mod limits;
 mod memory;
 #[cfg(target_os = "macos")]
 mod menu;

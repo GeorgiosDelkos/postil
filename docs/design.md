@@ -197,8 +197,9 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/analysis.rs` | The diagrams, checking an agent's citations, and reading and writing `analysis.json`. |
 | `src/analysis/prompt.rs`, `src/analysis/merge.rs`, `src/analysis/check.rs` | An analysis run's prompt, a reply merged into the diagrams within their caps, and its citations checked. |
 | `src/thread.rs` | Threads: their worktrees, branches, `threads.json`, and freeing them. |
-| `src/clone.rs` | One `clonefile(2)` call that clones a build folder: one of the crate's two `unsafe` modules. |
+| `src/clone.rs` | One `clonefile(2)` call that clones a build folder: one of the crate's three `unsafe` modules. |
 | `src/dictation.rs` | Native on-device dictation (`SFSpeechRecognizer`, `AVAudioEngine` via objc2): the crate's second `unsafe` module. |
+| `src/limits.rs` | Raises the open-file limit the agents inherit as Postil starts (`getrlimit(2)`, `setrlimit(2)`): the crate's third `unsafe` module. |
 | `src/recent.rs` | The recent projects, `~/.config/postil/recent.json`, for the welcome screen. |
 | `src/layout.rs`, `ui/panes.js` | The pane widths (the file list, the tray, the map), `~/.config/postil/layout.json`, and the rules for dragging and fitting them. |
 | `src/settings.rs` | The settings, `~/.config/postil/settings.json`, and their rules. |
@@ -1227,6 +1228,14 @@ that would point its git at another repository (`GIT_DIR`, `GIT_WORK_TREE`, `GIT
 `GIT_INDEX_FILE`). Started from a terminal, the app has that terminal's variables, API keys
 included, and so do its agents; started from the Dock it has launchd's, so a key exported only
 in a shell's start-up file does not reach them.
+
+An app opened from the Dock also gets launchd's limit of 256 open files, which its agents, and
+every build and test they run, inherit: an agent running the page's end-to-end tests in a
+thread failed every test after the 116th with "Too many open files", and passed them all at
+4096 (2026-12-09). So Postil raises its own soft limit as it starts, before it starts
+anything, to 10,240 (`OPEN_MAX`) or the hard limit when that is lower, never lowering one
+already higher (`src/limits.rs`, `getrlimit(2)` and `setrlimit(2)`: the crate's third `unsafe`
+module, allowed by the owner on 2026-12-09).
 
 The settings (`~/.config/postil/settings.json`, below) keep which agents are turned on, the
 custom agents, the agent notes are sent to, and the reviewers: an ordered list of agents, the
