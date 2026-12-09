@@ -597,20 +597,21 @@ fn parse_claude_from(
 ) -> (Vec<LedgerRecord>, Option<ClaudeResume>) {
     let (start, mut acc) = from.map_or((0, ClaudeAccum::default()), |from| (from.offset, from.acc));
     let mut skipped = false;
-    // The state before the first line that is not whole yet.
+    // The state before the line that is not whole yet: only the last can be.
     let mut before_partial: Option<ClaudeAccum> = None;
     let offset = read_lines(
         path,
         start,
         |line, whole| {
-            if keep && !whole && before_partial.is_none() {
+            if !whole {
                 before_partial = Some(acc.clone());
             }
             read_claude_line(line, &mut acc, &mut skipped, session.postil_dir)
         },
         claude_long_line,
     );
-    let skipped = skipped || should_skip_cwd(&acc.cwd, session.postil_dir);
+    // No read goes on from a skipped transcript (`cached_claude`): its cwd, on the first line
+    // that has one, was read here.
     let resume = keep.then(|| ClaudeResume {
         file: (0, 0),
         offset,
@@ -1759,6 +1760,38 @@ mod tests {
     /// A transcript that grew is read on from where the last scan stopped: a line half written
     /// then is read once it is whole, and counted once. One replaced is read again whole.
     #[test]
+    fn a_postil_session_s_transcript_stays_uncounted_as_it_grows() {
+        let dir = TempDir::new("scanner-resume-skip");
+        let path = dir.path().join("s.jsonl");
+        let postil = dir.path().join(".postil");
+        let session = ClaudeSession {
+            id: "s",
+            postil_dir: &postil,
+        };
+        let assistant = r#"{"type":"assistant","requestId":"r1","timestamp":"2026-11-26T08:00:00Z","message":{"model":"m","usage":{"input_tokens":3,"output_tokens":1}}}"#;
+        let first = format!(
+            r#"{{"type":"user","cwd":"{}","timestamp":"2026-11-26T08:00:00Z"}}"#,
+            postil.join("worktree").display()
+        );
+        fs::write(&path, format!("{first}\n{assistant}\n")).unwrap();
+        let (prev, mut next) = (HashMap::new(), HashMap::new());
+        assert!(cached_claude(&path, &session, false, &prev, &mut next).is_empty());
+        assert!(
+            next[&path]
+                .claude
+                .as_ref()
+                .is_some_and(|resume| resume.skipped)
+        );
+
+        // Lines added hold no cwd of their own: still Postil's session.
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut file, format!("{assistant}\n").as_bytes()).unwrap();
+        drop(file);
+        let prev = std::mem::take(&mut next);
+        assert!(cached_claude(&path, &session, false, &prev, &mut next).is_empty());
+    }
+
+    #[test]
     fn a_grown_claude_transcript_is_read_on_from_where_it_stopped() {
         let dir = TempDir::new("scanner-resume");
         let path = dir.path().join("s.jsonl");
@@ -1812,11 +1845,19 @@ mod tests {
         assert_eq!(records[0].tool_calls, 3, "the half line counted once");
         assert_eq!(records[0].ended_at, 1_795_687_200, "10:00");
 
-        // Replaced by another file (another inode), it is read whole again.
+        // Not changed since: the records read are given again, not read anew.
+        std::mem::swap(&mut prev, &mut next);
+        next.clear();
+        let again = scan(&prev, &mut next);
+        assert!(Arc::ptr_eq(&records, &again));
+
+        // Replaced by another file (another inode), longer than the read went, it is read
+        // whole again.
         std::mem::swap(&mut prev, &mut next);
         next.clear();
         let replacement = dir.path().join("new.jsonl");
-        fs::write(&replacement, format!("{}\n", line("r9", 8, 1))).unwrap();
+        let padding = format!(r#"{{"type":"user","note":"{}"}}"#, "x".repeat(400));
+        fs::write(&replacement, format!("{}\n{padding}\n", line("r9", 8, 1))).unwrap();
         fs::rename(&replacement, &path).unwrap();
         let records = scan(&prev, &mut next);
         assert_eq!(records[0].tokens.total_tokens, Some(2));

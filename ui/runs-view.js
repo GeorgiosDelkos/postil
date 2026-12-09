@@ -1846,7 +1846,7 @@ export function runsView({
             },
           });
           const where = c.path
-            ? `${c.path}${c.line ? `:${c.line}` : ""}${c.outdated ? " (outdated)" : ""}`
+            ? `${c.path}${c.line ? `:${c.line}` : ""}${c.outdated ? " (outdated)" : c.before ? " (before the change)" : ""}`
             : "General";
           const infoEl = el("div", "proposal-text");
           infoEl.append(

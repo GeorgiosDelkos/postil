@@ -677,6 +677,9 @@ impl Runner {
                 (Some(path), Some(line)) if c.outdated => {
                     format!(" ({path}:{line} of an older version of the file)")
                 }
+                (Some(path), Some(line)) if c.before => {
+                    format!(" ({path}:{line} of the file as it was before the change)")
+                }
                 (Some(path), Some(line)) => format!(" ({path}:{line})"),
                 (Some(path), None) => format!(" ({path})"),
                 _ => String::new(),
