@@ -1031,6 +1031,17 @@ impl Repo {
         output_of(command, &args, None).map(drop)
     }
 
+    /// The branch `remote`'s HEAD names, as the last clone or `git remote set-head` recorded
+    /// it (`refs/remotes/<remote>/HEAD`): its default branch. `None` when none is recorded.
+    pub(crate) fn remote_head(&self, remote: &str) -> Option<String> {
+        let head = format!("refs/remotes/{remote}/HEAD");
+        let target = git(&self.root, &["symbolic-ref", "--quiet", &head]).ok()?;
+        target
+            .trim()
+            .strip_prefix(&format!("refs/remotes/{remote}/"))
+            .map(str::to_owned)
+    }
+
     /// The remote to use for repository-wide operations (such as fetching a pull request ref):
     /// the current branch's tracked remote when set, else `origin` when configured, else the
     /// first remote listed by `git remote`. `None` when the repository has no remotes.

@@ -668,6 +668,19 @@ fn a_merge_that_would_clean_up_commits_its_pull_request_lacks_is_refused_until_t
         new_tip,
         "the branch keeps the commit"
     );
+    // A record with no push in it (from before pushes were recorded) is refused the same.
+    let file = repo.root.join(".git/postil/threads.json");
+    let mut threads: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let pushed = threads["threads"][0]["pullRequest"]
+        .as_object_mut()
+        .unwrap()
+        .remove("lastPushed");
+    assert!(pushed.is_some(), "{threads}");
+    fs::write(&file, threads.to_string()).unwrap();
+    let (status, body) = ask_with(&site, "pr/merge", &request);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("push them before merging"), "{body}");
 
     // Without cleanup nothing is deleted, so nothing waits on a push: this merge goes to gh,
     // which fails it.
@@ -745,19 +758,30 @@ fn push_refuses_a_pull_request_whose_head_is_its_base() {
     assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
     settled(&site, &nudges, "R1");
     let file = repo.root.join(".git/postil/threads.json");
-    let mut threads: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-    threads["threads"][0]["pullRequest"]["targetRef"] = "trunk".into();
-    fs::write(&file, threads.to_string()).unwrap();
     let before = git_out(&bare, &["rev-parse", "refs/heads/trunk"]);
 
-    let (status, body) = ask(&site, "pr/push", "R1");
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(
-        body.contains("the branch its pull request merges into"),
-        "{body}"
-    );
+    let refused = |target: &str| {
+        let mut threads: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        threads["threads"][0]["pullRequest"]["targetRef"] = target.into();
+        fs::write(&file, threads.to_string()).unwrap();
+        let (status, body) = ask(&site, "pr/push", "R1");
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{target}: {body}");
+        assert!(body.contains("a branch pull requests merge into"), "{body}");
+    };
+    refused("trunk");
     assert_eq!(git_out(&bare, &["rev-parse", "refs/heads/trunk"]), before);
+
+    // Nor the remote's default branch, though the thread started from another.
+    repo.git(&["push", "--quiet", "origin", "trunk:release"]);
+    repo.git(&["fetch", "--quiet", "origin"]);
+    repo.git(&["remote", "set-head", "origin", "release"]);
+    let release = git_out(&bare, &["rev-parse", "refs/heads/release"]);
+    refused("release");
+    assert_eq!(
+        git_out(&bare, &["rev-parse", "refs/heads/release"]),
+        release
+    );
 }
 
 #[test]

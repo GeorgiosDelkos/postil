@@ -3186,7 +3186,11 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
             .to_string();
         assert!(error.contains("HTTP 502 (…"), "{error}");
         assert!(error.ends_with("the end)"), "{error}");
-        assert!(error.len() < MAX_MESSAGE_BYTES + 200, "{}", error.len());
+        assert!(
+            (4096..4096 + 200).contains(&error.len()),
+            "the last 4 KiB: {}",
+            error.len()
+        );
         assert_eq!(
             current_user(&gh.program(), gh.dir(), search(), "h.io"),
             None

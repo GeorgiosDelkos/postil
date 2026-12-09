@@ -341,11 +341,15 @@ impl Runner {
         }
         let home = self.home.as_deref().ok_or(Error::NoHome)?;
         let (thread, tip, remote, held_lock) = {
+            // The thread's lock is taken under the slots, as an ending takes it, and they are
+            // let go once it is: the window's other work need not wait for the git calls that
+            // follow, and a turn of this thread now waits for the lock.
             let slots = self.slots();
             if slots.by_thread.get(id).is_some_and(Slot::busy) {
                 return Err(Error::TurnRunning);
             }
             let held = hold_thread_lock(&self.repo.runs_dir(), id)?;
+            drop(slots);
             let Some(thread) = thread::find(&self.repo, id)? else {
                 return Err(Error::BadRequest(format!("no thread {id}")));
             };
@@ -366,24 +370,30 @@ impl Runner {
                     thread.branch
                 )));
             }
-            // A pull request's head is never the branch it merges into: a record that says so
-            // (edited by hand) would push the thread's commits there unreviewed.
-            if let Some(target) = pr.target_ref.as_deref()
-                && thread.base.as_deref() == Some(target)
-            {
-                return Err(Error::BadRequest(format!(
-                    "refusing to push {id} to {target}, the branch its pull request merges into"
-                )));
-            }
-            let remote = if let Some(base) = thread.base.as_deref()
-                && let Some(upstream) = self.repo.upstream(base)?
-            {
-                upstream.remote
-            } else {
-                self.repo.default_remote()?.ok_or_else(|| {
-                    Error::BadRequest("no git remote is configured for this repository".to_owned())
-                })?
+            let upstream = match thread.base.as_deref() {
+                Some(base) => self.repo.upstream(base)?,
+                None => None,
             };
+            let remote = match &upstream {
+                Some(upstream) => upstream.remote.clone(),
+                None => self.repo.default_remote()?.ok_or_else(|| {
+                    Error::BadRequest("no git remote is configured for this repository".to_owned())
+                })?,
+            };
+            // A pull request's head is never the branch it merges into, nor the remote's
+            // default branch: a record that says so (edited by hand) would push the thread's
+            // commits there unreviewed. Its base is named here as this repository names it, as
+            // the remote does, and as the remote's HEAD.
+            if let Some(target) = pr.target_ref.as_deref() {
+                let base_here = thread.base.as_deref() == Some(target);
+                let base_there = upstream.as_ref().is_some_and(|up| up.branch == target);
+                let default = self.repo.remote_head(&remote).as_deref() == Some(target);
+                if base_here || base_there || default {
+                    return Err(Error::BadRequest(format!(
+                        "refusing to push {id} to {target}, a branch pull requests merge into"
+                    )));
+                }
+            }
             // An evicted thread's too: its branch holds the commits the engineer made past
             // the tip before it was evicted, which the push sends.
             let tip = thread::check(&self.repo, home, &thread)?;
@@ -474,11 +484,13 @@ impl Runner {
             )));
         }
         let (pull, branch, tip, held_lock) = {
+            // As in `push_pull_request`: the slots are let go once the thread's lock is held.
             let slots = self.slots();
             if slots.by_thread.get(id).is_some_and(Slot::busy) {
                 return Err(Error::TurnRunning);
             }
             let held = hold_thread_lock(&self.repo.runs_dir(), id)?;
+            drop(slots);
             let thread = thread::find(&self.repo, id)?
                 .ok_or_else(|| Error::BadRequest(format!("no thread {id}")))?;
             let pull = thread
@@ -495,9 +507,11 @@ impl Runner {
             let tip = if cleanup && matches!(thread.state, State::Open | State::Evicted) {
                 let home = self.home.as_deref().ok_or(Error::NoHome)?;
                 let end = thread::check(&self.repo, home, &thread)?;
-                if let Some(pushed) = pull.last_pushed.as_deref()
-                    && pushed != end
-                {
+                // With no push recorded (a record from before pushes were, or a pull request
+                // attached with no head), the commit the pull request was opened with is the
+                // tip's.
+                let pushed = pull.last_pushed.as_deref().unwrap_or(&thread.tip);
+                if pushed != end {
                     return Err(Error::BadRequest(format!(
                         "{id} has commits its pull request does not have yet: push them \
                          before merging"
@@ -531,6 +545,13 @@ impl Runner {
                     pr.state = PullState::Merged;
                     pr.is_draft = Some(false);
                 }
+            })
+            .map_err(|error| {
+                Error::BadRequest(format!(
+                    "merged {}, but it could not be recorded: {}",
+                    pull.url,
+                    error_chain(&error)
+                ))
             })?;
             drop(held_lock);
             if cleanup {
@@ -618,12 +639,13 @@ impl Runner {
             prompt.push_str(&format!(
                 "- **{}** ({}) — {}\n",
                 crate::review::one_line(&check.name),
-                if check.conclusion.is_empty() {
-                    check.status.as_str()
+                // As GitHub, or the app that ran the check, gave them: kept to their line.
+                crate::review::one_line(if check.conclusion.is_empty() {
+                    &check.status
                 } else {
-                    check.conclusion.as_str()
-                },
-                check.details_url
+                    &check.conclusion
+                }),
+                crate::review::one_line(&check.details_url)
             ));
             if seen_runs.len() < 2
                 && let Some(run_id) = github::extract_actions_run_id(&check.details_url)
@@ -730,8 +752,10 @@ impl Runner {
                 |line| line.chars().take(TITLE_LENGTH).collect(),
             );
         let listed = notes::listed(&self.repo, &ids).unwrap_or_default();
-        let mut body: String = listed.chars().take(BODY_LENGTH).collect();
-        if body.len() < listed.len() {
+        let cut: String = listed.chars().take(BODY_LENGTH).collect();
+        // A cut inside a note's code block would put what follows in it.
+        let mut body = notes::closed_fences(&cut).into_owned();
+        if cut.len() < listed.len() {
             body.push_str("\n\n(The notes go on; the rest is in Postil.)\n\n");
         }
         body.push_str(&format!("Opened from Postil thread {id}."));

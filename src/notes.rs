@@ -668,7 +668,7 @@ fn code_span(text: &str) -> String {
 
 /// `body` with a code fence it opens and leaves open closed at its end, so the notes after it
 /// in a pull request's description are not read as its code.
-fn closed_fences(body: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn closed_fences(body: &str) -> std::borrow::Cow<'_, str> {
     // The fence open, by its character and length: a line of at least as many closes it.
     let mut open: Option<(char, usize)> = None;
     for line in body.lines() {

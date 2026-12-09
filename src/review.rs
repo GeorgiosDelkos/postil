@@ -386,11 +386,15 @@ fn context(text: &mut String, work: &Work) {
     let notes = notes::without_team_memory(&stripped)
         .replace(report::ASK, "")
         .replace(report::ASK_AGAIN, "");
+    // The reply is the agent's, which can quote any file: fenced, it cannot write a section
+    // of this prompt (the findings a judge reads, say).
+    let reply = work.reply.trim();
+    let fence = fence_for(reply);
     write!(
         text,
-        "The engineer's notes, as the agent received them:\n\n{}\n\nThe agent's reply:\n\n{}\n\n",
+        "The engineer's notes, as the agent received them:\n\n{}\n\nThe agent's reply:\n\n\
+         {fence}\n{reply}\n{fence}\n\n",
         notes.trim_end(),
-        work.reply.trim(),
     )
     .expect("writing to a String cannot fail");
     if work.diffs.is_empty() {
@@ -400,7 +404,8 @@ fn context(text: &mut String, work: &Work) {
         text.push_str("What the agent changed, each edit's text before and after:\n\n");
     }
     for diff in &work.diffs {
-        writeln!(text, "{}, before:", diff.path).expect("writing to a String cannot fail");
+        writeln!(text, "{}, before:", one_line(&diff.path))
+            .expect("writing to a String cannot fail");
         match &diff.before {
             Some(before) => {
                 let before = before.trim_end();
@@ -438,8 +443,9 @@ pub(crate) fn findings_in(
 }
 
 /// The value of the last ```` ```json ```` block in `reply` that starts a line and parses as a
-/// `T`. The value ends where the JSON says, not at the next fence, so a string in it can quote
-/// code in a fence of its own.
+/// `T`, unless the last block is not JSON at all: that is the answer with a slip in it, and an
+/// earlier block is not read in its place. The value ends where the JSON says, not at the next
+/// fence, so a string in it can quote code in a fence of its own.
 ///
 /// # Errors
 ///
@@ -462,7 +468,9 @@ pub(crate) fn last_json_block_and_span<T: DeserializeOwned>(
     // A fence opens a block only at the start of a line, after blanks at most. JSON strings
     // cannot hold a raw line break, so a fence that a string quotes never starts a line, and
     // is passed over here. From the last block backwards: a block after the wanted one that is
-    // not a `T` (an example, say) does not hide it.
+    // JSON but not a `T` (an example, say) does not hide it. A last block that is not JSON at
+    // all ends the search: it is most likely the answer with a slip in it (a trailing comma),
+    // and an earlier block (a draft, a quoted fixture) would be read in its place.
     // A longer fence (````json, which a reply quoting code with ``` inside uses) opens one
     // too: the match is then its last three backticks, and the fence starts before them.
     let fence_start = |at: usize| reply[..at].trim_end_matches('`').len();
@@ -485,9 +493,13 @@ pub(crate) fn last_json_block_and_span<T: DeserializeOwned>(
                 return Ok((value, start..block_end(reply, value_end, ticks)));
             }
             Some(Err(error)) => {
-                problem.get_or_insert_with(|| {
-                    format!("the reply's last ```json block does not parse: {error}")
-                });
+                let message = format!("the reply's last ```json block does not parse: {error}");
+                if problem.is_none()
+                    && !matches!(error.classify(), serde_json::error::Category::Data)
+                {
+                    return Err(message);
+                }
+                problem.get_or_insert(message);
             }
             None => {
                 problem.get_or_insert_with(|| "the reply's last ```json block is empty".to_owned());
@@ -1029,6 +1041,13 @@ mod tests {
             last_json_block::<Probe>("```json\n\"no\"\n```")
                 .unwrap_err()
                 .contains("expected struct Probe")
+        );
+        // The last block with a slip in it is not passed over for a draft before it.
+        let slipped = "```json\n{\"steps\": [9]}\n```\nFinal:\n```json\n{\"steps\": [2],}\n```";
+        assert!(
+            last_json_block::<Probe>(slipped)
+                .unwrap_err()
+                .contains("does not parse: trailing comma")
         );
     }
 
