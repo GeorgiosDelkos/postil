@@ -764,7 +764,8 @@ impl RawSettings {
             {
                 continue;
             }
-            let base: String = old.chars().take(MAX_NAME - " (custom 99)".len()).collect();
+            // Short enough: a built-in's name is (`renamed_clashes_fit_a_name`).
+            let base = &old;
             let mut n = 1;
             let new = loop {
                 let name = if n == 1 {
@@ -1015,6 +1016,14 @@ mod tests {
     }
 
     #[test]
+    fn renamed_clashes_fit_a_name() {
+        for agent in BUILT_IN {
+            let longest = format!("{} (custom 999)", agent.name);
+            assert!(longest.chars().count() <= MAX_NAME, "{longest}");
+        }
+    }
+
+    #[test]
     fn a_custom_agent_named_as_a_later_built_in_is_renamed_with_what_names_it() {
         let dir = crate::testing::TempDir::new("settings-custom-clash");
         let file = dir.path().join("settings.json");
@@ -1041,6 +1050,30 @@ mod tests {
             clash.settings.default_agent().unwrap().name,
             "Antigravity (custom)"
         );
+
+        // That name taken by another custom agent: the next number.
+        fs::write(
+            &file,
+            r#"{
+                "version": 2,
+                "settings": {
+                    "customAgents": [
+                        { "name": "Antigravity", "command": "agy acp" },
+                        { "name": "Antigravity (custom)", "command": "other --acp" }
+                    ],
+                    "enabledAgents": ["Antigravity", "Antigravity (custom)"],
+                    "agent": { "name": "Antigravity", "model": null }
+                }
+            }"#,
+        )
+        .unwrap();
+        let taken = load(&file);
+        assert!(taken.problem.is_none(), "{taken:?}");
+        assert_eq!(
+            taken.settings.default_agent().unwrap().name,
+            "Antigravity (custom 2)"
+        );
+        assert!(taken.settings.is_enabled("Antigravity (custom)"));
         assert_eq!(
             clash.settings.reviewer_choices().unwrap()[0].name,
             "Antigravity"
