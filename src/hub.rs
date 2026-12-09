@@ -4392,6 +4392,34 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
         assert_eq!(events[0].number, 4);
     }
 
+    /// Selecting a repository that is selected already, alone or with every other, leaves it
+    /// watched: its next sync still raises events.
+    #[test]
+    fn selecting_a_selected_repository_again_keeps_its_events() {
+        let fake = Fake::new("hub-selected-again");
+        fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
+        fake.answer("issues", &issues(&[1]), "", 0);
+        fake.answer("prs", "[]", "", 0);
+        fake.hub.add_repo(Path::new(&fake.repo), false).unwrap();
+        synced(&fake);
+        for (number, all) in [(2, false), (3, true)] {
+            if all {
+                fake.hub.set_all_selected(true);
+            } else {
+                fake.hub.set_selected(&fake.repo, true);
+            }
+            let numbers: Vec<u64> = (1..=number).collect();
+            fake.answer("issues", &issues(&numbers), "", 0);
+            fake.sync(true);
+            let events = fake
+                .events
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .unwrap();
+            assert_eq!(events.len(), 1, "{events:?}");
+            assert_eq!(events[0].number, number);
+        }
+    }
+
     /// Another window listed the repository a moment ago; its cache is weeks older. Added here,
     /// the cache is shown, but the first sync is a first: no events for the gap.
     #[test]
@@ -4662,6 +4690,28 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
         );
         let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
         assert_eq!(cached.items[0].priority_score, fresh_score);
+
+        // The item unchanged since, it takes what this evaluation found: with team memory off,
+        // none, in place of what an earlier recall found.
+        let mut remembered = fake.hub.find_item(&fake.repo, WorkKind::Issue, 3).unwrap();
+        remembered.memories = vec![HubMemoryHit {
+            id: "mem_01K9".to_owned(),
+            summary: "Tokens are redacted at the logger".to_owned(),
+            kind: None,
+        }];
+        fake.hub.seed_snapshot(&fake.repo, vec![remembered]);
+        let evaluated = fake
+            .hub
+            .evaluate_item(&fake.repo, WorkKind::Issue, 3, false)
+            .unwrap();
+        assert!(evaluated.memories.is_empty(), "{evaluated:?}");
+        assert!(
+            fake.hub
+                .find_item(&fake.repo, WorkKind::Issue, 3)
+                .unwrap()
+                .memories
+                .is_empty()
+        );
     }
 
     /// A repository never synced is not made to look synced by what is stored on its items:
