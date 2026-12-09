@@ -58,9 +58,7 @@ export function notesTray({
     // the count and the prompt shown say what Send would send.
     if (state.send) {
       const known = new Set(
-        state.notes
-          .filter((note) => !isResolved(note) && !isAsk(note))
-          .map((note) => note.id),
+        state.notes.filter((note) => !isResolved(note) && !isAsk(note)).map((note) => note.id),
       );
       const gone = [...state.send.ticked].filter((id) => !known.has(id));
       for (const id of gone) state.send.ticked.delete(id);

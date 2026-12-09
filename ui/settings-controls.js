@@ -304,33 +304,42 @@ export function modelReports({ onChange, onError }) {
   const MAX_FAILED_RETRIES = 6;
   const hasDoc = typeof document !== "undefined";
 
+  function onVisible() {
+    if (!hasDoc || document.hidden || !pending) return;
+    const { body, id } = pending;
+    pending = null;
+    document.removeEventListener?.("visibilitychange", onVisible);
+    if (id === generation) void poll(body, id);
+  }
+
   function clearPending() {
     clearTimeout(timer);
     timer = null;
+    if (pending && hasDoc) document.removeEventListener?.("visibilitychange", onVisible);
     pending = null;
+  }
+
+  function deferUntilVisible(body, id) {
+    if (!pending && hasDoc) document.addEventListener?.("visibilitychange", onVisible);
+    pending = { body, id };
+    timer = null;
   }
 
   function schedule(body, id, delay) {
-    clearTimeout(timer);
+    clearPending();
     if (hasDoc && document.hidden) {
-      pending = { body, id };
-      timer = null;
+      deferUntilVisible(body, id);
       return;
     }
-    pending = null;
     timer = setTimeout(() => {
       timer = null;
+      if (id !== generation) return;
+      if (hasDoc && document.hidden) {
+        deferUntilVisible(body, id);
+        return;
+      }
       void poll(body, id);
     }, delay);
-  }
-
-  if (hasDoc) {
-    document.addEventListener?.("visibilitychange", () => {
-      if (document.hidden || !pending) return;
-      const { body, id } = pending;
-      pending = null;
-      if (id === generation) void poll(body, id);
-    });
   }
 
   async function poll(body, id) {

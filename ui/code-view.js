@@ -103,7 +103,6 @@ export function codeView({
     // their place, unless a note being written in the changes view holds it.
     if (beforeOpen() === false) return "held";
     const hadComposer = state.composer !== null;
-    const before = state.wanted;
     const seq = ++openSeq;
     state.composer = null;
     state.wanted = path;
@@ -111,9 +110,10 @@ export function codeView({
     try {
       reply = await fetchFile(path);
     } catch (error) {
+      if (seq !== openSeq) return "superseded";
       // A read that never got an answer: the open file stays as it was, and the empty
       // composer that was let go of is drawn away.
-      if (seq === openSeq && state.wanted === path) state.wanted = before;
+      if (state.wanted === path) state.wanted = state.file?.path ?? null;
       if (hadComposer) renderCode({ force: true });
       showToast(`Cannot open ${path}: ${error?.message ?? error}`);
       return "failed";

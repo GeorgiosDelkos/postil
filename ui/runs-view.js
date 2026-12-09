@@ -670,6 +670,7 @@ export function runsView({
       const emptySig = "empty";
       if (ui.detailDigest === emptySig) return;
       ui.detailDigest = emptySig;
+      ui.streamed = [];
       detailHeader.replaceChildren(el("span", "hub-pane-title", "Session Overview"));
       detailFooter.hidden = true;
       ui.followBox = null;
@@ -698,6 +699,7 @@ export function runsView({
       const loadSig = `loading:${ui.selected.id}:${failure ?? ""}`;
       if (ui.detailDigest === loadSig) return;
       ui.detailDigest = loadSig;
+      ui.streamed = [];
       detailHeader.replaceChildren(el("span", "hub-pane-title", ui.selected.id));
       detailFooter.hidden = true;
       detailBody.replaceChildren(
@@ -1928,25 +1930,41 @@ export function runsView({
         sec.append(el("div", "runs-followup-prompt", turn.followUp.text));
       }
       let reply = replyShown(turn);
-      if (reply?.trim()) {
-        const prose = el("div", "run-message runs-turn-reply");
-        fillMarkdown(prose, reply);
+      const live = isLive(turn);
+      const registerStream = (node, placeholder) => {
+        if (!live) return;
+        let current = node;
         let raf = null;
         ui.streamed.push(() => {
           const now = replyShown(runs.byId(turn.id) ?? turn);
           if (now === reply) return;
           reply = now;
+          if (!reply?.trim()) return;
           if (raf !== null) return;
           raf = requestAnimationFrame(() => {
             raf = null;
-            if (prose.isConnected) fillMarkdown(prose, reply);
+            if (!current.isConnected) return;
+            if (placeholder) {
+              const prose = el("div", "run-message runs-turn-reply");
+              current.replaceWith(prose);
+              current = prose;
+              placeholder = false;
+            }
+            fillMarkdown(current, reply);
           });
         });
+      };
+      if (reply?.trim()) {
+        const prose = el("div", "run-message runs-turn-reply");
+        fillMarkdown(prose, reply);
+        registerStream(prose, false);
         sec.append(prose);
       } else if (turn.problem && !summed) {
         sec.append(el("div", "hub-roster-error", turn.problem));
-      } else if (isLive(turn)) {
-        sec.append(el("div", "meta", "Working: Steps shows what it does."));
+      } else if (live) {
+        const waiting = el("div", "meta", "Working: Steps shows what it does.");
+        registerStream(waiting, true);
+        sec.append(waiting);
       }
       return sec;
     }

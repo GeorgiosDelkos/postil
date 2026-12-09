@@ -313,6 +313,10 @@ export function diagramView({
       lastAnalysisRaw = reply.raw;
       view.analysis = { status: data ? "ready" : "none", data, error: null };
     }
+    const keptIds = new Set((view.analysis.data?.diagrams ?? []).map((diagram) => diagram.id));
+    for (const key of layouts.keys()) {
+      if (!keptIds.has(key)) layouts.delete(key);
+    }
     onChange();
     if (!view.shown) return;
     if (view.analysis.status !== "ready") await loadUncommitted();

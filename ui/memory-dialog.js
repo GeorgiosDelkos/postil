@@ -180,11 +180,12 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
     let total = 0;
     let timer = null;
     let stopped = false;
+    let inFlight = false;
     let polls = 0;
     const started = Date.now();
     const DRAFT_TIMEOUT_MS = 5 * 60 * 1000;
     const onVisible = () => {
-      if (stopped || document.hidden || timer !== null) return;
+      if (stopped || document.hidden || timer !== null || inFlight) return;
       void ask();
     };
     document.addEventListener?.("visibilitychange", onVisible);
@@ -203,9 +204,10 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
       else edit({ summary: "", body: drafting.fallback, notice: `No draft: ${draft.problem}` });
     };
     async function ask() {
+      clearTimeout(timer);
       timer = null;
-      if (stopped) return;
-      if (document.hidden) return;
+      if (stopped || inFlight || document.hidden) return;
+      inFlight = true;
       try {
         const response = await fetch(`api/run?id=${encodeURIComponent(run)}&after=${total}`);
         if (!response.ok) throw new Error(await response.text());
@@ -225,10 +227,15 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
       } catch (error) {
         if (!stopped) done({ state: "failed", problem: String(error.message ?? error) });
         return;
+      } finally {
+        inFlight = false;
       }
       polls += 1;
       const delay = polls > 20 ? 1000 : MEMORY_POLL_MS;
-      if (!stopped && !document.hidden) timer = setTimeout(ask, delay);
+      if (!stopped && !document.hidden) {
+        clearTimeout(timer);
+        timer = setTimeout(ask, delay);
+      }
     }
     void ask();
   }

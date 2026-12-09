@@ -633,6 +633,7 @@ export function reviewsView({
       if (ui.detailDigest === sig) return;
       ui.detailDigest = sig;
       detailHeader.replaceChildren(el("span", "hub-pane-title", "Review Inspector"));
+      delete detailBody.dataset.prId;
       detailBody.replaceChildren(
         el(
           "div",
@@ -1830,11 +1831,12 @@ export function reviewsView({
     submitSec.append(verdictRow, sumLabel, foot);
     sections.push(submitSec);
 
-    const samePr = detailBody.dataset.prId === pr.id;
+    const prKey = String(pr.id);
+    const samePr = detailBody.dataset.prId === prKey;
     const scrollTop = samePr ? detailBody.scrollTop : 0;
-    detailBody.dataset.prId = pr.id;
+    detailBody.dataset.prId = prKey;
     detailBody.replaceChildren(...sections);
-    if (samePr) detailBody.scrollTop = scrollTop;
+    detailBody.scrollTop = scrollTop;
   }
 
   function badgeState() {

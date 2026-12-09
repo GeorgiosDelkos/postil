@@ -136,22 +136,30 @@ const files = fileList({
   codeEl,
   openFile: (path) => code.openFile(path),
   openFileAtLine: openAtLine,
-  openWorkingDiff: async () => {
-    try {
-      const res = await fetch("api/working-diff");
-      if (!res.ok) throw new Error(await res.text());
-      const data = await res.json();
-      if (!data.diff?.trim()) {
-        showToast("No uncommitted working-tree diff against HEAD.");
-        return;
+  openWorkingDiff: (() => {
+    let seq = 0;
+    return async () => {
+      if (guardDraft("viewing working tree changes")) return;
+      const mySeq = ++seq;
+      try {
+        const res = await fetch("api/working-diff");
+        if (mySeq !== seq) return;
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        if (mySeq !== seq) return;
+        if (!data.diff?.trim()) {
+          showToast("No uncommitted working-tree diff against HEAD.");
+          return;
+        }
+        if (guardDraft("viewing working tree changes")) return;
+        tray.closeSend();
+        showCode();
+        changes.showRawDiff("Working tree changes", data.diff);
+      } catch (error) {
+        if (mySeq === seq) showToast(String(error?.message ?? error));
       }
-      tray.closeSend();
-      showCode();
-      changes.showRawDiff("Working tree changes", data.diff);
-    } catch (error) {
-      showToast(String(error?.message ?? error));
-    }
-  },
+    };
+  })(),
   menu,
   writeNote: (path, target, options) => pathNote.open(path, target, options),
   analyzeDeeper: (path) => {
