@@ -326,6 +326,31 @@ fn a_settings_file_that_cannot_be_used_is_kept_until_it_is_reset() {
     assert_eq!(status, StatusCode::OK, "saving works again: {reply}");
 }
 
+/// A file that cannot be read for its mode is seen again once its mode is fixed: the fix
+/// changes neither its time nor its length, which is all the cache compares.
+#[test]
+fn a_settings_file_made_readable_again_is_read_again() {
+    use std::os::unix::fs::PermissionsExt as _;
+    if crate::testing::skip_as_root() {
+        return;
+    }
+    let repo = TempRepo::new("settings-unreadable");
+    let site = repo.empty_site();
+    let file = repo.config().join("settings.json");
+    fs::create_dir_all(repo.config()).unwrap();
+    let (status, reply) = save(&site, &custom_settings().to_string());
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    // A window that reads it first now: the other one holds it as it was readable.
+    let site = repo.empty_site();
+    let view = get_json(&site, SETTINGS);
+    assert!(view["problem"].is_string(), "{view}");
+
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let view = get_json(&site, SETTINGS);
+    assert_eq!(view["problem"], serde_json::Value::Null, "{view}");
+}
+
 #[test]
 fn a_save_from_before_another_change_is_refused_and_the_other_change_kept() {
     let repo = TempRepo::new("settings-changed");

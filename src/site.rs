@@ -3926,7 +3926,8 @@ impl Site {
         Ok(b"{}".to_vec())
     }
 
-    /// Loads `settings.json` with an `(mtime, len)` cache so repeated polls skip re-parsing.
+    /// Loads `settings.json` with an `(mtime, len)` cache so repeated polls skip re-parsing; a
+    /// file that cannot be used is not cached.
     fn load_settings_cached(&self, file: &Path) -> settings::Loaded {
         let stamp = match std::fs::metadata(file) {
             Ok(meta) => match meta.modified() {
@@ -3948,13 +3949,16 @@ impl Site {
             }
         }
         let loaded = settings::load(file);
-        *self
-            .settings_cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(SettingsCache {
+        // A file that could not be used is read again each time: a fix to its mode or owner
+        // changes neither its time nor its length, and a cached problem would outlast it.
+        let cached = loaded.problem.is_none().then(|| SettingsCache {
             stamp,
             loaded: loaded.clone(),
         });
+        *self
+            .settings_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = cached;
         loaded
     }
 
@@ -4036,8 +4040,11 @@ impl Site {
                 return Err(Error::MemoryNotReady(problem));
             }
         }
-        settings::save(file, &settings, &request.revision)?;
+        // Read again whatever came of it: a save refused as changed or locked found the file
+        // other than the cache had it.
+        let saved = settings::save(file, &settings, &request.revision);
         self.invalidate_settings_cache();
+        saved?;
         self.hub.wake_scheduler();
         Ok(self.settings())
     }
@@ -4051,8 +4058,9 @@ impl Site {
             .unwrap_or_else(PoisonError::into_inner);
         let request: ResetSettings = parse_body(body, Error::InvalidSettings)?;
         let file = self.settings_file.as_deref().ok_or(Error::NoHome)?;
-        settings::reset(file, &request.revision)?;
+        let reset = settings::reset(file, &request.revision);
         self.invalidate_settings_cache();
+        reset?;
         // The defaults may change Autopilot's schedule, as a save may.
         self.hub.wake_scheduler();
         Ok(self.settings())

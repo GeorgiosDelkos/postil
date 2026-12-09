@@ -735,19 +735,77 @@ fn parse(file: &Path, json: &str) -> std::result::Result<Settings, String> {
         // Read from the text, not through a `Value`, so serde's message names the line.
         serde_json::from_str(json).map_err(unreadable)?
     };
+    stored.settings.rename_custom_clashes();
     stored.settings.upgrade_legacy_agent_names();
     Settings::try_from(stored.settings)
         .map_err(|problem| format!("{shown} breaks a rule: {problem}"))
 }
 
 impl RawSettings {
+    /// Renames a custom agent whose name a built-in agent added since has taken (`"Antigravity"`,
+    /// built in from 2026-11-26), with every slot and enabled entry that names it: the file was
+    /// written when the name was the custom agent's, and refused as it is, it would lock every
+    /// setting until a reset. The new name is `"<name> (custom)"`, numbered if that is taken.
+    fn rename_custom_clashes(&mut self) {
+        let taken = |name: &str, settings: &Self| {
+            BUILT_IN
+                .iter()
+                .any(|agent| agent.name.eq_ignore_ascii_case(name))
+                || settings
+                    .custom_agents
+                    .iter()
+                    .any(|agent| agent.name.eq_ignore_ascii_case(name))
+        };
+        for index in 0..self.custom_agents.len() {
+            let old = self.custom_agents[index].name.clone();
+            if !BUILT_IN
+                .iter()
+                .any(|agent| agent.name.eq_ignore_ascii_case(&old))
+            {
+                continue;
+            }
+            let base: String = old.chars().take(MAX_NAME - " (custom 99)".len()).collect();
+            let mut n = 1;
+            let new = loop {
+                let name = if n == 1 {
+                    format!("{base} (custom)")
+                } else {
+                    format!("{base} (custom {n})")
+                };
+                if !taken(&name, self) {
+                    break name;
+                }
+                n += 1;
+            };
+            for name in &mut self.enabled_agents {
+                if name.eq_ignore_ascii_case(&old) {
+                    name.clone_from(&new);
+                }
+            }
+            let slots = self
+                .agent
+                .iter_mut()
+                .chain(self.analyzer.iter_mut())
+                .chain(self.reviewers.iter_mut())
+                .chain(self.model_tiers.fast.iter_mut())
+                .chain(self.model_tiers.standard.iter_mut())
+                .chain(self.model_tiers.frontier.iter_mut());
+            for slot in slots {
+                if slot.name.eq_ignore_ascii_case(&old) {
+                    slot.name.clone_from(&new);
+                }
+            }
+            self.custom_agents[index].name = new;
+        }
+    }
+
     /// Renames the built-in `"Gemini"` slot name (used before the `agy` catalog entry took its
-    /// own name `"Antigravity"`) when no custom agent claims `"Gemini"` or `"Antigravity"`.
+    /// own name `"Antigravity"`) when no custom agent claims `"Gemini"`.
     fn upgrade_legacy_agent_names(&mut self) {
-        let custom_clash = self.custom_agents.iter().any(|agent| {
-            agent.name.eq_ignore_ascii_case("Gemini")
-                || agent.name.eq_ignore_ascii_case("Antigravity")
-        });
+        let custom_clash = self
+            .custom_agents
+            .iter()
+            .any(|agent| agent.name.eq_ignore_ascii_case("Gemini"));
         if custom_clash {
             return;
         }
@@ -954,6 +1012,39 @@ mod tests {
 }
 "#;
         assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_custom_agent_named_as_a_later_built_in_is_renamed_with_what_names_it() {
+        let dir = crate::testing::TempDir::new("settings-custom-clash");
+        let file = dir.path().join("settings.json");
+        // A custom agent called "Antigravity", from before it was built in: renamed, with what
+        // names it, and the built-in "Gemini" beside it becomes the built-in "Antigravity".
+        fs::write(
+            &file,
+            r#"{
+                "version": 2,
+                "settings": {
+                    "customAgents": [{ "name": "Antigravity", "command": "agy acp" }],
+                    "enabledAgents": ["Antigravity", "Gemini"],
+                    "agent": { "name": "Antigravity", "model": null },
+                    "reviewers": [{ "name": "Gemini", "model": null }]
+                }
+            }"#,
+        )
+        .unwrap();
+        let clash = load(&file);
+        assert!(clash.problem.is_none(), "{clash:?}");
+        assert!(clash.settings.is_enabled("Antigravity (custom)"));
+        assert!(clash.settings.is_enabled("Antigravity"));
+        assert_eq!(
+            clash.settings.default_agent().unwrap().name,
+            "Antigravity (custom)"
+        );
+        assert_eq!(
+            clash.settings.reviewer_choices().unwrap()[0].name,
+            "Antigravity"
+        );
     }
 
     #[test]
