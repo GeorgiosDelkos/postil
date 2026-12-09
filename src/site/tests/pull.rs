@@ -932,3 +932,46 @@ fn address_comments_follows_up_with_each_selected_comment_and_where_it_is() {
         "{prompt}"
     );
 }
+
+/// While a push of a thread's pull request is under way, every other pull request action on
+/// that thread is refused, as is a second push: each would act on a branch the push moves.
+#[test]
+fn pull_request_work_under_way_refuses_every_other_pull_request_action() {
+    let (_repo, site, nudges, gh, _bare) = published("pull-under-way");
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    settled(&site, &nudges, "R1");
+    fs::write(gh.join("hold"), "").unwrap();
+    // The push itself is git's; `hold` keeps the `gh` that reads the draft state after it.
+    let thread_body = serde_json::json!({ "thread": "R1" });
+    let (status, body) = ask_with(&site, "pr/push", &thread_body);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(thread(&site, "R1")["pullRequestWork"]["kind"], "pushing");
+
+    for (route, request) in [
+        ("pr/push", thread_body.clone()),
+        ("pr/ready", thread_body.clone()),
+        (
+            "pr/merge",
+            serde_json::json!({ "thread": "R1", "method": "squash", "cleanup": false }),
+        ),
+        (
+            "fix-ci",
+            serde_json::json!({ "thread": "R1", "latestRun": "R1" }),
+        ),
+        (
+            "address-comments",
+            serde_json::json!({ "latestRun": "R1", "comments": [
+                { "id": "c1", "author": "alice", "body": "Rename this." },
+            ]}),
+        ),
+    ] {
+        let (status, body) = ask_with(&site, route, &request);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{route}: {body}");
+        assert!(body.contains("already under way for R1"), "{route}: {body}");
+    }
+
+    fs::remove_file(gh.join("hold")).unwrap();
+    let record = settled(&site, &nudges, "R1");
+    assert!(record["pullRequestWork"].is_null(), "{record}");
+}

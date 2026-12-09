@@ -992,7 +992,9 @@ Three things end a thread, each one of the engineer's clicks:
   another window), the URL in gh's "already exists" message is recorded. What this window is
   doing (opening, reading the state) or why it failed is kept in memory only, shown in the
   dialog, and lost with the window, so a crash leaves no thread marked as opening; the
-  engineer asks again. Postil reads the state (`gh pr view <number> --json state,isDraft`,
+  engineer asks again. While it is under way, every other pull request action on the thread
+  (push, ready, merge, Fix CI, addressing review comments) is refused, 400, rather than wait
+  for the thread's lock and blame another window. Postil reads the state (`gh pr view <number> --json state,isDraft`,
   once the URL is found to name this repository, below) when the window regains focus, for every pull request not merged of the threads the page has read
   (a closed one may be reopened), never on a timer. Merged or closed, the dialog says so and
   that Discard ends the thread: its changes reach the working tree through the base branch,

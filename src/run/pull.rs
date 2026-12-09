@@ -331,14 +331,7 @@ impl Runner {
     /// [`Error::NoHome`], [`Error::TurnRunning`], [`Error::RunElsewhere`], [`Error::BadRequest`]
     /// when the thread has no open PR or PR work is already in flight, or git errors.
     pub(crate) fn push_pull_request(self: &Arc<Self>, id: &str) -> Result<()> {
-        if lock(&self.pull_work)
-            .get(id)
-            .is_some_and(|work| !matches!(work, PullWork::Failed { .. }))
-        {
-            return Err(Error::BadRequest(format!(
-                "pull request work is already under way for {id}"
-            )));
-        }
+        self.refuse_during_pull_work(id)?;
         let home = self.home.as_deref().ok_or(Error::NoHome)?;
         let (thread, tip, remote, held_lock) = {
             // The thread's lock is taken under the slots, as an ending takes it, and they are
@@ -475,14 +468,7 @@ impl Runner {
     ) -> Result<()> {
         // Before the thread's lock, which this window's own pull request work holds: taking it
         // again would wait out its patience and blame another window.
-        if lock(&self.pull_work)
-            .get(id)
-            .is_some_and(|work| !matches!(work, PullWork::Failed { .. }))
-        {
-            return Err(Error::BadRequest(format!(
-                "pull request work is already under way for {id}"
-            )));
-        }
+        self.refuse_during_pull_work(id)?;
         let (pull, branch, tip, held_lock) = {
             // As in `push_pull_request`: the slots are let go once the thread's lock is held.
             let slots = self.slots();
@@ -681,7 +667,8 @@ impl Runner {
     ///
     /// # Errors
     ///
-    /// [`Error::BadRequest`] when `comments` is empty, or follow-up errors.
+    /// [`Error::BadRequest`] when `comments` is empty or pull request work is under way for
+    /// the thread, as [`Runner::root_run_id`], or follow-up errors.
     pub(crate) fn address_pr_comments(
         self: &Arc<Self>,
         latest_run_id: &str,
@@ -724,6 +711,7 @@ impl Runner {
                 idx + 1,
             ));
         }
+        self.refuse_during_pull_work(&self.root_run_id(latest_run_id)?)?;
         let guidance = standards::RepoGuidance::discover(self.repo.root());
         let prompt =
             standards::attach_to_prompt(&prompt, standards::Role::AddressComments, &guidance);
@@ -760,6 +748,21 @@ impl Runner {
         }
         body.push_str(&format!("Opened from Postil thread {id}."));
         (title, body)
+    }
+
+    /// Refuses while pull request work is under way for thread `id` in this window: the work
+    /// holds the thread's lock, which a turn or another action would wait out and then blame
+    /// on another window.
+    fn refuse_during_pull_work(&self, id: &str) -> Result<()> {
+        if lock(&self.pull_work)
+            .get(id)
+            .is_some_and(|work| !matches!(work, PullWork::Failed { .. }))
+        {
+            return Err(Error::BadRequest(format!(
+                "pull request work is already under way for {id}"
+            )));
+        }
+        Ok(())
     }
 
     /// Marks `work` under way for thread `id` and tells the page, unless other work is under
