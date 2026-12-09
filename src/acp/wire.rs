@@ -7,7 +7,9 @@
 //! add their own (Grok puts its model list in `_meta`). The schema marks most of what the app
 //! reads as "default on error", so the app reads leniently where a message would otherwise be
 //! lost: an enum value it does not know reads as `Other` (a newer agent's tool kind must not
-//! hide its tool call), a `null` list or kind reads as its default, and an error object reads
+//! hide its tool call), a `null` list, or a tool call's `null` kind or status, reads as its
+//! default (a permission option's kind and a plan entry's status, which the schema requires,
+//! do not), and an error object reads
 //! whatever code and message it has. A value of another type (a number for a title) still
 //! makes the message unreadable, and the run says so.
 

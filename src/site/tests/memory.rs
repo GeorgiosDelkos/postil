@@ -1099,6 +1099,36 @@ fn a_server_missing_a_required_tool_reports_both_versions() {
     assert_eq!(servers(&bin).len(), 1);
 }
 
+/// A refresh whose server proved unusable keeps no ending: the page asking again hears why
+/// from the server's health, not that Postil lost how it ended.
+#[test]
+fn a_refresh_asked_again_after_its_server_proved_incompatible_says_so() {
+    let repo = TempRepo::new("memory-old-refresh");
+    let bin = TempDir::new("memory-old-refresh-bin");
+    server(
+        &bin,
+        "hippius-mem 0.6.0",
+        &format!(
+            "  *'\"method\":\"tools/list\"'*) reply \"$id\" '{}' ;;",
+            tool_list(&["recall", "get", "refresh"])
+        ),
+    );
+    let site = server_site(&repo, &bin, |memory| memory);
+    let (status, body) = post(&site, REFRESH, "");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    site.memory.wait_idle();
+
+    let again = Request::builder()
+        .method(Method::POST)
+        .uri(REFRESH)
+        .header("x-postil-again", "1")
+        .body(Vec::new())
+        .unwrap();
+    let reply: serde_json::Value = serde_json::from_slice(site.respond(&again).body()).unwrap();
+    assert_eq!(reply["state"], "incompatible", "{reply}");
+    assert_eq!(reply["missing"], serde_json::json!(["history", "remember"]));
+}
+
 #[test]
 fn a_recall_without_a_usable_hippius_mem_says_why_until_a_new_check() {
     let repo = TempRepo::new("memory-unusable");

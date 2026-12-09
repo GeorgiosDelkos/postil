@@ -441,8 +441,9 @@ impl Memory {
     }
 
     /// What is known now. Never waits for a job. The first call starts the first check, so a
-    /// launch that never asks runs no `doctor`. Looks at the disk once when the state names
-    /// the program: a program removed since its check is [`State::Missing`] at once.
+    /// launch that never asks runs no `doctor`. Reads the configuration's backend each time,
+    /// and looks for the program on disk when the state names it: a program removed since its
+    /// check is [`State::Missing`] at once.
     pub(crate) fn status(&self) -> Status {
         let backend = self.detect_backend();
         let (path_to_check, state, setup) = {
@@ -1052,12 +1053,14 @@ impl Memory {
             let mut inner = self.lock();
             let calls = &mut inner.calls;
             if calls.running.as_ref() != Some(&task) && !calls.queue.contains(&task) {
+                // No ending kept: the server could not be asked (a handshake found it unusable,
+                // and its queue was let go of), which its health says, else the ending is lost.
                 return Ok(match answered(calls) {
                     Some(Ok(found)) => Reply::Ready(found),
                     Some(Err(error)) => Reply::Failed { error },
-                    None => Reply::Failed {
+                    None => calls.health.reply().unwrap_or_else(|| Reply::Failed {
                         error: LOST_ENDING.to_owned(),
-                    },
+                    }),
                 });
             }
         }
