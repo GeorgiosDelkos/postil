@@ -11,6 +11,7 @@ import { memoryBackendSummary } from "./hub.js";
 import {
   SCAN_POLL_MS,
   THEMES,
+  agentActionsRow,
   agentListRow,
   agentSlotControl,
   controlButton,
@@ -457,26 +458,16 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         }),
       );
     }
-    // The card's last row, as "+ Add reviewer" ends the reviewers' card: Add agent under the
-    // status marks, Rescan under the switches (owner, 2026-12-09).
-    const actions = el("div", "agent-row agent-actions");
-    const add = controlButton(
-      "",
-      "agent-add",
-      () => {
-        openForm({ previous: null, name: "", command: "" });
-      },
-      "slot-add",
+    list.append(
+      agentActionsRow({
+        addKey: "agent-add",
+        onAdd: () => openForm({ previous: null, name: "", command: "" }),
+        addDisabled: locked() || ui.form !== null,
+        rescanKey: "rescan",
+        onRescan: rescanAgents,
+        scanning: ui.scanning,
+      }),
     );
-    add.setAttribute("aria-label", "Add agent…");
-    add.append(el("span", "slot-lead", "+"), el("span", "", "Add agent…"));
-    add.disabled = locked() || ui.form !== null;
-    const rescan = controlButton("Rescan", "rescan", rescanAgents, "button agent-rescan");
-    rescan.disabled = ui.scanning;
-    actions.append(add);
-    if (ui.scanning) actions.append(el("span", "settings-hint", "Looking for installed agents…"));
-    actions.append(rescan);
-    list.append(actions);
     node.append(list);
     if (ui.form) {
       node.append(
