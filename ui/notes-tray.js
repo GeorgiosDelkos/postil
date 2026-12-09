@@ -7,7 +7,7 @@
 // again, or Send, sends; Escape closes the step. The run then shows in the tray's Run tab
 // (run-panel.js), which takes the front whenever the agent needs the engineer.
 
-import { $, actOnSecondClick, agentLogoIcon, el, showToast, statusIcon } from "./dom.js";
+import { $, actOnSecondClick, agentLogoIcon, el, keepFocus, showToast, statusIcon } from "./dom.js";
 import { fullPlace, shortPlace } from "./note-place.js";
 import { isAsk, isResolved, promptLines, sendable, waitsToSend } from "./run.js";
 import { formatSlot } from "./settings.js";
@@ -54,6 +54,14 @@ export function notesTray({
   // redraw would drop a card's hover and a delete waiting for its second click.
   let drawnNotes = null;
   function renderNotes() {
+    // A ticked note deleted, or gone in a refresh, during the send step is no longer in it:
+    // the count and the prompt shown say what Send would send.
+    if (state.send) {
+      const known = new Set(state.notes.map((note) => note.id));
+      const gone = [...state.send.ticked].filter((id) => !known.has(id));
+      for (const id of gone) state.send.ticked.delete(id);
+      if (gone.length) showPrompt();
+    }
     const count = state.notes.length;
     $("note-count").textContent = state.send
       ? `${state.send.ticked.size} of ${count} selected`
@@ -92,7 +100,10 @@ export function notesTray({
         return;
       }
       drawnNotes = key;
-      notesEl.replaceChildren(...cards.map(([note, card]) => sendItem(note, card)));
+      // Drawn again with the keyboard where it was: a card, its tick or its ×.
+      keepFocus(notesEl, () =>
+        notesEl.replaceChildren(...cards.map(([note, card]) => sendItem(note, card))),
+      );
       return;
     }
 
@@ -136,7 +147,7 @@ export function notesTray({
         ...groups.resolved.map((note) => noteItem(note, cards.get(note.id))),
       );
     }
-    notesEl.replaceChildren(...parts);
+    keepFocus(notesEl, () => notesEl.replaceChildren(...parts));
   }
 
   // The run a note's status comes from, or null (status.js, `runOf`).
@@ -194,7 +205,9 @@ export function notesTray({
 
   function noteItem(note, card) {
     const item = el("div", "note-item");
-    item.append(noteCard(card, () => openNote(note.id)));
+    const node = noteCard(card, () => openNote(note.id));
+    node.dataset.focusKey = `card:${note.id}`;
+    item.append(node);
     if (card.sendable) item.append(sendButton(note));
     item.append(deleteButton(item, note));
     return item;
@@ -208,6 +221,7 @@ export function notesTray({
     button.setAttribute("aria-label", `Send note ${note.id} alone`);
     const agent = state.settings?.agent ? formatSlot(state.settings.agent) : "the agent";
     button.title = `Send ${note.id} to ${agent} now · Shift-click to see the prompt first`;
+    button.dataset.focusKey = `send:${note.id}`;
     button.addEventListener("click", (event) => sendAlone(note, { review: event.shiftKey }));
     return button;
   }
@@ -216,6 +230,7 @@ export function notesTray({
   function sendItem(note, card = cardOf(note)) {
     const item = el("div", "note-item");
     const node = noteCard(card, () => toggleTick(note.id));
+    node.dataset.focusKey = `card:${note.id}`;
     item.append(tickBox(note), node, deleteButton(item, note));
     return item;
   }
@@ -225,6 +240,7 @@ export function notesTray({
     const box = el("input", "note-tick");
     box.type = "checkbox";
     box.dataset.noteId = note.id;
+    box.dataset.focusKey = `tick:${note.id}`;
     box.checked = state.send.ticked.has(note.id);
     box.setAttribute("aria-label", `Send note ${note.id}`);
     box.addEventListener("change", () => toggleTick(note.id));
@@ -249,6 +265,7 @@ export function notesTray({
     const button = el("button", "note-delete", "×");
     button.type = "button";
     button.setAttribute("aria-label", `Delete note ${note.id}`);
+    button.dataset.focusKey = `delete:${note.id}`;
     actOnSecondClick(button, {
       area: item,
       arm: () => {
@@ -466,13 +483,22 @@ export function notesTray({
 
   // Sends `note` alone to the default agent, and stays on the notes: its card shows the run.
   // With `review`, or with no agent chosen yet, opens the send step with only it ticked.
+  // The notes sent alone whose run has not been taken yet: a second click before the tray
+  // knows of the run would send the note again, which the process refuses.
+  const sendingAlone = new Set();
   async function sendAlone(note, { review }) {
     const agent = state.settings?.agent?.name;
     if (review || !agent) {
       openSend([note.id]);
       return;
     }
-    if (await startRun([note.id], agent)) showTab("notes");
+    if (sendingAlone.has(note.id)) return;
+    sendingAlone.add(note.id);
+    try {
+      if (await startRun([note.id], agent)) showTab("notes");
+    } finally {
+      sendingAlone.delete(note.id);
+    }
   }
 
   // Starts a run of `ids` with `agent`. Returns whether it started; a refusal is shown.

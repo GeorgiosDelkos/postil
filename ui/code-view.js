@@ -5,7 +5,7 @@ import { definitionsDialog } from "./definitions-dialog.js";
 import { NO_DEFINITION, jumpHistory, nameAt } from "./definitions.js";
 import { askWarning } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
-import { $, el, showToast } from "./dom.js";
+import { $, el, isComposing, showToast } from "./dom.js";
 import { onLines } from "./note-place.js";
 import { shouldReveal } from "./tree.js";
 
@@ -82,7 +82,8 @@ export function codeView({
   }
 
   // As `openFile`, saying why a file was not shown: "held" (a draft note keeps the pane),
-  // "superseded" (a newer open overtook this one), or, with `onlyFound`, "missing" (the file
+  // "superseded" (a newer open overtook this one), "failed" (the read got no answer, which a
+  // toast says), or, with `onlyFound`, "missing" (the file
   // cannot be read, and the open file stays, where `openFile` would show the reason instead).
   async function openFileFor(path, { onlyFound }) {
     if (state.composer?.text.trim()) {
@@ -93,9 +94,20 @@ export function codeView({
     // their place, unless a note being written in the changes view holds it.
     if (beforeOpen() === false) return "held";
     const hadComposer = state.composer !== null;
+    const before = state.wanted;
     state.composer = null;
     state.wanted = path;
-    const reply = await fetchFile(path);
+    let reply;
+    try {
+      reply = await fetchFile(path);
+    } catch (error) {
+      // A read that never got an answer: the open file stays as it was, and the empty
+      // composer that was let go of is drawn away.
+      if (state.wanted === path) state.wanted = before;
+      if (hadComposer) renderCode({ force: true });
+      showToast(`Cannot open ${path}: ${error?.message ?? error}`);
+      return "failed";
+    }
     if (state.wanted !== path) return "superseded";
     // A note begun on the open file while this one was read holds the pane, as one begun
     // before: drawn over this file, it would be saved on it, at the other's lines.
@@ -218,7 +230,8 @@ export function codeView({
     onActiveLine();
     // A third of the way down reads better than the very top edge.
     const top = onLines(note) ? lineTop(note.lines.start - 1) - codeEl.clientHeight / 3 : 0;
-    codeEl.scrollTo({ top, behavior: "smooth" });
+    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    codeEl.scrollTo({ top, behavior: reduce ? "auto" : "smooth" });
   }
 
   // ---- A virtual list ---------------------------------------------------------------------
@@ -984,6 +997,16 @@ export function codeView({
     return "shown";
   }
 
+  // Shows line `line` (1-based) of the open file a third of the way down, marked as a jump
+  // marks it: find in file's match. Not the map's node mark, which would stay on the line and
+  // move the map, and at once, not smoothly, as each key typed in the find box moves it.
+  function showLine(line) {
+    if (!state.file) return;
+    jumped = { path: state.file.path, index: line - 1 };
+    redecorateRows();
+    codeEl.scrollTo({ top: lineTop(line - 1) - codeEl.clientHeight / 3, behavior: "auto" });
+  }
+
   async function stepHistory(direction) {
     if (stepping || !state.file) return;
     // A draft note keeps the pane, and its lines on screen: no step, not even in the file.
@@ -1074,6 +1097,12 @@ export function codeView({
     const saves = save && composer.text.trim() !== "";
     if (saves) {
       composer.saving = true;
+      // What is sent is the text as it is now: an edit typed meanwhile would be lost when the
+      // composer closes, so none can be made until the save ends.
+      const textarea = composer.node.querySelector("textarea");
+      const saveButton = composer.node.querySelector("[data-action=save]");
+      textarea.readOnly = true;
+      if (saveButton) saveButton.disabled = true;
       let failure;
       try {
         failure = await saveNote(composer);
@@ -1081,6 +1110,8 @@ export function codeView({
         failure = `cannot ${composer.intent === "ask" ? "ask" : "save the note"}: ${error}`;
       } finally {
         composer.saving = false;
+        textarea.readOnly = false;
+        if (saveButton) saveButton.disabled = false;
       }
       if (failure) {
         const label = composer.node.querySelector(".composer-label");
@@ -1164,6 +1195,8 @@ export function codeView({
       });
     });
     textarea.addEventListener("keydown", (event) => {
+      // A candidate an input method has not confirmed yet is not the note's text.
+      if (isComposing(event)) return;
       // Cmd-Shift-Enter is Send, which the window's handler answers.
       if (event.key === "Enter" && event.metaKey && !event.shiftKey) {
         closeComposer({ save: true });
@@ -1229,6 +1262,7 @@ export function codeView({
     restoreHeader,
     showNote,
     showAnchor,
+    showLine,
     lineCount,
     activeLine,
     render: renderCode,
