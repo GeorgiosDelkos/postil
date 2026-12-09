@@ -34,15 +34,13 @@ import {
   wrapLines,
   zoomAt,
 } from "./diagram.js";
-import { actOnSecondClick, backButton, closeButton, el, isComposing } from "./dom.js";
+import { actOnSecondClick, backButton, closeButton, el, isComposing, keepFocus } from "./dom.js";
 import { loadDagre } from "./mermaid.js";
 import { parsePatch } from "./patch.js";
 import { isLive } from "./run.js";
 import { formatSlot } from "./settings.js";
 
 const SVG = "http://www.w3.org/2000/svg";
-
-// The served path of the layout library (src/site.rs, `PAGE`).
 
 // A click's pan to a node, in ms: as the side panes move (docs/design.md, "Motion").
 const GLIDE_MS = 160;
@@ -137,6 +135,9 @@ export function diagramView({
     // diff touches there (diagram.js, `touched`). `analysis` above stays the checkout's, which
     // the code's stripes and chips show, and which the code pane's lines are compared with.
     change: null,
+    // The kind and diagram open when the change map was entered, `{ kind, diagramId }`,
+    // restored on leaving it.
+    beforeChange: null,
   };
   // Every change map asked for is numbered, and a reply to an older one, or to one left since,
   // is dropped.
@@ -476,7 +477,9 @@ export function diagramView({
         meta.append(el("span", "map-dropped", " · some left out"));
       }
     }
-    header.replaceChildren(...first, crumbs, meta);
+    // Drawn again on every render (a refresh on the window's focus, a check): the button the
+    // keyboard was on keeps the focus.
+    keepFocus(header, () => header.replaceChildren(...first, crumbs, meta), { byLook: true });
   }
 
   // Whether the analysis can be added to: there is none yet, or one that reads.
@@ -605,11 +608,14 @@ export function diagramView({
       renderFlows();
       return;
     }
-    const request = { kind: "flow", question: flowInput.value.trim() };
-    if (view.flowOf) request.of = view.flowOf.of;
+    const sent = flowInput.value;
+    const from = view.flowOf;
+    const request = { kind: "flow", question: sent.trim() };
+    if (from) request.of = from.of;
     if (!(await startRun("api/analysis", request))) return;
-    flowInput.value = "";
-    view.flowOf = null;
+    // What was typed, or the start chosen, while it was asked is the next trace's.
+    if (flowInput.value === sent) flowInput.value = "";
+    if (view.flowOf === from) view.flowOf = null;
     renderFlows();
   });
   flowInput.addEventListener("input", () => {
@@ -731,7 +737,7 @@ export function diagramView({
     // A glide under way pans the drawn diagram, which this card replaces.
     stopGlide();
     drawn = null;
-    body.replaceChildren(card);
+    keepFocus(body, () => body.replaceChildren(card), { byLook: true });
   }
 
   // The analysis file cannot be used: the server's reason, and Start over, which moves the
@@ -1014,6 +1020,9 @@ export function diagramView({
     const asked = ++changeAsked;
     // A glide under way pans the diagram this replaces.
     stopGlide();
+    // The repository's diagram open before, which leaving the change map goes back to: the
+    // change map draws Architecture only, and choosing among them moves `view.diagramId`.
+    if (!view.change) view.beforeChange = { kind: view.kind, diagramId: view.diagramId };
     view.change = {
       status: "loading",
       from,
@@ -1060,6 +1069,11 @@ export function diagramView({
     if (!view.change) return false;
     view.change = null;
     changeAsked += 1;
+    if (view.beforeChange) {
+      ({ kind: view.kind, diagramId: view.diagramId } = view.beforeChange);
+      view.beforeChange = null;
+      view.selected = null;
+    }
     return true;
   }
 
@@ -1102,6 +1116,12 @@ export function diagramView({
     if (drawn && drawn.diagram === diagram && drawn.change === view.change) {
       const placed = checkoutDiagram(diagram);
       view.codeNode = view.code && nodeAtLine(placed, view.code.path, view.code.line);
+      // The diagram opened again lets its selection go (`openDiagram`): the cards say so.
+      for (const [each, card] of drawn.cards) {
+        card.classList.toggle("selected", each === view.selected);
+      }
+      syncFocus();
+      syncTabStop();
       syncRings();
       centrePending();
       return;
@@ -1190,7 +1210,18 @@ export function diagramView({
     view.codeNode = view.code && nodeAtLine(placed, view.code.path, view.code.line);
     syncRings();
     syncFocus();
+    syncTabStop();
     centrePending();
+  }
+
+  // One card is Tab's stop, the selected one else the first: a map of hundreds of nodes is one
+  // stop on the way through the page, and the arrow keys move among its cards.
+  function syncTabStop() {
+    if (!drawn) return;
+    const stop = drawn.cards.has(view.selected) ? view.selected : drawn.cards.keys().next().value;
+    for (const [each, card] of drawn.cards) {
+      card.setAttribute("tabindex", each === stop ? "0" : "-1");
+    }
   }
 
   // Quiet floating legend in the bottom-left corner showing only the kinds present here.
@@ -1315,7 +1346,7 @@ export function diagramView({
     const pillW = Math.min(box.width - 20, Math.max(52, labelText.length * 6.5 + 26));
     const head = svgEl("g", "map-group-head", {
       role: "button",
-      tabindex: "0",
+      tabindex: "-1",
       "data-node-id": box.id,
       "aria-label": `${box.node.label}, boundary${mark ? `, ${mark}` : ""}`,
     });
@@ -1458,7 +1489,7 @@ export function diagramView({
     const card = svgEl("g", `map-node kind-${node.kind} ${state}`, {
       transform: `translate(${box.x} ${box.y})`,
       role: "button",
-      tabindex: "0",
+      tabindex: "-1",
       "data-node-id": node.id,
     });
     const named = step ? `Step ${step}, ${node.label}` : node.label;
@@ -1781,6 +1812,7 @@ export function diagramView({
     view.selected = id;
     for (const [each, card] of drawn.cards) card.classList.toggle("selected", each === id);
     syncFocus();
+    syncTabStop();
     const box = drawn.positioned.byId.get(id);
     glideTo(centreOn(box, viewport(), transform()));
     drawn.cards.get(id)?.focus({ preventScroll: true });
@@ -1869,7 +1901,11 @@ export function diagramView({
     if (next === null || panning || viewport().width === 0) return;
     // The checkout's node may be one a change map does not draw.
     const box = drawn.positioned.byId.get(next);
-    if (!box) return;
+    if (box) glideIfOff(box);
+  }
+
+  // Pans to `box` when none of it is in view.
+  function glideIfOff(box) {
     const { x, y, scale } = transform();
     const { width, height } = viewport();
     const left = x + box.x * scale;
@@ -1878,6 +1914,12 @@ export function diagramView({
       left + box.width * scale < 0 || left > width || top + box.height * scale < 0 || top > height;
     if (off) glideTo(centreOn(box, viewport(), transform()));
   }
+  // A card reached with Tab is brought into view: the map clips what is outside it.
+  body.addEventListener("focusin", (event) => {
+    const card = event.target.closest?.("[data-node-id]");
+    const box = card && drawn?.positioned.byId.get(card.dataset.nodeId);
+    if (box && !panning && viewport().width > 0) glideIfOff(box);
+  });
   body.addEventListener("dblclick", (event) => {
     const card = event.target.closest("[data-node-id]");
     if (card) openNode(drawn.positioned.byId.get(card.dataset.nodeId).node);
@@ -1922,7 +1964,17 @@ export function diagramView({
       return;
     }
     const card = event.target.closest?.("[data-node-id]");
-    if (!card) return;
+    if (!card) {
+      // From the pane itself, an arrow goes to the selected card, else the first.
+      if (event.target === body && event.key.startsWith("Arrow")) {
+        event.preventDefault();
+        const first = drawn.cards.has(view.selected)
+          ? view.selected
+          : drawn.cards.keys().next().value;
+        if (first !== undefined) select(first, { show: false });
+      }
+      return;
+    }
     const id = card.dataset.nodeId;
     if (event.key === " ") {
       event.preventDefault();
@@ -2114,9 +2166,11 @@ export function diagramView({
     return foot;
   }
 
-  // A click on the backdrop lands on the dialog element itself, outside its panel.
+  // A click on the backdrop lands on the dialog element itself, outside its panel. Not the
+  // second click of a double click: the first opened the dialog, and the second, on a card
+  // outside its panel, would close it at once.
   dialogEl.addEventListener("click", (event) => {
-    if (event.target === dialogEl) dialogEl.close();
+    if (event.target === dialogEl && event.detail <= 1) dialogEl.close();
   });
 
   return {

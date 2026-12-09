@@ -272,12 +272,17 @@ because both directions of the link stay visible.
   before it has a diagram, whose empty card offers to make one; Traces shows the list of flows
   with the box
   that asks for one, and "Not on the map" lists 20 of the files and counts them all.
-- **A node** is a small card: its label, one line of summary, and a mark when it is outdated
+- **A node** is a small card: its label, up to two lines of summary (a longer one is cut with
+  "…"), and a mark when it is outdated
   or unverified. Everything else is in its dialog, by the rule of "Cards and dialogs": the
   detail, every anchor, the edges in and out, the notes on its lines, Ask, and Add note.
 - **Diagram to code:** a click selects the node, opens its first anchor in the code pane and
   tints its lines. Enter opens the node's deeper diagram when it has one, else offers Analyze
   deeper.
+- **Keyboard:** the diagram is one Tab stop, its selected card or else its first. The arrow
+  keys move the selection to the nearest card that way (from the pane itself, to that card),
+  Space shows the selected node as a click does, Enter goes deeper, `/` finds a node, and a
+  card reached off screen is panned to.
 - **Code to diagram:** the node that covers the code pane's selected line, or its first
   visible line with no selection, is ringed in the diagram, which pans to it only when it is
   off screen.

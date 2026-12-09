@@ -2686,6 +2686,45 @@ test("a window too narrow for the map and the code shows one at a time", async (
   assert.ok(!(await page.locator("#map").isVisible()));
 });
 
+test("a double click on a node in a narrow window leaves its dialog open", async (t) => {
+  const { page } = await openMapped(t);
+  await page.setViewportSize({ width: 1100, height: 720 });
+  await page.evaluate(() => window.postil.menu("map"));
+  await node(page, "Parser").waitFor();
+  await node(page, "Parser").click();
+  const dialog = page.locator("#node-dialog");
+  await dialog.waitFor();
+  // A double click's second click, on a card outside the dialog's panel, lands on the backdrop
+  // of the dialog its first opened: it stays. A click of its own closes it.
+  await dialog.dispatchEvent("click", { detail: 2 });
+  await page.waitForTimeout(100);
+  assert.ok(await dialog.isVisible(), "still open");
+  await dialog.dispatchEvent("click", { detail: 1 });
+  await dialog.waitFor({ state: "hidden" });
+});
+
+test("the map is one Tab stop, and an arrow from its pane selects a card", async (t) => {
+  const { page } = await openMapped(t);
+  await page.locator("#toggle-map").click();
+  await node(page, "Parser").waitFor();
+  const stops = () => page.locator('#map .map-body [tabindex="0"]').count();
+  assert.equal(await stops(), 1);
+  await page.locator("#map .map-body").focus();
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(() =>
+    document.activeElement?.matches(".map-node.selected, .map-group-head.selected"),
+  );
+  assert.equal(await stops(), 1);
+  assert.equal(
+    await page.evaluate(() => document.activeElement.getAttribute("tabindex")),
+    "0",
+    "the selected card is the stop",
+  );
+  // The diagram opened again lets its selection go, and its cards say so.
+  await page.locator("#map").getByRole("button", { name: "Architecture" }).click();
+  await page.waitForFunction(() => !document.querySelector("#map .selected[data-node-id]"));
+});
+
 test("focus mode in a narrow window shows the code, and Cmd-Shift-M comes back to the map", async (t) => {
   const { page } = await openMapped(t);
   await page.setViewportSize({ width: 1100, height: 720 });
@@ -3656,12 +3695,25 @@ test("Change map waits for an Architecture, marks what the run touched at its fo
   assert.equal(await map.locator(".map-node.touched, .map-node.near").count(), 0);
   assert.equal(await page.locator("#code-rows .ln.selected").count(), 1, "the selection stays");
 
-  // Opened again, its esc button goes back as well.
+  // Opened again over a User Flow, its esc button goes back to that diagram.
+  const flow = {
+    id: "D2",
+    kind: "user_flow",
+    title: "Sign in",
+    run: "R1",
+    nodes: [component("D2.1", "Form", [citeLine("lib.txt", 1, "l1")])],
+    edges: [],
+  };
+  await writeAnalysis(api, { ...CHANGE_ANALYSIS, diagrams: [...CHANGE_ANALYSIS.diagrams, flow] });
+  await refresh();
+  await map.getByRole("button", { name: "User Flow" }).click();
+  await card("D2.1").waitFor();
   await page.locator("#run .run-entry").click();
   await detail.locator(".run-detail-change-map:enabled").click();
   await map.locator('.map-node.touched[data-node-id="D1.1"]').waitFor();
   await map.locator(".map-change-exit").click();
   await map.locator(".map-change-label").waitFor({ state: "detached" });
+  await card("D2.1").waitFor();
   assert.equal(await map.locator(".map-node.touched, .map-node.near").count(), 0);
 });
 

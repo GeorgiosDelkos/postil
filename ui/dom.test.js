@@ -181,17 +181,21 @@ function focusPage() {
   const body = { isConnected: true };
   const doc = { body, activeElement: body };
   const inside = new Set();
-  const box = (key) => {
+  const box = (key, look = "", text = "") => {
     const node = {
       isConnected: true,
       dataset: key ? { focusKey: key } : {},
+      textContent: text,
+      getAttribute: (name) => (name === "class" ? look : null),
       value: "hello",
       selectionStart: 2,
       selectionEnd: 3,
       selectionDirection: "forward",
-      focus() {
+      focus(options) {
         doc.activeElement = node;
+        node.focusOptions = options ?? null;
       },
+      focusOptions: null,
       setSelectionRange(start, end, direction) {
         Object.assign(node, {
           selectionStart: start,
@@ -209,6 +213,8 @@ function focusPage() {
       [...inside].find(
         (node) => node.isConnected && selector.includes(`"${node.dataset.focusKey}"`),
       ) ?? null,
+    getElementsByClassName: (look) =>
+      [...inside].filter((node) => node.isConnected && node.getAttribute("class") === look),
   };
   // Takes `node` out, as replaceChildren does, which drops its focus.
   const takeOut = (node) => {
@@ -291,4 +297,54 @@ test("a dialog closed mid-composition holds nothing back when opened again", () 
   assert.equal(gate.held(), false);
   dialog.dispatchEvent(new Event("compositionend"));
   assert.equal(drawn, 0, "the redraw held before the close is not drawn after it");
+});
+
+test("keepFocus by look finds a replaced control by its class and text, else the fallback", (t) => {
+  const page = focusPage();
+  const saved = globalThis.document;
+  globalThis.document = page.doc;
+  t.after(() => {
+    globalThis.document = saved;
+  });
+  const old = page.box(null, "button stop", "Stop");
+  old.focus();
+  const other = page.box(null, "button stop", "Force stop");
+  const fresh = page.box(null, "button stop", "Stop");
+  fresh.isConnected = false;
+  other.isConnected = false;
+  keepFocus(
+    page.container,
+    () => {
+      page.takeOut(old);
+      other.isConnected = true;
+      fresh.isConnected = true;
+    },
+    { byLook: true },
+  );
+  assert.equal(page.doc.activeElement, fresh, "the same class and text");
+  assert.deepEqual(fresh.focusOptions, { preventScroll: true });
+
+  // The only one of its class, whatever its text: a label that changed.
+  const only = page.box(null, "button apply", "Apply");
+  only.isConnected = false;
+  fresh.focus();
+  fresh.getAttribute = () => "button apply";
+  keepFocus(
+    page.container,
+    () => {
+      page.takeOut(fresh);
+      only.isConnected = true;
+    },
+    { byLook: true },
+  );
+  assert.equal(page.doc.activeElement, only, "the only one with its class");
+
+  // None like it: the fallback, and without `byLook` nothing.
+  const dialog = page.box(null, "dialog");
+  keepFocus(page.container, () => page.takeOut(only), { byLook: true, otherwise: dialog });
+  assert.equal(page.doc.activeElement, dialog, "the fallback");
+  const gone = page.box(null, "gone", "x");
+  gone.focus();
+  keepFocus(page.container, () => page.takeOut(gone), { otherwise: dialog });
+  assert.equal(page.doc.activeElement, page.body, "only by look");
 });

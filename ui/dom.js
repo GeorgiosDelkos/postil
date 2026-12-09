@@ -47,9 +47,11 @@ export function composingGate(dialogEl, redraw) {
  * from them. A box the rebuild put back as it was (a question's form, kept across redraws)
  * gets it back unless the rebuild gave the focus to another; one it replaced, by its
  * `data-focus-key`. A replaced element without a key, or whose key is not drawn again, is left
- * as the rebuild leaves it.
+ * as the rebuild leaves it; with `byLook`, one without a key goes to the element drawn with
+ * the same class and text (or the only one with its class), else to `otherwise` when given,
+ * unless the rebuild has put the focus somewhere.
  */
-export function keepFocus(container, rebuild) {
+export function keepFocus(container, rebuild, { byLook = false, otherwise = null } = {}) {
   const doc = globalThis.document;
   const active = doc?.activeElement;
   const held = active && container.contains(active) ? active : null;
@@ -72,9 +74,19 @@ export function keepFocus(container, rebuild) {
     return;
   }
   const key = held.dataset?.focusKey;
-  if (!key) return;
-  const again = container.querySelector(`[data-focus-key="${CSS.escape(key)}"]`);
-  if (again) restore(again);
+  if (key) {
+    const again = container.querySelector(`[data-focus-key="${CSS.escape(key)}"]`);
+    if (again) restore(again);
+    return;
+  }
+  if (!byLook || (doc.activeElement !== null && doc.activeElement !== doc.body)) return;
+  // `getAttribute`: an SVG element's `className` is not a string.
+  const look = held.getAttribute("class");
+  const sharing = look ? [...container.getElementsByClassName(look)] : [];
+  const match =
+    sharing.find((node) => node.textContent === held.textContent) ??
+    (sharing.length === 1 ? sharing[0] : otherwise);
+  match?.focus({ preventScroll: true });
 }
 
 /**

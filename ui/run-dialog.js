@@ -238,18 +238,10 @@ export function runDialog({
     // the box that had the focus in them, which gets it back with its caret (`keepFocus`). A
     // control drawn anew, a card or a button, is found again by its class and its text, else
     // the dialog keeps the focus, never `<body>`, where the keyboard would lose its place.
-    const active = detailEl.contains(document.activeElement) ? document.activeElement : null;
-    const kept = [asking?.form, following?.form].some((form) => form?.contains(active));
-    const focusedClass = active && !kept && active !== detailEl ? active.className : null;
-    const focusedText = active?.textContent;
-    keepFocus(detailEl, () => detailEl.replaceChildren(...draw()));
-    if (focusedClass && !detailEl.contains(document.activeElement)) {
-      const sharing = [...detailEl.getElementsByClassName(focusedClass)];
-      const match =
-        sharing.find((node) => node.textContent === focusedText) ??
-        (sharing.length === 1 ? sharing[0] : detailEl);
-      match.focus({ preventScroll: true });
-    }
+    keepFocus(detailEl, () => detailEl.replaceChildren(...draw()), {
+      byLook: true,
+      otherwise: detailEl,
+    });
     const body = detailEl.querySelector(".note-dialog-body");
     if (body && same) body.scrollTop = scroll;
   }
