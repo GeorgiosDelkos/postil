@@ -5,7 +5,8 @@
 //! One request is in flight at a time: [`Server::call_tool`] writes a request and reads until
 //! the reply with its id, skipping any other. The server had read every earlier request before
 //! it answered it, so it is reading its input when a request is written. A recall is small (its
-//! text is cut at [`super::RECALL_TEXT_LIMIT`]) and never fills the pipe. A remember carries a
+//! text is cut at [`super::RECALL_TEXT_LIMIT`], under the pipe's buffer however it is escaped)
+//! and never fills the pipe. A remember carries a
 //! body of up to [`super::BODY_WRITE_LIMIT`], 16 KiB, more once escaped as JSON, which can be
 //! over a pipe's 16 KiB buffer: its write waits while the server reads it, and that wait is not
 //! bounded by the call's deadline. A server that stopped reading would hold the memory thread
