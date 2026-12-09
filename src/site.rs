@@ -103,6 +103,7 @@ const PAGE: &[(&str, &str, &[u8])] = &[
     page_file!("/notes-tray.js", "text/javascript"),
     page_file!("/welcome.js", "text/javascript"),
     page_file!("/hub.js", "text/javascript"),
+    page_file!("/inbox.js", "text/javascript"),
     page_file!("/hub-view.js", "text/javascript"),
     page_file!("/plan-gate.js", "text/javascript"),
     page_file!("/runs-overview.js", "text/javascript"),

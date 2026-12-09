@@ -879,7 +879,7 @@ fn build_window(
         .with_maximized(maximized);
 
     // No title bar: the page draws up to the top edge and the window buttons sit centered in the
-    // page's 44 px top titlebar strip, 14 px in and 16 px down.
+    // first 44 px of the page's left rail (ui/app.css, `.rail-drag`), 14 px in and 16 px down.
     #[cfg(target_os = "macos")]
     let builder = builder
         .with_titlebar_transparent(true)

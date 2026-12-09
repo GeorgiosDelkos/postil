@@ -128,10 +128,12 @@ test("a pane's width before the page sets it is the page's default", () => {
   assert.equal(fallback("--reviews-list-width"), REVIEWS_PANE_DEFAULTS.list);
 });
 
-test("only the code layout drops the left padding for a collapsed file list", () => {
-  // The Hub, Runs and Reviews have no file list column: unscoped, the rule put them against
-  // the window's left edge.
-  const scoped = "body.files-collapsed:not(.hub-mode, .runs-mode, .reviews-mode)";
-  assert.match(rule(scoped), /padding-left: 0;/);
-  assert.doesNotMatch(css, /\nbody\.files-collapsed(?: > \.titlebar)? \{/);
+test("the rail keeps its column in every view and never drops the body's padding", () => {
+  // The rail holds the views' buttons: a collapsed file list gives its place to the inbox,
+  // and the Hub, Runs and Reviews sit beside it, so no view puts a pane against the window.
+  assert.doesNotMatch(css, /\nbody\.files-collapsed[^{]*\{\n\s*padding/);
+  for (const mode of ["body.hub-mode", "body.runs-mode,\nbody.reviews-mode"]) {
+    assert.match(rule(mode), /grid-template-columns: var\(--sidebar-drawn-width, 248px\)/);
+  }
+  assert.equal(fallback("--sidebar-drawn-width"), 248);
 });

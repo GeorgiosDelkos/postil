@@ -131,7 +131,7 @@ export function collectAttentionItems({ liveRuns = [], pipelines = [] }) {
 
 // Builds the ordered list of root run threads to display, newest first, preserving older thread
 // roots that have a live run or a recent follow-up so active work never vanishes behind newer
-// analysis or review runs.
+// analysis or review runs. `maxRuns` bounds how many of the newest ids are read.
 export function collectRunThreads({
   ids = [],
   run = null,
@@ -140,9 +140,10 @@ export function collectRunThreads({
   liveRuns = [],
   liveThread,
   failure,
+  maxRuns = MAX_OVERVIEW_RUNS,
 }) {
   const list = ids.length ? ids : run ? [run.id] : [];
-  const candidates = list.slice(0, MAX_OVERVIEW_RUNS);
+  const candidates = list.slice(0, maxRuns);
   const seen = new Set(candidates);
   const includeRoot = (rootId) => {
     if (rootId && !seen.has(rootId) && list.includes(rootId)) {

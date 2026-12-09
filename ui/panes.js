@@ -12,7 +12,7 @@ export const CODE_MIN = 420;
 // side by side. A window with no room for both at their least shows one of them, whole.
 export const MAP_MIN = 320;
 
-// Navigation now lives in the top pill bar, so there is no left icon rail.
+// Navigation lives in the left rail, which is the file list's column: no extra column.
 export const RAIL_WIDTH = 0;
 
 // The fixed horizontal space around the floating panes: 10 px outer left/right padding plus two
@@ -21,8 +21,8 @@ export const RAIL_WIDTH = 0;
 export const GAP = 10;
 export const GAPS = 4 * GAP;
 
-// The fixed space with the file list open or collapsed. A collapsed list's column is 0 px wide
-// and the body drops its left padding (app.css, `body.files-collapsed`), so one gap fewer.
+// The fixed space with the file list's column drawn or not. The rail always draws it now (it
+// shows the inbox in place of the file list); `false` is kept for the maths' own tests.
 export const gaps = (filesOpen = true) => (filesOpen ? GAPS : GAPS - GAP);
 
 // How far an arrow key moves a focused divider, and with Shift.

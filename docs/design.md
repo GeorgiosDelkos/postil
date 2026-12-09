@@ -103,13 +103,18 @@ Rules for this app:
   main action); every pane header 40 px with a 12 px inset that the lists and cards below it
   share; every dialog one of three widths (520, 640, 760 px) with a 48 px header, a 20 px inset,
   a 52 px footer and the same close button. Section labels are one style of small capitals and
-  badges one shape. The left column is always the sidebar, flat on the chrome: the file list in
-  Files and the monitored repositories in the Hub, at the same width, so switching views moves no
-  edge; the Hub's inspector opens at the tray's width and its launch bar is drawn as the send bar.
+  badges one shape. The left column is always the rail, flat on the canvas, at one width in every
+  view so switching views moves no edge. From the top: a strip for the window buttons, the
+  project and branch (a click switches project), the views (Hub, Code, Map, Runs, Reviews), then
+  the file list in Code or the inbox elsewhere, and at the foot the agent's state, the quota
+  strip, Usage and Settings. The inbox lists this project's runs and pipelines as Needs you,
+  Working and Done (`ui/inbox.js`); a row opens it in Runs. In Code, `Cmd-B` (or Code again)
+  shows the inbox in place of the file list, and a line under the list sums it. The Hub's
+  inspector opens at the tray's width and its launch bar is drawn as the send bar.
 - **Resizable panes.** The file list (180 to 480 px) and the tray (280 to 720 px) are sized by
   dragging the divider in the gap beside them, or with the arrow keys on a focused divider;
-  a double-click resets one. The file list does not fold: Usage and Settings sit on the 48 px
-  activity bar beside it, so at 180 px the list still shows its filter, tree and quota strip. The code pane
+  a double-click resets one. The rail does not fold: it holds the views, so at 180 px it still
+  shows them, the filter, the tree and the quota strip; focus mode hides it. The code pane
   keeps at least 420 px: in a narrow window the tray gives way first, then the file list. The
   map (View > Map, `Cmd-Shift-M`) opens inside the code pane, left of the code, 320 to 960 px
   wide with a third divider; while it is open the tray gives way first, then the map, then the
@@ -255,6 +260,7 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `ui/runs-overview.js`, `ui/runs-view.js`, `ui/plan-gate.js` | The Runs view: its rules (tested with `node --test`), its two panes, and the pipelines store it and the Reviews view share. |
 | `ui/reviews-overview.js`, `ui/reviews-view.js` | The Reviews view: its rules (tested with `node --test`), and its two panes, the second of which submits a pull request review. |
 | `ui/run-store.js`, `ui/run-tab.js`, `ui/run-dialog.js` | Reading the runs and following the live ones; the tray's Run tab; a run's dialog. |
+| `ui/inbox.js` | The rail's inbox: the runs and pipelines as Needs you, Working and Done, and its summary under the file list. |
 | `ui/changes-view.js`, `ui/patch.js` | The changes view ("The changes view") and the unified diff it reads, with the intraline pairs (tested with `node --test`). |
 | `ui/tree.js`, `ui/icons.js`, `ui/fuzzy.js` | The file tree's rows, the icon a row shows, and the fuzzy finder's ranking (tested with `node --test`). |
 | `ui/note-place.js`, `ui/path-note-dialog.js` | What a note is on and how the page names it; the dialog that writes a note on a file or folder. |
@@ -1590,7 +1596,7 @@ engineer turns on one by one.
 ### Settings
 
 `~/.config/postil/settings.json` (`src/settings.rs`), edited in the settings dialog: the Settings
-button at the foot of the activity bar, `Cmd-,`, or Postil > Settings. Every change saves at once. The
+button at the foot of the rail, `Cmd-,`, or Postil > Settings. Every change saves at once. The
 settings are the theme (system, light, dark), the code font size (11 to 20 px; the line
 height keeps the 22:13 proportion), the tab width (2, 4, 8), whether a start without a folder
 reopens the last project, the agents above, and whether agents get team memory

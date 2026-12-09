@@ -800,6 +800,7 @@ export function hubView({
       btn.type = "button";
       btn.setAttribute("role", "radio");
       btn.setAttribute("aria-checked", String(ui.kind === value));
+      // Named by its label and count; a narrow queue hides the label from sight only (app.css).
       const countEl = el("span", "hub-kind-count", "0");
       btn.append(uiIcon(iconName, "hub-kind-icon"), el("span", "hub-kind-label", label), countEl);
       btn.addEventListener("click", () => {
@@ -817,7 +818,9 @@ export function hubView({
     const newIssueBtn = el("button", "button primary hub-icon-btn hub-new-issue-btn");
     newIssueBtn.type = "button";
     newIssueBtn.title = "Create a new GitHub issue";
-    newIssueBtn.append(uiIcon("plus"), el("span", "", "New Issue"));
+    // Named by its label, which a narrow queue hides, leaving the plus (app.css).
+    newIssueBtn.setAttribute("aria-label", "New Issue");
+    newIssueBtn.append(uiIcon("plus"), el("span", "hub-new-issue-label", "New Issue"));
     newIssueBtn.addEventListener("click", () => openCreateIssueDialog());
 
     const prioSelect = el("select", "select hub-prio-select");

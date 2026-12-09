@@ -32,6 +32,7 @@ import {
 import { fileList } from "./file-list.js";
 import { rank as rankFiles } from "./fuzzy.js";
 import { hubView } from "./hub-view.js";
+import { inboxView } from "./inbox.js";
 import { memoryDialog, rememberDialog } from "./memory-dialog.js";
 import { memoryTab } from "./memory-tab.js";
 import { noteDialog } from "./note-dialog.js";
@@ -752,11 +753,23 @@ function updateReviewsBadge() {
 // notes changed.
 function drawViews() {
   runsMain.render();
+  inbox.render();
   reviewsMain.render();
   updateRunsBadge();
   updateReviewsBadge();
   void hub.syncBadge();
 }
+
+const inbox = inboxView({
+  listEl: $("inbox"),
+  summaryEl: $("inbox-summary"),
+  data: () => (state.projectOpen ? runsMain.inboxData() : { pipelines: [], threads: [] }),
+  open(item) {
+    showRuns();
+    runsMain.select(item);
+  },
+  showInbox: () => setFilesOpen(false),
+});
 
 runs.onRender(drawViews);
 pipelineGate.onChange(drawViews);
@@ -779,7 +792,7 @@ function hideHub() {
   hub.hide();
   $("toggle-hub").setAttribute("aria-pressed", "false");
   if (state.projectOpen && !runsMain.isShown() && !reviewsMain.isShown()) {
-    $("toggle-files").setAttribute("aria-pressed", String(filesOpen));
+    $("toggle-files").setAttribute("aria-pressed", "true");
     $("toggle-map").setAttribute("aria-pressed", String(mapMode.open));
   }
 }
@@ -807,7 +820,7 @@ function hideRuns() {
   runsMain.hide();
   $("toggle-runs").setAttribute("aria-pressed", "false");
   if (state.projectOpen && !hub.isShown() && !reviewsMain.isShown()) {
-    $("toggle-files").setAttribute("aria-pressed", String(filesOpen));
+    $("toggle-files").setAttribute("aria-pressed", "true");
     $("toggle-map").setAttribute("aria-pressed", String(mapMode.open));
   }
 }
@@ -835,7 +848,7 @@ function hideReviews() {
   reviewsMain.hide();
   $("toggle-reviews").setAttribute("aria-pressed", "false");
   if (state.projectOpen && !hub.isShown() && !runsMain.isShown()) {
-    $("toggle-files").setAttribute("aria-pressed", String(filesOpen));
+    $("toggle-files").setAttribute("aria-pressed", "true");
     $("toggle-map").setAttribute("aria-pressed", String(mapMode.open));
   }
 }
@@ -2086,12 +2099,8 @@ function inFocus() {
 function setFilesOpen(open, { animate = true } = {}) {
   if (filesOpen === open) return;
   filesOpen = open;
-  if (!open) liveQuotas.closePopover();
-  const apply = () => {
-    document.body.classList.toggle("files-collapsed", !open);
-    $("toggle-files").setAttribute("aria-pressed", String(open));
-    layout.setFilesOpen(open);
-  };
+  // The rail keeps its width: it shows the inbox in place of the file list.
+  const apply = () => document.body.classList.toggle("files-collapsed", !open);
   if (animate) movePanes(apply);
   else apply();
   if (!open && $("sidebar").contains(document.activeElement)) codeEl.focus();

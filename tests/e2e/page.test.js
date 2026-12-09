@@ -4145,29 +4145,34 @@ test("a spoken 'open' of several files lists them in the files' mode, from Searc
   assert.equal(await page.locator("#filter").inputValue(), "rs");
 });
 
-test("activity bar toggles the collapsible Files drawer and Go to File reopens it", async (t) => {
+test("Code in Code swaps the rail's file list for the inbox and Go to File brings it back", async (t) => {
   const { page } = await openProject(t);
   const toggleFiles = page.locator("#toggle-files");
   const sidebar = page.locator("#sidebar");
+  const inbox = page.locator("#inbox");
   const divider = page.locator("#divider-files");
 
   assert.equal(await toggleFiles.getAttribute("aria-pressed"), "true");
   assert.ok(await sidebar.isVisible());
+  assert.ok(!(await inbox.isVisible()));
   assert.ok(await divider.isVisible());
 
+  // The rail keeps its width and its views: only the list under them changes.
+  const before = await page.locator(".left-rail").boundingBox();
   await toggleFiles.click();
-  assert.equal(await toggleFiles.getAttribute("aria-pressed"), "false");
   await sidebar.waitFor({ state: "hidden" });
-  assert.ok(!(await divider.isVisible()), "files divider hides while drawer is collapsed");
-  assert.ok(await page.locator("#toggle-map").isVisible());
-  assert.ok(await page.locator("#open-usage").isVisible());
-  assert.ok(await page.locator("#open-settings").isVisible());
+  await inbox.waitFor({ state: "visible" });
+  assert.equal(await toggleFiles.getAttribute("aria-pressed"), "true", "still in Code");
+  assert.deepEqual(await page.locator(".left-rail").boundingBox(), before);
+  assert.ok(await divider.isVisible(), "the rail can still be resized");
+  for (const id of ["#toggle-map", "#toggle-runs", "#open-usage", "#open-settings"]) {
+    assert.ok(await page.locator(id).isVisible(), id);
+  }
 
-  // Go to File (Cmd-P) automatically reopens the collapsed Files drawer and focuses the filter.
+  // Go to File (Cmd-P) brings the file list back and focuses the filter.
   await page.evaluate(() => window.postil.menu("go-to-file"));
-  assert.equal(await toggleFiles.getAttribute("aria-pressed"), "true");
   await sidebar.waitFor({ state: "visible" });
-  assert.ok(await divider.isVisible());
+  assert.ok(!(await inbox.isVisible()));
   assert.equal(
     await page.evaluate(() => document.activeElement?.id),
     "filter",
@@ -4182,19 +4187,23 @@ async function inset(page, selector) {
   return { left: Math.round(box.x), right: Math.round(width - box.x - box.width) };
 }
 
-test("every view keeps the 10 px gutter on both sides, the file list open or collapsed", async (t) => {
+test("every view keeps the 10 px gutter and starts one gap after the rail", async (t) => {
   const { page } = await openProject(t, "plain");
   await page.setViewportSize({ width: 1400, height: 800 });
-  assert.equal((await inset(page, "#sidebar")).left, 10);
+  const rail = await page.locator(".left-rail").boundingBox();
+  assert.equal(Math.round(rail.x), 10);
+  assert.equal(Math.round(rail.y), 10);
   assert.equal((await inset(page, "#tray")).right, 10);
+  const afterRail = Math.round(rail.x + rail.width) + 10;
+  assert.equal((await inset(page, "#code-pane")).left, afterRail);
 
-  // Collapsed, the code takes the file list's place, 10 px from the edge, not 20 or 0.
+  // The inbox in place of the file list moves nothing.
   await page.locator("#toggle-files").click();
-  await page.locator("#sidebar").waitFor({ state: "hidden" });
-  assert.equal((await inset(page, "#code-pane")).left, 10);
+  await page.locator("#inbox").waitFor();
+  assert.equal((await inset(page, "#code-pane")).left, afterRail);
   assert.equal((await inset(page, "#tray")).right, 10);
 
-  // The Hub, Runs and Reviews have no file list: collapsing it must not move them.
+  // The Hub, Runs and Reviews sit beside the rail, which shows the inbox.
   for (const [toggle, view] of [
     ["#toggle-hub", "#hub"],
     ["#toggle-runs", "#runs-view"],
@@ -4202,12 +4211,32 @@ test("every view keeps the 10 px gutter on both sides, the file list open or col
   ]) {
     await page.locator(toggle).click();
     await page.locator(view).waitFor();
-    assert.deepEqual(await inset(page, view), { left: 10, right: 10 }, view);
-    assert.equal((await inset(page, ".titlebar")).left, 10, `${view}: titlebar`);
+    assert.deepEqual(await inset(page, view), { left: afterRail, right: 10 }, view);
+    assert.ok(await page.locator("#inbox").isVisible(), `${view}: inbox`);
+    assert.ok(!(await page.locator("#sidebar").isVisible()), `${view}: no file list`);
   }
 });
 
-test("a long branch is cut before the project name in the titlebar's pill", async (t) => {
+test("an inbox row opens its run in Runs", async (t) => {
+  const { page, api } = await openProject(t);
+  // A page with no runs says so, rather than showing an empty rail.
+  await page.locator("#toggle-hub").click();
+  await page.locator("#inbox .inbox-empty").waitFor();
+  await page.locator("#toggle-files").click();
+
+  const note = await addNote(api, "Rename two.");
+  await startRun(page, api, [note]);
+  await page.locator("#toggle-hub").click();
+  const row = page.locator('#inbox .inbox-row[data-kind="run"]').first();
+  await row.waitFor();
+  const id = await row.getAttribute("data-id");
+  await row.click();
+  await page.locator("#runs-view").waitFor();
+  assert.equal(await page.locator("#toggle-runs").getAttribute("aria-pressed"), "true");
+  await page.locator(`#runs-view [data-focus-key="card:run:${id}"].selected`).waitFor();
+});
+
+test("a long branch is cut before the project name in the rail's pill", async (t) => {
   const { page } = await openProject(t, "plain");
   const name = page.locator("#repo-name");
   const project = await name.textContent();
@@ -4227,7 +4256,7 @@ test("a long branch is cut before the project name in the titlebar's pill", asyn
   assert.ok(branch.x + branch.width <= pill.x + pill.width, "the branch stays in the pill");
 });
 
-test("each pill in the titlebar is named by the text it shows", async (t) => {
+test("each view's pill in the rail is named by the text it shows", async (t) => {
   // WCAG 2.5.3: a voice user says what they see ("click Code"), so the name must hold it.
   const { page } = await openProject(t, "plain");
   for (const label of ["Hub", "Code", "Map", "Runs", "Reviews"]) {
