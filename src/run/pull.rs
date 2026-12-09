@@ -573,7 +573,7 @@ impl Runner {
     ///
     /// # Errors
     ///
-    /// [`Error::BadRequest`] when the thread has no PR, `latest_run_id` is not one of its
+    /// [`Error::BadRequest`] when the thread has no open PR, `latest_run_id` is not one of its
     /// turns, or pull request work is under way; as [`Settings::chosen_agent`].
     pub(crate) fn fix_pull_request_ci(
         self: &Arc<Self>,
@@ -584,6 +584,12 @@ impl Runner {
         let pull = thread::find(&self.repo, thread_id)?
             .and_then(|thread| thread.pull_request)
             .ok_or_else(|| Error::BadRequest(format!("{thread_id} has no pull request")))?;
+        // A fix of a merged or closed one would reach no pull request.
+        if !matches!(pull.state, PullState::Open) {
+            return Err(Error::BadRequest(format!(
+                "the pull request of {thread_id} is not open"
+            )));
+        }
         // The follow-up goes to `latest_run_id`'s thread: the failures must be its own.
         if self.root_run_id(latest_run_id)? != thread_id {
             return Err(Error::BadRequest(format!(

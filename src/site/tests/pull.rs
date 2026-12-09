@@ -179,6 +179,11 @@ fn open_pull_request_pushes_the_branch_and_opens_a_draft_into_the_base_branch() 
         record["state"], "open",
         "a merged pull request does not end the thread"
     );
+    // Its CI is no longer anyone's to fix.
+    let fix = serde_json::json!({ "thread": "R1", "latestRun": "R1" });
+    let (status, body) = ask_with(&site, "fix-ci", &fix);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("is not open"), "{body}");
 }
 
 #[test]
