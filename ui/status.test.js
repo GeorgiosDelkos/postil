@@ -661,9 +661,21 @@ test("a run's summary says how it stands, how far it got, and what came of it", 
   assert.equal(finished.tone, "done");
   assert.equal(finished.progress, 1);
   assert.deepEqual(finished.facts, [
-    { label: "2 steps · 1 failed", tone: "failed" },
+    { label: "2 steps · 1 failed", tone: "idle" },
     { label: "Checks · 1 failed, 1 passed", tone: "failed" },
   ]);
+
+  // A check claimed but not in the log is unbacked, not failed.
+  const unbacked = runSummary(
+    run("R1", "ended", [
+      ended("end_turn"),
+      { ...report, report: { ...report.report, checks: [{ command: "make", result: "passed" }] } },
+    ]),
+  );
+  assert.deepEqual(unbacked.facts.at(-1), {
+    label: "Checks · 1 not found in the log",
+    tone: "attention",
+  });
 
   // With no claimed check, the commands it ran are counted instead.
   const ran = runSummary(run("R1", "ended", [execute("c1", "ls", 0), ended("end_turn")]));

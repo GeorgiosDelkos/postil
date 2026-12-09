@@ -456,7 +456,7 @@ export const CHECK_WORDS = {
   failed: "failed",
   stale: "passed, an edit after it",
   unfinished: "unfinished",
-  "not-seen": "not seen in the log",
+  "not-seen": "not found in the log",
 };
 
 // The worst state among the checks the author claimed, or null when it claimed none: the

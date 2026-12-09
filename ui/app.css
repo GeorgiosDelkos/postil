@@ -2992,6 +2992,214 @@ body.keyboard-input .slot-add:focus-visible {
   flex: 1;
 }
 
+/* A run's dialog (ui/run-dialog.js, `runDetail`): the summary, the box for a follow-up, the
+   bar of actions and the tabs, each on one left edge, one gap apart. */
+.note-dialog-body.run-detail-body {
+  gap: var(--pane-pad);
+}
+
+/* Each block keeps its own height in a scrolling column (a run's dialog, the Runs view's
+   detail): the tabs, which scroll sideways, would otherwise shrink to nothing. */
+.run-detail-body > *,
+.runs-detail-body > * {
+  flex-shrink: 0;
+}
+
+/* What can be done with a thread's work, in one row: read-only actions at the start, the ones
+   that decide at the end, Apply last. Every button is one height. */
+.run-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap);
+}
+
+.run-actions-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap);
+}
+
+.run-actions-end {
+  margin-left: auto;
+}
+
+.run-actions .run-thread-link {
+  color: var(--text-soft);
+  text-decoration: none;
+}
+
+.run-thread-state.pr-open {
+  color: var(--added);
+}
+
+.run-thread-state.pr-merged {
+  color: var(--accent);
+}
+
+/* Where the thread's work is and what Apply and the pull request do with it, under the bar. */
+.run-thread-line {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: calc(var(--gap) - var(--pane-pad));
+  font-size: var(--fs-sm);
+  line-height: 18px;
+  color: var(--text-muted);
+}
+
+.run-thread-line .run-thread-branch {
+  display: inline;
+  color: var(--text-soft);
+}
+
+/* The Review button and its ▾, one shape: the picker of reviewers opens under the bar. */
+.split-button {
+  display: inline-flex;
+}
+
+.split-button > .button:first-child {
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+}
+
+.split-button > .split-button-more {
+  width: var(--control);
+  padding: 0;
+  margin-left: -1px;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+.split-button-more[aria-expanded="true"] {
+  background: var(--hover);
+  color: var(--text-strong);
+}
+
+.review-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  padding: var(--card-pad-y) var(--card-pad-x);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.review-picker-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--gap);
+  font-size: var(--fs-sm);
+}
+
+.review-picker-title {
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.review-picker-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.review-picker-row {
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+  min-height: var(--control);
+  padding: 0 4px;
+  font-size: var(--fs-sm);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.review-picker-row:hover {
+  background: var(--hover);
+}
+
+.review-picker-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-soft);
+}
+
+.review-picker-role {
+  flex: none;
+  font-size: var(--fs-xs);
+}
+
+/* Tabs over a detail, as a pull request's page has: the chosen one underlined in the accent. */
+.detail-tabs {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border);
+  scrollbar-width: none;
+}
+
+.detail-tab {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--control);
+  padding: 0 10px;
+  margin-bottom: -1px;
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.detail-tab:hover {
+  color: var(--text-strong);
+}
+
+.detail-tab[aria-selected="true"] {
+  color: var(--text-strong);
+  border-bottom-color: var(--accent);
+}
+
+.detail-tab-count {
+  min-width: 18px;
+  padding: 0 6px;
+  font-size: var(--fs-xs);
+  line-height: 16px;
+  text-align: center;
+  color: var(--text-soft);
+  background: var(--surface);
+  border-radius: 8px;
+}
+
+.detail-tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pane-pad);
+  min-width: 0;
+}
+
+/* One turn of a thread's conversation: what was asked, then the reply. */
+.run-turn {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+
+.run-turn + .run-turn {
+  padding-top: var(--pane-pad);
+  border-top: 1px solid var(--border);
+}
+
 /* A thread's branch, and Apply and Discard beside it. */
 .run-thread {
   display: flex;
@@ -9501,10 +9709,11 @@ body.reviews-mode .sidebar {
   color: var(--text-soft);
 }
 
+/* The box for a follow-up, under the detail's header and above what it follows. */
 .runs-detail-footer {
   flex: none;
   padding: 10px 16px;
-  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
   background: var(--chrome);
 }
 

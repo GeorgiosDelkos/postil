@@ -119,6 +119,13 @@ async function startRun(page, api, notes) {
   await draws(page, 3);
 }
 
+// Shows the tab of the run's dialog named `name` (Conversation, Review, Steps, Checks,
+// Context), waiting for it: a tab is drawn once there is something in it.
+async function showTab(detail, name) {
+  await detail.getByRole("tab", { name: new RegExp(`^${name}`) }).click();
+  await detail.locator(`.detail-tab[aria-selected="true"]`, { hasText: name }).waitFor();
+}
+
 // Waits until the page drew `what` (a key of `window.e2eDraws`) `count` more times, as that
 // many updates streamed in.
 async function draws(page, count, what = "run") {
@@ -164,6 +171,43 @@ test("Stop in the Runs view keeps the focus when the detail is drawn again", asy
   await page.waitForFunction(() => !window.drawnTitle.isConnected);
   const focused = await page.evaluate(() => document.activeElement?.textContent ?? "");
   assert.equal(focused, "Stop");
+});
+
+test("the Runs view's detail has the follow-up box on top, then the summary, actions and tabs", async (t) => {
+  const { page, api } = await openProject(t);
+  await startRun(page, api, [await addNote(api, "Rename two.")]);
+  await page.locator("#toggle-runs").click();
+  const view = page.locator("#runs-view");
+  await view.locator('[data-focus-key^="card:run:"]').first().click();
+  await view.getByRole("button", { name: "Stop", exact: true }).click();
+  await page.locator("#run-header .stop").waitFor({ state: "detached" });
+
+  // The box sits between the header and the body, so it stays in sight as the body scrolls.
+  const order = await page.evaluate(() =>
+    [...document.querySelector("#runs-view .runs-detail-header").parentElement.children]
+      .filter((part) => !part.hidden)
+      .map((part) =>
+        ["runs-detail-header", "runs-detail-footer", "runs-detail-body"].find((name) =>
+          part.classList.contains(name),
+        ),
+      ),
+  );
+  assert.deepEqual(order.slice(-3), [
+    "runs-detail-header",
+    "runs-detail-footer",
+    "runs-detail-body",
+  ]);
+  const body = view.locator(".runs-detail-body");
+  await body.locator(":scope > .run-summary").waitFor();
+  assert.equal(
+    await body.evaluate((node) => node.firstElementChild.classList.contains("run-summary")),
+    true,
+  );
+  // Review leads the thread's actions; Steps holds the tools, Conversation does not.
+  await body.locator(".runs-thread-actions > .split-button").waitFor();
+  assert.equal(await body.locator(".runs-tool-row").count(), 0);
+  await showTab(view, "Steps");
+  await body.locator(".runs-tool-row").first().waitFor();
 });
 
 test("a question's field in the Runs view keeps the focus when the detail is drawn again", async (t) => {
@@ -467,18 +511,16 @@ test("a pull request marked ready stays ready when a reply from before its sync 
   assert.equal(focused, "pr-mode:fix");
 });
 
-test("a run's dialog leads with its summary, then what the run came to, then its steps", async (t) => {
+test("a run's dialog leads with its summary, the box for a follow-up and its actions, then tabs", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
   await page.locator("#run .run-entry").click();
   const detail = page.locator("#run-detail");
-  // What each part of the dialog's body is, in order: the summary, or its section's label.
+  // The kind of each part of the dialog's body, in order.
   const parts = () =>
     page.evaluate(() =>
-      [...document.querySelectorAll("#run-detail .note-dialog-body > *")].map((part) =>
-        part.classList.contains("run-summary")
-          ? "summary"
-          : (part.querySelector(".note-dialog-label")?.textContent ?? part.className),
+      [...document.querySelectorAll("#run-detail .note-dialog-body > *")].map(
+        (part) => part.classList[0],
       ),
     );
 
@@ -486,18 +528,60 @@ test("a run's dialog leads with its summary, then what the run came to, then its
   const summary = detail.locator(".note-dialog-body > .run-summary");
   await summary.locator(".run-summary-text", { hasText: "Working" }).waitFor();
   await summary.locator(".run-progress.indeterminate").waitFor();
-  assert.equal((await parts())[0], "summary");
+  const order = ["run-summary", "follow-up", "run-actions", "run-thread-line", "detail-tabs"];
+  assert.deepEqual((await parts()).slice(0, order.length), order);
+  // The decisions are at the bar's end, Apply last; the branch is said in words under it.
+  const ends = await detail
+    .locator(".run-actions-end > *")
+    .evaluateAll((all) => all.map((node) => node.textContent.trim()));
+  assert.equal(ends.at(-1), "Apply", JSON.stringify(ends));
+  assert.ok(ends.includes("Open pull request"), JSON.stringify(ends));
+  await detail.locator(".run-thread-line", { hasText: "postil/r1-rename-two" }).waitFor();
 
-  // Stopped, the bar is full, and the reply comes before the step that led to it.
+  // Stopped, the bar is full; Conversation has the reply, Steps the step.
   await detail.getByRole("button", { name: "Stop", exact: true }).click();
   await summary.locator('.run-progress[aria-valuenow="100"]').waitFor();
-  assert.notEqual(await summary.locator(".run-summary-text").textContent(), "Working");
   await summary.locator(".run-summary-fact", { hasText: "1 step" }).waitFor();
-  const shown = await parts();
-  assert.equal(shown[0], "summary");
-  const reply = shown.findIndex((label) => label.endsWith("reply"));
-  const steps = shown.findIndex((label) => label.startsWith("Steps"));
-  assert.ok(reply > 0 && steps > reply, JSON.stringify(shown));
+  await detail.locator('.detail-tab[aria-selected="true"]', { hasText: "Conversation" }).waitFor();
+  await detail.locator(".detail-tab-panel .run-message").waitFor();
+  assert.equal(await detail.locator(".detail-tab-panel .run-card.step").count(), 0);
+  await showTab(detail, "Steps");
+  await detail.locator(".detail-tab-panel .run-card.step").first().waitFor();
+  // The arrow keys move between the tabs, and the focus goes with them.
+  await page.keyboard.press("ArrowLeft");
+  await detail.locator('.detail-tab[aria-selected="true"]', { hasText: "Conversation" }).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.tab), "conversation");
+});
+
+test("Review's picker picks who reviews, and the review runs those", async (t) => {
+  const { page, api } = await openProject(t);
+  await startRun(page, api, [await addNote(api, "Rename two.")]);
+  await page.locator("#run .run-entry").click();
+  const detail = page.locator("#run-detail");
+  await detail.getByRole("button", { name: "Stop", exact: true }).click();
+  await page.locator("#run-header .stop").waitFor({ state: "detached" });
+
+  let sent = null;
+  await page.route("**/api/run/review", (route) => {
+    sent = JSON.parse(route.request().postData());
+    return route.fulfill({ json: {} });
+  });
+  await detail.getByRole("button", { name: "Pick the reviewers" }).click();
+  const picker = detail.locator(".review-picker");
+  const rows = picker.locator(".review-picker-row");
+  await rows.first().waitFor();
+  const boxes = picker.locator("input[type=checkbox]");
+  // None ticked, Review is off, and the picker says to pick one.
+  for (const box of await boxes.all()) if (await box.isChecked()) await box.uncheck();
+  await picker.locator(".note-dialog-why", { hasText: "Pick one." }).waitFor();
+  assert.ok(await detail.locator(".split-button > .button").first().isDisabled());
+  // One ticked: it judges and fixes, and Review sends it.
+  await boxes.first().check();
+  await rows.first().locator(".review-picker-role", { hasText: "judges and fixes" }).waitFor();
+  await detail.locator(".split-button > .button").first().click();
+  await page.waitForFunction(() => !document.querySelector("#run-detail .review-picker"));
+  assert.equal(sent?.of, "R1");
+  assert.equal(sent.reviewers.length, 1, JSON.stringify(sent));
 });
 
 test("a follow-up being written holds the run dialog's buttons, and lets go once sent", async (t) => {
@@ -595,6 +679,7 @@ async function openWalkthrough(t) {
   await page.locator("#run .run-entry").click();
   const detail = page.locator("#run-detail");
   // The report's check is listed once the page holds the run's report.
+  await showTab(detail, "Checks");
   await detail.locator(".run-check").filter({ hasText: "cargo test" }).waitFor();
   await detail.getByRole("button", { name: "Changes" }).click();
   const changes = page.locator("#changes-view");
@@ -684,6 +769,7 @@ test("a review's finding shows beside its line, unfolds its hunk as eyes, and on
 
   await page.locator("#run .run-entry").click();
   // The run's dialog lists the findings once the page holds the review.
+  await showTab(detail, "Review");
   await detail.locator(".run-card.finding").filter({ hasText: "no test" }).waitFor();
   await detail.getByRole("button", { name: "Changes" }).click();
 
@@ -1132,7 +1218,7 @@ test("q on a line asks about it, read-only, and its answer becomes a note on req
 
   await dialog.getByRole("button", { name: "Open R1" }).click();
   const detail = page.locator("#run-detail");
-  await detail.locator(".run-thread-state").filter({ hasText: "Read-only" }).waitFor();
+  await detail.locator(".run-thread-line").filter({ hasText: "It only reads" }).waitFor();
   for (const name of ["Apply", "Open pull request", "Review", "Changes"]) {
     assert.equal(await detail.getByRole("button", { name, exact: true }).count(), 0, name);
   }
@@ -1147,7 +1233,7 @@ test("q on a line asks about it, read-only, and its answer becomes a note on req
   await card.filter({ hasText: "Resolved" }).waitFor();
   assert.equal((await api("api/thread?id=R1")).state, "discarded");
   await dialog.getByRole("button", { name: "Open R1" }).click();
-  await detail.locator(".run-thread-state").filter({ hasText: "Ended" }).waitFor();
+  await detail.locator(".run-thread-line").filter({ hasText: "Ended" }).waitFor();
   assert.equal(await detail.getByRole("button", { name: "Discard" }).count(), 0);
 });
 
@@ -1190,13 +1276,13 @@ test("the run's dialog shows its branch, and Apply ends the thread once the run 
       const run = await api("api/run?id=R1").catch((why) => String(why));
       t.diagnostic(`thread: ${JSON.stringify(thread)}`);
       t.diagnostic(`run: ${run?.status ?? run}`);
-      const branch = detail.locator(".run-thread");
+      const branch = detail.locator(".run-actions");
       const drawn = (await branch.count()) > 0 ? await branch.first().innerHTML() : "(none)";
       t.diagnostic(`branch section: ${drawn}`);
       throw error;
     });
   await explained(detail.getByRole("button", { name: "Apply", disabled: false }).click());
-  await explained(detail.locator(".run-thread-state").filter({ hasText: "Applied" }).waitFor());
+  await explained(detail.locator(".run-thread-line").filter({ hasText: "Applied" }).waitFor());
   const thread = await api("api/thread?id=R1");
   assert.equal(thread.state, "applied");
 });
@@ -1214,10 +1300,11 @@ test("a run's card marks its worst check, and a Checks row opens the step that r
 
   await card.click();
   const detail = page.locator("#run-detail");
+  await showTab(detail, "Checks");
   const row = detail.locator(".run-check").filter({ hasText: "cargo clippy" });
   await row.filter({ hasText: "failed · the author says passed" }).waitFor();
   const unseen = detail.locator(".run-check").filter({ hasText: "cargo doc" });
-  assert.match(await unseen.textContent(), /not seen in the log/);
+  assert.match(await unseen.textContent(), /not found in the log/);
   await row.click();
   await detail.getByText("Step 2 of 2").waitFor();
 });
@@ -1231,6 +1318,7 @@ test("a step opened while its run goes on counts the steps the run gains", async
   await page.locator("#run .run-card.needs").waitFor();
   await page.locator("#run .run-entry").click();
   const detail = page.locator("#run-detail");
+  await showTab(detail, "Steps");
   await detail.locator(".run-card.step").filter({ hasText: "src/a.rs" }).first().click();
   await detail.getByText("Step 1 of 1").waitFor();
 
@@ -1452,6 +1540,7 @@ test("OpenCode's logo shows wherever the page names it, and a custom agent has n
   }
   await api("api/run/review", { method: "POST", body: JSON.stringify({ of: "R1" }) });
   await card.click();
+  await showTab(page.locator("#run-detail"), "Review");
   const stage = page.locator("#run-detail .run-card").filter({ hasText: "R2" });
   await stage
     .filter({ hasText: "OpenCode · proposes" })
@@ -1674,6 +1763,7 @@ test("a run's dialog shows what the team recorded about its notes and changes", 
   await page.locator("#tab-run").click();
   await page.locator("#run .run-entry").click();
   const detail = page.locator("#run-detail");
+  await showTab(detail, "Context");
   // Pending first, then the cards, the guess under "Possibly related".
   const section = detail.locator(".note-dialog-section").filter({ hasText: /^Memory/ });
   await section.locator(".memory-card").first().waitFor();
@@ -1733,6 +1823,7 @@ test("a finding shows the team memory it names, on its card and in the changes v
   await page.locator("#tab-run").click();
   await page.locator("#run .run-entry").click();
   const detail = page.locator("#run-detail");
+  await showTab(detail, "Review");
   const cited = detail.locator('.run-card-group [data-memory="mem_01A"]');
   // The summary comes once the page read the memory.
   await cited.filter({ hasText: /^mem_01A · a\.rs parses lazily$/ }).waitFor();
@@ -3661,6 +3752,7 @@ test("Change map waits for an Architecture, marks what the run touched at its fo
   await page.locator("#run .run-entry").click();
   const detail = page.locator("#run-detail");
   // The report's check is listed once the run ended with its report.
+  await showTab(detail, "Checks");
   await detail.locator(".run-check code", { hasText: /^cargo test$/ }).waitFor();
   await detail.locator(".run-detail-changes").waitFor();
   assert.equal(await detail.locator(".run-detail-change-map").count(), 0, "no analysis, none");
@@ -3797,6 +3889,7 @@ test("a hunk a change map node opened stays whole when the changes are drawn aga
   await page.locator("#tab-run").click();
   await page.locator("#run .run-entry").click();
   const detail = page.locator("#run-detail");
+  await showTab(detail, "Checks");
   await detail.locator(".run-check code", { hasText: /^cargo test$/ }).waitFor();
   await writeAnalysis(api, CHANGE_ANALYSIS);
   await page.evaluate(() => dispatchEvent(new Event("focus")));
@@ -4016,6 +4109,7 @@ test("voice commands: 'next' moves the walkthrough and 'send' twice sends", asyn
   // Open the run's Changes walkthrough, then say "next" to move from step 1 to step 2.
   await page.locator("#run .run-entry").first().click();
   const detail = page.locator("#run-detail");
+  await showTab(detail, "Checks");
   await detail.locator(".run-check").filter({ hasText: "cargo test" }).waitFor();
   await detail.getByRole("button", { name: "Changes" }).click();
   const current = page.locator(

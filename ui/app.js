@@ -196,6 +196,15 @@ const code = codeView({
   },
 });
 
+// The settings' reviewer slots and the enabled agents, for the picker of a review's reviewers
+// in a run's dialog and the Runs view.
+function reviewerChoices() {
+  return {
+    reviewers: state.settings?.reviewers ?? [],
+    enabled: state.settings?.enabledAgents ?? [],
+  };
+}
+
 const runs = runPanel({
   panelEl: $("run"),
   headerEl: $("run-header"),
@@ -213,6 +222,7 @@ const runs = runPanel({
   openNote: (id) => noteDetail.open(id),
   openFile: (path) => code.openFile(path),
   reviewers: () => (state.settings?.reviewers ?? []).map((slot) => formatSlot(slot)),
+  reviewerChoices,
   openMemory: (id) => memoryDetail.open(id),
   showChanges: (from, to) => showChangesAt(from, to, null),
   changeMapState: () => map.changeMapState(),
@@ -586,6 +596,7 @@ const runsMain = runsView({
     return openAtLine(path, line);
   },
   reviewers: () => (state.settings?.reviewers ?? []).map((slot) => formatSlot(slot)),
+  reviewerChoices,
   showChanges: (from, to) => {
     hideRuns();
     showChangesAt(from, to, null);

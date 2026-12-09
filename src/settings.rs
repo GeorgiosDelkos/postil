@@ -345,6 +345,22 @@ impl Settings {
             .collect()
     }
 
+    /// `slots`, in order, each with its command: reviewers the engineer picked for one review.
+    ///
+    /// # Errors
+    ///
+    /// As [`Settings::choice`]: a slot names an agent that is not enabled. Also
+    /// [`Error::BadRequest`] for a model id the settings would refuse to save (`check_model`).
+    pub(crate) fn slot_choices(&self, slots: &[AgentSlot]) -> Result<Vec<AgentChoice>> {
+        slots
+            .iter()
+            .map(|slot| {
+                check_model(slot).map_err(Error::BadRequest)?;
+                self.choice(&slot.name, slot.model.clone())
+            })
+            .collect()
+    }
+
     /// Whether `tier` has at least one configured `(Agent, Model)` entry.
     pub(crate) fn has_tier(&self, tier: CapabilityTier) -> bool {
         !self.tier_slots(tier).is_empty()

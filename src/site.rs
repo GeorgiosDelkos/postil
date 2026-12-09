@@ -39,7 +39,7 @@ use crate::run::pipeline::{
     ApproveGateRequest, ReviseGateRequest, StartPipelineRequest, SubmitPrReviewRequest,
 };
 use crate::run::{Ending, Notify, Runner, StartedUpdate};
-use crate::settings::{self, CustomAgent, RawSettings, Settings, TeamMemory};
+use crate::settings::{self, AgentSlot, CustomAgent, RawSettings, Settings, TeamMemory};
 use crate::usage::{
     ledger::{self, AgentActivity, Range, Scope, Totals},
     now_secs,
@@ -707,6 +707,10 @@ struct CancelRun {
 struct ReviewRun {
     /// The run to review, `R3`.
     of: String,
+    /// The reviewers for this review, in order, each an enabled agent and its model: the
+    /// engineer's pick in the run's dialog. Missing, the settings' reviewers review.
+    #[serde(default)]
+    reviewers: Option<Vec<AgentSlot>>,
 }
 
 /// The body of `PATCH /api/notes?id=N1`.
@@ -3560,13 +3564,19 @@ impl Site {
         Ok(b"{}".to_vec())
     }
 
-    /// The reply to `POST /api/run/review`: starts the settings' reviewers on the run, in
-    /// order, and answers `{}`.
+    /// The reply to `POST /api/run/review`: starts the reviewers the body picks on the run, or
+    /// the settings' when it picks none, in order, and answers `{}`.
     fn review_run(&self, body: &[u8]) -> Result<Vec<u8>> {
         let review: ReviewRun = parse_body(body, Error::BadRequest)?;
         // Loaded once, so every reviewer is checked against the same revision of the file.
         let settings = self.current_settings();
-        let reviewers = settings.reviewer_choices()?;
+        let reviewers = match &review.reviewers {
+            Some(slots) if slots.is_empty() => {
+                return Err(Error::BadRequest("pick at least one reviewer".to_owned()));
+            }
+            Some(slots) => settings.slot_choices(slots)?,
+            None => settings.reviewer_choices()?,
+        };
         self.runner()?
             .review(&review.of, reviewers, settings.team_memory())?;
         Ok(b"{}".to_vec())

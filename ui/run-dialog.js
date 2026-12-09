@@ -3,7 +3,15 @@
 // its review's findings. ui/run.js has the rules. A run's follow-ups are part of its dialog,
 // which ends with the box that sends the next one.
 
-import { diffView, fillMarkdown, reviewSection, summaryBox } from "./dialog-parts.js";
+import {
+  diffView,
+  fillMarkdown,
+  keepPick,
+  reviewButton,
+  reviewPicker,
+  summaryBox,
+  tabBar,
+} from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
 import {
   actOnSecondClick,
@@ -20,6 +28,7 @@ import { shortPlace } from "./note-place.js";
 import { findingMemories, findingMemoryLink, runMemory } from "./memory-tab.js";
 import { keptQuestion } from "./question-form.js";
 import { MAX_LIVE } from "./run-store.js";
+import { reviewCandidates } from "./settings.js";
 import {
   CHECK_WORDS,
   elapsed,
@@ -55,6 +64,8 @@ const citedIds = (review) => [
 // `store` holds the runs (run-store.js); `detailEl` is the `<dialog>`. `noteOf(id)` gives a
 // note by id, or null once it is deleted; `openNote(id)` opens its detail; `openFile(path)`
 // shows a file in the code pane; `reviewers()` names the settings' reviewers, in order;
+// `reviewerChoices()` gives `{ reviewers, enabled }`, the settings' reviewer slots and the
+// enabled agents' names, for the picker of a review's reviewers;
 // `showChanges(from, to)` shows what runs `from` to `to` changed in the code pane;
 // `openMemory(id)` opens a team memory's dialog; `changeMapState()` says whether the map can
 // show what they touched: "none" with no analysis, "no-architecture" when it has no
@@ -66,6 +77,7 @@ export function runDialog({
   openNote,
   openFile,
   reviewers,
+  reviewerChoices,
   showChanges,
   openMemory,
   changeMapState,
@@ -85,6 +97,10 @@ export function runDialog({
   // What the dialog writes in place while the stamp it was drawn from holds: the text the
   // agent streams, and the time. Each writes what is now known of its run.
   let streamed = [];
+  // The tab a run's dialog shows, kept while it shows the same thread, and the reviewers
+  // picked for its next review: `{ root, open, picked }`, `picked` a Set of candidate keys.
+  const tab = { root: null, key: "conversation" };
+  const pick = { root: null, open: false, picked: new Set() };
   // The thread's Memory section: drawn again when its recall comes in. So are the memories the
   // review's findings name, once each summary is read.
   const memory = runMemory({ openMemory, onSettled: () => drawDetail() });
@@ -97,6 +113,8 @@ export function runDialog({
     asking = null;
     following = null;
     streamed = [];
+    tab.root = null;
+    pick.root = null;
   });
   // Escape and the close button keep a follow-up being written, as quitting does: the box
   // says why, and Clear or Send lets the dialog go.
@@ -168,7 +186,20 @@ export function runDialog({
       const review = root.review ? null : reviewOf(root.id, store.knownViews());
       // A reviewer's run belongs to the thread of the run it reviews, shown there.
       const record = root.review ? null : store.thread(root.id);
-      const shown = [notes, reviewKey(review), reviewers(), record ?? null];
+      // Another thread opens on its Conversation.
+      if (tab.root !== root.id) {
+        tab.root = root.id;
+        tab.key = "conversation";
+      }
+      const shown = [
+        notes,
+        reviewKey(review),
+        reviewers(),
+        reviewerChoices(),
+        record ?? null,
+        tab.key,
+        pick.root === root.id ? [pick.open, [...pick.picked]] : null,
+      ];
       const live = root.review ? (isLive(root) ? root : undefined) : liveOf(root.id);
       const liveKey = `${live?.id}:${live?.status}`;
       const memoryKey = memory.key((thread.at(-1) ?? root).id);
@@ -279,13 +310,14 @@ export function runDialog({
     return { id, where: shortPlace(note), ...noteStatus(note, view) };
   }
 
-  // The run whole: its question if it asks one, then its summary, its branch and its review,
-  // its plan and notes, and each turn in `thread` (the run first) as its outcome then its
-  // steps; then the box for the next follow-up.
-  // `record` is the thread's branch and state (`store.thread`).
+  // The run whole, laid out as a pull request's page on GitHub: its question if it asks one,
+  // then what an engineer reads and does first, in that order (owner, 2026-12-09): how the
+  // thread stands (the summary), the box to ask for more, and one bar of what can be done
+  // with its work; then tabs for what came of each turn, its review, its steps, its checks,
+  // and what it was given. `record` is the thread's branch and state (`store.thread`).
   function runDetail(view, steps, notes, review, thread, record) {
     const latest = thread.at(-1) ?? view;
-    const body = el("div", "note-dialog-body");
+    const body = el("div", "note-dialog-body run-detail-body");
     // A reviewer's run says which run it reviews, and leads back to it.
     if (view.review) {
       const { of, reviewer, reviewers: count } = view.review;
@@ -300,78 +332,30 @@ export function runDialog({
       nav.append(back, el("span", "", `Reviewer ${reviewer} of ${count} of ${of}: ${role}`));
       body.append(nav);
     }
-    const { plan } = foldRun(view.entries);
 
     // The thread's question, from whichever of its runs is under way: the latest.
     asking = keptQuestion(asking, latest, store.answerQuestion);
     if (asking) body.append(asking.form);
 
-    // How the thread stands and what came of it, first, as a pull request's page leads with its
-    // checks: then where its work is, and its review, before the plan and every step.
     const summary = summaryBox(runSummary(latest, view.review ? null : review));
     if (latest.problem) summary.append(el("div", "run-notice", latest.problem));
     body.append(summary);
-    const branch = threadPart(view, record, latest);
-    if (branch) body.append(branch);
-    // A thread that only reads changed nothing to review (src/run.rs, `Runner::review`).
-    if (!view.review && !readsOnly(view, record)) body.append(reviewPart(view, review));
-
-    if (plan?.length) {
-      const progress = planProgress(view);
-      const rows = el("div", "run-plan-rows");
-      for (const step of plan) {
-        const row = el("div", `plan-step ${step.status}`);
-        const mark = el(
-          "span",
-          "plan-mark",
-          { completed: "✓", in_progress: "●" }[step.status] ?? "○",
-        );
-        mark.setAttribute("aria-hidden", "true");
-        row.append(mark, el("span", "", step.content));
-        rows.append(row);
-      }
-      body.append(section(`Plan · ${progress.done} of ${progress.total}`, rows));
-    }
-
-    const noteCards = el("div", "run-cards");
-    for (const card of notes) {
-      const button = el("button", `run-card ${card.kind}`);
-      button.type = "button";
-      button.append(
-        statusIcon(card.kind),
-        el("span", `run-card-text run-note-status tone-${card.tone}`, card.label),
-        el("span", "run-note-where", card.where),
-        el("span", "note-id", card.id),
-      );
-      button.disabled = card.label === "Deleted";
-      button.addEventListener("click", () => {
-        if (holdDraft("leaving it")) return;
-        detailEl.close();
-        openNote(card.id);
-      });
-      noteCards.append(button);
-    }
-    // An analysis carries no notes: its diagrams name it (src/run.rs, `Runner::analyze`).
-    if (!view.analysis) {
-      body.append(section(notes.length === 1 ? "Note" : `Notes · ${notes.length}`, noteCards));
-    }
-    // What the team recorded about the thread's prompt and changed paths; left out when
-    // hippius-mem cannot run here.
-    const remembered = memory.view(latest.id);
-    if (remembered) {
-      const cards = el("div", "run-cards");
-      cards.append(...remembered);
-      body.append(section("Memory", cards));
-    }
-
-    // Each turn as its outcome, then the steps that led to it.
-    body.append(
-      ...outcomeParts(view, latest),
-      ...(steps.length ? [stepsSection(view, steps)] : []),
-    );
-    for (const turn of thread.slice(1)) body.append(...followUpPart(turn, latest));
     // An analysis takes no follow-up (`POST api/run/follow` refuses one): analyze again.
     if (!view.review && !view.analysis) body.append(followUpBox(view, latest));
+    body.append(...actionBar(view, latest, record, review));
+
+    const tabs = detailTabs(view, thread, notes, review, latest);
+    if (!tabs.some((each) => each.key === tab.key)) tab.key = "conversation";
+    const panel = el("div", "detail-tab-panel");
+    panel.setAttribute("role", "tabpanel");
+    panel.append(...tabs.find((each) => each.key === tab.key).draw());
+    body.append(
+      tabBar(tabs, tab.key, (key) => {
+        tab.key = key;
+        drawDetail();
+      }),
+      panel,
+    );
 
     const started = new Date(view.startedAt * 1000).toLocaleTimeString([], {
       hour: "2-digit",
@@ -398,6 +382,164 @@ export function runDialog({
       button.addEventListener("click", () => store.stop(live.id));
       actions.push(button);
     }
+    const head = detailHeader(statusIcon(iconKind(latest)), title, status(), actions);
+    const where = head.querySelector(".note-dialog-where");
+    streamed.push(() => {
+      where.textContent = status();
+    });
+    return [head, body];
+  }
+
+  // The dialog's tabs, each `{ key, label, count, draw() }`; a tab with nothing in it is left
+  // out, but Conversation, which always says how the thread went.
+  function detailTabs(view, thread, notes, review, latest) {
+    const tabs = [
+      {
+        key: "conversation",
+        label: "Conversation",
+        draw: () => conversation(thread, latest),
+      },
+    ];
+    // A thread that only reads changed nothing to review (src/run.rs, `Runner::review`).
+    if (review && !view.review) {
+      tabs.push({
+        key: "review",
+        label: "Review",
+        count: review.findings.length,
+        draw: () => reviewPanel(view, review),
+      });
+    }
+    const stepCount = thread.reduce((sum, turn) => sum + stepsOf(turn).length, 0);
+    if (stepCount) {
+      tabs.push({
+        key: "steps",
+        label: "Steps",
+        count: stepCount,
+        draw: () =>
+          thread.flatMap((turn) => {
+            const steps = stepsOf(turn);
+            if (!steps.length) return [];
+            return [stepsSection(turn, steps, thread.length > 1)];
+          }),
+      });
+    }
+    const checks = thread
+      .map((turn) => checksSection(turn, thread.length > 1))
+      .filter((part) => part !== null);
+    if (checks.length) {
+      tabs.push({ key: "checks", label: "Checks", draw: () => checks });
+    }
+    const context = contextParts(view, notes, latest);
+    if (context.length) {
+      tabs.push({ key: "context", label: "Context", count: notes.length, draw: () => context });
+    }
+    return tabs;
+  }
+
+  // Each turn of the thread, the latest first, beneath the box that asks for the next: what
+  // the engineer asked, what the agent replied, and why anything is missing.
+  function conversation(thread, latest) {
+    const parts = [];
+    for (const turn of [...thread].reverse()) {
+      const part = el("article", "run-turn");
+      if (turn.followUp) {
+        const asked = section(`You · ${turn.id}`, el("div", "follow-up-text", turn.followUp.text));
+        // The prompt holds more than the words when a fresh agent was told the thread first.
+        if (freshAgent(turn)) {
+          asked.append(
+            el(
+              "div",
+              "note-dialog-said muted",
+              `Sent to a new ${turn.agent} with the thread so far: the earlier conversation had ended.`,
+            ),
+          );
+        }
+        part.append(asked);
+      }
+      const reply = replyPart(turn);
+      if (reply) part.append(reply);
+      else if (isLive(turn)) {
+        part.append(
+          section(
+            `${turn.agent} · ${turn.id}`,
+            el("div", "muted", "Working: Steps shows what it does."),
+          ),
+        );
+      }
+      const report = reportNotice(turn);
+      if (report) part.append(el("div", "run-notice", report));
+      if (turn.memoryNotice) part.append(el("div", "run-notice", turn.memoryNotice));
+      // The latest turn's problem is in the summary above already.
+      if (turn.problem && turn !== latest) part.append(el("div", "run-notice", turn.problem));
+      if (part.childElementCount) parts.push(part);
+    }
+    if (!parts.length) parts.push(el("p", "muted", "No reply yet."));
+    return parts;
+  }
+
+  // What the thread was given and recalled: its plan, the notes sent, and what the team
+  // remembered about it. Empty ones are left out.
+  function contextParts(view, notes, latest) {
+    const parts = [];
+    const { plan } = foldRun(view.entries);
+    if (plan?.length) {
+      const progress = planProgress(view);
+      const rows = el("div", "run-plan-rows");
+      for (const step of plan) {
+        const row = el("div", `plan-step ${step.status}`);
+        const mark = el(
+          "span",
+          "plan-mark",
+          { completed: "✓", in_progress: "●" }[step.status] ?? "○",
+        );
+        mark.setAttribute("aria-hidden", "true");
+        row.append(mark, el("span", "", step.content));
+        rows.append(row);
+      }
+      parts.push(section(`Plan · ${progress.done} of ${progress.total}`, rows));
+    }
+    // An analysis carries no notes: its diagrams name it (src/run.rs, `Runner::analyze`).
+    if (notes.length && !view.analysis) {
+      const noteCards = el("div", "run-cards");
+      for (const card of notes) {
+        const button = el("button", `run-card ${card.kind}`);
+        button.type = "button";
+        button.append(
+          statusIcon(card.kind),
+          el("span", `run-card-text run-note-status tone-${card.tone}`, card.label),
+          el("span", "run-note-where", card.where),
+          el("span", "note-id", card.id),
+        );
+        button.disabled = card.label === "Deleted";
+        button.addEventListener("click", () => {
+          if (holdDraft("leaving it")) return;
+          detailEl.close();
+          openNote(card.id);
+        });
+        noteCards.append(button);
+      }
+      parts.push(section(notes.length === 1 ? "Note" : `Notes · ${notes.length}`, noteCards));
+    }
+    // What the team recorded about the thread's prompt and changed paths; left out when
+    // hippius-mem cannot run here.
+    const remembered = memory.view(latest.id);
+    if (remembered) {
+      const cards = el("div", "run-cards");
+      cards.append(...remembered);
+      parts.push(section("Memory", cards));
+    }
+    return parts;
+  }
+
+  // One bar of what can be done with the thread's work, read-only actions at the start and
+  // the ones that decide at the end, Apply last (docs/design.md, "Ending a thread"); under
+  // it, the picker of reviewers when it is open, and a line that says where the work is and
+  // what Apply and the pull request do with it.
+  function actionBar(view, latest, record, review) {
+    const bar = el("div", "run-actions");
+    const start = el("span", "run-actions-group");
+    const end = el("span", "run-actions-group run-actions-end");
+    const parts = [bar];
     // A run logged before snapshots has no changes view.
     if (view.entries.some((entry) => entry.kind === "snapshot")) {
       const button = el("button", "button run-detail-changes", "Changes");
@@ -411,16 +553,149 @@ export function runDialog({
         detailEl.close();
         showChanges(view.id, latest.id);
       });
-      actions.push(button);
+      start.append(button);
       const map = changeMapButton(view, latest);
-      if (map) actions.push(map);
+      if (map) start.append(map);
     }
-    const head = detailHeader(statusIcon(iconKind(latest)), title, status(), actions);
-    const where = head.querySelector(".note-dialog-where");
-    streamed.push(() => {
-      where.textContent = status();
+    const reads = readsOnly(view, record);
+    // A thread that only reads changed nothing to review (src/run.rs, `Runner::review`).
+    if (!view.review && !reads && !view.analysis) {
+      const choices = reviewerChoices();
+      const candidates = reviewCandidates(choices.reviewers, choices.enabled);
+      keepPick(pick, view.id, candidates, choices);
+      const options = { candidates, pick, redraw: () => drawDetail() };
+      end.append(
+        reviewButton({
+          ...options,
+          reviewed: Boolean(review),
+          busy: busyThread(view.id) !== "" || isLive(view),
+          // Drawn again once it is asked, failed or not: the button disabled itself on click.
+          start: (slots) => store.startReview(view.id, slots).finally(() => drawDetail()),
+        }),
+      );
+      if (pick.open) parts.push(reviewPicker(options));
+    }
+    const line = record ? threadLine(view, record, latest, end) : null;
+    if (line) parts.push(line);
+    bar.append(start, end);
+    return bar.textContent || line ? parts : [];
+  }
+
+  // What the thread's work is and where (docs/design.md, "Ending a thread"), and the buttons
+  // that end it, added to `end`: Open pull request (or the pull request's link), Discard, and
+  // Apply. Apply writes the changes into the working tree, uncommitted; Discard, on a second
+  // click, drops them. Either frees the thread's worktree. An evicted thread, whose worktree
+  // was freed for disk space, ends the same way from its branch.
+  function threadLine(root, record, latest, end) {
+    const line = el("div", "run-thread-line");
+    const branch = () => el("code", "run-thread-branch", record.branch);
+    if (readsOnly(root, record)) {
+      if (record.state !== "open" && record.state !== "evicted") {
+        line.append("Ended.");
+        return line;
+      }
+      end.append(discardButton(root, isLive(store.byId(latest.id) ?? latest)));
+      line.append("It only reads: it changed no file. Discard ends it and frees its worktree.");
+      return line;
+    }
+    if (record.state === "applied") {
+      line.append("Applied to your working tree, uncommitted, from ", branch(), ".");
+      return line;
+    }
+    if (record.state === "discarded") {
+      line.append("Discarded.");
+      return line;
+    }
+    // Opening its pull request holds the thread, as a run does: the server refuses an ending.
+    const work = record.pullRequestWork;
+    const busy = isLive(store.byId(latest.id) ?? latest) || work?.kind === "opening";
+    const pull = record.pullRequest;
+    const apply = el("button", "button primary", "Apply");
+    apply.type = "button";
+    apply.title = "Write the thread's changes into your working tree, uncommitted";
+    apply.disabled = busy;
+    // Both wait for the answer, so neither asks again, nor the other, while one is asked.
+    const discard = discardButton(root, busy, [apply]);
+    apply.addEventListener("click", () => endWith(root, "apply", [apply, discard]));
+    end.append(pullRequestButton(root, record, busy), discard, apply);
+
+    line.append("Its work is on ", branch(), ", in a worktree of its own. ");
+    if (pull?.state === "open") {
+      line.append("Its pull request is open on GitHub. Apply brings the changes into your tree.");
+    } else if (pull) {
+      const how = pull.state === "merged" ? "Merged" : "Closed";
+      line.append(`${how} on GitHub: Discard ends the thread and frees its worktree.`);
+    } else {
+      line.append(
+        "Apply writes it into your working tree, uncommitted; Open pull request pushes it and opens a draft.",
+      );
+    }
+    const notes = [];
+    if (record.state === "evicted") {
+      notes.push("Its worktree was freed to keep disk space; a follow-up makes it again.");
+    } else if (record.skipped?.length) {
+      notes.push(`Not given to the worktree: ${record.skipped.join("; ")}`);
+    }
+    if (work?.kind === "opening") notes.push("Pushing the branch and opening the pull request…");
+    if (work?.kind === "failed") notes.push(work.error);
+    for (const note of notes) line.append(el("div", "muted", note));
+    return line;
+  }
+
+  // Open pull request, which pushes the thread's branch and opens a draft with `gh`; that goes
+  // on after the click (`pullRequestWork`), and the store reads the thread again until it is
+  // done. Once there is one, a link to it with its number and state.
+  function pullRequestButton(root, record, busy) {
+    const pull = record.pullRequest;
+    if (pull) {
+      const number = pull.url.match(/\/pull\/(\d+)/)?.[1];
+      const link = el("a", "button run-thread-link", number ? `PR #${number}` : "Pull request");
+      link.href = webUrl(pull.url);
+      link.title = `${pull.url} (${pull.state})`;
+      link.append(el("span", `run-thread-state pr-${pull.state}`, pull.state));
+      return link;
+    }
+    const open = el("button", "button", "Open pull request");
+    open.type = "button";
+    open.title = record.base
+      ? `Push ${record.branch} and open a draft pull request into ${record.base}`
+      : "The thread started from a detached HEAD: it has no branch to merge into";
+    open.disabled = busy || !record.base;
+    open.addEventListener("click", () => {
+      open.disabled = true;
+      store.openPullRequest(root.id).then((started) => {
+        if (!started) open.disabled = false;
+      });
     });
-    return [head, body];
+    return open;
+  }
+
+  // Ends thread `root` with `ending`, `buttons` off until the server answers; back on if the
+  // thread did not end.
+  function endWith(root, ending, buttons) {
+    for (const button of buttons) button.disabled = true;
+    store.endThread(root.id, ending).then((ended) => {
+      for (const button of buttons) button.disabled = ended;
+    });
+  }
+
+  // Discard, on a second click: ends the thread and frees its worktree. `others` are off with
+  // it while the ending is asked.
+  function discardButton(root, busy, others = []) {
+    const discard = el("button", "button", "Discard");
+    discard.type = "button";
+    discard.title = "Drop the thread's changes and free its worktree";
+    discard.disabled = busy;
+    actOnSecondClick(discard, {
+      arm: () => {
+        discard.textContent = "Click again to discard";
+      },
+      disarm: () => {
+        discard.textContent = "Discard";
+      },
+      act: () => endWith(root, "discard", [discard, ...others]),
+    });
+    return discard;
   }
 
   // Change map, beside Changes: what runs `view` to `latest` touched on the map's Architecture
@@ -448,139 +723,6 @@ export function runDialog({
     return button;
   }
 
-  // The thread's branch, and what ends the thread (docs/design.md, "Ending a thread"): Apply
-  // writes its changes into the working tree, uncommitted; Discard, on a second click, drops
-  // them. Either frees its worktree. An evicted thread, whose worktree was freed for disk
-  // space, ends the same way from its branch. Null for a run from before threads had
-  // worktrees, and while the record is read.
-  function threadPart(root, record, latest) {
-    if (!record) return null;
-    if (readsOnly(root, record)) return readThreadPart(root, record, latest);
-    const line = el("div", "run-thread");
-    line.append(el("code", "run-thread-branch", record.branch));
-    if (record.state === "applied" || record.state === "discarded") {
-      const ended = record.state === "applied" ? "Applied to your working tree" : "Discarded";
-      line.append(el("span", "run-thread-state", ended));
-      return section("Branch", line);
-    }
-    // Opening its pull request holds the thread, as a run does: the server refuses an ending.
-    const busy =
-      isLive(store.byId(latest.id) ?? latest) || record.pullRequestWork?.kind === "opening";
-    const apply = el("button", "button primary", "Apply");
-    apply.type = "button";
-    apply.title = "Write the thread's changes into your working tree, uncommitted";
-    const discard = el("button", "button", "Discard");
-    discard.type = "button";
-    discard.title = "Drop the thread's changes and free its worktree";
-    // Both wait for the answer, so a second click does not ask again.
-    const end = (ending) => {
-      apply.disabled = true;
-      discard.disabled = true;
-      store.endThread(root.id, ending).then((ended) => {
-        if (ended) return;
-        apply.disabled = false;
-        discard.disabled = false;
-      });
-    };
-    apply.addEventListener("click", () => end("apply"));
-    actOnSecondClick(discard, {
-      arm: () => {
-        discard.textContent = "Click again to discard";
-      },
-      disarm: () => {
-        discard.textContent = "Discard";
-      },
-      act: () => end("discard"),
-    });
-    apply.disabled = busy;
-    discard.disabled = busy;
-    const actions = el("span", "run-thread-actions");
-    actions.append(discard, apply);
-    line.append(actions);
-    const part = section("Branch", line);
-    if (record.state === "evicted") {
-      const freed =
-        "Its worktree was freed to keep disk space; a follow-up makes it again from the branch";
-      part.append(el("div", "note-dialog-said muted", freed));
-    } else if (record.skipped?.length) {
-      const skipped = `Not given to the worktree: ${record.skipped.join("; ")}`;
-      part.append(el("div", "note-dialog-said muted", skipped));
-    }
-    part.append(pullRequestPart(root, record, busy));
-    return part;
-  }
-
-  // The thread of an ask, which only reads (src/thread.rs, `Mode::Read`): nothing to apply,
-  // no branch worth showing and no pull request. Discard, on a second click, ends it and frees
-  // its worktree, as resolving its ask does.
-  function readThreadPart(root, record, latest) {
-    const line = el("div", "run-thread");
-    if (record.state === "open" || record.state === "evicted") {
-      const discard = el("button", "button", "Discard");
-      discard.type = "button";
-      discard.title = "End the thread and free its worktree";
-      discard.disabled = isLive(store.byId(latest.id) ?? latest);
-      actOnSecondClick(discard, {
-        arm: () => {
-          discard.textContent = "Click again to discard";
-        },
-        disarm: () => {
-          discard.textContent = "Discard";
-        },
-        act: () => {
-          discard.disabled = true;
-          store.endThread(root.id, "discard").then((ended) => {
-            discard.disabled = ended;
-          });
-        },
-      });
-      line.append(el("span", "run-thread-state", "Read-only: it changes no file"), discard);
-    } else {
-      line.append(el("span", "run-thread-state", "Ended"));
-    }
-    return section("Thread", line);
-  }
-
-  // The thread's pull request (docs/design.md, "Ending a thread"): a link to it with its
-  // state, or Open pull request, which pushes the branch and opens a draft with `gh`. That
-  // goes on after the click (`pullRequestWork`); the store reads the thread again until it is
-  // done. Merged or closed on GitHub, the thread is ended here with Discard: the changes
-  // reach the working tree through the base branch, not through Apply.
-  function pullRequestPart(root, record, busy) {
-    const line = el("div", "run-thread-pull");
-    const work = record.pullRequestWork;
-    const pull = record.pullRequest;
-    if (pull) {
-      const link = el("a", "run-thread-link", "Pull request");
-      link.href = webUrl(pull.url);
-      link.title = pull.url;
-      line.append(link, el("span", "run-thread-state", pull.state));
-      if (pull.state !== "open") {
-        const done = `${pull.state === "merged" ? "Merged" : "Closed"} on GitHub: Discard ends the thread and frees its worktree`;
-        line.append(el("div", "note-dialog-said muted", done));
-      }
-    } else {
-      const open = el("button", "button", "Open pull request");
-      open.type = "button";
-      open.title = record.base
-        ? `Push ${record.branch} and open a draft pull request into ${record.base}`
-        : "The thread started from a detached HEAD: it has no branch to merge into";
-      open.disabled = busy || !record.base || work?.kind === "opening";
-      open.addEventListener("click", () => {
-        open.disabled = true;
-        store.openPullRequest(root.id).then((started) => {
-          if (!started) open.disabled = false;
-        });
-      });
-      line.append(open);
-      if (work?.kind === "opening") {
-        line.append(el("span", "muted", "Pushing the branch and opening the pull request…"));
-      }
-    }
-    if (work?.kind === "failed") line.append(el("div", "note-dialog-said muted", work.error));
-    return line;
-  }
-
   // A run's reply, or null before it writes one: its text is written in place as it streams
   // (`streamed`), and only the reply's own nodes change.
   function replyPart(turn) {
@@ -602,55 +744,21 @@ export function runDialog({
     return section(isLive(turn) ? `${turn.agent} is writing` : `${turn.agent}'s reply`, view);
   }
 
-  // What a turn came to: the checks it ran, the agent's reply, and why anything is missing.
-  // The problem of `latest`, the thread's last turn, is in the summary above already.
-  function outcomeParts(turn, latest) {
-    const parts = [];
-    const checks = checksSection(turn);
-    if (checks) parts.push(checks);
-    const reply = replyPart(turn);
-    if (reply) parts.push(reply);
-    const report = reportNotice(turn);
-    if (report) parts.push(el("div", "run-notice", report));
-    if (turn.memoryNotice) parts.push(el("div", "run-notice", turn.memoryNotice));
-    if (turn.problem && turn !== latest) parts.push(el("div", "run-notice", turn.problem));
-    return parts;
-  }
-
-  // One follow-up in its thread's dialog: what the engineer asked, what it came to, and the
-  // steps that led there.
-  function followUpPart(turn, latest) {
-    const parts = [];
-    const asked = section(`You · ${turn.id}`, el("div", "follow-up-text", turn.followUp.text));
-    // The prompt holds more than the words when a fresh agent was told the thread first.
-    if (freshAgent(turn)) {
-      asked.append(
-        el(
-          "div",
-          "note-dialog-said muted",
-          `Sent to a new ${turn.agent} with the thread so far: the earlier conversation had ended.`,
-        ),
-      );
-    }
-    parts.push(asked, ...outcomeParts(turn, latest));
-    const steps = stepsOf(turn);
-    if (steps.length) parts.push(stepsSection(turn, steps));
-    return parts;
-  }
-
   // A turn's Checks (docs/review-assist.md, "Evidence on the run"): each check its report
   // claims, with what the log shows, then every other command it ran, each row opening the
   // step that ran it. Each turn has its own (owner, 2026-11-25). Null for a turn that logged
   // neither a report nor a command, as every run did before reports.
-  function checksSection(turn) {
+  // `labelled`: the section names its turn, as one of several.
+  function checksSection(turn, labelled = false) {
     const report = reportOf(turn);
     const rows = evidence(report?.report ?? null, foldRun(turn.entries).items);
+    const of = labelled ? ` · ${turn.id}` : "";
     if (!report && rows.length === 0) return null;
-    if (rows.length === 0) return section("Checks", el("div", "muted", "No command was run."));
+    if (rows.length === 0) return section(`Checks${of}`, el("div", "muted", "No command was run."));
     const cards = el("div", "run-cards");
     for (const row of rows) cards.append(checkCard(turn, row));
     const claimed = rows.filter((row) => row.claim !== null).length;
-    return section(claimed ? `Checks · ${claimed}` : "Commands", cards);
+    return section(claimed ? `Checks${of} · ${claimed}` : `Commands${of}`, cards);
   }
 
   // One row of a turn's Checks: the command, and its state as the log has it.
@@ -681,14 +789,15 @@ export function runDialog({
     return button;
   }
 
-  // The cards of `steps`, some of `stepsOf(view)`, each opening its step.
-  function stepsSection(view, steps) {
+  // The cards of `steps`, some of `stepsOf(view)`, each opening its step. `labelled`: the
+  // section names its turn, as one of several.
+  function stepsSection(view, steps, labelled = false) {
     const cards = el("div", "run-cards");
     for (const step of steps) {
       const open = () => openDetail({ kind: "step", id: view.id, key: step.key });
       cards.append(stepCard(view, step, open));
     }
-    return section(`Steps · ${steps.length}`, cards);
+    return section(`Steps${labelled ? ` · ${view.id}` : ""} · ${steps.length}`, cards);
   }
 
   // The box that sends a follow-up to the thread's latest run, `latest`. One node per thread,
@@ -769,7 +878,7 @@ export function runDialog({
       following = { root: root.id, form, update, hasDraft, hold };
     }
     following.update(latest);
-    return section("Follow up", following.form);
+    return following.form;
   }
 
   // When the run dialog holds a follow-up being written, says so beside it, focuses it, and
@@ -783,18 +892,12 @@ export function runDialog({
     return true;
   }
 
-  // The run's review: the Review button, a card per reviewer of the latest review, and a
-  // card per finding with its verdict (docs/design.md, "Reviews").
-  function reviewPart(view, review) {
-    const part = reviewSection(review ? `Review · ${review.findings.length} found` : "Review", {
-      reviewed: Boolean(review),
-      names: reviewers(),
-      busy: busyThread(view.id) !== "" || isLive(view),
-      start: () => store.startReview(view.id),
-      hintClass: "run-detail-text muted",
-    });
-    if (!review) return part;
+  // The thread's latest review, under its tab: a card per reviewer and a card per finding with
+  // its verdict (docs/design.md, "Reviews"). The Review button is in the action bar.
+  function reviewPanel(view, review) {
+    const part = section(`Reviewers · ${review.stages.length}`);
     const cards = el("div", "run-cards");
+    const findingCards = el("div", "run-cards");
     for (const stage of review.stages) {
       const judges = review.reviewers > 1 && stage.review.reviewer === review.reviewers;
       const button = el("button", "run-card");
@@ -810,6 +913,7 @@ export function runDialog({
       button.addEventListener("click", () => openDetail({ kind: "run", id: stage.id }));
       cards.append(button);
     }
+    part.append(cards);
     for (const finding of review.findings) {
       const icon =
         { accepted: "addressed", rejected: "stopped", judging: "working" }[finding.verdict.word] ??
@@ -828,7 +932,7 @@ export function runDialog({
         openDetail({ kind: "finding", id: view.id, finding: finding.id }),
       );
       if (!finding.memory) {
-        cards.append(button);
+        findingCards.append(button);
         continue;
       }
       // The memory's button goes beside the card, not in it: a button in a button gets both
@@ -840,13 +944,20 @@ export function runDialog({
         openMemory,
       );
       group.append(button, memoryLink);
-      cards.append(group);
+      findingCards.append(group);
     }
-    part.append(cards);
-    for (const notice of review.notices) part.append(el("div", "run-notice", notice));
+    // What they found first, then who found it.
+    const found = review.findings.length;
+    const parts = [];
+    if (found) parts.push(section(`Findings · ${found}`, findingCards));
+    else if (!review.stages.some((stage) => isLive(stage))) {
+      parts.push(el("p", "muted", "The reviewers found nothing."));
+    }
+    parts.push(part);
+    for (const notice of review.notices) parts.push(el("div", "run-notice", notice));
     for (const problem of review.problems)
-      part.append(el("div", "run-notice", `A reviewer's findings could not be read: ${problem}`));
-    return part;
+      parts.push(el("div", "run-notice", `A reviewer's findings could not be read: ${problem}`));
+    return parts;
   }
 
   // A finding whole: what the reviewer found and proposed, where, and the judge's verdict.
