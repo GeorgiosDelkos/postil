@@ -3972,6 +3972,16 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
         assert_eq!(marked.items.len(), 2);
         fake.sync(false);
         assert_eq!(lists(), before + 2, "and only once");
+
+        // A full fetch longer ago than `FULL_REFRESH_SECS`: the lists are read again, though
+        // the feed is unchanged, so what it never lists (checks ending) is seen.
+        lock(&fake.hub.inner)
+            .by_path
+            .get_mut(&fake.repo)
+            .unwrap()
+            .last_full_fetch = Some(now_secs() - FULL_REFRESH_SECS);
+        fake.sync(false);
+        assert_eq!(lists(), before + 3, "a full fetch once the last is old");
     }
 
     #[test]
