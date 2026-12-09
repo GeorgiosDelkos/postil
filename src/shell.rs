@@ -230,12 +230,14 @@ fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>>
     #[cfg(target_os = "macos")]
     let _menu = {
         let menu_proxy = event_loop.create_proxy();
-        muda::MenuEvent::set_event_handler(Some(move |event: muda::MenuEvent| {
-            if let Some(command) = crate::menu::Command::from_id(event.id.as_ref()) {
-                // Fails only once the event loop is gone.
-                drop(menu_proxy.send_event(AppEvent::Menu(command)));
-            }
-        }));
+        muda::MenuEvent::set_event_handler(Some(std::sync::Arc::new(
+            move |event: muda::MenuEvent| {
+                if let Some(command) = crate::menu::Command::from_id(event.id.as_ref()) {
+                    // Fails only once the event loop is gone.
+                    drop(menu_proxy.send_event(AppEvent::Menu(command)));
+                }
+            },
+        )));
         crate::menu::install()
     };
 

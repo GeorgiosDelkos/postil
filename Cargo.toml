@@ -98,7 +98,7 @@ objc2-avf-audio = { version = "0.3.2", default-features = false, features = [
 # menu's actions, which takes `unsafe`; the crate denies it outside `src/clone.rs` (clonefile(2),
 # 2026-11-24) and `src/dictation.rs` (Speech and AVFAudio, 2026-11-25). The default feature is GTK
 # for Linux, which the app does not build for yet.
-muda = { version = "0.21.2", default-features = false }
+muda = { version = "0.22.0", default-features = false }
 
 [profile.release]
 # The binary ships to laptops: favor size and start time over build time.
