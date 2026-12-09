@@ -228,8 +228,9 @@ fn discarding_a_plan_gate_stops_the_pipeline_for_good() {
     let id = start(&site, &issue("hard", 32, true));
     wait_for_pipeline(&site, &nudges, &id, "awaitingGate");
 
-    let discard = serde_json::json!({ "pipeline": id }).to_string();
-    let (status, body) = post(&site, LANE_DISCARD, &discard);
+    // Named by its repository, as the Hub sends it: the open project's runner discards it.
+    let named = serde_json::json!({ "pipeline": id, "repo": repo.root }).to_string();
+    let (status, body) = post(&site, LANE_DISCARD, &named);
     assert_eq!(status, StatusCode::OK, "{body}");
     let stopped = pipeline(&site, &id);
     assert_eq!(stopped["status"], "stopped");
@@ -239,6 +240,7 @@ fn discarding_a_plan_gate_stops_the_pipeline_for_good() {
     let (status, body) = post(&site, LANE_APPROVE, &approve);
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     // Its thread went with the gate, so a retry cannot start, and leaves it as it was.
+    let discard = serde_json::json!({ "pipeline": id }).to_string();
     let (status, body) = post(&site, LANE_RETRY, &discard);
     assert_ne!(status, StatusCode::OK, "{body}");
     assert_eq!(pipeline(&site, &id), stopped);
