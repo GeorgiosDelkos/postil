@@ -21,7 +21,7 @@ import {
 } from "./dom.js";
 import { laneLabel } from "./hub.js";
 import { fullPlace } from "./note-place.js";
-import { BIG_STEP, STEP } from "./panes.js";
+import { listDivider, loadListLayout, saveListLayout } from "./panes.js";
 import { parsePatch } from "./patch.js";
 import {
   REVIEWS_PANE_DEFAULTS,
@@ -39,7 +39,14 @@ import {
   shownCommit,
   stepReviewsPane,
 } from "./reviews-overview.js";
-import { isAsk, isResolved, statusLine, statusWord, waitsToSend } from "./run.js";
+import {
+  hasBeforeSnapshot,
+  isAsk,
+  isResolved,
+  statusLine,
+  statusWord,
+  waitsToSend,
+} from "./run.js";
 import {
   agentSaid,
   changedFiles,
@@ -65,32 +72,6 @@ const NOTE_FILTERS = [
   { id: "done", label: "Done" },
   { id: "resolved", label: "Resolved" },
 ];
-
-function loadReviewsLayout() {
-  try {
-    const raw = localStorage.getItem(REVIEWS_LAYOUT_KEY);
-    if (!raw) return { ...REVIEWS_PANE_DEFAULTS };
-    const parsed = JSON.parse(raw);
-    const list = Number(parsed?.list);
-    return { list: Number.isFinite(list) ? list : REVIEWS_PANE_DEFAULTS.list };
-  } catch {
-    return { ...REVIEWS_PANE_DEFAULTS };
-  }
-}
-
-function saveReviewsLayout(layout) {
-  try {
-    localStorage.setItem(REVIEWS_LAYOUT_KEY, JSON.stringify(layout));
-  } catch {
-    // Ignore storage quota / privacy mode errors.
-  }
-}
-
-function hasBeforeSnapshot(run) {
-  return Boolean(
-    run?.entries?.some((entry) => entry.kind === "snapshot" && entry.point === "before"),
-  );
-}
 
 export function reviewsView({
   viewEl,
@@ -125,7 +106,7 @@ export function reviewsView({
     query: "",
     // `{ kind: "note" | "agent" | "pr", id: string } | null`
     selected: null,
-    layout: loadReviewsLayout(),
+    layout: loadListLayout(REVIEWS_LAYOUT_KEY, REVIEWS_PANE_DEFAULTS),
     dom: null,
     listDigest: null,
     detailDigest: null,
@@ -210,66 +191,14 @@ export function reviewsView({
     listPane.append(listHeader, summaryBar, filterBar, listBody);
 
     // Resizable divider
-    const divider = el("div", "hub-divider");
-    divider.setAttribute("role", "separator");
-    divider.setAttribute("aria-orientation", "vertical");
-    divider.setAttribute("aria-label", "Reviews list width");
-    divider.tabIndex = 0;
-    divider.title = "Drag to resize · double-click to reset";
-    divider.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0) return;
-      event.preventDefault();
-      divider.classList.add("active");
-      document.body.classList.add("resizing");
-      const rect = shell.getBoundingClientRect();
-      let dragRaf = 0;
-      let latestX = event.clientX;
-      const onMove = (moveEvent) => {
-        latestX = moveEvent.clientX;
-        if (dragRaf) return;
-        dragRaf = requestAnimationFrame(() => {
-          dragRaf = 0;
-          ui.layout = dragReviewsPane(ui.layout, latestX - rect.left, rect.width);
-          applyLayout(rect.width);
-        });
-      };
-      const onUp = () => {
-        if (dragRaf) {
-          cancelAnimationFrame(dragRaf);
-          dragRaf = 0;
-          ui.layout = dragReviewsPane(ui.layout, latestX - rect.left, rect.width);
-          applyLayout(rect.width);
-        }
-        divider.classList.remove("active");
-        document.body.classList.remove("resizing");
-        saveReviewsLayout(ui.layout);
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-        window.removeEventListener("pointercancel", onUp);
-        window.removeEventListener("blur", onUp);
-      };
-      window.addEventListener("pointermove", onMove);
-      // A drag also ends when the system takes the pointer or the window loses focus
-      // (Cmd-Tab mid-drag), where no pointerup comes: otherwise the listeners and the
-      // "resizing" state would stay, and the divider follow the mouse.
-      window.addEventListener("pointerup", onUp);
-      window.addEventListener("pointercancel", onUp);
-      window.addEventListener("blur", onUp);
-    });
-    divider.addEventListener("dblclick", () => {
-      ui.layout = resetReviewsPane();
-      applyLayout();
-      saveReviewsLayout(ui.layout);
-    });
-    divider.addEventListener("keydown", (event) => {
-      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-      event.preventDefault();
-      const step = event.shiftKey ? BIG_STEP : STEP;
-      const delta = event.key === "ArrowRight" ? step : -step;
-      const rect = shell.getBoundingClientRect();
-      ui.layout = stepReviewsPane(ui.layout, delta, rect.width);
-      applyLayout();
-      saveReviewsLayout(ui.layout);
+    const divider = listDivider({
+      shell,
+      label: "Reviews list width",
+      drag: (x, width) => (ui.layout = dragReviewsPane(ui.layout, x, width)),
+      step: (delta, width) => (ui.layout = stepReviewsPane(ui.layout, delta, width)),
+      reset: () => (ui.layout = resetReviewsPane()),
+      apply: applyLayout,
+      save: () => saveListLayout(REVIEWS_LAYOUT_KEY, ui.layout),
     });
 
     // Right pane: detail inspector

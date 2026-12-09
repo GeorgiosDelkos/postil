@@ -127,3 +127,92 @@ export function reset(layout, defaults, divider) {
   const { key } = DIVIDERS[divider];
   return { ...layout, [key]: defaults[key] };
 }
+
+// A list pane's saved width (the Runs and Reviews views), `{ list }` in localStorage under
+// `key`, or `defaults` when there is none or it cannot be read.
+export function loadListLayout(key, defaults) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return { ...defaults };
+    const list = Number(JSON.parse(raw)?.list);
+    return { list: Number.isFinite(list) ? list : defaults.list };
+  } catch {
+    return { ...defaults };
+  }
+}
+
+export function saveListLayout(key, layout) {
+  try {
+    localStorage.setItem(key, JSON.stringify(layout));
+  } catch {
+    // Storage full or off (private mode): the width lasts until the page reloads.
+  }
+}
+
+// The divider between a list pane and its detail inside `shell`, named `label`. The layout is
+// the caller's: `drag(x, width)` sets it for the pointer `x` px from the shell's left edge,
+// `step(delta, width)` for an arrow key's move, `reset()` for a double-click; `apply(width)`
+// draws it (`width` the shell's, when known) and `save()` keeps it, once a move ends.
+export function listDivider({ shell, label, drag, step, reset, apply, save }) {
+  const divider = document.createElement("div");
+  divider.className = "hub-divider";
+  divider.setAttribute("role", "separator");
+  divider.setAttribute("aria-orientation", "vertical");
+  divider.setAttribute("aria-label", label);
+  divider.tabIndex = 0;
+  divider.title = "Drag to resize · double-click to reset";
+  divider.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    divider.classList.add("active");
+    document.body.classList.add("resizing");
+    const rect = shell.getBoundingClientRect();
+    let dragRaf = 0;
+    let latestX = event.clientX;
+    const onMove = (moveEvent) => {
+      latestX = moveEvent.clientX;
+      if (dragRaf) return;
+      dragRaf = requestAnimationFrame(() => {
+        dragRaf = 0;
+        drag(latestX - rect.left, rect.width);
+        apply(rect.width);
+      });
+    };
+    const onUp = () => {
+      if (dragRaf) {
+        cancelAnimationFrame(dragRaf);
+        dragRaf = 0;
+        drag(latestX - rect.left, rect.width);
+        apply(rect.width);
+      }
+      divider.classList.remove("active");
+      document.body.classList.remove("resizing");
+      save();
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("blur", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    // A drag also ends when the system takes the pointer or the window loses focus
+    // (Cmd-Tab mid-drag), where no pointerup comes: otherwise the listeners and the
+    // "resizing" state would stay, and the divider follow the mouse.
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("blur", onUp);
+  });
+  divider.addEventListener("dblclick", () => {
+    reset();
+    apply();
+    save();
+  });
+  divider.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const by = event.shiftKey ? BIG_STEP : STEP;
+    step(event.key === "ArrowRight" ? by : -by, shell.getBoundingClientRect().width);
+    apply();
+    save();
+  });
+  return divider;
+}

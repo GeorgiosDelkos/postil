@@ -68,6 +68,11 @@ pub(crate) const BUILT_IN: [BuiltIn; 5] = [
     },
 ];
 
+/// The catalog's agent named `name`, exactly as [`BUILT_IN`] spells it.
+pub(crate) fn built_in(name: &str) -> Option<&'static BuiltIn> {
+    BUILT_IN.iter().find(|agent| agent.name == name)
+}
+
 /// The agent a run goes to: its name in the settings, the command that starts it, and the
 /// model its session is set to. A follow-up that goes on with a kept agent takes that agent's
 /// own choice (`run.rs`, `Runner::follow_up`), so the model it runs stays the same.
@@ -395,10 +400,7 @@ pub(crate) fn is_installed(choice: &AgentChoice, search_path: &OsStr) -> bool {
     let Some(starts) = program_of(&choice.command) else {
         return false;
     };
-    let own = BUILT_IN
-        .iter()
-        .find(|agent| agent.name == choice.name)
-        .map(|agent| agent.program);
+    let own = built_in(&choice.name).map(|agent| agent.program);
     own.into_iter()
         .chain([starts])
         .all(|program| find_program(program, search_path).is_some())
@@ -478,13 +480,7 @@ mod tests {
             command: command.to_owned(),
             model: None,
         };
-        let command = |name: &str| {
-            BUILT_IN
-                .iter()
-                .find(|agent| agent.name == name)
-                .unwrap()
-                .command
-        };
+        let command = |name: &str| built_in(name).unwrap().command;
 
         // Both start through npx: Claude's own program is missing, Codex's is there.
         assert!(!is_installed(&choice("Claude", command("Claude")), &path));

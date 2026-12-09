@@ -2,6 +2,8 @@
 //! issue/PR sync, `hippius-mem` recall enrichment, and cached priority/lane triage.
 
 pub(crate) mod events;
+mod pipelines;
+mod triage;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -12,17 +14,19 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 pub(crate) use events::{EventStore, HubEvent, HubEventKind};
+pub(crate) use pipelines::{HubPipelineSummary, attach_pipelines_with_repos};
+use triage::re_score_item;
+pub(crate) use triage::{evaluate_issue, evaluate_pr};
 
 use crate::agents::{self, Scanner};
 use crate::analysis;
 use crate::error::{Error, Result, error_chain};
 use crate::files::{Stored, load_versioned, save_json_relaxed};
-use crate::github::{self, GhCheck, GhIssue, GhPr};
+use crate::github::{self, GhCheck};
 use crate::lane::{Lane, WorkKind};
 use crate::memory::{HubMemoryHit, HubRecallRequest, Memory};
 use crate::repo::Repo;
 use crate::run::Notify;
-use crate::run::pipeline::{self, PipelineRun, PipelineStatus, StageStatus};
 
 const HUB_VERSION: u32 = 1;
 /// 2: each pull request's settled checks, and lists of up to 100. 3: lists of up to 101 (one
@@ -168,51 +172,6 @@ impl SettledChecks {
             head_oid: head_oid.cloned(),
         })
     }
-}
-
-/// Compact per-stage snapshot surfaced in the Hub for an active or recent pipeline.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct HubPipelineStageSummary {
-    pub(crate) label: String,
-    pub(crate) agent: String,
-    #[serde(default)]
-    pub(crate) model: Option<String>,
-    pub(crate) status: StageStatus,
-    #[serde(default)]
-    pub(crate) run_id: Option<String>,
-}
-
-/// Compact summary of the PR attached to a pipeline's thread, if one has been opened.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct HubPipelinePrSummary {
-    pub(crate) url: String,
-    pub(crate) state: crate::thread::PullState,
-    #[serde(default)]
-    pub(crate) is_draft: Option<bool>,
-}
-
-/// Compact summary of the active or latest lane pipeline for a Hub issue/PR.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct HubPipelineSummary {
-    pub(crate) id: String,
-    pub(crate) lane: Lane,
-    pub(crate) status: PipelineStatus,
-    pub(crate) current_stage: usize,
-    pub(crate) stages: Vec<HubPipelineStageSummary>,
-    #[serde(default)]
-    pub(crate) active_run_id: Option<String>,
-    pub(crate) created_at: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) pull_request: Option<HubPipelinePrSummary>,
-    #[serde(default)]
-    pub(crate) pr_review_submitted: bool,
-    #[serde(default)]
-    pub(crate) writable_pr: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) thread_state: Option<crate::thread::State>,
 }
 
 /// Summary of one monitored repository returned by `GET /api/hub`.
@@ -366,6 +325,19 @@ struct RepoSyncState {
 }
 
 impl RepoSyncState {
+    /// The state of a repository whose snapshot is `cache`, read from its disk: shown, and
+    /// `trusted` (taken since the repository was listed) or not, as [`Self::has_synced_once`]
+    /// says.
+    fn from_cache(cache: RepoCacheFile, trusted: bool) -> Self {
+        Self {
+            items: cache.items,
+            last_synced: Some(cache.synced_at),
+            has_synced_once: trusted,
+            events_etag: cache.events_etag,
+            ..Self::default()
+        }
+    }
+
     /// Whether a sync is due at `now`: not in flight, past any backoff, and older than
     /// `interval_secs`. A timestamp in the future (the clock went back) counts as due rather
     /// than stalling syncs until the clock catches up.
@@ -559,76 +531,18 @@ impl HubManager {
         let (repos, newer_file) = file.as_deref().map_or((Vec::new(), false), load_monitored);
         let mut by_path = HashMap::new();
         let mut repo_cache = HashMap::new();
-        let hydrated: Vec<(String, Arc<Repo>, Option<RepoCacheFile>)> = if repos.len() <= 1 {
-            repos
-                .iter()
-                .filter_map(|entry| {
-                    let repo = Arc::new(Repo::open(Path::new(&entry.path)).ok()?);
-                    let cached = load_repo_cache(&repo);
-                    Some((entry.path.clone(), repo, cached))
-                })
-                .collect()
-        } else {
-            let workers = std::thread::available_parallelism()
-                .map_or(2, std::num::NonZeroUsize::get)
-                .min(8)
-                .min(repos.len());
-            let next = std::sync::atomic::AtomicUsize::new(0);
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = (0..workers)
-                    .map(|_| {
-                        let repos_ref = &repos;
-                        let next_ref = &next;
-                        scope.spawn(move || {
-                            let mut out = Vec::new();
-                            loop {
-                                let idx =
-                                    next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                let Some(entry) = repos_ref.get(idx) else {
-                                    return out;
-                                };
-                                if let Ok(repo) = Repo::open(Path::new(&entry.path)) {
-                                    let repo = Arc::new(repo);
-                                    let cached = load_repo_cache(&repo);
-                                    out.push((entry.path.clone(), repo, cached));
-                                }
-                            }
-                        })
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .flat_map(|handle| handle.join().unwrap_or_default())
-                    .collect()
-            })
-        };
-        for (path, repo, cached) in hydrated {
+        for (path, repo, cached) in open_with_caches(&repos) {
             repo_cache.insert(path.clone(), repo);
             if let Some(cached) = cached {
                 // A snapshot taken before the repository was last added (removed, maybe long
                 // ago) is shown, but its first sync is a first, and raises no events for all
                 // that changed since (`hydrate`).
                 let listed = repos.iter().find(|r| r.path == path);
-                let added_at = listed.map_or(0, |r| r.added_at);
-                by_path.insert(
-                    path,
-                    RepoSyncState {
-                        items: cached.items,
-                        pending_created: Vec::new(),
-                        syncing: false,
-                        generation: 0,
-                        last_synced: Some(cached.synced_at),
-                        error: None,
-                        has_synced_once: cached.synced_at >= added_at,
-                        consecutive_errors: 0,
-                        next_retry_at: 0,
-                        events_etag: cached.events_etag,
-                        last_full_fetch: None,
-                        full_fetch_wanted: false,
-                        // Not selected, its snapshot is not watched.
-                        unwatched: listed.is_some_and(|r| !r.selected),
-                    },
-                );
+                let trusted = cached.synced_at >= listed.map_or(0, |r| r.added_at);
+                let mut state = RepoSyncState::from_cache(cached, trusted);
+                // Not selected, its snapshot is not watched.
+                state.unwatched = listed.is_some_and(|r| !r.selected);
+                by_path.insert(path, state);
             }
         }
         let events_file = file
@@ -833,6 +747,7 @@ impl HubManager {
     /// new keeps the items it holds, and would keep showing a draft, with Mark ready, until the
     /// next full fetch. A later fetch says what GitHub holds, a draft again included.
     pub(crate) fn mark_ready(&self, repo_path: &str, target: &str) {
+        let canonical = canonical_or_raw(repo_path);
         let number = target.parse::<u64>().ok();
         self.change_item(
             repo_path,
@@ -845,8 +760,14 @@ impl HubManager {
         );
         // A full fetch under way read the draft before GitHub took the change, and its items
         // replace these: the next sync reads GitHub again rather than trust the events feed,
-        // which does not list the change.
-        if let Some(state) = lock(&self.inner).by_path.get_mut(repo_path) {
+        // which does not list the change. Its state is found as `change_item` finds it: by
+        // the canonical path first, so a path written another way still reaches it.
+        let mut inner = lock(&self.inner);
+        if let Some(key) = [canonical.as_str(), repo_path]
+            .into_iter()
+            .find(|key| inner.by_path.contains_key(*key))
+            && let Some(state) = inner.by_path.get_mut(key)
+        {
             state.full_fetch_wanted = true;
         }
     }
@@ -950,6 +871,16 @@ impl HubManager {
         Some(repo)
     }
 
+    /// The [`Repo`] at `path`: the handle kept for it ([`Self::cached_repo`]), or one opened
+    /// now, whose error says why it does not open. A sync, a Re-evaluate and an issue made reuse
+    /// the kept one, rather than run `git` each time to open it and read its `origin`.
+    fn open_repo(&self, path: &str) -> Result<Arc<Repo>> {
+        match self.cached_repo(path) {
+            Some(repo) => Ok(repo),
+            None => Ok(Arc::new(Repo::open(Path::new(path))?)),
+        }
+    }
+
     /// Returns cached [`Repo`] handles for all existing monitored repositories without cloning or
     /// sorting Hub items.
     pub(crate) fn monitored_repos(&self) -> Vec<Arc<Repo>> {
@@ -994,28 +925,15 @@ impl HubManager {
                 .repo_cache
                 .insert(canonical.clone(), Arc::clone(&repo));
             if let Some(cache) = cached {
+                // Shown at once; but a cache written before the repository was listed
+                // (removed, maybe long ago, and added again here or in another window) makes
+                // its first sync a first, raising no events for all that changed since, as
+                // `hydrate` has it.
+                let trusted = listed_at.is_some_and(|at| cache.synced_at >= at);
                 inner
                     .by_path
                     .entry(canonical.clone())
-                    .or_insert(RepoSyncState {
-                        items: cache.items,
-                        pending_created: Vec::new(),
-                        syncing: false,
-                        generation: 0,
-                        last_synced: Some(cache.synced_at),
-                        error: None,
-                        // Shown at once; but a cache written before the repository was listed
-                        // (removed, maybe long ago, and added again here or in another window)
-                        // makes its first sync a first, raising no events for all that changed
-                        // since, as `hydrate` has it.
-                        has_synced_once: listed_at.is_some_and(|at| cache.synced_at >= at),
-                        consecutive_errors: 0,
-                        next_retry_at: 0,
-                        events_etag: cache.events_etag,
-                        last_full_fetch: None,
-                        full_fetch_wanted: false,
-                        unwatched: false,
-                    });
+                    .or_insert_with(|| RepoSyncState::from_cache(cache, trusted));
             }
             self.save_locked(&mut inner, held.as_ref());
             added
@@ -1172,41 +1090,11 @@ impl HubManager {
         }
     }
 
-    /// Triggers a background sync for one monitored repository.
+    /// Triggers a forced background sync for one monitored repository, as [`Self::sync_all`]
+    /// does for each: one already under way is followed by a full fetch.
     pub(crate) fn sync_repo(&self, path: &str, use_memory: bool) {
         self.follow_file();
-        let generation = {
-            let mut inner = lock(&self.inner);
-            if !inner.syncable(path) {
-                return;
-            }
-            inner.sync_generation += 1;
-            let gen_id = inner.sync_generation;
-            let entry = inner.by_path.entry(path.to_owned()).or_default();
-            entry.syncing = true;
-            entry.generation = gen_id;
-            entry.error = None;
-            gen_id
-        };
-        let manager = self.clone();
-        let target = path.to_owned();
-        let spawned = std::thread::Builder::new()
-            .name("hub-sync".to_owned())
-            .spawn(move || {
-                let _slot = manager.sync_slots.take();
-                manager.run_sync(&target, generation, use_memory, true);
-            });
-        if let Err(err) = spawned {
-            let mut inner = lock(&self.inner);
-            if let Some(entry) = inner.by_path.get_mut(path)
-                && entry.generation == generation
-            {
-                entry.syncing = false;
-                entry.error = Some(format!("could not start sync thread: {err}"));
-            }
-            drop(inner);
-            (self.notify)();
-        }
+        self.sync_paths(vec![path.to_owned()], use_memory, true);
     }
 
     /// Re-evaluates a single item with fresh `hippius-mem` recall and architecture map matching.
@@ -1239,7 +1127,7 @@ impl HubManager {
         }
         .ok_or_else(|| Error::BadRequest(format!("item #{number} not found in {repo_path}")))?;
 
-        let repo = Repo::open(Path::new(&key_used))?;
+        let repo = self.open_repo(&key_used)?;
         let memory_repo = repo.memory_name();
         let components = repo_components(&repo);
         // Checked only by a recall that was made: one that failed leaves the item to ask again.
@@ -1326,7 +1214,7 @@ impl HubManager {
         }
         .ok_or_else(|| Error::BadRequest(format!("repository is not in Hub: {repo_path}")))?;
 
-        let repo = Repo::open(Path::new(&key_used))?;
+        let repo = self.open_repo(&key_used)?;
         let search_path = self.agents.wait();
         let Some(gh) = agents::find_program("gh", &search_path) else {
             return Err(Error::GitHub {
@@ -1698,7 +1586,7 @@ impl HubManager {
                     } else {
                         Vec::new()
                     };
-                    (Some((ts, items.clone(), saved_etag)), emitted, items)
+                    (Some((ts, saved_etag)), emitted, items)
                 }
                 Err(error) => {
                     state.error = Some(error);
@@ -1710,10 +1598,10 @@ impl HubManager {
                 }
             }
         };
-        if let Some((ts, items, etag)) = cache_to_write
+        if let Some((ts, etag)) = cache_to_write
             && let Some(repo) = self.cached_repo(path)
         {
-            save_repo_cache(&repo, ts, &items, etag);
+            save_repo_cache(&repo, ts, &items_snapshot, etag);
         }
         drop(writing);
         if !emitted_events.is_empty()
@@ -1731,7 +1619,7 @@ impl HubManager {
         force: bool,
     ) -> std::result::Result<SyncFetch, String> {
         const MAX_COLD_SYNC_RECALLS: usize = 15;
-        let repo = Repo::open(Path::new(path)).map_err(|e| error_chain(&e))?;
+        let repo = self.open_repo(path).map_err(|e| error_chain(&e))?;
         let search_path = self.agents.wait();
         let Some(gh) = agents::find_program("gh", &search_path) else {
             return Err("GitHub CLI (`gh`) is not installed on PATH".to_owned());
@@ -2092,109 +1980,6 @@ fn resolve_item_memories(
     (fresh.cloned().unwrap_or_default(), checked_now)
 }
 
-/// Evaluates an open GitHub Issue deterministically + with `hippius-mem` context.
-pub(crate) fn evaluate_issue(
-    repo_path: &str,
-    repo_name: &str,
-    issue: GhIssue,
-    memories: Vec<HubMemoryHit>,
-    components: &[String],
-) -> HubItem {
-    let rev = issue.updated_at.clone();
-    let base = HubItem {
-        repo_path: repo_path.to_owned(),
-        repo_name: repo_name.to_owned(),
-        kind: WorkKind::Issue,
-        number: issue.number,
-        title: issue.title,
-        body: issue.body,
-        url: issue.url,
-        labels: issue.labels,
-        assignees: issue.assignees,
-        author: issue.author,
-        created_at: issue.created_at,
-        updated_at: issue.updated_at,
-        head_ref: None,
-        head_oid: None,
-        base_ref: None,
-        is_draft: false,
-        mergeable: None,
-        review_decision: None,
-        checks_state: None,
-        checks: Vec::new(),
-        additions: 0,
-        deletions: 0,
-        changed_files: 0,
-        priority: Priority::P2,
-        priority_score: 50,
-        priority_reason: String::new(),
-        recommended_lane: Lane::Middle,
-        lane_reason: String::new(),
-        memories: Vec::new(),
-        affected_components: Vec::new(),
-        revision: rev,
-        memories_checked: false,
-        ci_failure_excerpt: None,
-        settled_checks: None,
-        created_here: false,
-        pipeline: None,
-    };
-    re_score_item(base, memories, components)
-}
-
-/// Evaluates an open GitHub Pull Request deterministically + with `hippius-mem` context.
-pub(crate) fn evaluate_pr(
-    repo_path: &str,
-    repo_name: &str,
-    pr: GhPr,
-    memories: Vec<HubMemoryHit>,
-    components: &[String],
-) -> HubItem {
-    let rev = format!("{}:{}", pr.updated_at, pr.head_oid);
-    let head_oid = (!pr.head_oid.is_empty()).then_some(pr.head_oid);
-    let checks_state = (!pr.checks_state.is_empty()).then_some(pr.checks_state);
-    let settled_checks = SettledChecks::of(checks_state.as_deref(), head_oid.as_ref());
-    let base = HubItem {
-        repo_path: repo_path.to_owned(),
-        repo_name: repo_name.to_owned(),
-        kind: WorkKind::PullRequest,
-        number: pr.number,
-        title: pr.title,
-        body: pr.body,
-        url: pr.url,
-        labels: pr.labels,
-        assignees: pr.assignees,
-        author: pr.author,
-        created_at: pr.created_at,
-        updated_at: pr.updated_at,
-        head_ref: (!pr.head_ref.is_empty()).then_some(pr.head_ref),
-        head_oid,
-        base_ref: (!pr.base_ref.is_empty()).then_some(pr.base_ref),
-        is_draft: pr.is_draft,
-        mergeable: (!pr.mergeable.is_empty()).then_some(pr.mergeable),
-        review_decision: (!pr.review_decision.is_empty()).then_some(pr.review_decision),
-        checks_state,
-        checks: pr.checks,
-        additions: pr.additions,
-        deletions: pr.deletions,
-        changed_files: pr.changed_files,
-        priority: Priority::P2,
-        priority_score: 55,
-        priority_reason: String::new(),
-        recommended_lane: Lane::Middle,
-        lane_reason: String::new(),
-        memories: Vec::new(),
-        affected_components: Vec::new(),
-        revision: rev,
-        memories_checked: false,
-        ci_failure_excerpt: None,
-        settled_checks,
-        created_here: false,
-        pipeline: None,
-    };
-    re_score_item(base, memories, components)
-}
-
 /// Gives each pull request of `items` whose checks have not settled since (running, or none)
 /// what `prev` holds of how they last settled ([`HubItem::settled_checks`]).
 fn carry_settled_checks(prev: &[HubItem], items: &mut [HubItem]) {
@@ -2251,482 +2036,6 @@ fn carry_ci_excerpts(prev: &[HubItem], items: &mut [HubItem]) {
     }
 }
 
-/// Computes priority score (`0..=100`), tier (`P0..P3`), rationale, affected architecture map
-/// components, and recommended execution lane (`Easy` / `Middle` / `Hard`).
-fn re_score_item(mut item: HubItem, memories: Vec<HubMemoryHit>, components: &[String]) -> HubItem {
-    let title_lower = item.title.to_ascii_lowercase();
-    let haystack = format!(
-        "{} {} {}",
-        item.title,
-        item.labels.join(" "),
-        item.body.chars().take(1200).collect::<String>()
-    )
-    .to_ascii_lowercase();
-    let labels_lower: Vec<String> = item.labels.iter().map(|l| l.to_ascii_lowercase()).collect();
-
-    let mut score: i32 = match item.kind {
-        WorkKind::PullRequest if !item.is_draft => 58,
-        WorkKind::PullRequest => 42,
-        WorkKind::Issue => 50,
-    };
-    let mut reasons: Vec<String> = Vec::new();
-    score += score_severity_signals(&labels_lower, &haystack, &mut reasons);
-
-    let arch_signal = has_architectural_signal(&labels_lower, &title_lower, &haystack);
-    if arch_signal {
-        score += 8;
-        reasons.push("architectural/high-risk scope".to_owned());
-    }
-
-    if item.kind == WorkKind::PullRequest {
-        score += score_pr_signals(&item, &mut reasons);
-    }
-
-    if has_any(&labels_lower, LOW_URGENCY_LABELS) && score < 70 {
-        score -= 18;
-        reasons.push("low-urgency docs/chore".to_owned());
-    }
-
-    if !memories.is_empty() {
-        let boost = i32::try_from(memories.len().min(3)).unwrap_or(3) * 6;
-        score += boost;
-        reasons.push(format!(
-            "matches {} team memor{}",
-            memories.len(),
-            if memories.len() == 1 { "y" } else { "ies" }
-        ));
-    }
-
-    let affected_components: Vec<String> = components
-        .iter()
-        .filter(|comp| comp.len() >= 3 && contains_word(&haystack, &comp.to_ascii_lowercase()))
-        .take(5)
-        .cloned()
-        .collect();
-    if affected_components.len() >= 2 {
-        score += 6;
-        reasons.push(format!(
-            "spans {} map components",
-            affected_components.len()
-        ));
-    }
-
-    let final_score = u8::try_from(score.clamp(5, 100)).unwrap_or(50);
-    let priority = match final_score {
-        82..=100 => Priority::P0,
-        64..=81 => Priority::P1,
-        42..=63 => Priority::P2,
-        _ => Priority::P3,
-    };
-
-    let (recommended_lane, lane_reason) = recommend_lane(
-        &item,
-        priority,
-        arch_signal,
-        &memories,
-        &affected_components,
-        &title_lower,
-        &labels_lower,
-    );
-
-    let priority_reason = if reasons.is_empty() {
-        match item.kind {
-            WorkKind::Issue => "Standard open issue".to_owned(),
-            WorkKind::PullRequest => "Open pull request".to_owned(),
-        }
-    } else {
-        reasons.join(" · ")
-    };
-
-    item.priority = priority;
-    item.priority_score = final_score;
-    item.priority_reason = priority_reason;
-    item.recommended_lane = recommended_lane;
-    item.lane_reason = lane_reason;
-    item.memories = memories;
-    item.affected_components = affected_components;
-    item
-}
-
-const LOW_URGENCY_LABELS: &[&str] = &[
-    "p3",
-    "low",
-    "docs",
-    "documentation",
-    "chore",
-    "good first issue",
-    "typo",
-];
-
-/// Returns true when `needle` appears in `haystack` bounded by non-alphanumeric characters,
-/// preventing substring false positives such as `"race"` matching `"trace"` or `"auth"` matching
-/// `"author"`. Both inputs must already be ASCII-lowercased.
-fn contains_word(haystack: &str, needle: &str) -> bool {
-    if needle.is_empty() || needle.len() > haystack.len() {
-        return false;
-    }
-    let bytes = haystack.as_bytes();
-    let step = needle.chars().next().map_or(1, char::len_utf8);
-    let mut start = 0;
-    while let Some(rel) = haystack[start..].find(needle) {
-        let pos = start + rel;
-        let end = pos + needle.len();
-        let left_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
-        let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
-        if left_ok && right_ok {
-            return true;
-        }
-        start = pos + step;
-    }
-    false
-}
-
-/// Returns true when `prefix` appears in `haystack` starting at a word boundary (non-alphanumeric
-/// character or start of string), allowing inflected suffixes such as `crashes`/`crashed`,
-/// `panicked`, `deadlocks`, `regressions`, `migrations`, or `bugs`, while still blocking false
-/// substring hits like `"debug"` matching `"bug"` or `"trace"` matching `"race"`.
-fn contains_word_prefix(haystack: &str, prefix: &str) -> bool {
-    if prefix.is_empty() || prefix.len() > haystack.len() {
-        return false;
-    }
-    let bytes = haystack.as_bytes();
-    let step = prefix.chars().next().map_or(1, char::len_utf8);
-    let mut start = 0;
-    while let Some(rel) = haystack[start..].find(prefix) {
-        let pos = start + rel;
-        let left_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
-        if left_ok {
-            return true;
-        }
-        start = pos + step;
-    }
-    false
-}
-
-fn has_any(labels_lower: &[String], needles: &[&str]) -> bool {
-    labels_lower
-        .iter()
-        .any(|label| needles.iter().any(|needle| contains_word(label, needle)))
-}
-
-fn has_any_prefix(labels_lower: &[String], prefixes: &[&str]) -> bool {
-    labels_lower.iter().any(|label| {
-        prefixes
-            .iter()
-            .any(|prefix| contains_word_prefix(label, prefix))
-    })
-}
-
-fn has_any_word(text: &str, needles: &[&str]) -> bool {
-    needles.iter().any(|needle| contains_word(text, needle))
-}
-
-fn has_any_word_prefix(text: &str, prefixes: &[&str]) -> bool {
-    prefixes
-        .iter()
-        .any(|prefix| contains_word_prefix(text, prefix))
-}
-
-fn has_architectural_signal(labels_lower: &[String], title_lower: &str, haystack: &str) -> bool {
-    has_any(
-        labels_lower,
-        &[
-            "architecture",
-            "security",
-            "concurrency",
-            "breaking",
-            "rfc",
-            "hard",
-        ],
-    ) || has_any_word_prefix(
-        haystack,
-        &[
-            "architectur",
-            "concurren",
-            "deadlock",
-            "race condition",
-            "data race",
-            "lock order",
-            "encrypt",
-            "distributed",
-            "breaking change",
-        ],
-    ) || has_any_word_prefix(
-        title_lower,
-        &[
-            "refactor",
-            "migration",
-            "protocol",
-            "authenticat",
-            "authoriz",
-        ],
-    ) || has_any_word(title_lower, &["auth"])
-}
-
-fn score_severity_signals(
-    labels_lower: &[String],
-    haystack: &str,
-    reasons: &mut Vec<String>,
-) -> i32 {
-    if has_any(
-        labels_lower,
-        &["p0", "critical", "urgent", "security", "sev0", "sev1"],
-    ) || has_any_word_prefix(
-        haystack,
-        &[
-            "security",
-            "vulnerabilit",
-            "deadlock",
-            "data loss",
-            "crash",
-            "panic",
-        ],
-    ) {
-        reasons.push("critical/security or stability signal".to_owned());
-        32
-    } else if has_any(labels_lower, &["p1", "high", "blocker"])
-        || has_any_prefix(labels_lower, &["bug", "regression"])
-        || has_any_word_prefix(
-            haystack,
-            &[
-                "regression",
-                "race condition",
-                "data race",
-                "broken",
-                "memory leak",
-            ],
-        )
-    {
-        reasons.push("high-priority bug or regression".to_owned());
-        18
-    } else {
-        0
-    }
-}
-
-fn score_pr_signals(item: &HubItem, reasons: &mut Vec<String>) -> i32 {
-    let mut delta = 0;
-    if item.checks_state.as_deref() == Some("failing") {
-        delta += 12;
-        reasons.push("CI failing".to_owned());
-    }
-    if item.mergeable.as_deref() == Some("CONFLICTING") {
-        delta += 10;
-        reasons.push("merge conflict".to_owned());
-    }
-    if item.review_decision.as_deref() == Some("CHANGES_REQUESTED") {
-        delta += 10;
-        reasons.push("changes requested".to_owned());
-    } else if !item.is_draft && item.review_decision.as_deref() != Some("APPROVED") {
-        delta += 6;
-        reasons.push("ready for review".to_owned());
-    }
-    delta
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal helper split out of `re_score_item` to keep both functions concise"
-)]
-fn recommend_lane(
-    item: &HubItem,
-    priority: Priority,
-    arch_signal: bool,
-    memories: &[HubMemoryHit],
-    affected_components: &[String],
-    title_lower: &str,
-    labels_lower: &[String],
-) -> (Lane, String) {
-    let churn = item.additions.saturating_add(item.deletions);
-    let large_pr = item.kind == WorkKind::PullRequest && (churn > 400 || item.changed_files > 10);
-    let multi_component = affected_components.len() >= 3;
-    let hard_signal = large_pr
-        || multi_component
-        || (priority != Priority::P3 && (arch_signal || priority == Priority::P0));
-
-    let easy_signal = !hard_signal
-        && !matches!(priority, Priority::P0 | Priority::P1)
-        && (has_any(
-            labels_lower,
-            &[
-                "typo",
-                "docs",
-                "documentation",
-                "trivial",
-                "good first issue",
-                "chore",
-            ],
-        ) || has_any_word(
-            title_lower,
-            &[
-                "typo",
-                "rename",
-                "tooltip",
-                "readme",
-                "comment only",
-                "wording",
-            ],
-        ) || (item.kind == WorkKind::PullRequest
-            && churn > 0
-            && churn <= 35
-            && item.changed_files <= 2
-            && memories.is_empty()));
-
-    if hard_signal {
-        let reason = if large_pr {
-            format!(
-                "Large PR (+{} -{} across {} files) — 2 Frontier audits + synthesis judge recommended",
-                item.additions, item.deletions, item.changed_files
-            )
-        } else if multi_component {
-            format!(
-                "Spans {} architecture components — 2 Frontier models for planning & judging + dual review recommended",
-                affected_components.len()
-            )
-        } else if priority == Priority::P0 && !arch_signal {
-            "Critical (P0) issue — 2 Frontier models for planning & judging + dual review recommended"
-                .to_owned()
-        } else {
-            "High-risk/architectural scope — 2 Frontier models for planning & judging + dual review recommended".to_owned()
-        };
-        (Lane::Hard, reason)
-    } else if easy_signal {
-        (
-            Lane::Easy,
-            "Small, low-risk change — single agent direct execution with no extra review needed"
-                .to_owned(),
-        )
-    } else {
-        (
-            Lane::Middle,
-            "Standard scope — main agent plus an independent peer review pass recommended"
-                .to_owned(),
-        )
-    }
-}
-
-/// Attaches the active (or most recent finished) lane pipeline summary to each Hub item.
-/// Uses live in-memory `open_pipelines` for `open_repo_root`, and reads persisted `pipelines.json`
-/// summaries (skipping externalized `.diff` files) for any other monitored repositories.
-#[cfg(test)]
-pub(crate) fn attach_pipelines(
-    items: &mut [HubItem],
-    open_repo_root: Option<&str>,
-    open_pipelines: &[PipelineRun],
-) {
-    let mut live_by_repo = HashMap::new();
-    if let Some(root) = open_repo_root {
-        live_by_repo.insert(canonical_or_raw(root), open_pipelines.to_vec());
-    }
-    attach_pipelines_with_repos(items, &live_by_repo, |path| {
-        Repo::open(Path::new(path)).ok().map(Arc::new)
-    });
-}
-
-/// As [`attach_pipelines`], resolving repository handles through `resolve_repo` and using live
-/// in-memory pipelines for every repo present in `live_by_repo` (open repo + pooled background
-/// runners) before falling back to persisted `pipelines.json` summaries.
-pub(crate) fn attach_pipelines_with_repos(
-    items: &mut [HubItem],
-    live_by_repo: &HashMap<String, Vec<PipelineRun>>,
-    resolve_repo: impl Fn(&str) -> Option<Arc<Repo>>,
-) {
-    let mut canonical_cache: HashMap<String, String> = HashMap::new();
-    let mut repo_cache: HashMap<String, Option<Arc<Repo>>> = HashMap::new();
-    let mut disk_cache: HashMap<String, Vec<PipelineRun>> = HashMap::new();
-    let mut threads_cache: HashMap<String, HashMap<String, crate::thread::Thread>> = HashMap::new();
-    for item in items.iter_mut() {
-        let item_canonical = canonical_cache
-            .entry(item.repo_path.clone())
-            .or_insert_with(|| canonical_or_raw(&item.repo_path));
-        let pipelines: &[PipelineRun] = if let Some(live) = live_by_repo.get(item_canonical) {
-            live.as_slice()
-        } else {
-            let repo = repo_cache
-                .entry(item_canonical.clone())
-                .or_insert_with(|| resolve_repo(&item.repo_path));
-            disk_cache
-                .entry(item_canonical.clone())
-                .or_insert_with(|| {
-                    repo.as_deref().map_or_else(Vec::new, |r| {
-                        pipeline::read_pipelines_summary(&r.postil_dir().join("pipelines.json"))
-                    })
-                })
-                .as_slice()
-        };
-        if pipelines.is_empty() {
-            item.pipeline = None;
-            continue;
-        }
-        let threads = threads_cache
-            .entry(item_canonical.clone())
-            .or_insert_with(|| {
-                let repo = repo_cache
-                    .entry(item_canonical.clone())
-                    .or_insert_with(|| resolve_repo(&item.repo_path));
-                repo.as_deref()
-                    .and_then(|r| crate::thread::all(r).ok())
-                    .map_or_default(|list| list.into_iter().map(|t| (t.id.clone(), t)).collect())
-            });
-        item.pipeline = pick_pipeline_for_item(pipelines, threads, item.kind, item.number);
-    }
-}
-
-fn pick_pipeline_for_item(
-    pipelines: &[PipelineRun],
-    threads: &HashMap<String, crate::thread::Thread>,
-    kind: WorkKind,
-    number: u64,
-) -> Option<HubPipelineSummary> {
-    let best = pipelines
-        .iter()
-        .filter(|p| p.kind == kind && p.number == number)
-        .max_by(|a, b| {
-            a.status
-                .is_active()
-                .cmp(&b.status.is_active())
-                .then_with(|| a.created_at.cmp(&b.created_at))
-                .then_with(|| a.id.cmp(&b.id))
-        })?;
-    let active_run_id = best
-        .stages
-        .get(best.current_stage)
-        .and_then(|s| s.run_id.clone())
-        .or_else(|| best.stages.iter().rev().find_map(|s| s.run_id.clone()))
-        .or_else(|| Some(best.id.clone()));
-    let thread = threads.get(&best.id);
-    let pull_request = thread.and_then(|t| {
-        t.pull_request.as_ref().map(|pr| HubPipelinePrSummary {
-            url: pr.url.clone(),
-            state: pr.state,
-            is_draft: pr.is_draft,
-        })
-    });
-    Some(HubPipelineSummary {
-        id: best.id.clone(),
-        lane: best.lane,
-        status: best.status,
-        current_stage: best.current_stage,
-        stages: best
-            .stages
-            .iter()
-            .map(|s| HubPipelineStageSummary {
-                label: s.label.clone(),
-                agent: s.agent.clone(),
-                model: s.model.clone(),
-                status: s.status,
-                run_id: s.run_id.clone(),
-            })
-            .collect(),
-        active_run_id,
-        created_at: best.created_at,
-        pull_request,
-        pr_review_submitted: best.pr_review_submitted.is_some(),
-        writable_pr: best.writable_pr,
-        thread_state: thread.map(|t| t.state.clone()),
-    })
-}
-
 fn canonical_or_raw(path: &str) -> String {
     std::fs::canonicalize(path)
         .ok()
@@ -2744,6 +2053,37 @@ fn load_monitored(file: &Path) -> (Vec<MonitoredRepo>, bool) {
         Stored::Newer => (Vec::new(), true),
         Stored::Nothing => (Vec::new(), false),
     }
+}
+
+/// Opens each of `repos` and reads its cache, a few at a time: each open runs `git`. One that
+/// does not open is left out.
+fn open_with_caches(repos: &[MonitoredRepo]) -> Vec<(String, Arc<Repo>, Option<RepoCacheFile>)> {
+    let workers = std::thread::available_parallelism()
+        .map_or(2, std::num::NonZeroUsize::get)
+        .min(8)
+        .min(repos.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                let next = &next;
+                scope.spawn(move || {
+                    let mut out = Vec::new();
+                    while let Some(entry) = repos.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        if let Ok(repo) = Repo::open(Path::new(&entry.path)) {
+                            let cached = load_repo_cache(&repo);
+                            out.push((entry.path.clone(), Arc::new(repo), cached));
+                        }
+                    }
+                    out
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().unwrap_or_default())
+            .collect()
+    })
 }
 
 fn cache_path(repo: &Repo) -> PathBuf {
@@ -2796,6 +2136,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::github::{GhIssue, GhPr};
 
     pub(super) fn sample_issue(number: u64, title: &str, labels: &[&str]) -> GhIssue {
         GhIssue {
@@ -3401,39 +2742,6 @@ mod tests {
     }
 
     #[test]
-    fn critical_concurrency_issue_with_memories_ranks_p0_and_hard_lane() {
-        let issue = sample_issue(
-            84,
-            "Race condition in worktree eviction lock order",
-            &["bug", "critical"],
-        );
-        let memories = vec![
-            HubMemoryHit {
-                id: "mem_01K9".to_owned(),
-                summary: "Slots lock order invariant".to_owned(),
-                kind: Some("decision".to_owned()),
-            },
-            HubMemoryHit {
-                id: "mem_01J4".to_owned(),
-                summary: "Eviction thread lock gotcha".to_owned(),
-                kind: Some("gotcha".to_owned()),
-            },
-        ];
-        let item = evaluate_issue("/tmp/r", "postil", issue, memories, &[]);
-        assert_eq!(item.priority, Priority::P0);
-        assert!(item.priority_score >= 82);
-        assert_eq!(item.recommended_lane, Lane::Hard);
-    }
-
-    #[test]
-    fn typo_issue_ranks_low_and_recommends_easy_lane() {
-        let issue = sample_issue(86, "Fix typo in Settings tooltip", &["docs", "typo"]);
-        let item = evaluate_issue("/tmp/r", "postil", issue, Vec::new(), &[]);
-        assert_eq!(item.priority, Priority::P3);
-        assert_eq!(item.recommended_lane, Lane::Easy);
-    }
-
-    #[test]
     fn a_pull_request_s_settled_checks_are_kept_while_they_run_again() {
         let pr = |number, head: &str, checks: &str| {
             let pr = GhPr {
@@ -3479,222 +2787,6 @@ mod tests {
         assert_eq!(items[0].settled_checks.as_ref(), Some(&settled));
         assert_eq!(items[1].settled_checks.as_ref().unwrap().state, "passing");
         assert_eq!(items[2].settled_checks, None);
-    }
-
-    #[test]
-    fn large_pr_recommends_hard_lane_and_small_pr_recommends_easy_lane() {
-        let big = GhPr {
-            number: 12,
-            title: "Rewrite scheduler".to_owned(),
-            body: String::new(),
-            url: "https://github.com/org/repo/pull/12".to_owned(),
-            labels: Vec::new(),
-            assignees: Vec::new(),
-            author: "bob".to_owned(),
-            head_ref: "feat/sched".to_owned(),
-            head_oid: "abc".to_owned(),
-            base_ref: "main".to_owned(),
-            is_draft: false,
-            mergeable: "MERGEABLE".to_owned(),
-            review_decision: String::new(),
-            checks_state: "failing".to_owned(),
-            checks: Vec::new(),
-            additions: 450,
-            deletions: 120,
-            changed_files: 14,
-            created_at: String::new(),
-            updated_at: String::new(),
-        };
-        let evaluated_big = evaluate_pr("/tmp/r", "postil", big, Vec::new(), &[]);
-        assert_eq!(evaluated_big.recommended_lane, Lane::Hard);
-        assert_eq!(evaluated_big.priority, Priority::P1);
-
-        let small = GhPr {
-            number: 13,
-            title: "Update README badge".to_owned(),
-            body: String::new(),
-            url: "https://github.com/org/repo/pull/13".to_owned(),
-            labels: vec!["docs".to_owned()],
-            assignees: Vec::new(),
-            author: "bob".to_owned(),
-            head_ref: "docs/badge".to_owned(),
-            head_oid: "def".to_owned(),
-            base_ref: "main".to_owned(),
-            is_draft: false,
-            mergeable: "MERGEABLE".to_owned(),
-            review_decision: String::new(),
-            checks_state: "passing".to_owned(),
-            checks: Vec::new(),
-            additions: 4,
-            deletions: 2,
-            changed_files: 1,
-            created_at: String::new(),
-            updated_at: String::new(),
-        };
-        let evaluated_small = evaluate_pr("/tmp/r", "postil", small, Vec::new(), &[]);
-        assert_eq!(evaluated_small.recommended_lane, Lane::Easy);
-    }
-
-    #[test]
-    fn substring_words_do_not_falsely_trigger_hard_lane_or_components() {
-        let mut issue = sample_issue(82, "Page e2e tests fail intermittently on CI", &[]);
-        issue.body = "Stack trace from the test runner authored by CI. \
-                      The dialog bitmap timed out before graceful shutdown."
-            .to_owned();
-        let components = vec!["run".to_owned(), "log".to_owned(), "map".to_owned()];
-        let item = evaluate_issue("/tmp/r", "postil", issue, Vec::new(), &components);
-        assert_eq!(item.priority, Priority::P2);
-        assert_eq!(item.recommended_lane, Lane::Middle);
-        assert_eq!(item.affected_components, Vec::<String>::new());
-    }
-
-    #[test]
-    fn p0_crash_recommends_hard_lane_and_p1_bug_is_not_downgraded_to_easy() {
-        let mut crash = sample_issue(90, "App crash on empty workspace", &["bug"]);
-        crash.body = "Crashes immediately on startup.".to_owned();
-        let evaluated_crash = evaluate_issue("/tmp/r", "postil", crash, Vec::new(), &[]);
-        assert_eq!(evaluated_crash.priority, Priority::P0);
-        assert_eq!(evaluated_crash.recommended_lane, Lane::Hard);
-
-        let mut bug = sample_issue(
-            80,
-            "kill_group(0) kills Postil's own process group",
-            &["bug"],
-        );
-        bug.body = "Note in README: do not rename this helper; assert leader != 0.".to_owned();
-        let evaluated_bug = evaluate_issue("/tmp/r", "postil", bug, Vec::new(), &[]);
-        assert_eq!(evaluated_bug.priority, Priority::P1);
-        assert_eq!(evaluated_bug.recommended_lane, Lane::Middle);
-    }
-
-    #[test]
-    fn architectural_title_aligns_priority_reason_with_hard_lane() {
-        let issue = sample_issue(91, "Refactor auth protocol handshake", &[]);
-        let item = evaluate_issue("/tmp/r", "postil", issue, Vec::new(), &[]);
-        assert_eq!(item.recommended_lane, Lane::Hard);
-        assert!(item.priority_reason.contains("architectural/high-risk"));
-        assert!(item.priority_score > 50);
-    }
-
-    #[test]
-    fn attach_pipelines_prefers_active_pipeline_and_resolves_current_stage_run_id() {
-        use crate::lane::StageKind;
-        use crate::run::pipeline::PipelineStageRecord;
-        use crate::settings::CapabilityTier;
-
-        let make_pipe =
-            |id: &str, status: PipelineStatus, created_at: u64, run_id: &str| PipelineRun {
-                id: id.to_owned(),
-                lane: Lane::Custom,
-                kind: WorkKind::Issue,
-                number: 80,
-                title: "kill_group(0)".to_owned(),
-                body: String::new(),
-                url: String::new(),
-                labels: Vec::new(),
-                base_branch: None,
-                head_branch: None,
-                head_oid: None,
-                pr_diff: None,
-                human_gate: false,
-                use_memory: false,
-                status,
-                current_stage: 0,
-                stages: vec![PipelineStageRecord {
-                    index: 0,
-                    kind: StageKind::Implement,
-                    label: "Implementer".to_owned(),
-                    tier: CapabilityTier::Standard,
-                    agent: "Antigravity".to_owned(),
-                    model: Some("Gemini 4 Neon".to_owned()),
-                    command: String::new(),
-                    read_only: false,
-                    diverse: false,
-                    run_id: Some(run_id.to_owned()),
-                    status: StageStatus::Running,
-                    error: None,
-                }],
-                plan: None,
-                plan_reply: None,
-                plan_judge: None,
-                accepted_proposals: Vec::new(),
-                extra_instructions: None,
-                ci_context: None,
-                revision_feedback: None,
-                findings: Vec::new(),
-                memories: Vec::new(),
-                implement_run_id: None,
-                history_run_ids: Vec::new(),
-                pr_review_submitted: None,
-                writable_pr: false,
-                owner_pid: Some(std::process::id()),
-                created_at,
-                seen: None,
-            };
-
-        let mut items = vec![evaluate_issue(
-            "/tmp/r",
-            "postil",
-            sample_issue(80, "kill_group(0)", &["bug"]),
-            Vec::new(),
-            &[],
-        )];
-        let pipelines = vec![
-            make_pipe("R5", PipelineStatus::Completed, 200, "R5"),
-            make_pipe("R6", PipelineStatus::Running, 100, "R6"),
-        ];
-        attach_pipelines(&mut items, Some("/tmp/r"), &pipelines);
-        let attached = items[0]
-            .pipeline
-            .as_ref()
-            .expect("active pipeline attached");
-        assert_eq!(attached.id, "R6");
-        assert_eq!(attached.status, PipelineStatus::Running);
-        assert_eq!(attached.active_run_id.as_deref(), Some("R6"));
-    }
-
-    #[test]
-    fn contains_word_handles_multibyte_utf8_without_panicking() {
-        assert!(!contains_word("aλb", "λ"));
-        assert!(contains_word("aλb λ", "λ"));
-        assert!(contains_word("café-bar", "café"));
-    }
-
-    #[test]
-    fn inflected_severity_and_large_docs_pr_score_accurately() {
-        let crashes = sample_issue(92, "App crashes when the workspace is empty", &[]);
-        let eval_crashes = evaluate_issue("/tmp/r", "postil", crashes, Vec::new(), &[]);
-        assert_eq!(eval_crashes.priority, Priority::P0);
-        assert_eq!(eval_crashes.recommended_lane, Lane::Hard);
-
-        let migrations = sample_issue(93, "Database migrations overhaul", &[]);
-        let eval_migrations = evaluate_issue("/tmp/r", "postil", migrations, Vec::new(), &[]);
-        assert_eq!(eval_migrations.recommended_lane, Lane::Hard);
-
-        let large_docs_pr = GhPr {
-            number: 94,
-            title: "Massive docs reorganization".to_owned(),
-            body: String::new(),
-            url: "https://github.com/org/repo/pull/94".to_owned(),
-            labels: vec!["docs".to_owned()],
-            assignees: Vec::new(),
-            author: "alice".to_owned(),
-            head_ref: "docs/reorg".to_owned(),
-            head_oid: "abc".to_owned(),
-            base_ref: "main".to_owned(),
-            is_draft: true,
-            mergeable: "MERGEABLE".to_owned(),
-            review_decision: String::new(),
-            checks_state: "passing".to_owned(),
-            checks: Vec::new(),
-            additions: 1500,
-            deletions: 800,
-            changed_files: 40,
-            created_at: String::new(),
-            updated_at: String::new(),
-        };
-        let eval_pr = evaluate_pr("/tmp/r", "postil", large_docs_pr, Vec::new(), &[]);
-        assert_eq!(eval_pr.recommended_lane, Lane::Hard);
     }
 
     #[test]
@@ -3965,8 +3057,9 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
         );
 
         // Marked ready here, which the events feed does not list: the next sync reads GitHub
-        // again, though the feed is unchanged.
-        fake.hub.mark_ready(&fake.repo, "7");
+        // again, though the feed is unchanged. So it does with the repository's path written
+        // another way, as the page may send it.
+        fake.hub.mark_ready(&format!("{}/.", fake.repo), "7");
         let marked = fake.sync(false);
         assert_eq!(lists(), before + 2, "a full fetch after Mark ready");
         assert_eq!(marked.items.len(), 2);

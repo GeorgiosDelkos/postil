@@ -4,8 +4,9 @@
 
 import { agentLogoIcon, el, statusIcon } from "./dom.js";
 import {
+  CHECK_MARKS,
+  CHECK_TITLES,
   elapsed,
-  evidence,
   foldRun,
   iconKind,
   isLive,
@@ -15,36 +16,8 @@ import {
   statusLine,
   statusWord,
   stopKey,
-  worstEvidence,
 } from "./run.js";
-import { latestOfThreads, reportOf } from "./status.js";
-
-// The mark a run's card shows for the worst of its latest turn's checks, and its tooltip.
-const CHECK_MARKS = { failed: "×", "not-seen": "?", stale: "~", unfinished: "…", passed: "✓" };
-const CHECK_TITLES = {
-  failed: "A check the agent claims failed in the log",
-  "not-seen": "A check the agent claims is not in the log",
-  stale: "A check passed, then a file was edited after it",
-  unfinished: "A check the agent claims had not ended",
-  passed: "Every check the agent claims passed in the log",
-};
-
-// The worst state of the checks `turn`'s report claims (`worstEvidence`), or null when it
-// claims none. The latest turn's: a later turn's checks are what the work stands on now.
-// Memoized by `turn.entries` (replaced, never mutated, on growth) so historical runs are not
-// re-scanned on every streamed token.
-const checksCache = new WeakMap();
-function checksOf(turn) {
-  if (checksCache.has(turn.entries)) return checksCache.get(turn.entries);
-  const report = reportOf(turn)?.report;
-  const result = report ? worstEvidence(evidence(report, foldRun(turn.entries).items)) : null;
-  checksCache.set(turn.entries, result);
-  return result;
-}
-
-// Cap how many historical runs the Run tab eagerly fetches so it stays below `runStore`'s
-// `MAX_OTHERS` (40) LRU limit and never thrashes the cache on repositories with many runs.
-const MAX_TAB_RUNS = 36;
+import { checksOf, collectRunThreads } from "./runs-overview.js";
 
 // `store` holds the runs (run-store.js) and `dialog` is the run dialog (run-dialog.js).
 // `panelEl` is the Run tab's body, `headerEl` the tray header's run part, `statusEl` the
@@ -106,30 +79,17 @@ export function runTab({ store, dialog, panelEl, headerEl, statusEl }) {
     // not here. An analysis run is not a run of notes: the map shows it (8.3); nor is a memory
     // draft, whose dialog is the Remember dialog (memory-dialog.js). A run not read yet is left out
     // until it is, since it may be one; a run that could not be read shows its card, which says
-    // why. Include the newest runs up to `MAX_TAB_RUNS` plus any older thread roots that have a
-    // live run or recent follow-up so active threads never disappear behind newer analysis/review
-    // runs.
-    const candidates = list.slice(0, MAX_TAB_RUNS);
-    const seen = new Set(candidates);
-    const includeRoot = (rootId) => {
-      if (rootId && !seen.has(rootId) && list.includes(rootId)) {
-        seen.add(rootId);
-        candidates.push(rootId);
-      }
-    };
-    for (const live of store.liveRuns()) includeRoot(store.liveThread(live.id));
-    const initialCount = candidates.length;
-    for (let i = 0; i < initialCount; i += 1) {
-      let cur = store.byId(candidates[i]);
-      while (cur?.followUp?.of) {
-        includeRoot(cur.followUp.of);
-        cur = store.byId(cur.followUp.of);
-      }
-    }
-    const shown = candidates.filter((id) => {
-      const view = store.byId(id);
-      if (!view) return Boolean(store.failure(id));
-      return !view.review && !view.followUp && !view.analysis && !view.remember;
+    // why. The newest runs are listed, and any older thread roots that have a live run or a recent
+    // follow-up, so active threads never disappear behind newer analysis or review runs: the same
+    // threads the Runs view lists (runs-overview.js, `collectRunThreads`).
+    const shown = collectRunThreads({
+      ids,
+      run,
+      byId: store.byId,
+      knownViews: store.knownViews(),
+      liveRuns: store.liveRuns(),
+      liveThread: store.liveThread,
+      failure: store.failure,
     });
     // No run of notes, and nothing waits for an answer.
     if (shown.length === 0 && wanted.length === 0) {
@@ -147,10 +107,7 @@ export function runTab({ store, dialog, panelEl, headerEl, statusEl }) {
       const label = shown.length === 1 ? "Run" : `Runs · ${shown.length}`;
       wanted.push(["label", label, () => el("div", "run-label", label)]);
     }
-    const latests = latestOfThreads(store.knownViews());
-    for (const id of shown) {
-      const view = store.byId(id);
-      const latest = view ? (latests.get(id) ?? view) : null;
+    for (const { id, root: view, latest } of shown) {
       const checks = view ? checksOf(latest) : null;
       const sig = view
         ? JSON.stringify([

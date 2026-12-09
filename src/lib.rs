@@ -45,6 +45,6 @@ mod thread;
 mod usage;
 
 pub use crate::dictation::preflight_bundle;
-pub use crate::error::{Error, error_chain};
+pub use crate::error::{Error, Record, error_chain};
 pub use crate::limits::raise_open_files;
 pub use crate::shell::{BenchReport, bench, run};

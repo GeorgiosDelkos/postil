@@ -348,7 +348,7 @@ fn an_analysis_that_breaks_the_graph_rules_is_not_saved() {
     let error = save(&file, &looped).unwrap_err();
 
     assert!(
-        matches!(&error, Error::InvalidAnalysis { path, problem }
+        matches!(&error, Error::InvalidRecord { path, problem, .. }
             if *path == file && problem == "edge D1.1 -> D1.1 joins a node to itself"),
         "{error:?}"
     );
@@ -367,7 +367,7 @@ fn the_lock_reports_a_stuck_lock_and_save_an_unwritable_dir() {
     let error = lock(&file).unwrap_err();
     drop(held);
     assert!(
-        matches!(&error, Error::AnalysisLocked { path, seconds: 2 } if *path == lock_file),
+        matches!(&error, Error::RecordLocked { path, seconds: 2, .. } if *path == lock_file),
         "{error:?}"
     );
 
@@ -380,7 +380,7 @@ fn the_lock_reports_a_stuck_lock_and_save_an_unwritable_dir() {
     let error = save(&file, &every_kind()).unwrap_err();
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
     assert!(
-        matches!(&error, Error::WriteAnalysis { path, .. } if *path == file),
+        matches!(&error, Error::WriteRecord { path, .. } if *path == file),
         "{error:?}"
     );
     assert_eq!(
@@ -1257,6 +1257,50 @@ fn an_update_keeps_the_groups_of_nodes_it_does_not_change() {
     assert_eq!(diagram.nodes[2].id, id("D1.3").unwrap());
     assert_eq!(diagram.dropped.groups, 1);
     assert_eq!(diagram.dropped.nodes, 1, "the second replacement");
+}
+
+/// The update prompt names no node's group, so a replacement that gives none was drawn out of
+/// its boundary.
+#[test]
+fn a_replaced_node_stays_in_its_boundary_unless_the_reply_names_another() {
+    let dir = TempDir::new("analysis-merge-update-replaced-group");
+    let worktree = Repo::init(dir.path()).unwrap();
+    let top = json!({"diagrams": [{"kind": "architecture", "nodes": [
+        plain_node("box", None), plain_node("other", None),
+        plain_node("a", Some("box")), plain_node("b", Some("box"))]}]});
+    let mut analysis = empty();
+    merge::merge_into(
+        &mut analysis,
+        &replied(&top),
+        &worktree,
+        1,
+        &asked(AnalysisKind::Analyze, None, &[]),
+    )
+    .unwrap();
+    let mut a = plain_node("ignored", None);
+    a["id"] = json!("D1.3");
+    let mut b = plain_node("ignored", Some("D1.2"));
+    b["id"] = json!("D1.4");
+    let update = json!({"diagrams": [{"id": "D1", "nodes": [a, b]}]});
+
+    merge::merge_into(
+        &mut analysis,
+        &replied(&update),
+        &worktree,
+        2,
+        &asked(AnalysisKind::Update, None, &["D1.3", "D1.4"]),
+    )
+    .unwrap();
+
+    check_graph(&analysis.diagrams).unwrap();
+    let groups: Vec<Option<NodeId>> = analysis.diagrams[0]
+        .nodes
+        .iter()
+        .map(|node| node.group)
+        .collect();
+    let id = NodeId::parse;
+    assert_eq!(groups, [None, None, id("D1.1"), id("D1.2")]);
+    assert_eq!(analysis.diagrams[0].dropped.groups, 0);
 }
 
 #[test]

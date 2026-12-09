@@ -1502,17 +1502,8 @@ impl Runner {
     fn header_by_id(&self, of: &str) -> Result<log::Header> {
         let number = run_number(of)
             .ok_or_else(|| Error::BadRequest(format!("run id {of:?}: expected R and a number")))?;
-        {
-            let slots = self.slots();
-            if let Some(run) = slots
-                .by_thread
-                .values()
-                .filter_map(|slot| slot.run.as_ref())
-                .chain(slots.latest.as_ref())
-                .find(|run| run.state().header.id == of)
-            {
-                return Ok(run.state().header.clone());
-            }
+        if let Some(run) = self.own_run(of) {
+            return Ok(run.state().header.clone());
         }
         let no_such = |problem: String| Error::NoSuchRun {
             id: of.to_owned(),
@@ -1525,22 +1516,25 @@ impl Runner {
         read_header(&file).map_err(no_such)
     }
 
+    /// Run `of` when it is one of this window's threads' latest, or its latest run. Takes the
+    /// slots for the look only.
+    fn own_run(&self, of: &str) -> Option<Arc<Run>> {
+        let slots = self.slots();
+        slots
+            .by_thread
+            .values()
+            .filter_map(|slot| slot.run.as_ref())
+            .chain(slots.latest.as_ref())
+            .find(|run| run.state().header.id == of)
+            .cloned()
+    }
+
     /// The run `of`, this window's when it is one of its threads' latest, else read from its
     /// log.
     fn run_by_id(&self, of: &str) -> Result<Arc<Run>> {
         let number = run_number(of)
             .ok_or_else(|| Error::BadRequest(format!("run id {of:?}: expected R and a number")))?;
-        let own = {
-            let slots = self.slots();
-            slots
-                .by_thread
-                .values()
-                .filter_map(|slot| slot.run.as_ref())
-                .chain(slots.latest.as_ref())
-                .find(|run| run.state().header.id == of)
-                .cloned()
-        };
-        if let Some(run) = own {
+        if let Some(run) = self.own_run(of) {
             return Ok(run);
         }
         let no_such = |problem: String| Error::NoSuchRun {
@@ -1703,7 +1697,7 @@ impl Runner {
         content: impl FnOnce(&str) -> Result<Content>,
     ) -> Result<()> {
         if slots.closed {
-            return Err(Error::BadRequest("project is closing".to_owned()));
+            return Err(Error::Closing("the project"));
         }
         // A worktree still being made counts as a run under way: its agent has not started.
         // Between two review stages the chain has been taken by `advance`, which launches the
@@ -2773,6 +2767,36 @@ impl Runner {
         running || self.opening_pull_request() || self.has_running_pipeline()
     }
 
+    /// Refuses every run from now on when this window has nothing under way ([`Runner::busy`])
+    /// and no pipeline waiting at its Plan Gate, and says whether it did: the caller closes the
+    /// project then. A request may hold this runner from before the project was switched away
+    /// from or put out of the background pool, and start a run after a check made apart from
+    /// the close: the close would kill that run unasked. The slots are checked and sealed
+    /// under one lock, the one every run starts under ([`Runner::launch`]), so such a run is
+    /// either seen here, and the project kept, or refused. The pipelines and pull requests are
+    /// asked first, their locks never held with the slots': a pipeline started after its check
+    /// launches its first stage the same way.
+    pub(crate) fn seal_if_idle(&self) -> bool {
+        if self.opening_pull_request() || self.has_active_pipeline() {
+            return false;
+        }
+        let mut slots = self.slots();
+        if slots.busy() {
+            return false;
+        }
+        slots.closed = true;
+        true
+    }
+
+    /// How many of the pipelines this runner holds are active, counted without cloning them as
+    /// [`Runner::pipelines`] does.
+    pub(crate) fn active_pipeline_count(&self) -> usize {
+        lock(&self.pipelines)
+            .values()
+            .filter(|pipeline| pipeline.status.is_active())
+            .count()
+    }
+
     /// Stops every agent, running or starting, and ignores anything they would still report:
     /// the project is closing, or the app quits. A run under way ends as failed, saying so, so
     /// it does not read as another window's.
@@ -3488,6 +3512,7 @@ fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: Event) {
         })
     );
     let ends_turn = matches!(event, Event::TurnEnded(_) | Event::Exited { .. });
+    // Each of these ends the turn too.
     let ends_agent = matches!(
         event,
         Event::Exited { .. } | Event::TurnEnded(TurnEnd::Failed(_))
@@ -3555,12 +3580,11 @@ fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: Event) {
     };
     // An analysis that changed files stores nothing: its tree is not the one it was given.
     let edited = undone.is_some();
-    let (released, next) = if ends_turn || ends_agent {
+    let (released, next) = if ends_turn {
         let Some(finished) = finish_turn_slot(
             &runner,
             id,
             generation,
-            ends_turn,
             ends_agent,
             ended_well,
             analyzing,
@@ -3613,7 +3637,8 @@ fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: Event) {
 }
 
 /// Releases the slot's agent if needed and decides whether a review chain advances to its next
-/// stage, under `runner.slots()` after any read-only undo has finished outside the lock.
+/// stage, as the turn ends, under `runner.slots()` after any read-only undo has finished outside
+/// the lock.
 #[expect(
     clippy::too_many_arguments,
     reason = "internal helper split out of `on_event` to keep `on_event` readable"
@@ -3626,7 +3651,6 @@ fn finish_turn_slot(
     runner: &Runner,
     id: &str,
     generation: u64,
-    ends_turn: bool,
     ends_agent: bool,
     ended_well: bool,
     analyzing: bool,
@@ -3642,7 +3666,7 @@ fn finish_turn_slot(
     let slot = slots.by_thread.get_mut(id).expect("let_go found the slot");
     // An analysis's agent goes with its turn: its thread ends with the run. So does a memory
     // draft's: the draft is the slot's run now, so no turn could reuse its agent.
-    let released = if ends_agent || (ends_turn && (analyzing || drafting)) {
+    let released = if ends_agent || analyzing || drafting {
         slot.release()
     } else {
         Held::None

@@ -20,8 +20,9 @@
 //! changes only the nodes its prompt sent as outdated ([`AnalysisRun::nodes`]), adds nodes and
 //! edges, and may delete an outdated node, all within the diagram it was asked for when it was
 //! asked for one. A diagram whose parent node goes takes the diagrams below it with it
-//! ([`prune_orphans`]); a node replaced in place keeps its id, and so the diagrams below it, but
-//! loses its edges out, which its prompt lists for the reply to give back. A diagram left with no
+//! ([`prune_orphans`]); a node replaced in place keeps its id, and so the diagrams below it, and
+//! its group unless the reply names another, but loses its edges out, which its prompt lists for
+//! the reply to give back. A diagram left with no
 //! node goes too.
 
 use std::collections::{HashMap, HashSet};
@@ -480,14 +481,13 @@ fn apply(
         }
         AnalysisKind::Deeper => {
             let parent = deeper_parent(analysis, asked.of.as_deref())?;
-            let made = first_built(
+            let mut made = first_built(
                 checked,
                 DiagramId(next),
                 DiagramKind::Architecture,
                 parent,
                 run,
             )?;
-            let mut made = made;
             if let Some(parent) = parent {
                 analysis
                     .diagrams
@@ -807,7 +807,13 @@ fn update_one(diagram: &mut Diagram, raw: CheckedDiagram, outdated: &[NodeId]) -
                 continue;
             };
             let id = existing.id;
-            *existing = node_of(id, node.body);
+            // The prompt names no node's group, so a reply rarely gives one back: with none,
+            // the node stays in the boundary it was drawn in, and a group it names replaces it.
+            let group = existing.group;
+            *existing = Node {
+                group,
+                ..node_of(id, node.body)
+            };
             replaced.insert(id);
             // Its edges out go with it: the prompt lists them, and the reply gives back those
             // that still hold. Kept, an edge whose citation broke would stay outdated, and

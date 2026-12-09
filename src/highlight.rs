@@ -52,7 +52,8 @@ const EVENTS_PER_CHECK: u32 = 256;
 /// unless the highlight ends first: dropping this ends the thread at once.
 struct Cancel {
     flag: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    done: Option<std::sync::mpsc::Sender<()>>,
+    /// Never sent on: dropped with this, it wakes the thread, which then ends.
+    _done: std::sync::mpsc::Sender<()>,
 }
 
 impl Cancel {
@@ -70,16 +71,7 @@ impl Cancel {
             });
         // No thread: the clock checks between events still bound most files.
         drop(spawned);
-        Self {
-            flag,
-            done: Some(done),
-        }
-    }
-}
-
-impl Drop for Cancel {
-    fn drop(&mut self) {
-        drop(self.done.take());
+        Self { flag, _done: done }
     }
 }
 

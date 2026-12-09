@@ -18,12 +18,13 @@ import {
 } from "./dom.js";
 import { laneLabel } from "./hub.js";
 import { shortPlace } from "./note-place.js";
-import { BIG_STEP, STEP } from "./panes.js";
+import { listDivider, loadListLayout, saveListLayout } from "./panes.js";
 import { keptQuestion } from "./question-form.js";
 import {
   RUNS_PANE_DEFAULTS,
   checkState,
   checkTone,
+  checksOf,
   collectAttentionItems,
   collectRunThreads,
   collectSessionSummary,
@@ -31,14 +32,20 @@ import {
   filterRunsAndPipelines,
   fitRunsPanes,
   isPipelineActive,
+  pipelineStatusLabel,
+  prNumberOf,
   pullWorkText,
   resetRunsPane,
   stepRunsPane,
 } from "./runs-overview.js";
 import {
+  CHECK_MARKS,
+  CHECK_TITLES,
+  CHECK_WORDS,
   elapsed,
   evidence,
   foldRun,
+  hasBeforeSnapshot,
   iconKind,
   isLive,
   keyFor,
@@ -47,7 +54,6 @@ import {
   statusLine,
   statusWord,
   toolRow,
-  worstEvidence,
 } from "./run.js";
 import {
   noteStatus,
@@ -64,21 +70,6 @@ import {
 
 const RUNS_LAYOUT_KEY = "postil.runs.layout";
 
-const CHECK_MARKS = { failed: "×", "not-seen": "?", stale: "~", unfinished: "…", passed: "✓" };
-const CHECK_TITLES = {
-  failed: "A check the agent claims failed in the log",
-  "not-seen": "A check the agent claims is not in the log",
-  stale: "A check passed, then a file was edited after it",
-  unfinished: "A check the agent claims had not ended",
-  passed: "Every check the agent claims passed in the log",
-};
-const CHECK_WORDS = {
-  passed: "passed",
-  failed: "failed",
-  stale: "passed, an edit after it",
-  unfinished: "unfinished",
-  "not-seen": "not seen in the log",
-};
 const STAGE_TO_STATUS_ICON = {
   completed: "resolved",
   running: "working",
@@ -94,50 +85,6 @@ const FILTERS = [
   { id: "pipelines", label: "Pipelines" },
   { id: "completed", label: "Completed" },
 ];
-
-function loadRunsLayout() {
-  try {
-    const raw = localStorage.getItem(RUNS_LAYOUT_KEY);
-    if (!raw) return { ...RUNS_PANE_DEFAULTS };
-    const parsed = JSON.parse(raw);
-    const list = Number(parsed?.list);
-    return { list: Number.isFinite(list) ? list : RUNS_PANE_DEFAULTS.list };
-  } catch {
-    return { ...RUNS_PANE_DEFAULTS };
-  }
-}
-
-function saveRunsLayout(layout) {
-  try {
-    localStorage.setItem(RUNS_LAYOUT_KEY, JSON.stringify(layout));
-  } catch {
-    // Ignore storage quota / privacy mode errors.
-  }
-}
-
-const checksCache = new WeakMap();
-function checksOf(turn) {
-  if (!turn?.entries) return null;
-  if (checksCache.has(turn.entries)) return checksCache.get(turn.entries);
-  const report = reportOf(turn)?.report;
-  const result = report ? worstEvidence(evidence(report, foldRun(turn.entries).items)) : null;
-  checksCache.set(turn.entries, result);
-  return result;
-}
-
-function pipelineStatusLabel(status) {
-  if (status === "awaitingGate") return "Plan Gate";
-  if (status === "running") return "Working";
-  if (status === "completed") return "Completed";
-  if (status === "failed") return "Failed";
-  return "Stopped";
-}
-
-function hasBeforeSnapshot(run) {
-  return Boolean(
-    run?.entries?.some((entry) => entry.kind === "snapshot" && entry.point === "before"),
-  );
-}
 
 export function runsView({
   viewEl,
@@ -162,7 +109,7 @@ export function runsView({
     query: "",
     // `{ kind: "pipeline" | "run", id: string } | null`
     selected: null,
-    layout: loadRunsLayout(),
+    layout: loadListLayout(RUNS_LAYOUT_KEY, RUNS_PANE_DEFAULTS),
     dom: null,
     listDigest: null,
     detailDigest: null,
@@ -237,66 +184,14 @@ export function runsView({
     listPane.append(listHeader, summaryBar, filterBar, listBody);
 
     // Resizable divider
-    const divider = el("div", "hub-divider");
-    divider.setAttribute("role", "separator");
-    divider.setAttribute("aria-orientation", "vertical");
-    divider.setAttribute("aria-label", "Runs list width");
-    divider.tabIndex = 0;
-    divider.title = "Drag to resize · double-click to reset";
-    divider.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0) return;
-      event.preventDefault();
-      divider.classList.add("active");
-      document.body.classList.add("resizing");
-      const rect = shell.getBoundingClientRect();
-      let dragRaf = 0;
-      let latestX = event.clientX;
-      const onMove = (moveEvent) => {
-        latestX = moveEvent.clientX;
-        if (dragRaf) return;
-        dragRaf = requestAnimationFrame(() => {
-          dragRaf = 0;
-          ui.layout = dragRunsPane(ui.layout, latestX - rect.left, rect.width);
-          applyLayout(rect.width);
-        });
-      };
-      const onUp = () => {
-        if (dragRaf) {
-          cancelAnimationFrame(dragRaf);
-          dragRaf = 0;
-          ui.layout = dragRunsPane(ui.layout, latestX - rect.left, rect.width);
-          applyLayout(rect.width);
-        }
-        divider.classList.remove("active");
-        document.body.classList.remove("resizing");
-        saveRunsLayout(ui.layout);
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-        window.removeEventListener("pointercancel", onUp);
-        window.removeEventListener("blur", onUp);
-      };
-      window.addEventListener("pointermove", onMove);
-      // A drag also ends when the system takes the pointer or the window loses focus
-      // (Cmd-Tab mid-drag), where no pointerup comes: otherwise the listeners and the
-      // "resizing" state would stay, and the divider follow the mouse.
-      window.addEventListener("pointerup", onUp);
-      window.addEventListener("pointercancel", onUp);
-      window.addEventListener("blur", onUp);
-    });
-    divider.addEventListener("dblclick", () => {
-      ui.layout = resetRunsPane();
-      applyLayout();
-      saveRunsLayout(ui.layout);
-    });
-    divider.addEventListener("keydown", (event) => {
-      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-      event.preventDefault();
-      const step = event.shiftKey ? BIG_STEP : STEP;
-      const delta = event.key === "ArrowRight" ? step : -step;
-      const rect = shell.getBoundingClientRect();
-      ui.layout = stepRunsPane(ui.layout, delta, rect.width);
-      applyLayout();
-      saveRunsLayout(ui.layout);
+    const divider = listDivider({
+      shell,
+      label: "Runs list width",
+      drag: (x, width) => (ui.layout = dragRunsPane(ui.layout, x, width)),
+      step: (delta, width) => (ui.layout = stepRunsPane(ui.layout, delta, width)),
+      reset: () => (ui.layout = resetRunsPane()),
+      apply: applyLayout,
+      save: () => saveListLayout(RUNS_LAYOUT_KEY, ui.layout),
     });
 
     // Right pane: full session / run / pipeline detail
@@ -850,20 +745,6 @@ export function runsView({
       readOnly: record?.mode === "read",
     };
     const latest = tailChain.at(-1) ?? runs.byId(tailId) ?? root;
-    const extras = ui.prExtras.get(pipeline.id);
-    const extrasSig = extras
-      ? [
-          extras.checksOpen,
-          extras.checksLoading,
-          extras.checksError,
-          extras.checks?.length ?? null,
-          extras.commentsOpen,
-          extras.commentsLoading,
-          extras.commentsError,
-          extras.comments?.length ?? null,
-          extras.actionBusy,
-        ]
-      : null;
     const sig = JSON.stringify([
       "pipeline",
       pipeline.id,
@@ -878,7 +759,7 @@ export function runsView({
       busyReason,
       latest?.id ?? null,
       followUpTurns.length ? threadKey(followUpTurns) : null,
-      extrasSig,
+      extrasSig(pipeline.id),
       ui.followSending.has(pipeline.id),
     ]);
     if (sig === ui.detailDigest) return;
@@ -1213,20 +1094,6 @@ export function runsView({
       const note = noteOf(id);
       return note ? [id, note.state, note.anchor, note.body] : [id, null];
     });
-    const extras = ui.prExtras.get(root.id);
-    const extrasSig = extras
-      ? [
-          extras.checksOpen,
-          extras.checksLoading,
-          extras.checksError,
-          extras.checks?.length ?? null,
-          extras.commentsOpen,
-          extras.commentsLoading,
-          extras.commentsError,
-          extras.comments?.length ?? null,
-          extras.actionBusy,
-        ]
-      : null;
     const sig = JSON.stringify([
       "run",
       root.id,
@@ -1239,7 +1106,7 @@ export function runsView({
       busy,
       changeMapState(),
       ui.followSending.has(root.id),
-      extrasSig,
+      extrasSig(root.id),
       reviewers(),
     ]);
     if (sig === ui.detailDigest) return;
@@ -1514,6 +1381,25 @@ export function runsView({
     }
   }
 
+  // What a detail drawn with thread `threadId`'s checks and comments drew of them, for its
+  // signature; null when none were loaded.
+  function extrasSig(threadId) {
+    const extras = ui.prExtras.get(threadId);
+    return extras
+      ? [
+          extras.checksOpen,
+          extras.checksLoading,
+          extras.checksError,
+          extras.checks?.length ?? null,
+          extras.commentsOpen,
+          extras.commentsLoading,
+          extras.commentsError,
+          extras.comments?.length ?? null,
+          extras.actionBusy,
+        ]
+      : null;
+  }
+
   function prExtrasFor(threadId) {
     let st = ui.prExtras.get(threadId);
     if (!st) {
@@ -1644,7 +1530,7 @@ export function runsView({
       info.append(el("span", "meta", record.state));
     }
     const pr = record.pullRequest;
-    const prNumber = pr?.url?.match(/\/pull\/(\d+)/)?.[1] ?? null;
+    const prNumber = prNumberOf(pr?.url);
     const prBusy = Boolean(record.pullRequestWork && record.pullRequestWork.kind !== "failed");
     const extras = prExtrasFor(root.id);
     const actionsDisabled = busy || prBusy || extras.actionBusy;

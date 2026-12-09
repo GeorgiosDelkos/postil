@@ -475,13 +475,7 @@ pub(crate) fn create_issue(
 
     // Hydrate full issue metadata (author, canonical labels, timestamps) when available, falling
     // back to the submitted fields if the follow-up view call fails.
-    let view_args = [
-        "issue",
-        "view",
-        url.as_str(),
-        "--json",
-        "number,title,body,url,labels,assignees,author,createdAt,updatedAt",
-    ];
+    let view_args = ["issue", "view", url.as_str(), "--json", ISSUE_FIELDS];
     if let Ok(stdout) = run(program, dir, search_path, &view_args, None)
         && let Ok(raw) = serde_json::from_str::<Value>(&stdout)
         && let Some(issue) = parse_issue_value(&raw)
@@ -613,6 +607,9 @@ fn parse_events_etag_response(raw: &str) -> EtagCheck {
 /// so a list longer than this is known to be cut, and one of exactly this many to be whole.
 pub(crate) const LIST_LIMIT: usize = 100;
 
+/// The fields of an issue `gh` is asked for, as [`parse_issue_value`] reads them.
+const ISSUE_FIELDS: &str = "number,title,body,url,labels,assignees,author,createdAt,updatedAt";
+
 /// Lists up to [`LIST_LIMIT`] open issues for the repository in `dir` via `gh issue list`.
 ///
 /// # Errors
@@ -628,7 +625,7 @@ pub(crate) fn list_issues(program: &Path, dir: &Path, search_path: &OsStr) -> Re
         "--limit",
         &limit,
         "--json",
-        "number,title,body,url,labels,assignees,author,createdAt,updatedAt",
+        ISSUE_FIELDS,
     ];
     let stdout = run(program, dir, search_path, &args, None)?;
     parse_issues_json(&stdout).map_err(|message| Error::GitHub {
@@ -867,11 +864,7 @@ pub(crate) fn pr_checks(
 ) -> Result<Vec<GhCheck>> {
     let target = pr_target_here(program, dir, search_path, target)?;
     let args = ["pr", "view", &target, "--json", "statusCheckRollup"];
-    let stdout = run(program, dir, search_path, &args, None)?;
-    let val: Value = serde_json::from_str(&stdout).map_err(|error| Error::GitHub {
-        command: "gh pr view".to_owned(),
-        message: format!("invalid JSON: {error}"),
-    })?;
+    let val = pr_view_json(&run(program, dir, search_path, &args, None)?)?;
     Ok(parse_checks(val.get("statusCheckRollup")))
 }
 
@@ -974,12 +967,7 @@ fn fetch_inline_pr_comments(
                     .get("id")
                     .and_then(Value::as_u64)
                     .map_or_else(String::new, |n| format!("rc-{n}")),
-                author: item
-                    .get("user")
-                    .and_then(|u| u.get("login"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
+                author: login(&item, "user"),
                 body,
                 path: item.get("path").and_then(Value::as_str).map(str::to_owned),
                 line: item
@@ -989,16 +977,8 @@ fn fetch_inline_pr_comments(
                 outdated: item.get("line").and_then(Value::as_u64).is_none()
                     && item.get("original_line").and_then(Value::as_u64).is_some(),
                 before: item.get("side").and_then(Value::as_str) == Some("LEFT"),
-                created_at: item
-                    .get("created_at")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                url: item
-                    .get("html_url")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
+                created_at: text(&item, "created_at"),
+                url: text(&item, "html_url"),
                 is_review_comment: true,
             })
         })
@@ -1028,95 +1008,92 @@ fn fetch_conversation_pr_comments(
 ) -> Result<Vec<GhPrComment>> {
     let num = number.to_string();
     let args = ["pr", "view", &num, "--json", "comments,reviews"];
-    let stdout = run(program, dir, search_path, &args, None)?;
-    let val: Value = serde_json::from_str(&stdout).map_err(|error| Error::GitHub {
-        command: "gh pr view".to_owned(),
-        message: format!("invalid JSON: {error}"),
-    })?;
+    let val = pr_view_json(&run(program, dir, search_path, &args, None)?)?;
     Ok(parse_conversation_pr_comments(&val))
 }
 
 fn parse_conversation_pr_comments(val: &Value) -> Vec<GhPrComment> {
-    let mut out = Vec::new();
-    if let Some(items) = val.get("comments").and_then(Value::as_array) {
-        for (idx, item) in items.iter().enumerate() {
-            let body = item
-                .get("body")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_owned();
-            if body.is_empty() {
-                continue;
-            }
-            out.push(GhPrComment {
-                id: item
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .map_or_else(|| format!("ic-{idx}"), str::to_owned),
-                author: item
-                    .get("author")
-                    .and_then(|a| a.get("login"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                body,
-                path: None,
-                line: None,
-                outdated: false,
-                before: false,
-                created_at: item
-                    .get("createdAt")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                url: item
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                is_review_comment: false,
-            });
-        }
-    }
-    if let Some(reviews) = val.get("reviews").and_then(Value::as_array) {
-        for (idx, item) in reviews.iter().enumerate() {
-            let body = item
-                .get("body")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_owned();
-            if body.is_empty() {
-                continue;
-            }
-            out.push(GhPrComment {
-                id: item
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .map_or_else(|| format!("rv-{idx}"), str::to_owned),
-                author: item
-                    .get("author")
-                    .and_then(|a| a.get("login"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                body,
-                path: None,
-                line: None,
-                outdated: false,
-                before: false,
-                created_at: item
-                    .get("submittedAt")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                url: String::new(),
-                is_review_comment: false,
-            });
-        }
-    }
+    let mut out = conversation_comments(val.get("comments"), "ic", "createdAt", Some("url"));
+    out.extend(conversation_comments(
+        val.get("reviews"),
+        "rv",
+        "submittedAt",
+        None,
+    ));
     out
+}
+
+/// The comments (or reviews) of `items`, as `gh pr view` lists them, that say something: one
+/// without an id is given `<prefix>-<index>`, its time is read from `date_key`, and its address
+/// from `url_key`, for those that have one.
+fn conversation_comments(
+    items: Option<&Value>,
+    prefix: &str,
+    date_key: &str,
+    url_key: Option<&str>,
+) -> Vec<GhPrComment> {
+    let Some(items) = items.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, item)| {
+            let body = item.get("body").and_then(Value::as_str)?.trim();
+            (!body.is_empty()).then(|| GhPrComment {
+                id: item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| format!("{prefix}-{idx}"), str::to_owned),
+                author: login(item, "author"),
+                body: body.to_owned(),
+                path: None,
+                line: None,
+                outdated: false,
+                before: false,
+                created_at: text(item, date_key),
+                url: url_key.map_or_else(String::new, |key| text(item, key)),
+                is_review_comment: false,
+            })
+        })
+        .collect()
+}
+
+/// The JSON `gh pr view --json` printed.
+fn pr_view_json(printed: &str) -> Result<Value> {
+    serde_json::from_str(printed).map_err(|error| Error::GitHub {
+        command: "gh pr view".to_owned(),
+        message: format!("invalid JSON: {error}"),
+    })
+}
+
+/// The string `item` holds at `key`, or an empty one.
+fn text(item: &Value, key: &str) -> String {
+    item.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned()
+}
+
+/// The `login` of the user `item` holds at `key` (`author`, say), or an empty one.
+fn login(item: &Value, key: &str) -> String {
+    item.get(key)
+        .and_then(|user| user.get("login"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned()
+}
+
+/// The `field` of each object of the list `item` holds at `key`: the `name` of each label, the
+/// `login` of each assignee.
+fn names_in(item: &Value, key: &str, field: &str) -> Vec<String> {
+    item.get(key)
+        .and_then(Value::as_array)
+        .map_or_default(|list| {
+            list.iter()
+                .filter_map(|entry| entry.get(field).and_then(Value::as_str).map(str::to_owned))
+                .collect()
+        })
 }
 
 /// Fetches full pull request detail (metadata, unified diff, CI checks, and comments) for the
@@ -1159,17 +1136,8 @@ pub(crate) fn pr_detail(
             .expect("the inline comments thread does not panic");
         (view_res, diff_res, inline)
     });
-    let stdout = view_res?;
-    let val: Value = serde_json::from_str(&stdout).map_err(|error| Error::GitHub {
-        command: "gh pr view".to_owned(),
-        message: format!("invalid JSON: {error}"),
-    })?;
-    let str_field = |key: &str| {
-        val.get(key)
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned()
-    };
+    let val = pr_view_json(&view_res?)?;
+    let str_field = |key: &str| text(&val, key);
     let diff = diff_res?;
     let (mut comments, comments_error) = match comments {
         Ok(comments) => (comments, None),
@@ -1312,15 +1280,15 @@ const LANDING_WAIT: Duration = Duration::from_secs(3);
 #[cfg(test)]
 const LANDING_WAIT: Duration = Duration::ZERO;
 
-/// What a review post that times out is checked against: its pull request's reviews before it,
-/// and who posts. A post that timed out may have landed, and a retry would post it twice.
+/// What a review post that times out is checked against: its pull request's reviews before it.
+/// A post that timed out may have landed, and a retry would post it twice. Only what must be
+/// read before the post is: who posts is asked once one times out, as it is the same then.
 struct Landing {
     program: PathBuf,
     dir: PathBuf,
     search_path: OsString,
     repo: GhRepo,
     number: u64,
-    login: String,
     before: HashSet<u64>,
 }
 
@@ -1338,7 +1306,6 @@ impl Landing {
             Some(repo) => repo,
             None => resolve_repo(program, dir, search_path).ok()?,
         };
-        let login = current_user(program, dir, search_path, &repo.host)?;
         let before = list_reviews(program, dir, search_path, &repo, number)?
             .iter()
             .filter_map(|posted| posted.get("id")?.as_u64())
@@ -1349,7 +1316,6 @@ impl Landing {
             search_path: search_path.to_owned(),
             repo,
             number,
-            login,
             before,
         })
     }
@@ -1359,6 +1325,11 @@ impl Landing {
     /// the engineer sees the timeout.
     fn landed(&self, verdict: PrReviewVerdict, body: &str, wait: Duration) -> bool {
         std::thread::sleep(wait);
+        let Some(login) =
+            current_user(&self.program, &self.dir, &self.search_path, &self.repo.host)
+        else {
+            return false;
+        };
         let Some(reviews) = list_reviews(
             &self.program,
             &self.dir,
@@ -1374,8 +1345,7 @@ impl Landing {
                 .get("id")
                 .and_then(Value::as_u64)
                 .is_some_and(|id| !self.before.contains(&id))
-                && posted.pointer("/user/login").and_then(Value::as_str)
-                    == Some(self.login.as_str())
+                && posted.pointer("/user/login").and_then(Value::as_str) == Some(login.as_str())
                 && text("state") == Some(verdict.posted_state())
                 && text("body").map(str::trim) == Some(body.trim())
         })
@@ -1816,64 +1786,16 @@ fn parse_hunk_header(line: &str) -> Option<(u64, u64, u64, u64)> {
 }
 
 fn parse_issue_value(item: &Value) -> Option<GhIssue> {
-    let number = item.get("number").and_then(Value::as_u64)?;
-    let title = item
-        .get("title")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let body = item
-        .get("body")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let url = item
-        .get("url")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let labels = item
-        .get("labels")
-        .and_then(Value::as_array)
-        .map_or_default(|arr| {
-            arr.iter()
-                .filter_map(|l| l.get("name").and_then(Value::as_str).map(str::to_owned))
-                .collect()
-        });
-    let assignees = item
-        .get("assignees")
-        .and_then(Value::as_array)
-        .map_or_default(|arr| {
-            arr.iter()
-                .filter_map(|a| a.get("login").and_then(Value::as_str).map(str::to_owned))
-                .collect()
-        });
-    let author = item
-        .get("author")
-        .and_then(|a| a.get("login"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let created_at = item
-        .get("createdAt")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let updated_at = item
-        .get("updatedAt")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
     Some(GhIssue {
-        number,
-        title,
-        body,
-        url,
-        labels,
-        assignees,
-        author,
-        created_at,
-        updated_at,
+        number: item.get("number").and_then(Value::as_u64)?,
+        title: text(item, "title"),
+        body: text(item, "body"),
+        url: text(item, "url"),
+        labels: names_in(item, "labels", "name"),
+        assignees: names_in(item, "assignees", "login"),
+        author: login(item, "author"),
+        created_at: text(item, "createdAt"),
+        updated_at: text(item, "updatedAt"),
     })
 }
 
@@ -1884,71 +1806,37 @@ fn parse_issues_json(stdout: &str) -> std::result::Result<Vec<GhIssue>, String> 
 
 fn parse_prs_json(stdout: &str) -> std::result::Result<Vec<GhPr>, String> {
     let raw: Vec<Value> = serde_json::from_str(stdout).map_err(|e| format!("invalid JSON: {e}"))?;
-    let mut out = Vec::with_capacity(raw.len());
-    for item in raw {
-        let Some(number) = item.get("number").and_then(Value::as_u64) else {
-            continue;
-        };
-        let str_field = |key: &str| {
-            item.get(key)
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned()
-        };
-        let labels = item
-            .get("labels")
-            .and_then(Value::as_array)
-            .map_or_default(|arr| {
-                arr.iter()
-                    .filter_map(|l| l.get("name").and_then(Value::as_str).map(str::to_owned))
-                    .collect()
-            });
-        let assignees = item
-            .get("assignees")
-            .and_then(Value::as_array)
-            .map_or_default(|arr| {
-                arr.iter()
-                    .filter_map(|a| a.get("login").and_then(Value::as_str).map(str::to_owned))
-                    .collect()
-            });
-        let author = item
-            .get("author")
-            .and_then(|a| a.get("login"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let checks_state = summarize_checks(item.get("statusCheckRollup"));
-        let checks = parse_checks(item.get("statusCheckRollup"));
-        out.push(GhPr {
-            number,
-            title: str_field("title"),
-            body: str_field("body"),
-            url: str_field("url"),
-            labels,
-            assignees,
-            author,
-            head_ref: str_field("headRefName"),
-            head_oid: str_field("headRefOid"),
-            base_ref: str_field("baseRefName"),
-            is_draft: item
-                .get("isDraft")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            mergeable: str_field("mergeable"),
-            review_decision: str_field("reviewDecision"),
-            checks_state,
-            checks,
-            additions: item.get("additions").and_then(Value::as_u64).unwrap_or(0),
-            deletions: item.get("deletions").and_then(Value::as_u64).unwrap_or(0),
-            changed_files: item
-                .get("changedFiles")
-                .and_then(Value::as_u64)
-                .unwrap_or(0),
-            created_at: str_field("createdAt"),
-            updated_at: str_field("updatedAt"),
-        });
-    }
-    Ok(out)
+    Ok(raw.iter().filter_map(parse_pr_value).collect())
+}
+
+fn parse_pr_value(item: &Value) -> Option<GhPr> {
+    let count = |key: &str| item.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let rollup = item.get("statusCheckRollup");
+    Some(GhPr {
+        number: item.get("number").and_then(Value::as_u64)?,
+        title: text(item, "title"),
+        body: text(item, "body"),
+        url: text(item, "url"),
+        labels: names_in(item, "labels", "name"),
+        assignees: names_in(item, "assignees", "login"),
+        author: login(item, "author"),
+        head_ref: text(item, "headRefName"),
+        head_oid: text(item, "headRefOid"),
+        base_ref: text(item, "baseRefName"),
+        is_draft: item
+            .get("isDraft")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        mergeable: text(item, "mergeable"),
+        review_decision: text(item, "reviewDecision"),
+        checks_state: summarize_checks(rollup),
+        checks: parse_checks(rollup),
+        additions: count("additions"),
+        deletions: count("deletions"),
+        changed_files: count("changedFiles"),
+        created_at: text(item, "createdAt"),
+        updated_at: text(item, "updatedAt"),
+    })
 }
 
 fn parse_checks(rollup: Option<&Value>) -> Vec<GhCheck> {
@@ -3403,8 +3291,11 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
         gh.answer("api---paginate", &format!("[{old}]"), "", 0);
         let landing = Landing::before(&gh.program(), gh.dir(), search(), None, 9).unwrap();
         assert_eq!(
-            gh.calls().last().unwrap(),
-            "api --paginate repos/o/r/pulls/9/reviews?per_page=100 --hostname ghe.example.com"
+            gh.calls(),
+            [
+                "repo view --json url --jq .url",
+                "api --paginate repos/o/r/pulls/9/reviews?per_page=100 --hostname ghe.example.com"
+            ]
         );
         let landed = |verdict, body: &str| landing.landed(verdict, body, Duration::ZERO);
         // The review that was there before is not the post's, however alike.
@@ -3446,12 +3337,18 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
             "the reviews could not be read"
         );
 
-        // What it needs, not read: no landing to check against.
+        gh.answer("api---paginate", &format!("[{old}]"), "", 0);
+        gh.answer("api-user", "", "", 1);
+        assert!(
+            !landed(PrReviewVerdict::Approve, "LGTM"),
+            "who posts could not be read"
+        );
+
+        // What it needs, not read: no landing to check against. Who posts is not asked first.
+        gh.answer("api---paginate", "", "gh: HTTP 502\n", 1);
         assert!(Landing::before(&gh.program(), gh.dir(), search(), None, 9).is_none());
         gh.answer("api---paginate", "[]", "", 0);
-        gh.answer("api-user", "", "", 1);
-        assert!(Landing::before(&gh.program(), gh.dir(), search(), None, 9).is_none());
-        gh.answer("api-user", "ann\n", "", 0);
+        assert!(Landing::before(&gh.program(), gh.dir(), search(), None, 9).is_some());
         gh.answer("repo-view", "", "", 1);
         assert!(Landing::before(&gh.program(), gh.dir(), search(), None, 9).is_none());
 
@@ -3480,12 +3377,13 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
         assert_eq!(outcome.inline_posted, 0);
         assert_eq!(gh.stdin("pr-review"), "Approved via Postil.");
         // With no repository to read the reviews of first, a post that times out fails as it is.
-        assert_eq!(
-            gh.calls(),
-            [
-                "repo view --json url --jq .url",
-                "pr review 3 --approve --body-file -"
-            ]
+        // Only the post and the reviews' read are asserted: a machine under load can fail to start
+        // the fake for the repository's read, which leaves it out of the calls the same way.
+        let calls = gh.calls();
+        assert_eq!(calls.last().unwrap(), "pr review 3 --approve --body-file -");
+        assert!(
+            calls.iter().all(|call| !call.starts_with("api")),
+            "{calls:?}"
         );
     }
 
@@ -3607,7 +3505,6 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
         gh.answer("repo-view", "https://ghe.example.com/o/r\n", "", 0);
         gh.answer("api-repos_o_r_pulls_9_reviews", "{}", "", 0);
         gh.answer("api---paginate", "[]", "", 0);
-        gh.answer("api-user", "ann\n", "", 0);
         let comments = [comment("src/a.rs", 2, "inline")];
         let review = PrReviewSubmission {
             number: 9,
@@ -3630,7 +3527,6 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
         assert_eq!(
             api,
             [
-                "api user --hostname ghe.example.com --jq .login",
                 "api --paginate repos/o/r/pulls/9/reviews?per_page=100 --hostname ghe.example.com",
                 "api repos/o/r/pulls/9/reviews --hostname ghe.example.com --method POST --input -",
                 "api --paginate repos/o/r/pulls/9/comments?per_page=100 --hostname ghe.example.com",

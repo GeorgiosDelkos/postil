@@ -8,7 +8,7 @@
 // as text, and the detail through the Markdown subset (dialog-parts.js, `fillMarkdown`), never
 // as HTML.
 
-import { fillMarkdown } from "./dialog-parts.js";
+import { dialogHeader, dialogSection as section, fillMarkdown } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
 import {
   anchorPlace,
@@ -34,7 +34,7 @@ import {
   wrapLines,
   zoomAt,
 } from "./diagram.js";
-import { actOnSecondClick, backButton, closeButton, el, isComposing, keepFocus } from "./dom.js";
+import { actOnSecondClick, backButton, el, isComposing, keepFocus } from "./dom.js";
 import { loadDagre } from "./mermaid.js";
 import { parsePatch } from "./patch.js";
 import { isLive } from "./run.js";
@@ -1998,29 +1998,15 @@ export function diagramView({
 
   function openNode(shownNode) {
     const node = checkoutNode(shownNode);
-    const head = el("header", "note-dialog-header");
-    const title = el("h2", "note-dialog-title", node.label);
-    title.id = "node-dialog-title";
-    const close = closeButton(() => dialogEl.close());
-    const actions = el("span", "note-dialog-actions");
-    actions.append(close);
-    const state = nodeState(node);
     const where = { found: node.kind, outdated: `${node.kind} · outdated` };
-    head.append(
-      title,
-      el("span", "note-dialog-where", where[state] ?? `${node.kind} · not found in code`),
-    );
-    head.append(actions);
+    const head = dialogHeader({
+      title: node.label,
+      titleId: "node-dialog-title",
+      where: where[nodeState(node)] ?? `${node.kind} · not found in code`,
+      onClose: () => dialogEl.close(),
+    });
     dialogEl.replaceChildren(head, nodeBody(node), nodeFooter(node));
     if (!dialogEl.open) dialogEl.showModal();
-  }
-
-  function section(label, ...content) {
-    const part = el("section", "note-dialog-section");
-    const heading = el("div", "note-dialog-label");
-    heading.append(el("span", "", label));
-    part.append(heading, ...content);
-    return part;
   }
 
   function nodeBody(node) {

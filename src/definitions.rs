@@ -315,38 +315,39 @@ struct StoredDefinition {
 
 impl Index {
     fn build(files: &HashMap<Arc<str>, IndexedFile>) -> Self {
-        let mut by_name: HashMap<Arc<str>, Vec<StoredDefinition>> =
-            HashMap::with_capacity(files.len().saturating_mul(4));
+        let mut index = Self {
+            by_name: HashMap::with_capacity(files.len().saturating_mul(4)),
+        };
         for (path, file) in files {
-            for symbol in &file.symbols {
-                let def = StoredDefinition {
-                    path: Arc::clone(path),
-                    line: symbol.line,
-                    kind: symbol.kind,
-                };
-                if let Some(list) = by_name.get_mut(&symbol.name) {
-                    list.push(def);
-                } else {
-                    by_name.insert(Arc::clone(&symbol.name), vec![def]);
-                }
-            }
+            index.insert(path, &file.symbols);
         }
-        Self { by_name }
+        index
     }
 
-    fn apply_delta(&mut self, delta: &PassDelta) {
+    /// Adds `symbols`, the definitions of the file `path`.
+    fn insert(&mut self, path: &Arc<str>, symbols: &[FileSymbol]) {
+        for symbol in symbols {
+            let def = StoredDefinition {
+                path: Arc::clone(path),
+                line: symbol.line,
+                kind: symbol.kind,
+            };
+            self.by_name
+                .entry(Arc::clone(&symbol.name))
+                .or_default()
+                .push(def);
+        }
+    }
+
+    /// Applies a pass's `delta`, reading the new definitions of the files it updated from
+    /// `files`, the thread's record after the pass.
+    fn apply_delta(&mut self, delta: &PassDelta, files: &HashMap<Arc<str>, IndexedFile>) {
         // Every file's old definitions go in one scan of each name's list, not one scan a
         // file: a branch switch that changes 25,000 files defining `new` would otherwise
         // compare 25,000 paths 25,000 times, with every lookup waiting on the lock.
-        let old = delta
-            .removed
-            .iter()
-            .map(|(path, old)| (path, old))
-            .chain(delta.updated.iter().map(|(path, old, _)| (path, old)))
-            .filter(|(_, old)| !old.is_empty());
         let mut gone: HashSet<&str> = HashSet::new();
         let mut names: HashSet<&Arc<str>> = HashSet::new();
-        for (path, old_symbols) in old {
+        for (path, old_symbols) in delta.old.iter().filter(|(_, old)| !old.is_empty()) {
             gone.insert(path.as_ref());
             names.extend(old_symbols.iter().map(|symbol| &symbol.name));
         }
@@ -359,18 +360,9 @@ impl Index {
                 self.by_name.remove(name);
             }
         }
-        for (path, _, new_symbols) in &delta.updated {
-            for symbol in new_symbols {
-                let def = StoredDefinition {
-                    path: Arc::clone(path),
-                    line: symbol.line,
-                    kind: symbol.kind,
-                };
-                if let Some(list) = self.by_name.get_mut(&symbol.name) {
-                    list.push(def);
-                } else {
-                    self.by_name.insert(Arc::clone(&symbol.name), vec![def]);
-                }
+        for path in &delta.updated {
+            if let Some(file) = files.get(path) {
+                self.insert(path, &file.symbols);
             }
         }
     }
@@ -472,7 +464,7 @@ fn work(repo: &Repo, shared: &Shared) {
                 if has_index {
                     let mut guard = shared.index.write().unwrap_or_else(PoisonError::into_inner);
                     if let Some(index) = guard.as_mut() {
-                        index.apply_delta(&delta);
+                        index.apply_delta(&delta, &indexer.files);
                     }
                 } else {
                     let built = Index::build(&indexer.files);
@@ -498,8 +490,11 @@ fn work(repo: &Repo, shared: &Shared) {
 /// Incremental changes produced by a pass for updating the published [`Index`] in place.
 #[derive(Default)]
 struct PassDelta {
-    removed: Vec<(Arc<str>, Vec<FileSymbol>)>,
-    updated: Vec<(Arc<str>, Vec<FileSymbol>, Vec<FileSymbol>)>,
+    /// The files whose definitions changed or went, with the definitions each had.
+    old: Vec<(Arc<str>, Vec<FileSymbol>)>,
+    /// The files reparsed, new or changed: their definitions now are those in
+    /// [`Indexer::files`], so they are not copied here.
+    updated: Vec<Arc<str>>,
 }
 
 /// How a pass ended.
@@ -540,7 +535,6 @@ struct Stamp {
     modified: Option<SystemTime>,
 }
 
-#[derive(Clone)]
 struct FileSymbol {
     name: Arc<str>,
     line: u32,
@@ -618,7 +612,7 @@ impl<'a> Indexer<'a> {
                 changed = true;
                 if track_delta {
                     delta
-                        .removed
+                        .old
                         .push((Arc::clone(key), std::mem::take(&mut file.symbols)));
                 }
                 false
@@ -650,7 +644,7 @@ impl<'a> Indexer<'a> {
                 if let Some((key, old)) = self.files.remove_entry(path.as_str()) {
                     changed = true;
                     if track_delta {
-                        delta.removed.push((key, old.symbols));
+                        delta.old.push((key, old.symbols));
                     }
                 }
                 continue;
@@ -669,16 +663,13 @@ impl<'a> Indexer<'a> {
                 entry.stamp = stamp;
                 entry.seen_pass = pass_id;
                 if track_delta {
-                    delta
-                        .updated
-                        .push((key, old_symbols, entry.symbols.clone()));
+                    delta.updated.push(Arc::clone(&key));
+                    delta.old.push((key, old_symbols));
                 }
             } else {
                 let key: Arc<str> = Arc::from(path);
                 if track_delta {
-                    delta
-                        .updated
-                        .push((Arc::clone(&key), Vec::new(), symbols.clone()));
+                    delta.updated.push(Arc::clone(&key));
                 }
                 self.files.insert(
                     key,
@@ -719,7 +710,7 @@ impl<'a> Indexer<'a> {
         order.sort_unstable_by(|&a, &b| to_parse[b].2.len.cmp(&to_parse[a].2.len));
         let next = std::sync::atomic::AtomicUsize::new(0);
         let stopped = AtomicBool::new(false);
-        let mut batches: Vec<_> = std::thread::scope(|scope| {
+        let batches: Vec<Vec<ParsedFile>> = std::thread::scope(|scope| {
             let handles: Vec<_> = (0..workers)
                 .map(|_| {
                     let order_ref = &order;
@@ -754,11 +745,7 @@ impl<'a> Indexer<'a> {
         if stopped.load(Ordering::Relaxed) || closed() {
             return None;
         }
-        let mut merged = Vec::with_capacity(to_parse.len());
-        for mut batch in batches.drain(..) {
-            merged.append(&mut batch);
-        }
-        Some(merged)
+        Some(batches.into_iter().flatten().collect())
     }
 
     /// The definitions in the file at `full`; none for one over [`MAX_HIGHLIGHTED`] bytes or

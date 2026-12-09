@@ -2,8 +2,9 @@
 // `GET api/definitions` ranks them), each its kind and `path:line`. Up and Down move between
 // them, Enter or a click picks one, Escape closes the list.
 
-import { closeButton, el } from "./dom.js";
 import { countLine } from "./definitions.js";
+import { dialogHeader } from "./dialog-parts.js";
+import { el } from "./dom.js";
 
 // `dialogEl` is the `<dialog>`.
 export function definitionsDialog(dialogEl) {
@@ -29,17 +30,12 @@ export function definitionsDialog(dialogEl) {
   // Lists `definitions` of `name`, `total` in all, and resolves to the one picked, or null
   // when the list is closed without a pick.
   function open(name, definitions, total) {
-    const head = el("header", "note-dialog-header");
-    const title = el("h2", "note-dialog-title", `Definitions of ${name}`);
-    title.id = "definitions-title";
-    const close = closeButton(() => dialogEl.close());
-    const actions = el("span", "note-dialog-actions");
-    actions.append(close);
-    head.append(
-      title,
-      el("span", "note-dialog-where", countLine(definitions.length, total)),
-      actions,
-    );
+    const head = dialogHeader({
+      title: `Definitions of ${name}`,
+      titleId: "definitions-title",
+      where: countLine(definitions.length, total),
+      onClose: () => dialogEl.close(),
+    });
 
     const list = el("div", "definitions-list");
     for (const definition of definitions) {

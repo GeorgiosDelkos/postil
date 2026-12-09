@@ -4,7 +4,8 @@
 // Polls while the agent scan or any live provider quota probe is in flight, and redraws only
 // when the reply changes so focus and scroll position stay put.
 
-import { agentLogoIcon, asCloseButton, el, radioArrowKeys } from "./dom.js";
+import { agentLogoIcon, asCloseButton, el } from "./dom.js";
+import { controlButton, segmented } from "./settings-controls.js";
 import {
   formatCost,
   formatCredits,
@@ -34,14 +35,6 @@ function noteParagraph(text, isError = false) {
       node.append(document.createTextNode(part));
     }
   }
-  return node;
-}
-
-function button(text, key, onClick, className = "button") {
-  const node = el("button", className, text);
-  node.type = "button";
-  node.dataset.key = key;
-  node.addEventListener("click", onClick);
   return node;
 }
 
@@ -188,9 +181,15 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     title.id = "usage-title";
     const right = el("div", "usage-header-actions");
     const busy = ui.refreshing || Boolean(ui.view?.scanning || ui.view?.polling);
-    const refresh = button(busy ? "Refreshing…" : "Refresh", "usage-refresh", triggerRefresh);
+    const refresh = controlButton(
+      busy ? "Refreshing…" : "Refresh",
+      "usage-refresh",
+      triggerRefresh,
+    );
     refresh.disabled = busy;
-    const close = asCloseButton(button("", "usage-close", () => dialogEl.close(), "icon-button"));
+    const close = asCloseButton(
+      controlButton("", "usage-close", () => dialogEl.close(), "icon-button"),
+    );
     right.append(refresh, close);
     node.append(title, right);
     return node;
@@ -211,27 +210,10 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
       ["all", "All", false],
     ];
     bar.append(
-      segmented("scope", scopes, ui.scope, setScope, "Project scope"),
-      segmented("range", ranges, ui.range, setRange, "Time range"),
+      segmented("scope", scopes, ui.scope, setScope, { label: "Project scope" }),
+      segmented("range", ranges, ui.range, setRange, { label: "Time range" }),
     );
     return bar;
-  }
-
-  function segmented(key, options, current, choose, ariaLabel) {
-    const node = el("div", "segmented");
-    node.setAttribute("role", "radiogroup");
-    node.setAttribute("aria-label", ariaLabel);
-    const radios = [];
-    for (const [value, label, disabled] of options) {
-      const option = button(label, `${key}-${value}`, () => choose(value), "segment");
-      option.setAttribute("role", "radio");
-      option.setAttribute("aria-checked", String(value === current));
-      option.disabled = Boolean(disabled);
-      radios.push(option);
-      node.append(option);
-    }
-    radioArrowKeys(radios);
-    return node;
   }
 
   function body() {
@@ -284,7 +266,7 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
       ),
     );
     const actions = el("div", "settings-actions");
-    actions.append(button("Open Settings…", "usage-open-settings", () => openSettings?.()));
+    actions.append(controlButton("Open Settings…", "usage-open-settings", () => openSettings?.()));
     box.append(actions);
     return box;
   }

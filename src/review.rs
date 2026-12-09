@@ -312,38 +312,42 @@ pub(crate) fn judge_prompt(work: &Work, findings: &[Finding]) -> String {
     context(&mut text, work);
     text.push_str("The findings:\n\n");
     for finding in findings {
-        text.push_str(&finding.id);
-        // As the reviewer wrote them: on one line, so neither can start a finding of its own.
-        if let Some(note) = &finding.note {
-            write!(text, " [{}]", one_line(note)).expect("writing to a String cannot fail");
-        }
-        if let Some(memory) = &finding.memory {
-            write!(text, " [{}]", one_line(memory)).expect("writing to a String cannot fail");
-        }
-        match (&finding.path, finding.line) {
-            (Some(path), Some(line)) => {
-                write!(text, " {}:{line}", one_line(path))
-                    .expect("writing to a String cannot fail");
-            }
-            (Some(path), None) => {
-                write!(text, " {}", one_line(path)).expect("writing to a String cannot fail");
-            }
-            (None, _) => {}
-        }
-        // One line each: a proposer read untrusted code, and a line break in its text could
-        // start a finding of its own ("F9: ...") that no proposer made.
-        write!(text, ": {}", one_line(&finding.text)).expect("writing to a String cannot fail");
-        if let Some(fix) = &finding.fix {
-            write!(text, " Proposed fix: {}", one_line(fix))
-                .expect("writing to a String cannot fail");
-        }
-        text.push('\n');
+        write_finding(&mut text, finding);
     }
     text.push_str(
         "\nWhen you finish, write one line per finding, `F1: accepted - what you changed` or \
          `F2: rejected - why`.\n",
     );
     text
+}
+
+/// Writes `finding` as a judge reads it: its id, note, memory and place, its text and its
+/// proposed fix, on one line ending in a line break.
+pub(crate) fn write_finding(text: &mut String, finding: &Finding) {
+    text.push_str(&finding.id);
+    // As the reviewer wrote them: on one line, so neither can start a finding of its own.
+    if let Some(note) = &finding.note {
+        write!(text, " [{}]", one_line(note)).expect("writing to a String cannot fail");
+    }
+    if let Some(memory) = &finding.memory {
+        write!(text, " [{}]", one_line(memory)).expect("writing to a String cannot fail");
+    }
+    match (&finding.path, finding.line) {
+        (Some(path), Some(line)) => {
+            write!(text, " {}:{line}", one_line(path)).expect("writing to a String cannot fail");
+        }
+        (Some(path), None) => {
+            write!(text, " {}", one_line(path)).expect("writing to a String cannot fail");
+        }
+        (None, _) => {}
+    }
+    // One line each: a proposer read untrusted code, and a line break in its text could
+    // start a finding of its own ("F9: ...") that no proposer made.
+    write!(text, ": {}", one_line(&finding.text)).expect("writing to a String cannot fail");
+    if let Some(fix) = &finding.fix {
+        write!(text, " Proposed fix: {}", one_line(fix)).expect("writing to a String cannot fail");
+    }
+    text.push('\n');
 }
 
 /// The steps the author's report rated as needing no judgment, for a proposer to check: the
@@ -444,17 +448,13 @@ fn context(text: &mut String, work: &Work) {
         // Named, so the reviewer knows to read them: each file once, and at most
         // `MAX_NAMED`, as thousands of edits left out would otherwise fill the prompt again.
         let edits = left_out.len();
-        let mut files: Vec<&String> = Vec::new();
-        for path in &left_out {
-            if !files.contains(&path) {
-                files.push(path);
-            }
-        }
-        let named: Vec<&str> = files
+        let mut seen = std::collections::HashSet::new();
+        let files: Vec<&str> = left_out
             .iter()
-            .take(MAX_NAMED)
-            .map(|path| path.as_str())
+            .map(String::as_str)
+            .filter(|path| seen.insert(*path))
             .collect();
+        let named = &files[..files.len().min(MAX_NAMED)];
         let more = files.len() - named.len();
         write!(
             text,
