@@ -5,7 +5,17 @@
 
 import { diffView, fillMarkdown, reviewSection } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
-import { actOnSecondClick, agentLogoIcon, closeButton, el, statusIcon, webUrl } from "./dom.js";
+import {
+  actOnSecondClick,
+  agentLogoIcon,
+  closeButton,
+  composingGate,
+  el,
+  isComposing,
+  keepFocus,
+  statusIcon,
+  webUrl,
+} from "./dom.js";
 import { shortPlace } from "./note-place.js";
 import { findingMemories, findingMemoryLink, runMemory } from "./memory-tab.js";
 import { keptQuestion } from "./question-form.js";
@@ -146,8 +156,13 @@ export function runDialog({
 
   // Draws the dialog again when what it shows changed, keeping its scroll; otherwise writes
   // only the streamed text in place, while the run streams.
+  const composition = composingGate(detailEl, () => drawDetail());
+
   function drawDetail() {
     if (!detail) return;
+    // Drawn again, a box an input method composes in would drop the candidate being picked:
+    // the redraw waits for the composition's end.
+    if (composition.held()) return;
     const view = store.byId(detail.id);
     // Not read yet, or not readable: said so, never the run drawn here before, whose buttons
     // would act on it.
@@ -219,15 +234,22 @@ export function runDialog({
     const scroll = detailEl.querySelector(".note-dialog-body")?.scrollTop ?? 0;
     const same = detailEl.dataset.shown === stamp[0];
     detailEl.dataset.shown = stamp[0];
-    // The question's form is the same node across redraws; so is the control that had the
-    // focus in it, which gets it back.
-    const typing = [asking?.form, following?.form].some((form) =>
-      form?.contains(document.activeElement),
-    )
-      ? document.activeElement
-      : null;
-    detailEl.replaceChildren(...draw());
-    typing?.focus();
+    // The question's and the follow-up's forms are the same nodes across redraws, and so is
+    // the box that had the focus in them, which gets it back with its caret (`keepFocus`). A
+    // control drawn anew, a card or a button, is found again by its class and its text, else
+    // the dialog keeps the focus, never `<body>`, where the keyboard would lose its place.
+    const active = detailEl.contains(document.activeElement) ? document.activeElement : null;
+    const kept = [asking?.form, following?.form].some((form) => form?.contains(active));
+    const focusedClass = active && !kept && active !== detailEl ? active.className : null;
+    const focusedText = active?.textContent;
+    keepFocus(detailEl, () => detailEl.replaceChildren(...draw()));
+    if (focusedClass && !detailEl.contains(document.activeElement)) {
+      const sharing = [...detailEl.getElementsByClassName(focusedClass)];
+      const match =
+        sharing.find((node) => node.textContent === focusedText) ??
+        (sharing.length === 1 ? sharing[0] : detailEl);
+      match.focus({ preventScroll: true });
+    }
     const body = detailEl.querySelector(".note-dialog-body");
     if (body && same) body.scrollTop = scroll;
   }
@@ -326,6 +348,7 @@ export function runDialog({
       );
       button.disabled = card.label === "Deleted";
       button.addEventListener("click", () => {
+        if (holdDraft("leaving it")) return;
         detailEl.close();
         openNote(card.id);
       });
@@ -398,6 +421,7 @@ export function runDialog({
           ? `What ${view.id} changed`
           : `What ${view.id} to ${latest.id} changed`;
       button.addEventListener("click", () => {
+        if (holdDraft("leaving it")) return;
         detailEl.close();
         showChanges(view.id, latest.id);
       });
@@ -431,6 +455,7 @@ export function runDialog({
         ? `What ${view.id} touched on the map`
         : `What ${view.id} to ${latest.id} touched on the map`;
     button.addEventListener("click", () => {
+      if (holdDraft("leaving it")) return;
       detailEl.close();
       showChangeMap(view.id, latest.id);
     });
@@ -728,6 +753,8 @@ export function runDialog({
               // What was typed while it was sent is the next follow-up: only the sent text goes.
               if (input.value.startsWith(sent))
                 input.value = input.value.slice(sent.length).trimStart();
+              // Sent, the follow-up no longer holds the page: nothing says to send it.
+              if (!hasDraft()) held = "";
             },
             (error) => onError(error.message),
           )
@@ -737,6 +764,8 @@ export function runDialog({
           });
       });
       input.addEventListener("keydown", (event) => {
+        // An input method's ⌘↵ picks its candidate: the text is not yet what was typed.
+        if (isComposing(event)) return;
         if (event.key === "Enter" && event.metaKey) {
           event.preventDefault();
           event.stopPropagation();
@@ -992,6 +1021,7 @@ export function runDialog({
       const show = el("button", "button", "Open file");
       show.type = "button";
       show.addEventListener("click", () => {
+        if (holdDraft("leaving it")) return;
         detailEl.close();
         openFile(path);
       });

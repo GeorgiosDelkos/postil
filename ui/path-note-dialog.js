@@ -7,7 +7,7 @@
 
 import { askWarning } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
-import { closeButton, el, icon, showToast } from "./dom.js";
+import { closeButton, el, icon, isComposing, showToast } from "./dom.js";
 import { fileIcon, folderIcon } from "./icons.js";
 
 // `dialogEl` is the `<dialog>`. The callbacks:
@@ -26,6 +26,8 @@ export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend, repo
     writing = null;
   });
   dialogEl.addEventListener("keydown", (event) => {
+    // An input method's ⌘↵ picks its candidate: the text is not yet what was typed.
+    if (isComposing(event)) return;
     if (event.key === "Enter" && event.metaKey) {
       event.preventDefault();
       if (event.shiftKey) {
@@ -137,6 +139,11 @@ export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend, repo
       return;
     }
     current.saving = true;
+    // What is saved is what the box shows: it takes no more typing until the reply, and the
+    // button says the request is under way.
+    const button = dialogEl.querySelector(".path-note-save");
+    input.readOnly = true;
+    if (button) button.disabled = true;
     let failure;
     try {
       failure = await (asks ? ask : add)(current.path, current.target, text);
@@ -144,6 +151,8 @@ export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend, repo
       failure = `cannot ${asks ? "ask" : "save the note"}: ${error}`;
     } finally {
       current.saving = false;
+      input.readOnly = false;
+      if (button) button.disabled = false;
     }
     if (failure) {
       if (writing === current) fail(why, failure);

@@ -835,6 +835,16 @@ test("wrapLines breaks on word boundaries and ellipsises overflow on the final l
   assert.equal(long.length, 2);
   assert.ok(long[0].length <= 22 && long[1].length <= 22);
   assert.ok(long[1].endsWith("…"));
+  // A word longer than a line is cut with "…", on whichever line it falls.
+  assert.deepEqual(wrapLines("Reads tokio::runtime::Handle::current_thread_scheduler", 29, 2), [
+    "Reads",
+    "tokio::runtime::Handle::curr…",
+  ]);
+  assert.deepEqual(wrapLines("Reads tokio::runtime::Handle::current now", 12, 3), [
+    "Reads",
+    "tokio::runt…",
+    "now",
+  ]);
 });
 
 test("labelled intra-level edges receive finite labelPos from dagre", () => {

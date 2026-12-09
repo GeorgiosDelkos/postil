@@ -9,7 +9,7 @@
 
 import { fillMarkdown } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
-import { closeButton, el, showToast } from "./dom.js";
+import { closeButton, el, isComposing, showToast } from "./dom.js";
 import {
   MEMORY_BODY_LIMIT,
   MEMORY_POLL_MS,
@@ -123,6 +123,8 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
     if (holdEdited()) event.preventDefault();
   });
   dialogEl.addEventListener("keydown", (event) => {
+    // An input method's ⌘↵ picks its candidate: the text is not yet what was typed.
+    if (isComposing(event)) return;
     if (event.key === "Enter" && event.metaKey && shown?.form) {
       event.preventDefault();
       save(false);
@@ -249,6 +251,8 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
     form.anywayEl.addEventListener("click", () => save(true));
     form.summaryEl.addEventListener("input", () => {
       form.edited = true;
+      // Save anyway was offered for the summary hippius-mem refused: another is checked again.
+      form.anywayEl.hidden = true;
       checkLater();
     });
     form.bodyEl.addEventListener("input", () => {
@@ -345,6 +349,9 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
     form.saving = true;
     form.saveEl.disabled = true;
     form.anywayEl.disabled = true;
+    // What is saved is what the boxes show: they take no more typing until the reply.
+    form.summaryEl.readOnly = true;
+    form.bodyEl.readOnly = true;
     say("Saving…", false);
     const saving = shown;
     const stop = pollMemory("api/memory/remember", {
@@ -366,6 +373,8 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
         form.saving = false;
         form.saveEl.disabled = false;
         form.anywayEl.disabled = false;
+        form.summaryEl.readOnly = false;
+        form.bodyEl.readOnly = false;
         if (reply.state === "ready") {
           dialogEl.close();
           onSaved(reply);

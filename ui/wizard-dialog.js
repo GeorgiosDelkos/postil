@@ -3,13 +3,12 @@
 // readiness summary. All edits live in an in-memory draft and commit in one `PUT /api/settings`
 // on Finish (or Skip on first run); cancelling restores the prior appearance cleanly.
 
-import { asCloseButton, el } from "./dom.js";
+import { asCloseButton, composingGate, el } from "./dom.js";
 import {
   SCAN_POLL_MS,
   THEMES,
   agentListRow,
   agentSlotControl,
-  composingGate,
   controlButton,
   customAgentForm,
   dialogMenu,

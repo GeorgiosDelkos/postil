@@ -462,6 +462,53 @@ test("a pull request marked ready stays ready when a reply from before its sync 
   assert.equal(focused, "pr-mode:fix");
 });
 
+test("a follow-up being written holds the run dialog's buttons, and lets go once sent", async (t) => {
+  const { page, api } = await openProject(t);
+  await startRun(page, api, [await addNote(api, "Rename two.")]);
+  await page.locator("#run .run-entry").click();
+  const detail = page.locator("#run-detail");
+  await detail.getByRole("button", { name: "Stop", exact: true }).click();
+  const box = detail.locator(".follow-up-input");
+  const send = detail.locator(".follow-up").getByRole("button", { name: /^Send to/ });
+  await page.waitForFunction(
+    () => !document.querySelector("#run-detail .follow-up button[type=submit]")?.disabled,
+  );
+  await box.fill("And the tests.");
+
+  // Changes would close the dialog: the follow-up keeps it, and says so.
+  await detail.getByRole("button", { name: "Changes" }).click();
+  const why = detail.locator(".follow-up .note-dialog-why");
+  await why.filter({ hasText: "Send or clear this follow-up before leaving it." }).waitFor();
+  assert.ok(await detail.isVisible());
+  assert.equal(await page.locator("#changes-view").isVisible(), false);
+
+  // An input method's ⌘↵ sends nothing.
+  await box.evaluate((area) =>
+    area.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        metaKey: true,
+        isComposing: true,
+        bubbles: true,
+      }),
+    ),
+  );
+  await page.waitForTimeout(200);
+  assert.equal(await box.inputValue(), "And the tests.");
+
+  // Sent, the box is empty and nothing says to send it.
+  await send.click();
+  await page.waitForFunction(
+    () => document.querySelector("#run-detail .follow-up-input")?.value === "",
+  );
+  await page.waitForFunction(
+    () =>
+      !document
+        .querySelector("#run-detail .follow-up .note-dialog-why")
+        ?.textContent.includes("Send or clear"),
+  );
+});
+
 test("Esc with Changes open and the focus elsewhere closes Changes, not the run (JS5)", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
@@ -798,6 +845,43 @@ test("a send that fails after its step was closed leaves the next send alone (JS
 
   await held[1].abort();
   await page.waitForFunction(() => !document.getElementById("send-button").disabled);
+});
+
+test("a folder note being saved takes no more typing, and an input method's ⌘↵ saves nothing", async (t) => {
+  const { page, api } = await openProject(t);
+  await page.locator('#files .dir[data-path="src"]').click({ button: "right" });
+  await page
+    .locator("#context-menu")
+    .getByRole("menuitem", { name: /Add Note/ })
+    .click();
+  const dialog = page.locator("#path-note-dialog");
+  const box = dialog.locator("textarea");
+  await box.fill("Split this module.");
+  await box.evaluate((area) =>
+    area.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        metaKey: true,
+        isComposing: true,
+        bubbles: true,
+      }),
+    ),
+  );
+  await page.waitForTimeout(200);
+  assert.equal((await api("api/notes")).notes.length, 0, "saved mid-composition");
+
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  await page.route("**/api/notes", async (route) => {
+    if (route.request().method() === "POST") await held;
+    await route.continue();
+  });
+  await box.press("Meta+Enter");
+  await page.waitForFunction(() => document.querySelector("#path-note-dialog textarea")?.readOnly);
+  assert.equal(await dialog.locator(".path-note-save").isDisabled(), true);
+  release();
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal((await api("api/notes")).notes[0].body, "Split this module.");
 });
 
 test("a right-click on a folder saves a note on it first, to send when chosen", async (t) => {
@@ -1155,6 +1239,24 @@ test("Usage button opens the usage report, switches filters, and Refresh settles
 
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
+});
+
+test("a usage range that cannot be read leaves the range of the numbers shown chosen", async (t) => {
+  const { page } = await openProject(t);
+  await page.locator("#open-usage").click();
+  const dialog = page.locator("#usage");
+  await dialog.locator(".usage-summary").waitFor();
+  const chosen = () =>
+    dialog
+      .locator('[role="radiogroup"][aria-label="Time range"] [aria-checked="true"]')
+      .textContent();
+  const before = await chosen();
+  await page.route(/api\/usage\?.*range=24h/, (route) =>
+    route.fulfill({ status: 500, body: "the 24h read failed" }),
+  );
+  await dialog.getByRole("radio", { name: "24h" }).click();
+  await dialog.getByText("the 24h read failed").waitFor();
+  assert.equal(await chosen(), before);
 });
 
 test("a usage range's request that fails after a newer one answered shows no error", async (t) => {
@@ -1680,6 +1782,23 @@ test("Remember waits for the thread's run, saves a note's text, and the note ope
     await dialog.locator(".remember-summary").inputValue(),
     "src/a.rs holds three lines",
   );
+
+  // Refused as a near-duplicate, the summary can be saved anyway; edited, it is checked again.
+  await page.route(
+    "**/api/memory/remember",
+    (route) =>
+      route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ state: "failed", error: "a near-duplicate of mem_01OTHER" }),
+      }),
+    { times: 1 },
+  );
+  await dialog.locator(".remember-save").click();
+  const anyway = dialog.locator(".remember-anyway");
+  await anyway.waitFor();
+  assert.equal(await dialog.locator(".remember-summary").isEditable(), true, "editable again");
+  await dialog.locator(".remember-summary").fill("src/a.rs holds three lines.");
+  await anyway.waitFor({ state: "hidden" });
 
   await dialog.locator(".remember-save").click();
   await dialog.waitFor({ state: "hidden" });

@@ -112,6 +112,12 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
   function fail(error) {
     ui.error = String(error.message ?? error);
     ui.refreshing = false;
+    // The scope and range chosen were not read: the toggles go back to those of the numbers
+    // shown.
+    if (ui.view) {
+      ui.scope = ui.view.scope;
+      ui.range = ui.view.range;
+    }
     render();
   }
 
@@ -351,11 +357,11 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
 
   function activityBlock(activity) {
     const block = el("div", "usage-sub");
+    // The scope and range of the numbers below, which a newer choice still being read is not.
     const scopeName =
       ui.view?.scope === "project" ? (ui.view.projectName ?? "This project") : "All projects";
-    block.append(
-      el("div", "usage-sub-heading", `Activity · ${scopeName} · ${rangeLabel(ui.range)}`),
-    );
+    const range = ui.view?.range ?? ui.range;
+    block.append(el("div", "usage-sub-heading", `Activity · ${scopeName} · ${rangeLabel(range)}`));
     if (!activity || activity.runs === 0) {
       block.append(el("p", "usage-note", "No runs recorded in this period."));
       return block;

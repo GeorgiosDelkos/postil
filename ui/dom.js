@@ -11,6 +11,35 @@ export function isComposing(event) {
   return Boolean(event.isComposing) || event.keyCode === 229;
 }
 
+// Holds back redraws of `dialogEl` (a dialog, or any element) while an input method composes in one of its fields: the
+// field drawn again would end the composition and drop the candidate being picked. `held()`
+// is true while it composes, and then `redraw` runs once when the composition ends. A dialog
+// closed mid-composition (which fires no `compositionend`) holds nothing back once opened
+// again.
+export function composingGate(dialogEl, redraw) {
+  let composing = false;
+  let waiting = false;
+  dialogEl.addEventListener("compositionstart", () => {
+    composing = true;
+  });
+  dialogEl.addEventListener("compositionend", () => {
+    composing = false;
+    if (!waiting) return;
+    waiting = false;
+    redraw();
+  });
+  dialogEl.addEventListener("close", () => {
+    composing = false;
+    waiting = false;
+  });
+  return {
+    held() {
+      if (composing) waiting = true;
+      return composing;
+    },
+  };
+}
+
 /**
  * Runs `rebuild`, which may replace the elements inside `container`, and gives the focus back
  * to the box that had it, with its caret and selection: a view drawn again because something

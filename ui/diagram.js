@@ -284,7 +284,8 @@ export function cutAt(text, n) {
 }
 
 // Wraps `text` onto at most `maxLines` lines of at most `maxChars` characters, breaking on
-// spaces when possible and ellipsising the final line when text overflows.
+// spaces when possible and ellipsising the final line when text overflows, and a word cut to
+// fit a line.
 export function wrapLines(text, maxChars, maxLines = 2) {
   const clean = String(text ?? "")
     .trim()
@@ -307,7 +308,8 @@ export function wrapLines(text, maxChars, maxLines = 2) {
     }
     if (line) {
       lines.push(line);
-      line = word.length > maxChars ? cutAt(word, maxChars) : word;
+      // A word longer than a line is cut, and says so, wherever it falls.
+      line = word.length > maxChars ? `${cutAt(word, maxChars - 1)}…` : word;
     } else {
       lines.push(`${cutAt(word, maxChars - 1)}…`);
       line = "";
