@@ -511,9 +511,14 @@ fn move_to_trash(repo: &Repo, home: &Path, path: &Path, name: &str) -> io::Resul
 /// errors.
 pub(crate) fn free(repo: &Repo, home: &Path, thread: &Thread) -> Result<Option<Trashed>> {
     check_place(repo, home, thread)?;
-    // The record to drop below; `check` checks the worktree again through `open`.
-    let record = repo.worktree_record(&thread.path)?;
     check(repo, home, thread)?;
+    free_checked(repo, home, thread)
+}
+
+/// Frees `thread`'s worktree after the caller has already verified it with [`check_place`] and
+/// [`check`] under the same thread lock, avoiding redundant git spawns.
+pub(crate) fn free_checked(repo: &Repo, home: &Path, thread: &Thread) -> Result<Option<Trashed>> {
+    let record = repo.worktree_record(&thread.path)?;
     let mut trashed = None;
     if thread.path.symlink_metadata().is_ok() {
         let path = fs::canonicalize(&thread.path).unwrap_or_else(|_| thread.path.clone());

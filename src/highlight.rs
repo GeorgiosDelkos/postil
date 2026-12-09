@@ -426,10 +426,15 @@ impl Highlighter {
                 source,
             };
             HIGHLIGHTER.with(|cell| {
+                const WATCHDOG_MIN_BYTES: usize = 32 * 1024;
                 let mut highlighter = cell.borrow_mut();
                 // The budget counts the parse, which `highlight` does whole before it returns.
+                // Skip spawning a watchdog OS thread for small inputs (unless the budget is very
+                // tight, as in tests): the per-event clock check still bounds pathological inputs.
                 let started = Instant::now();
-                let cancel = Cancel::after(budget);
+                let cancel = (text.len() >= WATCHDOG_MIN_BYTES
+                    || budget < Duration::from_millis(50))
+                .then(|| Cancel::after(budget));
                 let plain = |lines: &mut Lines<'a>| {
                     *lines = Lines::new(text, false);
                     lines.push("", 0..text.len());
@@ -438,7 +443,7 @@ impl Highlighter {
                     configuration,
                     text.as_bytes(),
                     None,
-                    Some(&cancel.flag),
+                    cancel.as_ref().map(|c| c.flag.as_ref()),
                     |_| None,
                 ) {
                     Ok(events) => events,

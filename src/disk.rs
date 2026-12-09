@@ -41,7 +41,10 @@ pub(crate) fn available(path: &Path) -> io::Result<u64> {
         let number = value
             .downcast::<NSNumber>()
             .map_err(|_| io::Error::other(format!("{key} is not a number")))?;
-        free = free.max(Some(number.unsignedLongLongValue()));
+        // `NSURLVolumeAvailableCapacityForImportantUsageKey` is a signed `int64_t` and can be
+        // negative on overcommitted APFS volumes; clamp negative values to 0 instead of wrapping.
+        let bytes = u64::try_from(number.longLongValue()).unwrap_or(0);
+        free = free.max(Some(bytes));
     }
     // No value is not the same as 0 bytes free: the volume cannot be measured.
     free.ok_or_else(|| {

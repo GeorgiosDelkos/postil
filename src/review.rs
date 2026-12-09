@@ -73,6 +73,7 @@ pub(crate) struct Finding {
 /// recalled for it (none until the first stage's start recalls them, and none with team memory
 /// off). Its `Debug` shows sizes and paths only, never the text: notes and code stay out of
 /// debug output, as for a run.
+#[derive(Clone)]
 pub(crate) struct Work {
     pub(crate) prompt: String,
     pub(crate) reply: String,
@@ -82,7 +83,7 @@ pub(crate) struct Work {
 }
 
 /// One edit of a file: its text before (none for a new file) and after.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Diff {
     pub(crate) path: String,
     pub(crate) before: Option<String>,
@@ -153,7 +154,7 @@ impl fmt::Debug for MemoryNote {
 /// [`MAX_MEMORIES`], each once, each body at most [`MAX_MEMORY_BODY`] bytes and the whole at
 /// most [`MAX_MEMORY_BLOCK`]. Empty when none was recalled. Its `Debug` shows the ids and the
 /// text's size only.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct MemoryBlock {
     text: String,
     ids: Vec<String>,
@@ -540,6 +541,15 @@ pub(crate) fn last_json_block_and_span<T: DeserializeOwned>(
         let start = fence_start(at);
         let ticks = at + 3 - start;
         let body_start = at + FENCE.len();
+        // Reject info strings that merely share the `json` prefix (e.g. ```jsonl, ```jsonc,
+        // ```json5), while still allowing single-line ```json{...}``` blocks.
+        if reply
+            .as_bytes()
+            .get(body_start)
+            .is_some_and(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            continue;
+        }
         let mut values = serde_json::Deserializer::from_str(&reply[body_start..]).into_iter::<T>();
         match values.next() {
             Some(Ok(value)) => {

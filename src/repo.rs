@@ -1587,21 +1587,22 @@ impl Repo {
             let mut line = Vec::new();
             let mut capped = false;
             // Streamed: a query that matches most of a large repository stops git at the
-            // cap instead of holding all of its output first.
+            // cap instead of holding all of its output first. Bound each line so a single
+            // multi-MB minified line never allocates unbounded memory (matches truncate at 300
+            // chars).
             loop {
-                match io::BufRead::read_until(&mut reader, b'\n', &mut line) {
-                    Ok(0) => break,
-                    Ok(_) => {}
-                    // Stdout no longer read: git is stopped, or it would block on a full
-                    // pipe, and the stderr thread wait for it for ever.
-                    Err(_) => {
-                        drop(child.kill());
-                        break;
-                    }
+                // Stdout no longer read: git is stopped, or it would block on a full pipe, and
+                // the stderr thread wait for it for ever.
+                let Ok((n, truncated)) = read_bounded_line(&mut reader, &mut line) else {
+                    drop(child.kill());
+                    break;
+                };
+                if n == 0 {
+                    break;
                 }
                 // With `-z` the path is written as it is: a newline in it is not the record's
                 // end, which comes after its three NULs.
-                if line.split(|&byte| byte == 0).nth(3).is_none() {
+                if !truncated && line.split(|&byte| byte == 0).nth(3).is_none() {
                     continue;
                 }
                 if let Some(found) = parse_grep_line(&line) {
@@ -1613,6 +1614,9 @@ impl Repo {
                     }
                 }
                 line.clear();
+                if line.capacity() > 32 * 1024 {
+                    line.shrink_to(16 * 1024);
+                }
             }
             (matches, message.join().unwrap_or_default(), capped)
         });
@@ -2257,6 +2261,33 @@ fn run_git(dir: &Path, index: Option<&Path>, args: &[&str]) -> Result<String> {
 fn run_git_bytes(dir: &Path, index: Option<&Path>, args: &[&str]) -> Result<Vec<u8>> {
     let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
     run_git_with(dir, Search::Here, index, &args, None)
+}
+
+/// Reads up to `MAX_GREP_LINE_BYTES` into `line` up to `\n`, discarding any remaining bytes on
+/// an oversized line so a single multi-MB minified line never allocates unbounded memory.
+fn read_bounded_line(
+    reader: &mut impl io::BufRead,
+    line: &mut Vec<u8>,
+) -> io::Result<(usize, bool)> {
+    use std::io::Read as _;
+    const MAX_GREP_LINE_BYTES: u64 = 16 * 1024;
+    let n = {
+        let mut limited = reader.by_ref().take(MAX_GREP_LINE_BYTES);
+        io::BufRead::read_until(&mut limited, b'\n', line)?
+    };
+    if n == 0 || line.ends_with(b"\n") {
+        return Ok((n, false));
+    }
+    let mut discard = Vec::new();
+    loop {
+        discard.clear();
+        let mut limited = reader.by_ref().take(MAX_GREP_LINE_BYTES);
+        let skipped = io::BufRead::read_until(&mut limited, b'\n', &mut discard)?;
+        if skipped == 0 || discard.ends_with(b"\n") {
+            break;
+        }
+    }
+    Ok((n, true))
 }
 
 /// One line of `git grep -z -n --column` output, `path\0line\0column\0text\n`, as a

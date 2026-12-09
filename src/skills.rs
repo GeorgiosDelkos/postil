@@ -294,6 +294,9 @@ pub(crate) fn insertion_offset(prompt: &str) -> usize {
         }
         return offset;
     }
+    if prompt.starts_with("Engineering standards:\n") {
+        return 0;
+    }
     if let Some(pos) = prompt.find("\n\n") {
         return pos + 2;
     }

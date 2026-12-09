@@ -436,7 +436,7 @@ struct Project {
     /// Bounded cache of highlighted file JSON payloads, validated by `(modified, len)`.
     file_cache: Arc<Mutex<FileCache>>,
     /// Cached `GET /api/notes` response keyed by `review.json` and referenced file stamps.
-    notes_cache: Arc<Mutex<Option<NotesCache>>>,
+    notes_cache: Arc<Mutex<Option<Arc<NotesCache>>>>,
     /// [`Site::pool_uses`] when the background pool last took or handed out this project: a
     /// full pool closes the idle one used longest ago ([`evict_idle_when_full`]).
     used: u64,
@@ -1839,10 +1839,14 @@ impl Site {
     /// 405 with what the route takes.
     pub(crate) fn respond(&self, request: &Request<Vec<u8>>) -> Reply {
         let uri = request.uri();
-        if let Some(asset) = page_asset(uri.path()) {
-            return asset;
-        }
         let method = request.method();
+        if let Some(asset) = page_asset(uri.path()) {
+            return if *method == Method::GET {
+                asset
+            } else {
+                not_allowed("GET")
+            };
+        }
         let query = uri.query().unwrap_or("");
         let body = request.body();
         match uri.path() {
@@ -2269,13 +2273,15 @@ impl Site {
         let (repo, notes_cache) = self.open_project(|project| {
             (Arc::clone(&project.repo), Arc::clone(&project.notes_cache))
         })?;
+        let cached = notes_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(Arc::clone);
+        if let Some(cached) = cached
+            && cached.matches(&repo)
         {
-            let guard = notes_cache.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(cached) = guard.as_ref()
-                && cached.matches(&repo)
-            {
-                return Ok(cached.json.to_vec());
-            }
+            return Ok(cached.json.to_vec());
         }
         // Every stamp is taken before what it stamps is read, so a change made meanwhile leaves
         // the cache older than the disk, to be replaced on the next read, never newer.
@@ -2285,10 +2291,12 @@ impl Site {
         let json = to_json(&review);
         // A review file replaced while the notes were placed: the reply may be of either, so
         // cache nothing.
-        let entry = (FileStamp::at(&repo.review_file()) == review_stamp).then(|| NotesCache {
-            review_stamp,
-            path_stamps,
-            json: Arc::from(json.as_slice()),
+        let entry = (FileStamp::at(&repo.review_file()) == review_stamp).then(|| {
+            Arc::new(NotesCache {
+                review_stamp,
+                path_stamps,
+                json: Arc::from(json.as_slice()),
+            })
         });
         *notes_cache.lock().unwrap_or_else(PoisonError::into_inner) = entry;
         Ok(json)
@@ -2759,20 +2767,21 @@ impl Site {
             }
             Err(_) => (None, None),
         };
-        {
-            let bg = self
-                .background_projects
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            for (root, proj) in bg.iter() {
-                let key = std::fs::canonicalize(root)
-                    .ok()
-                    .and_then(|p| p.to_str().map(str::to_owned))
-                    .unwrap_or_else(|| root.to_string_lossy().into_owned());
-                live_by_repo
-                    .entry(key)
-                    .or_insert_with(|| proj.runner.pipelines());
-            }
+        let bg_projects: Vec<(PathBuf, Arc<Runner>)> = self
+            .background_projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(root, proj)| (root.clone(), Arc::clone(&proj.runner)))
+            .collect();
+        for (root, runner) in bg_projects {
+            let key = std::fs::canonicalize(&root)
+                .ok()
+                .and_then(|p| p.to_str().map(str::to_owned))
+                .unwrap_or_else(|| root.to_string_lossy().into_owned());
+            live_by_repo
+                .entry(key)
+                .or_insert_with(|| runner.pipelines());
         }
         crate::hub::attach_pipelines_with_repos(items, &live_by_repo, |path| {
             if let Some(repo) = &open_repo
@@ -3128,9 +3137,13 @@ impl Site {
         let open_runner = open.and_then(|(repo, runner)| {
             let named = match &request.repo {
                 None => true,
-                Some(req_repo) => {
-                    std::fs::canonicalize(req_repo).ok() == std::fs::canonicalize(repo.root()).ok()
-                }
+                Some(req_repo) => matches!(
+                    (
+                        std::fs::canonicalize(req_repo),
+                        std::fs::canonicalize(repo.root()),
+                    ),
+                    (Ok(a), Ok(b)) if a == b
+                ),
             };
             named.then_some(runner)
         });
@@ -3272,7 +3285,7 @@ impl Site {
         let repo = self.repo()?;
         let path = pr_drafts_file(&repo, request.number);
         // Not written over: what a newer Postil saved, this one could not read back.
-        if matches!(load_pr_drafts(&path), crate::files::Stored::Newer) {
+        if crate::files::is_newer_version(&path, PR_DRAFTS_VERSION) {
             return Err(Error::NewerPrDrafts {
                 number: request.number,
             });
@@ -3998,7 +4011,7 @@ impl Site {
                 None
             }
         };
-        let (records, parsed_offset, chunk_modified, chunk_dev, chunk_ino) =
+        let (records, parsed_offset, chunk_len, chunk_modified, chunk_dev, chunk_ino) =
             if let Some((offset, prev)) = tail_base
                 && let Some(chunk) = ledger::read_chunk(file, offset, Some((dev, ino)))?
             {
@@ -4013,6 +4026,7 @@ impl Site {
                 (
                     records,
                     chunk.parsed_offset,
+                    chunk.len,
                     chunk.modified,
                     chunk.dev,
                     chunk.ino,
@@ -4033,6 +4047,7 @@ impl Site {
                 (
                     Arc::from(chunk.records),
                     chunk.parsed_offset,
+                    chunk.len,
                     chunk.modified,
                     chunk.dev,
                     chunk.ino,
@@ -4043,7 +4058,7 @@ impl Site {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(LedgerCache {
             modified: chunk_modified,
-            seen_len: len,
+            seen_len: chunk_len,
             parsed_offset,
             dev: chunk_dev,
             ino: chunk_ino,
@@ -4261,14 +4276,11 @@ const PR_DRAFTS_VERSION: u32 = 2;
 /// The draft comments saved at `path`, at [`PR_DRAFTS_VERSION`] or the version before it, whose
 /// comments carry no commit.
 fn load_pr_drafts(path: &Path) -> crate::files::Stored<Vec<crate::github::PrReviewComment>> {
-    use crate::files::{Stored, load_versioned};
-    match load_versioned::<PrDraftCommentsFile>(path, PR_DRAFTS_VERSION) {
+    use crate::files::{Stored, load_versioned_range};
+    match load_versioned_range::<PrDraftCommentsFile>(path, 1, PR_DRAFTS_VERSION) {
         Stored::Current(stored) => Stored::Current(stored.comments),
         Stored::Newer => Stored::Newer,
-        Stored::Nothing => match load_versioned::<PrDraftCommentsFile>(path, 1) {
-            Stored::Current(stored) => Stored::Current(stored.comments),
-            Stored::Newer | Stored::Nothing => Stored::Nothing,
-        },
+        Stored::Nothing => Stored::Nothing,
     }
 }
 

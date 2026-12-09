@@ -678,7 +678,11 @@ pub(crate) fn closed_fences(body: &str) -> std::borrow::Cow<'_, str> {
     // The fence open, by its character and length: a line of at least as many closes it.
     let mut open: Option<(char, usize)> = None;
     for line in body.lines() {
-        let line = line.trim_start_matches(' ');
+        let leading = line.bytes().take_while(|&b| b == b' ').count();
+        if leading > 3 {
+            continue;
+        }
+        let line = &line[leading..];
         let Some(mark) = line.chars().next().filter(|c| matches!(c, '`' | '~')) else {
             continue;
         };
@@ -687,6 +691,9 @@ pub(crate) fn closed_fences(body: &str) -> std::borrow::Cow<'_, str> {
             continue;
         }
         open = match open {
+            // CommonMark §4.5: a backtick fence's info string cannot contain backticks (so
+            // ```` ```inline``` ```` is inline code, not an unclosed fence).
+            None if mark == '`' && line[run..].contains('`') => None,
             None => Some((mark, run)),
             Some((opened, length)) if opened == mark && run >= length => {
                 // A closing fence holds nothing after its run.
