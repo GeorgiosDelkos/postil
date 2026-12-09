@@ -104,9 +104,10 @@ struct ScanState {
     programs: HashMap<String, Option<PathBuf>>,
 }
 
-/// The search path, found on a background thread. Asking the login shell takes up to a
-/// second (more with a slow start-up file), and the thread that serves the settings answers
-/// every page request one at a time, so none should wait behind it.
+/// The search path, found on a background thread. Asking the login shell takes about a second
+/// (up to [`LOGIN_SHELL_TIMEOUT`] with a slow start-up file), and the page's requests are
+/// served by a few workers: [`Scanner::path`] never waits for it, while [`Scanner::wait`],
+/// which some routes call, holds its worker until the scan ends.
 ///
 /// The first scan starts when the path is first asked for, so a launch that never opens the
 /// settings never runs the engineer's start-up files; another starts on every
@@ -352,12 +353,20 @@ pub(crate) fn kill_group(leader: u32) {
 }
 
 /// The line between the [`START`] and [`END`] lines of `out`, read only as far as `END`.
+/// Read as bytes: a start-up file's banner that is not UTF-8 (a Latin-1 `fortune`, an 8-bit
+/// escape) must not end the read before the markers, nor a folder's name the path.
 fn marked_path(out: impl BufRead) -> Option<OsString> {
-    let mut lines = out.lines().map_while(Result::ok);
-    lines.find(|line| line == START)?;
+    use std::os::unix::ffi::OsStringExt as _;
+    let mut lines = out.split(b'\n').map_while(Result::ok).map(|mut line| {
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+        line
+    });
+    lines.find(|line| line == START.as_bytes())?;
     let path = lines.next()?;
-    let path = path.trim();
-    (lines.next()? == END && !path.is_empty()).then(|| OsString::from(path))
+    let path = path.trim_ascii();
+    (lines.next()? == END.as_bytes() && !path.is_empty()).then(|| OsString::from_vec(path.to_vec()))
 }
 
 /// Where `program` is: itself when it is a path (it contains a `/`), else the first
@@ -563,6 +572,22 @@ mod tests {
         );
         assert_eq!(read(&format!("{START}\n/a\nnot the end\n")), None);
         assert_eq!(read("/a\n"), None, "no markers");
+
+        // A banner that is not UTF-8 before the markers, a folder whose name is not, and a
+        // line ending in CRLF.
+        let bytes = [
+            b"caf\xe9 du jour\n".as_slice(),
+            START.as_bytes(),
+            b"\r\n/a:/opt/b\xffin\n",
+            END.as_bytes(),
+            b"\n",
+        ]
+        .concat();
+        let path = marked_path(bytes.as_slice()).unwrap();
+        assert_eq!(
+            std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()),
+            b"/a:/opt/b\xffin"
+        );
     }
 
     #[test]
