@@ -225,7 +225,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `ui/status.js`, `ui/note-dialog.js` | Each note's status from its run (tested with `node --test`), and the note detail dialog. |
 | `ui/usage.js`, `ui/usage-dialog.js` | The Usage dialog: its formatting rules (tested with `node --test`) and its drawing. |
 | `ui/diagram.js`, `ui/diagram-view.js` | The map: its rules (layout through dagre, a node's state, search, pan and zoom arithmetic, the stripes and chips a file shows (`fileMarks`, `innermost`) and the node of a code line, tested with `node --test`), and the SVG, the keyboard, the node's dialog and following the code pane's line. |
-| `ui/vendor/dagre.min.js` | `@dagrejs/dagre`, the map's layout, vendored with `dagre.LICENSE` and loaded by a script element when the map first opens. |
+| `ui/vendor/dagre.min.js` | `@dagrejs/dagre`, the map's layout, vendored with `dagre.LICENSE` and loaded by a script element when the map first opens or a Markdown flowchart is first drawn. |
 | `ui/definitions.js`, `ui/definitions-dialog.js` | Jump to definition: the name under a click and the history of places (tested with `node --test`), and the list a name defined more than once opens. |
 | `src/lib.rs` | The library's entry: the modules, and `run`, which `main.rs` calls. |
 | `src/error.rs` | The crate's `Error`, its messages, and (in `site.rs`) the HTTP status each maps to. |
@@ -1659,7 +1659,8 @@ https://registry.npmjs.org/@dagrejs/dagre/-/dagre-3.1.3.tgz, vendored byte for b
 `54a503e346f93ca0bb10abe7999587e037262935687aca45eb4e4b0f64bbb578`, recorded with its license in
 `ui/vendor/dagre.LICENSE` and checked by `every_vendor_file_is_served`. No crate is added; the
 binary grows by the file's bytes, which `include_bytes!` keeps as they are. It is an IIFE that
-defines `window.dagre` with graphlib bundled, loaded when the map first opens. Spike S4
+defines `window.dagre` with graphlib bundled, loaded when the map first opens or a Markdown
+flowchart is first drawn (`ui/mermaid.js`, `loadDagre`), whichever comes first. Spike S4
 (2026-11-26) laid out 200 nodes (160 by 48 px) and 260 edges, left to right and compound, in
 Playwright's WebKit under a load average of 13 in 35 to 52 ms (median 41), the first layout in
 a page in 63 to 77 ms. `--bench` lays out 200 nodes in boundaries of ten with 260 edges,
@@ -1667,11 +1668,13 @@ reports the time, and exits with an error when it is over its budget of 150 ms.
 
 dagre 3.1.3 throws ("Not possible to find intersection inside of the rectangle") on some
 compound graphs with an edge between cards in two boundaries, after about 290 ms of work on the
-bench's diagram. So `layoutDiagram` (`ui/diagram.js`) never gives dagre such an edge: it lays
-out the edges inside one boundary and those between cards in none, and draws every other edge
-straight between its two boxes. The downside accepted (decided 2026-11-26): an edge across
-boundaries does not order them left to right. On the bench's diagram, in Node 22 on the
-development Mac, a layout takes 37 ms the first time and 23 to 28 ms after (2026-11-26).
+bench's diagram. So `layoutDiagram` (`ui/diagram.js`) never gives dagre a compound graph: it
+lays out top to bottom, bottom-up, one plain graph per boundary and one at the top level. An
+edge across boundaries is drawn straight between its two boxes, and is given to the graph of
+the boundaries' common parent as a stand-in edge between the boundaries (or outside nodes)
+holding its ends, so dagre still ranks them by it. Each boundary keeps room above its cards
+for its label. On the bench's diagram, in Node 22 on the development Mac, a layout takes 37 ms
+the first time and 23 to 28 ms after (2026-11-26).
 
 ### Expected total
 
