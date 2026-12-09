@@ -5,6 +5,7 @@ import {
   RUNS_PANE_LIMITS,
   checkState,
   checkTone,
+  checksOf,
   collectAttentionItems,
   collectRunThreads,
   collectSessionSummary,
@@ -13,6 +14,8 @@ import {
   fitRunsPanes,
   isFailingCheck,
   isPassingCheck,
+  pipelineStatusLabel,
+  prNumberOf,
   pullWorkText,
   resetRunsPane,
   stepRunsPane,
@@ -201,4 +204,28 @@ test("pull request work under way is said in words, and nothing else is", () => 
   for (const work of [null, undefined, { kind: "failed", error: "x" }, { kind: "toString" }, {}]) {
     assert.equal(pullWorkText(work), "", JSON.stringify(work));
   }
+});
+
+test("a pipeline's status and its pull request's number are read the same in every view", () => {
+  assert.equal(pipelineStatusLabel("awaitingGate"), "Plan Gate");
+  assert.equal(pipelineStatusLabel("stopped"), "Stopped");
+  assert.equal(pipelineStatusLabel("unknown"), "unknown");
+  assert.equal(prNumberOf("https://github.com/o/r/pull/128"), "128");
+  assert.equal(prNumberOf("https://github.com/o/r/issues/7"), null);
+  assert.equal(prNumberOf(undefined), null);
+});
+
+test("a turn's worst claimed check is read from its report, and none without one", () => {
+  const report = { checks: [{ command: "cargo test", result: "passed" }] };
+  const failed = makeRun("R1", {
+    entries: [
+      { kind: "tool", id: "t1", title: "cargo test", tool: "execute", status: "failed" },
+      { kind: "report", report },
+    ],
+  });
+  assert.equal(checksOf(failed), "failed");
+  // Kept by its entries: the same answer again, without folding the run once more.
+  assert.equal(checksOf(failed), "failed");
+  assert.equal(checksOf(makeRun("R2")), null);
+  assert.equal(checksOf(null), null);
 });

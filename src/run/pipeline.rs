@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +32,7 @@ use crate::settings::{CapabilityTier, Settings, TeamMemory};
 use crate::skills;
 use crate::standards;
 use crate::thread::Mode;
+use crate::usage::now_secs;
 
 const PIPELINES_VERSION: u32 = 1;
 
@@ -208,6 +209,16 @@ pub(crate) struct PipelineRun {
 }
 
 impl PipelineRun {
+    /// The work its stages do: an issue's for a pull request in writable "Fix & Ready" mode,
+    /// whose stages implement as an issue's do, else its own kind.
+    fn stage_work(&self) -> WorkKind {
+        if self.writable_pr {
+            WorkKind::Issue
+        } else {
+            self.kind
+        }
+    }
+
     /// The task as the prompts give it, with `diff`, the PR's ([`Runner::pr_diff`]).
     fn task_context(&self, diff: Option<&str>) -> TaskContext {
         TaskContext {
@@ -638,22 +649,31 @@ pub(crate) fn read_pipelines_summary(file: &Path) -> Vec<PipelineRun> {
             .pipelines
             .into_iter()
             .map(|mut p| {
-                if p.status == PipelineStatus::Running
-                    && !p.owner_pid.is_some_and(|pid| other_owner_alive(file, pid))
-                {
-                    p.status = PipelineStatus::Stopped;
-                    for stage in &mut p.stages {
-                        if stage.status == StageStatus::Running {
-                            stage.status = StageStatus::Failed;
-                            stage.error = Some("interrupted when Postil closed".to_owned());
-                        }
-                    }
-                }
+                stop_if_interrupted(file, &mut p);
                 p
             })
             .collect(),
         Stored::Newer | Stored::Nothing => Vec::new(),
     }
+}
+
+/// Marks `p`, read from `file`, stopped when it is running and no live Postil process owns it:
+/// Postil exited or crashed while it ran, and it must not stay running for good. Returns
+/// whether it was marked.
+fn stop_if_interrupted(file: &Path, p: &mut PipelineRun) -> bool {
+    if p.status != PipelineStatus::Running
+        || p.owner_pid.is_some_and(|pid| other_owner_alive(file, pid))
+    {
+        return false;
+    }
+    p.status = PipelineStatus::Stopped;
+    for stage in &mut p.stages {
+        if stage.status == StageStatus::Running {
+            stage.status = StageStatus::Failed;
+            stage.error = Some("interrupted when Postil closed".to_owned());
+        }
+    }
+    true
 }
 
 /// Loads persisted pipelines from `<git dir>/postil/pipelines.json`.
@@ -671,18 +691,7 @@ pub(super) fn load_pipelines(file: &Path) -> HashMap<String, PipelineRun> {
             let mut map = HashMap::with_capacity(stored.pipelines.len());
             for mut p in stored.pipelines {
                 p.seen = Some(fingerprint(&p));
-                if p.status == PipelineStatus::Running
-                    && !p.owner_pid.is_some_and(|pid| other_owner_alive(file, pid))
-                {
-                    p.status = PipelineStatus::Stopped;
-                    for stage in &mut p.stages {
-                        if stage.status == StageStatus::Running {
-                            stage.status = StageStatus::Failed;
-                            stage.error = Some("interrupted when Postil closed".to_owned());
-                        }
-                    }
-                    changed = true;
-                }
+                changed |= stop_if_interrupted(file, &mut p);
                 map.insert(p.id.clone(), p);
             }
             if changed {
@@ -1005,17 +1014,31 @@ fn held_elsewhere(id: &str) -> Error {
     ))
 }
 
+/// The statuses an engineer's action on a pipeline acts on ([`Runner::take_up`]), and what the
+/// refusal of a pipeline in another says it should be.
+#[derive(Clone, Copy)]
+struct Wanted {
+    statuses: &'static [PipelineStatus],
+    refusal: &'static str,
+}
+
+/// A Plan Gate's approve or revise.
+const AT_GATE: Wanted = Wanted {
+    statuses: &[PipelineStatus::AwaitingGate],
+    refusal: "is not waiting at the Plan Gate",
+};
+
+/// A retry.
+const FAILED_OR_STOPPED: Wanted = Wanted {
+    statuses: &[PipelineStatus::Failed, PipelineStatus::Stopped],
+    refusal: "is not failed or stopped",
+};
+
 /// The error of a stage launch the pipeline no longer waits for ([`awaits_launch`]).
 fn stopped_before_launch(id: &str) -> Error {
     Error::PipelineConflict(format!(
         "pipeline {id} was stopped before its next stage could start"
     ))
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }
 
 /// RAII guard removing an in-flight `(WorkKind, u64)` key from `Runner::starting_pipelines`.
@@ -1568,13 +1591,8 @@ impl Runner {
             WorkKind::PullRequest => format!("pr-{} {}", draft.number, draft.title),
         };
         let stage_read_only = first_stage.read_only;
-        let skill_kind = if draft.writable_pr {
-            WorkKind::Issue
-        } else {
-            draft.kind
-        };
         let skill_task = Some(skills::for_pipeline_stage(
-            skill_kind,
+            draft.stage_work(),
             first_stage.kind,
             stage_read_only,
         ));
@@ -1671,31 +1689,10 @@ impl Runner {
     ) -> Result<PipelineRun> {
         let (prior, next_index) = {
             let mut map = lock(&self.pipelines);
-            self.refresh_from_file(&mut map, &request.pipeline);
-            let pipeline = map
-                .get_mut(&request.pipeline)
-                .ok_or_else(|| Error::NoSuchPipeline {
-                    id: request.pipeline.clone(),
-                })?;
-            self.refuse_if_held_elsewhere(pipeline)?;
-            if pipeline.status != PipelineStatus::AwaitingGate {
-                return Err(Error::PipelineConflict(format!(
-                    "pipeline {} is not waiting at the Plan Gate",
-                    request.pipeline
-                )));
-            }
-            if pipeline.stages.is_empty() {
-                return Err(Error::BadRequest(format!(
-                    "pipeline {} has no stages",
-                    pipeline.id
-                )));
-            }
-            let owner = self.claim_owner()?;
-            let prior = pipeline.clone();
+            let pipeline = self.take_up(&mut map, &request.pipeline, AT_GATE)?;
+            let prior = self.claim(pipeline)?;
             pipeline.accepted_proposals = request.accepted_proposals;
             pipeline.extra_instructions = request.extra_instructions;
-            pipeline.status = PipelineStatus::Running;
-            pipeline.owner_pid = Some(owner);
             // Saturating: `current_stage` comes from a file, which may hold anything.
             let next = pipeline.current_stage.saturating_add(1);
             if next >= pipeline.stages.len() {
@@ -1711,13 +1708,7 @@ impl Runner {
             save_pipelines(&self.repo.pipelines_file(), &mut map);
             (prior, next)
         };
-        if let Err(error) = self.launch_next_pipeline_stage(&request.pipeline, next_index, None) {
-            self.undo_failed_launch(prior, next_index);
-            return Err(error);
-        }
-        Ok(self
-            .pipeline(&request.pipeline)
-            .expect("pipeline exists after launch"))
+        self.launch_or_put_back(prior, next_index, None)
     }
 
     /// Sends feedback back to Stage 1 (`Plan`) from a paused Hard Lane Plan Gate.
@@ -1737,29 +1728,8 @@ impl Runner {
         }
         let prior = {
             let mut map = lock(&self.pipelines);
-            self.refresh_from_file(&mut map, &request.pipeline);
-            let pipeline = map
-                .get_mut(&request.pipeline)
-                .ok_or_else(|| Error::NoSuchPipeline {
-                    id: request.pipeline.clone(),
-                })?;
-            self.refuse_if_held_elsewhere(pipeline)?;
-            if pipeline.status != PipelineStatus::AwaitingGate {
-                return Err(Error::PipelineConflict(format!(
-                    "pipeline {} is not waiting at the Plan Gate",
-                    request.pipeline
-                )));
-            }
-            if pipeline.stages.is_empty() {
-                return Err(Error::BadRequest(format!(
-                    "pipeline {} has no stages",
-                    pipeline.id
-                )));
-            }
-            let owner = self.claim_owner()?;
-            let prior = pipeline.clone();
-            pipeline.status = PipelineStatus::Running;
-            pipeline.owner_pid = Some(owner);
+            let pipeline = self.take_up(&mut map, &request.pipeline, AT_GATE)?;
+            let prior = self.claim(pipeline)?;
             pipeline.current_stage = 0;
             pipeline.plan = None;
             pipeline.plan_reply = None;
@@ -1784,15 +1754,7 @@ impl Runner {
             save_pipelines(&self.repo.pipelines_file(), &mut map);
             prior
         };
-        if let Err(error) =
-            self.launch_next_pipeline_stage(&request.pipeline, 0, Some(&request.feedback))
-        {
-            self.undo_failed_launch(prior, 0);
-            return Err(error);
-        }
-        Ok(self
-            .pipeline(&request.pipeline)
-            .expect("pipeline exists after revise"))
+        self.launch_or_put_back(prior, 0, Some(&request.feedback))
     }
 
     /// Retries a `Failed` or `Stopped` pipeline from its failed/current stage without losing
@@ -1814,23 +1776,12 @@ impl Runner {
             // In `start_pipeline`'s order, which holds both while it checks the same.
             let starting = lock(&self.starting_pipelines);
             let mut map = lock(&self.pipelines);
-            self.refresh_from_file(&mut map, pipeline_id);
-            let pipeline = map.get(pipeline_id).ok_or_else(|| Error::NoSuchPipeline {
-                id: pipeline_id.to_owned(),
-            })?;
-            self.refuse_if_held_elsewhere(pipeline)?;
-            if !matches!(
-                pipeline.status,
-                PipelineStatus::Failed | PipelineStatus::Stopped
-            ) {
-                return Err(Error::PipelineConflict(format!(
-                    "pipeline {pipeline_id} is {:?}, not failed or stopped",
-                    pipeline.status
-                )));
-            }
+            let key = {
+                let pipeline = self.take_up(&mut map, pipeline_id, FAILED_OR_STOPPED)?;
+                (pipeline.kind, pipeline.number)
+            };
             // One active pipeline per issue or PR, as `start_pipeline` keeps: one started for
             // it since this one stopped holds it now.
-            let key = (pipeline.kind, pipeline.number);
             if starting.contains(&key) {
                 return Err(Error::PipelineActive(format!(
                     "A pipeline is already starting for #{}",
@@ -1851,15 +1802,8 @@ impl Runner {
             drop(starting);
             let pipeline = map
                 .get_mut(pipeline_id)
-                .expect("found above, under the same lock");
-            if pipeline.stages.is_empty() {
-                return Err(Error::BadRequest(format!(
-                    "pipeline {} has no stages",
-                    pipeline.id
-                )));
-            }
-            let owner = self.claim_owner()?;
-            let prior = pipeline.clone();
+                .expect("taken up above, under the same lock");
+            let prior = self.claim(pipeline)?;
             let stage_idx = pipeline
                 .stages
                 .iter()
@@ -1874,19 +1818,72 @@ impl Runner {
             pipeline.stages[stage_idx].status = StageStatus::Running;
             pipeline.stages[stage_idx].error = None;
             pipeline.current_stage = stage_idx;
-            pipeline.status = PipelineStatus::Running;
-            pipeline.owner_pid = Some(owner);
             save_pipelines(&self.repo.pipelines_file(), &mut map);
             (prior, stage_idx)
         };
-        if let Err(error) = self.launch_next_pipeline_stage(pipeline_id, retry_index, None) {
-            self.undo_failed_launch(prior, retry_index);
+        self.launch_or_put_back(prior, retry_index, None)
+    }
+
+    /// Pipeline `id` from `map`, which the caller has locked, for an engineer's gate action or
+    /// retry: the file's copy when another window moved it on ([`Runner::refresh_from_file`]),
+    /// in a status `wanted` holds, with stages to run, and held by no other live Postil process.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoSuchPipeline`] when there is none, [`Error::PipelineConflict`] when another
+    /// process holds it ([`held_elsewhere`]) or its status is not one `wanted` holds, and
+    /// [`Error::BadRequest`] when it has no stages.
+    fn take_up<'m>(
+        &self,
+        map: &'m mut HashMap<String, PipelineRun>,
+        id: &str,
+        wanted: Wanted,
+    ) -> Result<&'m mut PipelineRun> {
+        self.refresh_from_file(map, id);
+        let pipeline = map
+            .get_mut(id)
+            .ok_or_else(|| Error::NoSuchPipeline { id: id.to_owned() })?;
+        self.refuse_if_held_elsewhere(pipeline)?;
+        if !wanted.statuses.contains(&pipeline.status) {
+            return Err(Error::PipelineConflict(format!(
+                "pipeline {id} {}",
+                wanted.refusal
+            )));
+        }
+        if pipeline.stages.is_empty() {
+            return Err(Error::BadRequest(format!("pipeline {id} has no stages")));
+        }
+        Ok(pipeline)
+    }
+
+    /// Sets `pipeline`, which [`Runner::take_up`] checked, running and owned by this process,
+    /// and returns its copy from before, for [`Runner::undo_failed_launch`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Runner::claim_owner`], with `pipeline` left as it was.
+    fn claim(&self, pipeline: &mut PipelineRun) -> Result<PipelineRun> {
+        let owner = self.claim_owner()?;
+        let prior = pipeline.clone();
+        pipeline.status = PipelineStatus::Running;
+        pipeline.owner_pid = Some(owner);
+        Ok(prior)
+    }
+
+    /// Launches stage `stage` of the pipeline `prior` was before [`Runner::claim`], and returns
+    /// the pipeline as it now is; puts `prior` back when the stage could not start.
+    fn launch_or_put_back(
+        self: &Arc<Self>,
+        prior: PipelineRun,
+        stage: usize,
+        revision_feedback: Option<&str>,
+    ) -> Result<PipelineRun> {
+        let id = prior.id.clone();
+        if let Err(error) = self.launch_next_pipeline_stage(&id, stage, revision_feedback) {
+            self.undo_failed_launch(prior, stage);
             return Err(error);
         }
-        (self.notify)();
-        Ok(self
-            .pipeline(pipeline_id)
-            .expect("pipeline exists after retry"))
+        Ok(self.pipeline(&id).expect("pipeline exists after launch"))
     }
 
     /// Submits a PR review (selected findings + engineer notes) to GitHub via `gh`.
@@ -2307,13 +2304,8 @@ impl Runner {
             TeamMemory::Off
         };
         let stage_read_only = stage.read_only;
-        let skill_kind = if pipeline.writable_pr {
-            WorkKind::Issue
-        } else {
-            pipeline.kind
-        };
         let skill_task = Some(skills::for_pipeline_stage(
-            skill_kind,
+            pipeline.stage_work(),
             stage.kind,
             stage_read_only,
         ));
@@ -2388,11 +2380,7 @@ impl Runner {
         let task = pipeline.task_context(self.pr_diff(pipeline).as_deref());
         let mem_block = pipeline.memory_block();
         let stage = &pipeline.stages[stage_index];
-        let effective_kind = if pipeline.writable_pr {
-            WorkKind::Issue
-        } else {
-            pipeline.kind
-        };
+        let effective_kind = pipeline.stage_work();
         let base = match (effective_kind, stage.kind) {
             (WorkKind::Issue, StageKind::Plan) => lane::plan_prompt(
                 &task,
@@ -3343,6 +3331,12 @@ mod tests {
         // What ending, forgetting and evicting a thread ask.
         assert!(runner.thread_busy("R1"));
         assert!(!runner.thread_busy("R2"));
+        // And pull request work, which holds the thread's lock: the next stage would find it
+        // held, and fail as if another window ran in the thread.
+        assert!(matches!(
+            runner.merge_pull_request("R1", crate::github::MergeMethod::Squash, false),
+            Err(Error::TurnRunning)
+        ));
     }
 
     /// Another window posted the review after this one read the file, and quit: posting from a

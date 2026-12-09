@@ -80,7 +80,8 @@ export function runStore({ render, onChange, onLoaded, onError }) {
   let syncToken = 0;
   let hasPendingSync = false;
   let pendingPrevious = undefined;
-  let pendingLiveEnded = false;
+  // A pass in which a live run ended is told at once, never coalesced: a notice drawn in an
+  // animation frame never carries `liveEnded`.
   function notifySync(previous, liveEnded) {
     const coalescable =
       typeof requestAnimationFrame === "function" &&
@@ -94,12 +95,10 @@ export function runStore({ render, onChange, onLoaded, onError }) {
         syncRaf = null;
       }
       const prev = hasPendingSync ? pendingPrevious : previous;
-      const ended = pendingLiveEnded || liveEnded;
       pendingPrevious = undefined;
-      pendingLiveEnded = false;
       hasPendingSync = false;
       render();
-      onChange(run, prev, { liveEnded: ended });
+      onChange(run, prev, { liveEnded });
       return;
     }
     if (!hasPendingSync) {
@@ -112,12 +111,10 @@ export function runStore({ render, onChange, onLoaded, onError }) {
       if (token !== syncToken) return;
       syncRaf = null;
       const prev = pendingPrevious;
-      const ended = pendingLiveEnded;
       pendingPrevious = undefined;
-      pendingLiveEnded = false;
       hasPendingSync = false;
       render();
-      onChange(run, prev, { liveEnded: ended });
+      onChange(run, prev, { liveEnded: false });
     });
   }
   // A run evicted stays asked for: a draw that needs more runs than the cache holds would

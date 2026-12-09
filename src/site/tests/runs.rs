@@ -2762,6 +2762,36 @@ fn opening_another_project_can_keep_a_run_going_in_the_background_and_come_back_
     wait_for(&site, &nudges, "ended");
 }
 
+/// A run a request started on the old project's runner after the switch found it idle was
+/// not asked about: the switch keeps it going in the background rather than kill it. Timed
+/// here by retiring the project only once the run is under way, as the switch would after its
+/// check, made under the project's lock, passed before the run started.
+#[test]
+fn a_run_started_after_the_switch_found_the_project_idle_is_kept_not_killed() {
+    let repo = TempRepo::new("run-open-late");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "ask");
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    wait_for(&site, &nudges, "waiting");
+    let runner = site.runner().unwrap();
+    let old = site
+        .project
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .unwrap();
+    site.retire_or_background_project(old, LiveRun::Refuse);
+    assert!(runner.busy(), "the run goes on");
+    let kept = site
+        .background_projects
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains_key(&fs::canonicalize(&repo.root).unwrap());
+    assert!(kept, "its project is kept in the background");
+    site.shutdown();
+}
+
 #[test]
 fn a_review_between_stages_holds_the_project_and_one_that_failed_to_start_does_not() {
     let repo = TempRepo::new("run-open-review");

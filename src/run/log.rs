@@ -30,7 +30,7 @@ use std::fs::{self, File, TryLockError};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -684,9 +684,7 @@ impl Run {
             agent: agent.to_owned(),
             notes,
             prompt,
-            started_at: SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map_or(0, |since| since.as_secs()),
+            started_at: now_secs(),
             review,
             follow_up,
             read_only,
@@ -796,16 +794,14 @@ impl Run {
             return Ok(None);
         }
 
-        let mut rest = Vec::new();
-        reader
-            .read_to_end(&mut rest)
-            .map_err(|error| format!("it cannot be read ({error})"))?;
+        // Line by line: a long run's log is megabytes, and its entries are held anyway.
         let mut state = RunState::new(header, None, None);
-        for (index, line) in rest.split(|&byte| byte == b'\n').enumerate() {
+        for (index, line) in reader.split(b'\n').enumerate() {
+            let line = line.map_err(|error| format!("it cannot be read ({error})"))?;
             if line.is_empty() {
                 continue;
             }
-            match serde_json::from_str::<Entry>(&String::from_utf8_lossy(line)) {
+            match serde_json::from_str::<Entry>(&String::from_utf8_lossy(&line)) {
                 Ok(entry) => {
                     state.apply(&entry);
                     state.entries.push(entry);

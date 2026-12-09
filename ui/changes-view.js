@@ -698,14 +698,7 @@ export function changesView({
         const line = hunk.lines[i];
         used += 1;
         block.append(lineRow(file, line, pairs.get(i) ?? null));
-        const placedNotes = line.new === null ? undefined : marks.notes.get(line.new);
-        const placedFindings = line.new === null ? undefined : marks.findings.placed.get(line.new);
-        if (placedNotes || placedFindings) {
-          const cards = el("div", "changes-notes");
-          for (const note of placedNotes ?? []) cards.append(noteCard(note));
-          for (const finding of placedFindings ?? []) cards.append(findingCard(finding));
-          block.append(cards);
-        }
+        appendMarks(block, marks, line.new);
       }
     }
     return { node: block, used };
@@ -733,14 +726,7 @@ export function changesView({
         const row = el("div", "changes-split-row");
         row.append(splitCell(file, line, "old", null), splitCell(file, line, "new", null));
         block.append(row);
-        const placedNotes = line.new === null ? undefined : marks.notes.get(line.new);
-        const placedFindings = line.new === null ? undefined : marks.findings.placed.get(line.new);
-        if (placedNotes || placedFindings) {
-          const cards = el("div", "changes-notes");
-          for (const note of placedNotes ?? []) cards.append(noteCard(note));
-          for (const finding of placedFindings ?? []) cards.append(findingCard(finding));
-          block.append(cards);
-        }
+        appendMarks(block, marks, line.new);
         i += 1;
         consumed += 1;
         continue;
@@ -765,20 +751,24 @@ export function changesView({
           splitCell(file, a?.line ?? null, "new", a ? (pairs.get(a.idx) ?? null) : null),
         );
         block.append(row);
-        if (a && a.line.new !== null) {
-          const placedNotes = marks.notes.get(a.line.new);
-          const placedFindings = marks.findings.placed.get(a.line.new);
-          if (placedNotes || placedFindings) {
-            const cards = el("div", "changes-notes");
-            for (const note of placedNotes ?? []) cards.append(noteCard(note));
-            for (const finding of placedFindings ?? []) cards.append(findingCard(finding));
-            block.append(cards);
-          }
-        }
+        if (a) appendMarks(block, marks, a.line.new);
         consumed += (d ? 1 : 0) + (a ? 1 : 0);
       }
     }
     return consumed;
+  }
+
+  // The cards of the notes and findings on new-side line `number` of a hunk (`marks`), under
+  // its row in `block`; nothing for a line with none, or with no new side (`number` null).
+  function appendMarks(block, marks, number) {
+    if (number === null) return;
+    const placedNotes = marks.notes.get(number);
+    const placedFindings = marks.findings.placed.get(number);
+    if (!placedNotes && !placedFindings) return;
+    const cards = el("div", "changes-notes");
+    for (const note of placedNotes ?? []) cards.append(noteCard(note));
+    for (const finding of placedFindings ?? []) cards.append(findingCard(finding));
+    block.append(cards);
   }
 
   function splitCell(file, line, side, range) {

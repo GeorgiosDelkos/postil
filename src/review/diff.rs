@@ -37,8 +37,16 @@ pub(crate) fn unified(before: &str, after: &str) -> String {
     let new: Vec<&str> = after.lines().collect();
     let ops = ops(&old, &new);
     let mut text = String::new();
+    // The lines of each side before the next hunk, counted on from the last one's start: a
+    // whole file's diff of many hunks walks its edit script once.
+    let (mut counted, mut old_before, mut new_before) = (0, 0, 0);
     for hunk in hunks(&ops) {
-        write_hunk(&mut text, hunk, &ops, &old, &new);
+        for op in &ops[counted..hunk.start] {
+            old_before += usize::from(*op != Op::Add);
+            new_before += usize::from(*op != Op::Remove);
+        }
+        counted = hunk.start;
+        write_hunk(&mut text, &ops[hunk], (old_before, new_before), &old, &new);
     }
     text
 }
@@ -123,18 +131,15 @@ fn hunks(ops: &[Op]) -> Vec<Range<usize>> {
     hunks
 }
 
-/// Writes the hunk that shows `ops[hunk]`: its header, then its lines.
-fn write_hunk(text: &mut String, hunk: Range<usize>, ops: &[Op], old: &[&str], new: &[&str]) {
-    // The lines of each side before the hunk: its first line's number, less one.
-    let old_before = ops[..hunk.start]
-        .iter()
-        .filter(|op| **op != Op::Add)
-        .count();
-    let new_before = ops[..hunk.start]
-        .iter()
-        .filter(|op| **op != Op::Remove)
-        .count();
-    let shown = &ops[hunk];
+/// Writes the hunk that shows `shown`, after `before`'s lines of the old and the new side
+/// (its first line's numbers, less one): its header, then its lines.
+fn write_hunk(
+    text: &mut String,
+    shown: &[Op],
+    (old_before, new_before): (usize, usize),
+    old: &[&str],
+    new: &[&str],
+) {
     let old_count = shown.iter().filter(|op| **op != Op::Add).count();
     let new_count = shown.iter().filter(|op| **op != Op::Remove).count();
     // As `diff -u` numbers an empty side: the line before it, 0 at the top.

@@ -69,9 +69,14 @@ async function newPage(t) {
     const body = await response.text().catch(() => "");
     said.push(`${response.status()} ${new URL(response.url()).pathname}: ${body.slice(0, 300)}`);
   });
-  t.after(() => {
+  t.after(async () => {
     for (const line of said) t.diagnostic(line);
-    return page.close();
+    // A route the test set may still be handling a request (a poll of the hub, the usage or
+    // the settings) as the page closes: its response is then disposed, and the handler's
+    // `response.json()` would throw after the test ended, failing the whole file. Dropped
+    // first, such a handler ends quietly.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await page.close();
   });
   page.setDefaultTimeout(WAIT);
   await page.addInitScript(init);
@@ -2128,8 +2133,9 @@ test("the workflow slots ring a picker only after a key, and Tab reaches every b
   const focused = () => page.evaluate(() => document.activeElement?.dataset.key);
 
   // A click focuses the picker without its ring; Shift-Tab and Tab ring the one they reach.
-  const box = await model("reviewer-model-0").boundingBox();
-  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  // A mouse click through the locator, which waits out a redraw of the picker (the models
+  // coming in draw the wizard again): a box measured first could be of a node since replaced.
+  await model("reviewer-model-0").click();
   assert.equal(await focused(), "reviewer-model-0");
   assert.equal(await outline("reviewer-model-0"), "none");
   await page.keyboard.press("Shift+Tab");

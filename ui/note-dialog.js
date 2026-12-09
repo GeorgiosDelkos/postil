@@ -2,9 +2,15 @@
 // a card's click (docs/design.md, "Notes and their status"). It is drawn from the note and its
 // run (status.js), and drawn again when either changes while it is open.
 
-import { diffView, fillMarkdown, reviewSection } from "./dialog-parts.js";
+import {
+  dialogHeader,
+  dialogSection as section,
+  diffView,
+  fillMarkdown,
+  reviewSection,
+} from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
-import { actOnSecondClick, closeButton, el, isComposing, statusIcon } from "./dom.js";
+import { actOnSecondClick, el, isComposing, statusIcon } from "./dom.js";
 import { isMemoryId } from "./memory.js";
 import { findingMemoryLink } from "./memory-tab.js";
 import { fullPlace, onLines } from "./note-place.js";
@@ -182,12 +188,6 @@ export function noteDialog(
 
   function header(note, run) {
     const status = noteStatus(note, run);
-    const head = el("header", "note-dialog-header");
-    const title = el("h2", `note-dialog-title ${status.tone}`, status.label);
-    title.id = "note-dialog-title";
-    const close = closeButton(() => {
-      if (!holdDraft("closing")) dialogEl.close();
-    });
     const shows = note.target === "folder" ? "Show in files" : "Show in code";
     const show = el("button", "button note-dialog-show", shows);
     show.type = "button";
@@ -196,15 +196,17 @@ export function noteDialog(
       dialogEl.close();
       showInCode(note);
     });
-    const actions = el("span", "note-dialog-actions");
-    actions.append(show, close);
-    head.append(
-      statusIcon(status.kind),
-      title,
-      el("span", "note-dialog-where", where(note)),
-      actions,
-    );
-    return head;
+    return dialogHeader({
+      title: status.label,
+      titleId: "note-dialog-title",
+      titleClass: status.tone,
+      where: where(note),
+      lead: [statusIcon(status.kind)],
+      actions: [show],
+      onClose: () => {
+        if (!holdDraft("closing")) dialogEl.close();
+      },
+    });
   }
 
   function body(note, run) {
@@ -632,14 +634,6 @@ export function noteDialog(
   }
 
   return { open, draw, holdDraft, canResolve, resolveOpen, isOpen: () => dialogEl.open };
-}
-
-function section(label, content) {
-  const part = el("section", "note-dialog-section");
-  const title = el("div", "note-dialog-label");
-  title.append(el("span", "", label));
-  part.append(title, content);
-  return part;
 }
 
 // The files changed under a folder, one line each with its own lines added and removed.

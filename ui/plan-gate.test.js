@@ -41,7 +41,7 @@ test("a failed pipelines read keeps the last list and tells no one", async () =>
   assert.deepEqual(asked, ["api/pipelines", "api/pipelines", "api/pipelines"]);
 });
 
-test("an older read that answers after a newer one is dropped", async () => {
+test("syncs asked during a read make one more read, and an unchanged list tells no one", async () => {
   let release;
   const first = new Promise((resolve) => {
     release = resolve;
@@ -54,13 +54,20 @@ test("an older read that answers after a newer one is dropped", async () => {
     return { ok: true, status: 200, text: async () => JSON.stringify(list) };
   };
   const gate = planGateView();
+  const seen = [];
+  gate.onChange((list) => seen.push(list.map((p) => p.id)));
   const older = gate.sync();
-  await gate.sync();
+  const newer = [gate.sync(), gate.sync(), gate.sync()];
   release();
-  await older;
+  await Promise.all([older, ...newer]);
+  assert.equal(calls, 2, "one read in flight, and one after it for the asks meanwhile");
   assert.deepEqual(
     gate.pipelines().map((p) => p.id),
     ["NEW"],
   );
+
+  await gate.sync();
+  assert.equal(calls, 3);
+  assert.deepEqual(seen, [["OLD"], ["NEW"]], "the same list read again tells no one");
   assert.equal(planGateView().current(), null, "no pipelines: none current");
 });

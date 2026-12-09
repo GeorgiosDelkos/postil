@@ -50,7 +50,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::clone::clone_folder;
 use crate::disk;
-use crate::error::{Error, Result, error_chain};
+use crate::error::{Error, Record, Result, error_chain};
 use crate::files::{save_json, version_of};
 use crate::repo::{Checkout, Repo};
 
@@ -281,10 +281,10 @@ pub(crate) fn make(repo: &Repo, thread: &Thread) -> Result<Vec<String>> {
         skipped.push(format!("ignored folders: {}", error_chain(&error)));
         Vec::new()
     });
+    let mut wanted = Vec::new();
     for name in folders {
-        let from = repo.root().join(&name);
         let to = thread.path.join(&name);
-        if from.join("pyvenv.cfg").exists() {
+        if repo.root().join(&name).join("pyvenv.cfg").exists() {
             skipped.push(format!("{name}: a Python virtual environment"));
         } else if to.symlink_metadata().is_ok() {
             // A checkout or a submodule made it: it is the worktree's own.
@@ -292,7 +292,16 @@ pub(crate) fn make(repo: &Repo, thread: &Thread) -> Result<Vec<String>> {
             // In a folder the checkout did not make, one that holds no tracked file: there
             // is no place for it in the worktree, and a build there would make its own. Or
             // below a symlink the checkout made, which would put the clone outside it.
-        } else if !tree.is_ignored(&format!("{name}/")) {
+        } else {
+            wanted.push(format!("{name}/"));
+        }
+    }
+    // One `git check-ignore` for them all, not one per folder.
+    let ignored = tree.ignored_among(&wanted);
+    for folder in wanted {
+        let name = folder.trim_end_matches('/');
+        let (from, to) = (repo.root().join(name), thread.path.join(name));
+        if !ignored.contains(&folder) {
             // Ignored by a rule the engineer has not committed: the worktree's commit
             // would take the whole folder in.
             skipped.push(format!("{name}: not ignored by the committed .gitignore"));
@@ -740,7 +749,9 @@ pub(crate) fn check(repo: &Repo, home: &Path, thread: &Thread) -> Result<String>
         // the engineer's past Postil's included, which eviction keeps. A branch gone, or
         // moved off the tip, leaves the tip, as before the thread had a branch to read.
         return match repo.branch_commit(&thread.branch)? {
-            Some(commit) if repo.is_ancestor(&thread.tip, &commit)? => Ok(commit),
+            Some(commit) if commit == thread.tip || repo.is_ancestor(&thread.tip, &commit)? => {
+                Ok(commit)
+            }
             _ => Ok(thread.tip.clone()),
         };
     }
@@ -767,7 +778,8 @@ pub(crate) fn check(repo: &Repo, home: &Path, thread: &Thread) -> Result<String>
         });
     }
     match tree.head()? {
-        Some(head) if tree.is_ancestor(&thread.tip, &head)? => Ok(head),
+        // At the tip, the usual case, asks git nothing more.
+        Some(head) if head == thread.tip || tree.is_ancestor(&thread.tip, &head)? => Ok(head),
         head => Err(Error::ThreadChanged {
             path: thread.path.clone(),
             found: format!(
@@ -1073,6 +1085,7 @@ fn change(repo: &Repo, update: impl FnOnce(&mut Vec<Thread>) -> Result<()>) -> R
     // A lock held too long is a conflict to try again (409), as for the review file.
     let _lock = crate::files::lock(&lock_path).map_err(|error| match error {
         TryLockError::WouldBlock => Error::RecordLocked {
+            record: Record::Review,
             path: lock_path.clone(),
             seconds: crate::files::LOCK_WAIT.as_secs(),
         },

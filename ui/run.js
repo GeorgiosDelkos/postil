@@ -431,6 +431,34 @@ const spaced = (text) => text.trim().replace(/\s+/g, " ");
 // The evidence states from worst to best, as the run's card ranks them (owner, 2026-11-25).
 const WORST_FIRST = ["failed", "not-seen", "stale", "unfinished", "passed"];
 
+// The mark a card shows for each evidence state (the worst of a turn's claimed checks), and
+// its tooltip.
+export const CHECK_MARKS = {
+  failed: "×",
+  "not-seen": "?",
+  stale: "~",
+  unfinished: "…",
+  passed: "✓",
+};
+export const CHECK_TITLES = {
+  failed: "A check the agent claims failed in the log",
+  "not-seen": "A check the agent claims is not in the log",
+  stale: "A check passed, then a file was edited after it",
+  unfinished: "A check the agent claims had not ended",
+  passed: "Every check the agent claims passed in the log",
+};
+
+// What a Checks row says of each evidence state. "An edit after it" rather than "stale": a
+// formatter run as a command also changes files, unseen, so the row claims only what the log
+// shows.
+export const CHECK_WORDS = {
+  passed: "passed",
+  failed: "failed",
+  stale: "passed, an edit after it",
+  unfinished: "unfinished",
+  "not-seen": "not found in the log",
+};
+
 // The worst state among the checks the author claimed, or null when it claimed none: the
 // card shows the evidence for what the report says, not for every command the agent tried.
 export function worstEvidence(rows) {
@@ -590,6 +618,14 @@ export function statusWord(run) {
 // Whether the run is still going: it can be stopped, and no other can start.
 export function isLive(run) {
   return ["starting", "running", "waiting", "cancelling"].includes(run?.status);
+}
+
+// Whether the run took a snapshot before it started, so its changes can be shown: a run
+// logged before snapshots has no changes view.
+export function hasBeforeSnapshot(run) {
+  return Boolean(
+    run?.entries?.some((entry) => entry.kind === "snapshot" && entry.point === "before"),
+  );
 }
 
 // Which Stop button the tray header shows: the live run's id, or null when there is none.

@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::SystemTime;
 
@@ -47,283 +47,78 @@ use crate::usage::{
     scanner::SessionScanner,
 };
 
+/// A file of the page, served at its path under `ui/` with the content type `kind`.
+macro_rules! page_file {
+    ($path:literal, $kind:literal) => {
+        ($path, $kind, include_bytes!(concat!("../ui", $path)))
+    };
+}
+
 /// The page's files, served at these paths with these types: compiled into the binary as
 /// they are, so the app needs no files beside it. A module the page imports must be listed
 /// here (`every_page_module_is_served` checks).
 const PAGE: &[(&str, &str, &[u8])] = &[
     ("/", "text/html", include_bytes!("../ui/index.html")),
-    ("/app.css", "text/css", include_bytes!("../ui/app.css")),
-    ("/app.js", "text/javascript", include_bytes!("../ui/app.js")),
-    (
-        "/fuzzy.js",
-        "text/javascript",
-        include_bytes!("../ui/fuzzy.js"),
-    ),
-    (
-        "/tree.js",
-        "text/javascript",
-        include_bytes!("../ui/tree.js"),
-    ),
-    (
-        "/definitions.js",
-        "text/javascript",
-        include_bytes!("../ui/definitions.js"),
-    ),
-    (
-        "/definitions-dialog.js",
-        "text/javascript",
-        include_bytes!("../ui/definitions-dialog.js"),
-    ),
-    (
-        "/dictation.js",
-        "text/javascript",
-        include_bytes!("../ui/dictation.js"),
-    ),
-    (
-        "/voice.js",
-        "text/javascript",
-        include_bytes!("../ui/voice.js"),
-    ),
-    (
-        "/icons.js",
-        "text/javascript",
-        include_bytes!("../ui/icons.js"),
-    ),
-    (
-        "/settings.js",
-        "text/javascript",
-        include_bytes!("../ui/settings.js"),
-    ),
-    (
-        "/settings-controls.js",
-        "text/javascript",
-        include_bytes!("../ui/settings-controls.js"),
-    ),
-    (
-        "/settings-dialog.js",
-        "text/javascript",
-        include_bytes!("../ui/settings-dialog.js"),
-    ),
-    (
-        "/usage.js",
-        "text/javascript",
-        include_bytes!("../ui/usage.js"),
-    ),
-    (
-        "/usage-bar.js",
-        "text/javascript",
-        include_bytes!("../ui/usage-bar.js"),
-    ),
-    (
-        "/usage-dialog.js",
-        "text/javascript",
-        include_bytes!("../ui/usage-dialog.js"),
-    ),
-    (
-        "/wizard.js",
-        "text/javascript",
-        include_bytes!("../ui/wizard.js"),
-    ),
-    (
-        "/wizard-dialog.js",
-        "text/javascript",
-        include_bytes!("../ui/wizard-dialog.js"),
-    ),
-    ("/run.js", "text/javascript", include_bytes!("../ui/run.js")),
-    (
-        "/patch.js",
-        "text/javascript",
-        include_bytes!("../ui/patch.js"),
-    ),
-    (
-        "/changes-view.js",
-        "text/javascript",
-        include_bytes!("../ui/changes-view.js"),
-    ),
-    (
-        "/run-panel.js",
-        "text/javascript",
-        include_bytes!("../ui/run-panel.js"),
-    ),
-    (
-        "/run-store.js",
-        "text/javascript",
-        include_bytes!("../ui/run-store.js"),
-    ),
-    (
-        "/run-tab.js",
-        "text/javascript",
-        include_bytes!("../ui/run-tab.js"),
-    ),
-    (
-        "/run-dialog.js",
-        "text/javascript",
-        include_bytes!("../ui/run-dialog.js"),
-    ),
-    (
-        "/panes.js",
-        "text/javascript",
-        include_bytes!("../ui/panes.js"),
-    ),
-    (
-        "/status.js",
-        "text/javascript",
-        include_bytes!("../ui/status.js"),
-    ),
-    (
-        "/note-dialog.js",
-        "text/javascript",
-        include_bytes!("../ui/note-dialog.js"),
-    ),
-    (
-        "/note-place.js",
-        "text/javascript",
-        include_bytes!("../ui/note-place.js"),
-    ),
-    (
-        "/path-note-dialog.js",
-        "text/javascript",
-        include_bytes!("../ui/path-note-dialog.js"),
-    ),
-    (
-        "/question.js",
-        "text/javascript",
-        include_bytes!("../ui/question.js"),
-    ),
-    (
-        "/question-form.js",
-        "text/javascript",
-        include_bytes!("../ui/question-form.js"),
-    ),
-    ("/dom.js", "text/javascript", include_bytes!("../ui/dom.js")),
-    (
-        "/dialog-parts.js",
-        "text/javascript",
-        include_bytes!("../ui/dialog-parts.js"),
-    ),
-    (
-        "/bench.js",
-        "text/javascript",
-        include_bytes!("../ui/bench.js"),
-    ),
-    (
-        "/code-view.js",
-        "text/javascript",
-        include_bytes!("../ui/code-view.js"),
-    ),
-    (
-        "/context-menu.js",
-        "text/javascript",
-        include_bytes!("../ui/context-menu.js"),
-    ),
-    (
-        "/dividers.js",
-        "text/javascript",
-        include_bytes!("../ui/dividers.js"),
-    ),
-    (
-        "/file-list.js",
-        "text/javascript",
-        include_bytes!("../ui/file-list.js"),
-    ),
-    (
-        "/memory.js",
-        "text/javascript",
-        include_bytes!("../ui/memory.js"),
-    ),
-    (
-        "/memory-tab.js",
-        "text/javascript",
-        include_bytes!("../ui/memory-tab.js"),
-    ),
-    (
-        "/memory-dialog.js",
-        "text/javascript",
-        include_bytes!("../ui/memory-dialog.js"),
-    ),
-    (
-        "/notes-tray.js",
-        "text/javascript",
-        include_bytes!("../ui/notes-tray.js"),
-    ),
-    (
-        "/welcome.js",
-        "text/javascript",
-        include_bytes!("../ui/welcome.js"),
-    ),
-    ("/hub.js", "text/javascript", include_bytes!("../ui/hub.js")),
-    (
-        "/hub-view.js",
-        "text/javascript",
-        include_bytes!("../ui/hub-view.js"),
-    ),
-    (
-        "/plan-gate.js",
-        "text/javascript",
-        include_bytes!("../ui/plan-gate.js"),
-    ),
-    (
-        "/runs-overview.js",
-        "text/javascript",
-        include_bytes!("../ui/runs-overview.js"),
-    ),
-    (
-        "/runs-view.js",
-        "text/javascript",
-        include_bytes!("../ui/runs-view.js"),
-    ),
-    (
-        "/reviews-overview.js",
-        "text/javascript",
-        include_bytes!("../ui/reviews-overview.js"),
-    ),
-    (
-        "/reviews-view.js",
-        "text/javascript",
-        include_bytes!("../ui/reviews-view.js"),
-    ),
-    (
-        "/diagram.js",
-        "text/javascript",
-        include_bytes!("../ui/diagram.js"),
-    ),
-    (
-        "/diagram-view.js",
-        "text/javascript",
-        include_bytes!("../ui/diagram-view.js"),
-    ),
-    (
-        "/mermaid.js",
-        "text/javascript",
-        include_bytes!("../ui/mermaid.js"),
-    ),
+    page_file!("/app.css", "text/css"),
+    page_file!("/app.js", "text/javascript"),
+    page_file!("/fuzzy.js", "text/javascript"),
+    page_file!("/tree.js", "text/javascript"),
+    page_file!("/definitions.js", "text/javascript"),
+    page_file!("/definitions-dialog.js", "text/javascript"),
+    page_file!("/dictation.js", "text/javascript"),
+    page_file!("/voice.js", "text/javascript"),
+    page_file!("/icons.js", "text/javascript"),
+    page_file!("/settings.js", "text/javascript"),
+    page_file!("/settings-controls.js", "text/javascript"),
+    page_file!("/settings-dialog.js", "text/javascript"),
+    page_file!("/usage.js", "text/javascript"),
+    page_file!("/usage-bar.js", "text/javascript"),
+    page_file!("/usage-dialog.js", "text/javascript"),
+    page_file!("/wizard.js", "text/javascript"),
+    page_file!("/wizard-dialog.js", "text/javascript"),
+    page_file!("/run.js", "text/javascript"),
+    page_file!("/patch.js", "text/javascript"),
+    page_file!("/changes-view.js", "text/javascript"),
+    page_file!("/run-panel.js", "text/javascript"),
+    page_file!("/run-store.js", "text/javascript"),
+    page_file!("/run-tab.js", "text/javascript"),
+    page_file!("/run-dialog.js", "text/javascript"),
+    page_file!("/panes.js", "text/javascript"),
+    page_file!("/status.js", "text/javascript"),
+    page_file!("/note-dialog.js", "text/javascript"),
+    page_file!("/note-place.js", "text/javascript"),
+    page_file!("/path-note-dialog.js", "text/javascript"),
+    page_file!("/question.js", "text/javascript"),
+    page_file!("/question-form.js", "text/javascript"),
+    page_file!("/dom.js", "text/javascript"),
+    page_file!("/dialog-parts.js", "text/javascript"),
+    page_file!("/bench.js", "text/javascript"),
+    page_file!("/code-view.js", "text/javascript"),
+    page_file!("/context-menu.js", "text/javascript"),
+    page_file!("/dividers.js", "text/javascript"),
+    page_file!("/file-list.js", "text/javascript"),
+    page_file!("/memory.js", "text/javascript"),
+    page_file!("/memory-tab.js", "text/javascript"),
+    page_file!("/memory-dialog.js", "text/javascript"),
+    page_file!("/notes-tray.js", "text/javascript"),
+    page_file!("/welcome.js", "text/javascript"),
+    page_file!("/hub.js", "text/javascript"),
+    page_file!("/hub-view.js", "text/javascript"),
+    page_file!("/plan-gate.js", "text/javascript"),
+    page_file!("/runs-overview.js", "text/javascript"),
+    page_file!("/runs-view.js", "text/javascript"),
+    page_file!("/reviews-overview.js", "text/javascript"),
+    page_file!("/reviews-view.js", "text/javascript"),
+    page_file!("/diagram.js", "text/javascript"),
+    page_file!("/diagram-view.js", "text/javascript"),
+    page_file!("/mermaid.js", "text/javascript"),
     // The map's layout library (ui/vendor/dagre.LICENSE), loaded by a script element when the
     // map first opens, not imported.
-    (
-        "/vendor/dagre.min.js",
-        "text/javascript",
-        include_bytes!("../ui/vendor/dagre.min.js"),
-    ),
-    (
-        "/icons.svg",
-        "image/svg+xml",
-        include_bytes!("../ui/icons.svg"),
-    ),
-    (
-        "/agent-logos.svg",
-        "image/svg+xml",
-        include_bytes!("../ui/agent-logos.svg"),
-    ),
-    (
-        "/fonts/Geist-Variable.woff2",
-        "font/woff2",
-        include_bytes!("../ui/fonts/Geist-Variable.woff2"),
-    ),
-    (
-        "/fonts/GeistMono-Variable.woff2",
-        "font/woff2",
-        include_bytes!("../ui/fonts/GeistMono-Variable.woff2"),
-    ),
+    page_file!("/vendor/dagre.min.js", "text/javascript"),
+    page_file!("/icons.svg", "image/svg+xml"),
+    page_file!("/agent-logos.svg", "image/svg+xml"),
+    page_file!("/fonts/Geist-Variable.woff2", "font/woff2"),
+    page_file!("/fonts/GeistMono-Variable.woff2", "font/woff2"),
 ];
 
 /// The settings' file name in the configuration directory.
@@ -397,28 +192,35 @@ fn startup_repo(
 /// one would kill the user's live runs.
 const BACKGROUND_POOL: usize = 8;
 
-/// Takes an idle project out of a full background pool, for the caller to close once the pool's
-/// lock is released. `None` when there is room, or when every project in it is busy.
+/// Takes the least recently used idle project out of a full background pool, sealed against new
+/// runs ([`Runner::seal_if_idle`]), for the caller to close once the pool's lock is released.
+/// `None` when there is room, or when every project in it is busy.
 fn evict_idle_when_full(bg: &mut std::collections::HashMap<PathBuf, Project>) -> Option<Project> {
     // A pipeline waiting at its gate is no run, but it keeps its project: closed, the gate
     // would leave Autopilot's count, and a second pipeline could start in that repository.
-    evict_when_full(bg, |project| {
-        project.runner.busy() || project.runner.has_active_pipeline()
-    })
+    evict_when_full(
+        bg,
+        |project| project.used,
+        |project| project.runner.seal_if_idle(),
+    )
 }
 
-/// [`evict_idle_when_full`] over any pool: takes out an entry `busy` says is not, once the
-/// pool holds [`BACKGROUND_POOL`] or more.
+/// [`evict_idle_when_full`] over any pool: once the pool holds [`BACKGROUND_POOL`] or more,
+/// takes out the entry `used` says was used longest ago of those `idle` accepts. `idle` is
+/// asked in that order and no further than its first yes, as it may seal what it accepts.
 fn evict_when_full<T>(
     pool: &mut std::collections::HashMap<PathBuf, T>,
-    busy: impl Fn(&T) -> bool,
+    used: impl Fn(&T) -> u64,
+    mut idle: impl FnMut(&T) -> bool,
 ) -> Option<T> {
     if pool.len() < BACKGROUND_POOL {
         return None;
     }
-    let key = pool
-        .iter()
-        .find(|(_, entry)| !busy(entry))
+    let mut order: Vec<(&PathBuf, &T)> = pool.iter().collect();
+    order.sort_by_key(|(_, entry)| used(entry));
+    let key = order
+        .into_iter()
+        .find(|(_, entry)| idle(entry))
         .map(|(key, _)| key.clone())?;
     pool.remove(&key)
 }
@@ -440,6 +242,9 @@ pub(crate) struct Site {
     /// and `runner_for_repo`), so slow project setup runs outside `project.write()` and a
     /// repository never gets two runners.
     open_lock: Mutex<()>,
+    /// Counts the background pool's uses, to tell which project was used least recently
+    /// ([`Project::used`]).
+    pool_uses: AtomicU64,
     /// Serializes `save_settings` and `reset_settings` across the 4-thread worker pool.
     settings_lock: Mutex<()>,
     highlighter: Highlighter,
@@ -632,6 +437,9 @@ struct Project {
     file_cache: Arc<Mutex<FileCache>>,
     /// Cached `GET /api/notes` response keyed by `review.json` and referenced file stamps.
     notes_cache: Arc<Mutex<Option<NotesCache>>>,
+    /// [`Site::pool_uses`] when the background pool last took or handed out this project: a
+    /// full pool closes the idle one used longest ago ([`evict_idle_when_full`]).
+    used: u64,
 }
 
 impl Project {
@@ -641,10 +449,13 @@ impl Project {
             .clone()
     }
 
-    fn close_definitions(&self) {
+    /// Stops the project: its index first, as telling it to stop waits for nothing, then its
+    /// runner, and with it its agents.
+    fn close(&self) {
         if let Some(defs) = self.definitions.get() {
             defs.close();
         }
+        self.runner.close();
     }
 }
 
@@ -1195,6 +1006,7 @@ impl Site {
             project: RwLock::new(None),
             background_projects: Mutex::new(std::collections::HashMap::new()),
             open_lock: Mutex::new(()),
+            pool_uses: AtomicU64::new(0),
             settings_lock: Mutex::new(()),
             highlighter: Highlighter::new(),
             bench: bench.map(str::to_owned),
@@ -1251,10 +1063,9 @@ impl Site {
                     })
             }),
             Arc::new(move || {
-                weak_mem.upgrade().is_some_and(|site| {
-                    let s = site.current_settings();
-                    s.lanes().auto_triage && s.team_memory() == TeamMemory::On
-                })
+                weak_mem
+                    .upgrade()
+                    .is_some_and(|site| triages_with_memory(&site.current_settings()))
             }),
             Arc::new(move || {
                 weak_tick
@@ -1302,41 +1113,25 @@ impl Site {
                 .background_projects
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            if let Some(existing) = bg.get(&root) {
+            if let Some(existing) = bg.get_mut(&root) {
+                self.touch(existing);
                 return Ok(Arc::clone(&existing.runner));
             }
             // Checked under the pool's lock, which `shutdown` drains it under after it sets
             // `closing`: a runner made now would be one nothing closes, its agents outliving
             // the window.
             if self.is_closing() {
-                return Err(Error::BadRequest("the window is closing".to_owned()));
+                return Err(Error::Closing("the window"));
             }
             let evicted = evict_idle_when_full(&mut bg);
-            let repo_arc = Arc::new(repo);
-            let runner = Runner::new(
-                Arc::clone(&repo_arc),
-                self.agents.clone(),
-                self.memory.clone(),
-                Arc::clone(&self.notify),
-                self.home.clone(),
-                self.usage_file.clone(),
-            );
-            bg.insert(
-                root,
-                Project {
-                    repo: repo_arc,
-                    runner: Arc::clone(&runner),
-                    definitions: std::sync::OnceLock::new(),
-                    warning: None,
-                    file_cache: Arc::new(Mutex::new(FileCache::default())),
-                    notes_cache: Arc::new(Mutex::new(None)),
-                },
-            );
+            let mut project = self.new_project(repo, None);
+            self.touch(&mut project);
+            let runner = Arc::clone(&project.runner);
+            bg.insert(root, project);
             (runner, evicted)
         };
         if let Some(old) = evicted {
-            old.close_definitions();
-            old.runner.close();
+            old.close();
         }
         Ok(runner)
     }
@@ -1344,39 +1139,29 @@ impl Site {
     fn active_pipeline_counts(&self) -> (usize, std::collections::HashSet<PathBuf>) {
         let mut total = 0usize;
         let mut active_repos = std::collections::HashSet::new();
+        let mut count = |root: &Path, runner: &Runner| {
+            let count = runner.active_pipeline_count();
+            if count > 0 {
+                total += count;
+                active_repos.insert(root.to_path_buf());
+            }
+        };
         if let Some(open) = self
             .project
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
         {
-            let count = open
-                .runner
-                .pipelines()
-                .iter()
-                .filter(|p| p.status.is_active())
-                .count();
-            if count > 0 {
-                total += count;
-                active_repos.insert(open.repo.root().to_path_buf());
-            }
+            count(open.repo.root(), &open.runner);
         }
         let bg = self
             .background_projects
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        for (root, proj) in bg.iter() {
-            let count = proj
-                .runner
-                .pipelines()
-                .iter()
-                .filter(|p| p.status.is_active())
-                .count();
-            if count > 0 {
-                total += count;
-                active_repos.insert(root.clone());
-            }
+        for (root, project) in bg.iter() {
+            count(root, &project.runner);
         }
+        drop(bg);
         (total, active_repos)
     }
 
@@ -1835,8 +1620,7 @@ impl Site {
             .take();
         if let Some(open) = open {
             let repo = Repo::open(open.repo.root()).expect("the open project opens again");
-            open.close_definitions();
-            open.runner.close();
+            open.close();
             self.open(repo, LiveRun::Stop)
                 .expect("no project is open, so none refuses");
         }
@@ -1849,14 +1633,21 @@ impl Site {
         self
     }
 
-    /// The open project's repository.
-    fn repo(&self) -> Result<Arc<Repo>> {
+    /// What `part` takes of the open project, under a brief read lock: the handles it clones
+    /// are used after the lock is released, so no disk or git work holds up a project switch.
+    /// Two parts taken in one call are of the same project, which two calls could straddle.
+    fn open_project<T>(&self, part: impl FnOnce(&Project) -> T) -> Result<T> {
         self.project
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            .map(|project| Arc::clone(&project.repo))
+            .map(part)
             .ok_or(Error::NoProject)
+    }
+
+    /// The open project's repository.
+    fn repo(&self) -> Result<Arc<Repo>> {
+        self.open_project(|project| Arc::clone(&project.repo))
     }
 
     /// Makes `repo` the open project and puts it first among the recent projects. A
@@ -1934,26 +1725,38 @@ impl Site {
             restored.warning = warning;
             return self.commit_open_project(restored, live, team_memory, true);
         }
-        let repo_arc = Arc::new(repo);
+        let next = self.new_project(repo, warning);
+        // Opened in the window, its index starts building at once.
+        drop(next.definitions());
+        self.commit_open_project(next, live, team_memory, false)
+    }
+
+    /// A project for `repo` with a runner of its own, and its index not started: the window
+    /// starts it on open ([`Project::definitions`]), Autopilot's background runs never need it.
+    fn new_project(&self, repo: Repo, warning: Option<String>) -> Project {
+        let repo = Arc::new(repo);
         let runner = Runner::new(
-            Arc::clone(&repo_arc),
+            Arc::clone(&repo),
             self.agents.clone(),
             self.memory.clone(),
             Arc::clone(&self.notify),
             self.home.clone(),
             self.usage_file.clone(),
         );
-        let definitions = std::sync::OnceLock::new();
-        drop(definitions.set(Definitions::new(Arc::clone(&repo_arc))));
-        let next = Project {
-            repo: repo_arc,
+        Project {
+            repo,
             runner,
-            definitions,
+            definitions: std::sync::OnceLock::new(),
             warning,
             file_cache: Arc::new(Mutex::new(FileCache::default())),
             notes_cache: Arc::new(Mutex::new(None)),
-        };
-        self.commit_open_project(next, live, team_memory, false)
+            used: 0,
+        }
+    }
+
+    /// Marks `project` used now, for the background pool's least-recently-used order.
+    fn touch(&self, project: &mut Project) {
+        project.used = self.pool_uses.fetch_add(1, Ordering::Relaxed) + 1;
     }
 
     fn commit_open_project(
@@ -1971,14 +1774,15 @@ impl Site {
             {
                 drop(project);
                 if was_background {
+                    let mut next = next;
+                    self.touch(&mut next);
                     let mut bg = self
                         .background_projects
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner);
                     bg.insert(next.repo.root().to_path_buf(), next);
                 } else {
-                    next.close_definitions();
-                    next.runner.close();
+                    next.close();
                 }
                 return Err(Error::RunInOpenProject);
             }
@@ -2001,30 +1805,33 @@ impl Site {
     /// gate is no run, so the switch did not ask about it; closed, it would leave Autopilot's
     /// count, and a second pipeline could start in that repository (`evict_idle_when_full`).
     /// A project whose runs the engineer asked to stop is closed, its gates with it.
-    fn retire_or_background_project(&self, old: Project, live: LiveRun) {
-        let busy = old.runner.busy();
-        let keep = match live {
-            LiveRun::KeepBackground => busy || old.runner.has_active_pipeline(),
-            LiveRun::Refuse | LiveRun::Stop => !busy && old.runner.has_active_pipeline(),
+    ///
+    /// A request that took `old`'s runner before the switch may have started a run after the
+    /// switch found it idle: the engineer was not asked about that run, so unless they asked to
+    /// stop runs it is kept in the background, not killed. [`Runner::seal_if_idle`] decides
+    /// under the lock runs start under, so none starts between its check and the close.
+    fn retire_or_background_project(&self, mut old: Project, live: LiveRun) {
+        let close = match live {
+            LiveRun::Stop => old.runner.busy() || !old.runner.has_active_pipeline(),
+            LiveRun::Refuse | LiveRun::KeepBackground => old.runner.seal_if_idle(),
         };
-        if keep {
-            let evicted = {
-                let mut bg = self
-                    .background_projects
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                let evicted = evict_idle_when_full(&mut bg);
-                bg.insert(old.repo.root().to_path_buf(), old);
-                evicted
-            };
-            if let Some(evicted) = evicted {
-                evicted.close_definitions();
-                evicted.runner.close();
-            }
+        if close {
+            old.close();
             return;
         }
-        old.close_definitions();
-        old.runner.close();
+        self.touch(&mut old);
+        let evicted = {
+            let mut bg = self
+                .background_projects
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let evicted = evict_idle_when_full(&mut bg);
+            bg.insert(old.repo.root().to_path_buf(), old);
+            evicted
+        };
+        if let Some(evicted) = evicted {
+            evicted.close();
+        }
     }
 
     /// The reply to `request`: a page file, or the API route its path names. Each route is
@@ -2126,18 +1933,14 @@ impl Site {
             path if is_hub_or_lane_path(path) => {
                 self.respond_hub_or_lane(path, method, query, body)
             }
-            _ => reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..]),
+            _ => not_found(),
         }
     }
 
     /// The open project, or `null`: the page then shows the welcome screen.
     fn repo_info(&self) -> Result<Vec<u8>> {
-        let Some((repo, warning)) = self
-            .project
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map(|project| (Arc::clone(&project.repo), project.warning.clone()))
+        let Ok((repo, warning)) =
+            self.open_project(|project| (Arc::clone(&project.repo), project.warning.clone()))
         else {
             return Ok(b"null".to_vec());
         };
@@ -2200,7 +2003,7 @@ impl Site {
                 ),
                 _ => not_allowed("GET"),
             },
-            _ => reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..]),
+            _ => not_found(),
         }
     }
 
@@ -2260,11 +2063,8 @@ impl Site {
                 }
             };
         let open_entry = self
-            .project
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map(|project| (Arc::clone(&project.repo), project.runner.pipelines()));
+            .open_project(|project| (Arc::clone(&project.repo), project.runner.pipelines()))
+            .ok();
         if let Some((repo, pipes)) = open_entry {
             let root = repo.root().to_string_lossy().into_owned();
             seen_repos.insert(root.clone());
@@ -2404,11 +2204,8 @@ impl Site {
     }
 
     fn file_view(&self, path: &str) -> Result<Vec<u8>> {
-        let (repo, file_cache) = {
-            let guard = self.project.read().unwrap_or_else(PoisonError::into_inner);
-            let project = guard.as_ref().ok_or(Error::NoProject)?;
-            (Arc::clone(&project.repo), Arc::clone(&project.file_cache))
-        };
+        let (repo, file_cache) = self
+            .open_project(|project| (Arc::clone(&project.repo), Arc::clone(&project.file_cache)))?;
         let read_stamp = || repo.inside(path).ok().and_then(|full| FileStamp::at(&full));
         if let Some(stamp) = read_stamp()
             && let Some(cached) = file_cache
@@ -2454,13 +2251,7 @@ impl Site {
                 Error::BadRequest("expected ?name=<percent-encoded name>&from=<path>".to_owned())
             })?;
         let from = query_value(query, "from").unwrap_or_default();
-        let definitions = self
-            .project
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map(Project::definitions)
-            .ok_or(Error::NoProject)?;
+        let definitions = self.open_project(Project::definitions)?;
         Ok(to_json(&definitions.lookup(&name, &from)))
     }
 
@@ -2468,25 +2259,16 @@ impl Site {
     /// regains focus and when a run moves on (`refresh` in `ui/app.js`): the index looks at
     /// the files again, on its own thread. Answers `{}` at once.
     fn refresh_definitions(&self) -> Result<Vec<u8>> {
-        let definitions = self
-            .project
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map(Project::definitions)
-            .ok_or(Error::NoProject)?;
-        definitions.refresh();
+        self.open_project(Project::definitions)?.refresh();
         Ok(b"{}".to_vec())
     }
 
     /// The reply to `GET /api/notes`: every note, moved to where its snippet is now. Reads
     /// the review file and never writes it. Cached by `review.json` and referenced file stamps.
     fn notes(&self) -> Result<Vec<u8>> {
-        let (repo, notes_cache) = {
-            let guard = self.project.read().unwrap_or_else(PoisonError::into_inner);
-            let project = guard.as_ref().ok_or(Error::NoProject)?;
+        let (repo, notes_cache) = self.open_project(|project| {
             (Arc::clone(&project.repo), Arc::clone(&project.notes_cache))
-        };
+        })?;
         {
             let guard = notes_cache.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(cached) = guard.as_ref()
@@ -2600,12 +2382,7 @@ impl Site {
     /// `{"trashed": null}` when there was no file. Refused while an analysis of this window is
     /// under way: its merge would write a new file as this one goes.
     fn start_analysis_over(&self) -> Result<Vec<u8>> {
-        // Snapshot repo and runner from the same project, then drop the read lock before disk I/O.
-        let (repo, runner) = {
-            let guard = self.project.read().unwrap_or_else(PoisonError::into_inner);
-            let project = guard.as_ref().ok_or(Error::NoProject)?;
-            (Arc::clone(&project.repo), Arc::clone(&project.runner))
-        };
+        let (repo, runner) = self.repo_and_runner()?;
         if runner.analyzing() {
             return Err(Error::AnalysisRefused(
                 "an analysis of this window is under way: wait for it, or stop it".to_owned(),
@@ -2658,13 +2435,7 @@ impl Site {
     /// The reply to `DELETE /api/notes?id=N1`: removes the note, saves, and returns the
     /// other notes.
     fn delete_note(&self, id: &str) -> Result<Vec<u8>> {
-        // Snapshot repo and runner from the same project, then drop the read lock before disk/git
-        // I/O.
-        let (repo, runner) = {
-            let guard = self.project.read().unwrap_or_else(PoisonError::into_inner);
-            let project = guard.as_ref().ok_or(Error::NoProject)?;
-            (Arc::clone(&project.repo), Arc::clone(&project.runner))
-        };
+        let (repo, runner) = self.repo_and_runner()?;
         let review = notes::delete(&repo, id)?;
         // A run goes with its last note (docs/design.md, "Runs"). The note is deleted by now:
         // a log that cannot be removed is reported, and tried again at the next delete.
@@ -2679,16 +2450,9 @@ impl Site {
         let Some(id) = query_value(query, "id") else {
             return bad_request("expected ?id=<note id>");
         };
-        let project = self
-            .project
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
         json_or_error(
-            project
-                .as_ref()
-                .ok_or(Error::NoProject)
-                .and_then(|project| change(project, &id))
+            self.open_project(Project::clone)
+                .and_then(|project| change(&project, &id))
                 .map(|review| to_json(&review)),
         )
     }
@@ -2720,7 +2484,7 @@ impl Site {
                 Method::POST => json_or_error(self.refresh_definitions()),
                 _ => not_allowed("POST with no body"),
             },
-            _ => reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..]),
+            _ => not_found(),
         }
     }
 
@@ -2752,7 +2516,7 @@ impl Site {
                 Method::POST => json_or_error(self.check_analysis()),
                 _ => not_allowed("POST with no body"),
             },
-            _ => reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..]),
+            _ => not_found(),
         }
     }
 
@@ -2780,7 +2544,7 @@ impl Site {
                 Method::POST => json_or_error(self.agent_models(body)),
                 _ => not_allowed("POST {\"agents\": [...], \"customAgents\": [...]}"),
             },
-            _ => reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..]),
+            _ => not_found(),
         }
     }
 
@@ -2835,7 +2599,7 @@ impl Site {
                 Method::POST => json_or_error(self.memory_join_bundle(request.body())),
                 _ => not_allowed("POST {\"bundle\": ...}"),
             },
-            _ => reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..]),
+            _ => not_found(),
         }
     }
 
@@ -2957,7 +2721,7 @@ impl Site {
                 Method::POST => json_or_error(self.autopilot_set_paused(body)),
                 _ => not_allowed("POST {\"paused\": true|false}"),
             },
-            _ => reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..]),
+            _ => not_found(),
         }
     }
 
@@ -3045,10 +2809,8 @@ impl Site {
             },
             "/api/hub/sync" => match *method {
                 Method::POST => {
-                    let settings = self.current_settings();
-                    let use_memory =
-                        settings.lanes().auto_triage && settings.team_memory() == TeamMemory::On;
-                    self.hub.sync_all(use_memory);
+                    self.hub
+                        .sync_all(triages_with_memory(&self.current_settings()));
                     reply(
                         StatusCode::OK,
                         "application/json",
@@ -3081,7 +2843,7 @@ impl Site {
                 ),
                 _ => not_allowed("GET"),
             },
-            _ => reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..]),
+            _ => not_found(),
         }
     }
 
@@ -3110,9 +2872,7 @@ impl Site {
                     .as_deref()
                     .filter(|p| !p.trim().is_empty())
                     .ok_or_else(|| Error::BadRequest("expected path to monitor".to_owned()))?;
-                let settings = self.current_settings();
-                let use_memory =
-                    settings.lanes().auto_triage && settings.team_memory() == TeamMemory::On;
+                let use_memory = triages_with_memory(&self.current_settings());
                 self.hub.add_repo(Path::new(path), use_memory)?;
             }
             "remove" => {
@@ -3156,8 +2916,7 @@ impl Site {
 
     fn hub_create_issue(&self, body: &[u8]) -> Result<Vec<u8>> {
         let request: HubCreateIssueRequest = parse_body(body, Error::BadRequest)?;
-        let settings = self.current_settings();
-        let use_memory = settings.lanes().auto_triage && settings.team_memory() == TeamMemory::On;
+        let use_memory = triages_with_memory(&self.current_settings());
         let mut item = self.hub.create_issue(
             &request.repo,
             &crate::github::NewIssue {
@@ -3238,7 +2997,7 @@ impl Site {
                 Method::DELETE => json_or_error(self.clear_pr_draft_comments(query)),
                 _ => not_allowed("GET ?number=<n>, POST, or DELETE ?number=<n>"),
             },
-            _ => reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..]),
+            _ => not_found(),
         }
     }
 
@@ -3427,8 +3186,7 @@ impl Site {
             .and_then(|id| runner.pipeline(&id))
             .filter(|p| p.kind == WorkKind::PullRequest && p.number == number)
             .and_then(|p| Some((p.head_oid.clone()?, runner.pr_diff(&p)?)));
-        let search_path = self.agents.wait();
-        let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
+        let (gh, search_path) = self.gh()?;
         let (reviewed_oid, diff) = reviewed.map_or((None, None), |(oid, diff)| {
             (Some(oid), Some(diff.to_string()))
         });
@@ -3444,8 +3202,7 @@ impl Site {
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| Error::BadRequest("expected ?target=<pr-url-or-number>".to_owned()))?;
         let repo = self.repo()?;
-        let search_path = self.agents.wait();
-        let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
+        let (gh, search_path) = self.gh()?;
         let checks = crate::github::pr_checks(&gh, repo.root(), &search_path, &target)?;
         Ok(to_json(&checks))
     }
@@ -3455,8 +3212,7 @@ impl Site {
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| Error::BadRequest("expected ?run_id=<actions-run-id>".to_owned()))?;
         let repo = self.repo()?;
-        let search_path = self.agents.wait();
-        let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
+        let (gh, search_path) = self.gh()?;
         let log = crate::github::run_failed_log(&gh, repo.root(), &search_path, &run_id)?;
         Ok(to_json(&serde_json::json!({ "log": log })))
     }
@@ -3464,8 +3220,7 @@ impl Site {
     fn pr_comments(&self, query: &str) -> Result<Vec<u8>> {
         let number = parse_pr_number_query(query)?;
         let repo = self.repo()?;
-        let search_path = self.agents.wait();
-        let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
+        let (gh, search_path) = self.gh()?;
         let comments = crate::github::pr_comments(&gh, repo.root(), &search_path, number)?;
         Ok(to_json(&comments))
     }
@@ -3489,8 +3244,7 @@ impl Site {
             }
             _ => self.repo()?.root().to_path_buf(),
         };
-        let search_path = self.agents.wait();
-        let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
+        let (gh, search_path) = self.gh()?;
         crate::github::pr_ready(&gh, &repo_root, &search_path, target)?;
         if let Some(path) = request.repo.as_deref() {
             self.hub.mark_ready(path, target);
@@ -3501,10 +3255,7 @@ impl Site {
     fn get_pr_draft_comments(&self, query: &str) -> Result<Vec<u8>> {
         let number = parse_pr_number_query(query)?;
         let repo = self.repo()?;
-        let path = repo
-            .postil_dir()
-            .join("pr-reviews")
-            .join(format!("PR{number}.json"));
+        let path = pr_drafts_file(&repo, number);
         let comments = match load_pr_drafts(&path) {
             crate::files::Stored::Current(comments) => comments,
             crate::files::Stored::Newer => return Err(Error::NewerPrDrafts { number }),
@@ -3519,10 +3270,7 @@ impl Site {
             return Err(Error::BadRequest("invalid PR number 0".to_owned()));
         }
         let repo = self.repo()?;
-        let path = repo
-            .postil_dir()
-            .join("pr-reviews")
-            .join(format!("PR{}.json", request.number));
+        let path = pr_drafts_file(&repo, request.number);
         // Not written over: what a newer Postil saved, this one could not read back.
         if matches!(load_pr_drafts(&path), crate::files::Stored::Newer) {
             return Err(Error::NewerPrDrafts {
@@ -3541,10 +3289,7 @@ impl Site {
     fn clear_pr_draft_comments(&self, query: &str) -> Result<Vec<u8>> {
         let number = parse_pr_number_query(query)?;
         let repo = self.repo()?;
-        let path = repo
-            .postil_dir()
-            .join("pr-reviews")
-            .join(format!("PR{number}.json"));
+        let path = pr_drafts_file(&repo, number);
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(b"[]".to_vec()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(b"[]".to_vec()),
@@ -3603,7 +3348,7 @@ impl Site {
                 Method::POST => json_or_error(self.address_pr_comments(body)),
                 _ => not_allowed("POST"),
             },
-            _ => reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..]),
+            _ => not_found(),
         }
     }
 
@@ -3660,7 +3405,7 @@ impl Site {
                 Method::GET => json_or_error(self.uncommitted(query)),
                 _ => not_allowed("GET, with ?file=<path> for a file"),
             },
-            _ => reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..]),
+            _ => not_found(),
         }
     }
 
@@ -3697,22 +3442,19 @@ impl Site {
     /// The open project's repository and its runner, read together: two separate reads could
     /// straddle a switch of project and pair one project's repository with another's runner.
     fn repo_and_runner(&self) -> Result<(Arc<Repo>, Arc<Runner>)> {
-        self.project
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map(|project| (Arc::clone(&project.repo), Arc::clone(&project.runner)))
-            .ok_or(Error::NoProject)
+        self.open_project(|project| (Arc::clone(&project.repo), Arc::clone(&project.runner)))
+    }
+
+    /// Where `gh` is, and the search path it runs with; waits for the agent scan.
+    fn gh(&self) -> Result<(PathBuf, OsString)> {
+        let search_path = self.agents.wait();
+        let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
+        Ok((gh, search_path))
     }
 
     /// The open project's runner.
     fn runner(&self) -> Result<Arc<Runner>> {
-        self.project
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map(|project| Arc::clone(&project.runner))
-            .ok_or(Error::NoProject)
+        self.open_project(|project| Arc::clone(&project.runner))
     }
 
     /// The reply to `GET /api/runs`: every run's id, and the live ones with their threads.
@@ -4096,7 +3838,7 @@ impl Site {
         let mut models = BTreeMap::new();
         let mut probed: Vec<(String, String)> = Vec::new();
         for name in request.agents {
-            if let Some(agent) = BUILT_IN.iter().find(|agent| agent.name == name) {
+            if let Some(agent) = agents::built_in(&name) {
                 let report = match self.agents.find_program(agent.program) {
                     agents::ProgramLookup::Scanning => ModelReport::Loading,
                     agents::ProgramLookup::Missing => ModelReport::Failed {
@@ -4133,17 +3875,14 @@ impl Site {
 
     /// The reply to `GET /api/usage` and `POST /api/usage/refresh`.
     fn usage_view(&self, query: &str, fetch: QuotaFetch) -> Result<Vec<u8>> {
-        let (has_project, project_name, project_root) = {
-            let guard = self.project.read().unwrap_or_else(PoisonError::into_inner);
-            match guard.as_ref() {
-                Some(proj) => (
-                    true,
-                    Some(proj.repo.name()),
-                    Some(proj.repo.root().to_string_lossy().into_owned()),
-                ),
-                None => (false, None, None),
-            }
-        };
+        let (project_name, project_root) = self
+            .open_project(|project| {
+                let root = project.repo.root().to_string_lossy().into_owned();
+                (project.repo.name(), root)
+            })
+            .ok()
+            .unzip();
+        let has_project = project_root.is_some();
 
         let requested_scope = match query_value(query, "scope") {
             Some(value) => Scope::parse(&value).ok_or_else(|| {
@@ -4195,36 +3934,26 @@ impl Site {
             .as_ref()
             .map(|path| path.to_string_lossy().into_owned());
 
-        let Some(search_path) = self.agents.path() else {
-            return Ok(to_json(&UsageView {
-                scope,
-                has_project,
-                project_name,
-                range,
-                scanning: true,
-                polling: scanning_sessions,
-                ledger_file,
-                summary,
-                agents: None,
-            }));
-        };
-
-        let agents = self.usage_agents(&settings, &search_path, &mut activities, fetch);
+        // `None` while the agent scan runs.
+        let agents = self
+            .agents
+            .path()
+            .map(|search_path| self.usage_agents(&settings, &search_path, &mut activities, fetch));
         let polling = scanning_sessions
             || agents
                 .iter()
+                .flatten()
                 .any(|agent| agent.quota.status == QuotaStatus::Loading);
-
         Ok(to_json(&UsageView {
             scope,
             has_project,
             project_name,
             range,
-            scanning: false,
+            scanning: agents.is_none(),
             polling,
             ledger_file,
             summary,
-            agents: Some(agents),
+            agents,
         }))
     }
 
@@ -4429,15 +4158,14 @@ impl Site {
             return;
         }
         self.hub.stop_scheduler();
-        if let Some(project) = self
+        // Taken first, so the write lock is not held while the runner stops its agents.
+        let open = self
             .project
             .write()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
-            // The index first, as in `open`: telling it to stop waits for nothing.
-            project.close_definitions();
-            project.runner.close();
+            .take();
+        if let Some(project) = open {
+            project.close();
         }
         let bg: Vec<Project> = self
             .background_projects
@@ -4447,8 +4175,7 @@ impl Site {
             .map(|(_, p)| p)
             .collect();
         for project in bg {
-            project.close_definitions();
-            project.runner.close();
+            project.close();
         }
         // A model probe's agent would otherwise run on until its timeout.
         self.models.close();
@@ -4543,6 +4270,19 @@ fn load_pr_drafts(path: &Path) -> crate::files::Stored<Vec<crate::github::PrRevi
             Stored::Newer | Stored::Nothing => Stored::Nothing,
         },
     }
+}
+
+/// Where the draft comments on pull request `number` are saved.
+fn pr_drafts_file(repo: &Repo, number: u64) -> PathBuf {
+    repo.postil_dir()
+        .join("pr-reviews")
+        .join(format!("PR{number}.json"))
+}
+
+/// Whether the Hub's triage reads team memory: when the settings triage on their own and team
+/// memory is on.
+fn triages_with_memory(settings: &Settings) -> bool {
+    settings.lanes().auto_triage && settings.team_memory() == TeamMemory::On
 }
 
 fn parse_pr_number_query(query: &str) -> Result<u64> {
@@ -4757,8 +4497,8 @@ fn status_of(error: &Error) -> StatusCode {
         Error::NoteTextChanged { .. }
         | Error::NoProject
         | Error::ProjectChanged
+        | Error::Closing(_)
         | Error::RecordLocked { .. }
-        | Error::AnalysisLocked { .. }
         | Error::AnalysisRefused(_)
         | Error::SettingsLocked(_)
         | Error::SettingsChanged
@@ -4813,14 +4553,10 @@ fn status_of(error: &Error) -> StatusCode {
         | Error::NoScreen
         | Error::BenchInterrupted
         | Error::BenchTimedOut { .. }
-        | Error::ReadReview { .. }
-        | Error::ParseReview { .. }
-        | Error::InvalidReview { .. }
-        | Error::WriteReview { .. }
-        | Error::ReadAnalysis { .. }
-        | Error::ParseAnalysis { .. }
-        | Error::InvalidAnalysis { .. }
-        | Error::WriteAnalysis { .. }
+        | Error::ReadRecord { .. }
+        | Error::ParseRecord { .. }
+        | Error::InvalidRecord { .. }
+        | Error::WriteRecord { .. }
         | Error::TrashAnalysis { .. }
         | Error::WriteRecent { .. }
         | Error::ReviewNotRecorded { .. }
@@ -4889,6 +4625,11 @@ pub(crate) fn reply(
         .header(CONTENT_TYPE, content_type)
         .body(body.into())
         .expect("a status code and one static header always make a valid response")
+}
+
+/// 404, for a path that is no route.
+fn not_found() -> Reply {
+    reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..])
 }
 
 /// 405, with what the route takes.

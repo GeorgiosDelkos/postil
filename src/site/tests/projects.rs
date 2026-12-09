@@ -458,35 +458,91 @@ fn switching_away_from_a_project_with_a_gate_waiting_keeps_it_in_the_background(
 }
 
 /// The background pool closes an idle project only once it is full, and never a busy one:
-/// with every project busy, it grows past its size rather than kill a live run.
+/// with every project busy, it grows past its size rather than kill a live run. Of the idle
+/// ones, the one used longest ago goes.
 #[test]
 fn a_full_background_pool_gives_up_an_idle_project_and_never_a_busy_one() {
     use crate::site::{BACKGROUND_POOL, evict_when_full};
     use std::collections::HashMap;
-    // Each entry is whether that project is busy.
-    let pool_of = |busy: &[bool]| -> HashMap<PathBuf, bool> {
-        busy.iter()
+    // Each entry is when that project was used, and whether it is busy.
+    let pool_of = |entries: &[(u64, bool)]| -> HashMap<PathBuf, (u64, bool)> {
+        entries
+            .iter()
             .enumerate()
-            .map(|(index, &busy)| (PathBuf::from(format!("/repo/{index}")), busy))
+            .map(|(index, &entry)| (PathBuf::from(format!("/repo/{index}")), entry))
             .collect()
     };
-    let is_busy = |busy: &bool| *busy;
+    let used = |entry: &(u64, bool)| entry.0;
+    let idle = |entry: &(u64, bool)| !entry.1;
 
     // Room left: nothing is taken out, idle or not.
-    let mut room = pool_of(&[false; BACKGROUND_POOL - 1]);
-    assert_eq!(evict_when_full(&mut room, is_busy), None);
+    let mut room = pool_of(&[(0, false); BACKGROUND_POOL - 1]);
+    assert_eq!(evict_when_full(&mut room, used, idle), None);
     assert_eq!(room.len(), BACKGROUND_POOL - 1);
 
     // Full: the one idle project goes, the busy ones stay.
-    let mut busy = vec![true; BACKGROUND_POOL];
-    busy[3] = false;
+    let mut busy = vec![(0, true); BACKGROUND_POOL];
+    busy[3] = (0, false);
     let mut full = pool_of(&busy);
-    assert_eq!(evict_when_full(&mut full, is_busy), Some(false));
+    assert_eq!(evict_when_full(&mut full, used, idle), Some((0, false)));
     assert!(!full.contains_key(Path::new("/repo/3")));
-    assert!(full.values().all(|&busy| busy));
+    assert!(full.values().all(|&(_, busy)| busy));
+
+    // Full of idle projects used in turn: the one used longest ago goes, whatever order the
+    // map holds them in, and a busy one used before it is passed over.
+    let mut entries: Vec<(u64, bool)> = (0..BACKGROUND_POOL as u64)
+        .map(|n| (BACKGROUND_POOL as u64 - n + 10, false))
+        .collect();
+    entries[1] = (5, false);
+    entries[6] = (1, true);
+    let mut idle_pool = pool_of(&entries);
+    assert_eq!(
+        evict_when_full(&mut idle_pool, used, idle),
+        Some((5, false))
+    );
+    assert!(!idle_pool.contains_key(Path::new("/repo/1")));
 
     // Full of busy projects, or past full: none goes.
-    let mut all_busy = pool_of(&[true; BACKGROUND_POOL + 1]);
-    assert_eq!(evict_when_full(&mut all_busy, is_busy), None);
+    let mut all_busy = pool_of(&[(0, true); BACKGROUND_POOL + 1]);
+    assert_eq!(evict_when_full(&mut all_busy, used, idle), None);
     assert_eq!(all_busy.len(), BACKGROUND_POOL + 1);
+}
+
+/// Autopilot's projects in a full pool: the one it asked for longest ago is closed to make
+/// room, not one it has just used.
+#[test]
+fn a_full_background_pool_closes_the_project_used_longest_ago() {
+    use crate::site::BACKGROUND_POOL;
+    let open = TempRepo::new("lru-open");
+    open.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&open, "plain");
+    let repos: Vec<TempRepo> = (0..=BACKGROUND_POOL)
+        .map(|n| {
+            let repo = TempRepo::new(&format!("lru-{n}"));
+            repo.write("a.txt", "a\n");
+            repo.commit();
+            repo
+        })
+        .collect();
+    for repo in &repos[..BACKGROUND_POOL] {
+        site.runner_for_repo(&repo.root).unwrap();
+    }
+    // Every project but the second is used again, the first last of all.
+    for repo in repos[2..BACKGROUND_POOL].iter().chain(&repos[..1]) {
+        site.runner_for_repo(&repo.root).unwrap();
+    }
+    site.runner_for_repo(&repos[BACKGROUND_POOL].root).unwrap();
+    let pool = site
+        .background_projects
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(pool.len(), BACKGROUND_POOL);
+    let held = |repo: &TempRepo| pool.contains_key(&fs::canonicalize(&repo.root).unwrap());
+    assert!(!held(&repos[1]), "the project used longest ago is closed");
+    assert_eq!(
+        repos.iter().filter(|repo| held(repo)).count(),
+        BACKGROUND_POOL
+    );
+    drop(pool);
+    site.shutdown();
 }

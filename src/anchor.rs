@@ -54,6 +54,15 @@ impl Target {
             )),
         }
     }
+
+    /// Its `target` field as the files and the page write it.
+    pub(crate) fn kind(&self) -> TargetKind {
+        match self {
+            Self::Lines { .. } => TargetKind::Lines,
+            Self::Path(PathKind::File) => TargetKind::File,
+            Self::Path(PathKind::Folder) => TargetKind::Folder,
+        }
+    }
 }
 
 /// A [`Target`]'s `target` field as the files and the page write it.
@@ -90,27 +99,38 @@ struct RawLineRange {
 /// by `\n`, with no `\r` and no newline at its end, as a note stores its snippet. It is not
 /// normalized: a trailing `\n` asks for an empty line after the snippet.
 pub(crate) fn locate(text: &str, snippet: &str, last: LineRange) -> Option<LineRange> {
-    // Fast path: check `last` directly via iterators without collecting every line into a `Vec`.
-    if last.start >= 1 && last.start <= last.end {
-        let wanted_len = last.end - last.start + 1;
-        let mut snippet_lines = snippet.split('\n');
-        let mut text_lines = text.lines().skip(last.start - 1);
-        let mut matched = 0;
-        let mut ok = true;
-        for want in snippet_lines.by_ref() {
-            if matched >= wanted_len || text_lines.next() != Some(want) {
-                ok = false;
-                break;
-            }
-            matched += 1;
-        }
-        if ok && matched == wanted_len && snippet_lines.next().is_none() {
-            return Some(last);
-        }
+    // Still at `last`, the common case: read only as far as it, with no file split.
+    if is_at(text, snippet, last) {
+        return Some(last);
     }
     // `str::lines` drops `\r\n` and `\n` alike, as the highlighter does, so the line numbers
     // here are the ones the page shows.
     locate_lines(&text.lines().collect::<Vec<_>>(), snippet, last)
+}
+
+/// Whether the lines of `snippet` are lines `range` of `text`, read only as far as them.
+pub(crate) fn is_at(text: &str, snippet: &str, range: LineRange) -> bool {
+    if range.start == 0 || range.start > range.end {
+        return false;
+    }
+    let count = range.end - range.start + 1;
+    snippet.split('\n').count() == count
+        && text
+            .lines()
+            .skip(range.start - 1)
+            .take(count)
+            .eq(snippet.split('\n'))
+}
+
+/// [`is_at`] in a text already split into `lines`.
+fn is_at_lines(lines: &[&str], snippet: &str, range: LineRange) -> bool {
+    range.start >= 1
+        && range.start <= range.end
+        && range.end <= lines.len()
+        && lines[range.start - 1..range.end]
+            .iter()
+            .copied()
+            .eq(snippet.split('\n'))
 }
 
 /// How many lines above and below a note's snippet its [`Context`] keeps.
@@ -215,12 +235,7 @@ pub(crate) fn locate_in_context(
     let Some(context) = context.filter(|context| context.sides() > 0) else {
         return locate_lines(lines, snippet, last);
     };
-    let at_last = last.start >= 1
-        && last.end <= lines.len()
-        && lines[last.start - 1..last.end]
-            .iter()
-            .copied()
-            .eq(snippet.split('\n'));
+    let at_last = is_at_lines(lines, snippet, last);
     if at_last && context.sides_at(lines, last) > 0 {
         return Some(last);
     }
@@ -246,13 +261,7 @@ pub(crate) fn locate_in_context(
 /// [`locate`] in a text already split into `lines`.
 pub(crate) fn locate_lines(lines: &[&str], snippet: &str, last: LineRange) -> Option<LineRange> {
     // Fast path: when the snippet is still at `last`, no allocation or file scan is needed.
-    if last.start >= 1
-        && last.end <= lines.len()
-        && lines[last.start - 1..last.end]
-            .iter()
-            .copied()
-            .eq(snippet.split('\n'))
-    {
+    if is_at_lines(lines, snippet, last) {
         return Some(last);
     }
 

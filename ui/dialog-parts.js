@@ -2,10 +2,40 @@
 // reviewers, the summary a run or a pipeline leads with, the tabs below it, the warning an ask
 // shows, and an agent's Markdown.
 
-import { el } from "./dom.js";
+import { closeButton, el } from "./dom.js";
 import { renderMermaidBlock } from "./mermaid.js";
 import { markdownBlocks, partLines } from "./run.js";
 import { pickedReviewers } from "./settings.js";
+
+// A dialog's header: `lead` (an icon) before the title `title`, whose id `titleId` labels the
+// dialog and whose `titleClass` adds to its own, then `where` in muted text, and at the right
+// end `actions` before the close button, which runs `onClose`.
+export function dialogHeader({
+  title,
+  titleId,
+  titleClass = "",
+  where,
+  lead = [],
+  actions = [],
+  onClose,
+}) {
+  const head = el("header", "note-dialog-header");
+  const heading = el("h2", `note-dialog-title ${titleClass}`.trim(), title);
+  heading.id = titleId;
+  const right = el("span", "note-dialog-actions");
+  right.append(...actions, closeButton(onClose));
+  head.append(...lead, heading, el("span", "note-dialog-where", where), right);
+  return head;
+}
+
+// A dialog's section: its label `label` above `content`.
+export function dialogSection(label, ...content) {
+  const part = el("section", "note-dialog-section");
+  const heading = el("div", "note-dialog-label");
+  heading.append(el("span", "", label));
+  part.append(heading, ...content);
+  return part;
+}
 
 // A diff as lines marked removed, added or unchanged (run.js, `partLines`).
 export function diffView(diff) {

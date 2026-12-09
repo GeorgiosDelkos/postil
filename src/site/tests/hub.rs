@@ -1626,7 +1626,9 @@ fn closing_waits_for_no_launch_and_opens_no_project_after() {
     );
     drop(launching);
     let late = site.runner_for_repo(&other.root);
-    assert!(matches!(late, Err(Error::BadRequest(_))), "{late:?}");
+    let refused = late.unwrap_err();
+    assert!(matches!(refused, Error::Closing(_)), "{refused:?}");
+    assert_eq!(status_of(&refused), StatusCode::CONFLICT);
     assert!(
         site.background_projects
             .lock()

@@ -84,6 +84,10 @@ pub enum Error {
     /// The page asked for something in a project that is no longer the open one: another
     /// opened since it asked (a save sent late, as a project changes).
     ProjectChanged,
+    /// A request came in as what would serve it closes: the window, or a project's runner.
+    /// A conflict with that state, not a bad request: the same one is fine in another window.
+    /// The text names what is closing, `the window`.
+    Closing(&'static str),
     /// The path given to open is not a directory.
     NotAFolder {
         /// The path as given.
@@ -117,69 +121,51 @@ pub enum Error {
         /// The file the note was written on, relative to the repository root.
         path: String,
     },
-    /// The review file exists but could not be read.
-    ReadReview {
-        /// The review file's path.
+    /// A record file (the review file, the analysis file) exists but could not be read.
+    ReadRecord {
+        /// Which record.
+        record: Record,
+        /// The file's path.
         path: PathBuf,
         /// The underlying I/O error.
         source: io::Error,
     },
-    /// The review file is not JSON of the expected shape.
-    ParseReview {
-        /// The review file's path.
+    /// A record file is not JSON of the expected shape.
+    ParseRecord {
+        /// Which record.
+        record: Record,
+        /// The file's path.
         path: PathBuf,
         /// What the JSON parser reported, with the line and column.
         source: serde_json::Error,
     },
-    /// The review file parses but breaks a rule of the format.
-    InvalidReview {
-        /// The review file's path.
+    /// A record file parses but breaks a rule of its format.
+    InvalidRecord {
+        /// Which record.
+        record: Record,
+        /// The file's path.
         path: PathBuf,
         /// Which rule, and where.
         problem: String,
     },
-    /// The review file could not be written.
-    WriteReview {
-        /// The review file's path.
+    /// A record file, or its lock file, could not be written.
+    WriteRecord {
+        /// Which record.
+        record: Record,
+        /// The file's path, or its lock file's.
         path: PathBuf,
         /// The underlying I/O error.
         source: io::Error,
     },
     /// Another writer (a window, a run, a script) held the lock of a record (the review file,
-    /// the threads record) for as long as a change waits for it.
+    /// the analysis file, the threads record) for as long as a change waits for it.
     RecordLocked {
+        /// Which file the change was for.
+        record: Record,
         /// The lock file's path.
         path: PathBuf,
         /// How long the change waited, in seconds.
         seconds: u64,
-    },
-    /// The analysis file exists but could not be read.
-    ReadAnalysis {
-        /// The analysis file's path.
-        path: PathBuf,
-        /// The underlying I/O error.
-        source: io::Error,
-    },
-    /// The analysis file is not JSON of the expected shape.
-    ParseAnalysis {
-        /// The analysis file's path.
-        path: PathBuf,
-        /// What the JSON parser reported, with the line and column.
-        source: serde_json::Error,
-    },
-    /// The analysis file parses but breaks a rule of the format.
-    InvalidAnalysis {
-        /// The analysis file's path.
-        path: PathBuf,
-        /// Which rule, and where.
-        problem: String,
-    },
-    /// The analysis file could not be written.
-    WriteAnalysis {
-        /// The analysis file's path, or its lock file's.
-        path: PathBuf,
-        /// The underlying I/O error.
-        source: io::Error,
     },
     /// The analysis file could not be moved to the Trash (Start over).
     TrashAnalysis {
@@ -187,13 +173,6 @@ pub enum Error {
         path: PathBuf,
         /// Foundation's reason, as an I/O error.
         source: io::Error,
-    },
-    /// Another writer held the analysis file's lock for as long as a change waits for it.
-    AnalysisLocked {
-        /// The lock file's path.
-        path: PathBuf,
-        /// How long the change waited, in seconds.
-        seconds: u64,
     },
     /// An analysis run was refused before a thread was made: the analyzer is not installed,
     /// or an analysis of this window is under way. The text says which.
@@ -484,6 +463,34 @@ pub enum Error {
     },
 }
 
+/// Which of the repository's record files under `.git/postil` an error is about: each tells
+/// differently what moving it aside loses, and what a refused write did not save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Record {
+    /// The review file, `review.json`: the notes.
+    Review,
+    /// The analysis file, `analysis.json`: the diagrams.
+    Analysis,
+}
+
+impl Record {
+    /// What moving the file aside starts with, after "move it aside to".
+    fn fallback(self) -> &'static str {
+        match self {
+            Self::Review => "start with no notes",
+            Self::Analysis => "start over",
+        }
+    }
+
+    /// What a write that failed did not save.
+    fn unsaved(self) -> &'static str {
+        match self {
+            Self::Review => "the change",
+            Self::Analysis => "the analysis",
+        }
+    }
+}
+
 // Written by hand instead of with `thiserror` to keep the dependency tree small
 // (docs/design.md, "Dependencies").
 impl fmt::Display for Error {
@@ -526,6 +533,7 @@ impl fmt::Display for Error {
             Self::NoProject => write!(f, "no project is open (open a folder first)"),
             // The page knows this refusal by its first words (ui/file-list.js).
             Self::ProjectChanged => write!(f, "another project opened since this was asked"),
+            Self::Closing(what) => write!(f, "{what} is closing"),
             Self::NotAFolder { path } => write!(f, "{} is not a folder", path.display()),
             Self::NotARepository { path } => {
                 write!(f, "{} is not in a git repository", path.display())
@@ -545,67 +553,50 @@ impl fmt::Display for Error {
                 "cannot save the note: the selected lines of {path} changed on disk since they \
                  were shown (copy the note, press Escape, and select the lines again)"
             ),
-            Self::ReadReview { path, .. } => write!(
+            // The app never rewrites a record it cannot read, so what it holds is safe until the
+            // engineer fixes or moves it.
+            Self::ReadRecord { record, path, .. } => write!(
                 f,
-                "cannot read {} (fix its permissions or encoding, or move it aside to start \
-                 with no notes)",
-                path.display()
+                "cannot read {} (fix its permissions or encoding, or move it aside to {})",
+                path.display(),
+                record.fallback()
             ),
-            // The app never rewrites a file it cannot read, so the notes in it are safe until
-            // the engineer fixes or moves it.
-            Self::ParseReview { path, .. } => write!(
+            Self::ParseRecord { record, path, .. } => write!(
                 f,
-                "cannot parse {} (fix it, or move it aside to start with no notes)",
-                path.display()
+                "cannot parse {} (fix it, or move it aside to {})",
+                path.display(),
+                record.fallback()
             ),
-            Self::InvalidReview { path, problem } => write!(
+            Self::InvalidRecord {
+                record,
+                path,
+                problem,
+            } => write!(
                 f,
-                "{}: {problem} (fix it, or move it aside to start with no notes)",
-                path.display()
+                "{}: {problem} (fix it, or move it aside to {})",
+                path.display(),
+                record.fallback()
             ),
-            Self::WriteReview { path, .. } => write!(
+            Self::WriteRecord { record, path, .. } => write!(
                 f,
-                "cannot write {} (check that its directory is writable; the change was not saved)",
-                path.display()
+                "cannot write {} (check that its directory is writable; {} was not saved)",
+                path.display(),
+                record.unsaved()
             ),
-            Self::RecordLocked { path, seconds } => write!(
+            Self::RecordLocked {
+                record,
+                path,
+                seconds,
+            } => write!(
                 f,
-                "another writer held {} for {seconds} s, so the change was not saved (try \
-                 again; `lsof` on that file names the process)",
-                path.display()
-            ),
-            // As for the review file: a file that cannot be read is never written over, so the
-            // diagrams in it are safe until the engineer fixes or moves it.
-            Self::ReadAnalysis { path, .. } => write!(
-                f,
-                "cannot read {} (fix its permissions or encoding, or move it aside to start over)",
-                path.display()
-            ),
-            Self::ParseAnalysis { path, .. } => write!(
-                f,
-                "cannot parse {} (fix it, or move it aside to start over)",
-                path.display()
-            ),
-            Self::InvalidAnalysis { path, problem } => write!(
-                f,
-                "{}: {problem} (fix it, or move it aside to start over)",
-                path.display()
+                "another writer held {} for {seconds} s, so {} was not saved (try again; \
+                 `lsof` on that file names the process)",
+                path.display(),
+                record.unsaved()
             ),
             Self::TrashAnalysis { path, .. } => write!(
                 f,
                 "cannot move {} to the Trash (move it aside by hand to start over)",
-                path.display()
-            ),
-            Self::WriteAnalysis { path, .. } => write!(
-                f,
-                "cannot write {} (check that its directory is writable; the analysis was not \
-                 saved)",
-                path.display()
-            ),
-            Self::AnalysisLocked { path, seconds } => write!(
-                f,
-                "another writer held {} for {seconds} s, so the analysis was not saved (try \
-                 again; `lsof` on that file names the process)",
                 path.display()
             ),
             Self::AnalysisRefused(problem) => write!(f, "cannot analyze: {problem}"),
@@ -884,10 +875,8 @@ impl std::error::Error for Error {
             | Self::OpenEditor(source)
             | Self::StartMemory(source)
             | Self::Read { source, .. }
-            | Self::ReadReview { source, .. }
-            | Self::WriteReview { source, .. }
-            | Self::ReadAnalysis { source, .. }
-            | Self::WriteAnalysis { source, .. }
+            | Self::ReadRecord { source, .. }
+            | Self::WriteRecord { source, .. }
             | Self::TrashAnalysis { source, .. }
             | Self::WriteRecent { source, .. }
             | Self::WriteSettings { source, .. }
@@ -901,7 +890,7 @@ impl std::error::Error for Error {
             | Self::ReadRun { source, .. }
             | Self::WriteWorktree { source, .. }
             | Self::WriteThreads { source, .. } => Some(source),
-            Self::ParseReview { source, .. } | Self::ParseAnalysis { source, .. } => Some(source),
+            Self::ParseRecord { source, .. } => Some(source),
             Self::Highlight { source, .. } => Some(source),
             Self::Window(source) => Some(source),
             Self::AppliedNotRecorded { source, .. } => Some(source.as_ref()),
@@ -916,16 +905,15 @@ impl std::error::Error for Error {
             | Self::NoSuchNote { .. }
             | Self::NoProject
             | Self::ProjectChanged
+            | Self::Closing(_)
             | Self::NotAFolder { .. }
             | Self::NotARepository { .. }
             | Self::TooBroad { .. }
             | Self::NoHome
             | Self::InvalidNote(_)
             | Self::NoteTextChanged { .. }
-            | Self::InvalidReview { .. }
+            | Self::InvalidRecord { .. }
             | Self::RecordLocked { .. }
-            | Self::InvalidAnalysis { .. }
-            | Self::AnalysisLocked { .. }
             | Self::AnalysisRefused(_)
             | Self::NoSuchDiagram { .. }
             | Self::InvalidSettings(_)
@@ -1015,11 +1003,17 @@ mod tests {
                 vec!["initialize", "30 s", "sign in"],
             ),
             (
-                Error::AnalysisLocked {
+                Error::RecordLocked {
+                    record: Record::Analysis,
                     path: PathBuf::from("/r/.git/postil/analysis.lock"),
                     seconds: 2,
                 },
-                vec!["/r/.git/postil/analysis.lock", "2 s", "lsof"],
+                vec![
+                    "/r/.git/postil/analysis.lock",
+                    "2 s",
+                    "the analysis was not saved",
+                    "lsof",
+                ],
             ),
             (
                 Error::ColonInPath {

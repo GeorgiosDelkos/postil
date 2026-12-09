@@ -389,14 +389,7 @@ impl PromptResult {
         if let Some(usage) = self.usage.filter(|u| *u != PromptUsage::default()) {
             return Some(usage);
         }
-        let meta = self.meta.as_ref().filter(|v| v.is_object())?;
-        let nested = meta.get("usage").filter(|v| v.is_object());
-        let count = |keys: &[&str]| {
-            [nested, Some(meta)].into_iter().flatten().find_map(|obj| {
-                keys.iter()
-                    .find_map(|key| obj.get(*key).and_then(u64_lenient))
-            })
-        };
+        let count = |keys: &[&str]| self.meta_count(keys);
         let usage = PromptUsage {
             input_tokens: count(&["inputTokens", "input_tokens"]),
             output_tokens: count(&["outputTokens", "output_tokens"]),
@@ -415,13 +408,7 @@ impl PromptResult {
     /// What this turn alone cost, when reported on the prompt reply (`_meta.usage.costUsdTicks`
     /// in Grok's ACP server). Unlike `usage_update`, this figure is per turn, not cumulative.
     pub(crate) fn turn_cost(&self) -> Option<UsageCost> {
-        let meta = self.meta.as_ref().filter(|v| v.is_object())?;
-        let nested = meta.get("usage").filter(|v| v.is_object());
-        let ticks = [nested, Some(meta)].into_iter().flatten().find_map(|obj| {
-            ["costUsdTicks", "cost_in_usd_ticks"]
-                .into_iter()
-                .find_map(|key| obj.get(key).and_then(u64_lenient))
-        })?;
+        let ticks = self.meta_count(&["costUsdTicks", "cost_in_usd_ticks"])?;
         #[expect(
             clippy::cast_precision_loss,
             reason = "u64 tick counts fit in f64 to sub-cent precision"
@@ -430,6 +417,16 @@ impl PromptResult {
         Some(UsageCost {
             amount,
             currency: "USD".to_owned(),
+        })
+    }
+
+    /// The first of `keys` that holds a count in `_meta.usage`, else in `_meta` itself.
+    fn meta_count(&self, keys: &[&str]) -> Option<u64> {
+        let meta = self.meta.as_ref().filter(|v| v.is_object())?;
+        let nested = meta.get("usage").filter(|v| v.is_object());
+        [nested, Some(meta)].into_iter().flatten().find_map(|obj| {
+            keys.iter()
+                .find_map(|key| obj.get(*key).and_then(u64_lenient))
         })
     }
 }

@@ -416,10 +416,7 @@ impl Settings {
                 "turn {name} on in Settings before sending to it"
             )));
         }
-        let built_in = BUILT_IN
-            .iter()
-            .find(|agent| agent.name == name)
-            .map(|agent| agent.command);
+        let built_in = agents::built_in(name).map(|agent| agent.command);
         let command = built_in
             .or_else(|| self.custom_command(name))
             .expect("an enabled agent is a known one: the settings passed check_choices");
@@ -513,7 +510,7 @@ impl RawSettings {
 
     fn check_choices(&self) -> std::result::Result<(), String> {
         let known = |name: &str| {
-            BUILT_IN.iter().any(|agent| agent.name == name)
+            agents::built_in(name).is_some()
                 || self.custom_agents.iter().any(|agent| agent.name == name)
         };
         for (index, name) in self.enabled_agents.iter().enumerate() {
@@ -758,6 +755,18 @@ fn parse(file: &Path, json: &str) -> std::result::Result<Settings, String> {
 }
 
 impl RawSettings {
+    /// Every slot that names an agent: the agent notes are sent to, the analyzer, the
+    /// reviewers and each capability tier's, so a rename reaches all of them.
+    fn slots_mut(&mut self) -> impl Iterator<Item = &mut AgentSlot> {
+        self.agent
+            .iter_mut()
+            .chain(self.analyzer.iter_mut())
+            .chain(self.reviewers.iter_mut())
+            .chain(self.model_tiers.fast.iter_mut())
+            .chain(self.model_tiers.standard.iter_mut())
+            .chain(self.model_tiers.frontier.iter_mut())
+    }
+
     /// Renames a custom agent whose name a built-in agent added since has taken (`"Antigravity"`,
     /// built in from 2026-11-26), with every slot and enabled entry that names it: the file was
     /// written when the name was the custom agent's, and refused as it is, it would lock every
@@ -799,15 +808,7 @@ impl RawSettings {
                     name.clone_from(&new);
                 }
             }
-            let slots = self
-                .agent
-                .iter_mut()
-                .chain(self.analyzer.iter_mut())
-                .chain(self.reviewers.iter_mut())
-                .chain(self.model_tiers.fast.iter_mut())
-                .chain(self.model_tiers.standard.iter_mut())
-                .chain(self.model_tiers.frontier.iter_mut());
-            for slot in slots {
+            for slot in self.slots_mut() {
                 if slot.name.eq_ignore_ascii_case(&old) {
                     slot.name.clone_from(&new);
                 }
@@ -841,15 +842,7 @@ impl RawSettings {
             }
         }
         self.enabled_agents = upgraded;
-        let slots = self
-            .agent
-            .iter_mut()
-            .chain(self.analyzer.iter_mut())
-            .chain(self.reviewers.iter_mut())
-            .chain(self.model_tiers.fast.iter_mut())
-            .chain(self.model_tiers.standard.iter_mut())
-            .chain(self.model_tiers.frontier.iter_mut());
-        for slot in slots {
+        for slot in self.slots_mut() {
             if slot.name == "Gemini" {
                 "Antigravity".clone_into(&mut slot.name);
             }
