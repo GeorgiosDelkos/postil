@@ -187,31 +187,45 @@ impl EventStore {
 }
 
 /// Persists `events` to `file` under a cross-process lock, merging any unseen events written by
-/// another Postil process (except those for `removed_repos`) and preserving read flags.
+/// another Postil process (except those for `removed_repos`) and preserving read flags. Leaves a
+/// newer Postil version's file untouched.
 pub(crate) fn save_events_file(file: &Path, events: Vec<HubEvent>, removed_repos: &[String]) {
     let lock_path = file.with_extension("lock");
     let held = lock_file(&lock_path).ok();
     let mut merged = events;
-    if let Stored::Current(on_disk) = load_versioned::<EventsFile>(file, EVENTS_VERSION) {
-        let mut by_id: HashMap<String, usize> = merged
-            .iter()
-            .enumerate()
-            .map(|(i, ev)| (ev.id.clone(), i))
-            .collect();
-        for disk_ev in on_disk.events {
-            if removed_repos.iter().any(|r| r == &disk_ev.repo_path) {
-                continue;
-            }
-            if let Some(&idx) = by_id.get(&disk_ev.id) {
-                merged[idx].read |= disk_ev.read;
-            } else {
-                let idx = merged.len();
-                by_id.insert(disk_ev.id.clone(), idx);
-                merged.push(disk_ev);
+    match load_versioned::<EventsFile>(file, EVENTS_VERSION) {
+        Stored::Newer => {
+            drop(held);
+            return;
+        }
+        Stored::Current(on_disk) => {
+            let mut by_id: HashMap<String, usize> = merged
+                .iter()
+                .enumerate()
+                .map(|(i, ev)| (ev.id.clone(), i))
+                .collect();
+            for disk_ev in on_disk.events {
+                if removed_repos.iter().any(|r| r == &disk_ev.repo_path) {
+                    continue;
+                }
+                if let Some(&idx) = by_id.get(&disk_ev.id) {
+                    merged[idx].read |= disk_ev.read;
+                } else {
+                    let idx = merged.len();
+                    by_id.insert(disk_ev.id.clone(), idx);
+                    merged.push(disk_ev);
+                }
             }
         }
+        Stored::Nothing => {}
     }
-    merged.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| b.id.cmp(&a.id)));
+    merged.sort_by(|a, b| {
+        let seq = |id: &str| id.rsplit_once('-').and_then(|(_, n)| n.parse::<u64>().ok());
+        b.timestamp
+            .cmp(&a.timestamp)
+            .then_with(|| seq(&b.id).cmp(&seq(&a.id)))
+            .then_with(|| b.id.cmp(&a.id))
+    });
     merged.truncate(MAX_EVENTS);
     let stored = EventsFile {
         version: EVENTS_VERSION,

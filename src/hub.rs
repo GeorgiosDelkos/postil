@@ -952,7 +952,7 @@ impl HubManager {
         let canonical = canonical_or_raw(path);
         let held = self.lock_file();
         let mut inner = lock(&self.inner);
-        let added = self.reread(&mut inner);
+        let mut added = self.reread(&mut inner);
         inner
             .repos
             .retain(|r| r.path != path && r.path != canonical);
@@ -960,18 +960,26 @@ impl HubManager {
         inner.by_path.remove(&canonical);
         inner.repo_cache.remove(path);
         inner.repo_cache.remove(&canonical);
-        let events_to_save = inner
-            .events
-            .retain_repo_removed(path, &canonical)
+        let dropped_here = inner.events.retain_repo_removed(path, &canonical);
+        // Combine any `reread` event drop with this removal into a single post-removal save so
+        // `finish_reread` cannot write a pre-removal snapshot back onto disk.
+        let reread_removed = added.events_to_save.take().map(|(_, repos)| repos);
+        let events_to_save = (dropped_here || reread_removed.is_some())
             .then(|| inner.events.snapshot())
-            .flatten();
+            .flatten()
+            .map(|snapshot| {
+                let mut removed = reread_removed.unwrap_or_default();
+                removed.push(path.to_owned());
+                removed.push(canonical);
+                (snapshot, removed)
+            });
         self.save_locked(&mut inner, held.as_ref());
         drop(inner);
         drop(held);
-        if let Some(snapshot) = events_to_save
+        if let Some((snapshot, removed)) = events_to_save
             && let Some(file) = &self.events_file
         {
-            events::save_events_file(file, snapshot, &[path.to_owned(), canonical]);
+            events::save_events_file(file, snapshot, &removed);
         }
         self.finish_reread(added);
     }
@@ -2047,6 +2055,7 @@ fn carry_sync_state(prev: &[HubItem], items: &mut [HubItem], use_memory: bool) {
         {
             let components = item.affected_components.clone();
             *item = re_score_item(item.clone(), old.memories.clone(), &components);
+            item.memories_checked = true;
         }
     }
 }
@@ -4076,6 +4085,7 @@ esac"#,
         let mut uncapped = vec![item("t1", Vec::new(), false)];
         carry_sync_state(std::slice::from_ref(&evaluated), &mut uncapped, true);
         assert_eq!(uncapped[0].memories, [hit]);
+        assert!(uncapped[0].memories_checked);
         // Changed since: the sync's own score, recalled for the new content.
         let mut changed = vec![item("t2", Vec::new(), true)];
         carry_sync_state(std::slice::from_ref(&evaluated), &mut changed, true);

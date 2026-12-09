@@ -1376,33 +1376,59 @@ struct GhRepo {
 type ResolvedRepoCache = std::sync::Mutex<
     std::collections::HashMap<
         (std::path::PathBuf, std::path::PathBuf),
-        (Option<std::time::SystemTime>, GhRepo),
+        (crate::repo::FileStamp, GhRepo),
     >,
 >;
 
-/// Cached `gh repo view` lookups keyed by `(program, dir, git_config_stamp)`, avoiding an extra
-/// GitHub API round-trip on every PR state check or review action while invalidating whenever the
-/// repository's `.git/config` changes (e.g. a remote rename or URL edit).
+/// Cached `gh repo view` lookups keyed by `(program, dir)` and stamped with the repository's
+/// `.git/config` [`crate::repo::FileStamp`], avoiding an extra GitHub API round-trip on every PR
+/// state check or review action while invalidating whenever the config changes (including in
+/// linked git worktrees).
 fn resolved_repo_cache() -> &'static ResolvedRepoCache {
     static CACHE: std::sync::OnceLock<ResolvedRepoCache> = std::sync::OnceLock::new();
     CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-fn git_config_mtime(dir: &Path) -> Option<std::time::SystemTime> {
-    std::fs::metadata(dir.join(".git/config"))
-        .ok()
-        .and_then(|meta| meta.modified().ok())
+fn git_config_stamp(dir: &Path) -> Option<crate::repo::FileStamp> {
+    let dot_git = dir.join(".git");
+    let config = if dot_git.is_dir() {
+        dot_git.join("config")
+    } else if dot_git.is_file() {
+        let content = std::fs::read_to_string(&dot_git).ok()?;
+        let gitdir = content.trim().strip_prefix("gitdir:")?.trim();
+        let git_path = Path::new(gitdir);
+        let resolved = if git_path.is_absolute() {
+            git_path.to_path_buf()
+        } else {
+            dir.join(git_path)
+        };
+        let common = std::fs::read_to_string(resolved.join("commondir"))
+            .ok()
+            .map(|c| {
+                let p = Path::new(c.trim());
+                if p.is_absolute() {
+                    p.to_path_buf()
+                } else {
+                    resolved.join(p)
+                }
+            })
+            .unwrap_or(resolved);
+        common.join("config")
+    } else {
+        return None;
+    };
+    crate::repo::FileStamp::at(&config)
 }
 
 /// The repository `gh` works on in `dir`, read from its web address (`gh repo view --json
 /// url`), so a call to `gh api`, which goes to github.com unless told a host, can name both.
 fn resolve_repo(program: &Path, dir: &Path, search_path: &OsStr) -> Result<GhRepo> {
-    let stamp = git_config_mtime(dir);
+    let stamp = git_config_stamp(dir);
     let key = (program.to_path_buf(), dir.to_path_buf());
-    if let Ok(cache) = resolved_repo_cache().lock()
+    if let Some(current_stamp) = stamp
+        && let Ok(cache) = resolved_repo_cache().lock()
         && let Some((cached_stamp, repo)) = cache.get(&key)
-        && stamp.is_some()
-        && *cached_stamp == stamp
+        && *cached_stamp == current_stamp
     {
         return Ok(repo.clone());
     }
@@ -1427,13 +1453,13 @@ fn resolve_repo(program: &Path, dir: &Path, search_path: &OsStr) -> Result<GhRep
         command: "gh repo view".to_owned(),
         message: format!("could not read the repository from its address: {url:?}"),
     })?;
-    if stamp.is_some()
+    if let Some(current_stamp) = stamp
         && let Ok(mut cache) = resolved_repo_cache().lock()
     {
         if cache.len() >= 128 {
             cache.clear();
         }
-        cache.insert(key, (stamp, repo.clone()));
+        cache.insert(key, (current_stamp, repo.clone()));
     }
     Ok(repo)
 }
