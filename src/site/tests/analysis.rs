@@ -2172,3 +2172,26 @@ fn a_file_not_committed_yet_is_on_the_map_but_no_update_asks_to_place_it_until_i
     let id = analyze_update(&site, "");
     analyzed(&site, &nudges, &id);
 }
+
+/// With no analysis, before the first commit and after it, a check says the same and writes
+/// nothing.
+#[test]
+fn a_check_with_no_analysis_is_the_same_and_writes_nothing() {
+    let repo = TempRepo::new("check-nothing");
+    repo.write("a.txt", "a\n");
+    let site = Site::new(
+        Some(&repo.config()),
+        Some(&repo.home()),
+        None,
+        Scanner::new(OsString::new),
+        quiet(),
+    );
+    site.open(Repo::open(&repo.root).unwrap(), LiveRun::Stop)
+        .unwrap();
+    assert_eq!(check(&site), serde_json::json!({ "state": "same" }));
+    assert_eq!(stored(&repo), None);
+
+    repo.commit();
+    assert_eq!(check(&site), serde_json::json!({ "state": "same" }));
+    assert_eq!(stored(&repo), None, "no analysis to move");
+}
