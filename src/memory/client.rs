@@ -23,7 +23,7 @@ use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::agents;
+use crate::child;
 use crate::sync::lock;
 
 /// The tools Postil calls. A server whose `tools/list` lacks one does not match this Postil.
@@ -261,8 +261,8 @@ impl std::fmt::Debug for Server {
 impl Drop for Server {
     fn drop(&mut self) {
         // The group first, and the process reaped after it, so its pid, the group's id,
-        // cannot have been reused (agents::kill_group).
-        agents::kill_group(self.child.id());
+        // cannot have been reused (child::kill_group).
+        child::kill_group(self.child.id());
         // Fails when the group's kill already took it, or it had exited: both fine.
         drop(self.child.kill());
         drop(self.child.wait());

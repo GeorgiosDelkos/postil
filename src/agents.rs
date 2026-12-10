@@ -329,29 +329,6 @@ fn login_shell_path(shell: &Path, timeout: Duration) -> Option<OsString> {
     path
 }
 
-/// Kills every process in the group `leader` leads: the shell and whatever its start-up files
-/// left running in it, such as a command that hung (the shell is killed at the timeout, and
-/// the command would run on). They belong to this one probe, not to any terminal. A process
-/// that left the group (`setsid`, as daemons do) is out of reach. The leader is not reaped
-/// until after this call, so its pid, and with it the group id, cannot have been reused.
-/// `/bin/kill` with a negative id signals the group; it fails when the group is already
-/// gone, which is fine. Run as a command because signalling a group from Rust needs `libc`
-/// and `unsafe`.
-pub(crate) fn kill_group(leader: u32) {
-    // `-0` is this process's own group and `-1` every process the user owns: no child of ours
-    // has either id.
-    if leader <= 1 {
-        return;
-    }
-    let killed = Command::new("/bin/kill")
-        .args(["-KILL", "--", &format!("-{leader}")])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    drop(killed);
-}
-
 /// The line between the [`START`] and [`END`] lines of `out`, read only as far as `END`.
 /// Read as bytes: a start-up file's banner that is not UTF-8 (a Latin-1 `fortune`, an 8-bit
 /// escape) must not end the read before the markers, nor a folder's name the path.
