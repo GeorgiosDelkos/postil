@@ -776,7 +776,17 @@ test("stageReason and reviewOutcome explain stopped and failed reviews instead o
     agent: "Grok",
     status: "ended",
     review: { of: "R2", reviewer: 1, reviewers: 1 },
-    entries: [{ kind: "cancelRequested" }, ended("cancelled")],
+    entries: [
+      {
+        kind: "permission",
+        request: 0,
+        title: "bash",
+        options: [{ id: "reject-once", kind: "reject_once" }],
+      },
+      { kind: "answer", request: 0, option: "reject-once" },
+      { kind: "cancelRequested" },
+      ended("cancelled"),
+    ],
   };
   assert.equal(stageReason(byUser), "Stopped by you.");
 

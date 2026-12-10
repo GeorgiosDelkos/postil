@@ -330,6 +330,7 @@ export function stageReason(stage) {
   if (reason === "end_turn") return null;
   if (reason === "cancelled") {
     const entries = stage.entries ?? [];
+    if (entries.some((entry) => entry.kind === "cancelRequested")) return "Stopped by you.";
     const perms = new Map();
     for (const entry of entries) {
       if (entry.kind === "permission") perms.set(entry.request, entry);
@@ -350,7 +351,6 @@ export function stageReason(stage) {
       const what = perm?.title ? `permission for ${perm.title}` : "a tool permission";
       return `Stopped after rejecting ${what}.`;
     }
-    if (entries.some((entry) => entry.kind === "cancelRequested")) return "Stopped by you.";
     return "Stopped before finishing.";
   }
   return statusLine(stage).text;
@@ -384,7 +384,7 @@ export function reviewOutcome(review) {
       icon: "failed",
       tone: "failed",
       label: found > 0 ? `${found} ${found === 1 ? "finding" : "findings"} · Failed` : "Failed",
-      emptyMessage: "Review failed before finishing. Click a reviewer above to inspect its log.",
+      emptyMessage: "Review failed before finishing. Click a reviewer to inspect its log.",
     };
   }
   if (stopped) {
@@ -392,7 +392,7 @@ export function reviewOutcome(review) {
       icon: "stopped",
       tone: "attention",
       label: found > 0 ? `${found} ${found === 1 ? "finding" : "findings"} · Stopped` : "Stopped",
-      emptyMessage: "Review stopped before finishing. Click a reviewer above to inspect its log.",
+      emptyMessage: "Review stopped before finishing. Click a reviewer to inspect its log.",
     };
   }
   if (found > 0) {
@@ -408,8 +408,7 @@ export function reviewOutcome(review) {
       icon: "needs",
       tone: "attention",
       label: "Unreadable",
-      emptyMessage:
-        "A reviewer's findings could not be read. Click a reviewer above to inspect its log.",
+      emptyMessage: "A reviewer's findings could not be read. Click a reviewer to inspect its log.",
     };
   }
   return {
