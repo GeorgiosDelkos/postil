@@ -100,12 +100,13 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
   // its answer still says how it went (`save`).
   function release(closed) {
     for (const [key, stop] of closed.stops) if (key !== "save") stop();
-    if (closed.draftRun) {
-      void fetch("api/run/cancel", {
-        method: "POST",
-        body: JSON.stringify({ run: closed.draftRun }),
-      });
-    }
+    if (closed.draftRun) stopRun(closed.draftRun);
+  }
+
+  // Stops draft run `run` as Stop would. Nothing waits for the answer: a run already over
+  // refuses, and that is the end asked for.
+  function stopRun(run) {
+    fetch("api/run/cancel", { method: "POST", body: JSON.stringify({ run }) }).catch(() => {});
   }
 
   dialogEl.addEventListener("close", () => {
@@ -159,9 +160,7 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
     }
     if (shown !== drafting) {
       // Closed before the draft's start was answered: its run is stopped, as on a close after.
-      if (reply.kind === "run") {
-        void fetch("api/run/cancel", { method: "POST", body: JSON.stringify({ run: reply.run }) });
-      }
+      if (reply.kind === "run") stopRun(reply.run);
       return;
     }
     if (reply.kind === "fallback") return edit({ summary: "", body: reply.body, notice: null });
@@ -196,10 +195,14 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
       document.removeEventListener?.("visibilitychange", onVisible);
     };
     drafting.stops.set("draft", cleanup);
-    const done = (draft) => {
+    // `gaveUp` is for an end the run did not reach itself (no answer in time, or one that
+    // could not be read): it may still be working, and nothing follows it from here on, so
+    // it is stopped rather than left holding a place among the live runs.
+    const done = (draft, gaveUp = false) => {
       cleanup();
       drafting.stops.delete("draft");
       drafting.draftRun = null;
+      if (gaveUp) stopRun(run);
       if (draft.state === "ready") edit({ summary: draft.summary, body: draft.body, notice: null });
       else edit({ summary: "", body: drafting.fallback, notice: `No draft: ${draft.problem}` });
     };
@@ -222,10 +225,10 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
           });
         }
         if (Date.now() - started >= DRAFT_TIMEOUT_MS) {
-          return done({ state: "failed", problem: "timed out waiting for a draft" });
+          return done({ state: "failed", problem: "timed out waiting for a draft" }, true);
         }
       } catch (error) {
-        if (!stopped) done({ state: "failed", problem: String(error.message ?? error) });
+        if (!stopped) done({ state: "failed", problem: String(error.message ?? error) }, true);
         return;
       } finally {
         inFlight = false;

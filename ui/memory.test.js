@@ -887,6 +887,49 @@ test("a draft that fails falls back to the note's text, and closing early stops 
   );
 });
 
+test("a draft given up on, unread or out of time, stops its run", async () => {
+  // The run is still working both times: nothing follows it after the form opens.
+  const page = (answer) => (url) => {
+    if (url === "api/memory/draft") return { kind: "run", run: "R2", fallback: "keep it short" };
+    if (url.startsWith("api/run?")) return answer();
+    if (url.startsWith("api/memory/recall")) return { state: "ready", pointers: [] };
+    return {};
+  };
+  const stopped = async (asked, problem) => {
+    const dialogEl = new FakeElement("dialog");
+    const { dialog } = rememberOn(dialogEl);
+    dialog.open({ note: "N1", where: "N1 · a.txt:1", body: "keep it short" });
+    await settle();
+    assert.equal(one(dialogEl, "run-notice").textContent, `No draft: ${problem}`);
+    const cancels = asked.bodies.filter((body, at) => asked[at] === "POST api/run/cancel");
+    assert.deepEqual(cancels.map(JSON.parse), [{ run: "R2" }], asked.join("\n"));
+    // The dialog closed after that has no run left to stop.
+    dialogEl.close();
+    await settle();
+    assert.equal(asked.filter((line) => line === "POST api/run/cancel").length, 1);
+  };
+  await withPage(
+    page(() => {
+      throw new Error("connection lost");
+    }),
+    (asked) => stopped(asked, "connection lost"),
+  );
+  const start = Date.now();
+  let asks = 0;
+  const now = mock.method(Date, "now", () => start + (asks > 0 ? 5 * 60 * 1000 : 0));
+  try {
+    await withPage(
+      page(() => {
+        asks += 1;
+        return { total: 1, status: "running" };
+      }),
+      (asked) => stopped(asked, "timed out waiting for a draft"),
+    );
+  } finally {
+    now.mock.restore();
+  }
+});
+
 test("closing before the draft's start is answered stops the run it started", () =>
   withPage(
     (url) =>

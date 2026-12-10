@@ -4,6 +4,7 @@
 // which ends with the box that sends the next one.
 
 import {
+  dialogHeader,
   diffView,
   fillMarkdown,
   keepPick,
@@ -16,7 +17,6 @@ import { attachDictation } from "./dictation.js";
 import {
   actOnSecondClick,
   agentLogoIcon,
-  closeButton,
   composingGate,
   el,
   isComposing,
@@ -296,16 +296,16 @@ export function runDialog({
   }
 
   function detailHeader(icon, title, extra, actions = []) {
-    const head = el("header", "note-dialog-header");
-    const heading = el("h2", "note-dialog-title", title);
-    heading.id = "run-detail-title";
-    const close = closeButton(() => {
-      if (!holdDraft("closing")) detailEl.close();
+    return dialogHeader({
+      title,
+      titleId: "run-detail-title",
+      where: extra,
+      lead: icon ? [icon] : [],
+      actions,
+      onClose: () => {
+        if (!holdDraft("closing")) detailEl.close();
+      },
     });
-    const right = el("span", "note-dialog-actions");
-    right.append(...actions, close);
-    head.append(...(icon ? [icon] : []), heading, el("span", "note-dialog-where", extra), right);
-    return head;
   }
 
   // A note sent in the run: its status in this run, its place and id.
