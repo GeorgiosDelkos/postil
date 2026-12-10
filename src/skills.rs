@@ -19,6 +19,7 @@ use crate::acp::AvailableCommand;
 use crate::lane::{StageKind, WorkKind};
 use crate::notes;
 use crate::report;
+use crate::standards;
 
 /// Prefix of every skill directive paragraph inserted into prompts. Used to detect, replace, or
 /// strip the directive (e.g., in `notes_asked` or when reconciling against live ACP commands).
@@ -294,7 +295,7 @@ pub(crate) fn insertion_offset(prompt: &str) -> usize {
         }
         return offset;
     }
-    if prompt.starts_with("Engineering standards:\n") {
+    if prompt.starts_with(standards::STANDARDS_PREFIX) {
         return 0;
     }
     if let Some(pos) = prompt.find("\n\n") {
