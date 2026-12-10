@@ -43,6 +43,7 @@ import {
 } from "./reviews-overview.js";
 import {
   hasBeforeSnapshot,
+  iconKind,
   isAsk,
   isResolved,
   statusLine,
@@ -57,6 +58,8 @@ import {
   noteHistory,
   replyShown,
   reviewKey,
+  reviewOutcome,
+  stageReason,
 } from "./status.js";
 
 const REVIEWS_LAYOUT_KEY = "postil.reviews.layout";
@@ -510,23 +513,15 @@ export function reviewsView({
     card.type = "button";
     card.dataset.focusKey = `card:agent:${item.id}`;
     const top = el("div", "runs-card-top");
+    const outcome = reviewOutcome(item.review);
     const left = el("span", "runs-card-id-group");
-    left.append(
-      statusIcon(item.findingsCount > 0 ? "needs" : "resolved"),
-      el("span", "run-id", item.id),
-    );
+    left.append(statusIcon(outcome.icon), el("span", "run-id", item.id));
     const logo = agentLogoIcon(item.root.agent);
     if (logo) left.append(logo);
     left.append(el("span", "runs-card-agent", item.root.agent));
 
     const right = el("span", "runs-card-right");
-    right.append(
-      el(
-        "span",
-        `run-entry-status tone-${item.findingsCount > 0 ? "attention" : "done"}`,
-        item.findingsCount === 0 ? "Clean" : findingsWord(item.findingsCount),
-      ),
-    );
+    right.append(el("span", `run-entry-status tone-${outcome.tone}`, outcome.label));
     top.append(left, right);
 
     const stages = (item.review.stages ?? [])
@@ -944,16 +939,13 @@ export function reviewsView({
     if (sig === ui.detailDigest) return;
     ui.detailDigest = sig;
 
+    const outcome = reviewOutcome(review);
     const titleGroup = el("div", "runs-detail-title-group");
     titleGroup.append(
-      statusIcon(item.findingsCount > 0 ? "needs" : "resolved"),
+      statusIcon(outcome.icon),
       el("span", "run-id", root.id),
       el("span", "hub-pane-title", `Peer Review · ${root.agent}`),
-      el(
-        "span",
-        `run-entry-status tone-${item.findingsCount > 0 ? "attention" : "done"}`,
-        item.findingsCount === 0 ? "Clean" : findingsWord(item.findingsCount),
-      ),
+      el("span", `run-entry-status tone-${outcome.tone}`, outcome.label),
     );
 
     const actions = el("div", "runs-detail-actions");
@@ -987,28 +979,46 @@ export function reviewsView({
 
     const sections = [];
 
-    // Reviewer stages
+    // Reviewer stages (clickable to open the stage's run log)
     if (review.stages?.length) {
       const stagesSec = el("section", "runs-detail-section");
       stagesSec.append(el("div", "hub-subhead", `Reviewer Stages (${review.stages.length})`));
       const grid = el("div", "runs-stage-grid");
       for (const stage of review.stages) {
-        const card = el("div", "runs-stage-card");
+        const judges = review.reviewers > 1 && stage.review?.reviewer === review.reviewers;
+        const card = el("button", "runs-stage-card");
+        card.type = "button";
+        card.title = `Inspect ${stage.id} (${stage.agent || "Reviewer"}) log`;
         const top = el("div", "runs-stage-card-top");
+        top.append(statusIcon(iconKind(stage)), el("span", "run-id", stage.id));
         const logo = agentLogoIcon(stage.agent);
         if (logo) top.append(logo);
         top.append(
           el(
             "span",
             "runs-stage-label",
-            `${stage.review?.reviewer ?? ""}. ${stage.agent || "Reviewer"}`,
+            `${stage.review?.reviewer ?? ""}. ${stage.agent || "Reviewer"} · ${
+              judges ? "judges and fixes" : "proposes"
+            }`,
           ),
-          el("span", "runs-stage-state", statusWord(stage)),
+          el("span", `run-entry-status tone-${statusLine(stage).tone}`, statusWord(stage)),
+          el("span", "run-chevron", "›"),
         );
         card.append(top);
+        const reason = stageReason(stage);
+        if (reason) card.append(el("div", "runs-stage-reason", reason));
+        card.addEventListener("click", () => runs.openRun(stage.id));
         grid.append(card);
       }
       stagesSec.append(grid);
+      for (const notice of review.notices ?? []) {
+        stagesSec.append(el("div", "run-notice", notice));
+      }
+      for (const problem of review.problems ?? []) {
+        stagesSec.append(
+          el("div", "run-notice", `A reviewer's findings could not be read: ${problem}`),
+        );
+      }
       sections.push(stagesSec);
     }
 
@@ -1017,7 +1027,7 @@ export function reviewsView({
     const findSec = el("section", "runs-detail-section");
     findSec.append(el("div", "hub-subhead", `Findings (${findings.length})`));
     if (findings.length === 0) {
-      findSec.append(el("p", "empty", "No issues raised by reviewers."));
+      findSec.append(el("p", "empty", outcome.emptyMessage || "No issues raised by reviewers."));
     } else {
       const list = el("div", "runs-findings-list");
       for (const f of findings) {

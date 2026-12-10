@@ -752,7 +752,7 @@ impl Prompt {
         let text = without_team_memory(&self.text);
         let text = match (given, text.strip_prefix(INTRO)) {
             (TeamMemory::On, Some(rest)) => format!("{INTRO}{TEAM_MEMORY}{rest}"),
-            (TeamMemory::On, None) | (TeamMemory::Off, _) => text,
+            (TeamMemory::On, None) | (TeamMemory::Auto | TeamMemory::Off, _) => text,
         };
         Self {
             text,

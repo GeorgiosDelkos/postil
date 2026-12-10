@@ -305,7 +305,7 @@ export function reviewOf(id, views) {
       .map((entry) => `${view.id}: ${entry.problem}`),
   );
   const notices = [...new Set(chain.map((view) => view.memoryNotice).filter(Boolean))];
-  return { stages: chain, reviewers, findings, problems, notices };
+  return { stages: chain, reviewers, findings, problems, notices, stopped };
 }
 
 // What `reviewOf` reads of a stage's log: its findings entries, and whether the log itself
@@ -333,6 +333,105 @@ export function runFailure(run) {
   return run.entries.findLast((entry) => entry.kind === "failed")?.error ?? null;
 }
 
+// A short human-readable explanation when a reviewer stage did not finish cleanly, or null.
+export function stageReason(stage) {
+  if (!stage || isLive(stage)) return null;
+  if (stage.status === "failed") return runFailure(stage) ?? "The agent failed before finishing.";
+  if (stage.status === "unfinished") return statusLine(stage).text;
+  if (stage.status !== "ended") return null;
+  const reason = stage.entries?.findLast((entry) => entry.kind === "ended")?.reason;
+  if (reason === "end_turn") return null;
+  if (reason === "cancelled") {
+    const entries = stage.entries ?? [];
+    if (entries.some((entry) => entry.kind === "cancelRequested")) return "Stopped by you.";
+    const perms = new Map();
+    for (const entry of entries) {
+      if (entry.kind === "permission") perms.set(entry.request, entry);
+    }
+    const rejected = entries.findLast((entry) => {
+      if (entry.kind !== "answer" || !entry.option) return false;
+      const perm = perms.get(entry.request);
+      if (!perm) return false;
+      const picked = perm.options?.find((opt) => opt.id === entry.option);
+      return (
+        picked?.kind === "reject_once" ||
+        picked?.kind === "reject_always" ||
+        /reject/i.test(entry.option)
+      );
+    });
+    if (rejected) {
+      const perm = perms.get(rejected.request);
+      const what = perm?.title ? `permission for ${perm.title}` : "a tool permission";
+      return `Stopped after rejecting ${what}.`;
+    }
+    return "Stopped before finishing.";
+  }
+  return statusLine(stage).text;
+}
+
+// Overall state of a peer review: distinguishes live, failed, stopped, unreadable, findings,
+// and clean runs so a stopped or failed review is never mislabeled as Clean.
+export function reviewOutcome(review) {
+  const stages = review?.stages ?? [];
+  const live = stages.some((stage) => isLive(stage));
+  const failed = stages.some((stage) => stage.status === "failed");
+  const stopped =
+    Boolean(review?.stopped) ||
+    stages.some(
+      (stage) =>
+        (!isLive(stage) && stage.status !== "ended") ||
+        stage.entries?.some((entry) => entry.kind === "ended" && entry.reason !== "end_turn"),
+    );
+  const found = review?.findings?.length ?? 0;
+  const hasProblems = Boolean(review?.problems?.length);
+  if (live) {
+    return {
+      icon: "working",
+      tone: "busy",
+      label: "Reviewing…",
+      emptyMessage: "Review in progress…",
+    };
+  }
+  if (failed) {
+    return {
+      icon: "failed",
+      tone: "failed",
+      label: found > 0 ? `${found} ${found === 1 ? "finding" : "findings"} · Failed` : "Failed",
+      emptyMessage: "Review failed before finishing. Click a reviewer to inspect its log.",
+    };
+  }
+  if (stopped) {
+    return {
+      icon: "stopped",
+      tone: "attention",
+      label: found > 0 ? `${found} ${found === 1 ? "finding" : "findings"} · Stopped` : "Stopped",
+      emptyMessage: "Review stopped before finishing. Click a reviewer to inspect its log.",
+    };
+  }
+  if (found > 0) {
+    return {
+      icon: "needs",
+      tone: "attention",
+      label: found === 1 ? "1 finding" : `${found} findings`,
+      emptyMessage: "",
+    };
+  }
+  if (hasProblems) {
+    return {
+      icon: "needs",
+      tone: "attention",
+      label: "Unreadable",
+      emptyMessage: "A reviewer's findings could not be read. Click a reviewer to inspect its log.",
+    };
+  }
+  return {
+    icon: "resolved",
+    tone: "done",
+    label: "Clean",
+    emptyMessage: "No issues raised by reviewers.",
+  };
+}
+
 // What the run and note dialogs show of a review (`reviewOf`), as plain data to compare:
 // each stage's status and each finding with its verdict's word. A stage's entries are left
 // out, and so is the judge's line (the verdict's text), which grows with every token while
@@ -347,6 +446,7 @@ export function reviewKey(review) {
       stage.review.reviewer,
       stage.status,
       statusLine(stage),
+      stageReason(stage),
     ]),
     review.findings.map(({ id, note, text, fix, path, line, memory, verdict }) => [
       id,
@@ -615,10 +715,12 @@ function reviewFact(review) {
   const live = review.stages.some((stage) => isLive(stage));
   const found = review.findings.length;
   if (found === 0) {
-    return {
-      label: live ? "Review under way" : "Review · nothing found",
-      tone: live ? "busy" : "done",
-    };
+    const outcome = reviewOutcome(review);
+    if (live) return { label: "Review under way", tone: "busy" };
+    if (outcome.tone === "failed") return { label: "Review · failed", tone: "failed" };
+    if (outcome.label === "Stopped") return { label: "Review · stopped", tone: "attention" };
+    if (outcome.label === "Unreadable") return { label: "Review · unreadable", tone: "attention" };
+    return { label: "Review · nothing found", tone: "done" };
   }
   const words = (word) => review.findings.filter((finding) => finding.verdict.word === word).length;
   const accepted = words("accepted");

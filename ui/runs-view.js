@@ -68,7 +68,9 @@ import {
   pipelineSummary,
   reviewKey,
   reviewOf,
+  reviewOutcome,
   runSummary,
+  stageReason,
   threadKey,
   threadOf,
 } from "./status.js";
@@ -1527,17 +1529,51 @@ export function runsView({
     return tabs;
   }
 
-  // The thread's review: its findings, each opening its detail.
+  // The thread's review: clickable reviewer stages (with stop/failure reasons) and findings.
   function reviewList(root, review) {
     const sec = el("section", "runs-detail-section");
+    const outcome = reviewOutcome(review);
     sec.append(
-      el(
-        "div",
-        "hub-subhead",
-        `Reviewers: ${review.stages?.length ?? 0} · Findings: ${review.findings?.length ?? 0}`,
-      ),
+      el("div", "hub-subhead", `Reviewers (${review.stages?.length ?? 0}) · ${outcome.label}`),
     );
-    if (!review.findings?.length) return sec;
+    if (review.stages?.length) {
+      const grid = el("div", "runs-stage-grid");
+      for (const stage of review.stages) {
+        const judges = review.reviewers > 1 && stage.review?.reviewer === review.reviewers;
+        const card = el("button", "runs-stage-card");
+        card.type = "button";
+        card.title = `Inspect ${stage.id} (${stage.agent || "Reviewer"}) log`;
+        const top = el("div", "runs-stage-card-top");
+        top.append(statusIcon(iconKind(stage)), el("span", "run-id", stage.id));
+        const logo = agentLogoIcon(stage.agent);
+        if (logo) top.append(logo);
+        top.append(
+          el(
+            "span",
+            "runs-stage-label",
+            `${stage.agent || "Reviewer"} · ${judges ? "judges and fixes" : "proposes"}`,
+          ),
+          el("span", `run-entry-status tone-${statusLine(stage).tone}`, statusWord(stage)),
+          el("span", "run-chevron", "›"),
+        );
+        card.append(top);
+        const reason = stageReason(stage);
+        if (reason) card.append(el("div", "runs-stage-reason", reason));
+        card.addEventListener("click", () => runs.openRun(stage.id));
+        grid.append(card);
+      }
+      sec.append(grid);
+    }
+    for (const notice of review.notices ?? []) {
+      sec.append(el("div", "run-notice", notice));
+    }
+    for (const problem of review.problems ?? []) {
+      sec.append(el("div", "run-notice", `A reviewer's findings could not be read: ${problem}`));
+    }
+    if (!review.findings?.length) {
+      if (outcome.emptyMessage) sec.append(el("p", "empty", outcome.emptyMessage));
+      return sec;
+    }
     const list = el("div", "runs-findings-list");
     for (const f of review.findings) {
       const btn = el("button", "runs-finding-btn");

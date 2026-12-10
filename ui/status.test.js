@@ -20,6 +20,8 @@ import {
   replyText,
   reviewKey,
   reviewOf,
+  reviewOutcome,
+  stageReason,
   latestOfThreads,
   runOf,
   threadKey,
@@ -779,4 +781,74 @@ test("a pipeline's summary has a segment per stage and names the stage under way
   assert.equal(bare("awaitingGate").progress, null);
   assert.equal(bare("failed").progress, 1);
   assert.equal(bare("completed").progress, 1);
+});
+
+test("stageReason and reviewOutcome explain stopped and failed reviews instead of calling them Clean", () => {
+  const rejected = {
+    id: "R5",
+    agent: "Grok",
+    status: "ended",
+    review: { of: "R2", reviewer: 1, reviewers: 1 },
+    entries: [
+      {
+        kind: "permission",
+        request: 0,
+        title: "hippius-mem__recall",
+        options: [{ id: "reject-once", kind: "reject_once" }],
+      },
+      { kind: "answer", request: 0, option: "reject-once" },
+      ended("cancelled"),
+    ],
+  };
+  assert.equal(
+    stageReason(rejected),
+    "Stopped after rejecting permission for hippius-mem__recall.",
+  );
+
+  const stoppedReview = reviewOf("R2", [rejected]);
+  assert.equal(stoppedReview.stopped, true);
+  assert.equal(reviewOutcome(stoppedReview).label, "Stopped");
+  assert.equal(reviewOutcome(stoppedReview).tone, "attention");
+  assert.deepEqual(runSummary(run("R2", "ended", [ended("end_turn")]), stoppedReview).facts, [
+    { label: "Review · stopped", tone: "attention" },
+  ]);
+
+  const byUser = {
+    id: "R6",
+    agent: "Grok",
+    status: "ended",
+    review: { of: "R2", reviewer: 1, reviewers: 1 },
+    entries: [
+      {
+        kind: "permission",
+        request: 0,
+        title: "bash",
+        options: [{ id: "reject-once", kind: "reject_once" }],
+      },
+      { kind: "answer", request: 0, option: "reject-once" },
+      { kind: "cancelRequested" },
+      ended("cancelled"),
+    ],
+  };
+  assert.equal(stageReason(byUser), "Stopped by you.");
+
+  const failedStage = {
+    id: "R7",
+    agent: "Grok",
+    status: "failed",
+    review: { of: "R2", reviewer: 1, reviewers: 1 },
+    entries: [{ kind: "failed", error: "grok exited with status 1" }],
+  };
+  assert.equal(stageReason(failedStage), "grok exited with status 1");
+  assert.equal(reviewOutcome(reviewOf("R2", [failedStage])).label, "Failed");
+
+  const cleanStage = {
+    id: "R8",
+    agent: "Grok",
+    status: "ended",
+    review: { of: "R2", reviewer: 1, reviewers: 1 },
+    entries: [ended("end_turn")],
+  };
+  assert.equal(stageReason(cleanStage), null);
+  assert.equal(reviewOutcome(reviewOf("R2", [cleanStage])).label, "Clean");
 });

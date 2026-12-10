@@ -15,7 +15,7 @@ use crate::error::{Error, error_chain};
 use crate::hub::HubItem;
 use crate::lane::{self, WorkKind};
 use crate::run::pipeline::StartPipelineRequest;
-use crate::settings::{Settings, TeamMemory};
+use crate::settings::Settings;
 use crate::sync::lock;
 
 /// The room left for Autopilot's launches over one batch of events or queued plans: each
@@ -416,7 +416,7 @@ impl Site {
         let request = build_autopilot_request(
             item,
             plan,
-            settings.team_memory() == TeamMemory::On,
+            settings.team_memory().resolve(self.memory.is_ready()),
             ci_excerpt.as_deref(),
         );
         match runner.start_pipeline(request, settings) {

@@ -1065,9 +1065,9 @@ impl Site {
                     })
             }),
             Arc::new(move || {
-                weak_mem
-                    .upgrade()
-                    .is_some_and(|site| triages_with_memory(&site.current_settings()))
+                weak_mem.upgrade().is_some_and(|site| {
+                    triages_with_memory(&site.current_settings(), site.memory.is_ready())
+                })
             }),
             Arc::new(move || {
                 weak_tick
@@ -1359,7 +1359,7 @@ impl Site {
         }
         // Switch `Memory` and close retired projects strictly outside both locks.
         self.memory.open_project(&repo_arc);
-        if team_memory == TeamMemory::On {
+        if team_memory.enabled() {
             drop(self.memory.state());
         }
         for retired in to_close {
@@ -2268,8 +2268,10 @@ impl Site {
             },
             "/api/hub/sync" => match *method {
                 Method::POST => {
-                    self.hub
-                        .sync_all(triages_with_memory(&self.current_settings()));
+                    self.hub.sync_all(triages_with_memory(
+                        &self.current_settings(),
+                        self.memory.is_ready(),
+                    ));
                     reply(
                         StatusCode::OK,
                         "application/json",
@@ -2331,7 +2333,8 @@ impl Site {
                     .as_deref()
                     .filter(|p| !p.trim().is_empty())
                     .ok_or_else(|| Error::BadRequest("expected path to monitor".to_owned()))?;
-                let use_memory = triages_with_memory(&self.current_settings());
+                let use_memory =
+                    triages_with_memory(&self.current_settings(), self.memory.is_ready());
                 self.hub.add_repo(Path::new(path), use_memory)?;
             }
             "remove" => {
@@ -2365,7 +2368,7 @@ impl Site {
     fn hub_evaluate(&self, body: &[u8]) -> Result<Vec<u8>> {
         let request: HubEvaluateRequest = parse_body(body, Error::BadRequest)?;
         let settings = self.current_settings();
-        let use_memory = settings.team_memory() == TeamMemory::On;
+        let use_memory = settings.team_memory().resolve(self.memory.is_ready());
         let mut item =
             self.hub
                 .evaluate_item(&request.repo, request.kind, request.number, use_memory)?;
@@ -2375,7 +2378,7 @@ impl Site {
 
     fn hub_create_issue(&self, body: &[u8]) -> Result<Vec<u8>> {
         let request: HubCreateIssueRequest = parse_body(body, Error::BadRequest)?;
-        let use_memory = triages_with_memory(&self.current_settings());
+        let use_memory = triages_with_memory(&self.current_settings(), self.memory.is_ready());
         let mut item = self.hub.create_issue(
             &request.repo,
             &crate::github::NewIssue {
@@ -2502,7 +2505,7 @@ impl Site {
     fn start_lane(&self, body: &[u8]) -> Result<Vec<u8>> {
         let mut request: StartPipelineRequest = parse_body(body, Error::BadRequest)?;
         let settings = self.current_settings();
-        let use_memory = settings.team_memory() == TeamMemory::On;
+        let use_memory = settings.team_memory().resolve(self.memory.is_ready());
         // One read for both, so the item is looked up in the repository whose runner starts it.
         let (repo, runner) = self.repo_and_runner()?;
         self.fill_start_request(&mut request, &repo.root().to_string_lossy(), use_memory);
@@ -3184,14 +3187,17 @@ impl Site {
         let tools = search_path
             .as_deref()
             .map(|path| tools_view(&self.agents, path));
+        let memory_status = self.memory.status();
+        let memory_ready = matches!(memory_status.state, Some(memory::State::Ready { .. }));
+        let resolved_settings = loaded.settings.with_resolved_memory(memory_ready);
         to_json(&SettingsView {
-            settings: &loaded.settings,
+            settings: &resolved_settings,
             problem: loaded.problem,
             revision: loaded.revision,
             file,
             first_run: loaded.first_run,
             agents,
-            memory: MemoryView::from(self.memory.status()),
+            memory: MemoryView::from(memory_status),
             tools,
             font_sizes: [*settings::FONT_SIZES.start(), *settings::FONT_SIZES.end()],
             tab_widths: settings::TAB_WIDTHS,
@@ -3210,7 +3216,7 @@ impl Site {
         // other change. The state is the latest check's, never waited for: a check can take
         // seconds, and the dialog offers the switch only once it is ready.
         if settings.team_memory() == TeamMemory::On
-            && self.current_settings().team_memory() == TeamMemory::Off
+            && self.current_settings().team_memory() != TeamMemory::On
         {
             let state = self.memory.state();
             if let Some(problem) = memory::not_ready(state.as_ref()) {
@@ -3677,9 +3683,9 @@ fn pr_drafts_file(repo: &Repo, number: u64) -> PathBuf {
 }
 
 /// Whether the Hub's triage reads team memory: when the settings triage on their own and team
-/// memory is on.
-fn triages_with_memory(settings: &Settings) -> bool {
-    settings.lanes().auto_triage && settings.team_memory() == TeamMemory::On
+/// memory is on (or auto while `hippius-mem` is ready).
+fn triages_with_memory(settings: &Settings, memory_ready: bool) -> bool {
+    settings.lanes().auto_triage && settings.team_memory().resolve(memory_ready)
 }
 
 fn parse_pr_number_query(query: &str) -> Result<u64> {

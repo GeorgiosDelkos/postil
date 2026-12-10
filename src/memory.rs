@@ -899,6 +899,9 @@ impl Memory {
         let path = match self.checked_state() {
             Some(State::Ready { path }) => path,
             other => {
+                if wanted == TeamMemory::Auto {
+                    return RunMemory::None { notice: None };
+                }
                 let why = not_ready(other.as_ref()).expect("a state that is not Ready says why");
                 return self.not_given(&why);
             }

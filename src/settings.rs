@@ -71,8 +71,30 @@ pub(crate) enum Theme {
 /// Whether agents get team memory: the `agentMemory` switch, as runs take it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TeamMemory {
+    /// Explicitly disabled in Settings: never attach `hippius-mem` or recall.
     Off,
+    /// Not explicitly configured (`None` in `settings.json`): attach `hippius-mem`
+    /// automatically whenever it is installed and ready, staying quiet when absent.
+    Auto,
+    /// Explicitly enabled in Settings: attach `hippius-mem` if ready, and surface a notice if
+    /// missing or broken.
     On,
+}
+
+impl TeamMemory {
+    /// Whether this setting attaches `hippius-mem` whenever it is ready (`On` or `Auto`).
+    pub(crate) fn enabled(self) -> bool {
+        matches!(self, Self::On | Self::Auto)
+    }
+
+    /// Resolves `Auto` against whether `hippius-mem` is currently ready.
+    pub(crate) fn resolve(self, memory_ready: bool) -> bool {
+        match self {
+            Self::On => true,
+            Self::Auto => memory_ready,
+            Self::Off => false,
+        }
+    }
 }
 
 /// Capability tier of an `(Agent, Model)` pair for lane orchestration.
@@ -213,9 +235,10 @@ pub(crate) struct RawSettings {
     /// The agents that review the agent's work, in order, each with its model.
     reviewers: Vec<AgentSlot>,
 
-    /// Whether agents get team memory (hippius-mem). Off by default: it is turned on only
-    /// once hippius-mem is ready (`site.rs`, `save_settings`), which a file does not know.
-    agent_memory: bool,
+    /// Whether agents get team memory (hippius-mem). `None` (missing or `null` in the file)
+    /// enables team memory automatically whenever `hippius-mem` is installed and ready;
+    /// `Some(false)` explicitly opts out, and `Some(true)` keeps it on.
+    agent_memory: Option<bool>,
 
     /// Model capability tiers (Fast, Standard, Frontier) used by execution lanes.
     model_tiers: ModelTiers,
@@ -251,11 +274,19 @@ impl Settings {
     }
 
     pub(crate) fn team_memory(&self) -> TeamMemory {
-        if self.0.agent_memory {
-            TeamMemory::On
-        } else {
-            TeamMemory::Off
+        match self.0.agent_memory {
+            Some(true) => TeamMemory::On,
+            None => TeamMemory::Auto,
+            Some(false) => TeamMemory::Off,
         }
+    }
+
+    /// Resolves an unset (`None`) `agent_memory` into a concrete boolean for the page's
+    /// settings view so the UI toggle reflects whether `hippius-mem` is currently active.
+    pub(crate) fn with_resolved_memory(&self, memory_ready: bool) -> Self {
+        let mut resolved = self.clone();
+        resolved.0.agent_memory = Some(self.team_memory().resolve(memory_ready));
+        resolved
     }
 
     pub(crate) fn custom_agents(&self) -> &[CustomAgent] {
@@ -609,7 +640,7 @@ impl Default for RawSettings {
             agent: None,
             analyzer: None,
             reviewers: Vec::new(),
-            agent_memory: false,
+            agent_memory: None,
             model_tiers: ModelTiers::default(),
             lanes: LaneSettings::default(),
             autopilot: AutopilotSettings::default(),
