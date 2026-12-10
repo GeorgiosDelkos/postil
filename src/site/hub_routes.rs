@@ -498,27 +498,31 @@ impl Site {
         // concurrent project switch can never fall through to an out-of-band file mutation.
         let repo = Repo::open(Path::new(repo_path))?;
         let root = repo.root();
-        let live_runner = {
-            let _open_guard = lock(&self.open_lock);
-            let open = self
-                .project
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .as_ref()
-                .filter(|p| p.repo.root() == root)
-                .map(|p| Arc::clone(&p.runner));
-            open.or_else(|| {
-                lock(&self.background_projects)
-                    .get(root)
-                    .map(|p| Arc::clone(&p.runner))
-            })
-        };
-        match live_runner {
-            Some(runner) => runner.discard_pipeline(&request.pipeline)?,
-            None => crate::run::pipeline::discard_persisted_gate(
+        let open_guard = lock(&self.open_lock);
+        let open = self
+            .project
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|p| p.repo.root() == root)
+            .map(|p| Arc::clone(&p.runner));
+        let live_runner = open.or_else(|| {
+            lock(&self.background_projects)
+                .get(root)
+                .map(|p| Arc::clone(&p.runner))
+        });
+        if let Some(runner) = live_runner {
+            drop(open_guard);
+            runner.discard_pipeline(&request.pipeline)?;
+        } else {
+            // Still under `open_lock`: released first, a runner made for the repository
+            // meanwhile (Autopilot's, a switch to it) would have read the gate as waiting,
+            // and go on counting a pipeline the file no longer holds.
+            crate::run::pipeline::discard_persisted_gate(
                 &repo.pipelines_file(),
                 &request.pipeline,
-            )?,
+            )?;
+            drop(open_guard);
         }
         Ok(to_json(&self.hub_view()))
     }

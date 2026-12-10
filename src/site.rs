@@ -1189,41 +1189,20 @@ impl Site {
         live: LiveRun,
         team_memory: TeamMemory,
     ) -> Result<Arc<Repo>> {
-        // Transfer between `self.project` and `self.background_projects` under one lock pair
-        // (`project.write()` -> `background_projects.lock()`) so a live project is never absent
-        // from both collections during a switch, and check `self.is_closing()` under those locks
-        // so a concurrent `Site::shutdown()` can neither race `bg` nor leave an orphaned runner.
-        let (repo_arc, restored_defs, to_close) = {
-            let mut project = self.project.write().unwrap_or_else(PoisonError::into_inner);
-            if self.is_closing() {
-                return Err(Error::Closing("the window"));
-            }
-            if matches!(live, LiveRun::Refuse)
-                && project.as_ref().is_some_and(|open| open.runner.busy())
-            {
-                return Err(Error::RunInOpenProject);
-            }
-            let mut bg = lock(&self.background_projects);
-            if self.is_closing() {
-                return Err(Error::Closing("the window"));
-            }
-            let mut next = bg
-                .remove(repo.root())
-                .unwrap_or_else(|| self.new_project(repo, None));
-            next.warning = None;
-            let repo_arc = Arc::clone(&next.repo);
-            // An index kept from an earlier time in the window looks at the files again, below;
-            // a project new to the window starts building its index at once.
-            let restored_defs = next.definitions.get().cloned();
-            if restored_defs.is_none() {
-                drop(next.definitions());
-            }
-            let to_close = match project.replace(next) {
-                Some(old) => self.retire(old, live, &mut bg),
-                None => Vec::new(),
-            };
-            (repo_arc, restored_defs, to_close)
-        };
+        // A project the pool does not hold is made before the locks below are taken: its
+        // runner reads the pipelines file under that file's lock, which another window can
+        // hold for up to `files::LOCK_WAIT`, and every request reads `project`. The caller
+        // holds `open_lock`, so until the switch only a shutdown takes the repository out of
+        // the pool, and nothing puts it in.
+        let root = repo.root().to_path_buf();
+        let pooled = lock(&self.background_projects).contains_key(&root);
+        let mut fresh = (!pooled).then(|| self.new_project(repo, None));
+        let switched = self.switch_project(&root, &mut fresh, live);
+        // Made for a switch that was refused: closed with no lock held.
+        if let Some(unused) = fresh {
+            unused.close();
+        }
+        let (repo_arc, restored_defs, to_close) = switched?;
         if let Some(defs) = restored_defs {
             defs.refresh();
         }
@@ -1236,6 +1215,52 @@ impl Site {
             retired.close();
         }
         Ok(repo_arc)
+    }
+
+    /// Makes the project at `root` the open one: the background pool's, or else `fresh`, which
+    /// is taken only then. Returns its repository, the index it kept from an earlier time in
+    /// the window, and the projects for the caller to close once no lock is held.
+    fn switch_project(
+        &self,
+        root: &Path,
+        fresh: &mut Option<Project>,
+        live: LiveRun,
+    ) -> Result<(Arc<Repo>, Option<Definitions>, Vec<Project>)> {
+        // Transfer between `self.project` and `self.background_projects` under one lock pair
+        // (`project.write()` -> `background_projects.lock()`) so a live project is never absent
+        // from both collections during a switch, and check `self.is_closing()` under those locks
+        // so a concurrent `Site::shutdown()` can neither race `bg` nor leave an orphaned runner.
+        let mut project = self.project.write().unwrap_or_else(PoisonError::into_inner);
+        if self.is_closing() {
+            return Err(Error::Closing("the window"));
+        }
+        if matches!(live, LiveRun::Refuse)
+            && project.as_ref().is_some_and(|open| open.runner.busy())
+        {
+            return Err(Error::RunInOpenProject);
+        }
+        let mut bg = lock(&self.background_projects);
+        if self.is_closing() {
+            return Err(Error::Closing("the window"));
+        }
+        // Neither only once a shutdown drained the pool, which the check above answered.
+        let mut next = bg
+            .remove(root)
+            .or_else(|| fresh.take())
+            .ok_or(Error::Closing("the window"))?;
+        next.warning = None;
+        let repo_arc = Arc::clone(&next.repo);
+        // An index kept from an earlier time in the window looks at the files again, in the
+        // caller; a project new to the window starts building its index at once.
+        let restored_defs = next.definitions.get().cloned();
+        if restored_defs.is_none() {
+            drop(next.definitions());
+        }
+        let to_close = match project.replace(next) {
+            Some(old) => self.retire(old, live, &mut bg),
+            None => Vec::new(),
+        };
+        Ok((repo_arc, restored_defs, to_close))
     }
 
     /// What becomes of `old`, the project the window just left, as `live` says: returned to be
