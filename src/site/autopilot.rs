@@ -346,7 +346,9 @@ impl Site {
     }
 
     /// Launches `plan` on `item` when `room` and the quota allow, counting it in `room`, and
-    /// records what came of it; returns whether anything was recorded. A pipeline for `item`
+    /// records what came of it; returns whether anything was recorded: not for a plan that
+    /// waits on as it did (the same deferral again), which each retry of the queue would
+    /// otherwise tell the page of as a change. A pipeline for `item`
     /// already under way is not looked for here: its repository has one active, and so waits
     /// for room; one started since is refused by [`crate::run::Runner::start_pipeline`]
     /// ([`Error::PipelineActive`]).
@@ -369,41 +371,37 @@ impl Site {
                     detail,
                     pipeline_id,
                 },
-            );
+            )
         };
         if let Some(why) = self.autopilot.out_of_tries(item, plan.rule) {
-            record_outcome(AutopilotOutcome::SkippedDuplicate, why, None);
-            return true;
+            return record_outcome(AutopilotOutcome::SkippedDuplicate, why, None);
         }
         let repo_root = std::fs::canonicalize(&item.repo_path)
             .unwrap_or_else(|_| PathBuf::from(&item.repo_path));
         let defer = |detail: String| {
             self.autopilot.enqueue_pending(item.clone(), plan.clone());
-            record_outcome(AutopilotOutcome::DeferredConcurrency, detail, None);
+            record_outcome(AutopilotOutcome::DeferredConcurrency, detail, None)
         };
         if room.active_repos.contains(&repo_root) || room.active >= room.max {
-            defer(format!(
+            return defer(format!(
                 "Deferred: {}/{} active pipelines (max 1 per repo)",
                 room.active, room.max
             ));
-            return true;
         }
         if let Some((outcome, detail)) = self.autopilot_quota_block(item, plan, settings) {
             if outcome == AutopilotOutcome::DeferredQuota {
                 self.autopilot.enqueue_pending(item.clone(), plan.clone());
             }
-            record_outcome(outcome, detail, None);
-            return true;
+            return record_outcome(outcome, detail, None);
         }
         let runner = match self.runner_for_repo(Path::new(&item.repo_path)) {
             Ok(runner) => runner,
             Err(err) => {
-                record_outcome(
+                return record_outcome(
                     AutopilotOutcome::Failed,
                     format!("Could not open repo runner: {}", error_chain(&err)),
                     None,
                 );
-                return true;
             }
         };
         // Fetched before the lock, when the event came (`process_autopilot_events`); a launch
@@ -432,7 +430,7 @@ impl Site {
                         plan.lane.label()
                     ),
                     Some(pipeline.id),
-                );
+                )
             }
             // Started meanwhile, here or in another window: made, so nothing to launch.
             Err(Error::PipelineActive(why)) => record_outcome(
@@ -445,15 +443,12 @@ impl Site {
                 "Deferred: another Postil window was checking this repository's pipelines"
                     .to_owned(),
             ),
-            Err(err) => {
-                record_outcome(
-                    AutopilotOutcome::Failed,
-                    format!("Pipeline start failed: {}", error_chain(&err)),
-                    None,
-                );
-            }
+            Err(err) => record_outcome(
+                AutopilotOutcome::Failed,
+                format!("Pipeline start failed: {}", error_chain(&err)),
+                None,
+            ),
         }
-        true
     }
 }
 

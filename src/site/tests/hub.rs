@@ -1905,3 +1905,54 @@ fn a_hub_change_nudges_the_hub_s_signal_and_not_the_runs() {
     assert_eq!(hubs.load(Ordering::SeqCst), 2);
     assert_eq!(runs.load(Ordering::SeqCst), 0, "no run changed");
 }
+
+/// A plan that waits is retried on every tick of the scheduler ([`crate::hub::PENDING_RETRY`]):
+/// a retry that leaves it waiting as it did records nothing, and so tells the page of no
+/// change of the Hub's, which it would read whole again each time.
+#[test]
+fn a_retry_that_leaves_a_plan_waiting_as_it_did_does_not_nudge_the_hub() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let repo_a = TempRepo::new("autopilot-quiet-retry-open");
+    repo_a.write("a.txt", "open repo\n");
+    let repo_b = TempRepo::new("autopilot-quiet-retry-bg");
+    repo_b.write("b.txt", "background repo\n");
+    repo_b.commit();
+    let hubs = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&hubs);
+    let hub_changed: Notify = Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+    });
+    let signals = Signals {
+        run: Arc::new(|| {}),
+        hub: hub_changed,
+    };
+    let site = agent_site(&repo_a, "writes", signals);
+    enable_autopilot(&site, &[]);
+
+    // The launch cannot have this process's owner lock on repository B, so the plan waits.
+    let owners = repo_b.root.join(".git/postil/owners");
+    std::fs::create_dir_all(&owners).unwrap();
+    let blocker =
+        std::fs::File::create(owners.join(format!("{}.lock", std::process::id()))).unwrap();
+    blocker.try_lock().unwrap();
+    let bg_path = repo_b.root.to_string_lossy().into_owned();
+    let item = sample_auto_issue(&bg_path, 301, "Fix typo in tooltip");
+    site.hub.seed_snapshot(&bg_path, vec![item.clone()]);
+    let before = hubs.load(Ordering::SeqCst);
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-301", &item)],
+        std::slice::from_ref(&item),
+    );
+    let deferred = hubs.load(Ordering::SeqCst);
+    assert!(deferred > before, "the deferral is news");
+
+    for _ in 0..2 {
+        assert!(site.drain_pending_autopilot(), "still waits");
+    }
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pendingCount"], 1, "{view}");
+    assert_eq!(view["entries"].as_array().unwrap().len(), 1, "{view}");
+    assert_eq!(hubs.load(Ordering::SeqCst), deferred, "nothing changed");
+    drop(blocker);
+}

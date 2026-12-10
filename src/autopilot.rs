@@ -353,14 +353,14 @@ impl AutopilotManager {
     /// A deferral that repeats the latest entry for the same item, revision and rule is not
     /// recorded again: a plan retried on every scheduler tick would otherwise fill the capped
     /// history with copies and evict the `Launched` entries [`Self::has_launched_revision`]
-    /// reads.
-    pub(crate) fn record(&self, item: &HubItem, rec: AutopilotRecord) {
+    /// reads. Returns whether an entry was recorded: the history a page shows changed.
+    pub(crate) fn record(&self, item: &HubItem, rec: AutopilotRecord) -> bool {
         let now = now_secs();
         // The same deferral again records nothing (`repeats`).
         let newer_file = {
             let state = lock(&self.state);
             if repeats(&state, item, &rec) {
-                return;
+                return false;
             }
             state.newer_file
         };
@@ -376,7 +376,7 @@ impl AutopilotManager {
         });
         let mut state = lock(&self.state);
         if repeats(&state, item, &rec) {
-            return;
+            return false;
         }
         let seq = ENTRY_SEQ.fetch_add(1, Ordering::Relaxed);
         let entry = AutopilotEntry {
@@ -397,21 +397,21 @@ impl AutopilotManager {
         state.entries.insert(0, entry);
         cap_history(&mut state.entries);
         if state.newer_file {
-            return;
+            return true;
         }
         let Some((file, held, (on_disk, newer))) = disk else {
-            return;
+            return true;
         };
         if newer {
             state.newer_file = true;
-            return;
+            return true;
         }
         merge_entries(&mut state.entries, on_disk);
         // Without the file's lock another process may be writing it, and a write from here
         // could put back what it had before: the entry is kept here, and written with the
         // next one that gets the lock.
         let Ok(held) = held else {
-            return;
+            return true;
         };
         let stored = HistoryFile {
             version: HISTORY_VERSION,
@@ -425,6 +425,7 @@ impl AutopilotManager {
             lock(&self.state).seen = crate::repo::FileStamp::at(file);
         }
         drop(held);
+        true
     }
 
     /// Reads in the entries another process wrote to the history file since this one last
