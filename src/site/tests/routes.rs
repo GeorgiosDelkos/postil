@@ -127,6 +127,11 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
         &[Method::POST],
         "POST {\"number\": ..., \"verdict\": ..., ...}",
     ),
+    (
+        "/api/pr/ready",
+        &[Method::POST],
+        "POST {\"target\": \"<pr-url-or-number>\", \"repo\"?: \"...\"}",
+    ),
     ("/api/pr/diff", &[Method::GET], "GET ?number=<n>"),
     (
         "/api/pr/checks",

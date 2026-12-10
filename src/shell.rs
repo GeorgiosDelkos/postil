@@ -877,10 +877,6 @@ impl fmt::Debug for Page<'_> {
     }
 }
 
-/// Asks the page to carry out the menu command `id` (`window.postil.menu` in ui/app.js), so
-/// its guards apply, such as a draft note stopping Quit; the page posts `quit` itself when
-/// nothing stops it.
-///
 /// Whether the page's answer to a command (`done`: it ran to the end), or the wait for one
 /// running out (`done` false), quits the app. The first of the two to come decides and marks
 /// `decided`; the other decides nothing. Only a command left undone that quits when unanswered
@@ -889,6 +885,10 @@ fn decides_to_quit(decided: &AtomicBool, done: bool, unanswered: Unanswered) -> 
     !decided.swap(true, Ordering::AcqRel) && !done && matches!(unanswered, Unanswered::Quit)
 }
 
+/// Asks the page to carry out the menu command `id` (`window.postil.menu` in ui/app.js), so
+/// its guards apply, such as a draft note stopping Quit; the page posts `quit` itself when
+/// nothing stops it.
+///
 /// The script ends in `true`, which WebKit hands back only when it ran to the end. An
 /// exception, a page whose app.js did not load (no `window.postil`), or a web content process
 /// that is gone hands back an empty string instead, and `unanswered` decides. Before the

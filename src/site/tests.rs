@@ -29,7 +29,13 @@ use std::process::Command;
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use wry::http::header::CONTENT_TYPE;
+
+// What the areas read that `site.rs` itself does not name, and so does not hand them
+// through `use super::*`.
+use super::http::{PAGE, status_of};
 use super::*;
+use crate::lane::WorkKind;
 use crate::run::Notify;
 use crate::testing::{make_fifo, read_fifo, skip_as_root};
 

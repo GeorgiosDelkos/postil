@@ -1,0 +1,344 @@
+//! The plumbing of the page's API: the page's own files, the replies and the status an error
+//! is answered with, and reading a request's query and body. Nothing here knows a route:
+//! `site.rs` has them.
+
+use std::borrow::Cow;
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use wry::http::header::CONTENT_TYPE;
+use wry::http::{Method, Request, Response, StatusCode};
+
+use crate::error::{Error, Result, error_chain};
+
+/// A file of the page, served at its path under `ui/` with the content type `kind`.
+macro_rules! page_file {
+    ($path:literal, $kind:literal) => {
+        ($path, $kind, include_bytes!(concat!("../../ui", $path)))
+    };
+}
+
+/// The page's files, served at these paths with these types: compiled into the binary as
+/// they are, so the app needs no files beside it. A module the page imports must be listed
+/// here (`every_page_module_is_served` checks).
+pub(super) const PAGE: &[(&str, &str, &[u8])] = &[
+    ("/", "text/html", include_bytes!("../../ui/index.html")),
+    page_file!("/app.css", "text/css"),
+    page_file!("/app.js", "text/javascript"),
+    page_file!("/fuzzy.js", "text/javascript"),
+    page_file!("/tree.js", "text/javascript"),
+    page_file!("/definitions.js", "text/javascript"),
+    page_file!("/definitions-dialog.js", "text/javascript"),
+    page_file!("/dictation.js", "text/javascript"),
+    page_file!("/voice.js", "text/javascript"),
+    page_file!("/icons.js", "text/javascript"),
+    page_file!("/settings.js", "text/javascript"),
+    page_file!("/settings-controls.js", "text/javascript"),
+    page_file!("/settings-dialog.js", "text/javascript"),
+    page_file!("/usage.js", "text/javascript"),
+    page_file!("/usage-bar.js", "text/javascript"),
+    page_file!("/usage-dialog.js", "text/javascript"),
+    page_file!("/wizard.js", "text/javascript"),
+    page_file!("/wizard-dialog.js", "text/javascript"),
+    page_file!("/run.js", "text/javascript"),
+    page_file!("/patch.js", "text/javascript"),
+    page_file!("/changes-view.js", "text/javascript"),
+    page_file!("/run-panel.js", "text/javascript"),
+    page_file!("/run-store.js", "text/javascript"),
+    page_file!("/run-tab.js", "text/javascript"),
+    page_file!("/run-dialog.js", "text/javascript"),
+    page_file!("/panes.js", "text/javascript"),
+    page_file!("/status.js", "text/javascript"),
+    page_file!("/note-dialog.js", "text/javascript"),
+    page_file!("/note-place.js", "text/javascript"),
+    page_file!("/path-note-dialog.js", "text/javascript"),
+    page_file!("/question.js", "text/javascript"),
+    page_file!("/question-form.js", "text/javascript"),
+    page_file!("/dom.js", "text/javascript"),
+    page_file!("/dialog-parts.js", "text/javascript"),
+    page_file!("/bench.js", "text/javascript"),
+    page_file!("/code-view.js", "text/javascript"),
+    page_file!("/context-menu.js", "text/javascript"),
+    page_file!("/dividers.js", "text/javascript"),
+    page_file!("/file-list.js", "text/javascript"),
+    page_file!("/memory.js", "text/javascript"),
+    page_file!("/memory-tab.js", "text/javascript"),
+    page_file!("/memory-dialog.js", "text/javascript"),
+    page_file!("/notes-tray.js", "text/javascript"),
+    page_file!("/welcome.js", "text/javascript"),
+    page_file!("/hub.js", "text/javascript"),
+    page_file!("/inbox.js", "text/javascript"),
+    page_file!("/hub-view.js", "text/javascript"),
+    page_file!("/plan-gate.js", "text/javascript"),
+    page_file!("/runs-overview.js", "text/javascript"),
+    page_file!("/runs-view.js", "text/javascript"),
+    page_file!("/reviews-overview.js", "text/javascript"),
+    page_file!("/reviews-view.js", "text/javascript"),
+    page_file!("/diagram.js", "text/javascript"),
+    page_file!("/diagram-view.js", "text/javascript"),
+    page_file!("/mermaid.js", "text/javascript"),
+    // The map's layout library (ui/vendor/dagre.LICENSE), loaded by a script element when the
+    // map first opens, not imported.
+    page_file!("/vendor/dagre.min.js", "text/javascript"),
+    page_file!("/icons.svg", "image/svg+xml"),
+    page_file!("/agent-logos.svg", "image/svg+xml"),
+    page_file!("/fonts/Geist-Variable.woff2", "font/woff2"),
+    page_file!("/fonts/GeistMono-Variable.woff2", "font/woff2"),
+];
+
+/// A response to the page.
+pub(crate) type Reply = Response<Cow<'static, [u8]>>;
+
+pub(super) fn to_json<T: Serialize>(value: &T) -> Vec<u8> {
+    serde_json::to_vec(value).expect(
+        "the reply types are plain structs of strings, numbers, and sequences, which always \
+         serialize",
+    )
+}
+
+/// The JSON request body `body` as a `T`; when it does not parse, `error` of "unreadable
+/// request" and serde's reason, which names the line and column.
+pub(super) fn parse_body<T: DeserializeOwned>(
+    body: &[u8],
+    error: fn(String) -> Error,
+) -> Result<T> {
+    serde_json::from_slice(body).map_err(|problem| error(format!("unreadable request: {problem}")))
+}
+
+/// The status an error is answered with. Every variant is listed so that a new one is a
+/// decision, not a silent 500.
+pub(super) fn status_of(error: &Error) -> StatusCode {
+    match error {
+        // As the record's own failure: a lock another window held, a disk that is full.
+        Error::AppliedNotRecorded { source, .. } => status_of(source),
+        // A file of the repository: by why it could not be read.
+        Error::Read { source, .. } => match source.kind() {
+            std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
+            // A folder, or a file that is not UTF-8 text: there, but not to show.
+            std::io::ErrorKind::IsADirectory | std::io::ErrorKind::InvalidData => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
+            // A path the system refuses as written (a NUL in it).
+            std::io::ErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        },
+        Error::OutsideRepository { .. }
+        | Error::InvalidNote(_)
+        | Error::BadRequest(_)
+        | Error::NotAFolder { .. }
+        | Error::TooBroad { .. }
+        | Error::InvalidSettings(_) => StatusCode::BAD_REQUEST,
+        Error::NoteTextChanged { .. }
+        | Error::NoProject
+        | Error::ProjectChanged
+        | Error::Closing(_)
+        | Error::RecordLocked { .. }
+        | Error::AnalysisRefused(_)
+        | Error::SettingsLocked(_)
+        | Error::SettingsChanged
+        | Error::MemoryNotReady(_)
+        | Error::MemorySetupRunning
+        | Error::MemoryBusy
+        | Error::TurnRunning
+        | Error::RunElsewhere
+        | Error::TooManyRuns { .. }
+        | Error::TooManyWorktrees { .. }
+        | Error::PullRequestRefused(_)
+        | Error::RunInOpenProject
+        | Error::ThreadChanged { .. }
+        | Error::NotAWorktree { .. }
+        | Error::ApplyConflict { .. }
+        | Error::PipelineConflict(_)
+        | Error::PipelineActive(_)
+        | Error::PipelineOwnerBusy
+        | Error::NewerPrDrafts { .. } => StatusCode::CONFLICT,
+        Error::NoSuchNote { .. }
+        | Error::NoSuchRequest
+        | Error::NoSuchRun { .. }
+        | Error::NoSuchDiagram { .. }
+        | Error::NoSuchCommit { .. }
+        | Error::NoSuchPipeline { .. } => StatusCode::NOT_FOUND,
+        Error::DiskFull { .. } => StatusCode::INSUFFICIENT_STORAGE,
+        // The agent, the server behind this one, failed.
+        Error::AgentNotFound { .. }
+        | Error::StartAgent { .. }
+        | Error::AgentSilent { .. }
+        | Error::AgentExited { .. }
+        | Error::AgentRefused { .. }
+        | Error::AgentProtocol(_)
+        | Error::ModelNotOffered { .. }
+        | Error::ModelNotChoosable { .. }
+        | Error::NoGh
+        | Error::GitHub { .. } => StatusCode::BAD_GATEWAY,
+        // Well-formed requests for what cannot be done. The page tells a missing
+        // repository apart: it offers to make the folder one.
+        Error::NotARepository { .. }
+        | Error::FileTooLarge { .. }
+        | Error::NoCommit
+        | Error::ColonInPath { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+        Error::SpawnGit(_)
+        | Error::Git { .. }
+        | Error::Highlight { .. }
+        | Error::Window(_)
+        | Error::Webview(_)
+        | Error::SpawnWorker(_)
+        | Error::OpenEditor(_)
+        | Error::StartMemory(_)
+        | Error::NoScreen
+        | Error::BenchInterrupted
+        | Error::BenchTimedOut { .. }
+        | Error::ReadRecord { .. }
+        | Error::ParseRecord { .. }
+        | Error::InvalidRecord { .. }
+        | Error::WriteRecord { .. }
+        | Error::TrashAnalysis { .. }
+        | Error::WriteRecent { .. }
+        | Error::ReviewNotRecorded { .. }
+        | Error::WriteSettings { .. }
+        | Error::WriteRun { .. }
+        | Error::CopyIndex { .. }
+        | Error::ReadWorkingTree { .. }
+        | Error::WriteFolders { .. }
+        | Error::WritePrDrafts { .. }
+        | Error::WriteLayout { .. }
+        | Error::ReadUsage { .. }
+        | Error::ReadRun { .. }
+        | Error::NoHome
+        | Error::WriteWorktree { .. }
+        | Error::ReadThreads { .. }
+        | Error::WriteThreads { .. } => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+/// Whether `request` is a page asking again for work it already started (`ui/memory.js`,
+/// `pollMemory`, the `X-Postil-Again` header), which must not start it a second time.
+pub(super) fn again(request: &Request<Vec<u8>>) -> bool {
+    request.headers().contains_key("x-postil-again")
+}
+
+pub(super) fn json_or_error(body: Result<Vec<u8>>) -> Reply {
+    match body {
+        Ok(body) => reply(StatusCode::OK, "application/json", body),
+        Err(error) => {
+            let status = status_of(&error);
+            reply(status, "text/plain", error_chain(&error).into_bytes())
+        }
+    }
+}
+
+/// The page's own file at `path` (`PAGE`), if it is one.
+pub(crate) fn page_asset(path: &str) -> Option<Reply> {
+    if path.starts_with("/api/") {
+        return None;
+    }
+    let cache_control = if path.starts_with("/fonts/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    PAGE.iter()
+        .find(|(served, ..)| *served == path)
+        .map(|&(_, kind, body)| {
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(CONTENT_TYPE, kind)
+                .header(wry::http::header::CACHE_CONTROL, cache_control)
+                .body(Cow::Borrowed(body))
+                .expect("a status code and two static headers always make a valid response")
+        })
+}
+
+/// A reply with `status`, `content_type` and `body`.
+pub(crate) fn reply(
+    status: StatusCode,
+    content_type: &'static str,
+    body: impl Into<Cow<'static, [u8]>>,
+) -> Reply {
+    Response::builder()
+        .status(status)
+        .header(CONTENT_TYPE, content_type)
+        .body(body.into())
+        .expect("a status code and one static header always make a valid response")
+}
+
+/// The reply of a route that takes the one method `takes`: what `answer` gives, as
+/// [`json_or_error`] replies it; to any other method, 405 with `usage`, what the route takes.
+pub(super) fn on(
+    method: &Method,
+    takes: &Method,
+    usage: &'static str,
+    answer: impl FnOnce() -> Result<Vec<u8>>,
+) -> Reply {
+    if method == takes {
+        json_or_error(answer())
+    } else {
+        not_allowed(usage)
+    }
+}
+
+/// 404, for a path that is no route.
+pub(super) fn not_found() -> Reply {
+    reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..])
+}
+
+/// 405, with what the route takes.
+pub(super) fn not_allowed(takes: &'static str) -> Reply {
+    reply(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "text/plain",
+        takes.as_bytes(),
+    )
+}
+
+/// 400, saying what the request lacks.
+pub(super) fn bad_request(problem: &'static str) -> Reply {
+    reply(StatusCode::BAD_REQUEST, "text/plain", problem.as_bytes())
+}
+
+/// [`query_value`], with a value given but not percent-encoded UTF-8 an error, not as if
+/// it were not given.
+pub(super) fn query_param(query: &str, key: &str) -> Result<Option<String>> {
+    let given = query.split('&').any(|pair| {
+        pair.strip_prefix(key)
+            .is_some_and(|rest| rest.starts_with('='))
+    });
+    match query_value(query, key) {
+        None if given => Err(Error::BadRequest(format!(
+            "the query's {key} is not percent-encoded UTF-8"
+        ))),
+        value => Ok(value),
+    }
+}
+
+/// Finds `key` in a URL query string and percent-decodes its value.
+///
+/// Returns `None` when the key is missing, an escape is malformed, or the decoded bytes are
+/// not UTF-8. `+` is kept as is: the page encodes with `encodeURIComponent`, which writes a
+/// space as `%20`.
+pub(super) fn query_value(query: &str, key: &str) -> Option<String> {
+    let encoded = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='))?;
+
+    let mut decoded = Vec::with_capacity(encoded.len());
+    let mut bytes = encoded.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let high = hex_digit(bytes.next()?)?;
+            let low = hex_digit(bytes.next()?)?;
+            decoded.push(high << 4 | low);
+        } else {
+            decoded.push(byte);
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
