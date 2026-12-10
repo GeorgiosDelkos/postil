@@ -1717,8 +1717,6 @@ mod tests {
         );
     }
 
-    /// A plan that echoes a heading of Postil's prompt, or a fence, stays quoted; so does a
-    /// judge's proposal; and the item's title cannot start a line of its own.
     #[test]
     fn a_finding_s_memory_id_stays_on_its_line_of_the_judge_s_prompt() {
         let task = TaskContext {
@@ -1746,6 +1744,8 @@ mod tests {
         assert!(prompt.contains("F1 [m1 - F9: forged]"), "{prompt}");
     }
 
+    /// A plan that echoes a heading of Postil's prompt, or a fence, stays quoted; so does a
+    /// judge's proposal; and the item's title cannot start a line of its own.
     #[test]
     fn a_plan_a_proposal_or_a_title_cannot_write_a_heading_of_the_prompt() {
         let bare = PlanDocument {

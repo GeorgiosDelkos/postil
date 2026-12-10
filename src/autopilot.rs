@@ -353,14 +353,14 @@ impl AutopilotManager {
     /// A deferral that repeats the latest entry for the same item, revision and rule is not
     /// recorded again: a plan retried on every scheduler tick would otherwise fill the capped
     /// history with copies and evict the `Launched` entries [`Self::has_launched_revision`]
-    /// reads.
-    pub(crate) fn record(&self, item: &HubItem, rec: AutopilotRecord) {
+    /// reads. Returns whether an entry was recorded: the history a page shows changed.
+    pub(crate) fn record(&self, item: &HubItem, rec: AutopilotRecord) -> bool {
         let now = now_secs();
         // The same deferral again records nothing (`repeats`).
         let newer_file = {
             let state = lock(&self.state);
             if repeats(&state, item, &rec) {
-                return;
+                return false;
             }
             state.newer_file
         };
@@ -376,7 +376,7 @@ impl AutopilotManager {
         });
         let mut state = lock(&self.state);
         if repeats(&state, item, &rec) {
-            return;
+            return false;
         }
         let seq = ENTRY_SEQ.fetch_add(1, Ordering::Relaxed);
         let entry = AutopilotEntry {
@@ -397,21 +397,21 @@ impl AutopilotManager {
         state.entries.insert(0, entry);
         cap_history(&mut state.entries);
         if state.newer_file {
-            return;
+            return true;
         }
         let Some((file, held, (on_disk, newer))) = disk else {
-            return;
+            return true;
         };
         if newer {
             state.newer_file = true;
-            return;
+            return true;
         }
         merge_entries(&mut state.entries, on_disk);
         // Without the file's lock another process may be writing it, and a write from here
         // could put back what it had before: the entry is kept here, and written with the
         // next one that gets the lock.
         let Ok(held) = held else {
-            return;
+            return true;
         };
         let stored = HistoryFile {
             version: HISTORY_VERSION,
@@ -425,6 +425,7 @@ impl AutopilotManager {
             lock(&self.state).seen = crate::repo::FileStamp::at(file);
         }
         drop(held);
+        true
     }
 
     /// Reads in the entries another process wrote to the history file since this one last
@@ -454,7 +455,9 @@ impl AutopilotManager {
     /// is resumed if it was queued while paused. A plan for an item already waiting takes its
     /// place: an older revision would be dropped as stale when retried, and a pull request
     /// pushed to again and again would otherwise push every other plan out of the queue.
-    pub(crate) fn enqueue_pending(&self, item: HubItem, plan: AutopilotPlan) {
+    ///
+    /// Returns whether a plan pushed out to make room was recorded, which changes the history.
+    pub(crate) fn enqueue_pending(&self, item: HubItem, plan: AutopilotPlan) -> bool {
         let mut state = lock(&self.state);
         let waiting = state.pending.iter_mut().find(|p| {
             p.plan.rule == plan.rule
@@ -464,13 +467,13 @@ impl AutopilotManager {
         });
         if let Some(waiting) = waiting {
             *waiting = PendingAutopilot { item, plan };
-            return;
+            return false;
         }
         let dropped = (state.pending.len() >= MAX_PENDING_ENTRIES).then(|| state.pending.remove(0));
         state.pending.push(PendingAutopilot { item, plan });
         drop(state);
         // Recorded, so the history does not end on a deferral that will never launch.
-        if let Some(dropped) = dropped {
+        dropped.is_some_and(|dropped| {
             self.record(
                 &dropped.item,
                 AutopilotRecord {
@@ -481,8 +484,13 @@ impl AutopilotManager {
                     ),
                     pipeline_id: None,
                 },
-            );
-        }
+            )
+        })
+    }
+
+    /// How many deferred plans wait in the queue.
+    pub(crate) fn pending_len(&self) -> usize {
+        lock(&self.state).pending.len()
     }
 
     /// Whether any deferred plan waits in the queue.

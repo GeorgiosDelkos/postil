@@ -26,6 +26,7 @@ use crate::acp::wire::{
     UpdateParams, UsageCost,
 };
 use crate::agents;
+use crate::child;
 use crate::error::{Error, Result};
 use crate::sync::lock;
 
@@ -161,7 +162,7 @@ impl Stopper {
         // Signalled under the lock that [`Process`]'s drop takes before it reaps the process,
         // so the group id cannot have been reused by then.
         if let Some(leader) = *lock(&self.group) {
-            agents::kill_group(leader);
+            child::kill_group(leader);
         }
     }
 }
@@ -587,7 +588,7 @@ struct Process {
     child: Child,
     /// The process group's id while the process is not reaped, for [`Stopper`]; `None` from
     /// the moment the drop starts reaping it. A poisoned lock is taken as it is, because
-    /// nothing panics while it is held: [`Stopper::stop`] calls `agents::kill_group` under
+    /// nothing panics while it is held: [`Stopper::stop`] calls `child::kill_group` under
     /// it, which ignores every failure and has no panic path, and the drop makes one
     /// assignment.
     group: Arc<Mutex<Option<u32>>>,
@@ -889,7 +890,7 @@ impl Drop for Process {
         // This blocks the caller (the runner drops agents after releasing its lock, on the request,
         // start or reader thread) only as long as `/bin/kill` runs and the killed process takes
         // to be reaped: milliseconds, since SIGKILL cannot be caught.
-        agents::kill_group(self.child.id());
+        child::kill_group(self.child.id());
         // Fails when the group's kill already took the agent, or it had exited: both fine.
         drop(self.child.kill());
         drop(self.child.wait());

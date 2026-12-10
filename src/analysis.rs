@@ -1271,6 +1271,17 @@ impl CodeRef {
             }
         )
     }
+
+    /// Whether this was verified and its code is no longer where it is placed.
+    fn is_outdated(&self) -> bool {
+        matches!(
+            self.detail,
+            RefDetail::Verified {
+                placed: VerifiedState::Outdated,
+                ..
+            }
+        )
+    }
 }
 
 /// What is known of a [`CodeRef`]'s code.

@@ -581,3 +581,35 @@ fn opening_a_project_after_shutdown_returns_closing_without_panicking() {
         "shutdown site must not install an orphaned project"
     );
 }
+
+#[test]
+fn opening_a_project_whose_pipelines_file_is_held_does_not_hold_up_requests() {
+    let open = TempRepo::new("open-unheld-a");
+    let site = open.site();
+    let next = TempRepo::new("open-unheld-b");
+    // Another window holds the next project's pipelines file, as it does while it saves: the
+    // runner made for the project waits for it.
+    let pipelines = Repo::open(&next.root).unwrap().pipelines_file();
+    fs::create_dir_all(pipelines.parent().unwrap()).unwrap();
+    fs::write(&pipelines, "{}").unwrap();
+    let held = crate::files::lock(&pipelines.with_extension("lock")).unwrap();
+    std::thread::scope(|scope| {
+        let opening = scope.spawn(|| site.open(Repo::open(&next.root).unwrap(), LiveRun::Stop));
+        // Long enough for the open to reach the held lock. Should it not have, the read below
+        // passes for another reason, and never fails for one.
+        std::thread::sleep(Duration::from_millis(300));
+        let asked = Instant::now();
+        site.repo().unwrap();
+        let waited = asked.elapsed();
+        drop(held);
+        opening.join().unwrap().unwrap();
+        assert!(
+            waited < crate::files::LOCK_WAIT / 2,
+            "a request waited {waited:?} for the open project while another was being made"
+        );
+    });
+    assert_eq!(
+        site.repo().unwrap().root(),
+        Repo::open(&next.root).unwrap().root()
+    );
+}

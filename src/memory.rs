@@ -2225,7 +2225,7 @@ impl Calls {
     /// Kills the running server's group, which the memory thread then reaps.
     fn kill_server(&self) {
         if let Some(pid) = self.server {
-            agents::kill_group(pid);
+            child::kill_group(pid);
         }
     }
 

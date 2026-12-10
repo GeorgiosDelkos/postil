@@ -1387,6 +1387,10 @@ impl RunState {
             .flat_map(|call| call.1)
     }
 
+    /// Each tool call's id, the output it last showed and whether it completed, in the order
+    /// the calls were first reported. A change to a call the log never started is a call too,
+    /// as the page shows it (`ui/run.js`, `foldMore`): an agent that reports an edit that way
+    /// still made it, and a run that may only read is asked for its diffs here.
     fn tool_calls(&self) -> Vec<(&str, &[Output], bool)> {
         let mut calls: Vec<(&str, &[Output], bool)> = Vec::new();
         let mut index_by_id: HashMap<&str, usize> = HashMap::new();
@@ -1406,14 +1410,16 @@ impl RunState {
                 Entry::ToolUpdate {
                     id, status, output, ..
                 } => {
-                    if let Some(&idx) = index_by_id.get(id.as_str()) {
-                        let call = &mut calls[idx];
-                        if let Some(output) = output {
-                            call.1 = output;
-                        }
-                        if let Some(status) = status {
-                            call.2 = *status == ToolCallStatus::Completed;
-                        }
+                    let idx = *index_by_id.entry(id.as_str()).or_insert_with(|| {
+                        calls.push((id, &[], false));
+                        calls.len() - 1
+                    });
+                    let call = &mut calls[idx];
+                    if let Some(output) = output {
+                        call.1 = output;
+                    }
+                    if let Some(status) = status {
+                        call.2 = *status == ToolCallStatus::Completed;
                     }
                 }
                 _ => {}
@@ -2582,6 +2588,35 @@ mod tests {
         );
         drop(run);
         drop(fs::remove_dir_all(dir.parent().unwrap()));
+    }
+
+    /// The page shows such a change as a call of its own, so the run's diffs hold its edit:
+    /// a run that may only read is checked for them.
+    #[test]
+    fn a_change_to_a_call_the_log_never_started_is_a_call_with_its_diffs() {
+        let temp = crate::testing::TempDir::new("run-unstarted-call");
+        let run = create(&runs_in(&temp), "p");
+        let update = |status, after: &str| Entry::ToolUpdate {
+            id: "t1".to_owned(),
+            title: None,
+            tool: Some(ToolKind::Edit),
+            status,
+            places: None,
+            output: Some(vec![Output::Diff {
+                path: "a.rs".to_owned(),
+                old_text: None,
+                new_text: after.to_owned(),
+            }]),
+            command: None,
+            exit: None,
+        };
+        run.record(update(None, "draft"));
+        assert!(!run.state().has_completed_diffs(), "not completed yet");
+        run.record(update(Some(ToolCallStatus::Completed), "done"));
+        let state = run.state();
+        assert!(state.has_completed_diffs());
+        assert_eq!(state.edited_paths(), ["a.rs"]);
+        assert_eq!(state.work().diffs[0].after, "done");
     }
 
     #[test]

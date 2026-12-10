@@ -47,8 +47,8 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use super::{
-    Analysis, CodeRef, CommitId, Diagram, DiagramKind, Planned, RefDetail, Target, VerifiedState,
-    cited_paths, covered, folders_above, has_architecture, load, lock, place_at, prompt, save,
+    Analysis, CodeRef, CommitId, Diagram, DiagramKind, Planned, RefDetail, Target, cited_paths,
+    covered, folders_above, has_architecture, load, lock, place_at, prompt, save,
 };
 use crate::error::Result;
 use crate::repo::{Change, ChangedPath, PathKind, Repo};
@@ -128,16 +128,8 @@ pub(crate) fn check_head(repo: &Repo) -> Result<Verdict> {
             architecture(kind) && touched.contains(path)
         });
     }
-    let broken = architecture_anchors(&analysis).any(|anchor| {
-        touched.contains(anchor.path.as_str())
-            && matches!(
-                anchor.detail,
-                RefDetail::Verified {
-                    placed: VerifiedState::Outdated,
-                    ..
-                }
-            )
-    });
+    let broken = architecture_anchors(&analysis)
+        .any(|anchor| touched.contains(anchor.path.as_str()) && anchor.is_outdated());
     if !broken && added.is_empty() {
         return moved(repo, expected.as_ref(), &head);
     }

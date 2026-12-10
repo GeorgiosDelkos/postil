@@ -24,6 +24,16 @@ pub(crate) fn now_secs() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
+/// The value of the hexadecimal digit `byte`, of either case; `None` for any other byte.
+pub(crate) fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 /// Parses an RFC 3339 timestamp (`YYYY-MM-DDTHH:MM:SS(.frac)?(Z|[+-]HH:MM)`) into Unix
 /// seconds. Returns `None` on invalid input or dates before 1970-01-01.
 pub(crate) fn parse_rfc3339_secs(input: &str) -> Option<u64> {

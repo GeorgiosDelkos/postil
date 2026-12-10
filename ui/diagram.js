@@ -729,7 +729,9 @@ export function fileMarks(analysis, path, lineCount, { openDiagramId = null } = 
     const chip = opens ? chipOf(winner, cited, segStart) : null;
     const step = steps.get(segStart - 1) ?? null;
     const outdated = winner.state === "outdated";
-    const others = chip?.others.map((other) => other.nodeId).join(",") ?? "";
+    // A chip with no other diagram behind it is told from no chip: a row that keeps its node
+    // but gains or loses the chip (an inner node now wins the lines above) is drawn again.
+    const others = chip ? `+${chip.others.map((other) => other.nodeId).join(",")}` : "";
     const firstMark = {
       diagramId: winner.diagram.id,
       nodeId: winner.node.id,

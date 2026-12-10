@@ -12,7 +12,6 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use crate::agents;
 use crate::sync::lock;
 
 /// How long a pipe of the program's is still read once the program has exited. All it wrote
@@ -98,7 +97,7 @@ impl Groups {
     pub(crate) fn close(&mut self) {
         self.closed = true;
         for group in std::mem::take(&mut self.running) {
-            agents::kill_group(group);
+            kill_group(group);
         }
     }
 }
@@ -136,7 +135,7 @@ pub(crate) fn run(
     if let Some(groups) = groups {
         let mut groups = lock(groups);
         if groups.closed {
-            agents::kill_group(running.child.id());
+            kill_group(running.child.id());
         } else {
             groups.running.insert(running.child.id());
         }
@@ -172,7 +171,7 @@ pub(crate) fn run(
 /// been reused. The child's own kill fails when the group's already took it, or it had
 /// exited: both fine. Says how the child exited.
 pub(crate) fn end(child: &mut Child) -> io::Result<ExitStatus> {
-    agents::kill_group(child.id());
+    kill_group(child.id());
     drop(child.kill());
     child.wait()
 }
@@ -365,6 +364,29 @@ fn read_into(pipe: &mut impl Read, held: &Mutex<Held>, keep: Keep) {
             Err(_) => break,
         }
     }
+}
+
+/// Kills every process in the group `leader` leads: the child and whatever it left
+/// running in it, such as a command a shell's start-up file began that hung (the shell is
+/// killed at its timeout, and the command would run on). A process
+/// that left the group (`setsid`, as daemons do) is out of reach. The leader is not reaped
+/// until after this call, so its pid, and with it the group id, cannot have been reused.
+/// `/bin/kill` with a negative id signals the group; it fails when the group is already
+/// gone, which is fine. Run as a command because signalling a group from Rust needs `libc`
+/// and `unsafe`.
+pub(crate) fn kill_group(leader: u32) {
+    // `-0` is this process's own group and `-1` every process the user owns: no child of ours
+    // has either id.
+    if leader <= 1 {
+        return;
+    }
+    let killed = Command::new("/bin/kill")
+        .args(["-KILL", "--", &format!("-{leader}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    drop(killed);
 }
 
 #[cfg(test)]

@@ -28,8 +28,8 @@ use crate::sync::lock;
 use crate::usage::ledger::{
     LedgerRecord, RECORD_VERSION, RunOrigin, RunOutcome, strip_macos_private,
 };
-use crate::usage::parse_rfc3339_secs;
 use crate::usage::quota::QuotaFetch;
+use crate::usage::{hex_nibble, parse_rfc3339_secs};
 
 /// How long a finished session scan stays fresh before the next open re-scans directory mtimes.
 /// Aligned with `quota::CACHE_TTL` so `GET /api/usage` does not enter polling mode just for a
@@ -2159,7 +2159,7 @@ fn percent_decode_path(encoded: &str) -> String {
     while idx < bytes.len() {
         if bytes[idx] == b'%'
             && idx + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex(bytes[idx + 1]), hex(bytes[idx + 2]))
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[idx + 1]), hex_nibble(bytes[idx + 2]))
         {
             out.push((hi << 4) | lo);
             idx += 3;
@@ -2172,15 +2172,6 @@ fn percent_decode_path(encoded: &str) -> String {
         .ok()
         .filter(|s| s.starts_with('/'))
         .unwrap_or_default()
-}
-
-fn hex(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

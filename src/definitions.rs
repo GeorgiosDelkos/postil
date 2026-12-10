@@ -5,7 +5,7 @@
 //!
 //! Each open project has one thread, `index-definitions`, that reads the files and owns what it
 //! learned of each: its stat data and its definitions. A pass lists the files, reparses only
-//! those whose size or modification time changed, and changes the [`Index`] when anything did:
+//! those whose stat data changed ([`FileStamp`]), and changes the [`Index`] when anything did:
 //! built whole after the first pass, and after that changed in place, under the write lock of
 //! the `RwLock` it is behind, by the files that changed ([`Index::apply_delta`]), with every
 //! file's old definitions removed in one scan of each name's list. A lookup takes the read
@@ -34,13 +34,12 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
-use std::time::SystemTime;
 
 use serde::Serialize;
 use tree_sitter_tags::TagsContext;
 
 use crate::highlight::{self, MAX_HIGHLIGHTED, TagsGrammar};
-use crate::repo::Repo;
+use crate::repo::{FileStamp, Repo};
 
 /// The most definitions a lookup lists. Arbitrary: more than a list of one-line cards can be
 /// read through; the reply says how many there were in all.
@@ -521,17 +520,9 @@ struct Indexer<'a> {
 
 /// A file as the last pass saw it.
 struct IndexedFile {
-    stamp: Stamp,
+    stamp: FileStamp,
     symbols: Vec<FileSymbol>,
     seen_pass: u64,
-}
-
-/// What tells a changed file apart without reading it: its size, modification time, and inode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Stamp {
-    len: u64,
-    modified: Option<SystemTime>,
-    inode: u64,
 }
 
 struct FileSymbol {
@@ -540,7 +531,7 @@ struct FileSymbol {
     kind: DefinitionKind,
 }
 
-type ParsedFile = (String, Stamp, Option<Vec<FileSymbol>>);
+type ParsedFile = (String, FileStamp, Option<Vec<FileSymbol>>);
 
 impl<'a> Indexer<'a> {
     fn new(repo: &'a Repo) -> Self {
@@ -557,7 +548,6 @@ impl<'a> Indexer<'a> {
     /// read and a parse for those that are new or changed. Files gone since the last pass
     /// drop out. Stops between two files once `closed` says so.
     fn pass(&mut self, closed: impl Fn() -> bool + Sync, track_delta: bool) -> Pass {
-        use std::os::unix::fs::MetadataExt as _;
         // When git cannot list the files, the index stays as it was, an empty one after the
         // first pass, and the next refresh tries again. The file list fails the same way
         // (`GET /api/repo`), which is where the engineer sees git's message.
@@ -568,7 +558,7 @@ impl<'a> Indexer<'a> {
         let pass_id = self.pass_id;
         let mut delta = PassDelta::default();
         let mut full = PathBuf::from(self.repo.root());
-        let mut to_parse: Vec<(String, PathBuf, Stamp, TagsGrammar)> = Vec::new();
+        let mut to_parse: Vec<(String, PathBuf, FileStamp, TagsGrammar)> = Vec::new();
         for path in paths {
             if closed() {
                 return Pass::Closed;
@@ -582,13 +572,8 @@ impl<'a> Indexer<'a> {
             full.push(&path);
             // A symlink is followed, wherever it points, as `Repo::read` does: the index then
             // holds what opening the file shows.
-            let Some(metadata) = fs::metadata(&full).ok().filter(fs::Metadata::is_file) else {
+            let Some(stamp) = fs::metadata(&full).ok().as_ref().and_then(FileStamp::of) else {
                 continue;
-            };
-            let stamp = Stamp {
-                len: metadata.len(),
-                modified: metadata.modified().ok(),
-                inode: metadata.ino(),
             };
             if let Some(existing) = self.files.get_mut(path.as_str())
                 && existing.stamp == stamp
@@ -687,7 +672,7 @@ impl<'a> Indexer<'a> {
 
     fn parse_batch(
         &mut self,
-        to_parse: &[(String, PathBuf, Stamp, TagsGrammar)],
+        to_parse: &[(String, PathBuf, FileStamp, TagsGrammar)],
         closed: &(impl Fn() -> bool + Sync),
     ) -> Option<Vec<ParsedFile>> {
         if to_parse.len() < 8 {
@@ -714,7 +699,7 @@ impl<'a> Indexer<'a> {
         // Schedule largest files first with a shared atomic cursor so big files never pile up
         // on one worker thread at the end of a pass.
         let mut order: Vec<usize> = (0..to_parse.len()).collect();
-        order.sort_unstable_by(|&a, &b| to_parse[b].2.len.cmp(&to_parse[a].2.len));
+        order.sort_unstable_by(|&a, &b| to_parse[b].2.len().cmp(&to_parse[a].2.len()));
         let next = std::sync::atomic::AtomicUsize::new(0);
         let stopped = AtomicBool::new(false);
         let batches: Vec<Vec<ParsedFile>> = std::thread::scope(|scope| {
@@ -763,11 +748,11 @@ fn parse_symbols(
     context: &mut TagsContext,
     read_buf: &mut Vec<u8>,
     full: &std::path::Path,
-    stamp: Stamp,
+    stamp: FileStamp,
     grammar: TagsGrammar,
 ) -> Option<Vec<FileSymbol>> {
     let limit = MAX_HIGHLIGHTED as u64;
-    if stamp.len > limit {
+    if stamp.len() > limit {
         return Some(Vec::new());
     }
     // At most one byte past the limit: the file may have grown since its `stat`.

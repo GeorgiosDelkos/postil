@@ -20,7 +20,7 @@ use crate::lane::{StageKind, WorkKind};
 use crate::skills;
 
 /// Prefix of every engineering standards block inserted into prompts.
-const STANDARDS_PREFIX: &str = "Engineering standards:\n";
+pub(crate) const STANDARDS_PREFIX: &str = "Engineering standards:\n";
 
 /// Prefix of the optional fenced project rules section loaded from `.postil/rules.md`.
 const CUSTOM_RULES_HEADER: &str = "Project engineering rules (.postil/rules.md):\n";

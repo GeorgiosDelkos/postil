@@ -298,6 +298,83 @@ fn a_failed_sync_keeps_the_items_and_backs_off_longer_each_time() {
     assert_eq!(lock(&fake.hub.inner).by_path[&fake.repo].error, None);
 }
 
+/// A full fetch asked for (Mark ready, a Sync all that found a sync under way) is taken as
+/// the next sync begins: when that sync fails, its retry still fetches in full, though the
+/// events feed says nothing changed.
+#[test]
+fn a_full_fetch_asked_for_is_still_owed_after_a_sync_that_failed() {
+    let fake = Fake::new("hub-wanted-failed");
+    fake.answer("api", "HTTP/2.0 200 OK\nEtag: W/\"1\"\n\n[]", "", 0);
+    fake.answer("issues", &issues(&[1]), "", 0);
+    fake.answer("prs", "[]", "", 0);
+    fake.sync(false);
+    // The items tell the host now: this one leaves an etag to ask with.
+    assert_eq!(fake.sync(false).events_etag.as_deref(), Some("W/\"1\""));
+    fake.answer("api", "HTTP/2.0 304 Not Modified\n\n", "gh: HTTP 304\n", 1);
+    let lists = || {
+        fake.calls()
+            .iter()
+            .filter(|call| call.starts_with("issue list"))
+            .count()
+    };
+    let before = lists();
+    fake.sync(false);
+    assert_eq!(lists(), before, "the 304 skips the lists");
+
+    fake.hub.mark_ready(&fake.repo, "7");
+    fake.answer("issues", "", "gh: HTTP 502\n", 1);
+    assert!(fake.sync(false).error.is_some());
+    assert_eq!(lists(), before + 1, "the full fetch, which failed");
+    fake.answer("issues", &issues(&[1]), "", 0);
+    assert_eq!(fake.sync(false).error, None);
+    assert_eq!(
+        lists(),
+        before + 2,
+        "fetched in full again, not left to the 304"
+    );
+    fake.sync(false);
+    assert_eq!(lists(), before + 2, "and only once");
+
+    // A forced sync (Sync all) takes no flag, and is owed as well when it fails.
+    fake.answer("issues", "", "gh: HTTP 502\n", 1);
+    assert!(fake.sync(true).error.is_some());
+    fake.answer("issues", &issues(&[1]), "", 0);
+    assert_eq!(fake.sync(false).error, None);
+    assert_eq!(
+        lists(),
+        before + 4,
+        "the forced fetch and its retry, in full"
+    );
+}
+
+/// A sync that fails with no full fetch asked for owes none: its retry may trust an unchanged
+/// events feed, as the sync that failed could, and not ask GitHub for both lists while it
+/// is refusing calls.
+#[test]
+fn a_sync_that_failed_with_no_full_fetch_asked_for_owes_none() {
+    let fake = Fake::new("hub-unwanted-failed");
+    fake.answer("api", "HTTP/2.0 200 OK\nEtag: W/\"1\"\n\n[]", "", 0);
+    fake.answer("issues", &issues(&[1]), "", 0);
+    fake.answer("prs", "[]", "", 0);
+    fake.sync(false);
+    assert_eq!(fake.sync(false).events_etag.as_deref(), Some("W/\"1\""));
+    let lists = || {
+        fake.calls()
+            .iter()
+            .filter(|call| call.starts_with("issue list"))
+            .count()
+    };
+    // The lists fail when they are fetched; nothing asked for them.
+    fake.answer("api", "HTTP/2.0 200 OK\nEtag: W/\"2\"\n\n[]", "", 0);
+    fake.answer("issues", "", "gh: HTTP 502\n", 1);
+    assert!(fake.sync(false).error.is_some());
+    let before = lists();
+    fake.answer("api", "HTTP/2.0 304 Not Modified\n\n", "gh: HTTP 304\n", 1);
+    fake.answer("issues", &issues(&[1]), "", 0);
+    assert_eq!(fake.sync(false).error, None);
+    assert_eq!(lists(), before, "the 304 skips the lists");
+}
+
 /// Monitors the fake's repository, unselected, without the sync `add_repo` starts.
 fn monitor(fake: &Fake) {
     lock(&fake.hub.inner).repos.push(MonitoredRepo {

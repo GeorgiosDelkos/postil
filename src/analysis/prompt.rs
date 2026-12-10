@@ -339,27 +339,16 @@ fn outdated_nodes(analysis: &Analysis, in_scope: impl Fn(&Diagram) -> bool) -> V
     for diagram in analysis.diagrams.iter().filter(|diagram| in_scope(diagram)) {
         for node in &diagram.nodes {
             let edges = diagram.edges.iter().filter(|edge| edge.from == node.id);
-            let stale = node.anchors.iter().any(is_outdated)
+            let stale = node.anchors.iter().any(CodeRef::is_outdated)
                 || edges
                     .filter_map(|edge| edge.anchor.as_ref())
-                    .any(is_outdated);
+                    .any(CodeRef::is_outdated);
             if stale {
                 outdated.push(node.id);
             }
         }
     }
     outdated
-}
-
-/// Whether `anchor` was verified and its code is no longer where it is placed.
-fn is_outdated(anchor: &CodeRef) -> bool {
-    matches!(
-        anchor.detail,
-        RefDetail::Verified {
-            placed: VerifiedState::Outdated,
-            ..
-        }
-    )
 }
 
 /// How a reply's diagrams are written, for Analyze, a deeper analysis and a trace.

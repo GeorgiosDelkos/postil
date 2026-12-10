@@ -493,34 +493,46 @@ impl Site {
             self.runner()?.discard_pipeline(&request.pipeline)?;
             return Ok(to_json(&self.hub_view()));
         };
-        // Resolve the repository root first (normalizing subdirectories and symlinks), then
-        // check both `self.project` and `self.background_projects` under `open_lock` so a
-        // concurrent project switch can never fall through to an out-of-band file mutation.
+        // The repository's root first (subdirectories and symlinks resolved): a project of
+        // the window's at it has the runner whose discard this is.
         let repo = Repo::open(Path::new(repo_path))?;
         let root = repo.root();
-        let live_runner = {
-            let _open_guard = lock(&self.open_lock);
-            let open = self
-                .project
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .as_ref()
-                .filter(|p| p.repo.root() == root)
-                .map(|p| Arc::clone(&p.runner));
-            open.or_else(|| {
-                lock(&self.background_projects)
-                    .get(root)
-                    .map(|p| Arc::clone(&p.runner))
-            })
-        };
-        match live_runner {
-            Some(runner) => runner.discard_pipeline(&request.pipeline)?,
-            None => crate::run::pipeline::discard_persisted_gate(
+        if let Some(runner) = self.live_runner_at(root) {
+            runner.discard_pipeline(&request.pipeline)?;
+        } else {
+            // Not under `open_lock`: the file's lock can be another window's for a while,
+            // and every project opened here would wait behind it.
+            crate::run::pipeline::discard_persisted_gate(
                 &repo.pipelines_file(),
                 &request.pipeline,
-            )?,
+            )?;
+            // A runner made for the repository meanwhile (Autopilot's, a switch to it) may
+            // have read the gate as waiting, and would go on counting it: it discards it
+            // too. The file's discard is done, so what the runner makes of it is not this
+            // request's failure.
+            if let Some(runner) = self.live_runner_at(root) {
+                drop(runner.discard_pipeline(&request.pipeline));
+            }
         }
         Ok(to_json(&self.hub_view()))
+    }
+
+    /// The runner of the window's project at `root`, open or in the background pool. Looked
+    /// for under `open_lock`, so a switch under way has put the project in one of the two.
+    fn live_runner_at(&self, root: &Path) -> Option<Arc<crate::run::Runner>> {
+        let _opening = lock(&self.open_lock);
+        let open = self
+            .project
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|p| p.repo.root() == root)
+            .map(|p| Arc::clone(&p.runner));
+        open.or_else(|| {
+            lock(&self.background_projects)
+                .get(root)
+                .map(|p| Arc::clone(&p.runner))
+        })
     }
 
     fn submit_pr_review(&self, body: &[u8]) -> Result<Vec<u8>> {
