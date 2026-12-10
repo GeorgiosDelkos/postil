@@ -12,11 +12,12 @@ import {
   agentSlotControl,
   controlButton,
   customAgentForm,
+  dialogFocus,
   dialogMenu,
   fetchSettingsJson,
   fontStepper,
-  hasCaret,
   modelReports,
+  replacePanel,
   restoreDialogFocus,
   reviewerControls,
   segmented,
@@ -121,12 +122,7 @@ export function wizardDialog(
     onChange: () => {
       if (dialogEl.open) render();
     },
-    // Not `fail`, which also ends a save under way: a models request runs beside a save.
-    onError: (error) => {
-      if (!dialogEl.open) return;
-      ui.error = String(error.message ?? error);
-      render();
-    },
+    onError: (error) => fail(error),
   });
 
   // A reply whose revision differs from the one on screen means the file changed since the
@@ -174,10 +170,11 @@ export function wizardDialog(
     return view;
   }
 
+  // Shows the failure of a read (a poll, a rescan, a models request). It leaves a save under
+  // way as it is: a read runs beside a save, and `commit` ends its own.
   function fail(error, session = ui.session) {
     if (session !== ui.session || !dialogEl.open) return;
     ui.error = String(error.message ?? error);
-    ui.saving = false;
     render();
   }
 
@@ -244,22 +241,13 @@ export function wizardDialog(
 
   function render() {
     if (composition.held()) return;
-    const active = document.activeElement;
-    const focused = ui.focusNext ?? (dialogEl.contains(active) ? active.dataset.key : undefined);
+    const focus = dialogFocus(dialogEl, ui.focusNext);
     ui.focusNext = null;
-    // Where the caret was in a field typed in: a poll's redraw must not move it.
-    const selection =
-      hasCaret(active) && active.dataset.key === focused
-        ? { start: active.selectionStart, end: active.selectionEnd }
-        : null;
     const scrolled = dialogEl.querySelector(".wizard-body")?.scrollTop ?? 0;
-    // The panel is replaced and the menu after it kept, so an open menu keeps the focus.
-    const next = panel();
-    if (dialogEl.contains(agentMenu.element)) dialogEl.firstElementChild.replaceWith(next);
-    else dialogEl.replaceChildren(next, agentMenu.element);
+    replacePanel(dialogEl, panel(), agentMenu);
     const body = dialogEl.querySelector(".wizard-body");
     if (body) body.scrollTop = scrolled;
-    restoreDialogFocus(dialogEl, focused, selection);
+    restoreDialogFocus(dialogEl, focus.key, focus.selection);
   }
 
   function panel() {

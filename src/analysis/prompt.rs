@@ -443,6 +443,8 @@ pub(super) fn update_prompt(
     );
     let line = "writing to a String cannot fail";
     let mut quotable = MAX_QUOTED_BYTES;
+    // A set: every node of every diagram in scope is looked up in it, twice.
+    let outdated: HashSet<NodeId> = outdated.iter().copied().collect();
     for diagram in analysis.diagrams.iter().filter(|diagram| in_scope(diagram)) {
         let stale: Vec<_> = diagram
             .nodes

@@ -5,6 +5,7 @@
 // window focus events and menu opens never spam provider probes.
 
 import { agentLogoIcon, el } from "./dom.js";
+import { fetchSettingsJson as request } from "./settings-controls.js";
 import {
   formatCost,
   formatCredits,
@@ -43,6 +44,31 @@ export function noteParagraph(text, isError = false) {
   return node;
 }
 
+// What stands in for a quota with nothing to show: that it is being read, or why it is not.
+export function noQuotaNote(quota) {
+  if (!quota || quota.status === "loading") return el("p", "usage-note", "Checking live quota…");
+  return noteParagraph(quota.message ?? "Live quota unavailable", quota.status === "error");
+}
+
+// A quota window's bar, filled to its used share and coloured by its tone.
+export function quotaTrack(usedPercent) {
+  const track = el("div", "quota-track");
+  const fill = el("div", `quota-fill tone-${quotaTone(usedPercent)}`);
+  fill.style.width = `${Math.max(0, Math.min(100, usedPercent))}%`;
+  track.append(fill);
+  return track;
+}
+
+// An agent's credits as a row under its quota windows.
+export function creditRow(credits) {
+  const row = el("div", "quota-credit");
+  row.append(
+    el("span", "quota-label", credits.label),
+    el("span", "quota-credit-value", formatCredits(credits)),
+  );
+  return row;
+}
+
 export function usageBar({ stripEl, popoverEl, warnDotEl, openUsage }) {
   const ui = {
     view: null,
@@ -65,13 +91,6 @@ export function usageBar({ stripEl, popoverEl, warnDotEl, openUsage }) {
     warnDotEl.hidden = tone === null;
     warnDotEl.classList.toggle("is-critical", tone === "critical");
     warnDotEl.classList.toggle("is-warn", tone === "warn");
-  }
-
-  async function request(url, init = undefined) {
-    const response = await fetch(url, init);
-    const text = await response.text();
-    if (!response.ok) throw new Error(text);
-    return JSON.parse(text);
   }
 
   function applyView(view, { fromDialog = false } = {}) {
@@ -265,13 +284,7 @@ export function usageBar({ stripEl, popoverEl, warnDotEl, openUsage }) {
 
       const quota = agent.quota;
       if (!hasQuotaData(quota)) {
-        if (!quota || quota.status === "loading") {
-          section.append(el("p", "usage-note", "Checking live quota…"));
-        } else {
-          section.append(
-            noteParagraph(quota.message ?? "Live quota unavailable", quota.status === "error"),
-          );
-        }
+        section.append(noQuotaNote(quota));
       } else {
         const rows = el("div", "quota-popover-windows");
         for (const win of quota.windows ?? []) {
@@ -283,22 +296,10 @@ export function usageBar({ stripEl, popoverEl, warnDotEl, openUsage }) {
           if (reset) meta.append(el("span", "quota-reset", reset));
           meta.append(el("span", "quota-pct", formatPercent(win.usedPercent)));
           top.append(meta);
-
-          const track = el("div", "quota-track");
-          const fill = el("div", `quota-fill tone-${quotaTone(win.usedPercent)}`);
-          fill.style.width = `${Math.max(0, Math.min(100, win.usedPercent))}%`;
-          track.append(fill);
-          wRow.append(top, track);
+          wRow.append(top, quotaTrack(win.usedPercent));
           rows.append(wRow);
         }
-        if (quota.credits) {
-          const credit = el("div", "quota-credit");
-          credit.append(
-            el("span", "quota-label", quota.credits.label),
-            el("span", "quota-credit-value", formatCredits(quota.credits)),
-          );
-          rows.append(credit);
-        }
+        if (quota.credits) rows.append(creditRow(quota.credits));
         section.append(rows);
         if (quota.status === "error" && quota.message) {
           section.append(noteParagraph(quota.message, true));

@@ -433,19 +433,14 @@ impl Runner {
         // branch: a record that says so (edited by hand) would push the thread's commits there
         // unreviewed. Its base is named here as this repository names it, as the remote does,
         // and as the remote's HEAD.
-        if let Some(target) = pr.target_ref.as_deref() {
-            if self.repo.remote_head(&remote).as_deref() == Some(target) {
-                return Err(Error::BadRequest(format!(
-                    "refusing to push {id} to {target}, a branch pull requests merge into"
-                )));
-            }
-            let base_here = effective_base == Some(target);
-            let base_there = upstream.as_ref().is_some_and(|up| up.branch == target);
-            if base_here || base_there {
-                return Err(Error::BadRequest(format!(
-                    "refusing to push {id} to {target}, a branch pull requests merge into"
-                )));
-            }
+        if let Some(target) = pr.target_ref.as_deref()
+            && (self.repo.remote_head(&remote).as_deref() == Some(target)
+                || effective_base == Some(target)
+                || upstream.as_ref().is_some_and(|up| up.branch == target))
+        {
+            return Err(Error::BadRequest(format!(
+                "refusing to push {id} to {target}, a branch pull requests merge into"
+            )));
         }
         // An evicted thread's too: its branch holds the commits the engineer made past the
         // tip before it was evicted, which the push sends.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { insertion, sliceDelta } from "./dictation.js";
+import { attachDictation, insertion, sliceDelta, startDictationFor } from "./dictation.js";
 
 test("insertion preserves text before and after the caret", () => {
   const first = insertion("before  after", { start: 7, end: 7 }, "spoken");
@@ -46,4 +46,74 @@ test("sliceDelta handles case changes, punctuation revisions, and word boundarie
   assert.equal(sliceDelta("testing one two", "test"), "testing one two");
   assert.equal(sliceDelta("fresh words", ""), "fresh words");
   assert.equal(sliceDelta("hello", "hello"), "");
+});
+
+// A page with just what `attachDictation` touches: text boxes, and the bridge's calls.
+function fakePage() {
+  const node = () => ({
+    classList: { toggle() {} },
+    style: { removeProperty() {}, setProperty() {} },
+    setAttribute() {},
+    append() {},
+    addEventListener() {},
+  });
+  const box = () => ({
+    ...node(),
+    value: "",
+    selectionStart: 0,
+    selectionEnd: 0,
+    isConnected: true,
+    focus() {},
+    closest: () => null,
+    dispatchEvent() {},
+    setSelectionRange(start, end) {
+      this.selectionStart = start;
+      this.selectionEnd = end;
+    },
+  });
+  const listeners = new Set();
+  const bridge = {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    start() {},
+    stop() {},
+    cancel() {},
+  };
+  // To those subscribed now: one that subscribes while it is told is not told too.
+  const emit = (event) => Array.from(listeners).forEach((listener) => listener(event));
+  return { document: { createElement: node, createElementNS: node }, bridge, box, emit };
+}
+
+test("a box started while another records keeps its options once the other is idle", () => {
+  const saved = { document: globalThis.document, window: globalThis.window };
+  const page = fakePage();
+  globalThis.document = page.document;
+  globalThis.window = { postil: { dictation: page.bridge } };
+  try {
+    const first = page.box();
+    const second = page.box();
+    attachDictation(first);
+    attachDictation(second);
+    startDictationFor(first);
+    const heard = [];
+    // Hold-to-talk in the second box, with the composer's spoken "save" (ui/app.js).
+    startDictationFor(second, {
+      onFinal: (text) => {
+        heard.push(text);
+        return true;
+      },
+    });
+    // The first box ends, and the second starts in its place.
+    page.emit({ type: "state", state: "idle" });
+    page.emit({ type: "transcript", text: "save", isFinal: true });
+    assert.deepEqual(heard, ["save"]);
+    assert.equal(second.value, "", "what the option took is not typed");
+    assert.equal(first.value, "");
+    page.emit({ type: "state", state: "idle" });
+  } finally {
+    globalThis.document = saved.document;
+    globalThis.window = saved.window;
+  }
 });

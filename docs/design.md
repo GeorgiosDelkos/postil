@@ -206,6 +206,8 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/main.rs` | Argument parsing; calls the library. |
 | `src/shell.rs` | The window, the webview, the event loop, and the two pools of four page workers that answer the page. |
 | `src/site.rs` | The API the page calls over the URL scheme (`Site`), and the page's own files. |
+| `src/site/http.rs` | What every route shares: the page's files, `Reply`, the HTTP status each `Error` maps to, and the parsing of bodies and queries. |
+| `src/site/hub_routes.rs` | The part of `Site` that answers the Hub, lane, pipeline and pull-request review routes. |
 | `src/site/autopilot.rs` | The part of `Site` that runs Autopilot: an event's rules, the plans that wait, and the launch of a pipeline with its CI context. |
 | `src/repo.rs` | File listing, snapshots, and diffs by running the `git` binary. |
 | `src/notes.rs` | `Note`, anchoring, and reading and writing `review.json`. |
@@ -231,6 +233,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/acp/wire.rs` | Serde types for the ACP messages the app sends and receives. |
 | `src/acp/connection.rs` | Spawning an agent, the reader thread, requests, notifications. |
 | `src/run.rs` | Runs: the prompt, the agent kept between runs. |
+| `src/run/ending.rs`, `src/run/prompts.rs` | Ending a thread, an ask or an analysis thread, and the text of the prompts a run sends. |
 | `src/run/log.rs` | The run log: a run in memory and its file on disk. |
 | `src/usage/ledger.rs`, `src/usage/quota.rs` | The usage ledger (`usage.jsonl`) and its totals; the providers' account quotas, probed on demand. |
 | `src/highlight.rs` | tree-sitter highlighting: a file becomes lines of styled tokens. A file over 2 MB, or one that takes over 1.5 s to color (a minified script, whose names the JavaScript grammar resolves in quadratic time), comes back as plain lines. The 1.5 s count the parse: a watchdog sets the highlighter's cancellation flag at the budget, which cuts short the parse and the name resolution between events, and the clock is also read every 256 events. |
@@ -247,7 +250,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `ui/vendor/dagre.min.js` | `@dagrejs/dagre`, the map's layout, vendored with `dagre.LICENSE` and loaded by a script element when the map first opens or a Markdown flowchart is first drawn. |
 | `ui/definitions.js`, `ui/definitions-dialog.js` | Jump to definition: the name under a click and the history of places (tested with `node --test`), and the list a name defined more than once opens. |
 | `src/lib.rs` | The library's entry: the modules, and `run`, which `main.rs` calls. |
-| `src/error.rs` | The crate's `Error`, its messages, and (in `site.rs`) the HTTP status each maps to. |
+| `src/error.rs` | The crate's `Error`, its messages, and (in `site/http.rs`) the HTTP status each maps to. |
 | `src/disk.rs`, `src/run/room.rs` | The free space on a volume, and keeping the threads' worktrees in bounds ("Keeping the disk in bounds"). |
 | `src/folders.rs` | The file list's open folders, `<git dir>/postil/folders.json`. |
 | `src/review.rs`, `src/report.rs` | Reviews: the reviewer chain's prompts and the findings read from a reply ("Reviews"); the author's report read from a run's reply. |
@@ -561,7 +564,8 @@ thread's first prompt does not hold the ask as it is worded now.
 
 ### Runs
 
-Built in `src/run.rs` and `src/run/log.rs`, with the API the page calls (`src/site.rs`):
+Built in `src/run.rs` (with `src/run/ending.rs` and `src/run/prompts.rs`) and
+`src/run/log.rs`, with the API the page calls (`src/site.rs`):
 
 | Route | Does |
 |---|---|
@@ -1406,7 +1410,7 @@ engineer turns on one by one.
   meantime, and the next sync fetches in full, so a fetch that read the draft before GitHub
   took the change is corrected. A Re-evaluate that ends while a sync fetches keeps its
   memories and score through that sync when the item's revision is the same
-  (`carry_evaluations`); one that finds a newer revision keeps the item's own memories and
+  (`carry_sync_state`); one that finds a newer revision keeps the item's own memories and
   leaves it to be asked again. The events check sends its `ETag` whether or not the shortcut
   may be taken: an unchanged feed costs no rate limit either way. The check goes to the
   host the repository's items were found on (`--hostname`, which `gh api` needs for GitHub

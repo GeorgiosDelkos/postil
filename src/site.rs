@@ -1,12 +1,17 @@
 //! The API the page calls: [`Site`], which answers each request on the `postil://` scheme
 //! with the page's own files or JSON, and the request and reply types of its routes.
 //!
+//! Three parts are files of their own: `http.rs` holds the page's files, the replies and the
+//! reading of a request, which know no route; `hub_routes.rs` the routes of the Hub, the lanes
+//! and a pull request's review; `autopilot.rs` what Autopilot launches.
+//!
 //! `shell.rs` owns the window and hands every request to one of the page workers that share
 //! the `Site` (`spawn_site_worker`); this module never touches the window.
 
 mod autopilot;
+mod http;
+mod hub_routes;
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -14,11 +19,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::SystemTime;
 
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use wry::http::header::CONTENT_TYPE;
-use wry::http::{Method, Request, Response, StatusCode};
+use wry::http::{Method, Request, StatusCode};
 
+pub(crate) use self::http::{Reply, page_asset, reply};
+use self::http::{
+    again, bad_request, json_or_error, not_allowed, not_found, on, parse_body, query_param,
+    query_value, to_json,
+};
+use self::hub_routes::triages_with_memory;
 use crate::agents::{self, BUILT_IN, Scanner};
 use crate::analysis::{self, AnalysisJob, AnalyzeRequest, UpdateRequest, Verdict};
 use crate::autopilot::AutopilotManager;
@@ -28,16 +37,12 @@ use crate::files::config_dir;
 use crate::folders::{self, SaveFolders};
 use crate::highlight::{self, HighlightedLines, Highlighter};
 use crate::hub::HubManager;
-use crate::lane::{self, Lane, WorkKind};
 use crate::layout::{self, Layout, RawLayout};
 use crate::memory::{self, BackendInfo, Memory, MemoryId, RememberRequest, UpgradeS3Request};
 use crate::models::{ModelProber, ModelReport};
 use crate::notes::{self, NewNote, Review};
 use crate::recent;
 use crate::repo::{FileStamp, Repo};
-use crate::run::pipeline::{
-    ApproveGateRequest, ReviseGateRequest, StartPipelineRequest, SubmitPrReviewRequest,
-};
 use crate::run::{Ending, Runner, Signals, StartedUpdate};
 use crate::settings::{self, AgentSlot, CustomAgent, RawSettings, Settings, TeamMemory};
 use crate::sync::lock;
@@ -47,81 +52,6 @@ use crate::usage::{
     quota::{QuotaFetch, QuotaPoller, QuotaReport, QuotaStatus},
     scanner::SessionScanner,
 };
-
-/// A file of the page, served at its path under `ui/` with the content type `kind`.
-macro_rules! page_file {
-    ($path:literal, $kind:literal) => {
-        ($path, $kind, include_bytes!(concat!("../ui", $path)))
-    };
-}
-
-/// The page's files, served at these paths with these types: compiled into the binary as
-/// they are, so the app needs no files beside it. A module the page imports must be listed
-/// here (`every_page_module_is_served` checks).
-const PAGE: &[(&str, &str, &[u8])] = &[
-    ("/", "text/html", include_bytes!("../ui/index.html")),
-    page_file!("/app.css", "text/css"),
-    page_file!("/app.js", "text/javascript"),
-    page_file!("/fuzzy.js", "text/javascript"),
-    page_file!("/tree.js", "text/javascript"),
-    page_file!("/definitions.js", "text/javascript"),
-    page_file!("/definitions-dialog.js", "text/javascript"),
-    page_file!("/dictation.js", "text/javascript"),
-    page_file!("/voice.js", "text/javascript"),
-    page_file!("/icons.js", "text/javascript"),
-    page_file!("/settings.js", "text/javascript"),
-    page_file!("/settings-controls.js", "text/javascript"),
-    page_file!("/settings-dialog.js", "text/javascript"),
-    page_file!("/usage.js", "text/javascript"),
-    page_file!("/usage-bar.js", "text/javascript"),
-    page_file!("/usage-dialog.js", "text/javascript"),
-    page_file!("/wizard.js", "text/javascript"),
-    page_file!("/wizard-dialog.js", "text/javascript"),
-    page_file!("/run.js", "text/javascript"),
-    page_file!("/patch.js", "text/javascript"),
-    page_file!("/changes-view.js", "text/javascript"),
-    page_file!("/run-panel.js", "text/javascript"),
-    page_file!("/run-store.js", "text/javascript"),
-    page_file!("/run-tab.js", "text/javascript"),
-    page_file!("/run-dialog.js", "text/javascript"),
-    page_file!("/panes.js", "text/javascript"),
-    page_file!("/status.js", "text/javascript"),
-    page_file!("/note-dialog.js", "text/javascript"),
-    page_file!("/note-place.js", "text/javascript"),
-    page_file!("/path-note-dialog.js", "text/javascript"),
-    page_file!("/question.js", "text/javascript"),
-    page_file!("/question-form.js", "text/javascript"),
-    page_file!("/dom.js", "text/javascript"),
-    page_file!("/dialog-parts.js", "text/javascript"),
-    page_file!("/bench.js", "text/javascript"),
-    page_file!("/code-view.js", "text/javascript"),
-    page_file!("/context-menu.js", "text/javascript"),
-    page_file!("/dividers.js", "text/javascript"),
-    page_file!("/file-list.js", "text/javascript"),
-    page_file!("/memory.js", "text/javascript"),
-    page_file!("/memory-tab.js", "text/javascript"),
-    page_file!("/memory-dialog.js", "text/javascript"),
-    page_file!("/notes-tray.js", "text/javascript"),
-    page_file!("/welcome.js", "text/javascript"),
-    page_file!("/hub.js", "text/javascript"),
-    page_file!("/inbox.js", "text/javascript"),
-    page_file!("/hub-view.js", "text/javascript"),
-    page_file!("/plan-gate.js", "text/javascript"),
-    page_file!("/runs-overview.js", "text/javascript"),
-    page_file!("/runs-view.js", "text/javascript"),
-    page_file!("/reviews-overview.js", "text/javascript"),
-    page_file!("/reviews-view.js", "text/javascript"),
-    page_file!("/diagram.js", "text/javascript"),
-    page_file!("/diagram-view.js", "text/javascript"),
-    page_file!("/mermaid.js", "text/javascript"),
-    // The map's layout library (ui/vendor/dagre.LICENSE), loaded by a script element when the
-    // map first opens, not imported.
-    page_file!("/vendor/dagre.min.js", "text/javascript"),
-    page_file!("/icons.svg", "image/svg+xml"),
-    page_file!("/agent-logos.svg", "image/svg+xml"),
-    page_file!("/fonts/Geist-Variable.woff2", "font/woff2"),
-    page_file!("/fonts/GeistMono-Variable.woff2", "font/woff2"),
-];
 
 /// The settings' file name in the configuration directory.
 const SETTINGS_FILE: &str = "settings.json";
@@ -774,13 +704,6 @@ struct ApplyThreadBody {
     three_way: bool,
 }
 
-/// The body of `POST /api/lane/retry`.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RetryPipelineBody {
-    pipeline: String,
-}
-
 /// The body of the `POST` routes under `/api/thread`: `apply`, `discard`, `pr`, `pr/state`,
 /// `pr/push`, `pr/ready`.
 #[derive(Debug, Deserialize)]
@@ -817,21 +740,6 @@ struct AddressPrCommentsBody {
     comments: Vec<crate::github::GhPrComment>,
 }
 
-/// Persisted manual draft comments for a PR diff (`<git dir>/postil/pr-reviews/PR<n>.json`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PrDraftCommentsFile {
-    version: u32,
-    comments: Vec<crate::github::PrReviewComment>,
-}
-
-/// The body of `POST /api/pr/draft-comments`.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SavePrDraftCommentsBody {
-    number: u64,
-    comments: Vec<crate::github::PrReviewComment>,
-}
 /// The body of `POST /api/run/question`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -887,46 +795,6 @@ struct JoinBundleBody {
     bundle: String,
 }
 
-/// The body of `POST /api/hub/repos`.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct HubRepoRequest {
-    action: String,
-    #[serde(default)]
-    path: Option<String>,
-    #[serde(default)]
-    selected: Option<bool>,
-}
-
-/// The body of `POST /api/hub/evaluate`.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct HubEvaluateRequest {
-    repo: String,
-    kind: WorkKind,
-    number: u64,
-}
-
-/// The body of `POST /api/hub/issues`.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct HubCreateIssueRequest {
-    repo: String,
-    title: String,
-    #[serde(default)]
-    body: String,
-    #[serde(default)]
-    labels: Vec<String>,
-}
-
-/// The reply of `POST /api/hub/issues`.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct HubCreateIssueReply {
-    item: crate::hub::HubItem,
-    hub: crate::hub::HubView,
-}
-
 /// The body of `POST /api/open` and `POST /api/init`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -976,9 +844,6 @@ struct FileView<'a> {
     definitions: bool,
     lines: HighlightedLines<'a>,
 }
-
-/// A response to the page.
-pub(crate) type Reply = Response<Cow<'static, [u8]>>;
 
 impl Site {
     /// A site with no project open, keeping its files in `config` (`None` turns the recent
@@ -1139,29 +1004,34 @@ impl Site {
         Ok(runner)
     }
 
+    /// Every live project's root and runner: the open one, then the background pool's. Read
+    /// under both locks at once, as a switch moves a project between the two
+    /// ([`Site::commit_open_project`]): read one after the other, a project switched meanwhile
+    /// would be listed twice or not at all. The runners are used once both locks are released.
+    fn live_runners(&self) -> Vec<(PathBuf, Arc<Runner>)> {
+        let project = self.project.read().unwrap_or_else(PoisonError::into_inner);
+        let bg = lock(&self.background_projects);
+        let open = project
+            .iter()
+            .map(|project| (project.repo.root().to_path_buf(), &project.runner));
+        let pooled = bg
+            .iter()
+            .map(|(root, project)| (root.clone(), &project.runner));
+        open.chain(pooled)
+            .map(|(root, runner)| (root, Arc::clone(runner)))
+            .collect()
+    }
+
     fn active_pipeline_counts(&self) -> (usize, std::collections::HashSet<PathBuf>) {
         let mut total = 0usize;
         let mut active_repos = std::collections::HashSet::new();
-        let mut count = |root: &Path, runner: &Runner| {
+        for (root, runner) in self.live_runners() {
             let count = runner.active_pipeline_count();
             if count > 0 {
                 total += count;
-                active_repos.insert(root.to_path_buf());
+                active_repos.insert(root);
             }
-        };
-        if let Some(open) = self
-            .project
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-        {
-            count(open.repo.root(), &open.runner);
         }
-        let bg = lock(&self.background_projects);
-        for (root, project) in bg.iter() {
-            count(root, &project.runner);
-        }
-        drop(bg);
         (total, active_repos)
     }
 
@@ -1409,22 +1279,14 @@ impl Site {
         let query = uri.query().unwrap_or("");
         let body = request.body();
         match uri.path() {
-            "/api/repo" => match *method {
-                Method::GET => json_or_error(self.repo_info()),
-                _ => not_allowed("GET"),
-            },
-            "/api/recent" => match *method {
-                Method::GET => json_or_error(Ok(self.recent())),
-                _ => not_allowed("GET"),
-            },
-            "/api/open" => match *method {
-                Method::POST => json_or_error(self.open_folder(body, Repo::open)),
-                _ => not_allowed("POST {\"path\": ...}"),
-            },
-            "/api/init" => match *method {
-                Method::POST => json_or_error(self.open_folder(body, Repo::init)),
-                _ => not_allowed("POST {\"path\": ...}"),
-            },
+            "/api/repo" => on(method, &Method::GET, "GET", || self.repo_info()),
+            "/api/recent" => on(method, &Method::GET, "GET", || Ok(self.recent())),
+            "/api/open" => on(method, &Method::POST, "POST {\"path\": ...}", || {
+                self.open_folder(body, Repo::open)
+            }),
+            "/api/init" => on(method, &Method::POST, "POST {\"path\": ...}", || {
+                self.open_folder(body, Repo::init)
+            }),
             "/api/file" => match *method {
                 Method::GET => match query_value(query, "path") {
                     Some(path) => json_or_error(self.file_view(&path)),
@@ -1463,10 +1325,12 @@ impl Site {
                 Method::PUT => json_or_error(self.save_settings(body)),
                 _ => not_allowed("GET the settings or PUT new ones"),
             },
-            "/api/settings/reset" => match *method {
-                Method::POST => json_or_error(self.reset_settings(body)),
-                _ => not_allowed("POST the revision the reset starts from"),
-            },
+            "/api/settings/reset" => on(
+                method,
+                &Method::POST,
+                "POST the revision the reset starts from",
+                || self.reset_settings(body),
+            ),
             path if path.starts_with("/api/agents/") => self.respond_agents(path, method, body),
             path if path == "/api/memory" || path.starts_with("/api/memory/") => {
                 self.respond_memory(request)
@@ -1479,20 +1343,15 @@ impl Site {
                 _ => not_allowed("GET the pane widths or PUT new ones"),
             },
             path if path.starts_with("/api/analysis") => self.respond_analysis(request),
-            "/api/runs" => match *method {
-                Method::GET => json_or_error(self.runs()),
-                _ => not_allowed("GET"),
-            },
+            "/api/runs" => on(method, &Method::GET, "GET", || self.runs()),
             path if path == "/api/run" || path.starts_with("/api/run/") => {
                 self.respond_run(path, method, query, body)
             }
             path if path == "/api/thread" || path.starts_with("/api/thread/") => {
                 self.respond_thread(path, method, query, body)
             }
-            path if is_hub_or_lane_path(path) => {
-                self.respond_hub_or_lane(path, method, query, body)
-            }
-            _ => not_found(),
+            // The Hub's, Autopilot's, a lane's or a pull request's (`hub_routes.rs`), or none.
+            path => self.respond_hub_or_lane(path, method, query, body),
         }
     }
 
@@ -1528,26 +1387,22 @@ impl Site {
 
     fn respond_workspace(&self, path: &str, method: &Method, query: &str, body: &[u8]) -> Reply {
         match path {
-            "/api/usage" => match *method {
-                Method::GET => json_or_error(self.usage_view(query, QuotaFetch::Cached)),
-                _ => not_allowed("GET"),
-            },
-            "/api/usage/refresh" => match *method {
-                Method::POST => json_or_error(self.usage_view(query, QuotaFetch::Refresh)),
-                _ => not_allowed("POST"),
-            },
-            "/api/search" => match *method {
-                Method::GET => json_or_error(self.search_repo(query)),
-                _ => not_allowed("GET ?q=<query>"),
-            },
-            "/api/working-diff" => match *method {
-                Method::GET => json_or_error(self.working_diff()),
-                _ => not_allowed("GET"),
-            },
-            "/api/open-editor" => match *method {
-                Method::POST => json_or_error(self.open_in_editor(body)),
-                _ => not_allowed("POST {\"path\": \"...\", \"line\": 1}"),
-            },
+            "/api/usage" => on(method, &Method::GET, "GET", || {
+                self.usage_view(query, QuotaFetch::Cached)
+            }),
+            "/api/usage/refresh" => on(method, &Method::POST, "POST", || {
+                self.usage_view(query, QuotaFetch::Refresh)
+            }),
+            "/api/search" => on(method, &Method::GET, "GET ?q=<query>", || {
+                self.search_repo(query)
+            }),
+            "/api/working-diff" => on(method, &Method::GET, "GET", || self.working_diff()),
+            "/api/open-editor" => on(
+                method,
+                &Method::POST,
+                "POST {\"path\": \"...\", \"line\": 1}",
+                || self.open_in_editor(body),
+            ),
             _ => not_found(),
         }
     }
@@ -1949,14 +1804,12 @@ impl Site {
     /// The replies to `/api/definitions` and `/api/definitions/refresh`.
     fn respond_definitions(&self, path: &str, method: &Method, query: &str) -> Reply {
         match path {
-            "/api/definitions" => match *method {
-                Method::GET => json_or_error(self.definitions(query)),
-                _ => not_allowed("GET ?name=<name>&from=<path>"),
-            },
-            "/api/definitions/refresh" => match *method {
-                Method::POST => json_or_error(self.refresh_definitions()),
-                _ => not_allowed("POST with no body"),
-            },
+            "/api/definitions" => on(method, &Method::GET, "GET ?name=<name>&from=<path>", || {
+                self.definitions(query)
+            }),
+            "/api/definitions/refresh" => on(method, &Method::POST, "POST with no body", || {
+                self.refresh_definitions()
+            }),
             _ => not_found(),
         }
     }
@@ -1977,18 +1830,18 @@ impl Site {
                     "GET, GET ?at=<commit>, POST {\"kind\": ...}, or DELETE ?diagram=<id>",
                 ),
             },
-            "/api/analysis/update" => match *method {
-                Method::POST => json_or_error(self.update_analysis(body)),
-                _ => not_allowed("POST {\"diagram\": ...}, or with no body for every diagram"),
-            },
-            "/api/analysis/start-over" => match *method {
-                Method::POST => json_or_error(self.start_analysis_over()),
-                _ => not_allowed("POST with no body"),
-            },
-            "/api/analysis/check" => match *method {
-                Method::POST => json_or_error(self.check_analysis()),
-                _ => not_allowed("POST with no body"),
-            },
+            "/api/analysis/update" => on(
+                method,
+                &Method::POST,
+                "POST {\"diagram\": ...}, or with no body for every diagram",
+                || self.update_analysis(body),
+            ),
+            "/api/analysis/start-over" => on(method, &Method::POST, "POST with no body", || {
+                self.start_analysis_over()
+            }),
+            "/api/analysis/check" => on(method, &Method::POST, "POST with no body", || {
+                self.check_analysis()
+            }),
             _ => not_found(),
         }
     }
@@ -2013,10 +1866,12 @@ impl Site {
                 }
                 _ => not_allowed("POST with no body"),
             },
-            "/api/agents/models" => match *method {
-                Method::POST => json_or_error(self.agent_models(body)),
-                _ => not_allowed("POST {\"agents\": [...], \"customAgents\": [...]}"),
-            },
+            "/api/agents/models" => on(
+                method,
+                &Method::POST,
+                "POST {\"agents\": [...], \"customAgents\": [...]}",
+                || self.agent_models(body),
+            ),
             _ => not_found(),
         }
     }
@@ -2031,47 +1886,43 @@ impl Site {
         let method = request.method();
         let query = request.uri().query().unwrap_or("");
         match request.uri().path() {
-            "/api/memory" => match *method {
-                Method::GET => json_or_error(self.memory_detail(query)),
-                _ => not_allowed("GET ?id=mem_..."),
-            },
-            "/api/memory/recall" => match *method {
-                Method::GET => json_or_error(self.memory_recall(query)),
-                _ => not_allowed("GET ?path=<path>&node=<node label>, ?run=R1, or ?text=<query>"),
-            },
-            "/api/memory/draft" => match *method {
-                Method::POST => json_or_error(self.memory_draft(request.body())),
-                _ => not_allowed("POST {\"note\": \"N1\"}"),
-            },
-            "/api/memory/remember" => match *method {
-                Method::POST => json_or_error(self.memory_remember(request.body(), again(request))),
-                _ => not_allowed(
-                    "POST {\"note\": \"N1\", \"noteType\": ..., \"summary\": ..., \"body\": ..., \
+            "/api/memory" => on(method, &Method::GET, "GET ?id=mem_...", || {
+                self.memory_detail(query)
+            }),
+            "/api/memory/recall" => on(
+                method,
+                &Method::GET,
+                "GET ?path=<path>&node=<node label>, ?run=R1, or ?text=<query>",
+                || self.memory_recall(query),
+            ),
+            "/api/memory/draft" => on(method, &Method::POST, "POST {\"note\": \"N1\"}", || {
+                self.memory_draft(request.body())
+            }),
+            "/api/memory/remember" => on(
+                method,
+                &Method::POST,
+                "POST {\"note\": \"N1\", \"noteType\": ..., \"summary\": ..., \"body\": ..., \
                      \"scope\": \"repo\" or \"global\"}",
-                ),
-            },
-            "/api/memory/refresh" => match *method {
-                Method::POST => json_or_error(self.memory_refresh(again(request))),
-                _ => not_allowed("POST with no body"),
-            },
-            "/api/memory/check" => match *method {
-                Method::POST => json_or_error(self.memory.check().map(|()| self.settings())),
-                _ => not_allowed("POST with no body"),
-            },
-            "/api/memory/setup" => match *method {
-                Method::POST => json_or_error(self.memory.setup().map(|()| self.settings())),
-                _ => not_allowed("POST with no body"),
-            },
-            "/api/memory/upgrade" => match *method {
-                Method::POST => json_or_error(self.memory_upgrade_s3(request.body())),
-                _ => not_allowed(
-                    "POST {\"bucket\": ..., \"accessKeyId\": ..., \"secretAccessKey\": ...}",
-                ),
-            },
-            "/api/memory/join" => match *method {
-                Method::POST => json_or_error(self.memory_join_bundle(request.body())),
-                _ => not_allowed("POST {\"bundle\": ...}"),
-            },
+                || self.memory_remember(request.body(), again(request)),
+            ),
+            "/api/memory/refresh" => on(method, &Method::POST, "POST with no body", || {
+                self.memory_refresh(again(request))
+            }),
+            "/api/memory/check" => on(method, &Method::POST, "POST with no body", || {
+                self.memory.check().map(|()| self.settings())
+            }),
+            "/api/memory/setup" => on(method, &Method::POST, "POST with no body", || {
+                self.memory.setup().map(|()| self.settings())
+            }),
+            "/api/memory/upgrade" => on(
+                method,
+                &Method::POST,
+                "POST {\"bucket\": ..., \"accessKeyId\": ..., \"secretAccessKey\": ...}",
+                || self.memory_upgrade_s3(request.body()),
+            ),
+            "/api/memory/join" => on(method, &Method::POST, "POST {\"bundle\": ...}", || {
+                self.memory_join_bundle(request.body())
+            }),
             _ => not_found(),
         }
     }
@@ -2164,599 +2015,6 @@ impl Site {
         Ok(self.settings())
     }
 
-    fn respond_hub_or_lane(&self, path: &str, method: &Method, query: &str, body: &[u8]) -> Reply {
-        if path == "/api/hub" || path.starts_with("/api/hub/") {
-            self.respond_hub(path, method, body)
-        } else if path == "/api/autopilot" || path.starts_with("/api/autopilot/") {
-            self.respond_autopilot(path, method, body)
-        } else {
-            self.respond_lane(path, method, query, body)
-        }
-    }
-
-    fn autopilot_view(&self) -> crate::autopilot::AutopilotView {
-        let enabled = self.current_settings().autopilot().enabled;
-        let (active_count, _) = self.active_pipeline_counts();
-        self.autopilot.view(enabled, active_count)
-    }
-
-    fn respond_autopilot(&self, path: &str, method: &Method, body: &[u8]) -> Reply {
-        match path {
-            "/api/autopilot" => match *method {
-                Method::GET => reply(
-                    StatusCode::OK,
-                    "application/json",
-                    to_json(&self.autopilot_view()),
-                ),
-                _ => not_allowed("GET"),
-            },
-            "/api/autopilot/pause" => match *method {
-                Method::POST => json_or_error(self.autopilot_set_paused(body)),
-                _ => not_allowed("POST {\"paused\": true|false}"),
-            },
-            _ => not_found(),
-        }
-    }
-
-    fn autopilot_set_paused(&self, body: &[u8]) -> Result<Vec<u8>> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct PauseRequest {
-            paused: bool,
-        }
-        let req: PauseRequest = parse_body(body, Error::BadRequest)?;
-        self.autopilot.set_paused(req.paused);
-        // What waits is retried on the scheduler's thread, not here: a launch under way holds
-        // the Autopilot lock while `gh` fetches, and this request would wait for it.
-        if !req.paused {
-            self.wake_for_pending();
-        }
-        (self.signals.hub)();
-        Ok(to_json(&self.autopilot_view()))
-    }
-
-    fn attach_hub_pipelines(&self, items: &mut [crate::hub::HubItem]) {
-        // Keyed by the repository's root, which is canonical as git prints it, as is the path
-        // the Hub lists a repository by: neither is resolved again on every reply.
-        let mut live_by_repo = std::collections::HashMap::new();
-        let open_repo = self.repo_and_runner().ok().map(|(repo, runner)| {
-            let root = repo.root().to_string_lossy().into_owned();
-            live_by_repo.insert(root, runner.best_hub_pipelines());
-            repo
-        });
-        let bg_projects: Vec<(PathBuf, Arc<Runner>)> = lock(&self.background_projects)
-            .iter()
-            .map(|(root, proj)| (root.clone(), Arc::clone(&proj.runner)))
-            .collect();
-        for (root, runner) in bg_projects {
-            live_by_repo
-                .entry(root.to_string_lossy().into_owned())
-                .or_insert_with(|| runner.best_hub_pipelines());
-        }
-        crate::hub::attach_pipelines_with_repos(items, &live_by_repo, |path| {
-            if let Some(repo) = &open_repo
-                && repo.root() == Path::new(path)
-            {
-                return Some(Arc::clone(repo));
-            }
-            self.hub.cached_repo(path)
-        });
-    }
-
-    fn hub_view(&self) -> crate::hub::HubView {
-        let mut view = self.hub.view();
-        self.attach_hub_pipelines(&mut view.items);
-        view
-    }
-
-    /// Replies to `/api/hub` and `/api/hub/*`.
-    fn respond_hub(&self, path: &str, method: &Method, body: &[u8]) -> Reply {
-        match path {
-            "/api/hub" => match *method {
-                Method::GET => reply(
-                    StatusCode::OK,
-                    "application/json",
-                    to_json(&self.hub_view()),
-                ),
-                _ => not_allowed("GET"),
-            },
-            "/api/hub/repos" => match *method {
-                Method::POST => json_or_error(self.hub_repos(body)),
-                _ => not_allowed(
-                    "POST {\"action\": \"add\"|\"remove\"|\"select\"|\"selectAll\", ...}",
-                ),
-            },
-            "/api/hub/sync" => match *method {
-                Method::POST => {
-                    self.hub.sync_all(triages_with_memory(
-                        &self.current_settings(),
-                        self.memory.is_ready(),
-                    ));
-                    reply(
-                        StatusCode::OK,
-                        "application/json",
-                        to_json(&self.hub_view()),
-                    )
-                }
-                _ => not_allowed("POST with no body"),
-            },
-            "/api/hub/evaluate" => match *method {
-                Method::POST => json_or_error(self.hub_evaluate(body)),
-                _ => not_allowed("POST {\"repo\": ..., \"kind\": ..., \"number\": ...}"),
-            },
-            "/api/hub/issues" => match *method {
-                Method::POST => json_or_error(self.hub_create_issue(body)),
-                _ => not_allowed(
-                    "POST {\"repo\": ..., \"title\": ..., \"body\": ..., \"labels\": [...]}",
-                ),
-            },
-            "/api/hub/events/read" => match *method {
-                Method::POST => json_or_error(self.hub_mark_events_read(body)),
-                _ => not_allowed("POST {\"id\": \"...\" | null}"),
-            },
-            "/api/hub/badge" => match *method {
-                Method::GET => reply(
-                    StatusCode::OK,
-                    "application/json",
-                    to_json(&serde_json::json!({
-                        "unreadEvents": self.hub.unread_events(),
-                    })),
-                ),
-                _ => not_allowed("GET"),
-            },
-            _ => not_found(),
-        }
-    }
-
-    fn hub_mark_events_read(&self, body: &[u8]) -> Result<Vec<u8>> {
-        #[derive(Deserialize, Default)]
-        #[serde(rename_all = "camelCase")]
-        struct MarkReadRequest {
-            #[serde(default)]
-            id: Option<String>,
-        }
-        let req: MarkReadRequest = if body.is_empty() {
-            MarkReadRequest::default()
-        } else {
-            parse_body(body, Error::BadRequest)?
-        };
-        self.hub.mark_events_read(req.id.as_deref());
-        Ok(to_json(&self.hub_view()))
-    }
-
-    fn hub_repos(&self, body: &[u8]) -> Result<Vec<u8>> {
-        let request: HubRepoRequest = parse_body(body, Error::BadRequest)?;
-        match request.action.as_str() {
-            "add" => {
-                let path = request
-                    .path
-                    .as_deref()
-                    .filter(|p| !p.trim().is_empty())
-                    .ok_or_else(|| Error::BadRequest("expected path to monitor".to_owned()))?;
-                let use_memory =
-                    triages_with_memory(&self.current_settings(), self.memory.is_ready());
-                self.hub.add_repo(Path::new(path), use_memory)?;
-            }
-            "remove" => {
-                let path = request
-                    .path
-                    .as_deref()
-                    .ok_or_else(|| Error::BadRequest("expected path to remove".to_owned()))?;
-                self.hub.remove_repo(path);
-            }
-            "select" => {
-                let path = request
-                    .path
-                    .as_deref()
-                    .ok_or_else(|| Error::BadRequest("expected path to select".to_owned()))?;
-                let selected = request.selected.unwrap_or(true);
-                self.hub.set_selected(path, selected);
-            }
-            "selectAll" => {
-                let selected = request.selected.unwrap_or(true);
-                self.hub.set_all_selected(selected);
-            }
-            other => {
-                return Err(Error::BadRequest(format!(
-                    "unknown hub action {other:?}: expected add, remove, select, or selectAll"
-                )));
-            }
-        }
-        Ok(to_json(&self.hub_view()))
-    }
-
-    fn hub_evaluate(&self, body: &[u8]) -> Result<Vec<u8>> {
-        let request: HubEvaluateRequest = parse_body(body, Error::BadRequest)?;
-        let settings = self.current_settings();
-        let use_memory = settings.team_memory().resolve(self.memory.is_ready());
-        let mut item =
-            self.hub
-                .evaluate_item(&request.repo, request.kind, request.number, use_memory)?;
-        self.attach_hub_pipelines(std::slice::from_mut(&mut item));
-        Ok(to_json(&item))
-    }
-
-    fn hub_create_issue(&self, body: &[u8]) -> Result<Vec<u8>> {
-        let request: HubCreateIssueRequest = parse_body(body, Error::BadRequest)?;
-        let use_memory = triages_with_memory(&self.current_settings(), self.memory.is_ready());
-        let mut item = self.hub.create_issue(
-            &request.repo,
-            &crate::github::NewIssue {
-                title: &request.title,
-                body: &request.body,
-                labels: &request.labels,
-            },
-            use_memory,
-        )?;
-        self.attach_hub_pipelines(std::slice::from_mut(&mut item));
-        let hub = self.hub_view();
-        Ok(to_json(&HubCreateIssueReply { item, hub }))
-    }
-
-    /// Replies to `/api/lanes/preview`, `/api/pipelines`, `/api/lane/*`, and
-    /// `/api/pr/submit-review`.
-    fn respond_lane(&self, path: &str, method: &Method, query: &str, body: &[u8]) -> Reply {
-        match path {
-            "/api/lanes/preview" => match *method {
-                Method::GET => json_or_error(self.lane_preview(query)),
-                _ => not_allowed("GET ?lane=easy|middle|hard&kind=issue|pullRequest"),
-            },
-            "/api/pipelines" => match *method {
-                Method::GET => {
-                    json_or_error(self.runner().map(|runner| to_json(&runner.pipelines())))
-                }
-                _ => not_allowed("GET"),
-            },
-            "/api/lane/start" => match *method {
-                Method::POST => json_or_error(self.start_lane(body)),
-                _ => not_allowed(
-                    "POST {\"lane\": ..., \"kind\": ..., \"number\": ..., \"title\": ...}",
-                ),
-            },
-            "/api/lane/gate/approve" => match *method {
-                Method::POST => json_or_error(self.approve_lane_gate(body)),
-                _ => not_allowed("POST {\"pipeline\": \"R1\", ...}"),
-            },
-            "/api/lane/gate/revise" => match *method {
-                Method::POST => json_or_error(self.revise_lane_gate(body)),
-                _ => not_allowed("POST {\"pipeline\": \"R1\", \"feedback\": ...}"),
-            },
-            "/api/lane/gate/discard" => match *method {
-                Method::POST => json_or_error(self.discard_lane_gate(body)),
-                _ => not_allowed("POST {\"pipeline\": \"R1\", \"repo\": \"...\"}"),
-            },
-            "/api/lane/retry" => match *method {
-                Method::POST => json_or_error(self.retry_lane(body)),
-                _ => not_allowed("POST {\"pipeline\": \"R1\"}"),
-            },
-            "/api/pr/submit-review" => match *method {
-                Method::POST => json_or_error(self.submit_pr_review(body)),
-                _ => not_allowed("POST {\"number\": ..., \"verdict\": ..., ...}"),
-            },
-            "/api/pr/ready" => match *method {
-                Method::POST => json_or_error(self.pr_mark_ready(body)),
-                _ => not_allowed("POST {\"target\": \"<pr-url-or-number>\", \"repo\"?: \"...\"}"),
-            },
-            "/api/pr/diff" => match *method {
-                Method::GET => json_or_error(self.pr_diff_detail(query)),
-                _ => not_allowed("GET ?number=<n>"),
-            },
-            "/api/pr/checks" => match *method {
-                Method::GET => json_or_error(self.pr_checks(query)),
-                _ => not_allowed("GET ?target=<url-or-number>"),
-            },
-            "/api/pr/check-log" => match *method {
-                Method::GET => json_or_error(self.pr_check_log(query)),
-                _ => not_allowed("GET ?run_id=<id>"),
-            },
-            "/api/pr/comments" => match *method {
-                Method::GET => json_or_error(self.pr_comments(query)),
-                _ => not_allowed("GET ?number=<n>"),
-            },
-            "/api/pr/draft-comments" => match *method {
-                Method::GET => json_or_error(self.get_pr_draft_comments(query)),
-                Method::POST => json_or_error(self.save_pr_draft_comments(body)),
-                Method::DELETE => json_or_error(self.clear_pr_draft_comments(query)),
-                _ => not_allowed("GET ?number=<n>, POST, or DELETE ?number=<n>"),
-            },
-            _ => not_found(),
-        }
-    }
-
-    fn lane_preview(&self, query: &str) -> Result<Vec<u8>> {
-        let lane = match query_value(query, "lane").as_deref() {
-            Some("easy") => Lane::Easy,
-            Some("middle") => Lane::Middle,
-            Some("hard") => Lane::Hard,
-            other => {
-                return Err(Error::BadRequest(format!(
-                    "lane={other:?}: expected easy, middle, or hard"
-                )));
-            }
-        };
-        let kind = match query_value(query, "kind").as_deref() {
-            Some("issue") => WorkKind::Issue,
-            Some("pullRequest") => WorkKind::PullRequest,
-            other => {
-                return Err(Error::BadRequest(format!(
-                    "kind={other:?}: expected issue or pullRequest"
-                )));
-            }
-        };
-        let writable_pr = matches!(
-            query_value(query, "writablePr").as_deref(),
-            Some("1" | "true")
-        );
-        let stage_kind = if kind == WorkKind::PullRequest && writable_pr {
-            WorkKind::Issue
-        } else {
-            kind
-        };
-        let settings = self.current_settings();
-        let stages = lane::resolve_stages(&settings, lane, stage_kind)?;
-        Ok(to_json(&serde_json::json!({
-            "lane": lane,
-            "kind": kind,
-            "hardHumanGate": settings.lanes().hard_human_gate,
-            "stages": stages,
-        })))
-    }
-
-    fn start_lane(&self, body: &[u8]) -> Result<Vec<u8>> {
-        let mut request: StartPipelineRequest = parse_body(body, Error::BadRequest)?;
-        let settings = self.current_settings();
-        let use_memory = settings.team_memory().resolve(self.memory.is_ready());
-        // One read for both, so the item is looked up in the repository whose runner starts it.
-        let (repo, runner) = self.repo_and_runner()?;
-        self.fill_start_request(&mut request, &repo.root().to_string_lossy(), use_memory);
-        if !use_memory {
-            request.memories.clear();
-        }
-        let pipeline = runner.start_pipeline(request, &settings)?;
-        Ok(to_json(&pipeline))
-    }
-
-    /// Fills in from the Hub's cached item what a start request left out (the page sends only
-    /// what it shows), and for a CI fix, what the Hub read of the failure (`ci_context`).
-    fn fill_start_request(&self, request: &mut StartPipelineRequest, root: &str, use_memory: bool) {
-        // A run that pushes to a pull request is told its CI failure as the Hub last read it;
-        // a request cannot say what it is (`ci_context` is the server's).
-        let cached = (request.body.is_empty() || request.writable_pr)
-            .then(|| self.hub.find_item(root, request.kind, request.number))
-            .flatten();
-        if request.writable_pr
-            && let Some(cached) = &cached
-        {
-            request.ci_context = autopilot::ci_context_for(
-                cached,
-                cached.ci_failure_excerpt.as_deref(),
-                request.head_oid.as_deref(),
-            );
-            request.ci_context_head.clone_from(&cached.head_oid);
-        }
-        // Hydrate body/labels/memories from Hub cache when the caller passes only minimal fields.
-        if request.body.is_empty()
-            && let Some(cached) = cached
-        {
-            request.body = cached.body;
-            if request.url.is_empty() {
-                request.url = cached.url;
-            }
-            if request.labels.is_empty() {
-                request.labels = cached.labels;
-            }
-            if use_memory && request.memories.is_empty() {
-                request.memories = cached.memories;
-            }
-            if request.base_branch.is_none() {
-                request.base_branch = cached.base_ref;
-            }
-            if request.head_branch.is_none() {
-                request.head_branch = cached.head_ref;
-            }
-            if request.head_oid.is_none() {
-                request.head_oid = cached.head_oid;
-            }
-            if request.is_draft.is_none() && request.kind == WorkKind::PullRequest {
-                request.is_draft = Some(cached.is_draft);
-            }
-        }
-    }
-
-    fn approve_lane_gate(&self, body: &[u8]) -> Result<Vec<u8>> {
-        let request: ApproveGateRequest = parse_body(body, Error::BadRequest)?;
-        let pipeline = self.runner()?.approve_pipeline_gate(request)?;
-        Ok(to_json(&pipeline))
-    }
-
-    fn revise_lane_gate(&self, body: &[u8]) -> Result<Vec<u8>> {
-        let request: ReviseGateRequest = parse_body(body, Error::BadRequest)?;
-        let pipeline = self.runner()?.revise_pipeline_gate(&request)?;
-        Ok(to_json(&pipeline))
-    }
-
-    fn discard_lane_gate(&self, body: &[u8]) -> Result<Vec<u8>> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct DiscardGateRequest {
-            pipeline: String,
-            #[serde(default)]
-            repo: Option<String>,
-        }
-        let request: DiscardGateRequest = parse_body(body, Error::BadRequest)?;
-        let Some(repo_path) = request.repo.as_deref() else {
-            let (_, runner) = self.repo_and_runner()?;
-            runner.discard_pipeline(&request.pipeline)?;
-            return Ok(to_json(&self.hub_view()));
-        };
-        // Resolve the repository root first (normalizing subdirectories and symlinks), then
-        // check both `self.project` and `self.background_projects` under `open_lock` so a
-        // concurrent project switch can never fall through to an out-of-band file mutation.
-        let repo = Repo::open(Path::new(repo_path))?;
-        let root = repo.root();
-        let live_runner = {
-            let _open_guard = lock(&self.open_lock);
-            let open = self
-                .project
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .as_ref()
-                .filter(|p| p.repo.root() == root)
-                .map(|p| Arc::clone(&p.runner));
-            open.or_else(|| {
-                lock(&self.background_projects)
-                    .get(root)
-                    .map(|p| Arc::clone(&p.runner))
-            })
-        };
-        if let Some(runner) = live_runner {
-            runner.discard_pipeline(&request.pipeline)?;
-            return Ok(to_json(&self.hub_view()));
-        }
-        crate::run::pipeline::discard_persisted_gate(&repo.pipelines_file(), &request.pipeline)?;
-        Ok(to_json(&self.hub_view()))
-    }
-
-    fn submit_pr_review(&self, body: &[u8]) -> Result<Vec<u8>> {
-        let request: SubmitPrReviewRequest = parse_body(body, Error::BadRequest)?;
-        let outcome = self.runner()?.submit_pr_review(&request)?;
-        Ok(to_json(&outcome))
-    }
-
-    /// Replies to `GET /api/pr/diff?number=<n>[&pipeline=<id>]`: the pull request as GitHub
-    /// has it now, and, for review `pipeline` of it, the diff that review read in place of
-    /// the current one, with `reviewedOid`, the commit it was at. A review is posted against
-    /// that commit and folds its comments by that diff (`Runner::submit_pr_review`): the
-    /// engineer's comments are placed on the same lines as the review's, though the pull
-    /// request moved on since. Without the review's diff and commit (its file is gone), the
-    /// current diff, and no `reviewedOid`.
-    fn pr_diff_detail(&self, query: &str) -> Result<Vec<u8>> {
-        #[derive(Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct PrDiffDetail {
-            #[serde(flatten)]
-            detail: crate::github::GhPrDetail,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            reviewed_oid: Option<String>,
-        }
-        let number = parse_pr_number_query(query)?;
-        let (repo, runner) = self.repo_and_runner()?;
-        let reviewed = query_value(query, "pipeline")
-            .and_then(|id| runner.pipeline(&id))
-            .filter(|p| p.kind == WorkKind::PullRequest && p.number == number)
-            .and_then(|p| Some((p.head_oid.clone()?, runner.pr_diff(&p)?)));
-        let (gh, search_path) = self.gh()?;
-        let (reviewed_oid, diff) = reviewed.map_or((None, None), |(oid, diff)| {
-            (Some(oid), Some(diff.to_string()))
-        });
-        let detail = crate::github::pr_detail(&gh, repo.root(), &search_path, number, diff)?;
-        Ok(to_json(&PrDiffDetail {
-            detail,
-            reviewed_oid,
-        }))
-    }
-
-    fn pr_checks(&self, query: &str) -> Result<Vec<u8>> {
-        let target = query_value(query, "target")
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| Error::BadRequest("expected ?target=<pr-url-or-number>".to_owned()))?;
-        let repo = self.repo()?;
-        let (gh, search_path) = self.gh()?;
-        let checks = crate::github::pr_checks(&gh, repo.root(), &search_path, &target)?;
-        Ok(to_json(&checks))
-    }
-
-    fn pr_check_log(&self, query: &str) -> Result<Vec<u8>> {
-        let run_id = query_value(query, "run_id")
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| Error::BadRequest("expected ?run_id=<actions-run-id>".to_owned()))?;
-        let repo = self.repo()?;
-        let (gh, search_path) = self.gh()?;
-        let log = crate::github::run_failed_log(&gh, repo.root(), &search_path, &run_id)?;
-        Ok(to_json(&serde_json::json!({ "log": log })))
-    }
-
-    fn pr_comments(&self, query: &str) -> Result<Vec<u8>> {
-        let number = parse_pr_number_query(query)?;
-        let repo = self.repo()?;
-        let (gh, search_path) = self.gh()?;
-        let comments = crate::github::pr_comments(&gh, repo.root(), &search_path, number)?;
-        Ok(to_json(&comments))
-    }
-
-    fn pr_mark_ready(&self, body: &[u8]) -> Result<Vec<u8>> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
-        struct PrReadyBody {
-            target: String,
-            #[serde(default)]
-            repo: Option<String>,
-        }
-        let request: PrReadyBody = parse_body(body, Error::BadRequest)?;
-        let target = request.target.trim();
-        if target.is_empty() {
-            return Err(Error::BadRequest("target must not be empty".to_owned()));
-        }
-        let repo_root = match request.repo.as_deref() {
-            Some(path) if !path.trim().is_empty() => {
-                Repo::open(Path::new(path))?.root().to_path_buf()
-            }
-            _ => self.repo()?.root().to_path_buf(),
-        };
-        let (gh, search_path) = self.gh()?;
-        crate::github::pr_ready(&gh, &repo_root, &search_path, target)?;
-        self.hub.mark_ready(&repo_root.to_string_lossy(), target);
-        Ok(to_json(&serde_json::json!({ "ok": true })))
-    }
-
-    fn get_pr_draft_comments(&self, query: &str) -> Result<Vec<u8>> {
-        let number = parse_pr_number_query(query)?;
-        let repo = self.repo()?;
-        let path = pr_drafts_file(&repo, number);
-        let comments = match load_pr_drafts(&path) {
-            crate::files::Stored::Current(comments) => comments,
-            crate::files::Stored::Newer => return Err(Error::NewerPrDrafts { number }),
-            crate::files::Stored::Nothing => Vec::new(),
-        };
-        Ok(to_json(&comments))
-    }
-
-    fn save_pr_draft_comments(&self, body: &[u8]) -> Result<Vec<u8>> {
-        let request: SavePrDraftCommentsBody = parse_body(body, Error::BadRequest)?;
-        if request.number == 0 {
-            return Err(Error::BadRequest("invalid PR number 0".to_owned()));
-        }
-        let repo = self.repo()?;
-        let path = pr_drafts_file(&repo, request.number);
-        // Not written over: what a newer Postil saved, this one could not read back.
-        if crate::files::is_newer_version(&path, PR_DRAFTS_VERSION) {
-            return Err(Error::NewerPrDrafts {
-                number: request.number,
-            });
-        }
-        let stored = PrDraftCommentsFile {
-            version: PR_DRAFTS_VERSION,
-            comments: request.comments,
-        };
-        crate::files::save_json_relaxed(&path, &stored)
-            .map_err(|source| Error::WritePrDrafts { path, source })?;
-        Ok(to_json(&stored.comments))
-    }
-
-    fn clear_pr_draft_comments(&self, query: &str) -> Result<Vec<u8>> {
-        let number = parse_pr_number_query(query)?;
-        let repo = self.repo()?;
-        let path = pr_drafts_file(&repo, number);
-        if crate::files::is_newer_version(&path, PR_DRAFTS_VERSION) {
-            return Err(Error::NewerPrDrafts { number });
-        }
-        match std::fs::remove_file(&path) {
-            Ok(()) => Ok(b"[]".to_vec()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(b"[]".to_vec()),
-            Err(source) => Err(Error::WritePrDrafts { path, source }),
-        }
-    }
-
     /// The replies to `/api/thread` and the routes under it, as [`Site::respond`] gives them:
     /// a thread's record, and ending it.
     fn respond_thread(&self, path: &str, method: &Method, query: &str, body: &[u8]) -> Reply {
@@ -2772,44 +2030,33 @@ impl Site {
                 },
                 _ => not_allowed("GET ?id=R1"),
             },
-            "/api/thread/apply" => match *method {
-                Method::POST => json_or_error(self.apply_thread(body)),
-                _ => not_allowed("POST"),
-            },
-            "/api/thread/discard" => match *method {
-                Method::POST => json_or_error(self.on_thread(body, |runner, thread| {
+            "/api/thread/apply" => on(method, &Method::POST, "POST", || self.apply_thread(body)),
+            "/api/thread/discard" => on(method, &Method::POST, "POST", || {
+                self.on_thread(body, |runner, thread| {
                     runner.end_thread(thread, Ending::Discard)
-                })),
-                _ => not_allowed("POST"),
-            },
-            "/api/thread/pr" => match *method {
-                Method::POST => json_or_error(self.on_thread(body, Runner::open_pull_request)),
-                _ => not_allowed("POST"),
-            },
-            "/api/thread/pr/state" => match *method {
-                Method::POST => json_or_error(self.on_thread(body, Runner::check_pull_request)),
-                _ => not_allowed("POST"),
-            },
-            "/api/thread/pr/push" => match *method {
-                Method::POST => json_or_error(self.on_thread(body, Runner::push_pull_request)),
-                _ => not_allowed("POST"),
-            },
-            "/api/thread/pr/ready" => match *method {
-                Method::POST => json_or_error(self.on_thread(body, Runner::ready_pull_request)),
-                _ => not_allowed("POST"),
-            },
-            "/api/thread/pr/merge" => match *method {
-                Method::POST => json_or_error(self.merge_pull_request(body)),
-                _ => not_allowed("POST"),
-            },
-            "/api/thread/fix-ci" => match *method {
-                Method::POST => json_or_error(self.fix_pull_request_ci(body)),
-                _ => not_allowed("POST"),
-            },
-            "/api/thread/address-comments" => match *method {
-                Method::POST => json_or_error(self.address_pr_comments(body)),
-                _ => not_allowed("POST"),
-            },
+                })
+            }),
+            "/api/thread/pr" => on(method, &Method::POST, "POST", || {
+                self.on_thread(body, Runner::open_pull_request)
+            }),
+            "/api/thread/pr/state" => on(method, &Method::POST, "POST", || {
+                self.on_thread(body, Runner::check_pull_request)
+            }),
+            "/api/thread/pr/push" => on(method, &Method::POST, "POST", || {
+                self.on_thread(body, Runner::push_pull_request)
+            }),
+            "/api/thread/pr/ready" => on(method, &Method::POST, "POST", || {
+                self.on_thread(body, Runner::ready_pull_request)
+            }),
+            "/api/thread/pr/merge" => on(method, &Method::POST, "POST", || {
+                self.merge_pull_request(body)
+            }),
+            "/api/thread/fix-ci" => on(method, &Method::POST, "POST", || {
+                self.fix_pull_request_ci(body)
+            }),
+            "/api/thread/address-comments" => on(method, &Method::POST, "POST", || {
+                self.address_pr_comments(body)
+            }),
             _ => not_found(),
         }
     }
@@ -2835,38 +2082,23 @@ impl Site {
                 },
                 _ => not_allowed("GET ?notes=N1,N2"),
             },
-            "/api/run/changes" => match *method {
-                Method::GET => json_or_error(self.changes(query)),
-                _ => not_allowed("GET"),
-            },
-            "/api/run/cancel" => match *method {
-                Method::POST => json_or_error(self.cancel_run(body)),
-                _ => not_allowed("POST"),
-            },
-            "/api/run/permission" => match *method {
-                Method::POST => json_or_error(self.answer_permission(body)),
-                _ => not_allowed("POST"),
-            },
-            "/api/run/question" => match *method {
-                Method::POST => json_or_error(self.answer_question(body)),
-                _ => not_allowed("POST"),
-            },
-            "/api/run/review" => match *method {
-                Method::POST => json_or_error(self.review_run(body)),
-                _ => not_allowed("POST"),
-            },
-            "/api/run/follow" => match *method {
-                Method::POST => json_or_error(self.follow_up(body)),
-                _ => not_allowed("POST"),
-            },
-            "/api/run/ask" => match *method {
-                Method::POST => json_or_error(self.ask(body)),
-                _ => not_allowed("POST {\"note\": {...}}"),
-            },
-            "/api/run/uncommitted" => match *method {
-                Method::GET => json_or_error(self.uncommitted(query)),
-                _ => not_allowed("GET, with ?file=<path> for a file"),
-            },
+            "/api/run/changes" => on(method, &Method::GET, "GET", || self.changes(query)),
+            "/api/run/cancel" => on(method, &Method::POST, "POST", || self.cancel_run(body)),
+            "/api/run/permission" => on(method, &Method::POST, "POST", || {
+                self.answer_permission(body)
+            }),
+            "/api/run/question" => on(method, &Method::POST, "POST", || self.answer_question(body)),
+            "/api/run/review" => on(method, &Method::POST, "POST", || self.review_run(body)),
+            "/api/run/follow" => on(method, &Method::POST, "POST", || self.follow_up(body)),
+            "/api/run/ask" => on(method, &Method::POST, "POST {\"note\": {...}}", || {
+                self.ask(body)
+            }),
+            "/api/run/uncommitted" => on(
+                method,
+                &Method::GET,
+                "GET, with ?file=<path> for a file",
+                || self.uncommitted(query),
+            ),
             _ => not_found(),
         }
     }
@@ -3054,14 +2286,6 @@ impl Site {
         let agent = settings.chosen_agent(&runner.agent_of(&follow.of)?)?;
         runner.follow_up(&follow.of, agent, &follow.text, settings.team_memory())?;
         Ok(b"{}".to_vec())
-    }
-
-    /// The reply to `POST /api/lane/retry`: starts the failed or stopped pipeline in the body
-    /// again from the stage it ended at, and answers the pipeline.
-    fn retry_lane(&self, body: &[u8]) -> Result<Vec<u8>> {
-        let request: RetryPipelineBody = parse_body(body, Error::BadRequest)?;
-        let pipeline = self.runner()?.retry_pipeline(&request.pipeline)?;
-        Ok(to_json(&pipeline))
     }
 
     /// The reply to `POST /api/thread/apply`: applies the thread in the body to the working
@@ -3413,50 +2637,40 @@ impl Site {
                 None
             }
         };
-        let (records, parsed_offset, chunk_len, chunk_modified, chunk_dev, chunk_ino) =
-            if let Some((offset, prev)) = tail_base
-                && let Some(chunk) = ledger::read_tail(file, offset, (dev, ino))?
-            {
-                let records = if chunk.records.is_empty() {
-                    prev
-                } else {
-                    let mut combined = Vec::with_capacity(prev.len() + chunk.records.len());
-                    combined.extend_from_slice(&prev);
-                    combined.extend(chunk.records);
-                    Arc::from(combined)
-                };
-                (
-                    records,
-                    chunk.parsed_offset,
-                    chunk.len,
-                    chunk.modified,
-                    chunk.dev,
-                    chunk.ino,
-                )
-            } else {
-                let chunk = match ledger::read_all(file) {
-                    Ok(chunk) => chunk,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        *lock(&self.ledger_cache) = None;
-                        return Ok(Arc::from([]));
-                    }
-                    Err(error) => return Err(error),
-                };
-                (
-                    Arc::from(chunk.records),
-                    chunk.parsed_offset,
-                    chunk.len,
-                    chunk.modified,
-                    chunk.dev,
-                    chunk.ino,
-                )
-            };
+        let tailed = match tail_base {
+            Some((offset, prev)) => {
+                ledger::read_tail(file, offset, (dev, ino))?.map(|chunk| (prev, chunk))
+            }
+            None => None,
+        };
+        // Replaced or truncated since it was last read, or never read: read whole.
+        let (prev, chunk) = match tailed {
+            Some(tailed) => tailed,
+            None => match ledger::read_all(file) {
+                Ok(chunk) => (Arc::from([]), chunk),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    *lock(&self.ledger_cache) = None;
+                    return Ok(Arc::from([]));
+                }
+                Err(error) => return Err(error),
+            },
+        };
+        let records = if chunk.records.is_empty() {
+            prev
+        } else if prev.is_empty() {
+            Arc::from(chunk.records)
+        } else {
+            let mut combined = Vec::with_capacity(prev.len() + chunk.records.len());
+            combined.extend_from_slice(&prev);
+            combined.extend(chunk.records);
+            Arc::from(combined)
+        };
         *lock(&self.ledger_cache) = Some(LedgerCache {
-            modified: chunk_modified,
-            seen_len: chunk_len,
-            parsed_offset,
-            dev: chunk_dev,
-            ino: chunk_ino,
+            modified: chunk.modified,
+            seen_len: chunk.len,
+            parsed_offset: chunk.parsed_offset,
+            dev: chunk.dev,
+            ino: chunk.ino,
             records: Arc::clone(&records),
         });
         Ok(records)
@@ -3526,7 +2740,7 @@ impl Site {
 
 impl std::fmt::Debug for Site {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // `notify` is left out: it is a closure, which has no `Debug`.
+        // The rest is left out: locks, caches, and `signals`, closures with no `Debug`.
         f.debug_struct("Site")
             .field("project", &self.project)
             .field("highlighter", &self.highlighter)
@@ -3662,53 +2876,6 @@ fn after_of(query: &str) -> Result<usize> {
     })
 }
 
-/// The version [`PrDraftCommentsFile`] is saved at.
-const PR_DRAFTS_VERSION: u32 = 2;
-
-/// The draft comments saved at `path`, when the file is at [`PR_DRAFTS_VERSION`].
-fn load_pr_drafts(path: &Path) -> crate::files::Stored<Vec<crate::github::PrReviewComment>> {
-    use crate::files::{Stored, load_versioned};
-    match load_versioned::<PrDraftCommentsFile>(path, PR_DRAFTS_VERSION) {
-        Stored::Current(stored) => Stored::Current(stored.comments),
-        Stored::Newer => Stored::Newer,
-        Stored::Nothing => Stored::Nothing,
-    }
-}
-
-/// Where the draft comments on pull request `number` are saved.
-fn pr_drafts_file(repo: &Repo, number: u64) -> PathBuf {
-    repo.postil_dir()
-        .join("pr-reviews")
-        .join(format!("PR{number}.json"))
-}
-
-/// Whether the Hub's triage reads team memory: when the settings triage on their own and team
-/// memory is on (or auto while `hippius-mem` is ready).
-fn triages_with_memory(settings: &Settings, memory_ready: bool) -> bool {
-    settings.lanes().auto_triage && settings.team_memory().resolve(memory_ready)
-}
-
-fn parse_pr_number_query(query: &str) -> Result<u64> {
-    let raw = query_value(query, "number")
-        .ok_or_else(|| Error::BadRequest("expected ?number=<pull-request-number>".to_owned()))?;
-    raw.trim()
-        .parse::<u64>()
-        .ok()
-        .filter(|&n| n >= 1)
-        .ok_or_else(|| Error::BadRequest(format!("invalid PR number {raw:?}")))
-}
-
-fn is_hub_or_lane_path(path: &str) -> bool {
-    path == "/api/hub"
-        || path.starts_with("/api/hub/")
-        || path == "/api/autopilot"
-        || path.starts_with("/api/autopilot/")
-        || path == "/api/pipelines"
-        || path.starts_with("/api/lanes/")
-        || path.starts_with("/api/lane/")
-        || path.starts_with("/api/pr/")
-}
-
 /// The engineer's changes since the last commit, and which of `files` are among them.
 fn uncommitted_among(repo: &Repo, files: &[String]) -> UncommittedView {
     // One `git status` each time the send step reads the prompt or an ask opens, on the
@@ -3740,242 +2907,6 @@ fn uncommitted_among(repo: &Repo, files: &[String]) -> UncommittedView {
         uncommitted: entries.as_ref().map(Vec::len),
         uncommitted_noted,
         uncommitted_error,
-    }
-}
-
-fn to_json<T: Serialize>(value: &T) -> Vec<u8> {
-    serde_json::to_vec(value).expect(
-        "the reply types are plain structs of strings, numbers, and sequences, which always \
-         serialize",
-    )
-}
-
-/// The JSON request body `body` as a `T`; when it does not parse, `error` of "unreadable
-/// request" and serde's reason, which names the line and column.
-fn parse_body<T: DeserializeOwned>(body: &[u8], error: fn(String) -> Error) -> Result<T> {
-    serde_json::from_slice(body).map_err(|problem| error(format!("unreadable request: {problem}")))
-}
-
-/// The status an error is answered with. Every variant is listed so that a new one is a
-/// decision, not a silent 500.
-fn status_of(error: &Error) -> StatusCode {
-    match error {
-        // As the record's own failure: a lock another window held, a disk that is full.
-        Error::AppliedNotRecorded { source, .. } => status_of(source),
-        // A file of the repository: by why it could not be read.
-        Error::Read { source, .. } => match source.kind() {
-            std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
-            // A folder, or a file that is not UTF-8 text: there, but not to show.
-            std::io::ErrorKind::IsADirectory | std::io::ErrorKind::InvalidData => {
-                StatusCode::UNPROCESSABLE_ENTITY
-            }
-            // A path the system refuses as written (a NUL in it).
-            std::io::ErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
-            _ => StatusCode::INTERNAL_SERVER_ERROR,
-        },
-        Error::OutsideRepository { .. }
-        | Error::InvalidNote(_)
-        | Error::BadRequest(_)
-        | Error::NotAFolder { .. }
-        | Error::TooBroad { .. }
-        | Error::InvalidSettings(_) => StatusCode::BAD_REQUEST,
-        Error::NoteTextChanged { .. }
-        | Error::NoProject
-        | Error::ProjectChanged
-        | Error::Closing(_)
-        | Error::RecordLocked { .. }
-        | Error::AnalysisRefused(_)
-        | Error::SettingsLocked(_)
-        | Error::SettingsChanged
-        | Error::MemoryNotReady(_)
-        | Error::MemorySetupRunning
-        | Error::MemoryBusy
-        | Error::TurnRunning
-        | Error::RunElsewhere
-        | Error::TooManyRuns { .. }
-        | Error::TooManyWorktrees { .. }
-        | Error::PullRequestRefused(_)
-        | Error::RunInOpenProject
-        | Error::ThreadChanged { .. }
-        | Error::NotAWorktree { .. }
-        | Error::ApplyConflict { .. }
-        | Error::PipelineConflict(_)
-        | Error::PipelineActive(_)
-        | Error::PipelineOwnerBusy
-        | Error::NewerPrDrafts { .. } => StatusCode::CONFLICT,
-        Error::NoSuchNote { .. }
-        | Error::NoSuchRequest
-        | Error::NoSuchRun { .. }
-        | Error::NoSuchDiagram { .. }
-        | Error::NoSuchCommit { .. }
-        | Error::NoSuchPipeline { .. } => StatusCode::NOT_FOUND,
-        Error::DiskFull { .. } => StatusCode::INSUFFICIENT_STORAGE,
-        // The agent, the server behind this one, failed.
-        Error::AgentNotFound { .. }
-        | Error::StartAgent { .. }
-        | Error::AgentSilent { .. }
-        | Error::AgentExited { .. }
-        | Error::AgentRefused { .. }
-        | Error::AgentProtocol(_)
-        | Error::ModelNotOffered { .. }
-        | Error::ModelNotChoosable { .. }
-        | Error::NoGh
-        | Error::GitHub { .. } => StatusCode::BAD_GATEWAY,
-        // Well-formed requests for what cannot be done. The page tells a missing
-        // repository apart: it offers to make the folder one.
-        Error::NotARepository { .. }
-        | Error::FileTooLarge { .. }
-        | Error::NoCommit
-        | Error::ColonInPath { .. } => StatusCode::UNPROCESSABLE_ENTITY,
-        Error::SpawnGit(_)
-        | Error::Git { .. }
-        | Error::Highlight { .. }
-        | Error::Window(_)
-        | Error::Webview(_)
-        | Error::SpawnWorker(_)
-        | Error::OpenEditor(_)
-        | Error::StartMemory(_)
-        | Error::NoScreen
-        | Error::BenchInterrupted
-        | Error::BenchTimedOut { .. }
-        | Error::ReadRecord { .. }
-        | Error::ParseRecord { .. }
-        | Error::InvalidRecord { .. }
-        | Error::WriteRecord { .. }
-        | Error::TrashAnalysis { .. }
-        | Error::WriteRecent { .. }
-        | Error::ReviewNotRecorded { .. }
-        | Error::WriteSettings { .. }
-        | Error::WriteRun { .. }
-        | Error::CopyIndex { .. }
-        | Error::ReadWorkingTree { .. }
-        | Error::WriteFolders { .. }
-        | Error::WritePrDrafts { .. }
-        | Error::WriteLayout { .. }
-        | Error::ReadUsage { .. }
-        | Error::ReadRun { .. }
-        | Error::NoHome
-        | Error::WriteWorktree { .. }
-        | Error::ReadThreads { .. }
-        | Error::WriteThreads { .. } => StatusCode::INTERNAL_SERVER_ERROR,
-    }
-}
-
-/// Whether `request` is a page asking again for work it already started (`ui/memory.js`,
-/// `pollMemory`, the `X-Postil-Again` header), which must not start it a second time.
-fn again(request: &Request<Vec<u8>>) -> bool {
-    request.headers().contains_key("x-postil-again")
-}
-
-fn json_or_error(body: Result<Vec<u8>>) -> Reply {
-    match body {
-        Ok(body) => reply(StatusCode::OK, "application/json", body),
-        Err(error) => {
-            let status = status_of(&error);
-            reply(status, "text/plain", error_chain(&error).into_bytes())
-        }
-    }
-}
-
-/// The page's own file at `path` (`PAGE`), if it is one.
-pub(crate) fn page_asset(path: &str) -> Option<Reply> {
-    if path.starts_with("/api/") {
-        return None;
-    }
-    let cache_control = if path.starts_with("/fonts/") {
-        "public, max-age=31536000, immutable"
-    } else {
-        "no-cache"
-    };
-    PAGE.iter()
-        .find(|(served, ..)| *served == path)
-        .map(|&(_, kind, body)| {
-            Response::builder()
-                .status(StatusCode::OK)
-                .header(CONTENT_TYPE, kind)
-                .header(wry::http::header::CACHE_CONTROL, cache_control)
-                .body(Cow::Borrowed(body))
-                .expect("a status code and two static headers always make a valid response")
-        })
-}
-
-/// A reply with `status`, `content_type` and `body`.
-pub(crate) fn reply(
-    status: StatusCode,
-    content_type: &'static str,
-    body: impl Into<Cow<'static, [u8]>>,
-) -> Reply {
-    Response::builder()
-        .status(status)
-        .header(CONTENT_TYPE, content_type)
-        .body(body.into())
-        .expect("a status code and one static header always make a valid response")
-}
-
-/// 404, for a path that is no route.
-fn not_found() -> Reply {
-    reply(StatusCode::NOT_FOUND, "text/plain", &b"not found"[..])
-}
-
-/// 405, with what the route takes.
-fn not_allowed(takes: &'static str) -> Reply {
-    reply(
-        StatusCode::METHOD_NOT_ALLOWED,
-        "text/plain",
-        takes.as_bytes(),
-    )
-}
-
-/// 400, saying what the request lacks.
-fn bad_request(problem: &'static str) -> Reply {
-    reply(StatusCode::BAD_REQUEST, "text/plain", problem.as_bytes())
-}
-
-/// [`query_value`], with a value given but not percent-encoded UTF-8 an error, not as if
-/// it were not given.
-fn query_param(query: &str, key: &str) -> Result<Option<String>> {
-    let given = query.split('&').any(|pair| {
-        pair.strip_prefix(key)
-            .is_some_and(|rest| rest.starts_with('='))
-    });
-    match query_value(query, key) {
-        None if given => Err(Error::BadRequest(format!(
-            "the query's {key} is not percent-encoded UTF-8"
-        ))),
-        value => Ok(value),
-    }
-}
-
-/// Finds `key` in a URL query string and percent-decodes its value.
-///
-/// Returns `None` when the key is missing, an escape is malformed, or the decoded bytes are
-/// not UTF-8. `+` is kept as is: the page encodes with `encodeURIComponent`, which writes a
-/// space as `%20`.
-fn query_value(query: &str, key: &str) -> Option<String> {
-    let encoded = query
-        .split('&')
-        .find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='))?;
-
-    let mut decoded = Vec::with_capacity(encoded.len());
-    let mut bytes = encoded.bytes();
-    while let Some(byte) = bytes.next() {
-        if byte == b'%' {
-            let high = hex_digit(bytes.next()?)?;
-            let low = hex_digit(bytes.next()?)?;
-            decoded.push(high << 4 | low);
-        } else {
-            decoded.push(byte);
-        }
-    }
-    String::from_utf8(decoded).ok()
-}
-
-fn hex_digit(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
     }
 }
 

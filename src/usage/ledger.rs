@@ -476,20 +476,20 @@ pub(crate) fn aggregate<'a>(
         } else {
             record.repo.as_str()
         };
-        let count_session = if record.secondary_model {
-            session_runs.insert((agent_name, repo_key, record.run_id.as_str()))
-        } else {
-            session_runs.insert((agent_name, repo_key, record.run_id.as_str()));
-            true
-        };
+        // A run's or session's own record always counts. A slice of a session counts it only
+        // where nothing else of that session has: Postil's run ids start again at `R1` once a
+        // repository's logs are deleted with their notes, so two runs may share one.
+        let own = !record.secondary_model;
+        let run_id = record.run_id.as_str();
+        let count_session = session_runs.insert((agent_name, repo_key, run_id)) || own;
         summary.add(record, count_session);
         let (agent_totals, models) = by_agent.entry(agent_name).or_default();
         agent_totals.add(record, count_session);
         // A model row's runs are the sessions that used the model: a session whose three
         // subagents ran on its model is one run of it, not four.
         let model = record.model_label();
-        let first = model_runs.insert((agent_name, repo_key, record.run_id.as_str(), model));
-        models.entry(model).or_default().add(record, first);
+        let count_model = model_runs.insert((agent_name, repo_key, run_id, model)) || own;
+        models.entry(model).or_default().add(record, count_model);
     }
 
     let activities = by_agent
@@ -598,6 +598,23 @@ mod tests {
         assert_eq!(row("sonnet").tool_calls, 8);
         assert_eq!(row("haiku").runs, 1);
         assert_eq!(row("haiku").tool_calls, 2);
+    }
+
+    /// Deleting a repository's notes deletes their run logs, and the next run is `R1` again:
+    /// the ledger then holds two runs of one id, and each is a run of its model.
+    #[test]
+    fn two_runs_that_share_an_id_are_two_runs_of_their_model() {
+        let records = [
+            sample("R1", "/a", "Claude", Some("sonnet"), 1000),
+            sample("R1", "/a", "Claude", Some("sonnet"), 1500),
+        ];
+        let (summary, agents) = aggregate(&records, None, Range::All, 2000);
+        assert_eq!(summary.runs, 2);
+        let claude = &agents["Claude"];
+        assert_eq!(claude.totals.runs, 2);
+        let sonnet = &claude.models[0].totals;
+        assert_eq!((sonnet.runs, sonnet.ended), (2, 2), "as its agent's");
+        assert_eq!(sonnet.duration_secs, 60, "both runs' time");
     }
 
     #[test]

@@ -67,7 +67,8 @@ const attached = new WeakMap();
 
 // The single widget currently recording (starting, listening, or stopping), or null.
 let active = null;
-// A second widget waiting for `active` to reach `idle` before starting cleanly.
+// A second widget waiting for `active` to reach `idle` before starting cleanly, with the
+// options it was started with: `{ controller, options }`.
 let pendingStart = null;
 
 // Starts dictation in `input` if a widget is attached to it. Returns true if started or already
@@ -237,10 +238,10 @@ export function attachDictation(input, { onError = showToast } = {}) {
     pendingEvent = null;
     finalInterceptor = null;
     setVisual("idle");
-    if (wasActive && pendingStart && pendingStart !== controller) {
+    if (wasActive && pendingStart && pendingStart.controller !== controller) {
       const next = pendingStart;
       pendingStart = null;
-      next.start();
+      next.controller.start(next.options);
     }
   }
 
@@ -288,7 +289,7 @@ export function attachDictation(input, { onError = showToast } = {}) {
     if (!input.isConnected) return;
     if (active) {
       // Hand off cleanly: wait for the active box to reach `idle` before starting this one.
-      pendingStart = controller;
+      pendingStart = { controller, options };
       active.stop();
       return;
     }
@@ -335,7 +336,7 @@ export function attachDictation(input, { onError = showToast } = {}) {
   }
 
   function cancel() {
-    if (pendingStart === controller) pendingStart = null;
+    if (pendingStart?.controller === controller) pendingStart = null;
     if (active !== controller) return;
     // Drop any uncommitted partial when the box is removed or cancelled, even if detached,
     // so synced JS state (`composer.text`, question `values`) reverts too.

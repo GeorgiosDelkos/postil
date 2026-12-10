@@ -6,7 +6,6 @@ import {
   checksOf,
   collectAttentionItems,
   collectRunThreads,
-  collectSessionSummary,
   filterRunsAndPipelines,
   isFailingCheck,
   isPassingCheck,
@@ -95,10 +94,9 @@ test("collectRunThreads filters out child review, follow-up, analysis, and remem
   assert.equal(threads[0].id, "R1");
   assert.equal(threads[0].latest.id, "R2");
   assert.equal(threads[0].live, true);
-  assert.equal(threads[0].followUpCount, 1);
 });
 
-test("collectSessionSummary and filterRunsAndPipelines handle filters and search queries", () => {
+test("filterRunsAndPipelines handles filters and search queries", () => {
   const liveRun = makeRun("R2", { status: "running", agent: "Codex", notes: ["N9"], entries: [] });
   const doneRun = makeRun("R1", { status: "ended", agent: "Claude", notes: ["N1"] });
   const threads = [
@@ -109,7 +107,6 @@ test("collectSessionSummary and filterRunsAndPipelines handle filters and search
       problem: null,
       live: true,
       needsAttention: false,
-      followUpCount: 0,
     },
     {
       id: "R1",
@@ -118,19 +115,12 @@ test("collectSessionSummary and filterRunsAndPipelines handle filters and search
       problem: null,
       live: false,
       needsAttention: false,
-      followUpCount: 0,
     },
   ];
   const pipelines = [
     makePipeline("P1", { status: "awaitingGate", title: "Fix auth flow" }),
     makePipeline("P2", { status: "completed", title: "Docs cleanup" }),
   ];
-
-  const summary = collectSessionSummary({ liveRuns: [liveRun], pipelines, threads });
-  assert.equal(summary.liveCount, 1);
-  assert.equal(summary.attentionCount, 1);
-  assert.equal(summary.activePipelineCount, 1);
-  assert.equal(summary.threadCount, 2);
 
   assert.equal(filterRunsAndPipelines({ pipelines, threads, filter: "live" }).threads.length, 1);
   assert.equal(

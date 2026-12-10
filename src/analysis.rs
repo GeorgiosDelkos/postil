@@ -234,7 +234,7 @@ pub(crate) fn node_labels(repo: &Repo) -> Vec<String> {
         return Vec::new();
     };
     // In the order first seen; a set for the repeats, as flows add diagrams without limit.
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     let mut names = Vec::new();
     for diagram in loaded.diagrams {
         for node in diagram.nodes {

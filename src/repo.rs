@@ -154,9 +154,9 @@ impl FileStamp {
 const FILES_AT_CACHE_CAP: usize = 16;
 
 /// Cached `origin` remote metadata keyed by git config [`FileStamp`].
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct MemoryNameCache {
-    stamp: Option<FileStamp>,
+    stamp: FileStamp,
     name: Option<String>,
     host: Option<String>,
 }
@@ -284,7 +284,7 @@ pub(crate) struct Repo {
     /// Held while a snapshot writes its index ([`Repo::snapshot`]): a run's snapshot and the
     /// changes view's may come at once.
     snapshotting: Mutex<()>,
-    /// Cached `memory_name()` keyed by git config `(mtime, len)`.
+    /// Cached `origin` remote name and host, keyed by the git config's [`FileStamp`].
     memory_name_cache: Mutex<Option<MemoryNameCache>>,
     /// Coalesces concurrent [`Repo::files`] calls (e.g. `GET /api/repo`, `GET /api/analysis`,
     /// and `Definitions` on open/focus) into a single pair of `git ls-files` spawns.
@@ -506,7 +506,7 @@ impl Repo {
         if let Some(stamp) = stamp {
             let guard = lock(&self.memory_name_cache);
             if let Some(cached) = guard.as_ref()
-                && cached.stamp == Some(stamp)
+                && cached.stamp == stamp
             {
                 return (cached.name.clone(), cached.host.clone());
             }
@@ -521,7 +521,7 @@ impl Repo {
             .and_then(|u| crate::github::remote_url_host(u).map(str::to_owned));
         if let Some(stamp) = stamp {
             *lock(&self.memory_name_cache) = Some(MemoryNameCache {
-                stamp: Some(stamp),
+                stamp,
                 name: name.clone(),
                 host: host.clone(),
             });
@@ -579,11 +579,10 @@ impl Repo {
     }
 
     fn files_uncached(&self) -> Result<Vec<String>> {
-        let tracked_args = ["ls-files", "-z", "--stage", "-t"];
         let untracked_args = ["ls-files", "-z", "--others", "--exclude-standard"];
         let (tracked, untracked) = std::thread::scope(|scope| {
             let untracked_handle = scope.spawn(|| git(&self.root, &untracked_args));
-            let tracked = git(&self.root, &tracked_args);
+            let tracked = git(&self.root, &TRACKED_ARGS);
             let untracked = untracked_handle
                 .join()
                 .expect("git ls-files worker does not panic");
@@ -591,7 +590,7 @@ impl Repo {
         });
         let tracked = tracked?;
         let untracked = untracked?;
-        let mut files = parse_tracked_files(&self.root, &tracked, &tracked_args)?;
+        let mut files = parse_tracked_files(&self.root, &tracked)?;
         // git lists an untracked repository as its directory, with a trailing slash.
         files.extend(
             untracked
@@ -615,7 +614,6 @@ impl Repo {
     }
 
     fn files_and_statuses_uncached(&self) -> Result<FilesAndStatuses> {
-        let tracked_args = ["ls-files", "-z", "--stage", "-t"];
         let status_args = [
             "--no-optional-locks",
             "status",
@@ -626,7 +624,7 @@ impl Repo {
         ];
         let (tracked, status_raw) = std::thread::scope(|scope| {
             let status_handle = scope.spawn(|| git(&self.root, &status_args));
-            let tracked = git(&self.root, &tracked_args);
+            let tracked = git(&self.root, &TRACKED_ARGS);
             let status_raw = status_handle
                 .join()
                 .expect("git status worker does not panic");
@@ -636,7 +634,7 @@ impl Repo {
         let Ok(raw) = status_raw else {
             return Ok((self.files()?, HashMap::new()));
         };
-        let mut files = parse_tracked_files(&self.root, &tracked, &tracked_args)?;
+        let mut files = parse_tracked_files(&self.root, &tracked)?;
         let mut map = HashMap::new();
         for (xy, path, _) in status_entries(&raw) {
             if path.is_empty() {
@@ -1330,7 +1328,7 @@ impl Repo {
 
     /// Which of `paths` (relative to the root) git ignores in this working tree, by its own
     /// `.gitignore` files and the repository's exclude rules, asked in one `git check-ignore`.
-    /// A path git cannot judge counts as not ignored: its one caller then leaves the folder
+    /// A path git cannot judge counts as not ignored: its callers then leave the folder
     /// out, the safe side. git stops at such a path with an error for the whole batch, so the
     /// paths are then asked one at a time, and only the one git cannot judge is lost.
     pub(crate) fn ignored_among(&self, paths: &[String]) -> HashSet<String> {
@@ -1785,6 +1783,11 @@ impl Repo {
     /// (git lists one there when the folders above it are not ignored, a wholly ignored folder
     /// once, not what is in it). Files and symlinks are left out.
     ///
+    /// git also lists a folder no rule ignores when everything in it is ignored (`logs/` that
+    /// holds only `*.log` files, or `web/` that holds only `web/node_modules/`), so each folder
+    /// is asked about by its own path ([`Repo::ignored_among`]) and kept only when git ignores
+    /// the folder itself: a thread's build folders are moved to the trash from this list.
+    ///
     /// # Errors
     ///
     /// The git error.
@@ -1801,17 +1804,27 @@ impl Repo {
                 "--directory",
             ],
         )?;
-        Ok(list
+        // Kept with the trailing `/` git wrote: a rule such as `target/` matches a folder only.
+        let listed: Vec<String> = list
             .split_terminator('\0')
-            .filter_map(|entry| entry.strip_suffix('/'))
-            .filter(|name| {
-                name.rsplit_once('/')
-                    .is_none_or(|(_, last)| NESTED_BUILD_FOLDERS.contains(&last))
-            })
-            .filter(|name| {
-                fs::symlink_metadata(self.root.join(name)).is_ok_and(|meta| meta.is_dir())
+            .filter(|entry| {
+                entry.strip_suffix('/').is_some_and(|name| {
+                    name.rsplit_once('/')
+                        .is_none_or(|(_, last)| NESTED_BUILD_FOLDERS.contains(&last))
+                        && fs::symlink_metadata(self.root.join(name))
+                            .is_ok_and(|meta| meta.is_dir())
+                })
             })
             .map(str::to_owned)
+            .collect();
+        let ignored = self.ignored_among(&listed);
+        Ok(listed
+            .into_iter()
+            .filter(|entry| ignored.contains(entry))
+            .map(|mut entry| {
+                entry.pop();
+                entry
+            })
             .collect())
     }
 
@@ -2110,7 +2123,11 @@ fn is_plain_repo_path(file: &str) -> bool {
         })
 }
 
-fn parse_tracked_files(root: &Path, tracked: &str, tracked_args: &[&str]) -> Result<Vec<String>> {
+/// The listing of the tracked files that [`parse_tracked_files`] reads.
+const TRACKED_ARGS: [&str; 4] = ["ls-files", "-z", "--stage", "-t"];
+
+/// The tracked files on disk, from the output of git run with [`TRACKED_ARGS`].
+fn parse_tracked_files(root: &Path, tracked: &str) -> Result<Vec<String>> {
     let mut files = Vec::new();
     for entry in tracked.split_terminator('\0') {
         // `<tag> <mode> <object> <stage>\t<path>`. A submodule is mode 160000, a gitlink.
@@ -2119,7 +2136,7 @@ fn parse_tracked_files(root: &Path, tracked: &str, tracked_args: &[&str]) -> Res
         // entries cost a look at the disk.
         let Some((fields, path)) = entry.split_once('\t') else {
             return Err(Error::Git {
-                command: tracked_args.join(" "),
+                command: TRACKED_ARGS.join(" "),
                 // git exited successfully and wrote nothing to stderr; this field then says
                 // what was wrong with its output instead.
                 stderr: format!("(no error output, but an entry without a tab: {entry:?})"),
@@ -2845,6 +2862,30 @@ mod tests {
         assert!(ignored.contains("target/"));
         assert!(!ignored.contains("src/"));
         assert!(repo.ignored_among(&asked[2..]).is_empty(), "none ignored");
+    }
+
+    /// git lists `logs/` and `web/` too, as folders with nothing but ignored files in them;
+    /// no rule ignores either, and a thread's cleanup moves every folder listed to the trash.
+    #[test]
+    fn a_folder_that_only_holds_ignored_files_is_not_an_ignored_folder() {
+        let dir = TempDir::new("repo-ignored-folders");
+        let repo = Repo::init(dir.path()).unwrap();
+        let rules = "*.log\ntarget/\nnode_modules/\n";
+        fs::write(dir.path().join(".gitignore"), rules).unwrap();
+        for (folder, file) in [
+            ("logs", "a.log"),
+            ("target", "built"),
+            ("web/node_modules", "module"),
+            ("src", "b.log"),
+        ] {
+            fs::create_dir_all(dir.path().join(folder)).unwrap();
+            fs::write(dir.path().join(folder).join(file), "x").unwrap();
+        }
+        fs::write(dir.path().join("src/a.rs"), "x").unwrap();
+        assert_eq!(
+            repo.ignored_folders().unwrap(),
+            ["target", "web/node_modules"]
+        );
     }
 
     #[test]

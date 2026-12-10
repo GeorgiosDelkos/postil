@@ -301,7 +301,7 @@ export function openPermission(items) {
 }
 
 // Whether the agent has not yet reported a tool call finished.
-export function underWay(tool) {
+function underWay(tool) {
   return tool.status === "pending" || tool.status === "in_progress";
 }
 
@@ -353,14 +353,29 @@ const VERBS = {
   other: "tool",
 };
 
+// Whether a tool call acts on a file, which then names it: its title only repeats the file,
+// where a command's or a search's title is what it ran.
+const FILE_TOOLS = new Set(["read", "edit", "delete", "move"]);
+export function onFile(tool) {
+  return FILE_TOOLS.has(tool.tool);
+}
+
+// A step's key in its run, by which the run dialog opens it (`{ kind: "step", id, key }`):
+// `item` is one of the run's folded items, `index` its place among them. A tool call and a
+// permission request keep theirs as the run grows; any other item is known by its place.
+export function stepKey(item, index) {
+  if (item.type === "tool") return `tool:${item.id}`;
+  if (item.type === "permission") return `permission:${item.request}`;
+  return `${item.type}:${index}`;
+}
+
 // A tool call as one row: a verb, what it acts on, and its state on the right. A file tool
 // names its first file; a command or a search names its title, which the agent writes. A
 // call the agent never finished is running only while the run is `live`.
 export function toolRow(tool, live) {
   const verb = VERBS[tool.tool] ?? "tool";
-  const onFile = ["read", "edit", "delete", "move"].includes(tool.tool);
   const place = tool.places[0];
-  const target = onFile && place ? place.path : tool.title;
+  const target = onFile(tool) && place ? place.path : tool.title;
   let state;
   // Grok ends a command that exits non-zero as completed, with the code alone saying it
   // failed (src/run/log.rs, `exit_of`).

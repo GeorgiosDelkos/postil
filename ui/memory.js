@@ -14,7 +14,7 @@ export const MEMORY_BODY_LIMIT = 64 * 1024;
 // The longest summary and body a Save sends, in UTF-8 bytes (src/memory.rs,
 // `SUMMARY_WRITE_LIMIT` and `BODY_WRITE_LIMIT`): checked here too, so the dialog says so before
 // the server refuses.
-export const MEMORY_SUMMARY_LIMIT = 1024;
+const MEMORY_SUMMARY_LIMIT = 1024;
 export const MEMORY_WRITE_LIMIT = 16 * 1024;
 
 // The kinds a memory can be, as hippius-mem's `remember` names them, the likeliest first.

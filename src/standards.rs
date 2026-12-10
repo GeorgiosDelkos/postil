@@ -156,7 +156,9 @@ fn rules_file(root: &Path) -> Option<std::path::PathBuf> {
     (!in_git && std::fs::metadata(&real).is_ok_and(|meta| meta.is_file())).then_some(real)
 }
 
-/// `O_NONBLOCK` and `O_NOFOLLOW` from the platform's `<fcntl.h>`.
+/// `O_NONBLOCK` and `O_NOFOLLOW` from the platform's `<fcntl.h>`. On Linux `O_NOFOLLOW` differs
+/// by architecture: arm64's is `0o100000`, and its `0x10000` is `O_DIRECT`, which follows a link
+/// and fails the open on a file system without direct reads.
 #[cfg(target_os = "macos")]
 const O_NONBLOCK: i32 = 0x0004;
 #[cfg(target_os = "macos")]
@@ -164,7 +166,7 @@ const O_NOFOLLOW: i32 = 0x0100;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 const O_NONBLOCK: i32 = 0x0800;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-const O_NOFOLLOW: i32 = 0x10000;
+const O_NOFOLLOW: i32 = 0x8000;
 #[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
 const O_NONBLOCK: i32 = 0x0800;
 #[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]

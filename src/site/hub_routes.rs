@@ -1,0 +1,709 @@
+//! The part of [`Site`] that answers the routes of the Hub, Autopilot's view and pause, the
+//! lanes' pipelines and a pull request's review: `/api/hub`, `/api/autopilot`, `/api/lane`,
+//! `/api/lanes`, `/api/pipelines` and `/api/pr`, with the bodies they read.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, PoisonError};
+
+use serde::{Deserialize, Serialize};
+use wry::http::Method;
+
+use super::Site;
+use super::http::{
+    Reply, json_or_error, not_allowed, not_found, on, parse_body, query_value, to_json,
+};
+use crate::error::{Error, Result};
+use crate::lane::{self, Lane, WorkKind};
+use crate::repo::Repo;
+use crate::run::pipeline::{
+    ApproveGateRequest, ReviseGateRequest, StartPipelineRequest, SubmitPrReviewRequest,
+};
+use crate::settings::Settings;
+use crate::sync::lock;
+
+/// The body of `POST /api/lane/retry`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RetryPipelineBody {
+    pipeline: String,
+}
+
+/// Persisted manual draft comments for a PR diff (`<git dir>/postil/pr-reviews/PR<n>.json`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PrDraftCommentsFile {
+    version: u32,
+    comments: Vec<crate::github::PrReviewComment>,
+}
+
+/// The body of `POST /api/pr/draft-comments`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SavePrDraftCommentsBody {
+    number: u64,
+    comments: Vec<crate::github::PrReviewComment>,
+}
+/// The body of `POST /api/hub/repos`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HubRepoRequest {
+    action: String,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    selected: Option<bool>,
+}
+
+/// The body of `POST /api/hub/evaluate`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HubEvaluateRequest {
+    repo: String,
+    kind: WorkKind,
+    number: u64,
+}
+
+/// The body of `POST /api/hub/issues`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HubCreateIssueRequest {
+    repo: String,
+    title: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    labels: Vec<String>,
+}
+
+/// The reply of `POST /api/hub/issues`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HubCreateIssueReply {
+    item: crate::hub::HubItem,
+    hub: crate::hub::HubView,
+}
+
+impl Site {
+    /// The replies to this file's routes, and 404 for any other path: [`Site::respond`] sends
+    /// here every path that is none of its own.
+    pub(super) fn respond_hub_or_lane(
+        &self,
+        path: &str,
+        method: &Method,
+        query: &str,
+        body: &[u8],
+    ) -> Reply {
+        if path == "/api/hub" || path.starts_with("/api/hub/") {
+            self.respond_hub(path, method, body)
+        } else if path == "/api/autopilot" || path.starts_with("/api/autopilot/") {
+            self.respond_autopilot(path, method, body)
+        } else {
+            self.respond_lane(path, method, query, body)
+        }
+    }
+
+    fn autopilot_view(&self) -> crate::autopilot::AutopilotView {
+        let enabled = self.current_settings().autopilot().enabled;
+        let (active_count, _) = self.active_pipeline_counts();
+        self.autopilot.view(enabled, active_count)
+    }
+
+    fn respond_autopilot(&self, path: &str, method: &Method, body: &[u8]) -> Reply {
+        match path {
+            "/api/autopilot" => on(method, &Method::GET, "GET", || {
+                Ok(to_json(&self.autopilot_view()))
+            }),
+            "/api/autopilot/pause" => on(
+                method,
+                &Method::POST,
+                "POST {\"paused\": true|false}",
+                || self.autopilot_set_paused(body),
+            ),
+            _ => not_found(),
+        }
+    }
+
+    fn autopilot_set_paused(&self, body: &[u8]) -> Result<Vec<u8>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PauseRequest {
+            paused: bool,
+        }
+        let req: PauseRequest = parse_body(body, Error::BadRequest)?;
+        self.autopilot.set_paused(req.paused);
+        // What waits is retried on the scheduler's thread, not here: a launch under way holds
+        // the Autopilot lock while `gh` fetches, and this request would wait for it.
+        if !req.paused {
+            self.wake_for_pending();
+        }
+        (self.signals.hub)();
+        Ok(to_json(&self.autopilot_view()))
+    }
+
+    fn attach_hub_pipelines(&self, items: &mut [crate::hub::HubItem]) {
+        // Keyed by the repository's root, which is canonical as git prints it, as is the path
+        // the Hub lists a repository by: neither is resolved again on every reply.
+        let live_by_repo: std::collections::HashMap<_, _> = self
+            .live_runners()
+            .into_iter()
+            .map(|(root, runner)| {
+                let root = root.to_string_lossy().into_owned();
+                (root, runner.best_hub_pipelines())
+            })
+            .collect();
+        let open_repo = self.repo().ok();
+        crate::hub::attach_pipelines_with_repos(items, &live_by_repo, |path| {
+            if let Some(repo) = &open_repo
+                && repo.root() == Path::new(path)
+            {
+                return Some(Arc::clone(repo));
+            }
+            self.hub.cached_repo(path)
+        });
+    }
+
+    fn hub_view(&self) -> crate::hub::HubView {
+        let mut view = self.hub.view();
+        self.attach_hub_pipelines(&mut view.items);
+        view
+    }
+
+    /// Replies to `/api/hub` and `/api/hub/*`.
+    fn respond_hub(&self, path: &str, method: &Method, body: &[u8]) -> Reply {
+        match path {
+            "/api/hub" => on(method, &Method::GET, "GET", || {
+                Ok(to_json(&self.hub_view()))
+            }),
+            "/api/hub/repos" => on(
+                method,
+                &Method::POST,
+                "POST {\"action\": \"add\"|\"remove\"|\"select\"|\"selectAll\", ...}",
+                || self.hub_repos(body),
+            ),
+            "/api/hub/sync" => on(method, &Method::POST, "POST with no body", || {
+                self.hub.sync_all(triages_with_memory(
+                    &self.current_settings(),
+                    self.memory.is_ready(),
+                ));
+                Ok(to_json(&self.hub_view()))
+            }),
+            "/api/hub/evaluate" => on(
+                method,
+                &Method::POST,
+                "POST {\"repo\": ..., \"kind\": ..., \"number\": ...}",
+                || self.hub_evaluate(body),
+            ),
+            "/api/hub/issues" => on(
+                method,
+                &Method::POST,
+                "POST {\"repo\": ..., \"title\": ..., \"body\": ..., \"labels\": [...]}",
+                || self.hub_create_issue(body),
+            ),
+            "/api/hub/events/read" => on(
+                method,
+                &Method::POST,
+                "POST {\"id\": \"...\" | null}",
+                || self.hub_mark_events_read(body),
+            ),
+            "/api/hub/badge" => on(method, &Method::GET, "GET", || {
+                Ok(to_json(&serde_json::json!({
+                    "unreadEvents": self.hub.unread_events(),
+                })))
+            }),
+            _ => not_found(),
+        }
+    }
+
+    fn hub_mark_events_read(&self, body: &[u8]) -> Result<Vec<u8>> {
+        #[derive(Deserialize, Default)]
+        #[serde(rename_all = "camelCase")]
+        struct MarkReadRequest {
+            #[serde(default)]
+            id: Option<String>,
+        }
+        let req: MarkReadRequest = if body.is_empty() {
+            MarkReadRequest::default()
+        } else {
+            parse_body(body, Error::BadRequest)?
+        };
+        self.hub.mark_events_read(req.id.as_deref());
+        Ok(to_json(&self.hub_view()))
+    }
+
+    fn hub_repos(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: HubRepoRequest = parse_body(body, Error::BadRequest)?;
+        let path = |to: &str| {
+            request
+                .path
+                .as_deref()
+                .ok_or_else(|| Error::BadRequest(format!("expected path to {to}")))
+        };
+        let selected = request.selected.unwrap_or(true);
+        match request.action.as_str() {
+            "add" => {
+                let path = path("monitor")?;
+                if path.trim().is_empty() {
+                    return Err(Error::BadRequest("expected path to monitor".to_owned()));
+                }
+                let use_memory =
+                    triages_with_memory(&self.current_settings(), self.memory.is_ready());
+                self.hub.add_repo(Path::new(path), use_memory)?;
+            }
+            "remove" => self.hub.remove_repo(path("remove")?),
+            "select" => self.hub.set_selected(path("select")?, selected),
+            "selectAll" => self.hub.set_all_selected(selected),
+            other => {
+                return Err(Error::BadRequest(format!(
+                    "unknown hub action {other:?}: expected add, remove, select, or selectAll"
+                )));
+            }
+        }
+        Ok(to_json(&self.hub_view()))
+    }
+
+    fn hub_evaluate(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: HubEvaluateRequest = parse_body(body, Error::BadRequest)?;
+        let settings = self.current_settings();
+        let use_memory = settings.team_memory().resolve(self.memory.is_ready());
+        let mut item =
+            self.hub
+                .evaluate_item(&request.repo, request.kind, request.number, use_memory)?;
+        self.attach_hub_pipelines(std::slice::from_mut(&mut item));
+        Ok(to_json(&item))
+    }
+
+    fn hub_create_issue(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: HubCreateIssueRequest = parse_body(body, Error::BadRequest)?;
+        let use_memory = triages_with_memory(&self.current_settings(), self.memory.is_ready());
+        let mut item = self.hub.create_issue(
+            &request.repo,
+            &crate::github::NewIssue {
+                title: &request.title,
+                body: &request.body,
+                labels: &request.labels,
+            },
+            use_memory,
+        )?;
+        self.attach_hub_pipelines(std::slice::from_mut(&mut item));
+        let hub = self.hub_view();
+        Ok(to_json(&HubCreateIssueReply { item, hub }))
+    }
+
+    /// Replies to `/api/lanes/preview`, `/api/pipelines`, `/api/lane/*`, and
+    /// `/api/pr/submit-review`.
+    fn respond_lane(&self, path: &str, method: &Method, query: &str, body: &[u8]) -> Reply {
+        match path {
+            "/api/lanes/preview" => on(
+                method,
+                &Method::GET,
+                "GET ?lane=easy|middle|hard&kind=issue|pullRequest",
+                || self.lane_preview(query),
+            ),
+            "/api/pipelines" => on(method, &Method::GET, "GET", || {
+                Ok(self.runner()?.with_pipelines(|list| to_json(&list)))
+            }),
+            "/api/lane/start" => on(
+                method,
+                &Method::POST,
+                "POST {\"lane\": ..., \"kind\": ..., \"number\": ..., \"title\": ...}",
+                || self.start_lane(body),
+            ),
+            "/api/lane/gate/approve" => on(
+                method,
+                &Method::POST,
+                "POST {\"pipeline\": \"R1\", ...}",
+                || self.approve_lane_gate(body),
+            ),
+            "/api/lane/gate/revise" => on(
+                method,
+                &Method::POST,
+                "POST {\"pipeline\": \"R1\", \"feedback\": ...}",
+                || self.revise_lane_gate(body),
+            ),
+            "/api/lane/gate/discard" => on(
+                method,
+                &Method::POST,
+                "POST {\"pipeline\": \"R1\", \"repo\": \"...\"}",
+                || self.discard_lane_gate(body),
+            ),
+            "/api/lane/retry" => on(method, &Method::POST, "POST {\"pipeline\": \"R1\"}", || {
+                self.retry_lane(body)
+            }),
+            "/api/pr/submit-review" => on(
+                method,
+                &Method::POST,
+                "POST {\"number\": ..., \"verdict\": ..., ...}",
+                || self.submit_pr_review(body),
+            ),
+            "/api/pr/ready" => on(
+                method,
+                &Method::POST,
+                "POST {\"target\": \"<pr-url-or-number>\", \"repo\"?: \"...\"}",
+                || self.pr_mark_ready(body),
+            ),
+            "/api/pr/diff" => on(method, &Method::GET, "GET ?number=<n>", || {
+                self.pr_diff_detail(query)
+            }),
+            "/api/pr/checks" => on(method, &Method::GET, "GET ?target=<url-or-number>", || {
+                self.pr_checks(query)
+            }),
+            "/api/pr/check-log" => on(method, &Method::GET, "GET ?run_id=<id>", || {
+                self.pr_check_log(query)
+            }),
+            "/api/pr/comments" => on(method, &Method::GET, "GET ?number=<n>", || {
+                self.pr_comments(query)
+            }),
+            "/api/pr/draft-comments" => match *method {
+                Method::GET => json_or_error(self.get_pr_draft_comments(query)),
+                Method::POST => json_or_error(self.save_pr_draft_comments(body)),
+                Method::DELETE => json_or_error(self.clear_pr_draft_comments(query)),
+                _ => not_allowed("GET ?number=<n>, POST, or DELETE ?number=<n>"),
+            },
+            _ => not_found(),
+        }
+    }
+
+    fn lane_preview(&self, query: &str) -> Result<Vec<u8>> {
+        let lane = match query_value(query, "lane").as_deref() {
+            Some("easy") => Lane::Easy,
+            Some("middle") => Lane::Middle,
+            Some("hard") => Lane::Hard,
+            other => {
+                return Err(Error::BadRequest(format!(
+                    "lane={other:?}: expected easy, middle, or hard"
+                )));
+            }
+        };
+        let kind = match query_value(query, "kind").as_deref() {
+            Some("issue") => WorkKind::Issue,
+            Some("pullRequest") => WorkKind::PullRequest,
+            other => {
+                return Err(Error::BadRequest(format!(
+                    "kind={other:?}: expected issue or pullRequest"
+                )));
+            }
+        };
+        let writable_pr = matches!(
+            query_value(query, "writablePr").as_deref(),
+            Some("1" | "true")
+        );
+        let stage_kind = if kind == WorkKind::PullRequest && writable_pr {
+            WorkKind::Issue
+        } else {
+            kind
+        };
+        let settings = self.current_settings();
+        let stages = lane::resolve_stages(&settings, lane, stage_kind)?;
+        Ok(to_json(&serde_json::json!({
+            "lane": lane,
+            "kind": kind,
+            "hardHumanGate": settings.lanes().hard_human_gate,
+            "stages": stages,
+        })))
+    }
+
+    fn start_lane(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let mut request: StartPipelineRequest = parse_body(body, Error::BadRequest)?;
+        let settings = self.current_settings();
+        let use_memory = settings.team_memory().resolve(self.memory.is_ready());
+        // One read for both, so the item is looked up in the repository whose runner starts it.
+        let (repo, runner) = self.repo_and_runner()?;
+        self.fill_start_request(&mut request, &repo.root().to_string_lossy(), use_memory);
+        if !use_memory {
+            request.memories.clear();
+        }
+        let pipeline = runner.start_pipeline(request, &settings)?;
+        Ok(to_json(&pipeline))
+    }
+
+    /// Fills in from the Hub's cached item what a start request left out (the page sends only
+    /// what it shows), and for a CI fix, what the Hub read of the failure (`ci_context`).
+    pub(super) fn fill_start_request(
+        &self,
+        request: &mut StartPipelineRequest,
+        root: &str,
+        use_memory: bool,
+    ) {
+        // A run that pushes to a pull request is told its CI failure as the Hub last read it;
+        // a request cannot say what it is (`ci_context` is the server's).
+        let cached = (request.body.is_empty() || request.writable_pr)
+            .then(|| self.hub.find_item(root, request.kind, request.number))
+            .flatten();
+        if request.writable_pr
+            && let Some(cached) = &cached
+        {
+            request.ci_context = super::autopilot::ci_context_for(
+                cached,
+                cached.ci_failure_excerpt.as_deref(),
+                request.head_oid.as_deref(),
+            );
+            request.ci_context_head.clone_from(&cached.head_oid);
+        }
+        // Hydrate body/labels/memories from Hub cache when the caller passes only minimal fields.
+        if request.body.is_empty()
+            && let Some(cached) = cached
+        {
+            request.body = cached.body;
+            if request.url.is_empty() {
+                request.url = cached.url;
+            }
+            if request.labels.is_empty() {
+                request.labels = cached.labels;
+            }
+            if use_memory && request.memories.is_empty() {
+                request.memories = cached.memories;
+            }
+            if request.base_branch.is_none() {
+                request.base_branch = cached.base_ref;
+            }
+            if request.head_branch.is_none() {
+                request.head_branch = cached.head_ref;
+            }
+            if request.head_oid.is_none() {
+                request.head_oid = cached.head_oid;
+            }
+            if request.is_draft.is_none() && request.kind == WorkKind::PullRequest {
+                request.is_draft = Some(cached.is_draft);
+            }
+        }
+    }
+
+    fn approve_lane_gate(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: ApproveGateRequest = parse_body(body, Error::BadRequest)?;
+        let pipeline = self.runner()?.approve_pipeline_gate(request)?;
+        Ok(to_json(&pipeline))
+    }
+
+    fn revise_lane_gate(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: ReviseGateRequest = parse_body(body, Error::BadRequest)?;
+        let pipeline = self.runner()?.revise_pipeline_gate(&request)?;
+        Ok(to_json(&pipeline))
+    }
+
+    fn discard_lane_gate(&self, body: &[u8]) -> Result<Vec<u8>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct DiscardGateRequest {
+            pipeline: String,
+            #[serde(default)]
+            repo: Option<String>,
+        }
+        let request: DiscardGateRequest = parse_body(body, Error::BadRequest)?;
+        let Some(repo_path) = request.repo.as_deref() else {
+            self.runner()?.discard_pipeline(&request.pipeline)?;
+            return Ok(to_json(&self.hub_view()));
+        };
+        // Resolve the repository root first (normalizing subdirectories and symlinks), then
+        // check both `self.project` and `self.background_projects` under `open_lock` so a
+        // concurrent project switch can never fall through to an out-of-band file mutation.
+        let repo = Repo::open(Path::new(repo_path))?;
+        let root = repo.root();
+        let live_runner = {
+            let _open_guard = lock(&self.open_lock);
+            let open = self
+                .project
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .filter(|p| p.repo.root() == root)
+                .map(|p| Arc::clone(&p.runner));
+            open.or_else(|| {
+                lock(&self.background_projects)
+                    .get(root)
+                    .map(|p| Arc::clone(&p.runner))
+            })
+        };
+        match live_runner {
+            Some(runner) => runner.discard_pipeline(&request.pipeline)?,
+            None => crate::run::pipeline::discard_persisted_gate(
+                &repo.pipelines_file(),
+                &request.pipeline,
+            )?,
+        }
+        Ok(to_json(&self.hub_view()))
+    }
+
+    fn submit_pr_review(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: SubmitPrReviewRequest = parse_body(body, Error::BadRequest)?;
+        let outcome = self.runner()?.submit_pr_review(&request)?;
+        Ok(to_json(&outcome))
+    }
+
+    /// Replies to `GET /api/pr/diff?number=<n>[&pipeline=<id>]`: the pull request as GitHub
+    /// has it now, and, for review `pipeline` of it, the diff that review read in place of
+    /// the current one, with `reviewedOid`, the commit it was at. A review is posted against
+    /// that commit and folds its comments by that diff (`Runner::submit_pr_review`): the
+    /// engineer's comments are placed on the same lines as the review's, though the pull
+    /// request moved on since. Without the review's diff and commit (its file is gone), the
+    /// current diff, and no `reviewedOid`.
+    fn pr_diff_detail(&self, query: &str) -> Result<Vec<u8>> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PrDiffDetail {
+            #[serde(flatten)]
+            detail: crate::github::GhPrDetail,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            reviewed_oid: Option<String>,
+        }
+        let number = parse_pr_number_query(query)?;
+        let (repo, runner) = self.repo_and_runner()?;
+        let reviewed = query_value(query, "pipeline")
+            .and_then(|id| runner.pipeline(&id))
+            .filter(|p| p.kind == WorkKind::PullRequest && p.number == number)
+            .and_then(|p| Some((p.head_oid.clone()?, runner.pr_diff(&p)?)));
+        let (gh, search_path) = self.gh()?;
+        let (reviewed_oid, diff) = reviewed.map_or((None, None), |(oid, diff)| {
+            (Some(oid), Some(diff.to_string()))
+        });
+        let detail = crate::github::pr_detail(&gh, repo.root(), &search_path, number, diff)?;
+        Ok(to_json(&PrDiffDetail {
+            detail,
+            reviewed_oid,
+        }))
+    }
+
+    fn pr_checks(&self, query: &str) -> Result<Vec<u8>> {
+        let target = query_value(query, "target")
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| Error::BadRequest("expected ?target=<pr-url-or-number>".to_owned()))?;
+        let repo = self.repo()?;
+        let (gh, search_path) = self.gh()?;
+        let checks = crate::github::pr_checks(&gh, repo.root(), &search_path, &target)?;
+        Ok(to_json(&checks))
+    }
+
+    fn pr_check_log(&self, query: &str) -> Result<Vec<u8>> {
+        let run_id = query_value(query, "run_id")
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| Error::BadRequest("expected ?run_id=<actions-run-id>".to_owned()))?;
+        let repo = self.repo()?;
+        let (gh, search_path) = self.gh()?;
+        let log = crate::github::run_failed_log(&gh, repo.root(), &search_path, &run_id)?;
+        Ok(to_json(&serde_json::json!({ "log": log })))
+    }
+
+    fn pr_comments(&self, query: &str) -> Result<Vec<u8>> {
+        let number = parse_pr_number_query(query)?;
+        let repo = self.repo()?;
+        let (gh, search_path) = self.gh()?;
+        let comments = crate::github::pr_comments(&gh, repo.root(), &search_path, number)?;
+        Ok(to_json(&comments))
+    }
+
+    fn pr_mark_ready(&self, body: &[u8]) -> Result<Vec<u8>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct PrReadyBody {
+            target: String,
+            #[serde(default)]
+            repo: Option<String>,
+        }
+        let request: PrReadyBody = parse_body(body, Error::BadRequest)?;
+        let target = request.target.trim();
+        if target.is_empty() {
+            return Err(Error::BadRequest("target must not be empty".to_owned()));
+        }
+        let repo_root = match request.repo.as_deref() {
+            Some(path) if !path.trim().is_empty() => {
+                Repo::open(Path::new(path))?.root().to_path_buf()
+            }
+            _ => self.repo()?.root().to_path_buf(),
+        };
+        let (gh, search_path) = self.gh()?;
+        crate::github::pr_ready(&gh, &repo_root, &search_path, target)?;
+        self.hub.mark_ready(&repo_root.to_string_lossy(), target);
+        Ok(to_json(&serde_json::json!({ "ok": true })))
+    }
+
+    fn get_pr_draft_comments(&self, query: &str) -> Result<Vec<u8>> {
+        let number = parse_pr_number_query(query)?;
+        let repo = self.repo()?;
+        let path = pr_drafts_file(&repo, number);
+        let comments = match load_pr_drafts(&path) {
+            crate::files::Stored::Current(comments) => comments,
+            crate::files::Stored::Newer => return Err(Error::NewerPrDrafts { number }),
+            crate::files::Stored::Nothing => Vec::new(),
+        };
+        Ok(to_json(&comments))
+    }
+
+    fn save_pr_draft_comments(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: SavePrDraftCommentsBody = parse_body(body, Error::BadRequest)?;
+        if request.number == 0 {
+            return Err(Error::BadRequest("invalid PR number 0".to_owned()));
+        }
+        let repo = self.repo()?;
+        let path = pr_drafts_file(&repo, request.number);
+        // Not written over: what a newer Postil saved, this one could not read back.
+        if crate::files::is_newer_version(&path, PR_DRAFTS_VERSION) {
+            return Err(Error::NewerPrDrafts {
+                number: request.number,
+            });
+        }
+        let stored = PrDraftCommentsFile {
+            version: PR_DRAFTS_VERSION,
+            comments: request.comments,
+        };
+        crate::files::save_json_relaxed(&path, &stored)
+            .map_err(|source| Error::WritePrDrafts { path, source })?;
+        Ok(to_json(&stored.comments))
+    }
+
+    fn clear_pr_draft_comments(&self, query: &str) -> Result<Vec<u8>> {
+        let number = parse_pr_number_query(query)?;
+        let repo = self.repo()?;
+        let path = pr_drafts_file(&repo, number);
+        if crate::files::is_newer_version(&path, PR_DRAFTS_VERSION) {
+            return Err(Error::NewerPrDrafts { number });
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(b"[]".to_vec()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(b"[]".to_vec()),
+            Err(source) => Err(Error::WritePrDrafts { path, source }),
+        }
+    }
+
+    /// The reply to `POST /api/lane/retry`: starts the failed or stopped pipeline in the body
+    /// again from the stage it ended at, and answers the pipeline.
+    fn retry_lane(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: RetryPipelineBody = parse_body(body, Error::BadRequest)?;
+        let pipeline = self.runner()?.retry_pipeline(&request.pipeline)?;
+        Ok(to_json(&pipeline))
+    }
+}
+
+/// The version [`PrDraftCommentsFile`] is saved at.
+const PR_DRAFTS_VERSION: u32 = 2;
+
+/// The draft comments saved at `path`, when the file is at [`PR_DRAFTS_VERSION`].
+fn load_pr_drafts(path: &Path) -> crate::files::Stored<Vec<crate::github::PrReviewComment>> {
+    use crate::files::{Stored, load_versioned};
+    match load_versioned::<PrDraftCommentsFile>(path, PR_DRAFTS_VERSION) {
+        Stored::Current(stored) => Stored::Current(stored.comments),
+        Stored::Newer => Stored::Newer,
+        Stored::Nothing => Stored::Nothing,
+    }
+}
+
+/// Where the draft comments on pull request `number` are saved.
+fn pr_drafts_file(repo: &Repo, number: u64) -> PathBuf {
+    repo.postil_dir()
+        .join("pr-reviews")
+        .join(format!("PR{number}.json"))
+}
+
+/// Whether the Hub's triage reads team memory: when the settings triage on their own and team
+/// memory is on (or auto while `hippius-mem` is ready).
+pub(super) fn triages_with_memory(settings: &Settings, memory_ready: bool) -> bool {
+    settings.lanes().auto_triage && settings.team_memory().resolve(memory_ready)
+}
+
+fn parse_pr_number_query(query: &str) -> Result<u64> {
+    let raw = query_value(query, "number")
+        .ok_or_else(|| Error::BadRequest("expected ?number=<pull-request-number>".to_owned()))?;
+    raw.trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|&n| n >= 1)
+        .ok_or_else(|| Error::BadRequest(format!("invalid PR number {raw:?}")))
+}

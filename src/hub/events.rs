@@ -109,9 +109,7 @@ impl EventStore {
         match load_versioned::<EventsFile>(file, EVENTS_VERSION) {
             Stored::Current(stored) => {
                 let mut events = stored.events;
-                if events.len() > MAX_EVENTS {
-                    events.truncate(MAX_EVENTS);
-                }
+                events.truncate(MAX_EVENTS);
                 Self {
                     events,
                     newer_file: false,
@@ -131,9 +129,7 @@ impl EventStore {
             return;
         }
         new_events.append(&mut self.events);
-        if new_events.len() > MAX_EVENTS {
-            new_events.truncate(MAX_EVENTS);
-        }
+        new_events.truncate(MAX_EVENTS);
         self.events = new_events;
     }
 

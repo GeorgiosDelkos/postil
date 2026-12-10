@@ -399,6 +399,16 @@ struct Inner {
     finished: u64,
 }
 
+impl Inner {
+    /// Where a job runs the program: the open project's root, else the temporary directory
+    /// (module docs).
+    fn dir(&self) -> PathBuf {
+        self.project
+            .as_ref()
+            .map_or_else(std::env::temp_dir, |project| project.root.clone())
+    }
+}
+
 /// The kinds of setup/check job.
 #[derive(Clone)]
 enum Job {
@@ -448,7 +458,7 @@ impl Memory {
     /// check is [`State::Missing`] at once.
     pub(crate) fn status(&self) -> Status {
         let backend = self.detect_backend();
-        let (state, setup) = self.state_now();
+        let (state, setup) = self.state_with(|inner| inner.setup.clone());
         Status {
             state,
             setup,
@@ -457,23 +467,23 @@ impl Memory {
     }
 
     /// The state alone, as [`Memory::status`] gives it and starting a check as it does, without
-    /// reading the configuration file for its backend.
+    /// reading the configuration file for its backend or copying the last set up's output: what
+    /// the callers that only ask whether hippius-mem is Ready need.
     pub(crate) fn state(&self) -> Option<State> {
-        self.state_now().0
+        self.state_with(|_| ()).0
     }
 
-    /// The state and the last set up, as [`Memory::status`] gives them, without reading the
-    /// configuration file for its backend: what the callers that only ask whether hippius-mem
-    /// is Ready need.
-    fn state_now(&self) -> (Option<State>, Option<Setup>) {
-        let (state, setup) = {
+    /// The state, as [`Memory::status`] gives it, and what `also` reads under the same lock,
+    /// so the two are of one moment: a set up's ending and the state its doctor found.
+    fn state_with<T>(&self, also: impl Fn(&Inner) -> T) -> (Option<State>, T) {
+        let (state, other) = {
             let mut inner = self.lock();
             if inner.job == 0 {
                 // A thread that cannot start leaves the job number at 0, so the next call tries
                 // again; meanwhile the state is unknown, which the page shows as a check.
                 drop(self.start(&mut inner, Job::Check));
             }
-            (inner.state.clone(), inner.setup.clone())
+            (inner.state.clone(), also(&inner))
         };
         if let Some(path) = state.as_ref().and_then(State::path)
             && !agents::is_executable(path)
@@ -482,9 +492,9 @@ impl Memory {
             if inner.state.as_ref().and_then(State::path) == Some(path) {
                 inner.state = Some(State::Missing);
             }
-            return (inner.state.clone(), inner.setup.clone());
+            return (inner.state.clone(), also(&inner));
         }
-        (state, setup)
+        (state, other)
     }
 
     /// Starts a new check: finds the program and runs `doctor`. The state is unknown until it
@@ -495,11 +505,21 @@ impl Memory {
     /// - [`Error::MemorySetupRunning`] while a set up runs: its own check follows it.
     /// - [`Error::StartMemory`] when the thread cannot start.
     pub(crate) fn check(&self) -> Result<()> {
+        self.start_unless_setting_up(Job::Check)
+    }
+
+    /// Starts `job` as the latest one, unless a set up runs (module docs, "Invariants").
+    ///
+    /// # Errors
+    ///
+    /// [`Error::MemorySetupRunning`] while a set up runs; [`Error::StartMemory`] when the
+    /// thread cannot start.
+    fn start_unless_setting_up(&self, job: Job) -> Result<()> {
         let mut inner = self.lock();
         if inner.setup == Some(Setup::Running) {
             return Err(Error::MemorySetupRunning);
         }
-        self.start(&mut inner, Job::Check)
+        self.start(&mut inner, job)
     }
 
     /// Starts a set up: runs `quickstart --no-wire`, then `doctor`. The state shown before
@@ -510,11 +530,7 @@ impl Memory {
     /// - [`Error::MemorySetupRunning`] while another set up runs.
     /// - [`Error::StartMemory`] when the thread cannot start.
     pub(crate) fn setup(&self) -> Result<()> {
-        let mut inner = self.lock();
-        if inner.setup == Some(Setup::Running) {
-            return Err(Error::MemorySetupRunning);
-        }
-        self.start(&mut inner, Job::Setup)
+        self.start_unless_setting_up(Job::Setup)
     }
 
     /// Starts upgrading a local trial vault to a paid remote Hippius/S3 bucket
@@ -545,11 +561,7 @@ impl Memory {
         if let Some(team) = request.team.as_deref() {
             validate_cli_arg("team", team, false)?;
         }
-        let mut inner = self.lock();
-        if inner.setup == Some(Setup::Running) {
-            return Err(Error::MemorySetupRunning);
-        }
-        self.start(&mut inner, Job::UpgradeS3(request))
+        self.start_unless_setting_up(Job::UpgradeS3(request))
     }
 
     /// Joins an existing paid team vault using an invite bundle (`hippius-mem join --bundle -`),
@@ -565,32 +577,17 @@ impl Memory {
                 "paste a hippius-mem invite bundle first".to_owned(),
             ));
         }
-        let mut inner = self.lock();
-        if inner.setup == Some(Setup::Running) {
-            return Err(Error::MemorySetupRunning);
-        }
-        self.start(&mut inner, Job::JoinBundle(bundle))
+        self.start_unless_setting_up(Job::JoinBundle(bundle))
     }
 
     /// Reads the non-secret storage backend metadata from the engineer's `hippius-mem.toml`.
     pub(crate) fn detect_backend(&self) -> BackendInfo {
-        let Ok(path) = &self.config else {
-            return BackendInfo {
-                kind: BackendKind::Unknown,
-                bucket: None,
-                endpoint: None,
-                config_path: None,
-            };
-        };
-        let config_path = Some(path.to_string_lossy().into_owned());
-        let Ok(text) = std::fs::read_to_string(path) else {
-            return BackendInfo {
-                kind: BackendKind::Unknown,
-                bucket: None,
-                endpoint: None,
-                config_path,
-            };
-        };
+        let config = self.config.as_ref().ok();
+        // No file, or one that cannot be read, is read as an empty one: an unknown backend.
+        let text = config
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .unwrap_or_default();
+        let config_path = config.map(|path| path.to_string_lossy().into_owned());
         parse_backend_toml(&text, config_path)
     }
 
@@ -623,10 +620,7 @@ impl Memory {
     fn start(&self, inner: &mut Inner, job: Job) -> Result<()> {
         let number = inner.job + 1;
         let memory = self.clone();
-        let dir = inner
-            .project
-            .as_ref()
-            .map_or_else(std::env::temp_dir, |project| project.root.clone());
+        let dir = inner.dir();
         let name = match job {
             Job::Check => "memory-check",
             Job::Setup | Job::UpgradeS3(_) | Job::JoinBundle(_) => "memory-setup",
@@ -702,12 +696,7 @@ impl Memory {
         }
         // A project opened while the set up ran was not checked ([`Memory::open_project`]),
         // and the state above is the old directory's: check the one now open.
-        let moved = inner
-            .project
-            .as_ref()
-            .map_or_else(std::env::temp_dir, |project| project.root.clone())
-            != dir;
-        if set_up && moved && inner.job == number {
+        if set_up && inner.job == number && inner.dir() != dir {
             // Fails only when the process is out of threads, as in `open_project`.
             drop(self.start(&mut inner, Job::Check));
         }
@@ -735,8 +724,7 @@ impl Memory {
             Outcome::Exited { stderr, .. } if !stderr.is_empty() => Some(stderr),
             Outcome::Exited { code: Some(1), .. } => None,
             Outcome::Exited { code, .. } => {
-                let code = code.map_or_else(|| "a signal".to_owned(), |code| format!("{code}"));
-                Some(format!("{PROGRAM} doctor exited with {code}"))
+                Some(format!("{PROGRAM} doctor exited with {}", exit_words(code)))
             }
             Outcome::TimedOut => Some(format!(
                 "{PROGRAM} doctor did not answer within {} s",
@@ -884,7 +872,7 @@ impl Memory {
     /// Whether the state is Ready now, as [`Memory::status`] reads it. Never waits for a
     /// check; starts the first one when none ran.
     pub(crate) fn is_ready(&self) -> bool {
-        matches!(self.state_now().0, Some(State::Ready { .. }))
+        matches!(self.state(), Some(State::Ready { .. }))
     }
 
     /// What a run's agent gets of team memory when `wanted` is on: hippius-mem's server while
@@ -924,7 +912,7 @@ impl Memory {
     /// doctor's limit, and not at all while a set up runs, whose `quickstart` may take minutes
     /// ([`SETUP_TIMEOUT`]) and drops the check's result. `None` when it is still unknown.
     fn checked_state(&self) -> Option<State> {
-        let state = self.state_now().0;
+        let state = self.state();
         if state.is_some() {
             return state;
         }
@@ -946,7 +934,7 @@ impl Memory {
         }
         drop(inner);
         // Read again: a program removed while doctor ran is Missing now.
-        self.state_now().0
+        self.state()
     }
 
     /// Nothing for the run, with `why` as its notice unless a run was told already.
@@ -1181,7 +1169,7 @@ impl Memory {
         let state = if req.wait_for_check {
             self.checked_state()
         } else {
-            self.state_now().0
+            self.state()
         };
         let Some(State::Ready { path }) = state else {
             return Err(format!("{PROGRAM} is not ready"));
@@ -1217,7 +1205,7 @@ impl Memory {
                 ..
             } => Ok(parse_cli_recall(&stdout)),
             Outcome::Exited { code, stderr, .. } => {
-                let how = code.map_or_else(|| "a signal".to_owned(), |code| format!("{code}"));
+                let how = exit_words(code);
                 // Its last line says why ("no daemon", a locked vault); the rest is its log.
                 Err(
                     match stderr.lines().rev().find(|line| !line.trim().is_empty()) {
@@ -1648,7 +1636,7 @@ impl Memory {
                 Failure::Done(Done::Failed(message))
             }
         };
-        if server.is_none() {
+        if fresh {
             let running = self.spawn_server(next)?;
             let running = server.insert(running);
             if let Err(error) = self.handshake(running, next, deadline) {
@@ -2516,6 +2504,11 @@ fn last_words(stderr: &str) -> String {
     }
 }
 
+/// What a command exited with, after "exited with": its code, or a signal when it has none.
+fn exit_words(code: Option<i32>) -> String {
+    code.map_or_else(|| "a signal".to_owned(), |code| code.to_string())
+}
+
 /// `duration` as the page says it, in whole seconds: every limit here is.
 fn duration_words(duration: Duration) -> String {
     format!("{} s", duration.as_secs())
@@ -3210,8 +3203,6 @@ endpoint = "https://s3.hippius.com"
         assert_eq!(ids, ["mem_01A", "mem_01D", "mem_01E", "mem_01B", "mem_01C"]);
     }
 
-    /// Two reviews of the same work each wait on their own answer, so each is queued; a full
-    /// queue drops a page's recall to make room, never a review's.
     #[test]
     fn the_kept_save_endings_stop_at_their_cap_oldest_first() {
         let job = |n: usize| RememberJob {
@@ -3234,6 +3225,8 @@ endpoint = "https://s3.hippius.com"
         assert!(calls.remembered.contains_key(&job(1)));
     }
 
+    /// Two reviews of the same work each wait on their own answer, so each is queued; a full
+    /// queue drops a page's recall to make room, never a review's.
     #[test]
     fn every_review_s_recall_is_queued_and_never_dropped() {
         let review = |id| {

@@ -167,13 +167,8 @@ export function fileList({
         return;
       }
       shownList = { mode: "search", key: search };
-      filesEl.removeAttribute("role");
-      filesEl.style.paddingTop = "";
-      filesEl.style.paddingBottom = "";
+      leaveTree();
       filesEl.scrollTop = 0;
-      treeData = [];
-      treeIndexByPath = new Map();
-      treeWindow = { first: 0, last: 0 };
       renderSearchResults();
       return;
     }
@@ -190,12 +185,7 @@ export function fileList({
       const same = shownList?.mode === "changed" && shownList.key === needle;
       const scroll = same ? filesEl.scrollTop : 0;
       shownList = { mode: "changed", key: needle };
-      filesEl.removeAttribute("role");
-      filesEl.style.paddingTop = "";
-      filesEl.style.paddingBottom = "";
-      treeData = [];
-      treeIndexByPath = new Map();
-      treeWindow = { first: 0, last: 0 };
+      leaveTree();
       const changedPaths = Object.keys(statusMap).sort();
       const filtered = needle
         ? changedPaths.filter((p) => p.toLowerCase().includes(needle))
@@ -212,12 +202,7 @@ export function fileList({
         activeMatch = Math.min(activeMatch, Math.max(0, filtered.length - 1));
         replaceRows(
           filesEl,
-          filtered.map((path, index) => {
-            const row = fileRow(path, path);
-            row.prepend(icon(fileIcon(path.split("/").at(-1))));
-            row.classList.toggle("active", index === activeMatch);
-            return row;
-          }),
+          filtered.map((path, index) => flatRow(path, path, index)),
         );
       }
       filesEl.scrollTop = scroll;
@@ -227,12 +212,7 @@ export function fileList({
     shownList = null;
 
     if (needle) {
-      filesEl.removeAttribute("role");
-      filesEl.style.paddingTop = "";
-      filesEl.style.paddingBottom = "";
-      treeData = [];
-      treeIndexByPath = new Map();
-      treeWindow = { first: 0, last: 0 };
+      leaveTree();
       replaceRows(filesEl, filteredFileRows(needle));
       if (focused) filesEl.querySelector(rowSelector(focused))?.focus();
     } else {
@@ -248,6 +228,17 @@ export function fileList({
       }
       renderTreeWindow({ force: true, focused });
     }
+  }
+
+  // The list shows something other than the tree (the filter's matches, the changed files, a
+  // search's hits): nothing of the tree's window is left to scroll or to take the arrow keys.
+  function leaveTree() {
+    filesEl.removeAttribute("role");
+    filesEl.style.paddingTop = "";
+    filesEl.style.paddingBottom = "";
+    treeData = [];
+    treeIndexByPath = new Map();
+    treeWindow = { first: 0, last: 0 };
   }
 
   function renderTreeWindow({ force = false, focused = null } = {}) {
@@ -351,12 +342,18 @@ export function fileList({
     }
     const matches = rank(needle, preparedFiles, MAX_MATCHES);
     activeMatch = Math.min(activeMatch, Math.max(0, matches.length - 1));
-    return matches.map(({ path, positions }, index) => {
-      const row = fileRow(path, markedPath(path, positions));
-      row.prepend(icon(fileIcon(path.split("/").at(-1))));
-      row.classList.toggle("active", index === activeMatch);
-      return row;
-    });
+    return matches.map(({ path, positions }, index) =>
+      flatRow(path, markedPath(path, positions), index),
+    );
+  }
+
+  // A row of a flat list (the filter's matches, the changed files): the file's whole path as
+  // `label`, with its icon, highlighted when it is the one Enter opens.
+  function flatRow(path, label, index) {
+    const row = fileRow(path, label);
+    row.prepend(icon(fileIcon(path.split("/").at(-1))));
+    row.classList.toggle("active", index === activeMatch);
+    return row;
   }
 
   // `path` as a label with contiguous runs of matched characters wrapped in <mark>.
@@ -551,27 +548,26 @@ export function fileList({
     const closed = ancestors(path).filter((folder) => !state.expanded.has(folder));
     for (const folder of closed) state.expanded.add(folder);
 
-    if (closed.length > 0) {
+    const rebuilt = closed.length > 0;
+    if (rebuilt) {
       renderFiles();
       saveFolders();
-    } else {
-      if (previous) {
-        filesEl.querySelector(`.file${rowSelector(previous)}`)?.classList.remove("open");
-      }
-      if (filesEl.getAttribute("role") === "tree" && treeIndexByPath.has(path)) {
-        tabStopPath = path;
-        scrollToIndex(treeIndexByPath.get(path));
-      }
-      const row = filesEl.querySelector(`.file${rowSelector(path)}`);
-      row?.classList.add("open");
-      // Tab into the tree lands on the open file, as it does after a rebuild.
-      if (row && filesEl.getAttribute("role") === "tree") setTabStop(row);
+    } else if (previous) {
+      filesEl.querySelector(`.file${rowSelector(previous)}`)?.classList.remove("open");
     }
-    if (filesEl.getAttribute("role") === "tree" && treeIndexByPath.has(path)) {
+    // The tree draws only the rows in view: scrolled to first, the file's row exists.
+    const inTree = filesEl.getAttribute("role") === "tree" && treeIndexByPath.has(path);
+    if (inTree) {
+      if (!rebuilt) tabStopPath = path;
       scrollToIndex(treeIndexByPath.get(path));
-    } else {
-      filesEl.querySelector(`.file${rowSelector(path)}`)?.scrollIntoView({ block: "nearest" });
     }
+    const row = filesEl.querySelector(`.file${rowSelector(path)}`);
+    if (!inTree) row?.scrollIntoView({ block: "nearest" });
+    // A rebuild drew the row as the open file, and chose Tab's stop.
+    if (rebuilt || !row) return;
+    row.classList.add("open");
+    // Tab into the tree lands on the open file, as it does after a rebuild.
+    if (inTree) setTabStop(row);
   }
 
   let treeScrollRaf = 0;

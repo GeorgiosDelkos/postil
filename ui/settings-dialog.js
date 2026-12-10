@@ -6,7 +6,7 @@
 // costs nothing noticeable, and one drawing function is easier to keep right than updates by
 // hand. The control that had the focus gets it back by its `data-key`.
 
-import { agentLogoIcon, asCloseButton, composingGate, el, isComposing, uiIcon } from "./dom.js";
+import { asCloseButton, composingGate, el, isComposing, uiIcon } from "./dom.js";
 import { memoryBackendSummary } from "./hub.js";
 import {
   SCAN_POLL_MS,
@@ -16,18 +16,21 @@ import {
   agentSlotControl,
   controlButton,
   customAgentForm,
+  dialogFocus,
   dialogMenu,
   fetchSettingsJson,
   fontStepper,
-  hasCaret,
   modelReports,
   modelSelect,
+  replacePanel,
   restoreDialogFocus,
   reviewerControls,
   segmented,
   selectBox,
   settingRow,
   settingSection,
+  slotAddRow,
+  slotAgentName,
   stateMark,
   toggleSwitch,
 } from "./settings-controls.js";
@@ -37,6 +40,7 @@ import {
   addTierSlot,
   agentRows,
   canSetUp,
+  lanesOf,
   memoryState,
   moveReviewer,
   removeCustomAgent,
@@ -56,6 +60,7 @@ import {
   setHardHumanGate,
   setReviewerModel,
   setTierSlotModel,
+  tiersOf,
 } from "./settings.js";
 
 // Returns the `{ settings }` update to persist when the Settings dialog closes with an
@@ -239,19 +244,10 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
 
   function render() {
     if (composition.held()) return;
-    const active = document.activeElement;
-    const focused = ui.focusNext ?? (dialogEl.contains(active) ? active.dataset.key : undefined);
+    const focus = dialogFocus(dialogEl, ui.focusNext);
     ui.focusNext = null;
-    // Where the caret was in a field typed in: a poll's redraw must not move it.
-    const selection =
-      hasCaret(active) && active.dataset.key === focused
-        ? { start: active.selectionStart, end: active.selectionEnd }
-        : null;
     const scrolled = dialogEl.querySelector(".settings-body")?.scrollTop ?? 0;
-    // The panel is replaced and the menu after it kept, so an open menu keeps the focus.
-    const next = panel();
-    if (dialogEl.contains(agentMenu.element)) dialogEl.firstElementChild.replaceWith(next);
-    else dialogEl.replaceChildren(next, agentMenu.element);
+    replacePanel(dialogEl, panel(), agentMenu);
     const body = dialogEl.querySelector(".settings-body");
     // A section chosen in the list is where the body is, or is scrolling to, and replacing
     // the body ended that scroll: the new one is put at the section, not where the old was.
@@ -261,7 +257,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     // own frame finds that body gone, and setting the same position again is no scroll.
     // Not while the dialog is closed: nothing is laid out then, and nothing can be measured.
     if (body.clientHeight > 0) followScroll(body, dialogEl.querySelector(".settings-nav"));
-    restoreDialogFocus(dialogEl, focused, selection);
+    restoreDialogFocus(dialogEl, focus.key, focus.selection);
   }
 
   function panel() {
@@ -323,18 +319,13 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
 
   // The sections, in order, as the list beside them names them (the Dusk board).
   const SECTIONS = [
-    ["appearance", "Appearance", "How the window and the code look.", () => appearance()],
-    ["startup", "Startup", "What Postil shows when it opens.", () => startup()],
-    ["agents", "Agents", "Coding agents Postil can start over ACP.", () => agents()],
-    [
-      "tiers",
-      "Model tiers",
-      "Lanes pick models for each stage from these.",
-      () => capabilityTiers(),
-    ],
-    ["lanes", "Lanes & Hub", "How pipelines run.", () => executionLanes()],
-    ["autopilot", "Autopilot", "What Postil does without being asked.", () => autopilotSection()],
-    ["memory", "Team memory", "hippius-mem: notes the team's agents share.", () => teamMemory()],
+    ["appearance", "Appearance", "How the window and the code look.", appearance],
+    ["startup", "Startup", "What Postil shows when it opens.", startup],
+    ["agents", "Agents", "Coding agents Postil can start over ACP.", agents],
+    ["tiers", "Model tiers", "Lanes pick models for each stage from these.", capabilityTiers],
+    ["lanes", "Lanes & Hub", "How pipelines run.", executionLanes],
+    ["autopilot", "Autopilot", "What Postil does without being asked.", autopilotSection],
+    ["memory", "Team memory", "hippius-mem: notes the team's agents share.", teamMemory],
   ];
 
   // Scrolls the body to a section, its heading at the top.
@@ -640,8 +631,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
 
   function capabilityTiers() {
     const settings = ui.view.settings;
-    const tiers = settings.modelTiers ?? { fast: [], standard: [], frontier: [] };
-    const enabled = settings.enabledAgents;
+    const tiers = tiersOf(settings);
     const node = settingSection(
       "Model capability tiers",
       el(
@@ -656,11 +646,6 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       const card = el("div", "slot-card");
       const list = el("ol", "reviewer-list");
       slots.forEach((slot, index) => {
-        const agent = el("span", "slot-agent");
-        agent.title = slot.name;
-        const logo = agentLogoIcon(slot.name);
-        if (logo) agent.append(logo);
-        agent.append(el("span", "slot-agent-name", slot.name));
         const model = modelSelect(
           `tier-${tierKey}-model-${index}`,
           slot,
@@ -682,28 +667,16 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         const actions = el("div", "slot-actions");
         actions.append(remove);
         const row = el("li", "slot-row");
-        row.append(el("span", "slot-lead", `${index + 1}.`), agent, model, actions);
+        const lead = el("span", "slot-lead", `${index + 1}.`);
+        row.append(lead, slotAgentName(slot.name), model, actions);
         list.append(row);
       });
-      const addKey = `tier-${tierKey}-add`;
-      const add = controlButton("", addKey, () => {
-        const { left, bottom } = add.getBoundingClientRect();
-        const actions = enabled.map((name) => ({
-          label: name,
-          icon: agentLogoIcon(name),
-          badge: quotaBadge?.(name) ?? null,
-          run: () => save(addTierSlot(ui.view.settings, tierKey, name)),
-        }));
-        agentMenu.open(left, bottom + 4, actions, addKey);
+      const addRow = slotAddRow(`tier-${tierKey}-add`, `Add to ${label}`, settings.enabledAgents, {
+        disabled: locked(),
+        menu: agentMenu,
+        quotaBadge,
+        onAdd: (name) => save(addTierSlot(ui.view.settings, tierKey, name)),
       });
-      add.className = "slot-add";
-      add.tabIndex = 0;
-      add.setAttribute("aria-haspopup", "menu");
-      add.setAttribute("aria-label", `Add to ${label}`);
-      add.append(el("span", "slot-lead", "+"), el("span", "", `Add to ${label}`));
-      add.disabled = locked() || enabled.length === 0;
-      const addRow = el("div", "slot-row");
-      addRow.append(add);
       card.append(list, addRow);
       const row = settingRow(label, hint, card);
       row.classList.add("stacked");
@@ -713,7 +686,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   }
 
   function executionLanes() {
-    const lanes = ui.view.settings.lanes ?? { hardHumanGate: true, autoTriage: true };
+    const lanes = lanesOf(ui.view.settings);
     const gate = toggleSwitch(
       "hard-human-gate",
       lanes.hardHumanGate,
@@ -1115,6 +1088,9 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       form.submitting ? "Working…" : form.kind === "s3" ? "Upgrade to S3" : "Join Vault",
     );
     submit.type = "submit";
+    // A key, as the custom agent form's has: the redraw that follows a click on it finds no
+    // enabled control beside it while the form is sent, and gives the dialog the focus.
+    submit.dataset.key = "memory-form-submit";
     submit.disabled = Boolean(form.submitting);
     const cancel = controlButton("Cancel", "memory-form-cancel", () => {
       ui.memoryForm = null;

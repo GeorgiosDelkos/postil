@@ -5,12 +5,11 @@
 // when the reply changes so focus and scroll position stay put.
 
 import { agentLogoIcon, asCloseButton, el } from "./dom.js";
-import { controlButton, segmented } from "./settings-controls.js";
+import { controlButton, fetchSettingsJson as request, segmented } from "./settings-controls.js";
 import { sameJson } from "./settings.js";
-import { noteParagraph } from "./usage-bar.js";
+import { creditRow, noQuotaNote, noteParagraph, quotaTrack } from "./usage-bar.js";
 import {
   formatCost,
-  formatCredits,
   formatDuration,
   formatPercent,
   formatReset,
@@ -18,7 +17,6 @@ import {
   hasQuotaData,
   highestQuotaTone,
   mergeUsageView,
-  quotaTone,
   rangeLabel,
   summaryItems,
   tokenBreakdownTitle,
@@ -38,13 +36,6 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     // Monotonic request number so replies to an older filter never overwrite a newer one.
     asked: 0,
   };
-
-  async function request(url, init = undefined) {
-    const response = await fetch(url, init);
-    const text = await response.text();
-    if (!response.ok) throw new Error(text);
-    return JSON.parse(text);
-  }
 
   const MAX_POLLS = 45;
   let polls = 0;
@@ -285,13 +276,7 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     const block = el("div", "usage-sub");
     block.append(el("div", "usage-sub-heading", "Account quota · live"));
     if (!hasQuotaData(quota)) {
-      if (!quota || quota.status === "loading") {
-        block.append(el("p", "usage-note", "Checking live quota…"));
-        return block;
-      }
-      block.append(
-        noteParagraph(quota.message ?? "Live quota unavailable", quota.status === "error"),
-      );
+      block.append(noQuotaNote(quota));
       return block;
     }
 
@@ -301,23 +286,13 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
       const row = el("div", "quota-row");
       const label = el("span", "quota-label", win.label);
       label.title = win.label;
-      const track = el("div", "quota-track");
-      const fill = el("div", `quota-fill tone-${quotaTone(win.usedPercent)}`);
-      fill.style.width = `${Math.max(0, Math.min(100, win.usedPercent))}%`;
-      track.append(fill);
+      const track = quotaTrack(win.usedPercent);
       const pct = el("span", "quota-pct", formatPercent(win.usedPercent));
       const reset = el("span", "quota-reset", formatReset(win.resetsAt, nowSecs));
       row.append(label, track, pct, reset);
       list.append(row);
     }
-    if (quota.credits) {
-      const creditRow = el("div", "quota-credit");
-      creditRow.append(
-        el("span", "quota-label", quota.credits.label),
-        el("span", "quota-credit-value", formatCredits(quota.credits)),
-      );
-      list.append(creditRow);
-    }
+    if (quota.credits) list.append(creditRow(quota.credits));
     block.append(list);
     if (quota.status === "error" && quota.message) {
       block.append(noteParagraph(quota.message, true));
@@ -402,6 +377,7 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
 
   dialogEl.addEventListener("close", () => {
     clearTimeout(ui.pollTimer);
+    ui.pollTimer = null;
   });
   dialogEl.addEventListener("mousedown", (event) => {
     if (event.target === dialogEl) dialogEl.close();

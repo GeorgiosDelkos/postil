@@ -202,11 +202,13 @@ const code = codeView({
   },
   // The ask's card shows its run, as a note sent alone does.
   onAsked: () => runs.sync(),
-  onFileOpened: () => {
-    memory.fileOpened();
-    if (codeFindBar && !codeFindBar.hidden) computeCodeFindMatches();
-  },
+  onFileOpened: () => memory.fileOpened(),
 });
+
+// The settings' reviewers, each as its dialogs name it.
+function reviewerNames() {
+  return (state.settings?.reviewers ?? []).map((slot) => formatSlot(slot));
+}
 
 // The settings' reviewer slots and the enabled agents, for the picker of a review's reviewers
 // in a run's dialog and the Runs view.
@@ -233,7 +235,7 @@ const runs = runPanel({
   noteOf: (id) => state.notes.find((note) => note.id === id) ?? null,
   openNote: (id) => noteDetail.open(id),
   openFile: (path) => code.openFile(path),
-  reviewers: () => (state.settings?.reviewers ?? []).map((slot) => formatSlot(slot)),
+  reviewers: reviewerNames,
   reviewerChoices,
   openMemory: (id) => memoryDetail.open(id),
   showChanges: (from, to) => showChangesAt(from, to, null),
@@ -325,6 +327,21 @@ const remember = rememberDialog($("remember-dialog"), {
   },
 });
 
+// Opens the Remember dialog on `note`, to draft a team memory from it.
+function rememberNote(note) {
+  remember.open({ note: note.id, where: `${note.id} · ${fullPlace(note)}`, body: note.body });
+}
+
+// Shows what `note` is on: a folder in the file list, a file or its lines in the code pane.
+function showNoteInCode(note) {
+  if (note.target === "folder") {
+    showFiles();
+    files.showFolder(note.path);
+  } else {
+    code.showNote(note);
+  }
+}
+
 // What a run changed, over the open file; Esc, or opening a file, gives the pane back.
 const changes = changesView({
   viewEl: $("changes-view"),
@@ -366,14 +383,7 @@ const noteDetail = noteDialog($("note-dialog"), {
   canSend: (note) =>
     tray.canSendAlone() && !isResolved(note) && !isAsk(note) && !tray.inLiveRun(note),
   agent: () => state.settings?.agent?.name ?? null,
-  showInCode: (note) => {
-    if (note.target === "folder") {
-      showFiles();
-      files.showFolder(note.path);
-    } else {
-      code.showNote(note);
-    }
-  },
+  showInCode: showNoteInCode,
   send: (note, options) => tray.sendAlone(note, options),
   remove: deleteNote,
   resolve: (note) => changeNote("resolve", note),
@@ -382,13 +392,12 @@ const noteDetail = noteDialog($("note-dialog"), {
   showRun: () => tray.showTab("run"),
   answerQuestion: (id, request, content) => runs.answerQuestion(id, request, content),
   reviewOf: (id) => reviewOf(id, runs.knownViews()),
-  reviewers: () => (state.settings?.reviewers ?? []).map((slot) => formatSlot(slot)),
+  reviewers: reviewerNames,
   startReview: (id) => runs.startReview(id),
   busy: (id) => runs.busyThread(id),
   makeNote,
   openRun: (id) => runs.openRun(id),
-  remember: (note) =>
-    remember.open({ note: note.id, where: `${note.id} · ${fullPlace(note)}`, body: note.body }),
+  remember: rememberNote,
   // The thread a note was sent in starts with that run (src/run.rs, `Runner::thread_tip`).
   threadLive: (note) => {
     const root = sentIn(note);
@@ -485,9 +494,7 @@ const welcome = welcomeScreen({
     return files.flushPendingSave();
   },
   onBeforeShow: () => {
-    hideHub();
-    hideRuns();
-    hideReviews();
+    hideViews();
     liveQuotas.closePopover();
   },
   // What the Hub asked to do once `path` opens waits on the run question; dropped with it.
@@ -624,7 +631,7 @@ const runsMain = runsView({
     hideRuns();
     return openAtLine(path, line);
   },
-  reviewers: () => (state.settings?.reviewers ?? []).map((slot) => formatSlot(slot)),
+  reviewers: reviewerNames,
   reviewerChoices,
   showChanges: (from, to) => {
     hideRuns();
@@ -656,12 +663,7 @@ const reviewsMain = reviewsView({
   pipelineGate,
   openNoteInCode: (note) => {
     hideReviews();
-    if (note.target === "folder") {
-      showFiles();
-      files.showFolder(note.path);
-    } else {
-      code.showNote(note);
-    }
+    showNoteInCode(note);
   },
   openFileAtLine: (path, line) => {
     hideReviews();
@@ -684,8 +686,7 @@ const reviewsMain = reviewsView({
   resolveNote: (note) => changeNote("resolve", note),
   reopenNote: (note) => changeNote("reopen", note),
   deleteNote,
-  rememberNote: (note) =>
-    remember.open({ note: note.id, where: `${note.id} · ${fullPlace(note)}`, body: note.body }),
+  rememberNote,
   makeNoteFromAsk: makeNote,
   createNoteFromFinding: async (finding) => {
     const fix = finding.fix ? `\n\nSuggested fix: ${finding.fix}` : "";
@@ -740,7 +741,7 @@ const reviewsMain = reviewsView({
     hideReviews();
     tray.openSend();
   },
-  reviewers: () => (state.settings?.reviewers ?? []).map((slot) => formatSlot(slot)),
+  reviewers: reviewerNames,
   openWorkspace: () => hideReviews(),
   onPrSubmitted: (message) => {
     showToast(message);
@@ -871,6 +872,13 @@ function hideReviews() {
   reviewsMain.hide();
   $("toggle-reviews").setAttribute("aria-pressed", "false");
   pressWorkspace();
+}
+
+// Hides the three views that cover the workspace, whichever is shown.
+function hideViews() {
+  hideHub();
+  hideRuns();
+  hideReviews();
 }
 
 async function openWorkspaceFromHub({ openMap = false, targetView = null } = {}) {
@@ -1205,121 +1213,6 @@ function followRun(run, previous, { liveEnded } = {}) {
   tray.render();
 }
 
-// ---- In-file Find (Cmd-F) & Go-to-Line (Cmd-G) -------------------------------------------
-
-const codeFindBar = $("code-find-bar");
-const codeFindInput = $("code-find-input");
-const codeFindCount = $("code-find-count");
-const codeFindPrev = $("code-find-prev");
-const codeFindNext = $("code-find-next");
-const codeFindClose = $("code-find-close");
-let codeFindMatches = [];
-let codeFindIndex = 0;
-
-// Each line of a file read, as find in file compares it: its text, lowercased. Made once per
-// read of the file, not on every key typed in the find box.
-const searchable = new WeakMap();
-function searchableLines(lines) {
-  let texts = searchable.get(lines);
-  if (!texts) {
-    texts = lines.map((tokens) => lineText(tokens).toLowerCase());
-    searchable.set(lines, texts);
-  }
-  return texts;
-}
-
-// `keep`: the file was read again (a refresh), and the engineer is still where they were: the
-// find goes on from the match at or after the line last shown, not from the first.
-function computeCodeFindMatches({ keep = false } = {}) {
-  const raw = codeFindInput?.value ?? "";
-  const was = keep ? codeFindMatches[codeFindIndex] : undefined;
-  codeFindMatches = [];
-  codeFindIndex = 0;
-  if (!state.file || !raw) {
-    if (codeFindCount) codeFindCount.textContent = "";
-    return;
-  }
-  if (raw.startsWith(":")) {
-    const num = Number(raw.slice(1).trim());
-    const max = state.file.lines?.length ?? 0;
-    if (Number.isInteger(num) && num >= 1 && num <= max) {
-      codeFindMatches = [num];
-      if (codeFindCount) codeFindCount.textContent = `Line ${num}/${max}`;
-    } else {
-      if (codeFindCount) codeFindCount.textContent = `1–${max}`;
-    }
-    return;
-  }
-  const needle = raw.toLowerCase();
-  const lines = searchableLines(state.file.lines ?? []);
-  for (let i = 0; i < lines.length; i += 1) {
-    if (lines[i].includes(needle)) codeFindMatches.push(i + 1);
-  }
-  if (was !== undefined && codeFindMatches.length > 0) {
-    const at = codeFindMatches.findIndex((line) => line >= was);
-    codeFindIndex = at === -1 ? codeFindMatches.length - 1 : at;
-  }
-  if (codeFindCount) {
-    codeFindCount.textContent = codeFindMatches.length
-      ? `${codeFindIndex + 1} / ${codeFindMatches.length}`
-      : "0 matches";
-  }
-}
-
-function jumpCodeFind(delta) {
-  if (!state.file || codeFindMatches.length === 0) return;
-  codeFindIndex = (codeFindIndex + delta + codeFindMatches.length) % codeFindMatches.length;
-  const line = codeFindMatches[codeFindIndex];
-  if (codeFindCount && !codeFindInput.value.startsWith(":")) {
-    codeFindCount.textContent = `${codeFindIndex + 1} / ${codeFindMatches.length}`;
-  }
-  code.showLine(line);
-}
-
-function openCodeFind(initial = "") {
-  if (!codeFindBar || !codeFindInput) return;
-  codeFindBar.hidden = false;
-  if (initial !== "") codeFindInput.value = initial;
-  computeCodeFindMatches();
-  codeFindInput.focus();
-  if (initial === ":") codeFindInput.setSelectionRange(1, 1);
-  else codeFindInput.select();
-}
-
-function closeCodeFind() {
-  if (!codeFindBar || codeFindBar.hidden) return;
-  codeFindBar.hidden = true;
-  codeEl.focus();
-}
-
-codeFindInput?.addEventListener("input", () => {
-  computeCodeFindMatches();
-  if (codeFindMatches.length > 0 && !codeFindInput.value.startsWith(":")) {
-    jumpCodeFind(0);
-  }
-});
-codeFindInput?.addEventListener("keydown", (event) => {
-  if (isComposing(event)) return;
-  if (event.key === "Escape") {
-    event.preventDefault();
-    event.stopPropagation();
-    closeCodeFind();
-  } else if (event.key === "Enter") {
-    event.preventDefault();
-    if (codeFindInput.value.startsWith(":")) {
-      if (codeFindMatches.length > 0) {
-        jumpCodeFind(0);
-        closeCodeFind();
-      }
-    } else {
-      jumpCodeFind(event.shiftKey ? -1 : 1);
-    }
-  }
-});
-codeFindPrev?.addEventListener("click", () => jumpCodeFind(-1));
-codeFindNext?.addEventListener("click", () => jumpCodeFind(1));
-codeFindClose?.addEventListener("click", closeCodeFind);
-
 // ---- Input --------------------------------------------------------------------------------
 
 window.addEventListener("keydown", (event) => {
@@ -1338,9 +1231,7 @@ window.addEventListener("keydown", (event) => {
   }
   if (event.metaKey && event.key === "2" && state.projectOpen) {
     event.preventDefault();
-    hideHub();
-    hideRuns();
-    hideReviews();
+    hideViews();
     welcome.hide();
     return;
   }
@@ -1356,9 +1247,7 @@ window.addEventListener("keydown", (event) => {
   }
   if (event.metaKey && event.shiftKey && event.key.toLowerCase() === "f" && state.projectOpen) {
     event.preventDefault();
-    hideHub();
-    hideRuns();
-    hideReviews();
+    hideViews();
     welcome.hide();
     showFiles();
     files.openSearch();
@@ -1387,28 +1276,19 @@ window.addEventListener("keydown", (event) => {
     return;
   }
 
+  // Cmd-F finds in the open file, and Cmd-G goes to one of its lines (code-view.js, `openFind`).
+  // A `keydown` a script made, not a key, has no `key`: it is no command, and must not throw.
+  const find = { f: "", g: ":" }[event.key?.toLowerCase()];
   if (
     event.metaKey &&
     !event.shiftKey &&
-    event.key.toLowerCase() === "f" &&
+    find !== undefined &&
     state.file &&
     !changes.isOpen() &&
     !state.send
   ) {
     event.preventDefault();
-    openCodeFind("");
-    return;
-  }
-  if (
-    event.metaKey &&
-    !event.shiftKey &&
-    event.key.toLowerCase() === "g" &&
-    state.file &&
-    !changes.isOpen() &&
-    !state.send
-  ) {
-    event.preventDefault();
-    openCodeFind(":");
+    code.openFind(find);
     return;
   }
 
@@ -1432,9 +1312,8 @@ window.addEventListener("keydown", (event) => {
   const runKeys = !typing && !state.composer && state.tab === "run" && !inFocus();
   if (runKeys && runs.keydown(event)) return;
   if (event.key === "Escape") {
-    if (codeFindBar && !codeFindBar.hidden) {
+    if (code.closeFind()) {
       event.preventDefault();
-      closeCodeFind();
       return;
     }
     // A jump still waiting for the index is not wanted any more.
@@ -1813,9 +1692,7 @@ function closeDialogs() {
 // The welcome screen's question stands: the draft is why it waits.
 function uncoverWorkspace() {
   closeDialogs();
-  hideHub();
-  hideRuns();
-  hideReviews();
+  hideViews();
   welcome.hide({ keepQuestion: true });
 }
 
@@ -1900,9 +1777,6 @@ async function refresh() {
   applyNotes(notes);
   if (file && !moved) {
     code.showFile(path, file, { keepView: true });
-    // Read again, the file may have moved its lines: matches found in the old text would
-    // jump to the wrong lines, or past the end.
-    if (codeFindBar && !codeFindBar.hidden) computeCodeFindMatches({ keep: true });
   } else {
     indexNotes();
     code.redecorate();
@@ -2008,9 +1882,7 @@ window.postil = {
       return;
     }
     if (welcome.refuseWhileOpening()) return;
-    hideHub();
-    hideRuns();
-    hideReviews();
+    hideViews();
     welcome.requestProject("api/open", path);
   },
   menu: (command) => {
@@ -2022,9 +1894,7 @@ window.postil = {
       hubPickPending = false;
       welcome.chooseFolder();
     } else if (command === "switch-project") {
-      hideHub();
-      hideRuns();
-      hideReviews();
+      hideViews();
       welcome.show();
     } else if (command === "go-to-file") goToFile();
     else if (command === "settings") {

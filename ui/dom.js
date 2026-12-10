@@ -119,6 +119,12 @@ export function webUrl(url) {
   }
 }
 
+// Scrolls `element` to `top`, gliding there unless the Mac asks for reduced motion.
+export function scrollSmoothly(element, top) {
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  element.scrollTo({ top, behavior: reduce ? "auto" : "smooth" });
+}
+
 export function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;

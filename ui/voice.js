@@ -30,6 +30,19 @@ const NUMBER_WORDS = new Map([
   ["twenty", "20"],
 ]);
 
+// The commands that are one fixed utterance and need one thing of the context: the command's
+// type and label, the context's flag it needs, and what is said without it.
+const FIXED = new Map([
+  ["next", ["next", "Next", "changesOpen", "Nothing to step through."]],
+  ["previous", ["previous", "Previous", "changesOpen", "Nothing to step through."]],
+  ["prev", ["previous", "Previous", "changesOpen", "Nothing to step through."]],
+  ["save", ["save", "Save", "composerOpen", "Nothing to save."]],
+  ["show map", ["show-map", "Show map", "projectOpen", "No project open."]],
+  ["show code", ["show-code", "Show code", "projectOpen", "No project open."]],
+  ["show changes", ["show-changes", "Show changes", "hasChanges", "No changes to show."]],
+  ["stop", ["stop", "Stop run", "liveRun", "No run to stop."]],
+]);
+
 const TRAILING_PUNCT = /[.,!?;:"'()[\]{}]+$/;
 
 // Normalizes an utterance for command matching: lowercases, turns punctuation anywhere into a
@@ -71,58 +84,10 @@ export function command(transcript, context = {}) {
   const blockedByDialog = () =>
     context.dialogOpen ? { type: "noop", reason: "Close the dialog first." } : null;
 
-  if (norm === "next") {
-    return (
-      blockedByDialog() ??
-      (context.changesOpen
-        ? { type: "next", label: "Next" }
-        : { type: "noop", reason: "Nothing to step through." })
-    );
-  }
-
-  if (norm === "previous" || norm === "prev") {
-    return (
-      blockedByDialog() ??
-      (context.changesOpen
-        ? { type: "previous", label: "Previous" }
-        : { type: "noop", reason: "Nothing to step through." })
-    );
-  }
-
-  if (norm === "save") {
-    return (
-      blockedByDialog() ??
-      (context.composerOpen
-        ? { type: "save", label: "Save" }
-        : { type: "noop", reason: "Nothing to save." })
-    );
-  }
-
-  if (norm === "show map") {
-    return (
-      blockedByDialog() ??
-      (context.projectOpen
-        ? { type: "show-map", label: "Show map" }
-        : { type: "noop", reason: "No project open." })
-    );
-  }
-
-  if (norm === "show code") {
-    return (
-      blockedByDialog() ??
-      (context.projectOpen
-        ? { type: "show-code", label: "Show code" }
-        : { type: "noop", reason: "No project open." })
-    );
-  }
-
-  if (norm === "show changes") {
-    return (
-      blockedByDialog() ??
-      (context.hasChanges
-        ? { type: "show-changes", label: "Show changes" }
-        : { type: "noop", reason: "No changes to show." })
-    );
+  const fixed = FIXED.get(norm);
+  if (fixed) {
+    const [type, label, needs, reason] = fixed;
+    return blockedByDialog() ?? (context[needs] ? { type, label } : { type: "noop", reason });
   }
 
   if (norm === "send") {
@@ -136,15 +101,6 @@ export function command(transcript, context = {}) {
       confirm: Boolean(context.sendOpen),
       label: context.sendOpen ? "Send notes" : "Open send",
     };
-  }
-
-  if (norm === "stop") {
-    return (
-      blockedByDialog() ??
-      (context.liveRun
-        ? { type: "stop", label: "Stop run" }
-        : { type: "noop", reason: "No run to stop." })
-    );
   }
 
   if (norm.startsWith("note ")) {

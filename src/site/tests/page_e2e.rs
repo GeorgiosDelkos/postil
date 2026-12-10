@@ -90,6 +90,24 @@ fn page_end_to_end() {
     );
 }
 
+#[test]
+fn the_bridge_passes_a_request_s_headers_on_as_the_window_does() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut page = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    page.write_all(
+        b"POST /s0/api/memory/refresh?x=1 HTTP/1.1\r\nX-Postil-Again: 1\r\n\
+          Content-Length: 2\r\n\r\n{}",
+    )
+    .unwrap();
+    let (stream, _) = listener.accept().unwrap();
+    let request = read_request(&stream).expect("a whole request");
+    assert_eq!(request.method(), Method::POST);
+    assert_eq!(request.uri().path(), "/s0/api/memory/refresh");
+    assert_eq!(request.body(), b"{}");
+    // Without the header every poll of a save or a refresh would read as a new click.
+    assert!(again(&request), "X-Postil-Again was dropped");
+}
+
 /// A request read whole, with the connection to answer it on.
 type Asked = (Request<Vec<u8>>, TcpStream);
 
@@ -416,14 +434,16 @@ fn fake_memory(repo: &TempRepo, script: &str) -> crate::memory::Memory {
         .with_home(&repo.home(), None)
 }
 
-/// Reads one HTTP/1.1 request: its line, its headers (only `content-length` is used) and
-/// its body. `None` when the connection closed or sent something else.
+/// Reads one HTTP/1.1 request: its line, its headers and its body, whose length is the
+/// `content-length` header's. The headers are passed on, as the window passes them: the site
+/// reads one (`X-Postil-Again`). `None` when the connection closed or sent something else.
 fn read_request(stream: &TcpStream) -> Option<Request<Vec<u8>>> {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader.read_line(&mut line).ok()?;
     let mut parts = line.split_whitespace();
     let (method, target) = (parts.next()?, parts.next()?);
+    let mut request = Request::builder().method(method).uri(target);
     let mut length = 0;
     loop {
         let mut header = String::new();
@@ -432,19 +452,16 @@ fn read_request(stream: &TcpStream) -> Option<Request<Vec<u8>>> {
         if header.is_empty() {
             break;
         }
-        if let Some((name, value)) = header.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            length = value.trim().parse().ok()?;
+        let (name, value) = header.split_once(':')?;
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("content-length") {
+            length = value.parse().ok()?;
         }
+        request = request.header(name, value);
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body).ok()?;
-    Request::builder()
-        .method(method)
-        .uri(target)
-        .body(body)
-        .ok()
+    request.body(body).ok()
 }
 
 /// Writes `reply` with its headers and closes the connection after it.

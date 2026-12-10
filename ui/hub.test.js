@@ -134,6 +134,17 @@ test("memoryBackendSummary distinguishes local trial vault vs paid remote S3", (
   assert.equal(memoryBackendSummary({ state: { kind: "unconfigured" } }).kind, "unchecked");
 });
 
+test("memoryBackendSummary says Checking until team memory's state is read", () => {
+  for (const view of [null, undefined, {}, { state: null }]) {
+    assert.deepEqual(memoryBackendSummary(view), {
+      kind: "unchecked",
+      storage: "unknown",
+      title: "hippius-mem",
+      detail: "Checking…",
+    });
+  }
+});
+
 test("formatAge and itemKey format compact timestamps and stable keys", () => {
   const now = Date.UTC(2026, 10, 28, 14, 0, 0);
   assert.equal(formatAge(Math.floor(now / 1000) - 30, now), "just now");

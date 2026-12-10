@@ -241,6 +241,20 @@ const LOW_URGENCY_LABELS: &[&str] = &[
 /// preventing substring false positives such as `"race"` matching `"trace"` or `"auth"` matching
 /// `"author"`. Both inputs must already be ASCII-lowercased.
 fn contains_word(haystack: &str, needle: &str) -> bool {
+    starts_a_word(haystack, needle, true)
+}
+
+/// Returns true when `prefix` appears in `haystack` starting at a word boundary (non-alphanumeric
+/// character or start of string), allowing inflected suffixes such as `crashes`/`crashed`,
+/// `panicked`, `deadlocks`, `regressions`, `migrations`, or `bugs`, while still blocking false
+/// substring hits like `"debug"` matching `"bug"` or `"trace"` matching `"race"`.
+fn contains_word_prefix(haystack: &str, prefix: &str) -> bool {
+    starts_a_word(haystack, prefix, false)
+}
+
+/// Whether `needle` appears in `haystack` where a word starts (after a non-alphanumeric
+/// character, or at the start), and, when `whole`, ends where the word does too.
+fn starts_a_word(haystack: &str, needle: &str, whole: bool) -> bool {
     if needle.is_empty() || needle.len() > haystack.len() {
         return false;
     }
@@ -251,30 +265,8 @@ fn contains_word(haystack: &str, needle: &str) -> bool {
         let pos = start + rel;
         let end = pos + needle.len();
         let left_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
-        let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        let right_ok = !whole || end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
         if left_ok && right_ok {
-            return true;
-        }
-        start = pos + step;
-    }
-    false
-}
-
-/// Returns true when `prefix` appears in `haystack` starting at a word boundary (non-alphanumeric
-/// character or start of string), allowing inflected suffixes such as `crashes`/`crashed`,
-/// `panicked`, `deadlocks`, `regressions`, `migrations`, or `bugs`, while still blocking false
-/// substring hits like `"debug"` matching `"bug"` or `"trace"` matching `"race"`.
-fn contains_word_prefix(haystack: &str, prefix: &str) -> bool {
-    if prefix.is_empty() || prefix.len() > haystack.len() {
-        return false;
-    }
-    let bytes = haystack.as_bytes();
-    let step = prefix.chars().next().map_or(1, char::len_utf8);
-    let mut start = 0;
-    while let Some(rel) = haystack[start..].find(prefix) {
-        let pos = start + rel;
-        let left_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
-        if left_ok {
             return true;
         }
         start = pos + step;

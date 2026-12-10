@@ -55,12 +55,23 @@ export const CAPABILITY_TIERS = [
   ["fast", "Tier 1 · Fast", "Queue triage, quick checks & Easy Lane trivial tasks"],
 ];
 
-function tiersOf(settings) {
+// The capability tiers and the lanes' switches of `settings`, or the defaults for settings
+// written before there were any (src/settings.rs).
+export function tiersOf(settings) {
   return settings.modelTiers ?? { fast: [], standard: [], frontier: [] };
 }
 
-function lanesOf(settings) {
+export function lanesOf(settings) {
   return settings.lanes ?? { hardHumanGate: true, autoTriage: true };
+}
+
+// `tiers` with the slots of each tier put through `change`.
+export function mapTierSlots(tiers, change) {
+  return {
+    fast: change(tiers.fast ?? []),
+    standard: change(tiers.standard ?? []),
+    frontier: change(tiers.frontier ?? []),
+  };
 }
 
 // What an agent is used for, in words, or null when it is free to disable or remove.
@@ -192,13 +203,8 @@ export function saveCustomAgent(settings, agent, previous, builtInNames) {
   const rename = (each) => (each === previous ? name : each);
   // The model stays: the agent is the same one under another name.
   const renameSlot = (slot) => ({ ...slot, name: rename(slot.name) });
-  const prevTiers = settings.modelTiers;
-  const modelTiers = prevTiers
-    ? {
-        fast: (prevTiers.fast ?? []).map(renameSlot),
-        standard: (prevTiers.standard ?? []).map(renameSlot),
-        frontier: (prevTiers.frontier ?? []).map(renameSlot),
-      }
+  const modelTiers = settings.modelTiers
+    ? mapTierSlots(settings.modelTiers, (slots) => slots.map(renameSlot))
     : undefined;
   return {
     settings: {
@@ -355,7 +361,7 @@ export function setAutoTriage(settings, enabled) {
   return { settings: { ...settings, lanes: { ...lanesOf(settings), autoTriage: enabled } } };
 }
 
-export const DEFAULT_AUTOPILOT = {
+const DEFAULT_AUTOPILOT = {
   enabled: false,
   syncIntervalSecs: 120,
   notifications: "highSignal",

@@ -267,7 +267,7 @@ const runNumber = (view) => Number(view.id.slice(1));
 export function reviewOf(id, views) {
   const stages = views
     .filter((view) => view?.review?.of === id)
-    .sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
+    .sort((a, b) => runNumber(a) - runNumber(b));
   const start = stages.findLastIndex((view) => view.review.reviewer === 1);
   if (start < 0) return null;
   const chain = stages.slice(start);
@@ -463,12 +463,21 @@ export function reviewKey(review) {
   ];
 }
 
-// The agent's reply in a run: its messages, joined.
+// The agent's reply in a run: its messages, joined. Joined once per fold (run.js, `foldRun`,
+// whose items are one list per entries list): each frame of a streaming run asks several
+// times, for the dialogs' keys and for the text they write in place, and a reply is long.
+const replies = new WeakMap();
 export function replyText(run) {
-  return foldRun(run.entries)
-    .items.filter((item) => item.type === "message")
-    .map((item) => item.text.trim())
-    .join("\n\n");
+  const { items } = foldRun(run.entries);
+  let text = replies.get(items);
+  if (text === undefined) {
+    text = items
+      .filter((item) => item.type === "message")
+      .map((item) => item.text.trim())
+      .join("\n\n");
+    replies.set(items, text);
+  }
+  return text;
 }
 
 // What the run's author's report entries say (src/report.rs), logged with its end when its

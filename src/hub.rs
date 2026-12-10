@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +30,7 @@ use crate::memory::{HubMemoryHit, HubRecallRequest, Memory};
 use crate::repo::Repo;
 use crate::run::Notify;
 use crate::sync::lock;
+use crate::usage::{now_secs, parse_rfc3339_secs};
 
 const HUB_VERSION: u32 = 1;
 /// The version of a repository's cache, and the only one read: lists of up to 101 (one past
@@ -259,37 +260,43 @@ struct EtagQuery<'a> {
     shortcut: bool,
 }
 
+/// The repository's open issues and its open pull requests, the two lists read at once.
+fn fetch_lists(
+    gh: &Path,
+    repo: &Repo,
+    search_path: &std::ffi::OsStr,
+) -> (Result<Vec<github::GhIssue>>, Result<Vec<github::GhPr>>) {
+    std::thread::scope(|scope| {
+        let prs = scope.spawn(|| github::list_prs(gh, repo.root(), search_path));
+        let issues = github::list_issues(gh, repo.root(), search_path);
+        (
+            issues,
+            prs.join().expect("gh pr list thread does not panic"),
+        )
+    })
+}
+
 fn fetch_events_and_lists(
     gh: &Path,
     repo: &Repo,
     search_path: &std::ffi::OsStr,
     query: &EtagQuery<'_>,
 ) -> EventsAndLists {
+    let check = || check_events(gh, repo, search_path, query.prev_by_key, query.prev_etag);
     if query.shortcut {
-        let check = check_events(gh, repo, search_path, query.prev_by_key, query.prev_etag);
-        let etag = match check {
+        let etag = match check() {
             Some(github::EtagCheck::Unchanged) => return EventsAndLists::Unchanged,
             Some(github::EtagCheck::Changed(etag)) => etag,
             None => None,
         };
-        let (issues, prs) = std::thread::scope(|scope| {
-            let pr_handle = scope.spawn(|| github::list_prs(gh, repo.root(), search_path));
-            let issues = github::list_issues(gh, repo.root(), search_path);
-            let prs = pr_handle.join().expect("gh pr list thread does not panic");
-            (issues, prs)
-        });
+        let (issues, prs) = fetch_lists(gh, repo, search_path);
         return EventsAndLists::Fetched { etag, issues, prs };
     }
-    let (check, issues, prs) = std::thread::scope(|scope| {
-        let check_handle =
-            scope.spawn(|| check_events(gh, repo, search_path, query.prev_by_key, query.prev_etag));
-        let pr_handle = scope.spawn(|| github::list_prs(gh, repo.root(), search_path));
-        let issues = github::list_issues(gh, repo.root(), search_path);
-        let check = check_handle
-            .join()
-            .expect("gh events etag thread does not panic");
-        let prs = pr_handle.join().expect("gh pr list thread does not panic");
-        (check, issues, prs)
+    let (check, (issues, prs)) = std::thread::scope(|scope| {
+        let check = scope.spawn(check);
+        let lists = fetch_lists(gh, repo, search_path);
+        let check = check.join().expect("gh events etag thread does not panic");
+        (check, lists)
     });
     let etag = match check {
         Some(github::EtagCheck::Changed(etag)) => etag,
@@ -383,6 +390,10 @@ struct RepoSyncState {
     unwatched: bool,
 }
 
+/// What [`save_repo_cache`] writes: when the repository was synced, its items, and its events
+/// `ETag` ([`RepoSyncState::cache_snapshot`]).
+type CacheSnapshot = (u64, Vec<HubItem>, Option<String>);
+
 impl RepoSyncState {
     /// The state of a repository whose snapshot is `cache`, read from its disk: shown, and
     /// `trusted` (taken since the repository was listed) or not, as [`Self::has_synced_once`]
@@ -395,6 +406,14 @@ impl RepoSyncState {
             events_etag: cache.events_etag,
             ..Self::default()
         }
+    }
+
+    /// What the repository's cache is to hold, taken under the lock and written outside it.
+    /// `None` for a repository never synced, which writes no cache: a restart would read it
+    /// as a whole snapshot (`has_synced_once`).
+    fn cache_snapshot(&self) -> Option<CacheSnapshot> {
+        self.last_synced
+            .map(|ts| (ts, self.items.clone(), self.events_etag.clone()))
     }
 
     /// Whether a sync is due at `now`: not in flight, past any backoff, and older than
@@ -473,7 +492,7 @@ const STALE_PENDING_SECS: u64 = 3600;
 /// Whether `item` was last updated on GitHub at least `secs` before `now`. Not when its time
 /// cannot be read, or is ahead of `now`.
 fn untouched_for(item: &HubItem, secs: u64, now: u64) -> bool {
-    crate::usage::quota::parse_rfc3339_secs(&item.updated_at)
+    parse_rfc3339_secs(&item.updated_at)
         .is_some_and(|updated| updated <= now && now - updated >= secs)
 }
 
@@ -513,6 +532,14 @@ impl Inner {
     fn syncable(&self, path: &str) -> bool {
         self.repos.iter().any(|r| r.path == path)
             && !self.by_path.get(path).is_some_and(|e| e.syncing)
+    }
+
+    /// The key the state of the repository at `repo_path` is kept under, if one is: its
+    /// `canonical` path first, so a path written another way still reaches it.
+    fn state_key<'a>(&self, canonical: &'a str, repo_path: &'a str) -> Option<&'a str> {
+        [canonical, repo_path]
+            .into_iter()
+            .find(|key| self.by_path.contains_key(*key))
     }
 }
 
@@ -587,7 +614,7 @@ impl std::fmt::Debug for HubManager {
 /// Where [`HubManager::create_issue`] left the issue it made.
 enum Kept {
     /// Kept with its repository's items; and the repository's cache to write, if it was synced.
-    Listed(Option<(u64, Vec<HubItem>, Option<String>)>),
+    Listed(Option<CacheSnapshot>),
     /// The repository is no longer listed: kept nowhere.
     Unlisted,
     /// The repository must be selected, and the file's lock was not held: try again with it.
@@ -841,12 +868,9 @@ impl HubManager {
         );
         // A full fetch under way read the draft before GitHub took the change, and its items
         // replace these: the next sync reads GitHub again rather than trust the events feed,
-        // which does not list the change. Its state is found as `change_item` finds it: by
-        // the canonical path first, so a path written another way still reaches it.
+        // which does not list the change.
         let mut inner = lock(&self.inner);
-        if let Some(key) = [canonical.as_str(), repo_path]
-            .into_iter()
-            .find(|key| inner.by_path.contains_key(*key))
+        if let Some(key) = inner.state_key(&canonical, repo_path)
             && let Some(state) = inner.by_path.get_mut(key)
         {
             state.full_fetch_wanted = true;
@@ -865,28 +889,22 @@ impl HubManager {
         let writing = lock(&self.cache_writes);
         let to_save = {
             let mut inner = lock(&self.inner);
-            let key = if inner.by_path.contains_key(&canonical) {
-                canonical
-            } else {
-                repo_path.to_owned()
+            let Some(key) = inner.state_key(&canonical, repo_path) else {
+                return;
             };
-            let Some(state) = inner.by_path.get_mut(&key) else {
+            let Some(state) = inner.by_path.get_mut(key) else {
                 return;
             };
             let Some(slot) = state.items.iter_mut().find(|i| find(i)) else {
                 return;
             };
             change(slot);
-            // A repository never synced writes no cache, which a restart would read as a whole
-            // snapshot (`keep_created`).
-            state
-                .last_synced
-                .map(|ts| (key, ts, state.items.clone(), state.events_etag.clone()))
+            state.cache_snapshot().map(|snapshot| (key, snapshot))
         };
         // The handle kept for the repository: opening one runs `git`, which every other
         // repository's cache write would wait for.
-        if let Some((key, ts, items, etag)) = to_save
-            && let Some(repo) = self.cached_repo(&key)
+        if let Some((key, (ts, items, etag))) = to_save
+            && let Some(repo) = self.cached_repo(key)
         {
             save_repo_cache(&repo, ts, &items, etag);
         }
@@ -1192,39 +1210,21 @@ impl HubManager {
         let canonical = canonical_or_raw(repo_path);
         let (key_used, existing) = {
             let inner = lock(&self.inner);
-            let found = inner
-                .by_path
-                .get(&canonical)
-                .map(|s| (canonical.as_str(), s))
-                .or_else(|| inner.by_path.get(repo_path).map(|s| (repo_path, s)));
-            found.and_then(|(k, s)| {
-                s.items
+            inner.state_key(&canonical, repo_path).and_then(|key| {
+                inner.by_path[key]
+                    .items
                     .iter()
                     .find(|i| i.kind == kind && i.number == number)
                     .cloned()
-                    .map(|item| (k.to_owned(), item))
+                    .map(|item| (key.to_owned(), item))
             })
         }
         .ok_or_else(|| Error::BadRequest(format!("item #{number} not found in {repo_path}")))?;
 
         let repo = self.open_repo(&key_used)?;
-        let memory_repo = repo.memory_name();
         let components = repo_components(&repo);
-        // Checked only by a recall that was made: one that failed leaves the item to ask again.
-        let recalled = use_memory.then(|| {
-            let query = format!("{} {}", existing.title, existing.labels.join(" "));
-            self.memory.recall_for_hub_repo(&HubRecallRequest {
-                repo_dir: repo.root(),
-                repo_name: memory_repo.as_deref(),
-                query: &query,
-                limit: 4,
-                wait_for_check: false,
-            })
-        });
-        let memories_checked = matches!(recalled, Some(Ok(_)));
-        let memories = recalled
-            .and_then(std::result::Result::ok)
-            .unwrap_or_default();
+        let query = recall_query(&existing.title, &existing.labels);
+        let (memories, memories_checked) = self.recall_now(&repo, &query, 4, use_memory);
         let mut updated = re_score_item(existing, memories, &components);
         updated.memories_checked = memories_checked;
 
@@ -1252,10 +1252,7 @@ impl HubManager {
                     }
                     *slot = updated.clone();
                 }
-                // A repository never synced writes no cache (`keep_created`).
-                state
-                    .last_synced
-                    .map(|ts| (ts, state.items.clone(), state.events_etag.clone()))
+                state.cache_snapshot()
             })
         };
         if let Some(Some((ts, items_snapshot, etag))) = to_save {
@@ -1264,6 +1261,30 @@ impl HubManager {
         drop(writing);
         (self.notify)();
         Ok(updated)
+    }
+
+    /// What `hippius-mem` recalls now for `query`, an item of `repo`'s ([`recall_query`]), `limit`
+    /// memories at most, and whether the recall was made: none is without `use_memory`, and one
+    /// that failed leaves the item to ask again.
+    fn recall_now(
+        &self,
+        repo: &Repo,
+        query: &str,
+        limit: usize,
+        use_memory: bool,
+    ) -> (Vec<HubMemoryHit>, bool) {
+        if !use_memory {
+            return (Vec::new(), false);
+        }
+        let memory_repo = repo.memory_name();
+        let recalled = self.memory.recall_for_hub_repo(&HubRecallRequest {
+            repo_dir: repo.root(),
+            repo_name: memory_repo.as_deref(),
+            query,
+            limit,
+            wait_for_check: false,
+        });
+        recalled.map_or_else(|_| (Vec::new(), false), |memories| (memories, true))
     }
 
     /// Creates a new GitHub issue in a monitored repository via `gh issue create`, evaluates it
@@ -1315,22 +1336,9 @@ impl HubManager {
         )?;
 
         let repo_name = repo.name();
-        let memory_repo = repo.memory_name();
         let components = repo_components(&repo);
-        let recalled = use_memory.then(|| {
-            let query = format!("{} {}", created.title, created.labels.join(" "));
-            self.memory.recall_for_hub_repo(&HubRecallRequest {
-                repo_dir: repo.root(),
-                repo_name: memory_repo.as_deref(),
-                query: &query,
-                limit: 3,
-                wait_for_check: false,
-            })
-        });
-        let memories_checked = matches!(recalled, Some(Ok(_)));
-        let memories = recalled
-            .and_then(std::result::Result::ok)
-            .unwrap_or_default();
+        let query = recall_query(&created.title, &created.labels);
+        let (memories, memories_checked) = self.recall_now(&repo, &query, 3, use_memory);
         let mut item = evaluate_issue(&key_used, &repo_name, created, memories, &components);
         item.memories_checked = memories_checked;
 
@@ -1410,10 +1418,7 @@ impl HubManager {
         // A repository never synced is not made to look synced: its next sync stays due,
         // and no cache is written, which a restart would read as a whole snapshot of the
         // one issue made here (`has_synced_once`).
-        let to_save = state
-            .last_synced
-            .map(|ts| (ts, state.items.clone(), state.events_etag.clone()));
-        (Kept::Listed(to_save), added)
+        (Kept::Listed(state.cache_snapshot()), added)
     }
 
     /// Whether `repo_path` is one of the repositories the Hub monitors.
@@ -1429,13 +1434,16 @@ impl HubManager {
     /// [`Self::find_item`] does not find is one that is gone (closed, merged), not one the Hub
     /// never saw.
     pub(crate) fn has_snapshot(&self, repo_path: &str) -> bool {
+        self.read_state(repo_path, |state| state.has_synced_once) == Some(true)
+    }
+
+    /// What `read` makes of the state kept for the repository at `repo_path`
+    /// ([`Inner::state_key`]); `None` when none is kept.
+    fn read_state<T>(&self, repo_path: &str, read: impl FnOnce(&RepoSyncState) -> T) -> Option<T> {
         let canonical = canonical_or_raw(repo_path);
         let inner = lock(&self.inner);
-        inner
-            .by_path
-            .get(&canonical)
-            .or_else(|| inner.by_path.get(repo_path))
-            .is_some_and(|state| state.has_synced_once)
+        let key = inner.state_key(&canonical, repo_path)?;
+        inner.by_path.get(key).map(read)
     }
 
     /// Stores `items` as the synced snapshot of `repo_path`, as a sync that fetched them would,
@@ -1464,28 +1472,17 @@ impl HubManager {
         kind: WorkKind,
         number: u64,
     ) -> Option<HubItem> {
-        let canonical = canonical_or_raw(repo_path);
-        let inner = lock(&self.inner);
-        inner
-            .by_path
-            .get(&canonical)
-            .or_else(|| inner.by_path.get(repo_path))?
-            .items
-            .iter()
-            .find(|item| item.kind == kind && item.number == number)
-            .cloned()
+        self.read_state(repo_path, |state| {
+            let found = |item: &&HubItem| item.kind == kind && item.number == number;
+            state.items.iter().find(found).cloned()
+        })?
     }
 
     /// Whether `item` is missing from `repo_path`'s snapshot only because a full list left it
     /// out, as it may be still open past its end ([`events::may_be_past_the_end`]).
     pub(crate) fn may_be_past_the_end(&self, repo_path: &str, item: &HubItem) -> bool {
-        let canonical = canonical_or_raw(repo_path);
-        let inner = lock(&self.inner);
-        inner
-            .by_path
-            .get(&canonical)
-            .or_else(|| inner.by_path.get(repo_path))
-            .is_some_and(|state| events::may_be_past_the_end(&state.items, item))
+        let past = |state: &RepoSyncState| events::may_be_past_the_end(&state.items, item);
+        self.read_state(repo_path, past) == Some(true)
     }
 
     /// Current view of all monitored repos and the priority-ranked queue for selected repos.
@@ -1938,6 +1935,15 @@ impl HubManager {
         inner.seen = stamp;
         inner.by_path.retain(|path, _| listed.contains(path));
         inner.repo_cache.retain(|path, _| listed.contains(path));
+        // One the other window unselected is no more watched here than one unselected here
+        // (`set_selected`): what changes until it is selected again is not news.
+        for repo in inner.repos.iter().filter(|repo| !repo.selected) {
+            inner
+                .by_path
+                .entry(repo.path.clone())
+                .or_default()
+                .unwatched = true;
+        }
         Reread {
             added,
             events_to_save,
@@ -2037,6 +2043,11 @@ enum SyncFetch {
     },
 }
 
+/// What `hippius-mem` is asked for an item: its title and its labels.
+fn recall_query(title: &str, labels: &[String]) -> String {
+    format!("{title} {}", labels.join(" "))
+}
+
 fn collect_recall_jobs(
     items: &[HubItem],
     prev_by_key: &HashMap<(WorkKind, u64), HubItem>,
@@ -2059,7 +2070,7 @@ fn collect_recall_jobs(
             Some((
                 item.priority_score,
                 key,
-                format!("{} {}", item.title, item.labels.join(" ")),
+                recall_query(&item.title, &item.labels),
             ))
         })
         .collect();
@@ -2236,2326 +2247,8 @@ fn save_repo_cache(repo: &Repo, synced_at: u64, items: &[HubItem], events_etag: 
     drop(save_json_relaxed(&cache_path(repo), &file));
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::github::{GhIssue, GhPr};
-
-    pub(super) fn sample_issue(number: u64, title: &str, labels: &[&str]) -> GhIssue {
-        GhIssue {
-            number,
-            title: title.to_owned(),
-            body: String::new(),
-            url: format!("https://github.com/org/repo/issues/{number}"),
-            labels: labels.iter().map(|s| (*s).to_owned()).collect(),
-            assignees: Vec::new(),
-            author: "alice".to_owned(),
-            created_at: "2026-11-28T10:00:00Z".to_owned(),
-            updated_at: "2026-11-28T11:00:00Z".to_owned(),
-        }
-    }
-
-    pub(super) fn test_manager() -> HubManager {
-        let scanner = || crate::agents::Scanner::new(std::ffi::OsString::new);
-        HubManager::new(
-            None,
-            scanner(),
-            crate::memory::Memory::new(scanner()),
-            Arc::new(|| {}),
-        )
-    }
-
-    #[test]
-    fn two_processes_changing_the_monitored_list_keep_each_other_s_changes() {
-        let dir = crate::testing::TempDir::new("hub-two-writers");
-        let file = dir.path().join("hub.json");
-        let manager = || {
-            let scanner = || crate::agents::Scanner::new(std::ffi::OsString::new);
-            HubManager::new(
-                Some(file.clone()),
-                scanner(),
-                crate::memory::Memory::new(scanner()),
-                Arc::new(|| {}),
-            )
-        };
-        let listed = |path: &str| MonitoredRepo {
-            path: path.to_owned(),
-            selected: true,
-            added_at: 1,
-        };
-        save_json_relaxed(
-            &file,
-            &HubFile {
-                version: HUB_VERSION,
-                repos: vec![listed("/a"), listed("/b")],
-            },
-        )
-        .unwrap();
-        let (one, two) = (manager(), manager());
-        let root = dir.path().join("repo");
-        std::fs::create_dir(&root).unwrap();
-        let added = Repo::init(&root)
-            .unwrap()
-            .root()
-            .to_string_lossy()
-            .into_owned();
-        let paths = |hub: &HubManager| -> Vec<(String, bool)> {
-            lock(&hub.inner)
-                .repos
-                .iter()
-                .map(|r| (r.path.clone(), r.selected))
-                .collect()
-        };
-
-        // A start goes on from the highest event id kept, so none repeats a stored one.
-        let mut seq = 41;
-        let mut store = EventStore::default();
-        store.push_many(events::diff_items(
-            &[],
-            &[evaluate_issue(
-                "/b",
-                "o/b",
-                sample_issue(1, "t", &[]),
-                vec![],
-                &[],
-            )],
-            1,
-            &mut seq,
-        ));
-        store.save(&dir.path().join("hub-events.json"));
-        assert_eq!(lock(&manager().inner).event_seq, 42);
-
-        one.add_repo(&root, false).unwrap();
-        lock(&one.inner)
-            .by_path
-            .insert("/a".to_owned(), RepoSyncState::default());
-        // The second removes one: the first's addition stays.
-        two.remove_repo("/a");
-        assert_eq!(
-            paths(&two),
-            [("/b".to_owned(), true), (added.clone(), true)]
-        );
-        // The first changes them all: the second's removal stays.
-        one.set_all_selected(false);
-        let expected = [("/b".to_owned(), false), (added.clone(), false)];
-        assert_eq!(paths(&one), expected);
-        assert!(
-            !lock(&one.inner).by_path.contains_key("/a"),
-            "what was kept for the removed one goes with it"
-        );
-        assert_eq!(paths(&manager()), expected, "as saved");
-        // One repository at a time too, and a file that is gone is no change.
-        two.set_selected(&added, true);
-        assert_eq!(paths(&manager())[1], (added.clone(), true));
-        // A file that cannot be read is no change, as one gone is: nothing is dropped.
-        std::fs::write(&file, "{ not json").unwrap();
-        two.set_selected("/b", false);
-        assert_eq!(paths(&two).len(), 2, "{:?}", paths(&two));
-        std::fs::remove_file(&file).unwrap();
-        one.set_selected("/b", true);
-        assert_eq!(
-            paths(&manager()),
-            [("/b".to_owned(), true), (added, false)],
-            "the first's list as it knew it, with its change"
-        );
-    }
-
-    /// A window that changes nothing sees the other's changes to the list as it syncs or shows
-    /// the Hub: one added shows with its cached items, and one removed goes with its events.
-    #[test]
-    fn a_window_follows_the_other_s_changes_to_the_list() {
-        let dir = crate::testing::TempDir::new("hub-follow-file");
-        let file = dir.path().join("hub.json");
-        let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        // The second window's: the first's own syncs tell its page, not this one's.
-        let manager = |told: Arc<std::sync::atomic::AtomicUsize>| {
-            let scanner = || crate::agents::Scanner::new(std::ffi::OsString::new);
-            HubManager::new(
-                Some(file.clone()),
-                scanner(),
-                crate::memory::Memory::new(scanner()),
-                Arc::new(move || {
-                    told.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                }),
-            )
-        };
-        let told_count = || told.load(std::sync::atomic::Ordering::SeqCst);
-        save_json_relaxed(
-            &file,
-            &HubFile {
-                version: HUB_VERSION,
-                repos: vec![MonitoredRepo {
-                    path: "/b".to_owned(),
-                    selected: true,
-                    added_at: 1,
-                }],
-            },
-        )
-        .unwrap();
-        let root = dir.path().join("repo");
-        std::fs::create_dir(&root).unwrap();
-        let repo = Repo::init(&root).unwrap();
-        let added = repo.root().to_string_lossy().into_owned();
-        let cached = evaluate_issue(&added, "o/r", sample_issue(5, "t", &[]), vec![], &[]);
-        save_repo_cache(&repo, 7, std::slice::from_ref(&cached), None);
-        let (one, two) = (manager(Arc::default()), manager(Arc::clone(&told)));
-        let mut seq = 0;
-        let from_b = events::diff_items(
-            &[],
-            &[evaluate_issue(
-                "/b",
-                "o/b",
-                sample_issue(1, "t", &[]),
-                vec![],
-                &[],
-            )],
-            1,
-            &mut seq,
-        );
-        {
-            let mut inner = lock(&two.inner);
-            inner.events.push_many(from_b);
-            inner.events.save(&dir.path().join("hub-events.json"));
-        }
-
-        one.add_repo(&root, false).unwrap();
-        let before = told_count();
-        let view = two.view();
-        assert_eq!(told_count(), before + 1, "the page is told of the change");
-        two.view();
-        assert_eq!(told_count(), before + 1, "and only of a change");
-        assert_eq!(view.repos.len(), 2);
-        assert_eq!(view.items.len(), 1, "its cached items show at once");
-        let trusted = |hub: &HubManager| {
-            let inner = lock(&hub.inner);
-            let state = &inner.by_path[&added];
-            (state.has_synced_once, state.last_synced, state.items.len())
-        };
-        // Its cache is from before it was added (an old one, of a repository added again):
-        // shown, but its first sync here raises no events for all since.
-        assert_eq!(trusted(&two), (false, Some(7), 1));
-
-        one.remove_repo("/b");
-        let view = two.view();
-        assert_eq!(view.repos.len(), 1);
-        assert!(view.events.is_empty(), "{:?}", view.events);
-        assert!(
-            EventStore::load(&dir.path().join("hub-events.json"))
-                .all()
-                .is_empty(),
-            "nor saved back"
-        );
-    }
-
-    /// A newer Postil's `hub.json` is neither read nor written, and the Hub says so; a save
-    /// whose lock waited too long keeps no stamp, so the next change reads the file again.
-    #[test]
-    fn a_newer_postil_s_list_is_left_alone_and_an_unlocked_save_is_read_again() {
-        let dir = crate::testing::TempDir::new("hub-newer-list");
-        let file = dir.path().join("hub.json");
-        let manager = || {
-            let scanner = || crate::agents::Scanner::new(std::ffi::OsString::new);
-            HubManager::new(
-                Some(file.clone()),
-                scanner(),
-                crate::memory::Memory::new(scanner()),
-                Arc::new(|| {}),
-            )
-        };
-        save_json_relaxed(
-            &file,
-            &HubFile {
-                version: HUB_VERSION,
-                repos: vec![MonitoredRepo {
-                    path: "/b".to_owned(),
-                    selected: true,
-                    added_at: 1,
-                }],
-            },
-        )
-        .unwrap();
-        let two = manager();
-        assert!(!two.view().list_not_saved);
-        let added = "/b".to_owned();
-        std::fs::write(
-            &file,
-            format!(r#"{{"version":{},"repos":[]}}"#, HUB_VERSION + 1),
-        )
-        .unwrap();
-        let newer = std::fs::read(&file).unwrap();
-        assert!(two.view().list_not_saved);
-        two.set_selected(&added, false);
-        assert_eq!(std::fs::read(&file).unwrap(), newer);
-
-        // A save without the file's lock keeps no stamp, so the next change reads it again.
-        let third = manager();
-        let mut inner = lock(&third.inner);
-        inner.newer_file = false;
-        third.save_locked(&mut inner, None);
-        assert_eq!(inner.seen, None);
-    }
-
-    /// A repository the other window added is shown with its cache; the cache is trusted (its
-    /// first sync here raises the events since) only when taken since it was listed. A sync that
-    /// started from nothing is given it; state a sync already set, any of it, is left alone.
-    #[test]
-    fn hydrate_trusts_only_a_cache_taken_since_the_repository_was_listed() {
-        let dir = crate::testing::TempDir::new("hub-hydrate");
-        let repo = Repo::init(dir.path()).unwrap();
-        let path = repo.root().to_string_lossy().into_owned();
-        let hub = test_manager();
-        lock(&hub.inner).repos.push(MonitoredRepo {
-            path: path.clone(),
-            selected: true,
-            added_at: 100,
-        });
-        let cached = evaluate_issue(&path, "o/r", sample_issue(5, "t", &[]), vec![], &[]);
-        let state = |items: Vec<HubItem>, last_synced, has_synced_once| RepoSyncState {
-            items,
-            last_synced,
-            has_synced_once,
-            ..RepoSyncState::default()
-        };
-        let hydrated = |ts: u64, before: Option<RepoSyncState>| {
-            save_repo_cache(&repo, ts, std::slice::from_ref(&cached), None);
-            let mut inner = lock(&hub.inner);
-            inner.by_path.remove(&path);
-            if let Some(before) = before {
-                inner.by_path.insert(path.clone(), before);
-            }
-            drop(inner);
-            hub.hydrate(vec![path.clone(), "/not-listed".to_owned()]);
-            let inner = lock(&hub.inner);
-            assert!(!inner.repo_cache.contains_key("/not-listed"));
-            let s = &inner.by_path[&path];
-            (s.has_synced_once, s.last_synced, s.items.len())
-        };
-        assert_eq!(hydrated(50, None), (false, Some(50), 1), "from before");
-        assert_eq!(hydrated(150, None), (true, Some(150), 1), "since");
-        let started = Some(RepoSyncState::default());
-        assert_eq!(
-            hydrated(150, started),
-            (true, Some(150), 1),
-            "a sync under way"
-        );
-        let mut other = cached.clone();
-        other.number = 6;
-        for (before, after) in [
-            (state(Vec::new(), None, true), (true, None, 0)),
-            (state(Vec::new(), Some(1), false), (false, Some(1), 0)),
-            (state(vec![other], None, false), (false, None, 1)),
-        ] {
-            assert_eq!(hydrated(150, Some(before)), after);
-        }
-    }
-
-    #[test]
-    fn the_view_counts_every_repository_s_items_and_lists_the_selected_ones() {
-        let hub = test_manager();
-        let issue = |path: &str, number: u64| {
-            evaluate_issue(path, "o/r", sample_issue(number, "t", &[]), vec![], &[])
-        };
-        let mut pr = issue("/a", 2);
-        pr.kind = WorkKind::PullRequest;
-        let mut urgent = issue("/a", 1);
-        urgent.priority_score = pr.priority_score.saturating_add(10);
-        hub.seed_snapshot("/a", vec![pr, urgent]);
-        hub.seed_snapshot("/b", vec![issue("/b", 3)]);
-        hub.set_selected("/b", false);
-        assert!(!hub.view().syncing);
-        // A sync under way anywhere, an unselected repository's too, shows.
-        lock(&hub.inner).by_path.get_mut("/b").unwrap().syncing = true;
-        let view = hub.view();
-        assert!(view.syncing);
-        let counts: Vec<(&str, usize, usize, bool)> = view
-            .repos
-            .iter()
-            .map(|r| (r.path.as_str(), r.open_issues, r.open_prs, r.selected))
-            .collect();
-        assert_eq!(counts, [("/a", 1, 1, true), ("/b", 1, 0, false)]);
-        let shown: Vec<u64> = view.items.iter().map(|i| i.number).collect();
-        assert_eq!(
-            shown,
-            [1, 2],
-            "only the selected repository's, the highest priority first"
-        );
-    }
-
-    fn synced_state(last_synced: u64) -> RepoSyncState {
-        RepoSyncState {
-            last_synced: Some(last_synced),
-            has_synced_once: true,
-            ..RepoSyncState::default()
-        }
-    }
-
-    #[test]
-    fn an_issue_created_here_stays_until_a_fetch_lists_it_or_its_grace_passes() {
-        let item =
-            |number| evaluate_issue("/r", "o/r", sample_issue(number, "t", &[]), vec![], &[]);
-        let numbers = |items: &[HubItem]| items.iter().map(|i| i.number).collect::<Vec<_>>();
-        let mut pending = vec![(item(7), 1_000), (item(8), 1_000), (item(9), 500)];
-        // A fetch that lags behind: #7 and #8 are added and kept; #9 is past its grace. A
-        // pull request numbered 7 is not the issue.
-        let mut pull = item(7);
-        pull.kind = WorkKind::PullRequest;
-        let mut items = vec![item(1), pull];
-        merge_created(&mut pending, &mut items, 1_000 + CREATED_GRACE_SECS - 1);
-        assert_eq!(numbers(&items), [1, 7, 7, 8]);
-        assert_eq!(
-            numbers(&pending.iter().map(|(i, _)| i.clone()).collect::<Vec<_>>()),
-            [7, 8]
-        );
-        // A fetch that lists #7 takes over from it; #8, past its grace now, is taken as gone.
-        let mut fresh = item(7);
-        fresh.title = "as fetched".to_owned();
-        let mut items = vec![item(1), fresh];
-        merge_created(&mut pending, &mut items, 1_000 + CREATED_GRACE_SECS);
-        assert_eq!(numbers(&items), [1, 7]);
-        assert_eq!(items[1].title, "as fetched");
-        assert_eq!(pending, []);
-        // Created at a time ahead of now: the clock was set back, and the grace is over.
-        let mut pending = vec![(item(10), 2_000), (item(11), 1_000)];
-        let mut items = vec![item(1)];
-        merge_created(&mut pending, &mut items, 1_000);
-        assert_eq!(numbers(&items), [1, 11]);
-        assert_eq!(pending.len(), 1);
-    }
-
-    #[test]
-    fn a_repo_is_due_after_the_interval_and_never_while_in_flight() {
-        let state = synced_state(1_000);
-        assert!(!state.is_due(1_059, 60));
-        assert!(state.is_due(1_060, 60));
-        assert!(RepoSyncState::default().is_due(5, 60), "never synced");
-        let syncing = RepoSyncState {
-            syncing: true,
-            ..RepoSyncState::default()
-        };
-        assert!(!syncing.is_due(10_000, 60));
-    }
-
-    #[test]
-    fn a_repo_synced_this_second_is_not_due_and_a_retry_due_now_holds_no_more() {
-        assert!(!synced_state(1_000).is_due(1_000, 60));
-        let retry_now = RepoSyncState {
-            next_retry_at: 1_000,
-            ..synced_state(0)
-        };
-        assert!(!retry_now.in_backoff(1_000));
-        assert!(retry_now.is_due(1_000, 60));
-        let retry_soon = RepoSyncState {
-            next_retry_at: 1_001,
-            ..synced_state(0)
-        };
-        assert!(retry_soon.in_backoff(1_000));
-        assert!(!retry_soon.is_due(1_000, 60));
-    }
-
-    #[test]
-    fn the_scheduler_sleeps_until_the_soonest_repository_is_due() {
-        let dir = crate::testing::TempDir::new("hub-next-due");
-        let manager = test_manager();
-        let now = now_secs();
-        let mut paths = Vec::new();
-        for name in ["syncing", "backoff", "due", "fresh"] {
-            let path = dir.path().join(name);
-            std::fs::create_dir(&path).unwrap();
-            paths.push(path.to_string_lossy().into_owned());
-        }
-        let wait = |states: Vec<(usize, RepoSyncState)>| {
-            {
-                let mut inner = lock(&manager.inner);
-                inner.repos = states
-                    .iter()
-                    .map(|(index, _)| MonitoredRepo {
-                        path: paths[*index].clone(),
-                        selected: true,
-                        added_at: 0,
-                    })
-                    .collect();
-                inner.by_path = states
-                    .into_iter()
-                    .map(|(index, state)| (paths[index].clone(), state))
-                    .collect();
-            }
-            manager.next_due_wait(600).as_secs()
-        };
-
-        assert_eq!(wait(Vec::new()), 600, "nothing selected: one interval");
-        // Synced 100 s ago: due in 500 s, or 499 should a second have passed since `now`.
-        let fresh = wait(vec![(3, synced_state(now - 100))]);
-        assert!((499..=500).contains(&fresh), "{fresh}");
-        // Backing off for 120 s more: woken then, not after the interval.
-        let backoff = || RepoSyncState {
-            next_retry_at: now + 120,
-            ..synced_state(now - 10)
-        };
-        let backing_off = wait(vec![(1, backoff()), (3, synced_state(now - 100))]);
-        assert!((119..=120).contains(&backing_off), "{backing_off}");
-        // One already due: at once, which is one second.
-        assert_eq!(wait(vec![(2, synced_state(now - 900)), (1, backoff())]), 1);
-        // One syncing: looked at again within 5 s.
-        let syncing = RepoSyncState {
-            syncing: true,
-            ..synced_state(now - 10)
-        };
-        assert_eq!(wait(vec![(0, syncing), (3, synced_state(now - 100))]), 5);
-    }
-
-    #[test]
-    fn a_clock_that_went_back_makes_a_repo_due_rather_than_stalling_it() {
-        // Synced "in the future": the wall clock moved back an hour since.
-        assert!(synced_state(10_000).is_due(6_400, 60));
-        // A backoff further ahead than the longest one is over, for the same reason.
-        let backed_off = RepoSyncState {
-            next_retry_at: 6_400 + MAX_BACKOFF_SECS + 1,
-            ..synced_state(0)
-        };
-        assert!(!backed_off.in_backoff(6_400));
-        assert!(backed_off.is_due(6_400, 60));
-        let in_backoff = RepoSyncState {
-            next_retry_at: 6_500,
-            ..synced_state(0)
-        };
-        assert!(in_backoff.in_backoff(6_400));
-        assert!(!in_backoff.is_due(6_400, 60));
-    }
-
-    #[test]
-    fn next_due_wait_treats_a_future_sync_time_as_due() {
-        let repo = crate::testing::TempDir::new("hub-next-due-skew");
-        let manager = test_manager();
-        let path = repo.path().to_string_lossy().into_owned();
-        {
-            let mut inner = lock(&manager.inner);
-            inner.repos.push(MonitoredRepo {
-                path: path.clone(),
-                selected: true,
-                added_at: 0,
-            });
-            inner.by_path.insert(path, synced_state(now_secs() + 3_600));
-        }
-        assert_eq!(manager.next_due_wait(600), Duration::from_secs(1));
-    }
-
-    #[test]
-    fn the_etag_shortcut_needs_a_recent_full_fetch_and_no_pull_request_waiting_on_github() {
-        let now = 100_000;
-        let mut state = synced_state(now);
-        assert!(
-            !state.etag_shortcut_allowed(now),
-            "no full fetch in this process"
-        );
-        state.last_full_fetch = Some(now - FULL_REFRESH_SECS);
-        assert!(
-            !state.etag_shortcut_allowed(now),
-            "the full fetch is too old"
-        );
-        state.last_full_fetch = Some(now - 10);
-        assert!(state.etag_shortcut_allowed(now));
-
-        let pr = |checks: &str, mergeable: &str| {
-            let mut item = evaluate_pr(
-                "/tmp/r",
-                "postil",
-                GhPr {
-                    number: 1,
-                    title: "t".to_owned(),
-                    body: String::new(),
-                    url: "https://github.com/org/repo/pull/1".to_owned(),
-                    labels: Vec::new(),
-                    assignees: Vec::new(),
-                    author: String::new(),
-                    head_ref: String::new(),
-                    head_oid: String::new(),
-                    base_ref: String::new(),
-                    is_draft: false,
-                    mergeable: mergeable.to_owned(),
-                    review_decision: String::new(),
-                    checks_state: checks.to_owned(),
-                    checks: Vec::new(),
-                    additions: 0,
-                    deletions: 0,
-                    changed_files: 0,
-                    created_at: String::new(),
-                    updated_at: String::new(),
-                },
-                Vec::new(),
-                &[],
-            );
-            item.kind = WorkKind::PullRequest;
-            item
-        };
-        state.items = vec![pr("passing", "MERGEABLE")];
-        assert!(state.etag_shortcut_allowed(now));
-        // A CI result or a computed mergeability never shows in the events feed.
-        state.items = vec![pr("pending", "MERGEABLE")];
-        assert!(!state.etag_shortcut_allowed(now));
-        state.items = vec![pr("passing", "UNKNOWN")];
-        assert!(!state.etag_shortcut_allowed(now));
-        // Pending on a pull request untouched for an hour: a run stuck in a queue, left to the
-        // next full fetch. Touched within it, or at a time ahead of now, it still holds it off.
-        let mut stuck = pr("pending", "MERGEABLE");
-        for (updated, allowed) in [
-            ("1970-01-02T02:46:40Z", true),
-            ("1970-01-02T02:46:41Z", false),
-            ("1970-01-02T04:00:00Z", false),
-        ] {
-            stuck.updated_at = updated.to_owned();
-            state.items = vec![stuck.clone()];
-            assert_eq!(state.etag_shortcut_allowed(now), allowed, "{updated}");
-        }
-        // Checks that wait only on a deployment's approval may wait for days: left to the next
-        // full fetch, as a draft is. One still running beside them is not.
-        let check = |status: &str| github::GhCheck {
-            name: status.to_owned(),
-            status: status.to_owned(),
-            conclusion: String::new(),
-            details_url: String::new(),
-            workflow_name: String::new(),
-        };
-        let mut waiting = pr("pending", "MERGEABLE");
-        waiting.checks = vec![check("COMPLETED"), check("SUCCESS"), check("WAITING")];
-        state.items = vec![waiting.clone()];
-        assert!(state.etag_shortcut_allowed(now));
-        for running in ["IN_PROGRESS", "PENDING", "QUEUED"] {
-            waiting.checks.push(check(running));
-            state.items = vec![waiting.clone()];
-            assert!(!state.etag_shortcut_allowed(now), "{running}");
-            waiting.checks.pop();
-        }
-        waiting.checks = vec![check("COMPLETED")];
-        state.items = vec![waiting];
-        assert!(
-            !state.etag_shortcut_allowed(now),
-            "pending, with nothing waiting"
-        );
-    }
-
-    #[test]
-    fn a_wake_asked_for_while_the_scheduler_is_busy_is_kept() {
-        let manager = test_manager();
-        assert!(!*lock(&manager.scheduler.wake_lock));
-        manager.wake_scheduler();
-        assert!(
-            *lock(&manager.scheduler.wake_lock),
-            "the scheduler sees the wake on its next wait"
-        );
-    }
-
-    #[test]
-    fn a_pull_request_s_settled_checks_are_kept_while_they_run_again() {
-        let pr = |number, head: &str, checks: &str| {
-            let pr = GhPr {
-                number,
-                title: "Fix".to_owned(),
-                body: String::new(),
-                url: String::new(),
-                labels: Vec::new(),
-                assignees: Vec::new(),
-                author: "bob".to_owned(),
-                head_ref: "fix".to_owned(),
-                head_oid: head.to_owned(),
-                base_ref: "main".to_owned(),
-                is_draft: false,
-                mergeable: String::new(),
-                review_decision: String::new(),
-                checks_state: checks.to_owned(),
-                checks: Vec::new(),
-                additions: 1,
-                deletions: 1,
-                changed_files: 1,
-                created_at: String::new(),
-                updated_at: String::new(),
-            };
-            evaluate_pr("/r", "o/r", pr, Vec::new(), &[])
-        };
-        let failed = pr(1, "a", "failing");
-        let settled = SettledChecks {
-            state: "failing".to_owned(),
-            head_oid: Some("a".to_owned()),
-        };
-        assert_eq!(failed.settled_checks.as_ref(), Some(&settled));
-        // What `gh` leaves empty is none; what it names is kept.
-        assert_eq!(
-            (failed.head_ref.as_deref(), failed.base_ref.as_deref()),
-            (Some("fix"), Some("main"))
-        );
-        assert_eq!((&failed.mergeable, &failed.review_decision), (&None, &None));
-        let issue = evaluate_issue("/r", "o/r", sample_issue(1, "t", &[]), vec![], &[]);
-        // Running again at a new head: kept. Passing: its own. Another number's: not given.
-        let mut items = vec![pr(1, "b", "pending"), pr(2, "c", "passing"), pr(3, "d", "")];
-        carry_sync_state(&[failed, issue], &mut items, false);
-        assert_eq!(items[0].settled_checks.as_ref(), Some(&settled));
-        assert_eq!(items[1].settled_checks.as_ref().unwrap().state, "passing");
-        assert_eq!(items[2].settled_checks, None);
-    }
-
-    #[test]
-    fn collect_recall_jobs_caps_cold_sync_to_highest_priority_items() {
-        let mut items: Vec<HubItem> = (1..=20)
-            .map(|n| {
-                let mut item = evaluate_issue(
-                    "/tmp/r",
-                    "postil",
-                    sample_issue(n, &format!("Issue {n}"), &[]),
-                    Vec::new(),
-                    &[],
-                );
-                item.priority_score = u8::try_from(n * 4).unwrap();
-                item
-            })
-            .collect();
-        // Give item #1 the highest score to verify sorting by priority_score, not number.
-        items[0].priority_score = 99;
-        let jobs = collect_recall_jobs(&items, &HashMap::new(), true, Some(5));
-        assert_eq!(jobs.len(), 5);
-        let nums: Vec<u64> = jobs.iter().map(|((_, n), _)| *n).collect();
-        assert_eq!(nums, vec![1, 20, 19, 18, 17]);
-    }
-}
-
-#[cfg(test)]
-mod sync_tests {
-    //! A sync against a fake `gh`: a shell script first on the search path, which answers
-    //! `gh api` (the events check) and the issue and pull request lists from files beside it
-    //! and logs every call. While `<key>.hold` is there, it says it started (`<key>.started`)
-    //! and waits before it answers.
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt as _;
-    use std::sync::mpsc;
-
-    use super::*;
-    use crate::testing::TempDir;
-
-    const FAKE_GH: &str = r#"#!/bin/sh
-dir=$(dirname "$0")
-echo "$*" >> "$dir/calls"
-case "$1 $2" in
-"api -i") key=api ;;
-"issue list") key=issues ;;
-"pr list") key=prs ;;
-"issue create") key=create; cat > "$dir/create.body" ;;
-"issue view") key=view ;;
-"run view") key=runlog ;;
-*) exit 0 ;;
-esac
-if [ -f "$dir/$key.hold" ]; then
-  : > "$dir/$key.started"
-  while [ -f "$dir/$key.hold" ]; do sleep 0.01; done
-fi
-cat "$dir/$key.out" 2>/dev/null
-cat "$dir/$key.err" >&2 2>/dev/null
-exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
-"#;
-
-    struct Fake {
-        dir: TempDir,
-        repo: String,
-        hub: HubManager,
-        events: mpsc::Receiver<Vec<HubEvent>>,
-        /// The search path `gh` is found on, the fake's directory first.
-        path: std::ffi::OsString,
-    }
-
-    impl Fake {
-        fn new(name: &str) -> Self {
-            Self::with_memory(name, None)
-        }
-
-        /// A fake whose search path also holds a `hippius-mem` running `memory`, a shell
-        /// script's body, when one is given.
-        fn with_memory(name: &str, memory: Option<&str>) -> Self {
-            let dir = TempDir::new(name);
-            let bin = dir.path().join("bin");
-            fs::create_dir(&bin).unwrap();
-            fs::write(bin.join("gh"), FAKE_GH).unwrap();
-            fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
-            if let Some(body) = memory {
-                let program = bin.join(crate::memory::PROGRAM);
-                fs::write(&program, format!("#!/bin/sh\n{body}\n")).unwrap();
-                fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-            }
-            let home = dir.path().join("home");
-            fs::create_dir(&home).unwrap();
-            let root = dir.path().join("repo");
-            fs::create_dir(&root).unwrap();
-            let repo = Repo::init(&root).unwrap();
-            // `gh` runs with this search path alone: the system's follows, for `cat`.
-            let mut dirs = vec![bin];
-            dirs.extend(std::env::split_paths(
-                &std::env::var_os("PATH").expect("PATH is set"),
-            ));
-            let path = std::env::join_paths(dirs).unwrap();
-            let scanner = || {
-                crate::agents::Scanner::new({
-                    let path = path.clone();
-                    move || path.clone()
-                })
-            };
-            let hub = HubManager::new(
-                None,
-                scanner(),
-                crate::memory::Memory::new(scanner()).with_home(&home, None),
-                Arc::new(|| {}),
-            );
-            let (sender, events) = mpsc::channel();
-            hub.set_event_listener(Arc::new(move |events: &[HubEvent], _: &[HubItem]| {
-                drop(sender.send(events.to_vec()));
-            }));
-            let repo = repo.root().to_string_lossy().into_owned();
-            Self {
-                dir,
-                repo,
-                hub,
-                events,
-                path,
-            }
-        }
-
-        fn answer(&self, key: &str, out: &str, err: &str, code: i32) {
-            let bin = self.dir.path().join("bin");
-            fs::write(bin.join(format!("{key}.out")), out).unwrap();
-            fs::write(bin.join(format!("{key}.err")), err).unwrap();
-            fs::write(bin.join(format!("{key}.code")), code.to_string()).unwrap();
-        }
-
-        fn calls(&self) -> Vec<String> {
-            fs::read_to_string(self.dir.path().join("bin/calls"))
-                .unwrap_or_default()
-                .lines()
-                .map(str::to_owned)
-                .collect()
-        }
-
-        /// Runs one sync as the scheduler would, and returns the repository's state after it.
-        fn sync(&self, force: bool) -> RepoSyncState {
-            self.sync_using(force, false)
-        }
-
-        /// [`Fake::sync`], with team memory asked for when `use_memory`.
-        fn sync_using(&self, force: bool, use_memory: bool) -> RepoSyncState {
-            let generation = {
-                let mut inner = lock(&self.hub.inner);
-                let state = inner.by_path.entry(self.repo.clone()).or_default();
-                state.syncing = true;
-                state.generation += 1;
-                state.generation
-            };
-            self.hub.run_sync(&self.repo, generation, use_memory, force);
-            let inner = lock(&self.hub.inner);
-            let state = &inner.by_path[&self.repo];
-            RepoSyncState {
-                items: state.items.clone(),
-                last_synced: state.last_synced,
-                error: state.error.clone(),
-                has_synced_once: state.has_synced_once,
-                consecutive_errors: state.consecutive_errors,
-                next_retry_at: state.next_retry_at,
-                events_etag: state.events_etag.clone(),
-                last_full_fetch: state.last_full_fetch,
-                ..RepoSyncState::default()
-            }
-        }
-    }
-
-    fn issues(numbers: &[u64]) -> String {
-        let entries: Vec<String> = numbers
-            .iter()
-            .map(|n| {
-                format!(
-                    r#"{{"number":{n},"title":"Issue {n}","url":"https://github.com/o/r/issues/{n}","updatedAt":"2026-12-01T00:00:0{n}Z"}}"#
-                )
-            })
-            .collect();
-        format!("[{}]", entries.join(","))
-    }
-
-    #[test]
-    fn a_sync_fetches_diffs_into_events_and_skips_the_lists_on_a_304() {
-        let fake = Fake::new("hub-sync");
-        fake.answer("api", "HTTP/2.0 200 OK\nEtag: W/\"1\"\n\n[]", "", 0);
-        fake.answer("issues", &issues(&[1]), "", 0);
-        fake.answer("prs", "[]", "", 0);
-
-        let first = fake.sync(false);
-        assert_eq!(first.error, None);
-        assert_eq!(first.items.len(), 1);
-        assert!(first.has_synced_once && first.last_full_fetch.is_some());
-        // No item yet tells the repository's host, which `gh api` needs: no check, no etag.
-        assert_eq!(first.events_etag, None);
-        assert!(
-            !fake.calls().iter().any(|call| call.starts_with("api")),
-            "{:?}",
-            fake.calls()
-        );
-        assert!(
-            fake.events.try_recv().is_err(),
-            "a first sync reports no events"
-        );
-        let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
-        assert_eq!(cached.items.len(), 1, "the snapshot is cached on disk");
-
-        // A new issue: the check asks the items' host, and the diff becomes an event.
-        fake.answer("issues", &issues(&[1, 2]), "", 0);
-        let second = fake.sync(false);
-        assert_eq!(second.items.len(), 2);
-        assert_eq!(second.events_etag.as_deref(), Some("W/\"1\""));
-        // A sync is shown done before its events reach the listener.
-        let events = fake
-            .events
-            .recv_timeout(std::time::Duration::from_secs(20))
-            .unwrap();
-        assert_eq!(events.len(), 1, "{events:?}");
-        assert_eq!(
-            (events[0].number, events[0].event_kind),
-            (2, HubEventKind::IssueOpened)
-        );
-        assert_eq!(
-            fake.calls()
-                .iter()
-                .filter(|call| call.starts_with("api"))
-                .collect::<Vec<_>>(),
-            ["api -i repos/{owner}/{repo}/events?per_page=1 --hostname github.com"]
-        );
-
-        // The next check sends the etag it has.
-        fake.answer("api", "HTTP/2.0 200 OK\nEtag: W/\"2\"\n\n[]", "", 0);
-        let changed = fake.sync(false);
-        assert_eq!(changed.events_etag.as_deref(), Some("W/\"2\""));
-        assert!(
-            fake.calls()
-                .iter()
-                .any(|call| call.contains("If-None-Match: W/\"1\"")),
-            "{:?}",
-            fake.calls()
-        );
-
-        // Nothing changed on GitHub: no list is fetched.
-        fake.answer("api", "HTTP/2.0 304 Not Modified\n\n", "gh: HTTP 304\n", 1);
-        let lists = || {
-            fake.calls()
-                .iter()
-                .filter(|call| call.starts_with("issue list"))
-                .count()
-        };
-        let before = lists();
-        let third = fake.sync(false);
-        assert_eq!(lists(), before, "a 304 skips the lists");
-        assert_eq!(third.items.len(), 2);
-
-        // Forced, the lists are fetched whatever the events say; the check still sends its
-        // etag, so an unchanged feed costs no rate limit.
-        fake.sync(true);
-        assert_eq!(lists(), before + 1);
-        let last_check = fake
-            .calls()
-            .into_iter()
-            .rfind(|call| call.starts_with("api"))
-            .unwrap();
-        assert!(
-            last_check.contains("If-None-Match: W/\"2\""),
-            "{last_check}"
-        );
-
-        // Marked ready here, which the events feed does not list: the next sync reads GitHub
-        // again, though the feed is unchanged. So it does with the repository's path written
-        // another way, as the page may send it.
-        fake.hub.mark_ready(&format!("{}/.", fake.repo), "7");
-        let marked = fake.sync(false);
-        assert_eq!(lists(), before + 2, "a full fetch after Mark ready");
-        assert_eq!(marked.items.len(), 2);
-        fake.sync(false);
-        assert_eq!(lists(), before + 2, "and only once");
-
-        // A full fetch longer ago than `FULL_REFRESH_SECS`: the lists are read again, though
-        // the feed is unchanged, so what it never lists (checks ending) is seen.
-        lock(&fake.hub.inner)
-            .by_path
-            .get_mut(&fake.repo)
-            .unwrap()
-            .last_full_fetch = Some(now_secs() - FULL_REFRESH_SECS);
-        fake.sync(false);
-        assert_eq!(lists(), before + 3, "a full fetch once the last is old");
-    }
-
-    #[test]
-    fn a_failed_sync_keeps_the_items_and_backs_off_longer_each_time() {
-        let fake = Fake::new("hub-sync-fail");
-        fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
-        fake.answer("issues", &issues(&[1]), "", 0);
-        fake.answer("prs", "[]", "", 0);
-        fake.sync(false);
-
-        fake.answer("issues", "", "gh: HTTP 502\n", 1);
-        let failed = fake.sync(true);
-        assert_eq!(failed.items.len(), 1, "the last snapshot stays");
-        assert!(
-            failed.error.as_deref().is_some_and(|e| e.contains("502")),
-            "{failed:?}"
-        );
-        assert_eq!(failed.consecutive_errors, 1);
-        let first_wait = failed.next_retry_at.saturating_sub(now_secs());
-        let again = fake.sync(true);
-        assert_eq!(again.consecutive_errors, 2);
-        assert!(again.next_retry_at.saturating_sub(now_secs()) > first_wait);
-
-        fake.answer("issues", &issues(&[1]), "", 0);
-        let recovered = fake.sync(true);
-        assert_eq!((recovered.error, recovered.consecutive_errors), (None, 0));
-
-        // A sync whose generation moved on (the repository was removed meanwhile) changes
-        // nothing.
-        lock(&fake.hub.inner)
-            .by_path
-            .get_mut(&fake.repo)
-            .unwrap()
-            .generation = 99;
-        fake.answer("issues", "", "gh: HTTP 502\n", 1);
-        fake.hub.run_sync(&fake.repo, 1, false, true);
-        assert_eq!(lock(&fake.hub.inner).by_path[&fake.repo].error, None);
-    }
-
-    /// Monitors the fake's repository, unselected, without the sync `add_repo` starts.
-    fn monitor(fake: &Fake) {
-        lock(&fake.hub.inner).repos.push(MonitoredRepo {
-            path: fake.repo.clone(),
-            selected: false,
-            added_at: 1,
-        });
-    }
-
-    #[test]
-    fn an_issue_made_while_its_repository_was_removed_is_kept_nowhere() {
-        let fake = Fake::new("hub-create-removed");
-        monitor(&fake);
-        fake.answer(
-            "create",
-            "Creating issue\nhttps://github.com/o/r/issues/9\n",
-            "",
-            0,
-        );
-        fake.answer("view", "", "gh: HTTP 502\n", 1);
-        let bin = fake.dir.path().join("bin");
-        fs::write(bin.join("create.hold"), "").unwrap();
-        std::thread::scope(|scope| {
-            let made = scope.spawn(|| {
-                fake.hub.create_issue(
-                    &fake.repo,
-                    &github::NewIssue {
-                        title: "Crash",
-                        body: "",
-                        labels: &[],
-                    },
-                    false,
-                )
-            });
-            while !bin.join("create.started").exists() {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            fake.hub.remove_repo(&fake.repo);
-            fs::remove_file(bin.join("create.hold")).unwrap();
-            assert_eq!(made.join().unwrap().unwrap().number, 9, "it was made");
-        });
-        let inner = lock(&fake.hub.inner);
-        assert_eq!(inner.repos, []);
-        assert!(
-            !inner.by_path.contains_key(&fake.repo),
-            "no state outlives the removal"
-        );
-    }
-
-    /// The other window unselected the repository while GitHub made the issue: selecting it
-    /// again changes the list, so it waits for the file's lock and keeps the other's change.
-    #[test]
-    fn an_issue_made_for_a_repository_unselected_elsewhere_selects_it_under_the_lock() {
-        let mut fake = Fake::new("hub-create-unselected");
-        let file = fake.dir.path().join("config/hub.json");
-        let scanner = || {
-            let path = fake.path.clone();
-            crate::agents::Scanner::new(move || path.clone())
-        };
-        fake.hub = HubManager::new(
-            Some(file.clone()),
-            scanner(),
-            crate::memory::Memory::new(scanner()),
-            Arc::new(|| {}),
-        );
-        let listed = |path: &str, selected: bool| MonitoredRepo {
-            path: path.to_owned(),
-            selected,
-            added_at: 1,
-        };
-        lock(&fake.hub.inner).repos.push(listed(&fake.repo, true));
-        fake.answer(
-            "create",
-            "Creating issue\nhttps://github.com/o/r/issues/9\n",
-            "",
-            0,
-        );
-        fake.answer("view", "", "gh: HTTP 502\n", 1);
-        let bin = fake.dir.path().join("bin");
-        fs::write(bin.join("create.hold"), "").unwrap();
-        std::thread::scope(|scope| {
-            let made = scope.spawn(|| {
-                fake.hub.create_issue(
-                    &fake.repo,
-                    &github::NewIssue {
-                        title: "Crash",
-                        body: "",
-                        labels: &[],
-                    },
-                    false,
-                )
-            });
-            while !bin.join("create.started").exists() {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            // The other window: it unselected the repository, and is in the middle of a change
-            // that adds another, holding the lock.
-            let other = crate::files::lock(&file.with_extension("lock")).unwrap();
-            let save = |repos| {
-                save_json_relaxed(
-                    &file,
-                    &HubFile {
-                        version: HUB_VERSION,
-                        repos,
-                    },
-                )
-                .unwrap();
-            };
-            save(vec![listed(&fake.repo, false)]);
-            fs::remove_file(bin.join("create.hold")).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            save(vec![listed(&fake.repo, false), listed("/x", true)]);
-            drop(other);
-            assert_eq!(made.join().unwrap().unwrap().number, 9);
-        });
-        let saved: HubFile = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-        assert_eq!(
-            saved.repos,
-            [listed(&fake.repo, true), listed("/x", true)],
-            "selected again, and the other's addition kept"
-        );
-        // Found unselected with no lock asked for: nothing is kept or saved yet, to be done
-        // again under the lock.
-        lock(&fake.hub.inner).repos[0].selected = false;
-        let before = fs::read(&file).unwrap();
-        let item = lock(&fake.hub.inner).by_path[&fake.repo].items[0].clone();
-        let (kept, _) = fake.hub.keep_created(&fake.repo, &item, false, None);
-        assert!(matches!(kept, Kept::LockFirst));
-        assert!(!lock(&fake.hub.inner).repos[0].selected);
-        assert_eq!(fs::read(&file).unwrap(), before);
-        // Kept again, it replaces its own earlier copy, and only that: another issue, and a
-        // pull request of the same number, stay.
-        let mut other = item.clone();
-        other.number = 10;
-        let mut pr = item.clone();
-        pr.kind = WorkKind::PullRequest;
-        lock(&fake.hub.inner)
-            .by_path
-            .get_mut(&fake.repo)
-            .unwrap()
-            .items
-            .extend([other, pr]);
-        fake.hub.keep_created(&fake.repo, &item, true, None);
-        let mut kept: Vec<(bool, u64)> = lock(&fake.hub.inner).by_path[&fake.repo]
-            .items
-            .iter()
-            .map(|it| (it.kind == WorkKind::PullRequest, it.number))
-            .collect();
-        kept.sort_unstable();
-        assert_eq!(kept, [(false, 9), (false, 10), (true, 9)]);
-    }
-
-    #[test]
-    fn creating_an_issue_selects_its_repository_and_queues_and_caches_the_issue() {
-        let fake = Fake::new("hub-create-issue");
-        let new = |title| github::NewIssue {
-            title,
-            body: "Steps\n\n",
-            labels: &[],
-        };
-        let refused = fake.hub.create_issue(&fake.repo, &new("  "), false);
-        assert!(matches!(refused, Err(Error::BadRequest(_))), "{refused:?}");
-        let unmonitored = fake.hub.create_issue(&fake.repo, &new("Crash"), false);
-        assert!(
-            matches!(&unmonitored, Err(Error::BadRequest(m)) if m.contains("not in Hub")),
-            "{unmonitored:?}"
-        );
-
-        monitor(&fake);
-        // `gh issue view` fails: the issue is built from what was submitted.
-        fake.answer(
-            "create",
-            "Creating issue\nhttps://github.com/o/r/issues/7\n",
-            "",
-            0,
-        );
-        fake.answer("view", "", "gh: HTTP 502\n", 1);
-        {
-            // Synced once before, and syncing again now.
-            let mut inner = lock(&fake.hub.inner);
-            let state = inner.by_path.entry(fake.repo.clone()).or_default();
-            state.syncing = true;
-            state.has_synced_once = true;
-            state.last_synced = Some(5);
-        }
-        let labels = vec![" bug ".to_owned(), " ".to_owned()];
-        let item = fake
-            .hub
-            .create_issue(
-                &fake.repo,
-                &github::NewIssue {
-                    title: "  Crash on open  ",
-                    body: "Steps\n\n",
-                    labels: &labels,
-                },
-                false,
-            )
-            .unwrap();
-        assert_eq!((item.number, item.title.as_str()), (7, "Crash on open"));
-        assert_eq!(item.labels, ["bug"]);
-        assert!(!item.memories_checked);
-        let body = fs::read_to_string(fake.dir.path().join("bin/create.body")).unwrap();
-        assert_eq!(body, "Steps", "the body is sent trimmed at its end");
-        {
-            let inner = lock(&fake.hub.inner);
-            assert!(
-                inner.repos[0].selected,
-                "the repository is selected to show it"
-            );
-            let state = &inner.by_path[&fake.repo];
-            assert_eq!(state.items.len(), 1);
-            assert_eq!(
-                state.pending_created.len(),
-                1,
-                "kept until a full fetch lists it, so a sync's older list does not drop it"
-            );
-        }
-        assert!(fake.hub.find_item(&fake.repo, WorkKind::Issue, 7).is_some());
-        let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
-        assert_eq!(cached.items.len(), 1);
-
-        // Created again under the same number, it replaces the first rather than doubling.
-        fake.hub
-            .create_issue(&fake.repo, &new("Crash"), false)
-            .unwrap();
-        assert_eq!(lock(&fake.hub.inner).by_path[&fake.repo].items.len(), 1);
-        assert_eq!(
-            lock(&fake.hub.inner).by_path[&fake.repo]
-                .pending_created
-                .len(),
-            1,
-            "kept once"
-        );
-        // Until `gh` lists it, it is no part of the list `gh` gave.
-        let inner = lock(&fake.hub.inner);
-        let state = &inner.by_path[&fake.repo];
-        assert!(state.items[0].created_here && state.pending_created[0].0.created_here);
-        drop(inner);
-        let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
-        assert!(cached.items[0].created_here, "kept across a restart");
-
-        fake.answer("create", "done\n", "", 0);
-        let no_url = fake.hub.create_issue(&fake.repo, &new("Crash"), false);
-        assert!(matches!(no_url, Err(Error::GitHub { .. })), "{no_url:?}");
-    }
-
-    /// An issue made in a repository never synced (its first sync failed, say) does not make
-    /// it look synced: its next sync stays due, and no cache claims a snapshot of one issue.
-    #[test]
-    fn an_issue_made_in_a_repository_never_synced_leaves_it_unsynced() {
-        let fake = Fake::new("hub-create-unsynced");
-        monitor(&fake);
-        fake.answer(
-            "create",
-            "Creating issue\nhttps://github.com/o/r/issues/4\n",
-            "",
-            0,
-        );
-        fake.answer("view", "", "gh: HTTP 502\n", 1);
-        let new = github::NewIssue {
-            title: "Crash",
-            body: "",
-            labels: &[],
-        };
-        assert_eq!(
-            fake.hub
-                .create_issue(&fake.repo, &new, false)
-                .unwrap()
-                .number,
-            4
-        );
-        let inner = lock(&fake.hub.inner);
-        let state = &inner.by_path[&fake.repo];
-        assert_eq!(state.last_synced, None);
-        assert!(state.is_due(now_secs(), 3600), "still due");
-        drop(inner);
-        assert!(load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).is_none());
-        assert!(
-            fake.hub.find_item(&fake.repo, WorkKind::Issue, 4).is_some(),
-            "shown"
-        );
-    }
-
-    /// Syncs started by separate calls share the four slots: a fifth waits for one to end.
-    #[test]
-    fn at_most_four_syncs_run_at_once_however_they_were_started() {
-        let slots = Arc::new(SyncSlots::default());
-        let held: Vec<_> = (0..MAX_CONCURRENT_SYNCS).map(|_| slots.take()).collect();
-        let (started, waited) = std::sync::mpsc::channel();
-        let fifth = {
-            let slots = Arc::clone(&slots);
-            std::thread::spawn(move || {
-                let _slot = slots.take();
-                started.send(()).unwrap();
-            })
-        };
-        assert!(
-            waited
-                .recv_timeout(std::time::Duration::from_millis(100))
-                .is_err(),
-            "the fifth waits"
-        );
-        drop(held);
-        waited
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("a slot freed lets it run");
-        fifth.join().unwrap();
-        assert_eq!(*lock(&slots.taken), 0, "every slot given back");
-    }
-
-    /// Waits until `fake`'s repository is synced and no sync is under way.
-    fn synced(fake: &Fake) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        loop {
-            {
-                let inner = lock(&fake.hub.inner);
-                if inner
-                    .by_path
-                    .get(&fake.repo)
-                    .is_some_and(|s| !s.syncing && s.has_synced_once)
-                {
-                    return;
-                }
-            }
-            assert!(std::time::Instant::now() < deadline, "{:?}", fake.calls());
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-    }
-
-    #[test]
-    fn a_repository_added_again_shows_its_last_snapshot_and_makes_no_events_for_the_gap() {
-        let fake = Fake::new("hub-added-again");
-        fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
-        fake.answer("issues", &issues(&[1]), "", 0);
-        fake.answer("prs", "[]", "", 0);
-        fake.hub.add_repo(Path::new(&fake.repo), false).unwrap();
-        synced(&fake);
-        fake.hub.remove_repo(&fake.repo);
-
-        // Weeks later: #1 closed, #2 opened. Added again, the old snapshot shows at once.
-        fake.answer("issues", &issues(&[2]), "", 0);
-        fake.hub.add_repo(Path::new(&fake.repo), false).unwrap();
-        synced(&fake);
-        assert!(fake.hub.find_item(&fake.repo, WorkKind::Issue, 2).is_some());
-        assert!(fake.hub.find_item(&fake.repo, WorkKind::Issue, 1).is_none());
-        assert!(
-            fake.events.try_recv().is_err(),
-            "a first sync raises no events"
-        );
-    }
-
-    /// Not selected, a repository is synced only by Sync all: what changed meanwhile is no
-    /// news, whether found then or by the first sync once it is selected again.
-    #[test]
-    fn a_repository_not_selected_raises_no_events_for_what_changed_meanwhile() {
-        let fake = Fake::new("hub-unselected");
-        fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
-        fake.answer("issues", &issues(&[1]), "", 0);
-        fake.answer("prs", "[]", "", 0);
-        fake.hub.add_repo(Path::new(&fake.repo), false).unwrap();
-        synced(&fake);
-        fake.hub.set_selected(&fake.repo, false);
-        let quiet = |numbers: &[u64], why: &str| {
-            fake.answer("issues", &issues(numbers), "", 0);
-            assert_eq!(fake.sync(true).items.len(), numbers.len());
-            assert!(fake.events.try_recv().is_err(), "{why}");
-        };
-        quiet(&[1, 2], "synced while not selected");
-        fake.hub.set_selected(&fake.repo, true);
-        quiet(&[1, 2, 3], "the first sync once selected again");
-        // Watched since: news again.
-        fake.answer("issues", &issues(&[1, 2, 3, 4]), "", 0);
-        fake.sync(true);
-        let events = fake
-            .events
-            .recv_timeout(std::time::Duration::from_secs(20))
-            .unwrap();
-        assert_eq!(events.len(), 1, "{events:?}");
-        assert_eq!(events[0].number, 4);
-    }
-
-    /// Unselected and selected again, a repository whose next sync finds GitHub unchanged (a
-    /// 304) is watched from then on: what changes after that sync is news.
-    #[test]
-    fn a_repository_selected_again_is_watched_once_a_sync_finds_nothing_changed() {
-        let fake = Fake::new("hub-reselected-304");
-        fake.answer("api", "HTTP/2.0 200 OK\nEtag: W/\"1\"\n\n[]", "", 0);
-        fake.answer("issues", &issues(&[1]), "", 0);
-        fake.answer("prs", "[]", "", 0);
-        fake.hub.add_repo(Path::new(&fake.repo), false).unwrap();
-        synced(&fake);
-        // A full fetch that leaves an etag to ask with.
-        assert_eq!(fake.sync(true).events_etag.as_deref(), Some("W/\"1\""));
-        fake.hub.set_selected(&fake.repo, false);
-        fake.hub.set_selected(&fake.repo, true);
-
-        fake.answer("api", "HTTP/2.0 304 Not Modified\n\n", "gh: HTTP 304\n", 1);
-        let lists = || {
-            fake.calls()
-                .iter()
-                .filter(|call| call.starts_with("issue list"))
-                .count()
-        };
-        let before = lists();
-        fake.sync(false);
-        assert_eq!(lists(), before, "the 304 skipped the lists");
-        assert!(fake.events.try_recv().is_err());
-
-        fake.answer("api", "HTTP/2.0 200 OK\nEtag: W/\"2\"\n\n[]", "", 0);
-        fake.answer("issues", &issues(&[1, 2]), "", 0);
-        fake.sync(false);
-        let events = fake
-            .events
-            .recv_timeout(std::time::Duration::from_secs(20))
-            .unwrap();
-        assert_eq!(events.len(), 1, "{events:?}");
-        assert_eq!(events[0].number, 2);
-    }
-
-    /// Selecting a repository that is selected already, alone or with every other, leaves it
-    /// watched: its next sync still raises events.
-    #[test]
-    fn selecting_a_selected_repository_again_keeps_its_events() {
-        let fake = Fake::new("hub-selected-again");
-        fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
-        fake.answer("issues", &issues(&[1]), "", 0);
-        fake.answer("prs", "[]", "", 0);
-        fake.hub.add_repo(Path::new(&fake.repo), false).unwrap();
-        synced(&fake);
-        for (number, all) in [(2, false), (3, true)] {
-            if all {
-                fake.hub.set_all_selected(true);
-            } else {
-                fake.hub.set_selected(&fake.repo, true);
-            }
-            let numbers: Vec<u64> = (1..=number).collect();
-            fake.answer("issues", &issues(&numbers), "", 0);
-            fake.sync(true);
-            let events = fake
-                .events
-                .recv_timeout(std::time::Duration::from_secs(20))
-                .unwrap();
-            assert_eq!(events.len(), 1, "{events:?}");
-            assert_eq!(events[0].number, number);
-        }
-    }
-
-    /// Another window listed the repository a moment ago; its cache is weeks older. Added here,
-    /// the cache is shown, but the first sync is a first: no events for the gap.
-    #[test]
-    fn a_repository_another_window_just_listed_trusts_no_cache_from_before() {
-        let fake = Fake::new("hub-listed-elsewhere");
-        fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
-        fake.answer("issues", &issues(&[2]), "", 0);
-        fake.answer("prs", "[]", "", 0);
-        let repo = Repo::open(Path::new(&fake.repo)).unwrap();
-        let key = canonical_or_raw(&fake.repo);
-        let old = evaluate_issue(
-            &key,
-            "r",
-            serde_json::from_value(serde_json::json!({
-                "number": 1,
-                "title": "Issue 1",
-                "url": "https://github.com/o/r/issues/1",
-            }))
-            .unwrap(),
-            Vec::new(),
-            &[],
-        );
-        save_repo_cache(&repo, 50, &[old], None);
-        // As `reread` finds it, written by the other window.
-        lock(&fake.hub.inner).repos.push(MonitoredRepo {
-            path: key,
-            selected: true,
-            added_at: now_secs(),
-        });
-
-        fake.hub.add_repo(Path::new(&fake.repo), false).unwrap();
-        synced(&fake);
-        assert!(fake.hub.find_item(&fake.repo, WorkKind::Issue, 2).is_some());
-        assert!(
-            fake.events.try_recv().is_err(),
-            "a first sync raises no events"
-        );
-    }
-
-    /// Another window listed the repository and synced it since: its cache counts, and the
-    /// first sync here raises events for what changed after it.
-    #[test]
-    fn a_repository_another_window_listed_and_synced_trusts_that_cache() {
-        let fake = Fake::new("hub-synced-elsewhere");
-        fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
-        fake.answer("issues", &issues(&[2]), "", 0);
-        fake.answer("prs", "[]", "", 0);
-        let repo = Repo::open(Path::new(&fake.repo)).unwrap();
-        let key = canonical_or_raw(&fake.repo);
-        let old = evaluate_issue(
-            &key,
-            "r",
-            serde_json::from_value(serde_json::json!({
-                "number": 1,
-                "title": "Issue 1",
-                "url": "https://github.com/o/r/issues/1",
-            }))
-            .unwrap(),
-            Vec::new(),
-            &[],
-        );
-        save_repo_cache(&repo, now_secs(), &[old], None);
-        lock(&fake.hub.inner).repos.push(MonitoredRepo {
-            path: key,
-            selected: true,
-            added_at: 100,
-        });
-
-        fake.hub.add_repo(Path::new(&fake.repo), false).unwrap();
-        synced(&fake);
-        assert!(
-            // A sync is shown done before its events reach the listener.
-            fake.events
-                .recv_timeout(std::time::Duration::from_secs(20))
-                .is_ok(),
-            "#1 closed and #2 opened since that sync"
-        );
-    }
-
-    /// At a start, a repository's cache from before it was last added is shown, but not
-    /// counted as synced: its first sync raises no events for all that changed since. One from
-    /// after it is.
-    #[test]
-    fn a_start_trusts_a_cache_only_from_after_its_repository_was_added() {
-        let fake = Fake::new("hub-start-old-cache");
-        let repo = Repo::open(Path::new(&fake.repo)).unwrap();
-        let key = canonical_or_raw(&fake.repo);
-        let file = fake.dir.path().join("hub.json");
-        let start = |synced_at: u64| {
-            save_repo_cache(&repo, synced_at, &[], None);
-            save_json_relaxed(
-                &file,
-                &HubFile {
-                    version: HUB_VERSION,
-                    repos: vec![MonitoredRepo {
-                        path: key.clone(),
-                        selected: true,
-                        added_at: 100,
-                    }],
-                },
-            )
-            .unwrap();
-            let scanner = || crate::agents::Scanner::new(std::ffi::OsString::new);
-            let hub = HubManager::new(
-                Some(file.clone()),
-                scanner(),
-                crate::memory::Memory::new(scanner()),
-                Arc::new(|| {}),
-            );
-            let inner = lock(&hub.inner);
-            let state = &inner.by_path[&key];
-            (state.has_synced_once, state.last_synced)
-        };
-        assert_eq!(start(50), (false, Some(50)), "taken before the add");
-        assert_eq!(start(100), (true, Some(100)), "taken after it");
-    }
-
-    /// Sync all syncs every monitored repository, a selected one or not, now.
-    #[test]
-    fn sync_all_syncs_every_monitored_repository() {
-        let fake = Fake::new("hub-sync-all");
-        fake.answer("issues", &issues(&[1]), "", 0);
-        fake.answer("prs", "[]", "", 0);
-        monitor(&fake);
-        assert!(!lock(&fake.hub.inner).repos[0].selected);
-        fake.hub.sync_all(false);
-        synced(&fake);
-        assert!(fake.hub.find_item(&fake.repo, WorkKind::Issue, 1).is_some());
-    }
-
-    #[test]
-    fn one_repository_s_sync_runs_on_a_thread_of_its_own_and_ends() {
-        let fake = Fake::new("hub-sync-one");
-        fake.hub.sync_repo(&fake.repo, false);
-        assert!(
-            !lock(&fake.hub.inner).by_path.contains_key(&fake.repo),
-            "a repository not monitored is not synced"
-        );
-        monitor(&fake);
-        fake.hub.sync_repo(&fake.repo, false);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        let state = loop {
-            {
-                let inner = lock(&fake.hub.inner);
-                let state = &inner.by_path[&fake.repo];
-                if !state.syncing {
-                    break (state.last_synced, state.error.clone());
-                }
-            }
-            assert!(std::time::Instant::now() < deadline, "the sync never ended");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        };
-        assert!(state.0.is_some() || state.1.is_some(), "it ran: {state:?}");
-        assert!(!fake.calls().is_empty(), "gh was asked");
-    }
-
-    #[test]
-    fn an_item_missing_past_the_end_of_a_full_list_may_still_be_open() {
-        let hub = super::tests::test_manager();
-        let issue = |number: u64, created: &str| {
-            let mut item = evaluate_issue(
-                "/r",
-                "r",
-                super::tests::sample_issue(number, "t", &[]),
-                Vec::new(),
-                &[],
-            );
-            item.created_at = created.to_owned();
-            item
-        };
-        let full: Vec<HubItem> = (0..=github::LIST_LIMIT as u64)
-            .map(|n| issue(n + 1, &format!("2026-12-{:02}", n % 28 + 2)))
-            .collect();
-        hub.seed_snapshot("/r", full);
-        assert!(
-            hub.may_be_past_the_end("/r", &issue(500, "2026-12-01")),
-            "older than the oldest"
-        );
-        assert!(
-            !hub.may_be_past_the_end("/r", &issue(501, "2026-12-30")),
-            "newer: it is gone"
-        );
-        assert!(!hub.may_be_past_the_end("/elsewhere", &issue(500, "2026-12-01")));
-        hub.seed_snapshot("/r", vec![issue(1, "2026-12-05")]);
-        assert!(
-            !hub.may_be_past_the_end("/r", &issue(500, "2026-12-01")),
-            "not a full list"
-        );
-    }
-
-    /// A cache a newer Postil wrote is not written over.
-    #[test]
-    fn a_newer_postil_s_repository_cache_is_left_alone() {
-        let fake = Fake::new("hub-cache-newer");
-        let repo = Repo::open(Path::new(&fake.repo)).unwrap();
-        let newer = format!(r#"{{"version": {}, "later": true}}"#, CACHE_VERSION + 1);
-        fs::create_dir_all(cache_path(&repo).parent().unwrap()).unwrap();
-        fs::write(cache_path(&repo), &newer).unwrap();
-        assert!(load_repo_cache(&repo).is_none());
-        save_repo_cache(&repo, 1, &[], None);
-        assert_eq!(fs::read_to_string(cache_path(&repo)).unwrap(), newer);
-    }
-
-    /// A cache an older Postil wrote (version 2 kept fields since dropped) is let go: the Hub
-    /// starts with no snapshot for it, and the next save replaces it.
-    #[test]
-    fn an_older_postil_s_repository_cache_is_let_go() {
-        let fake = Fake::new("hub-cache-older");
-        let repo = Repo::open(Path::new(&fake.repo)).unwrap();
-        let older = format!(
-            r#"{{"version": {}, "syncedAt": 1, "items": []}}"#,
-            CACHE_VERSION - 1
-        );
-        fs::create_dir_all(cache_path(&repo).parent().unwrap()).unwrap();
-        fs::write(cache_path(&repo), older).unwrap();
-        assert!(load_repo_cache(&repo).is_none());
-        save_repo_cache(&repo, 9, &[], None);
-        let saved = load_repo_cache(&repo).unwrap();
-        assert_eq!((saved.version, saved.synced_at), (CACHE_VERSION, 9));
-    }
-
-    #[test]
-    fn evaluating_an_item_scores_it_again_and_caches_it() {
-        let fake = Fake::new("hub-evaluate");
-        let missing = fake
-            .hub
-            .evaluate_item(&fake.repo, WorkKind::Issue, 3, false);
-        assert!(matches!(missing, Err(Error::BadRequest(_))), "{missing:?}");
-
-        let issue = github::GhIssue {
-            number: 3,
-            title: "Security: token leaks in logs".to_owned(),
-            body: String::new(),
-            url: "https://github.com/o/r/issues/3".to_owned(),
-            labels: vec!["security".to_owned()],
-            assignees: Vec::new(),
-            author: String::new(),
-            created_at: String::new(),
-            updated_at: "2026-12-01T00:00:00Z".to_owned(),
-        };
-        let mut seeded = evaluate_issue(&fake.repo, "r", issue, Vec::new(), &[]);
-        let fresh_score = seeded.priority_score;
-        seeded.priority_score = 0;
-        fake.hub.seed_snapshot(&fake.repo, vec![seeded]);
-
-        let evaluated = fake
-            .hub
-            .evaluate_item(&fake.repo, WorkKind::Issue, 3, false)
-            .unwrap();
-        assert_eq!(evaluated.priority_score, fresh_score);
-        assert!(
-            evaluated.priority_score > 50,
-            "a security issue ranks high: {evaluated:?}"
-        );
-        assert!(!evaluated.memories_checked);
-        // Asked to use team memory that is not set up (no hippius-mem here): not checked.
-        let asked = fake
-            .hub
-            .evaluate_item(&fake.repo, WorkKind::Issue, 3, true)
-            .unwrap();
-        assert!(!asked.memories_checked, "{asked:?}");
-        assert_eq!(
-            fake.hub
-                .find_item(&fake.repo, WorkKind::Issue, 3)
-                .unwrap()
-                .priority_score,
-            fresh_score
-        );
-        let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
-        assert_eq!(cached.items[0].priority_score, fresh_score);
-
-        // The item unchanged since, it takes what this evaluation found: with team memory off,
-        // none, in place of what an earlier recall found.
-        let mut remembered = fake.hub.find_item(&fake.repo, WorkKind::Issue, 3).unwrap();
-        remembered.memories = vec![HubMemoryHit {
-            id: "mem_01K9".to_owned(),
-            summary: "Tokens are redacted at the logger".to_owned(),
-            kind: None,
-        }];
-        fake.hub.seed_snapshot(&fake.repo, vec![remembered]);
-        let evaluated = fake
-            .hub
-            .evaluate_item(&fake.repo, WorkKind::Issue, 3, false)
-            .unwrap();
-        assert!(evaluated.memories.is_empty(), "{evaluated:?}");
-        let stored = fake.hub.find_item(&fake.repo, WorkKind::Issue, 3).unwrap();
-        assert!(stored.memories.is_empty(), "{stored:?}");
-    }
-
-    /// A repository never synced is not made to look synced by what is stored on its items:
-    /// no cache is written, which a restart would read as a whole snapshot of them.
-    #[test]
-    fn a_repository_never_synced_writes_no_cache_when_an_item_is_scored_or_its_log_stored() {
-        let fake = Fake::new("hub-unsynced-cache");
-        let pr = evaluate_pr(
-            &fake.repo,
-            "r",
-            serde_json::from_str(
-                r#"{"number":5,"title":"Fix","url":"https://github.com/o/r/pull/5","headOid":"aaa","updatedAt":"2026-12-01T00:00:00Z"}"#,
-            )
-            .unwrap(),
-            Vec::new(),
-            &[],
-        );
-        fake.hub.seed_snapshot(&fake.repo, vec![pr]);
-        let key = canonical_or_raw(&fake.repo);
-        lock(&fake.hub.inner)
-            .by_path
-            .get_mut(&key)
-            .unwrap()
-            .last_synced = None;
-        let repo = Repo::open(Path::new(&fake.repo)).unwrap();
-
-        fake.hub
-            .set_ci_failure_excerpt(&fake.repo, 5, "aaa", "error: boom".to_owned());
-        fake.hub
-            .evaluate_item(&fake.repo, WorkKind::PullRequest, 5, false)
-            .unwrap();
-        assert!(
-            !cache_path(&repo).exists(),
-            "no cache for a repository never synced"
-        );
-        // Kept in memory all the same, and the log with it.
-        let item = fake
-            .hub
-            .find_item(&fake.repo, WorkKind::PullRequest, 5)
-            .unwrap();
-        assert_eq!(item.ci_failure_excerpt.as_deref(), Some("error: boom"));
-    }
-
-    /// A handle cached for a repository whose `.git` went (the folder kept) is let go and the
-    /// repository opened again, without the lookup waiting on a lock it holds itself.
-    #[test]
-    fn a_cached_repository_whose_git_folder_went_is_let_go_without_a_deadlock() {
-        let fake = Fake::new("hub-cached-gone");
-        fake.hub.seed_snapshot(&fake.repo, Vec::new());
-        let key = canonical_or_raw(&fake.repo);
-        assert!(fake.hub.cached_repo(&key).is_some());
-        fs::rename(
-            Path::new(&key).join(".git"),
-            fake.dir.path().join("git-moved"),
-        )
-        .unwrap();
-        let hub = fake.hub.clone();
-        let (done, finished) = mpsc::channel();
-        std::thread::spawn(move || done.send(hub.cached_repo(&key).is_none()).unwrap());
-        assert_eq!(
-            finished.recv_timeout(std::time::Duration::from_secs(10)),
-            Ok(true),
-            "the lookup ended, and found no repository"
-        );
-    }
-
-    #[test]
-    fn a_cache_from_before_settled_checks_is_let_go_and_replaced() {
-        let fake = Fake::new("hub-cache-v1");
-        let repo = Repo::open(Path::new(&fake.repo)).unwrap();
-        fs::create_dir_all(repo.postil_dir()).unwrap();
-        fs::write(
-            cache_path(&repo),
-            r#"{"version":1,"syncedAt":1,"items":[]}"#,
-        )
-        .unwrap();
-        assert!(load_repo_cache(&repo).is_none());
-        fake.answer("issues", &issues(&[1]), "", 0);
-        fake.answer("prs", "[]", "", 0);
-        fake.sync(true);
-        assert_eq!(load_repo_cache(&repo).unwrap().version, CACHE_VERSION);
-    }
-
-    #[test]
-    fn a_sync_keeps_each_item_s_memories_and_a_failed_recall_leaves_them_unchecked() {
-        // `hippius-mem` is ready; each recall logs its query and answers one pointer, unless
-        // `fail` is there.
-        let fake = Fake::with_memory(
-            "hub-sync-memory",
-            Some(
-                r#"dir=$(dirname "$0")
-case "$1" in
-doctor) exit 0 ;;
-recall)
-  for arg in "$@"; do last=$arg; done
-  echo "$last" >> "$dir/recalls"
-  [ -f "$dir/fail" ] && exit 1
-  echo '{"pointers":[{"id":"mem_01J00000000000000000000001","summary":"Retry on 429","type":"gotcha"}]}' ;;
-*) exit 9 ;;
-esac"#,
-            ),
-        );
-        let bin = fake.dir.path().join("bin");
-        let recalls = || {
-            fs::read_to_string(bin.join("recalls"))
-                .unwrap_or_default()
-                .lines()
-                .count()
-        };
-        fake.answer("issues", &issues(&[1, 2]), "", 0);
-        fake.answer("prs", "[]", "", 0);
-
-        fs::write(bin.join("fail"), "").unwrap();
-        let state = fake.sync_using(true, true);
-        assert_eq!(state.error, None);
-        assert_eq!(state.items.len(), 2);
-        assert!(
-            state
-                .items
-                .iter()
-                .all(|item| !item.memories_checked && item.memories.is_empty()),
-            "{:?}",
-            state.items
-        );
-        assert!(recalls() >= 1, "a recall was made");
-
-        fs::remove_file(bin.join("fail")).unwrap();
-        let before = recalls();
-        let state = fake.sync_using(true, true);
-        assert_eq!(
-            recalls() - before,
-            2,
-            "each unchecked item is asked about again"
-        );
-        for item in &state.items {
-            assert!(item.memories_checked, "{item:?}");
-            assert_eq!(item.memories.len(), 1, "{item:?}");
-            assert_eq!(item.memories[0].summary, "Retry on 429");
-        }
-
-        // Checked and unchanged: not asked again.
-        let before = recalls();
-        let state = fake.sync_using(true, true);
-        assert_eq!(recalls(), before);
-        assert!(state.items.iter().all(|item| item.memories.len() == 1));
-    }
-
-    #[test]
-    fn a_pull_request_marked_ready_is_drawn_ready_by_its_url_or_number_and_cached() {
-        let fake = Fake::new("hub-mark-ready");
-        fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
-        fake.answer("issues", "[]", "", 0);
-        fake.answer(
-            "prs",
-            r#"[{"number":5,"title":"Fix","url":"https://github.com/o/r/pull/5","isDraft":true,"updatedAt":"2026-12-01T00:00:00Z"},{"number":6,"title":"Add","url":"https://github.com/o/r/pull/6","isDraft":true,"updatedAt":"2026-12-01T00:00:00Z"}]"#,
-            "",
-            0,
-        );
-        fake.sync(true);
-        let draft = |number| {
-            fake.hub
-                .find_item(&fake.repo, WorkKind::PullRequest, number)
-                .unwrap()
-                .is_draft
-        };
-        assert!(draft(5) && draft(6));
-
-        // Only the one named, by number, though an earlier draft is listed first.
-        fake.hub.mark_ready(&fake.repo, "6");
-        assert!(draft(5) && !draft(6));
-        fake.hub
-            .mark_ready(&fake.repo, "https://github.com/o/r/pull/5");
-        assert!(!draft(5));
-        let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
-        assert!(cached.items.iter().all(|item| !item.is_draft));
-    }
-
-    #[test]
-    fn a_ci_failure_excerpt_is_kept_for_its_head_and_dropped_for_a_new_push() {
-        let fake = Fake::new("hub-ci-excerpt");
-        fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
-        fake.answer("issues", "[]", "", 0);
-        let prs = |head: &str| {
-            format!(
-                r#"[{{"number":5,"title":"Fix","url":"https://github.com/o/r/pull/5","headRefOid":"{head}","updatedAt":"2026-12-01T00:00:00Z"}}]"#
-            )
-        };
-        fake.answer("prs", &prs("aaa"), "", 0);
-        fake.sync(true);
-        let excerpt = |fake: &Fake| {
-            fake.hub
-                .find_item(&fake.repo, WorkKind::PullRequest, 5)
-                .unwrap()
-                .ci_failure_excerpt
-        };
-
-        // Only for the head it was fetched for.
-        fake.hub
-            .set_ci_failure_excerpt(&fake.repo, 5, "bbb", "stale".to_owned());
-        assert_eq!(excerpt(&fake), None);
-        fake.hub
-            .set_ci_failure_excerpt(&fake.repo, 5, "aaa", "error: boom".to_owned());
-        assert_eq!(excerpt(&fake).as_deref(), Some("error: boom"));
-        let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
-        assert_eq!(
-            cached.items[0].ci_failure_excerpt.as_deref(),
-            Some("error: boom")
-        );
-
-        fake.sync(true);
-        assert_eq!(excerpt(&fake).as_deref(), Some("error: boom"), "same head");
-        fake.answer("prs", &prs("ccc"), "", 0);
-        fake.sync(true);
-        assert_eq!(excerpt(&fake), None, "a new push is a new CI run");
-    }
-
-    #[test]
-    fn a_re_evaluation_that_ended_while_a_sync_fetched_survives_the_sync() {
-        let hit = HubMemoryHit {
-            id: "mem_01K9".to_owned(),
-            summary: "Slots lock order invariant".to_owned(),
-            kind: Some("decision".to_owned()),
-        };
-        let item = |updated: &str, memories: Vec<HubMemoryHit>, checked: bool| {
-            let mut item = evaluate_issue(
-                "/r",
-                "r",
-                serde_json::from_value(serde_json::json!({
-                    "number": 7,
-                    "title": "Crash on save",
-                    "url": "https://github.com/o/r/issues/7",
-                    "updatedAt": updated,
-                }))
-                .unwrap(),
-                memories,
-                &[],
-            );
-            item.memories_checked = checked;
-            item
-        };
-        let evaluated = item("t1", vec![hit.clone()], true);
-        // The sync copied the memories the item had when it began: none.
-        let mut fetched = vec![item("t1", Vec::new(), true)];
-        carry_sync_state(std::slice::from_ref(&evaluated), &mut fetched, true);
-        assert_eq!(fetched[0].memories, std::slice::from_ref(&hit));
-        assert_eq!(fetched[0].priority_reason, evaluated.priority_reason);
-        // Skipped by the cold-sync recall cap (`memories_checked = false`), still carries when
-        // team memory is enabled.
-        let mut uncapped = vec![item("t1", Vec::new(), false)];
-        carry_sync_state(std::slice::from_ref(&evaluated), &mut uncapped, true);
-        assert_eq!(uncapped[0].memories, [hit]);
-        assert!(uncapped[0].memories_checked);
-        // Changed since: the sync's own score, recalled for the new content.
-        let mut changed = vec![item("t2", Vec::new(), true)];
-        carry_sync_state(std::slice::from_ref(&evaluated), &mut changed, true);
-        assert_eq!(changed[0].memories, []);
-        // Team memory turned off: the sync's items keep no memories.
-        let mut off = vec![item("t1", Vec::new(), false)];
-        carry_sync_state(&[evaluated], &mut off, false);
-        assert_eq!(off[0].memories, []);
-    }
-
-    /// A pull request's CI that failed, or its base that moved, leaves its revision as it was:
-    /// the memories are carried, but the score is the new state's.
-    #[test]
-    fn a_carried_evaluation_scores_a_pull_request_s_new_checks() {
-        let hit = HubMemoryHit {
-            id: "mem_01K9".to_owned(),
-            summary: "Slots lock order invariant".to_owned(),
-            kind: None,
-        };
-        let pr = |checks: &str, mergeable: &str, memories: Vec<HubMemoryHit>| {
-            let mut item = evaluate_pr(
-                "/r",
-                "r",
-                serde_json::from_value(serde_json::json!({
-                    "number": 8,
-                    "title": "Tidy slots",
-                    "url": "https://github.com/o/r/pull/8",
-                    "updatedAt": "t1",
-                    "headOid": "abc",
-                    "checksState": checks,
-                    "mergeable": mergeable,
-                }))
-                .unwrap(),
-                memories,
-                &[],
-            );
-            item.memories_checked = true;
-            item
-        };
-        let evaluated = pr("pending", "MERGEABLE", vec![hit.clone()]);
-        let mut fetched = vec![pr("failing", "CONFLICTING", Vec::new())];
-        assert_eq!(fetched[0].revision, evaluated.revision);
-        carry_sync_state(std::slice::from_ref(&evaluated), &mut fetched, true);
-        assert_eq!(fetched[0].memories, std::slice::from_ref(&hit));
-        let scored = pr("failing", "CONFLICTING", vec![hit]);
-        assert_eq!(fetched[0].priority_score, scored.priority_score);
-        assert_eq!(fetched[0].priority_reason, scored.priority_reason);
-        assert!(
-            fetched[0].priority_reason.contains("CI failing"),
-            "{}",
-            fetched[0].priority_reason
-        );
-        assert!(fetched[0].priority_score > evaluated.priority_score);
-    }
-
-    #[test]
-    fn an_excerpt_stored_while_a_sync_fetched_survives_the_sync() {
-        let item = |head: &str, excerpt: Option<&str>| {
-            let mut item = evaluate_pr(
-                "/r",
-                "r",
-                serde_json::from_value(serde_json::json!({
-                    "number": 5,
-                    "title": "Fix",
-                    "url": "https://github.com/o/r/pull/5",
-                    "headOid": head,
-                }))
-                .unwrap(),
-                Vec::new(),
-                &[],
-            );
-            item.ci_failure_excerpt = excerpt.map(str::to_owned);
-            item
-        };
-        let mut fetched = vec![item("aaa", None)];
-        carry_sync_state(&[item("aaa", Some("boom"))], &mut fetched, false);
-        assert_eq!(fetched[0].ci_failure_excerpt.as_deref(), Some("boom"));
-        let mut pushed = vec![item("bbb", None)];
-        carry_sync_state(&[item("aaa", Some("boom"))], &mut pushed, false);
-        assert_eq!(pushed[0].ci_failure_excerpt, None);
-        // One the fetched item already has is its own, and newer.
-        let mut own = vec![item("aaa", Some("fresh"))];
-        carry_sync_state(&[item("aaa", Some("boom"))], &mut own, false);
-        assert_eq!(own[0].ci_failure_excerpt.as_deref(), Some("fresh"));
-    }
-
-    #[test]
-    fn a_failing_run_s_log_tail_is_fetched_once_and_kept_for_its_head() {
-        let fake = Fake::new("hub-ci-fetch");
-        fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
-        fake.answer("issues", "[]", "", 0);
-        fake.answer(
-            "prs",
-            r#"[{"number":5,"title":"Fix","url":"https://github.com/o/r/pull/5","headRefOid":"aaa","updatedAt":"2026-12-01T00:00:00Z"}]"#,
-            "",
-            0,
-        );
-        fake.sync(true);
-        let path = fake.path.clone();
-        let agents = crate::agents::Scanner::new(move || path.clone());
-        let check = |conclusion: &str, url: &str| GhCheck {
-            name: "test".to_owned(),
-            status: "COMPLETED".to_owned(),
-            conclusion: conclusion.to_owned(),
-            details_url: url.to_owned(),
-            workflow_name: "test".to_owned(),
-        };
-        let mut item = fake
-            .hub
-            .find_item(&fake.repo, WorkKind::PullRequest, 5)
-            .unwrap();
-        let runs = |fake: &Fake| {
-            fake.calls()
-                .iter()
-                .filter(|call| call.starts_with("run view"))
-                .count()
-        };
-
-        // A passing check, and a failing one that is not an Actions run: nothing to fetch.
-        item.checks = vec![
-            check("SUCCESS", "https://github.com/o/r/actions/runs/1/job/2"),
-            check("FAILURE", "https://ci.example.com/build/9"),
-        ];
-        assert_eq!(
-            crate::autopilot::fetch_ci_failure_excerpt_sync(&agents, &fake.hub, &item),
-            None
-        );
-        assert_eq!(runs(&fake), 0);
-
-        // A log of blank lines only says nothing, and is not kept.
-        item.checks.push(check(
-            "FAILURE",
-            "https://github.com/o/r/actions/runs/42/job/7",
-        ));
-        fake.answer("runlog", "\n  \n", "", 0);
-        assert_eq!(
-            crate::autopilot::fetch_ci_failure_excerpt_sync(&agents, &fake.hub, &item),
-            None
-        );
-        // Nor is anything when `gh` fails.
-        fake.answer("runlog", "", "HTTP 404", 1);
-        assert_eq!(
-            crate::autopilot::fetch_ci_failure_excerpt_sync(&agents, &fake.hub, &item),
-            None
-        );
-
-        fake.answer("runlog", "build\n\nerror: boom\n", "", 0);
-        assert_eq!(
-            crate::autopilot::fetch_ci_failure_excerpt_sync(&agents, &fake.hub, &item).as_deref(),
-            Some("build\nerror: boom")
-        );
-        assert!(
-            fake.calls()
-                .contains(&"run view 42 --log-failed".to_owned()),
-            "{:?}",
-            fake.calls()
-        );
-        assert_eq!(runs(&fake), 3);
-        // The item passed in is the one from before the fetch: the Hub's copy answers.
-        assert_eq!(
-            crate::autopilot::fetch_ci_failure_excerpt_sync(&agents, &fake.hub, &item).as_deref(),
-            Some("build\nerror: boom")
-        );
-        assert_eq!(runs(&fake), 3, "kept, not fetched again");
-    }
-
-    #[test]
-    fn a_pr_whose_ci_turned_red_has_its_log_fetched_in_the_background() {
-        let fake = Fake::new("hub-ci-prefetch");
-        fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
-        fake.answer("issues", "[]", "", 0);
-        fake.answer(
-            "prs",
-            r#"[{"number":5,"title":"Fix","url":"https://github.com/o/r/pull/5","headRefOid":"aaa","updatedAt":"2026-12-01T00:00:00Z"}]"#,
-            "",
-            0,
-        );
-        fake.sync(true);
-        fake.answer("runlog", "error: boom\n", "", 0);
-        let path = fake.path.clone();
-        let agents = crate::agents::Scanner::new(move || path.clone());
-        let mut item = fake
-            .hub
-            .find_item(&fake.repo, WorkKind::PullRequest, 5)
-            .unwrap();
-        item.checks = vec![GhCheck {
-            name: "test".to_owned(),
-            status: "COMPLETED".to_owned(),
-            conclusion: "FAILURE".to_owned(),
-            details_url: "https://github.com/o/r/actions/runs/42".to_owned(),
-            workflow_name: "test".to_owned(),
-        }];
-        let event = |event_kind: HubEventKind| HubEvent {
-            id: "ev-1".to_owned(),
-            timestamp: 100,
-            repo_path: item.repo_path.clone(),
-            repo_name: item.repo_name.clone(),
-            kind: item.kind,
-            number: item.number,
-            title: item.title.clone(),
-            url: item.url.clone(),
-            revision: item.revision.clone(),
-            priority: item.priority,
-            event_kind,
-            summary: String::new(),
-            read: false,
-        };
-
-        // Only a failed CI is fetched for, and only for an item without an excerpt.
-        crate::autopilot::prefetch_ci_failures(
-            agents.clone(),
-            fake.hub.clone(),
-            &[event(HubEventKind::PrOpened)],
-            std::slice::from_ref(&item),
-        );
-        let mut with_excerpt = item.clone();
-        with_excerpt.ci_failure_excerpt = Some("old".to_owned());
-        crate::autopilot::prefetch_ci_failures(
-            agents.clone(),
-            fake.hub.clone(),
-            &[event(HubEventKind::PrCiFailed)],
-            &[with_excerpt],
-        );
-        // Listed first, an issue of the same number and a pull request of another repository
-        // whose checks fail in other runs: only the event's own pull request is fetched for.
-        let failing_in = |run: &str| {
-            vec![GhCheck {
-                conclusion: "FAILURE".to_owned(),
-                details_url: format!("https://github.com/o/r/actions/runs/{run}"),
-                ..item.checks[0].clone()
-            }]
-        };
-        let mut issue = item.clone();
-        issue.kind = WorkKind::Issue;
-        issue.checks = failing_in("98");
-        let mut elsewhere = item.clone();
-        elsewhere.repo_path = "/elsewhere".to_owned();
-        elsewhere.checks = failing_in("99");
-        crate::autopilot::prefetch_ci_failures(
-            agents,
-            fake.hub.clone(),
-            &[event(HubEventKind::PrCiFailed)],
-            &[issue, elsewhere, item.clone()],
-        );
-        let mut tries = 0;
-        let excerpt = loop {
-            let found = fake
-                .hub
-                .find_item(&fake.repo, WorkKind::PullRequest, 5)
-                .unwrap()
-                .ci_failure_excerpt;
-            if let Some(excerpt) = found {
-                break excerpt;
-            }
-            tries += 1;
-            assert!(tries < 600, "the log was never fetched: {:?}", fake.calls());
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        };
-        assert_eq!(excerpt, "error: boom");
-        let runs = fake
-            .calls()
-            .into_iter()
-            .filter(|call| call.starts_with("run view"))
-            .count();
-        assert_eq!(runs, 1);
-        assert!(
-            fake.calls()
-                .contains(&"run view 42 --log-failed".to_owned()),
-            "{:?}",
-            fake.calls()
-        );
-    }
-
-    #[test]
-    fn a_wake_before_the_scheduler_starts_leaves_its_grace_in_place() {
-        let fake = Fake::new("hub-scheduler-early-wake");
-        fake.hub.wake_scheduler();
-        let ticks = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let counted = Arc::clone(&ticks);
-        fake.hub.start_scheduler(
-            Arc::new(|| Duration::from_secs(600)),
-            Arc::new(|| false),
-            Arc::new(move || {
-                counted.fetch_add(1, Ordering::SeqCst);
-                false
-            }),
-        );
-        std::thread::sleep(Duration::from_millis(500));
-        assert_eq!(ticks.load(Ordering::SeqCst), 0, "still in its grace");
-        fake.hub.stop_scheduler();
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while fake.hub.scheduler.running.load(Ordering::SeqCst) {
-            assert!(std::time::Instant::now() < deadline, "never ended");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert_eq!(
-            ticks.load(Ordering::SeqCst),
-            0,
-            "stopped before it ever ticked"
-        );
-    }
-
-    #[test]
-    fn the_scheduler_syncs_a_selected_repository_when_woken_and_ends_when_stopped() {
-        let fake = Fake::new("hub-scheduler");
-        fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
-        fake.answer("issues", &issues(&[1]), "", 0);
-        fake.answer("prs", "[]", "", 0);
-        lock(&fake.hub.inner).repos.push(MonitoredRepo {
-            path: fake.repo.clone(),
-            selected: true,
-            added_at: 0,
-        });
-        let ticks = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let counted = Arc::clone(&ticks);
-        fake.hub.start_scheduler(
-            Arc::new(|| Duration::from_secs(600)),
-            Arc::new(|| false),
-            Arc::new(move || {
-                counted.fetch_add(1, Ordering::SeqCst);
-                false
-            }),
-        );
-        // Started twice, it runs once.
-        fake.hub.start_scheduler(
-            Arc::new(|| Duration::from_secs(600)),
-            Arc::new(|| false),
-            Arc::new(|| panic!("a second scheduler")),
-        );
-
-        // Woken, it skips its start-up grace and syncs the due repository.
-        fake.hub.wake_scheduler();
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while fake.hub.find_item(&fake.repo, WorkKind::Issue, 1).is_none()
-            || ticks.load(Ordering::SeqCst) == 0
-        {
-            assert!(std::time::Instant::now() < deadline, "{:?}", fake.calls());
-            std::thread::sleep(Duration::from_millis(20));
-        }
-
-        fake.hub.stop_scheduler();
-        while fake.hub.scheduler.running.load(Ordering::SeqCst) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the scheduler never ended"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-}
+mod sync_tests;

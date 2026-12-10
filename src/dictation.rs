@@ -678,6 +678,16 @@ mod macos {
             self.emit(Event::State { state, message });
         }
 
+        /// Ends dictation over a failure the page is told of: releases the session, if one
+        /// started, says `message`, and goes back to idle.
+        fn fail(&mut self, message: String) {
+            if let Some(mut active) = self.active.take() {
+                teardown_session(&mut active);
+            }
+            self.emit(Event::Error { message });
+            self.set_state(State::Idle, None);
+        }
+
         fn check_mic_permission(&mut self) {
             // SAFETY: `AVAudioApplication::sharedInstance` returns the process singleton.
             let app = unsafe { AVAudioApplication::sharedInstance() };
@@ -744,29 +754,17 @@ mod macos {
             // SAFETY: `SFSpeechRecognizer::init` is the failable designated initializer for the
             // system locale; returning `None` on an unsupported locale avoids `new()` panicking.
             let Some(recognizer) = (unsafe { SFSpeechRecognizer::init(alloc) }) else {
-                self.emit(Event::Error {
-                    message: NO_ON_DEVICE_MSG.to_owned(),
-                });
-                self.set_state(State::Idle, None);
-                return;
+                return self.fail(NO_ON_DEVICE_MSG.to_owned());
             };
             // SAFETY: `supportsOnDeviceRecognition` is a read-only property on the recognizer.
             let on_device = unsafe { recognizer.supportsOnDeviceRecognition() };
             if !on_device {
-                self.emit(Event::Error {
-                    message: NO_ON_DEVICE_MSG.to_owned(),
-                });
-                self.set_state(State::Idle, None);
-                return;
+                return self.fail(NO_ON_DEVICE_MSG.to_owned());
             }
             // SAFETY: `isAvailable` is a read-only property on the recognizer.
             let available = unsafe { recognizer.isAvailable() };
             if !available {
-                self.emit(Event::Error {
-                    message: "Speech recognition is temporarily unavailable.".to_owned(),
-                });
-                self.set_state(State::Idle, None);
-                return;
+                return self.fail("Speech recognition is temporarily unavailable.".to_owned());
             }
 
             let context = self.pending_options.context.clone();
@@ -795,9 +793,7 @@ mod macos {
                 unsafe {
                     task.cancel();
                 }
-                self.emit(Event::Error { message });
-                self.set_state(State::Idle, None);
-                return;
+                return self.fail(message);
             }
 
             let config_observer = observe_config_change(
@@ -877,11 +873,7 @@ mod macos {
                 // continuous dictation keeps going until the user stops it.
                 self.rollover_task();
             } else if let Some(message) = error {
-                if let Some(mut active) = self.active.take() {
-                    teardown_session(&mut active);
-                }
-                self.emit(Event::Error { message });
-                self.set_state(State::Idle, None);
+                self.fail(message);
             }
         }
 
@@ -943,13 +935,9 @@ mod macos {
                 Arc::clone(&self.callbacks.on_event),
                 Arc::clone(&self.callbacks.on_internal),
             ) {
-                if let Some(mut active) = self.active.take() {
-                    teardown_session(&mut active);
-                }
-                self.emit(Event::Error {
-                    message: format!("Audio input changed and could not be restarted: {message}"),
-                });
-                self.set_state(State::Idle, None);
+                self.fail(format!(
+                    "Audio input changed and could not be restarted: {message}"
+                ));
             } else {
                 active.tap_installed = true;
                 // Start a fresh recognition request/task for the new hardware input format and
