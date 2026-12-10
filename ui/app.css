@@ -3739,12 +3739,25 @@ body.keyboard-input .slot-add:focus-visible {
   opacity: 0.7;
 }
 
+/* What an agent wrote, drawn from its Markdown (ui/markdown-view.js, `fillMarkdown`): replies,
+   answers, findings, questions. It is what the engineer came to read, so it is set to be read:
+   room between the lines and between the blocks, headings that show the order of things, and
+   code that stands apart from the prose. `md-small` is the same in a card's smaller text. */
 .run-message {
   font-size: var(--fs-md);
-  line-height: 20px;
+  line-height: 1.6;
   color: var(--text);
   overflow-wrap: anywhere;
   user-select: text;
+}
+
+.run-message.md-small {
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+}
+
+.run-message.md-soft {
+  color: var(--text-soft);
 }
 
 .run-message > :first-child {
@@ -3755,33 +3768,72 @@ body.keyboard-input .slot-add:focus-visible {
   margin-bottom: 0;
 }
 
+/* A line break the agent wrote is a line break shown, as in a comment on GitHub. */
 .run-message p,
 .run-message li {
   white-space: pre-wrap;
 }
 
-.run-message p,
-.run-message ul,
-.run-message ol {
-  margin: 0 0 8px;
+.run-message p {
+  margin: 0 0 10px;
 }
 
 .run-message ul,
 .run-message ol {
-  padding-left: 18px;
+  margin: 0 0 10px;
+  padding-left: 22px;
+}
+
+.run-message li {
+  margin: 3px 0;
+}
+
+.run-message li::marker {
+  color: var(--text-muted);
 }
 
 .run-message h2,
 .run-message h3,
-.run-message h4 {
-  margin: 10px 0 4px;
+.run-message h4,
+.run-message h5 {
+  margin: 18px 0 6px;
   font-size: var(--fs-md);
   font-weight: 600;
+  line-height: 1.35;
   color: var(--text-strong);
 }
 
 .run-message h2 {
+  font-size: calc(var(--fs-lg) + 2px);
+  letter-spacing: -0.01em;
+}
+
+.run-message h3 {
   font-size: var(--fs-lg);
+}
+
+.run-message h5 {
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+/* A heading right under another needs no second gap. */
+.run-message h2 + h3,
+.run-message h3 + h4,
+.run-message h4 + h5 {
+  margin-top: 8px;
+}
+
+.run-message.md-small h2,
+.run-message.md-small h3,
+.run-message.md-small h4,
+.run-message.md-small h5 {
+  margin: 12px 0 4px;
+  font-size: var(--fs-sm);
+}
+
+.run-message.md-small > :first-child {
+  margin-top: 0;
 }
 
 .run-message strong {
@@ -3789,11 +3841,17 @@ body.keyboard-input .slot-add:focus-visible {
   color: var(--text-strong);
 }
 
-.run-message code {
-  padding: 0 3px;
+/* Inline code, in a reply and in one line an agent wrote that a row shows with its own look
+   (`fillInlineMarkdown`, `md-inline`). */
+.run-message code,
+.md-inline code {
+  padding: 1px 4px;
   background: var(--canvas);
-  border-radius: var(--radius-xs);
-  font: var(--fs-sm) var(--font-mono);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  color: var(--text-strong);
 }
 
 .run-code {
@@ -4453,12 +4511,15 @@ body.resizing * {
   color: var(--attention);
 }
 
-.question-message {
+/* The question, as Markdown (`run-message`). One paragraph is a headline; a longer question,
+   with its list of choices or its code, is read as prose and keeps its own emphasis. */
+.run-message.question-message {
   font-size: var(--fs-lg);
-  line-height: 21px;
-  font-weight: 600;
   color: var(--text-strong);
-  overflow-wrap: anywhere;
+}
+
+.run-message.question-message > p:only-child {
+  font-weight: 600;
 }
 
 .question-field {
@@ -4896,13 +4957,6 @@ button.changes-fold:focus-visible {
 .changes-finding-verdict {
   flex: 1;
   color: var(--attention);
-}
-
-.changes-finding-fix {
-  color: var(--text-soft);
-  font-size: var(--fs-md);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 
 /* Editing a note's text in its dialog. */
@@ -7828,7 +7882,8 @@ button.hub-chip:hover {
 
 .hub-prose h2,
 .hub-prose h3,
-.hub-prose h4 {
+.hub-prose h4,
+.hub-prose h5 {
   color: var(--text-strong);
   font-weight: 600;
   line-height: 1.35;
@@ -7848,10 +7903,15 @@ button.hub-chip:hover {
   font-size: var(--fs-md);
 }
 
-.hub-prose h4 {
+.hub-prose h4,
+.hub-prose h5 {
   margin: 12px 0 4px;
   font-size: var(--fs-sm);
   letter-spacing: 0.01em;
+}
+
+.hub-prose h5 {
+  color: var(--text-muted);
 }
 
 .hub-prose p {
@@ -7870,13 +7930,57 @@ button.hub-chip:hover {
   white-space: pre-wrap;
 }
 
+/* A list inside an item, and an item's other paragraphs, sit close under its text. */
+.hub-prose li > ul,
+.hub-prose li > ol,
+.run-message li > ul,
+.run-message li > ol {
+  margin: 3px 0 0;
+}
+
+.hub-prose li > p,
+.run-message li > p {
+  margin: 0 0 6px;
+}
+
+.hub-prose li > :last-child,
+.run-message li > :last-child {
+  margin-bottom: 0;
+}
+
+.hub-prose li > .md-code-wrap,
+.hub-prose li > .md-table-wrap,
+.hub-prose li > .md-quote,
+.run-message li > .md-code-wrap,
+.run-message li > .md-table-wrap,
+.run-message li > .md-quote {
+  margin-top: 6px;
+}
+
+/* Items the agent set apart with blank lines keep their room. */
+.hub-prose .md-loose > li,
+.run-message .md-loose > li {
+  margin: 8px 0;
+}
+
 .hub-prose li.md-task,
 .run-message li.md-task {
   list-style: none;
-  margin-left: -20px;
+  margin-left: -21px;
   display: flex;
   align-items: baseline;
   gap: 7px;
+}
+
+.hub-prose .md-task-body,
+.run-message .md-task-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.hub-prose li.md-task.checked > .md-task-body,
+.run-message li.md-task.checked > .md-task-body {
+  color: var(--text-muted);
 }
 
 .hub-prose .md-task-box,
@@ -7916,40 +8020,81 @@ button.hub-chip:hover {
   color: var(--text-strong);
 }
 
+/* A fenced code block. Named, it has a bar of its own above the code with the language and
+   the Copy button, so neither covers the first line; unnamed, the button floats at the top
+   right corner. The button shows when the pointer or the keyboard reaches the block. */
 .hub-prose .md-code-wrap,
 .run-message .md-code-wrap {
   position: relative;
-  margin: 0 0 10px;
-}
-
-.hub-prose .md-code-lang,
-.run-message .md-code-lang {
-  position: absolute;
-  top: 6px;
-  right: 8px;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  color: var(--text-muted);
-  text-transform: lowercase;
-  pointer-events: none;
-}
-
-.hub-prose .run-code {
-  margin: 0 0 10px;
-  padding: 10px 12px;
+  margin: 0 0 12px;
   background: var(--canvas);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  font: var(--fs-sm)/1.45 var(--font-mono);
+  overflow: hidden;
+}
+
+.hub-prose .md-code-wrap .run-code,
+.run-message .md-code-wrap .run-code {
+  margin: 0;
+  padding: 10px 12px;
+  background: none;
+  border: none;
+  border-radius: 0;
+  font: var(--fs-sm) / 1.55 var(--font-mono);
   color: var(--text);
   white-space: pre;
   tab-size: 4;
   overflow-x: auto;
 }
 
-.hub-prose .md-code-wrap .run-code,
-.run-message .md-code-wrap .run-code {
-  margin: 0;
+.md-code-bar {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.md-code-named > .md-code-bar {
+  position: static;
+  justify-content: space-between;
+  min-height: 26px;
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.md-code-lang {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  text-transform: lowercase;
+}
+
+/* A small button (`.button.small`), out of sight until the block is reached. */
+.md-code-copy {
+  height: 20px;
+  opacity: 0;
+  transition: opacity 120ms;
+}
+
+.md-code-wrap:hover .md-code-copy,
+.md-code-copy:focus-visible {
+  opacity: 1;
+}
+
+.md-diff-add {
+  color: var(--added);
+  background: var(--added-wash);
+}
+
+.md-diff-del {
+  color: var(--removed);
+  background: var(--removed-wash);
+}
+
+.md-diff-hunk {
+  color: var(--text-muted);
 }
 
 .hub-prose .md-quote,
@@ -7960,9 +8105,14 @@ button.hub-chip:hover {
   color: var(--text-muted);
 }
 
-.hub-prose .md-quote p,
-.run-message .md-quote p {
-  margin: 0;
+.hub-prose .md-quote > :first-child,
+.run-message .md-quote > :first-child {
+  margin-top: 0;
+}
+
+.hub-prose .md-quote > :last-child,
+.run-message .md-quote > :last-child {
+  margin-bottom: 0;
 }
 
 .hub-prose .md-hr,
@@ -7973,40 +8123,70 @@ button.hub-chip:hover {
 }
 
 .hub-prose .md-link,
-.run-message .md-link {
+.run-message .md-link,
+.md-inline .md-link {
   color: var(--accent);
   text-decoration: none;
 }
 
 .hub-prose .md-link:hover,
-.run-message .md-link:hover {
+.run-message .md-link:hover,
+.md-inline .md-link:hover {
   text-decoration: underline;
+}
+
+/* What an agent wrote under our own word for it (markdown-view.js, `labeledMarkdown`). */
+.md-labeled {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* A link the window does not follow (a path in the repository, an address that is not
+   `https://`): its label, marked as one, with the address in its tooltip. */
+.hub-prose .md-ref,
+.run-message .md-ref,
+.md-inline .md-ref {
+  text-decoration: underline dotted var(--border-strong);
+  text-underline-offset: 3px;
+}
+
+/* A file of the repository named in the text (markdown-view.js, `fileButton`): a button that
+   reads as the text around it and opens the file in the code pane. */
+.md-file {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  background: none;
+  border: none;
+  font: inherit;
+  color: var(--accent);
+  text-align: inherit;
+  white-space: inherit;
+  cursor: pointer;
+  user-select: text;
+}
+
+.md-file code {
+  color: var(--accent);
+  border-color: var(--accent-border);
+}
+
+.md-file:hover,
+.md-file:hover code {
+  text-decoration: underline;
+}
+
+.md-file:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: 5px;
 }
 
 .hub-prose del,
 .run-message del {
   color: var(--text-muted);
   text-decoration: line-through;
-}
-
-.hub-prose li.md-indent-1,
-.run-message li.md-indent-1 {
-  padding-left: 16px;
-}
-
-.hub-prose li.md-indent-2,
-.run-message li.md-indent-2 {
-  padding-left: 32px;
-}
-
-.hub-prose li.md-indent-3,
-.run-message li.md-indent-3 {
-  padding-left: 48px;
-}
-
-.hub-prose li.md-indent-4,
-.run-message li.md-indent-4 {
-  padding-left: 64px;
 }
 
 /* GFM tables inside rendered Markdown (.hub-prose and .run-message). */
@@ -9041,7 +9221,8 @@ button.hub-chip:hover {
 .note-group,
 .run-label,
 .note-dialog-label,
-.memory-group-label {
+.memory-group-label,
+.md-label {
   font-size: var(--fs-xs);
   font-weight: 600;
   letter-spacing: 0.05em;
@@ -9800,12 +9981,6 @@ body.reviews-mode > .divider {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.runs-finding-text {
-  font-size: var(--fs-sm);
-  color: var(--text);
-  line-height: 1.45;
 }
 
 .runs-finding-btn {

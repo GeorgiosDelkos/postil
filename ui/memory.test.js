@@ -949,7 +949,7 @@ test("closing before the draft's start is answered stops the run it started", ()
   ));
 
 test("fillMarkdown keeps the nodes of the blocks that did not change and redraws the rest", async () => {
-  const { fillMarkdown } = await import("./dialog-parts.js");
+  const { fillMarkdown } = await import("./markdown-view.js");
   const previous = globalThis.document;
   globalThis.document = { createElement: (tag) => new FakeElement(tag) };
   try {

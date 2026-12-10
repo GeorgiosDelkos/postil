@@ -132,6 +132,15 @@ export function el(tag, className, text) {
   return node;
 }
 
+// Appends a line of colored code to `node`: `tokens` are its `[class, text]` pairs
+// (src/highlight.rs), a token with no class being plain text.
+export function appendTokens(node, tokens) {
+  for (const [className, text] of tokens) {
+    node.append(className ? el("span", className, text) : text);
+  }
+  return node;
+}
+
 const SVG = "http://www.w3.org/2000/svg";
 
 // Crisp 16x16 inline stroke icons matching Postil's native Activity Bar visual language
@@ -335,6 +344,25 @@ async function loadSprite(file) {
   root.setAttribute("class", "icon-sprite");
   root.setAttribute("aria-hidden", "true");
   document.body.prepend(root);
+}
+
+// Puts `text` on the clipboard. The Clipboard API needs a secure context, which a custom URL
+// scheme may not count as; the older copy command works from any page with a selection, so
+// it is the fallback.
+export async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return;
+  } catch {
+    // Fall through to the copy command below.
+  }
+  const area = el("textarea");
+  area.value = text;
+  area.className = "copy-buffer";
+  document.body.append(area);
+  area.select();
+  document.execCommand("copy");
+  area.remove();
 }
 
 // A short message at the bottom of the window, for failures with no better place to show.

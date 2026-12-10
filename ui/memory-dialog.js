@@ -1,13 +1,14 @@
 // A memory's dialog: its summary, author and times, its body (`get`) and its history
 // (`history`) with where each change was anchored (docs/review-assist.md, "Postil shows
 // memory"). The body is a teammate's writing: it is drawn as the Markdown subset, node by node
-// (dialog-parts.js, `fillMarkdown`), never as HTML, and cut at MEMORY_BODY_LIMIT.
+// (markdown-view.js, `fillMarkdown`), never as HTML, and cut at MEMORY_BODY_LIMIT.
 //
 // And the Remember dialog (docs/review-assist.md, "Postil writes memory"): the agent's draft of
 // a team memory from a note, which the engineer edits and saves. It is a `<dialog>` of its own,
 // so a memory opened from "Already recorded?" shows over it and closes back to the draft.
 
-import { dialogHeader, dialogSection as section, fillMarkdown } from "./dialog-parts.js";
+import { dialogHeader, dialogSection as section } from "./dialog-parts.js";
+import { fillMarkdown } from "./markdown-view.js";
 import { attachDictation } from "./dictation.js";
 import { el, isComposing, showToast } from "./dom.js";
 import {

@@ -102,6 +102,9 @@ const STYLES: &[(&str, &str)] = &[
 struct Grammar {
     /// Without the dot. Matched ignoring ASCII case.
     extensions: &'static [&'static str],
+    /// What a fenced code block calls the language besides those extensions (`rust`).
+    /// Lower case.
+    names: &'static [&'static str],
     build: fn() -> HighlightConfiguration,
     /// Its definitions query, for jump to definition; `None` for a grammar crate that ships
     /// no `tags.scm`.
@@ -114,6 +117,7 @@ struct Grammar {
 const GRAMMARS: &[Grammar] = &[
     Grammar {
         extensions: &["rs"],
+        names: &["rust"],
         build: || {
             configured(HighlightConfiguration::new(
                 tree_sitter_rust::LANGUAGE.into(),
@@ -133,6 +137,7 @@ const GRAMMARS: &[Grammar] = &[
     },
     Grammar {
         extensions: &["js", "mjs", "cjs", "jsx"],
+        names: &["javascript", "node"],
         build: || {
             let highlights = [
                 tree_sitter_javascript::HIGHLIGHT_QUERY,
@@ -157,6 +162,7 @@ const GRAMMARS: &[Grammar] = &[
     },
     Grammar {
         extensions: &["ts", "mts", "cts"],
+        names: &["typescript"],
         build: || {
             let highlights = [
                 tree_sitter_javascript::HIGHLIGHT_QUERY,
@@ -186,6 +192,7 @@ const GRAMMARS: &[Grammar] = &[
     },
     Grammar {
         extensions: &["tsx"],
+        names: &[],
         build: || {
             let highlights = [
                 tree_sitter_javascript::HIGHLIGHT_QUERY,
@@ -216,6 +223,7 @@ const GRAMMARS: &[Grammar] = &[
     },
     Grammar {
         extensions: &["py"],
+        names: &["python", "python3"],
         build: || {
             configured(HighlightConfiguration::new(
                 tree_sitter_python::LANGUAGE.into(),
@@ -235,6 +243,7 @@ const GRAMMARS: &[Grammar] = &[
     },
     Grammar {
         extensions: &["go"],
+        names: &["golang"],
         build: || {
             configured(HighlightConfiguration::new(
                 tree_sitter_go::LANGUAGE.into(),
@@ -254,6 +263,7 @@ const GRAMMARS: &[Grammar] = &[
     },
     Grammar {
         extensions: &["json"],
+        names: &["jsonc", "json5"],
         build: || {
             configured(HighlightConfiguration::new(
                 tree_sitter_json::LANGUAGE.into(),
@@ -267,6 +277,7 @@ const GRAMMARS: &[Grammar] = &[
     },
     Grammar {
         extensions: &["toml"],
+        names: &[],
         build: || {
             configured(HighlightConfiguration::new(
                 tree_sitter_toml_ng::LANGUAGE.into(),
@@ -280,6 +291,7 @@ const GRAMMARS: &[Grammar] = &[
     },
     Grammar {
         extensions: &["sh", "bash", "zsh"],
+        names: &["shell", "console"],
         build: || {
             configured(HighlightConfiguration::new(
                 tree_sitter_bash::LANGUAGE.into(),
@@ -349,6 +361,18 @@ fn grammar_row(path: &str) -> Option<usize> {
     })
 }
 
+/// The row of [`GRAMMARS`] for the language a fenced code block names: one of its names or
+/// of its extensions, ignoring ASCII case.
+fn language_row(language: &str) -> Option<usize> {
+    GRAMMARS.iter().position(|grammar| {
+        grammar
+            .names
+            .iter()
+            .chain(grammar.extensions)
+            .any(|known| known.eq_ignore_ascii_case(language))
+    })
+}
+
 /// TypeScript's `tags.scm` lists only what TypeScript adds (interfaces, signatures, modules):
 /// it is written to follow JavaScript's, as its highlights query is.
 fn typescript_tags() -> String {
@@ -391,10 +415,9 @@ impl Highlighter {
         }
     }
 
-    /// The configuration for `path`'s extension, or `None` for a language without a grammar.
-    fn configuration(&self, path: &str) -> Option<&HighlightConfiguration> {
-        let index = grammar_row(path)?;
-        Some(self.configurations[index].get_or_init(GRAMMARS[index].build))
+    /// The configuration of row `index` of [`GRAMMARS`], compiled on first use.
+    fn configuration(&self, index: usize) -> &HighlightConfiguration {
+        self.configurations[index].get_or_init(GRAMMARS[index].build)
     }
 
     /// Splits `text` into lines of tokens. `path` picks the grammar by extension; a file with
@@ -408,6 +431,17 @@ impl Highlighter {
         self.lines_within(path, text, HIGHLIGHT_BUDGET)
     }
 
+    /// [`Self::lines`] for a fenced code block of an agent's text, whose fence names its
+    /// `language` (`rust`, `ts`): the grammar is picked by that name. One no grammar has
+    /// comes back as plain lines.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Highlight`], naming `language`, when tree-sitter fails on the text.
+    pub(crate) fn block<'a>(&self, language: &str, text: &'a str) -> Result<HighlightedLines<'a>> {
+        self.lines_of(language_row(language), language, text, HIGHLIGHT_BUDGET)
+    }
+
     /// [`Self::lines`], giving up on color after `budget`.
     fn lines_within<'a>(
         &self,
@@ -415,10 +449,22 @@ impl Highlighter {
         text: &'a str,
         budget: Duration,
     ) -> Result<HighlightedLines<'a>> {
+        self.lines_of(grammar_row(path), path, text, budget)
+    }
+
+    /// `text` as lines of tokens, colored by row `row` of [`GRAMMARS`] when there is one.
+    /// `path` names the text in an error.
+    fn lines_of<'a>(
+        &self,
+        row: Option<usize>,
+        path: &str,
+        text: &'a str,
+        budget: Duration,
+    ) -> Result<HighlightedLines<'a>> {
         // Check size before compiling the grammar's highlight query.
-        let grammar = (text.len() <= MAX_HIGHLIGHTED)
-            .then(|| self.configuration(path))
-            .flatten();
+        let grammar = row
+            .filter(|_| text.len() <= MAX_HIGHLIGHTED)
+            .map(|index| self.configuration(index));
         let mut lines = Lines::new(text, grammar.is_some());
         if let Some(configuration) = grammar {
             let failed = |source| Error::Highlight {

@@ -5,10 +5,11 @@
 // The layout library, dagre (ui/vendor/dagre.LICENSE), is loaded by one script element the first
 // time the map opens or a Markdown flowchart is drawn (mermaid.js, `loadDagre`), so a window that
 // does neither never loads it. Every label, summary and detail is an agent's text: it is set
-// as text, and the detail through the Markdown subset (dialog-parts.js, `fillMarkdown`), never
+// as text, and the detail through the Markdown subset (markdown-view.js, `fillMarkdown`), never
 // as HTML.
 
-import { dialogHeader, dialogSection as section, fillMarkdown } from "./dialog-parts.js";
+import { dialogHeader, dialogSection as section } from "./dialog-parts.js";
+import { fillMarkdown } from "./markdown-view.js";
 import { attachDictation } from "./dictation.js";
 import {
   anchorPlace,

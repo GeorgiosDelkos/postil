@@ -1,0 +1,473 @@
+// What an agent, a teammate or GitHub wrote, drawn from its Markdown: every view that shows
+// such text draws it through here. ui/markdown.js reads the text into blocks, and this builds
+// their elements node by node: the text is never parsed as HTML. app.css styles them under
+// `.run-message` and `.hub-prose`, and a single line's marks under `.md-inline`.
+
+import { appendTokens, copyText, el } from "./dom.js";
+import { fileTarget, inline, markdownBlocks, stableMarkdownBoundary } from "./markdown.js";
+import { renderMermaidBlock } from "./mermaid.js";
+
+const ALERT_TITLES = {
+  note: "Note",
+  tip: "Tip",
+  important: "Important",
+  warning: "Warning",
+  caution: "Caution",
+};
+
+// What `fillMarkdown` drew last in each view: `{ text, drawn, frozenLen, frozen }`. `drawn`
+// holds each block's `{ key, nodes, built }`; the first `frozen` of them are the blocks of
+// the text's first `frozenLen` characters, which end at a settled boundary
+// (`stableMarkdownBoundary`). `built` holds the code blocks and diagrams inside the block, by
+// their source.
+const drawnBlocks = new WeakMap();
+
+// Fills `view` with Markdown as elements.
+// A view filled again (a streaming reply, a frame at a time) keeps the nodes of the blocks
+// that did not change, and draws only from the first that did. A block drawn again (a list
+// the reply is still adding to) takes back the code blocks and diagrams it already held: a
+// finished Mermaid diagram is not laid out again on every frame and keeps its Diagram or
+// Source choice, and a code block keeps its colors. A text that kept its frozen prefix (an
+// append-only reply) is parsed only from there on.
+export function fillMarkdown(view, text) {
+  const trimmed = text.trim();
+  const prev = drawnBlocks.get(view);
+  // Nodes someone else moved or removed since: start over.
+  const whole =
+    prev !== undefined &&
+    prev.drawn.every((block) => block.nodes.every((node) => node.parentNode === view));
+  if (whole && prev.text === trimmed) return;
+
+  const kept =
+    whole && prev.frozenLen > 0 && trimmed.startsWith(prev.text.slice(0, prev.frozenLen));
+  const from = kept ? prev.frozenLen : 0;
+  const frozen = kept ? prev.frozen : 0;
+  const rest = trimmed.slice(from);
+  const blocks = markdownBlocks(rest);
+  const keys = blocks.map((block) => JSON.stringify(block));
+  const before = whole && prev.drawn.length > 0 ? prev.drawn : [];
+  if (before.length === 0) view.replaceChildren();
+  // `before[frozen + n]` was drawn for what is now `blocks[n]`.
+  let same = 0;
+  while (
+    frozen + same < before.length &&
+    same < keys.length &&
+    before[frozen + same].key === keys[same]
+  ) {
+    same += 1;
+  }
+  // What the blocks drawn again built before, for them to take back.
+  const spare = new Map();
+  for (const stale of before.slice(frozen + same)) {
+    for (const node of stale.nodes) node.remove();
+    for (const [source, nodes] of stale.built) spare.set(source, nodes);
+  }
+  const drawn = before.slice(0, frozen + same);
+  for (let index = same; index < blocks.length; index += 1) {
+    const start = view.childNodes.length;
+    const built = new Map();
+    appendBlocks(view, [blocks[index]], { spare, built });
+    const nodes = [];
+    for (let at = start; at < view.childNodes.length; at += 1) nodes.push(view.childNodes[at]);
+    drawn.push({ key: keys[index], nodes, built });
+  }
+
+  // The frozen prefix grows by what settled in `rest`, when its blocks are the first drawn.
+  const next = { text: trimmed, drawn, frozenLen: from, frozen };
+  const boundary = stableMarkdownBoundary(rest);
+  if (boundary > 0) {
+    const settled = markdownBlocks(rest.slice(0, boundary).trim());
+    if (
+      settled.length > 0 &&
+      settled.length <= keys.length &&
+      settled.every((block, index) => JSON.stringify(block) === keys[index])
+    ) {
+      next.frozenLen = from + boundary;
+      next.frozen = frozen + settled.length;
+    }
+  }
+  drawnBlocks.set(view, next);
+}
+
+// An element holding `text` as Markdown: what an agent wrote that a view shows whole (a
+// reply, a finding, a question). `className` is added to `run-message`, which styles it.
+export function markdownView(text, className = "") {
+  const view = el("div", className ? `run-message ${className}` : "run-message");
+  fillMarkdown(view, text);
+  return view;
+}
+
+// `text` an agent wrote, as Markdown under the small `label` that says what it is (a
+// finding's "Proposed fix"): the label is ours and the text is theirs, so they are not joined
+// into one string, which a list or a code block at the text's start would not survive.
+export function labeledMarkdown(label, text, className = "") {
+  const part = el("div", "md-labeled");
+  part.append(el("div", "md-label", label), markdownView(text, className));
+  return part;
+}
+
+// Fills `node` with one line an agent wrote, its inline Markdown drawn (`code`, bold, links)
+// and nothing else: a row or a caption stays the one line it is, and keeps its own style.
+export function fillInlineMarkdown(node, text) {
+  node.replaceChildren();
+  const classes = node.className.split(" ").filter(Boolean);
+  if (!classes.includes("md-inline")) node.className = [...classes, "md-inline"].join(" ");
+  appendInline(node, inline(text));
+  return node;
+}
+
+// What to call whenever the text `view` shows may have changed while it streams: `read()` is
+// the text now, or null when there is none to show, and `shown` what the view was filled
+// with. It is drawn once a frame at most, and only while the view is on the page.
+export function markdownStream(view, shown, read) {
+  let frame = null;
+  return () => {
+    const now = read();
+    if (now === null || now === shown) return;
+    shown = now;
+    if (frame !== null) return;
+    frame = requestAnimationFrame(() => {
+      frame = null;
+      if (view.isConnected) fillMarkdown(view, shown);
+    });
+  };
+}
+
+// ---- Files named in the text ---------------------------------------------------------------
+
+// How the page finds and opens the files an agent's text names, set once at start (app.js):
+// `resolve(path)` gives the repository's path for one an agent wrote, or null, and
+// `open(path, line)` shows it in the code pane. Null in a page with no project, and in tests.
+let fileLinks = null;
+
+export function setFileLinks(links) {
+  fileLinks = links;
+}
+
+// The file of the repository `written` names, as `{ path, line }`, or null.
+function fileNamed(written) {
+  if (!fileLinks) return null;
+  const target = fileTarget(written);
+  const path = target && fileLinks.resolve(target.path);
+  return path ? { path, line: target.line } : null;
+}
+
+// A button that reads as part of the text and opens `file` in the code pane.
+function fileButton(file) {
+  const button = el("button", "md-file");
+  button.type = "button";
+  button.title = file.line ? `Open ${file.path} at line ${file.line}` : `Open ${file.path}`;
+  button.addEventListener("click", () => fileLinks?.open(file.path, file.line));
+  return button;
+}
+
+// ---- Code blocks ---------------------------------------------------------------------------
+
+// Code blocks already colored, by language and text, the one used longest ago first: a view
+// drawn again (a dialog redrawn as its run moves on) colors its blocks at once, with no
+// second request and no flash of plain text. Each holds `{ lines, size }`.
+const colored = new Map();
+let coloredSize = 0;
+// The most text kept colored, and the longest block asked for, in characters. Arbitrary: a
+// long thread's blocks, and far more code than a reply holds in one block.
+const COLORED_KEPT = 2_000_000;
+const COLORED_LONGEST = 200_000;
+// How long a block must stay as it is before it is colored, in ms: one still streaming is
+// drawn again each frame, and asking for each of those would be a request a frame.
+const COLOR_AFTER_MS = 250;
+// The requests under way, by language and text: two views that show one block ask once.
+const coloring = new Map();
+// How many are sent at a time. The rest wait their turn, so a thread opened with fifty
+// blocks does not fill the workers that also answer a file's read and a run's Stop.
+const COLORING_AT_ONCE = 2;
+let coloringNow = 0;
+const coloringNext = [];
+// Fences that name no language to color.
+const PLAIN = new Set(["", "text", "txt", "plain", "plaintext", "diff", "patch", "mermaid"]);
+
+// Runs `task` once fewer than COLORING_AT_ONCE are under way, and resolves to its result.
+function inTurn(task) {
+  return new Promise((resolve) => {
+    const run = async () => {
+      coloringNow += 1;
+      try {
+        resolve(await task());
+      } finally {
+        coloringNow -= 1;
+        coloringNext.shift()?.();
+      }
+    };
+    if (coloringNow < COLORING_AT_ONCE) run();
+    else coloringNext.push(run);
+  });
+}
+
+// The lines of `text` in `language`, each a list of `[class, text]` tokens (src/highlight.rs),
+// or null when they could not be had.
+async function coloredLines(key, language, text) {
+  const known = colored.get(key);
+  if (known) {
+    // Used now: the last to go.
+    colored.delete(key);
+    colored.set(key, known);
+    return known.lines;
+  }
+  let asked = coloring.get(key);
+  if (!asked) {
+    asked = inTurn(async () => {
+      try {
+        const response = await fetch("api/highlight", {
+          method: "POST",
+          body: JSON.stringify({ language, text }),
+        });
+        if (!response.ok) return null;
+        const { lines } = await response.json();
+        colored.set(key, { lines, size: text.length });
+        coloredSize += text.length;
+        for (const [oldest, { size }] of colored) {
+          if (coloredSize <= COLORED_KEPT) break;
+          colored.delete(oldest);
+          coloredSize -= size;
+        }
+        return lines;
+      } catch {
+        return null;
+      } finally {
+        coloring.delete(key);
+      }
+    });
+    coloring.set(key, asked);
+  }
+  return asked;
+}
+
+// Draws `lines` of tokens into `pre`.
+function paintLines(pre, lines) {
+  pre.replaceChildren();
+  lines.forEach((tokens, index) => {
+    if (index > 0) pre.append("\n");
+    appendTokens(pre, tokens);
+  });
+}
+
+// Colors `pre`, which shows `text` in `language`, as the code pane colors a file: at once
+// when this text was colored before, else once the block has settled. A failure, and a
+// language the app has no grammar for, leave the plain text.
+function colorCode(pre, language, text) {
+  const key = `${language}\n${text}`;
+  const known = colored.get(key);
+  if (known) {
+    paintLines(pre, known.lines);
+    return;
+  }
+  if (text.length > COLORED_LONGEST) return;
+  setTimeout(async () => {
+    if (!pre.isConnected) return;
+    const lines = await coloredLines(key, language, text);
+    if (lines && pre.isConnected) paintLines(pre, lines);
+  }, COLOR_AFTER_MS);
+}
+
+// The class of a line of a `diff` block: added, removed, a hunk's head, or none.
+function diffClass(line) {
+  if (/^\+(?!\+\+ )/.test(line)) return "md-diff-add";
+  if (/^-(?!-- )/.test(line)) return "md-diff-del";
+  return line.startsWith("@@") ? "md-diff-hunk" : "";
+}
+
+// How long a code block's Copy button says it copied, in ms.
+const COPIED_FOR_MS = 1400;
+
+// A fenced code block, colored as the code pane colors a file of its language when the app
+// has its grammar: its text under a bar with its language, when the fence named one, and a
+// Copy button that shows as the pointer comes over the block. With no language there is no
+// bar to give a line to, and the button floats at the block's corner. A `diff` block has its
+// added and removed lines colored, as the changes view colors them.
+function codeBlock(block) {
+  const wrap = el("div", block.lang ? "md-code-wrap md-code-named" : "md-code-wrap");
+  const pre = el("pre", "run-code");
+  const language = block.lang.toLowerCase();
+  if (language === "diff" || language === "patch") {
+    paintLines(
+      pre,
+      block.text.split("\n").map((line) => [[diffClass(line), line]]),
+    );
+  } else {
+    pre.textContent = block.text;
+    if (!PLAIN.has(language)) colorCode(pre, language, block.text);
+  }
+  const bar = el("div", "md-code-bar");
+  if (block.lang) bar.append(el("span", "md-code-lang", block.lang));
+  const copy = el("button", "button small md-code-copy", "Copy");
+  copy.type = "button";
+  copy.setAttribute("aria-label", "Copy code");
+  copy.addEventListener("click", async () => {
+    await copyText(block.text);
+    copy.textContent = "Copied";
+    setTimeout(() => {
+      copy.textContent = "Copy";
+    }, COPIED_FOR_MS);
+  });
+  bar.append(copy);
+  wrap.append(bar, pre);
+  return wrap;
+}
+
+// A Mermaid block as its diagram, or null to show it as code: when it is no diagram the
+// renderer draws, or when the renderer throws on it. It reads text an agent wrote, and a throw
+// here would lose the whole message.
+function mermaidDiagram(text) {
+  try {
+    return renderMermaidBlock(text);
+  } catch {
+    return null;
+  }
+}
+
+// The element of code block `block`: the one this view built for the same source before
+// (`reuse.spare`), else a new one. Either way it is noted in `reuse.built` for the next draw.
+function codeNode(block, reuse) {
+  const source = `${block.lang}\n${block.text}`;
+  const node =
+    reuse.spare.get(source)?.pop() ??
+    (block.lang.toLowerCase() === "mermaid" ? mermaidDiagram(block.text) : null) ??
+    codeBlock(block);
+  const same = reuse.built.get(source);
+  if (same) same.push(node);
+  else reuse.built.set(source, [node]);
+  return node;
+}
+
+// ---- Blocks and inline parts ---------------------------------------------------------------
+
+function tableBlock(block) {
+  const wrap = el("div", "md-table-wrap");
+  const table = el("table", "md-table");
+  const cell = (tag, parts, col) => {
+    const node = appendInline(el(tag), parts);
+    if (block.align[col]) node.style.textAlign = block.align[col];
+    return node;
+  };
+  const thead = el("thead");
+  const headRow = el("tr");
+  block.header.forEach((parts, col) => headRow.append(cell("th", parts, col)));
+  thead.append(headRow);
+  table.append(thead);
+  if (block.rows.length > 0) {
+    const tbody = el("tbody");
+    for (const row of block.rows) {
+      const tr = el("tr");
+      row.forEach((parts, col) => tr.append(cell("td", parts, col)));
+      tbody.append(tr);
+    }
+    table.append(tbody);
+  }
+  wrap.append(table);
+  return wrap;
+}
+
+// A list, each item with the blocks it holds: its text, then its code, its quotes and the
+// lists inside it. A tight list's items carry their text bare, with no paragraph around it.
+function listBlock(block, reuse) {
+  const list = el(block.ordered ? "ol" : "ul", block.loose ? "md-loose" : "");
+  if (block.ordered && block.start !== 1) list.setAttribute("start", String(block.start));
+  for (const item of block.items) {
+    const li = el("li");
+    let body = li;
+    if (item.task !== null) {
+      li.className = item.task ? "md-task checked" : "md-task";
+      const box = el("span", "md-task-box", item.task ? "✓" : "");
+      box.setAttribute("aria-hidden", "true");
+      body = el("div", "md-task-body");
+      li.append(box, body);
+    }
+    const [first, ...others] = item.blocks;
+    if (!block.loose && first?.type === "paragraph") {
+      appendInline(body, first.inline);
+      appendBlocks(body, others, reuse);
+    } else {
+      appendBlocks(body, item.blocks, reuse);
+    }
+    list.append(li);
+  }
+  return list;
+}
+
+function appendBlocks(view, blocks, reuse) {
+  for (const block of blocks) {
+    if (block.type === "code") {
+      view.append(codeNode(block, reuse));
+    } else if (block.type === "table") {
+      view.append(tableBlock(block));
+    } else if (block.type === "hr") {
+      view.append(el("hr", "md-hr"));
+    } else if (block.type === "quote") {
+      const cls = block.alert ? `md-quote md-alert md-alert-${block.alert}` : "md-quote";
+      const bq = el("blockquote", cls);
+      if (block.alert) {
+        bq.append(el("div", "md-alert-title", ALERT_TITLES[block.alert] ?? block.alert));
+      }
+      appendBlocks(bq, block.blocks, reuse);
+      view.append(bq);
+    } else if (block.type === "details") {
+      const details = el("details", "md-details");
+      if (block.open) details.open = true;
+      const summary = appendInline(el("summary", "md-details-summary"), block.summary);
+      const body = el("div", "md-details-body");
+      appendBlocks(body, block.blocks, reuse);
+      details.append(summary, body);
+      view.append(details);
+    } else if (block.type === "list") {
+      view.append(listBlock(block, reuse));
+    } else if (block.type === "heading") {
+      // A reply's title is a section of the view it is shown in, so it starts at h2.
+      const tag = `h${Math.min(block.level + 1, 5)}`;
+      view.append(appendInline(el(tag), block.inline));
+    } else {
+      view.append(appendInline(el("p"), block.inline));
+    }
+  }
+}
+
+// Appends `parts` (ui/markdown.js, `inline`) to `node`, and returns it.
+function appendInline(node, parts) {
+  for (const part of parts) {
+    if (part.type === "text") {
+      node.append(part.text);
+    } else if (part.type === "br") {
+      node.append(el("br"));
+    } else if (part.type === "code") {
+      const code = el("code", "", part.text);
+      // A name alone (`main`, `test`) is a word of the text far more often than a file.
+      const file = /[./]/.test(part.text) ? fileNamed(part.text) : null;
+      if (file) {
+        const button = fileButton(file);
+        button.append(code);
+        node.append(button);
+      } else {
+        node.append(code);
+      }
+    } else if (part.type === "link") {
+      const a = appendInline(el("a", "md-link"), part.parts);
+      a.href = part.href;
+      a.rel = "noopener noreferrer";
+      a.title = part.href;
+      node.append(a);
+    } else if (part.type === "ref") {
+      // An address the window does not open (`http://`, `javascript:`, a path that is no
+      // file here): its label. A file of the repository opens in the code pane.
+      const file = fileNamed(part.href);
+      if (file) {
+        node.append(appendInline(fileButton(file), part.parts));
+      } else {
+        const ref = appendInline(el("span", "md-ref"), part.parts);
+        if (part.href) ref.title = part.href;
+        node.append(ref);
+      }
+    } else {
+      // `strong`, `em` and `del` are the names of their elements.
+      node.append(appendInline(el(part.type), part.parts));
+    }
+  }
+  return node;
+}

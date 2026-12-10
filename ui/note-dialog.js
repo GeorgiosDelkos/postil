@@ -2,13 +2,13 @@
 // a card's click (docs/design.md, "Notes and their status"). It is drawn from the note and its
 // run (status.js), and drawn again when either changes while it is open.
 
+import { dialogHeader, dialogSection as section, diffView, reviewSection } from "./dialog-parts.js";
 import {
-  dialogHeader,
-  dialogSection as section,
-  diffView,
+  fillInlineMarkdown,
   fillMarkdown,
-  reviewSection,
-} from "./dialog-parts.js";
+  labeledMarkdown,
+  markdownView,
+} from "./markdown-view.js";
 import { attachDictation } from "./dictation.js";
 import { actOnSecondClick, el, isComposing, statusIcon } from "./dom.js";
 import { isMemoryId } from "./memory.js";
@@ -417,7 +417,7 @@ export function noteDialog(
 
   function said(note, run) {
     const line = agentSaid(run, note.id);
-    if (line !== null) return el("div", "note-dialog-said", line);
+    if (line !== null) return fillInlineMarkdown(el("div", "note-dialog-said"), line);
     const words = {
       starting: `${run.agent} is starting.`,
       working: `${run.agent} is working on it. Its line comes when the run ends.`,
@@ -489,10 +489,12 @@ export function noteDialog(
             finding.line ? `${finding.path}:${finding.line}` : finding.path,
           ),
         );
-      item.append(head, el("div", "note-dialog-said", finding.text));
-      if (finding.fix) item.append(el("div", "note-dialog-said muted", `Proposed: ${finding.fix}`));
+      item.append(head, markdownView(finding.text));
+      if (finding.fix) item.append(labeledMarkdown("Proposed fix", finding.fix, "md-soft"));
       if (finding.verdict.text)
-        item.append(el("div", "note-dialog-said", `Judged: ${finding.verdict.text}`));
+        item.append(
+          fillInlineMarkdown(el("div", "note-dialog-said"), `Judged: ${finding.verdict.text}`),
+        );
       // The id alone: the run dialog and the changes view read the summary.
       if (finding.memory) item.append(findingMemoryLink(finding.memory, null, openMemory));
       part.append(item);

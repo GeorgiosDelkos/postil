@@ -8,7 +8,8 @@
 // Builds the 2-pane shell and search input once so typing, scrolling, and background sync polls
 // never drop focus, caret position, or scroll offsets.
 
-import { checkRow, fillMarkdown } from "./dialog-parts.js";
+import { checkRow } from "./dialog-parts.js";
+import { fillMarkdown } from "./markdown-view.js";
 import {
   actOnSecondClick,
   agentLogoIcon,

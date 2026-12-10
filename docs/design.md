@@ -184,7 +184,8 @@ it loses nothing.
 
 Text that came from a repository, an agent or GitHub reaches the page as text (`el` and
 `textContent`, never HTML), and a link's address only when it is a web one: Markdown links take
-`https://` addresses, and an address GitHub gave (a pull request, a CI check's log) goes through
+`https://` addresses (any other shows as its label, with no address to follow), and an address
+GitHub gave (a pull request, a CI check's log) goes through
 `webUrl` (`ui/dom.js`), so a `javascript:` one, which would run in the page and could reach
 every `api/` route, is no link.
 
@@ -244,6 +245,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `ui/settings.js`, `ui/settings-controls.js`, `ui/settings-dialog.js` | The settings dialog: its rules (tested with `node --test`), shared controls, and drawing. |
 | `ui/wizard.js`, `ui/wizard-dialog.js` | The first-run startup wizard: its rules (tested with `node --test`) and 4-step dialog. |
 | `ui/run.js`, `ui/run-panel.js` | The send step's and the run panel's rules (tested with `node --test`), and the run panel: `run-store.js` reads the runs, `run-tab.js` and `run-dialog.js` draw them. |
+| `ui/markdown.js`, `ui/markdown-view.js` | The Markdown an agent, a teammate or GitHub wrote. `markdown.js` reads it into blocks (tested with `node --test`): headings, nested lists and tasks, fenced code, tables, quotes and alerts, `<details>`, and inline marks one inside another. `markdown-view.js` builds the elements (`fillMarkdown`), and every view that shows such text draws it through that: replies, findings, questions, thoughts, plans, comments. A fenced block in a language the app has a grammar for is colored as the code pane colors a file, through `POST /api/highlight` once the block has settled, and a path that names a file of the repository (a link's address, or inline code such as `src/a.rs:12`) is a button that opens it in the code pane. |
 | `ui/status.js`, `ui/note-dialog.js` | Each note's status from its run (tested with `node --test`), and the note detail dialog. |
 | `ui/usage.js`, `ui/usage-dialog.js` | The Usage dialog: its formatting rules (tested with `node --test`) and its drawing. |
 | `ui/diagram.js`, `ui/diagram-view.js` | The map: its rules (layout through dagre, a node's state, search, pan and zoom arithmetic, the stripes and chips a file shows (`fileMarks`, `innermost`) and the node of a code line, tested with `node --test`), and the SVG, the keyboard, the node's dialog and following the code pane's line. |

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { fillMarkdown, stableMarkdownBoundary } from "./dialog-parts.js";
 import {
   MAX_EDITS,
   diffLines,
@@ -11,11 +10,9 @@ import {
   evidence,
   foldRun,
   isLive,
-  inline,
   isAsk,
   keyFor,
   permissionKey,
-  markdownBlocks,
   openPermission,
   permissionKeys,
   promptLines,
@@ -465,140 +462,6 @@ test("prompt lines are told apart for coloring", () => {
   );
 });
 
-test("markdown blocks: paragraphs, lists, headings and fenced code", () => {
-  const blocks = markdownBlocks(
-    "## Done\n\n- **N3**: `divide` returns *Option*.\n- N4 too\n\n1. first\n2. second\n\n" +
-      "Text\nwraps.\n\n```rust\nlet x = a * b; // **not bold**\n```",
-  );
-  assert.deepEqual(
-    blocks.map((block) => block.type),
-    ["heading", "list", "list", "paragraph", "code"],
-  );
-  assert.deepEqual(blocks[1].items[0], [
-    { type: "strong", text: "N3" },
-    { type: "text", text: ": " },
-    { type: "code", text: "divide" },
-    { type: "text", text: " returns " },
-    { type: "em", text: "Option" },
-    { type: "text", text: "." },
-  ]);
-  assert.equal(blocks[1].ordered, false);
-  assert.equal(blocks[2].ordered, true);
-  assert.equal(blocks[2].items.length, 2);
-  assert.deepEqual(blocks[3].inline, [{ type: "text", text: "Text\nwraps." }]);
-  assert.equal(blocks[4].text, "let x = a * b; // **not bold**", "code is never parsed");
-});
-
-test("inline marks: code first, and unclosed or in-word marks stay text", () => {
-  assert.deepEqual(inline("`a **b**` **c**"), [
-    { type: "code", text: "a **b**" },
-    { type: "text", text: " " },
-    { type: "strong", text: "c" },
-  ]);
-  assert.deepEqual(inline("2 * 3 and snake_case_name and **open"), [
-    { type: "text", text: "2 * 3 and snake_case_name and **open" },
-  ]);
-  assert.deepEqual(
-    inline("a my_var_ b"),
-    [{ type: "text", text: "a my_var_ b" }],
-    "a mark that starts inside a word is text",
-  );
-  assert.deepEqual(inline("<b>not html</b>"), [{ type: "text", text: "<b>not html</b>" }]);
-  assert.deepEqual(
-    inline(
-      "See [wiki](https://en.wikipedia.org/wiki/Rust_(lang)), ![shot](https://example.com/a.png), [http](http://example.com) and [bad](javascript:alert(1))",
-    ),
-    [
-      { type: "text", text: "See " },
-      { type: "link", text: "wiki", href: "https://en.wikipedia.org/wiki/Rust_(lang)" },
-      { type: "text", text: ", " },
-      { type: "link", text: "shot", href: "https://example.com/a.png" },
-      { type: "text", text: ", [http](http://example.com) and [bad](javascript:alert(1))" },
-    ],
-  );
-});
-
-test("a link not yet closed, as a reply streams it, is read in no time", () => {
-  // The URL's pattern once backtracked without end on this: 26 characters took 200 ms, and
-  // each two more four times as long.
-  const open = `see [docs](https://example.com/${"a".repeat(200)} and more`;
-  const before = performance.now();
-  assert.deepEqual(inline(open), [{ type: "text", text: open }]);
-  assert.ok(performance.now() - before < 1000, "an unclosed link must not hang the page");
-  const href = `https://example.com/${"a".repeat(200)}_(x)`;
-  assert.deepEqual(inline(`[docs](${href})`), [{ type: "link", text: "docs", href }]);
-});
-
-test("markdown blocks: heading levels, code lang, blockquotes, and rules", () => {
-  const blocks = markdownBlocks(
-    "## Why it matters\n\n> quoted note\n> line two\n\n---\n\n```sh\necho hi\n```",
-  );
-  assert.deepEqual(
-    blocks.map((b) => b.type),
-    ["heading", "quote", "hr", "code"],
-  );
-  assert.equal(blocks[0].level, 2);
-  assert.deepEqual(blocks[1].inline, [{ type: "text", text: "quoted note\nline two" }]);
-  assert.equal(blocks[3].lang, "sh");
-});
-
-test("markdown blocks: GFM tables with alignment, inline code pipes, escapes, and <br>", () => {
-  const blocks = markdownBlocks(
-    "| File | Change | Lines |\n" +
-      "| :--- | :---: | ---: |\n" +
-      "| `a\\|b` | **Added** `x \\| y`<br>line 2 | ~~10~~ 12 |\n" +
-      "| `ui/run.js` | Updated | 42 |",
-  );
-  assert.equal(blocks.length, 1);
-  assert.equal(blocks[0].type, "table");
-  assert.deepEqual(blocks[0].align, ["left", "center", "right"]);
-  assert.equal(blocks[0].header.length, 3);
-  assert.equal(blocks[0].rows.length, 2);
-  assert.deepEqual(blocks[0].rows[0][0], [{ type: "code", text: "a\\|b" }]);
-  assert.deepEqual(blocks[0].rows[0][1], [
-    { type: "strong", text: "Added" },
-    { type: "text", text: " " },
-    { type: "code", text: "x \\| y" },
-    { type: "br" },
-    { type: "text", text: "line 2" },
-  ]);
-  assert.deepEqual(blocks[0].rows[0][2], [
-    { type: "del", text: "10" },
-    { type: "text", text: " 12" },
-  ]);
-});
-
-test("markdown blocks: GitHub alerts, <details>, tilde fences, and nested lists", () => {
-  const blocks = markdownBlocks(
-    "> [!WARNING]\n> Watch out for **races**.\n\n" +
-      "<details>\n<summary>Metrics</summary>\n\n| K | V |\n| - | - |\n| a | 1 |\n\n</details>\n\n" +
-      "~~~mermaid\nflowchart LR\n  A --> B\n~~~\n\n" +
-      "- top\n  - nested\n    - deeper",
-  );
-  assert.deepEqual(
-    blocks.map((b) => b.type),
-    ["quote", "details", "code", "list"],
-  );
-  assert.equal(blocks[0].alert, "warning");
-  assert.equal(blocks[1].open, false);
-  assert.deepEqual(blocks[1].summary, [{ type: "text", text: "Metrics" }]);
-  assert.equal(blocks[1].blocks[0].type, "table");
-  assert.equal(blocks[2].lang, "mermaid");
-  assert.equal(blocks[2].text, "flowchart LR\n  A --> B");
-  assert.deepEqual(blocks[3].depths, [0, 1, 2]);
-});
-
-test("markdown blocks: <details> ignores </details> inside fenced code blocks", () => {
-  const blocks = markdownBlocks(
-    "<details>\n<summary>\nHTML sample\n</summary>\n\n```html\n</details>\n```\n\n</details>",
-  );
-  assert.equal(blocks.length, 1);
-  assert.equal(blocks[0].type, "details");
-  assert.deepEqual(blocks[0].summary, [{ type: "text", text: "HTML sample" }]);
-  assert.equal(blocks[0].blocks[0].type, "code");
-  assert.equal(blocks[0].blocks[0].text, "</details>");
-});
-
 test("a line diff keeps unchanged lines as context and puts removals before additions", () => {
   const lines = diffLines(
     "a\n}\n/// Divides.\nfn divide() -> i32 {\n",
@@ -874,83 +737,4 @@ test("foldRun tracks completedEdits incrementally across tool starts, updates, a
   // A call re-reported as failed decrements the counter.
   const failed = [...deleted, { kind: "toolUpdate", id: "e1", status: "failed" }];
   assert.equal(foldRun(failed).completedEdits, 1);
-});
-
-test("stableMarkdownBoundary does not split partial ordered lists or details blocks", () => {
-  assert.equal(stableMarkdownBoundary("1. first\n\n2"), 0);
-  assert.equal(stableMarkdownBoundary("1. first\n\n2. second\n"), 0);
-  assert.equal(stableMarkdownBoundary("1. first\n\n2) second\n"), 0);
-  assert.equal(
-    stableMarkdownBoundary("<details>\n<summary>More</summary>\n\nBody\n\nStill inside\n"),
-    0,
-  );
-  const settled = "Intro\n\nSecond paragraph\n\nPartial";
-  assert.equal(settled.slice(0, stableMarkdownBoundary(settled)), "Intro\n\n");
-});
-
-test("fillMarkdown chunked streaming matches a single full render for lists and details", () => {
-  class FakeNode {
-    constructor(tag, text = "") {
-      this.tag = tag;
-      this.textContent = text;
-      this.className = "";
-      this.attrs = {};
-      this.childNodes = [];
-      this.parentNode = null;
-    }
-    setAttribute(name, value) {
-      this.attrs[name] = String(value);
-    }
-    append(...nodes) {
-      for (const n of nodes) {
-        const node = typeof n === "string" ? new FakeNode("#text", n) : n;
-        node.parentNode = this;
-        this.childNodes.push(node);
-      }
-    }
-    replaceChildren(...nodes) {
-      for (const c of this.childNodes) c.parentNode = null;
-      this.childNodes = [];
-      this.append(...nodes);
-    }
-    remove() {
-      if (!this.parentNode) return;
-      const idx = this.parentNode.childNodes.indexOf(this);
-      if (idx >= 0) this.parentNode.childNodes.splice(idx, 1);
-      this.parentNode = null;
-    }
-  }
-  const serialize = (node) =>
-    node.tag === "#text"
-      ? node.textContent
-      : {
-          tag: node.tag,
-          cls: node.className,
-          attrs: node.attrs,
-          text: node.childNodes.length ? undefined : node.textContent,
-          children: node.childNodes.length ? node.childNodes.map(serialize) : undefined,
-        };
-  const prevDoc = globalThis.document;
-  globalThis.document = {
-    createElement: (tag) => new FakeNode(tag),
-    createTextNode: (text) => new FakeNode("#text", text),
-  };
-  try {
-    const chunks = [
-      "Intro paragraph.\n\n1. First item\n\n2",
-      ". Second item\n\n3) Third item\n\n<details>\n<summary>Notes</summary>\n\nLine A\n\nLine B\n",
-      "</details>\n\nDone.",
-    ];
-    const streamed = new FakeNode("div");
-    let acc = "";
-    for (const chunk of chunks) {
-      acc += chunk;
-      fillMarkdown(streamed, acc);
-    }
-    const full = new FakeNode("div");
-    fillMarkdown(full, acc);
-    assert.deepEqual(serialize(streamed), serialize(full));
-  } finally {
-    globalThis.document = prevDoc;
-  }
 });

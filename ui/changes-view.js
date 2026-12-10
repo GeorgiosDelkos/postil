@@ -11,6 +11,7 @@
 // then the hunks no step names. Each hunk shows its rating, `mechanical` hunks start folded,
 // and a review's findings show beside their lines. Files order is the diff's own.
 
+import { fillInlineMarkdown, labeledMarkdown, markdownView } from "./markdown-view.js";
 import { el, isComposing, scrollSmoothly } from "./dom.js";
 import { findingMemories, findingMemoryLink } from "./memory-tab.js";
 import { onLines } from "./note-place.js";
@@ -524,7 +525,7 @@ export function changesView({
     const lines = step.lines ? `:${step.lines.start}-${step.lines.end}` : "";
     head.append(el("span", "changes-path", `${step.path}${lines}`));
     part.append(head);
-    if (step.why) part.append(el("div", "changes-why", step.why));
+    if (step.why) part.append(fillInlineMarkdown(el("div", "changes-why"), step.why));
     const earlier = group.shownIn.join(", ");
     if (group.shownIn.length && !group.entries.length) {
       part.append(el("div", "changes-notice", `Shown in step ${earlier}.`));
@@ -844,8 +845,8 @@ export function changesView({
       el("span", "note-place", place),
       el("span", "note-id", finding.id),
     );
-    card.append(head, el("div", "note-body", finding.text));
-    if (finding.fix) card.append(el("div", "changes-finding-fix", `Fix: ${finding.fix}`));
+    card.append(head, markdownView(finding.text));
+    if (finding.fix) card.append(labeledMarkdown("Proposed fix", finding.fix, "md-soft"));
     if (finding.memory) {
       const link = findingMemoryLink(finding.memory, cited.summary(finding.memory), openMemory);
       link.dataset.memoryId = finding.memory;

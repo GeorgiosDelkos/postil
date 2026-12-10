@@ -8,7 +8,6 @@
 import { DONE_SHOWN } from "./inbox.js";
 import {
   checkRow,
-  fillMarkdown,
   filterPill,
   keepPick,
   permissionCard,
@@ -18,6 +17,12 @@ import {
   summaryBox,
   tabBar,
 } from "./dialog-parts.js";
+import {
+  fillInlineMarkdown,
+  fillMarkdown,
+  labeledMarkdown,
+  markdownView,
+} from "./markdown-view.js";
 import {
   actOnSecondClick,
   agentLogoIcon,
@@ -655,8 +660,8 @@ export function runsView({
           openBtn.addEventListener("click", () => openFile(f.path, f.line ?? null));
           head.append(openBtn);
         }
-        card.append(head, el("div", "runs-finding-text", f.text));
-        if (f.fix) card.append(el("div", "hub-insp-hint", `Suggested fix: ${f.fix}`));
+        card.append(head, markdownView(f.text, "md-small"));
+        if (f.fix) card.append(labeledMarkdown("Suggested fix", f.fix, "md-small md-soft"));
         list.append(card);
       }
       findSec.append(list);
@@ -684,14 +689,14 @@ export function runsView({
     const planBox = el("section", "plan-box");
     planBox.append(el("div", "hub-subhead", "Architect Plan"));
     if (pipeline.plan) {
-      planBox.append(el("p", "plan-summary", pipeline.plan.summary));
-      if (pipeline.plan.approach) planBox.append(el("p", "hub-insp-text", pipeline.plan.approach));
+      planBox.append(fillInlineMarkdown(el("p", "plan-summary"), pipeline.plan.summary));
+      if (pipeline.plan.approach) planBox.append(markdownView(pipeline.plan.approach, "md-small"));
       if (pipeline.plan.steps?.length) {
         const ol = el("ol", "plan-steps");
         for (const step of pipeline.plan.steps) {
           const li = el("li");
           if (step.path) li.append(el("code", "plan-path", step.path), " — ");
-          li.append(step.change);
+          li.append(fillInlineMarkdown(el("span"), step.change));
           ol.append(li);
         }
         planBox.append(ol);
@@ -709,7 +714,7 @@ export function runsView({
         el("div", "plan-verdict", `Verdict: ${pipeline.planJudge.verdict.toUpperCase()}`),
       );
       if (pipeline.planJudge.critique) {
-        judgeBox.append(el("p", "hub-insp-text", pipeline.planJudge.critique));
+        judgeBox.append(markdownView(pipeline.planJudge.critique, "md-small"));
       }
       if (pipeline.planJudge.proposals?.length) {
         const list = el("div", "proposal-list");
@@ -727,7 +732,7 @@ export function runsView({
           const text = el("div", "proposal-text");
           text.append(
             el("div", "proposal-title", `${prop.id} · ${prop.title} (${prop.priority})`),
-            el("div", "hub-insp-hint", prop.detail),
+            markdownView(prop.detail, "md-small md-soft"),
           );
           row.append(cb, text);
           list.append(row);
@@ -1468,7 +1473,7 @@ export function runsView({
           const infoEl = el("div", "proposal-text");
           infoEl.append(
             el("div", "proposal-title", `@${c.author || "reviewer"} · ${where}`),
-            el("div", "hub-insp-hint", c.body),
+            markdownView(c.body, "md-small"),
           );
           row.append(cb, infoEl);
           cBox.append(row);
