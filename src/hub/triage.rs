@@ -117,13 +117,21 @@ pub(super) fn re_score_item(
     components: &[String],
 ) -> HubItem {
     let title_lower = item.title.to_ascii_lowercase();
-    let haystack = format!(
-        "{} {} {}",
-        item.title,
-        item.labels.join(" "),
-        item.body.chars().take(1200).collect::<String>()
-    )
-    .to_ascii_lowercase();
+    let body_end = item
+        .body
+        .char_indices()
+        .nth(1200)
+        .map_or(item.body.len(), |(at, _)| at);
+    let labels = item.labels.join(" ");
+    let mut haystack = [
+        item.title.as_str(),
+        " ",
+        &labels,
+        " ",
+        &item.body[..body_end],
+    ]
+    .concat();
+    haystack.make_ascii_lowercase();
     let labels_lower: Vec<String> = item.labels.iter().map(|l| l.to_ascii_lowercase()).collect();
 
     let mut score: i32 = match item.kind {

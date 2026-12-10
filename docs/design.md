@@ -44,8 +44,8 @@ from a thread's branch and reads back only that pull request's state.
    files that are not ignored.
 2. **Read.** A file tree on the left, a fuzzy finder on `Cmd-P`, one code pane with syntax colors.
    The file list's working-diff button shows every uncommitted change against `HEAD` (the
-   index before the first commit) in the Changes view, from `GET /api/working-diff`; a diff
-   over 20 MB, the limit a file opened has, is refused with a message instead.
+   index before the first commit) in the Changes view, from `GET /api/working-diff`, read and
+   bounded as a run's diff is (section "The changes view").
 3. **Note.** Select lines (drag in the gutter, drag across the code text, or `v` then `j`/`k`),
    press `c` or right-click and choose Add note, type, `Cmd-Enter`. The note composer opens
    under the selected lines, inside the code, so the eyes do not move. The right-click menu
@@ -121,9 +121,9 @@ Rules for this app:
   file list. A window too narrow for the map at 320 px beside the code at 420 px shows one of
   them across the pane, and `Cmd-Shift-M` switches. Whether the map is open is kept for the
   window's session only. The widths are kept per Mac in `~/.config/postil/layout.json`
-  (version 2 added the map's; a version 1 file reads with the map at 400 px), chosen by the
-  owner on 2026-11-23 over per project; like `recent.json` it is a convenience, so a file that
-  cannot be used counts as the defaults.
+  (version 2), chosen by the owner on 2026-11-23 over per project; like `recent.json` it is a
+  convenience, so a file that cannot be used, one of an older version included, counts as the
+  defaults.
 - **Code is the largest and brightest thing on screen.** Chrome text is dimmer than code text.
 - **Two themes:** Dusk (dark, default; a warm, low-contrast neutral chosen by the owner on
   2026-12-09) and its light twin. Each is a small palette of named colors, as in Herdr; a third
@@ -192,10 +192,11 @@ The frontend has no npm packages, no framework, and no build step: hand-written 
 JavaScript modules compiled into the binary with `include_str!`. The fonts are compiled in too.
 
 Why threads and not async: the app has three slow things (disk, `git`, the agent pipes). Each
-maps to threads fed by a channel. The page's requests go to a pool of four page workers
-(`shell::spawn_site_worker`), so one slow request (a `git` call, a commit) does not hold the
-others; "the request thread" in the sections below means whichever worker answers that
-request. Requests from the page can therefore be answered out of order. An executor would be
+maps to threads fed by a channel. The page's requests go to two pools of four page workers
+(`shell::spawn_site_worker`), the routes that call `gh` or run heavy `git` work to a pool of
+their own (`shell::is_slow_route`), so one slow request (a `git` call, a commit) does not
+hold the others; "the request thread" in the sections below means whichever worker answers
+that request. Requests from the page can therefore be answered out of order. An executor would be
 one more moving part whose only job is to schedule a handful of tasks.
 
 ### Modules
@@ -203,8 +204,9 @@ one more moving part whose only job is to schedule a handful of tasks.
 | File | Holds |
 |---|---|
 | `src/main.rs` | Argument parsing; calls the library. |
-| `src/shell.rs` | The window, the webview, the event loop, and the four page workers that answer the page. |
+| `src/shell.rs` | The window, the webview, the event loop, and the two pools of four page workers that answer the page. |
 | `src/site.rs` | The API the page calls over the URL scheme (`Site`), and the page's own files. |
+| `src/site/autopilot.rs` | The part of `Site` that runs Autopilot: an event's rules, the plans that wait, and the launch of a pipeline with its CI context. |
 | `src/repo.rs` | File listing, snapshots, and diffs by running the `git` binary. |
 | `src/notes.rs` | `Note`, anchoring, and reading and writing `review.json`. |
 | `src/anchor.rs` | `LineRange`, `Target` and `locate`: placing lines that move, for notes and the analysis. |
@@ -218,6 +220,8 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/layout.rs`, `ui/panes.js` | The pane widths (the file list, the tray, the map), `~/.config/postil/layout.json`, and the rules for dragging and fitting them. |
 | `src/settings.rs` | The settings, `~/.config/postil/settings.json`, and their rules. |
 | `src/agents.rs` | The agent catalog, the login shell's `PATH`, and finding installed agents. |
+| `src/child.rs` | Running a program to its end (`gh`, a quota probe, a `hippius-mem` command): in a process group of its own, its output read within a cap, held to a time limit, after which the whole group is killed. |
+| `src/sync.rs` | `lock`, the one way a `Mutex` is locked: a poisoned one is taken as it is, and why that is safe is said on each `Mutex` field. |
 | `src/memory.rs`, `src/memory/client.rs` | Team memory: finding hippius-mem, `doctor` and the trial vault's set up, on threads of their own; the MCP client of its server, which the thread named `memory` alone calls (the Hub runs `hippius-mem recall` as a command instead). A reply naming no request (an error with a null id, a line over 16 MiB) fails the request waiting, not after its deadline. |
 | `ui/memory.js`, `ui/memory-tab.js`, `ui/memory-dialog.js` | Team memory on the page: its rules and polling, the tray's Memory tab and the run dialog's Memory section, and a memory's dialog. |
 | `src/files.rs` | Atomic file writes and the configuration directory. |
@@ -279,12 +283,12 @@ Chosen from what is looked up, iterated, and changed, and how often.
 struct Note {
     id: NoteId,                    // "N1", "N2": stable, shown in the UI and sent to the agent.
     path: RepoPath,                // Relative to the repository root.
-    target: Target,                // What the note is on. Version 4 on.
+    target: Target,                // What the note is on.
     body: String,
     anchor: Anchor,                // Whether the target is still there.
-    state: NoteState,              // Where the note is in the loop. From milestone 3 on.
-    intent: Intent,                // Change, or Ask: a question answered read-only. Version 5 on.
-    memory: Option<MemoryId>,      // The team memory remembered from it. Version 6 on.
+    state: NoteState,              // Where the note is in the loop.
+    intent: Intent,                // Change, or Ask: a question answered read-only.
+    memory: Option<MemoryId>,      // The team memory remembered from it.
 }
 
 enum Target {
@@ -342,42 +346,42 @@ enum NoteState {
   entry. An agent or script can read and write notes by editing this file; the app reloads it on
   focus.
 
-As built in milestone 2 (`src/notes.rs`):
+As built (`src/notes.rs`):
 
-- The file holds `{"version": 1, "notes": [...]}`; a note is `id` (`"N1"`), `path`, `lines`
-  (`{start, end}`, 1-based, inclusive), `snippet`, `body`, and `anchor` (`found` or `lost`,
-  optional on read because every read recomputes it). Unknown fields are refused, so a typo in
-  a hand edit fails loudly instead of being dropped on the next write.
-- **Every new field is a new format version.** A build refuses fields it does not know, so a
-  milestone 2 build reading a file with milestone 3's `state` must fail on "version 2", not on
-  "unknown field". Milestone 3 therefore writes version 2 and still reads version 1, with
-  `state` defaulting to `open`. Milestone 4's resolved state is version 3.
-- **Version 4** adds `target`: `"lines"`, `"file"` or `"folder"`, written for every note. A
-  line note keeps `lines` and `snippet`; a file or folder note has neither, and a note whose
-  fields do not fit its target is refused. An older file reads with every note on lines. The
+- The file holds `{"version": 8, "nextId": 3, "notes": [...]}`; a note is `id` (`"N1"`),
+  `path`, `target`, `lines` (`{start, end}`, 1-based, inclusive) and `snippet` for a line
+  note, `body`, `anchor` (`found` or `lost`, optional on read because every read recomputes
+  it), `state`, `intent`, and `memory` and `context` when it has them. Unknown fields are
+  refused, so a typo in a hand edit fails loudly instead of being dropped on the next write.
+- **Every new field is a new format version, and a build reads only its own** (decided with
+  the owner on 2026-12-10: no migration and no reading of older shapes). A file of any other
+  version, older or newer, is refused with its version named and left as it is: it is never
+  read as empty, since the next note would then replace every note in it.
+- **`target`** is `"lines"`, `"file"` or `"folder"`, written for every note. A
+  line note has `lines` and `snippet`; a file or folder note has neither, and a note whose
+  fields do not fit its target is refused. The
   page adds one with `POST /api/notes {path, target, body}`; the path must be written as git
   writes it (no `.`, `..`, empty names or trailing `/`) and be a file or folder as `target`
   says now, or the request fails with 400. A symlink is a file wherever it points, as git
   tracks it and the file list shows it. A folder note's dialog lists the files the run changed
   below the folder, each with its counts, rather than their diffs, which the run's Changes
   view shows.
-- **Version 5** adds `intent`: `"change"` or `"ask"`, written for every note. An older file
-  reads with every note a change. `POST /api/notes` makes change notes only: an ask is made by
+- **`intent`** is `"change"` or `"ask"`, written for every note. `POST /api/notes` makes
+  change notes only: an ask is made by
   `POST /api/run/ask`, which saves it only once its run starts, and a send or a preview that
   names one is refused (400). See `docs/review-assist.md`, "Ask without changing".
-- **Version 6** adds `memory`: the id of the team memory remembered from the note
+- **`memory`** is the id of the team memory remembered from the note
   (`mem_` and digits or capital letters, checked on every read), written only on a note that
-  has one. An older file reads with none. Deleting the note leaves the memory. See
+  has one. Deleting the note leaves the memory. See
   `docs/review-assist.md`, "Postil writes memory".
-- **Version 7** adds `nextId`: the id the next note gets, above every id ever given, so a
+- **`nextId`** is the id the next note gets, above every id ever given, so a
   deleted note's id is never given again, and a page still holding it finds no note (404)
-  rather than a newer one. An older file reads as its highest id plus one; a note written
-  into the file by hand with a higher id moves it past that note.
-- **Version 8** adds `context` to a line note: `{before, after}`, the lines just above and
+  rather than a newer one. A note written into the file by hand with a higher id moves it
+  past that note.
+- **`context`**, on a line note, is `{before, after}`, the lines just above and
   below its snippet where it was last placed, up to 2 each, fewer at the file's start or end.
   Every read takes it again where the note is found, so every write saves it as the code is
-  then; a file or folder note has none, and neither has a line note never written since. An
-  older file reads with none. Decided with the owner on 2026-12-09, as were the next two
+  then; a file or folder note has none. Decided with the owner on 2026-12-09, as were the next two
   bullets: reads still write nothing.
 - **Resolving a note** (`POST /api/notes/resolve?id=N1`) keeps the run it was sent in, so its
   dialog still shows what that run did; `POST /api/notes/reopen?id=N1` puts it back to sent in
@@ -551,9 +555,9 @@ The paragraph that asks for the author's report (`report::ASK`, shortened above)
 its shape in words, never as an example block, which a reply quoting the prompt would hand
 back. As a run of notes or a follow-up ends well, Postil reads the report from the reply and
 logs it with the end as a `report` entry, or a `noReport` entry saying why there is none
-(run log version 6; `docs/review-assist.md`, "The author's report"). A follow-up's prompt,
+(`docs/review-assist.md`, "The author's report"). A follow-up's prompt,
 the engineer's words alone, ends with a one-line reminder, or with the whole ask when its
-thread started before reports.
+thread's first prompt does not hold the ask as it is worded now.
 
 ### Runs
 
@@ -618,42 +622,50 @@ Built in `src/run.rs` and `src/run/log.rs`, with the API the page calls (`src/si
   a restart the newest readable log is shown; one without an end reads as unfinished (the
   app quit during it, or another window runs it). Lines are decoded one by one, so a torn
   write spoils only its line, which is reported; an unreadable newer log is skipped and
-  named. Nothing is synced: a crash costs at most the last lines. Run log version 7 adds
-  `readOnly` to the header of every run in a thread that only reads (an ask and its
+  named. Nothing is synced: a crash costs at most the last lines. Only the current version
+  of the log is read (10; decided with the owner on 2026-12-10): a log of any other version
+  is skipped and named as an unreadable one is, and never deleted. The header holds
+  `readOnly` for every run in a thread that only reads (an ask and its
   follow-ups: no snapshot, no report, every tool call but a read refused), and the `undone`
-  entry, logged before the end of a read-only run whose edits Postil put back, which becomes
-  the run's problem after a restart too. Older logs read as runs that may change files. Run
-  log version 8 adds `analysis: {kind, of, nodes, architectureOnly}` to the header of an
+  entry is logged before the end of a read-only run whose edits Postil put back, which becomes
+  the run's problem after a restart too. The header holds
+  `analysis: {kind, of, nodes, architectureOnly}` for an
   analysis run (docs/review-assist.md, "An analysis run"; `architectureOnly` marks a forced
   update and is left out when false), which carries no notes and is read-only, and the
   `noAnalysis` entry, logged with the end of one whose turn ended well and stored nothing,
   which becomes its problem. An analysis run's log is kept when notes are deleted: its
-  diagrams name it. Older logs read as no analysis. Run log version 9 adds `remember: {of}`
-  to the header of a memory draft (docs/review-assist.md, "Postil writes memory"): a read-only
+  diagrams name it. The header holds `remember: {of}`
+  for a memory draft (docs/review-assist.md, "Postil writes memory"): a read-only
   run in the thread whose latest turn is `of`, whatever the thread's mode, never the latest run
-  of the Run tab, whose reply ends with the draft. Older logs read as no draft. Run log version
-  10 adds `memory` to a finding of the `findings` entry: the id of the team memory the finding
+  of the Run tab, whose reply ends with the draft. A finding of the `findings` entry holds
+  `memory`, the id of the team memory the finding
   names, one the review's memory block held (docs/review-assist.md, "Review checks against
-  memory"), and absent otherwise. Older logs read as findings that name no memory.
+  memory"), and absent otherwise.
 - **Notes** are marked sent, with the run's id, once the agent shows it took the turn: its
   first update, a permission request, or a stop. A run that fails to start, or whose prompt
   the agent refuses, leaves them open. Only a note the prompt quotes is marked: its id and
   place on a heading line, and for a line note its snippet quoted under it, so a note
-  written meanwhile with the id of one deleted, on the same file, is not taken for it. `review.json` is version 2 for this field, `state`,
-  always an object: `{"kind": "open"}` or `{"kind": "sent", "run": "R3"}`. Version 1 files
-  read with every note open.
+  written meanwhile with the id of one deleted, on the same file, is not taken for it. The note's `state` in `review.json` is
+  always an object: `{"kind": "open"}` or `{"kind": "sent", "run": "R3"}`.
 - **A run goes with its last note.** Deleting a note deletes the log of every run none of
   whose notes is left (asked by the owner on 2026-11-23). A run with other notes keeps its log;
   this window's live run keeps it until a delete after it ends. Run numbers are never given
   again: the highest one used is kept in `runs/active.lock`, so a page that read R5 never
-  takes a new run for it. Nor are note ids (`nextId`, `review.json` version 7), so a run
+  takes a new run for it. Nor are note ids (`nextId` in `review.json`), so a run
   that keeps other notes never lists a newer note under an old id.
 - **The page** is told about changes by a script call (`window.postil.runChanged()`) and
   fetches the entries it has not seen. Calls are coalesced: none is queued while one is
-  pending, since an agent streams its reply in many small parts.
+  pending, since an agent streams its reply in many small parts. The Hub's changes (a sync
+  ended, an event raised or read, Autopilot launched or paused, a pipeline of any project
+  this app has open moved on) come by a call of their own,
+  `window.postil.hubChanged()`, coalesced the same way: the page then reads the Hub again, or
+  only its badge's count while the Hub is hidden, and reads neither for a run's chunk. A
+  pipeline another Postil process runs tells this one nothing: while the Hub shows one
+  (`runsElsewhere` on its item's pipeline) the page reads the Hub again every 1.5 s.
 - Closing the project or quitting kills the agent's process group (`npx` leaves `node`
-  running), a starting agent's too. A run cut short this way reads as unfinished. Not every
-  way out goes through that: a quit from the Dock, a log out or an AppleScript `quit` ends the
+  running), a starting agent's too. A run cut short this way ends as failed ("stopped: Postil
+  closed the project while it ran"). Not every way out goes through that, and a run such a
+  way out cuts short reads as unfinished: a quit from the Dock, a log out or an AppleScript `quit` ends the
   app without asking the page or stopping the agents (tao's delegate has no
   `applicationShouldTerminate:`, only `applicationWillTerminate:`); so do Ctrl-C and
   `SIGTERM` when started from a terminal, and a quit whose requests still run at the 10 s
@@ -710,8 +722,6 @@ owner on 2026-11-23:
   the reviewed agent's conversation. That replaces the agent kept for follow-ups, and a send
   after a review starts a fresh agent too, never a reviewer's. A stage that fails or is
   stopped ends the review, and a send ends one between stages. A review marks no note sent.
-  The run log is version 2 for the review header field and the `findings` entry; version 1
-  logs read as runs of notes.
 - **Findings live in the work, not as notes or runs of their own.** The Run tab lists only runs
   of notes; a run's dialog has a Review section with a card per reviewer (it opens that
   reviewer's run) and a card per finding with its verdict (it opens the finding whole), and a
@@ -739,8 +749,7 @@ work (`POST /api/run/follow {of, text}`, `Runner::follow_up`). Decided with the 
 - **A follow-up carries its thread's notes** and marks none sent: it goes with them when the
   last is deleted, and a note's status shows the follow-up only while it runs.
 - **The header** holds `followUp: {of, text}`, the run it follows and the engineer's words, so
-  the dialog shows the words and not the longer prompt a fresh agent got. The run log is
-  version 3 for it; older logs read as before.
+  the dialog shows the words and not the longer prompt a fresh agent got.
 - **One card per thread.** The Run tab lists the run of notes, with the status of the thread's
   latest run; the dialog shows its summary, the box, its actions, and its turns under tabs
   (see "The Run tab" below). Review reviews the first run's work, and a review
@@ -778,8 +787,22 @@ owner on 2026-11-23: snapshots are git trees, and the view is a unified diff per
   engineer's git config says (prefixes, path quoting, blank context lines, no textconv). A
   run with no snapshot after it (under way, ended before the agent took the turn, or its
   snapshot failed) is compared with the files as they are now, and the view says so. A forced
-  stop takes the snapshot after the agent is killed. Runs logged before snapshots have no
-  Changes button.
+  stop takes the snapshot after the agent is killed. A run with no snapshot before it (one
+  that only reads, or whose snapshot failed) has no Changes button.
+- **Its size** (decided with the owner on 2026-12-10). A run's diff and the working tree's are
+  read by one reader with one bound (`page_diff` in `src/repo.rs`), and a diff over it loses
+  files' hunks, never the view. A diff of at most 20 MB, the limit a file opened has, is sent
+  whole. In a larger one a file keeps its hunks only when its own diff is at most 1 MB and
+  the patch stays within the 20 MB with it. Every other file is still in the patch with its
+  header lines (path, new or deleted, binary), and the reply's `tooLarge` lists it by its
+  place in the patch with the lines its diff added and removed; the view shows it in the list
+  with those counts and "Not shown: these changes are too large to show whole" in place of
+  its hunks, and the change map still marks what cites it. One `git diff` runs whatever the
+  size: its output is read in pieces of at most 64 KiB, and the hunks over the bound are
+  counted and let go as they pass, so git diffs no file twice and Postil holds no more than
+  the reply carries. At most 320 MB of it is read, sixteen times the bound: past that git is
+  stopped, the reply's `cutShort` says so, the file being read is listed without its hunks,
+  and the view says the files after it are not listed.
 - **The view** shows each file with its hunks and line numbers on both sides, and each note
   beside the changed line its lines end on. A click on a line number of the new side opens
   that file at that line with the composer: the next note goes on the change itself, and a
@@ -851,10 +874,10 @@ patterns.
   (`open`, `merged` or `closed`) as last read, `isDraft` and `lastPushed` (the tip last pushed
   to it), and `targetRef`, the branch on the remote a push goes to when it is not the thread's
   own; and `mode`, `work` or `read` (an ask's thread, which clones no build folders and cannot
-  be applied, reviewed or opened as a pull request). Version 1 had no `lastRun` and no evicted
-  state, neither 1 nor 2 a pull request, none before 4 a mode, none before 5 `isDraft` and
-  `lastPushed`, and none before 6 `targetRef`; all are still read, version 1's threads as
-  having run at time 0, every older thread as one that works, and written back as version 6.
+  be applied, reviewed or opened as a pull request). Only version 6 is read (decided with the
+  owner on 2026-12-10): a record of any other version, older or newer, is refused with its
+  version named and left as it is, never read as no threads, since the sweep would then free
+  the worktrees its threads use.
   A change reads the file, changes one thread and writes it whole, under `threads.lock`; one
   that waits more than 2 s for the lock fails as a conflict (409) and changes nothing. A new
   thread is written
@@ -1043,7 +1066,10 @@ Three things end a thread, each one of the engineer's clicks:
   - **Push** sends the commits made since the last push to the pull request's head branch,
     under the thread's lock, as Open does. It refuses a branch outside `postil/`, and a head
     that is the base branch here, on the remote, or the remote's default branch: a record
-    edited by hand could otherwise push the thread's commits there unreviewed.
+    edited by hand could otherwise push the thread's commits there unreviewed. For the
+    thread of a pull request's pipeline the base is the one GitHub named to the pipeline
+    (`baseBranch`), and a pipeline that holds none refuses the push, since nothing then
+    tells the head from the branch it merges into.
   - **Ready** marks a draft ready for review (`gh pr ready`).
   - **Merge** runs `gh pr merge` with the method chosen and `--match-head-commit` of the
     commit Postil last pushed, so commits someone else pushed since are never merged unseen.
@@ -1351,6 +1377,8 @@ engineer turns on one by one.
 - **The sync** runs on a scheduler thread of its own, at the interval the settings give
   (`autopilot.syncIntervalSecs`, 30 to 3600 s, 120 by default), four repositories at a time,
   counted across the scheduler's syncs, Sync all and the sync a newly added repository starts.
+  A sync holds its place only while it fetches and stores: it gives the place back and tells
+  the page before its events are handled (the CI log read, notifications, Autopilot).
   It sleeps until the next repository is due; while a sync runs it looks again every 5
   seconds, and while Autopilot's plans wait, every 30 seconds at most. It wakes early when a
   repository is added or selected, the settings are saved, a plan is queued, or Autopilot is
@@ -1404,7 +1432,8 @@ engineer turns on one by one.
   events. The first sync of a repository makes none: everything would be new. Nor does the
   first after it is added again: its last snapshot shows at once, but what changed while it
   was not monitored is not news. The same goes for a repository not selected: Sync all brings
-  its snapshot up to date without events, and so does its first sync once selected again. A pull request's checks fail or recover when they settle: a
+  its snapshot up to date without events, and so does its first sync once selected again
+  (one that finds nothing changed counts as that sync). A pull request's checks fail or recover when they settle: a
   run under way keeps the state they last settled on, so a push that runs them again is no
   recovery, and a failure at a new commit is a failure again. A check still queued or
   requested counts as running, so one that fails while others run fails with them once they
@@ -1495,8 +1524,8 @@ engineer turns on one by one.
   background holds 8; past that, an idle one is closed to make room, and a busy one never is, as
   closing it would stop its runs: the background then holds more. A repository has one runner,
   whichever way it was opened (`Site::runner_for_repo` and an open are serialized).
-- **What Autopilot did** is kept in `<config dir>/autopilot-history.json` (version 3, which
-  added the wait for the signed-in user; versions 1 and 2 are read as they are), newest first,
+- **What Autopilot did** is kept in `<config dir>/autopilot-history.json` (version 3; a file
+  of an older version reads as no history and is replaced), newest first,
   at most 200 entries: each launch, skip, deferral, dropped plan or failure, with why. A
   deferral that repeats the one before it is not written again, so a queued plan retried every
   30 seconds does not push the launches out of the history. Two Postil processes write the one
@@ -1539,8 +1568,8 @@ engineer turns on one by one.
   comments and the review's are on the lines of one commit; a review recorded without its diff
   shows the pull request's diff as it is now. Each review's diff is kept apart in the page, as two
   reviews of one pull request may have read different diffs. A comment of theirs is saved
-  (`pr-reviews/PR<n>.json`, version 2; version 1, without commits, is still read, and a newer
-  Postil's file is neither read nor written over) with the commit of the diff it was written
+  (`pr-reviews/PR<n>.json`, version 2; a file of an older version reads as no drafts, and a
+  newer Postil's file is neither read nor written over) with the commit of the diff it was written
   on, and one written on another commit than the review's, such as for an earlier review of
   the same pull request, goes in the review's body, as that line may hold other code now. Its inline
   comments go where the diff holds their lines, the rest into its body, under "Line comments",
@@ -1612,13 +1641,10 @@ reopens the last project, the agents above, and whether agents get team memory
 The file is format version 6: `agent` is a slot, `{"name": "Claude", "model": "opus"}` (`model`
 `null` for the agent's default), `analyzer` a slot or `null` (analyses then go to `agent`, on
 its model), `reviewers` a list of slots, `agentMemory` a boolean, off by default, the capability
-tiers and the lane and Hub settings (version 5), and the proactive Hub and Autopilot settings,
-`autopilot` (version 6). Each slot names an enabled agent, so an agent in use cannot be turned
-off or removed. An older file reads with the defaults of what it lacks: a version 3 file has no
-`agentMemory` and reads with it off; a version 2 file has no `analyzer` either; a version 1
-file, where the agent and reviewers are plain names, is read as slots with no model. The next
-save writes version 6; an older Postil then reads the file as one from a newer Postil and
-leaves it alone. A model id is 1 to 200 characters with no space at either end and no control
+tiers and the lane and Hub settings, and the proactive Hub and Autopilot settings,
+`autopilot`. Each slot names an enabled agent, so an agent in use cannot be turned
+off or removed. A file of any other version, older or newer, is not read and not written over:
+the defaults are in effect and saving is off until Reset. A model id is 1 to 200 characters with no space at either end and no control
 character; whether the agent offers it is checked when a run starts (section "Runs").
 
 The theme is set on the window, and WebKit answers the page's `prefers-color-scheme` from the

@@ -80,7 +80,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write as _};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -105,6 +105,7 @@ use crate::run::log::{
 use crate::settings::TeamMemory;
 use crate::skills::{self, SkillAccess, SkillTask};
 use crate::standards;
+use crate::sync::lock;
 use crate::thread::{self, Mode, State, Thread};
 use crate::usage::ledger::LedgerSink;
 
@@ -126,9 +127,40 @@ const FORCE_AFTER: Duration = Duration::from_secs(3);
 /// immediately after (~10-30 ms).
 const AVAILABLE_COMMANDS_GRACE: Duration = Duration::from_millis(150);
 
-/// Tells the page that a run changed. In the app it wakes the event loop, which calls the
-/// page; tests count the calls.
+/// Tells the page that something changed. In the app it wakes the event loop, which calls
+/// the page; tests count the calls.
 pub(crate) type Notify = Arc<dyn Fn() + Send + Sync>;
+
+/// The two nudges the page hears, each for what it then reads again.
+#[derive(Clone)]
+pub(crate) struct Signals {
+    /// A run changed: the page reads its runs and pipelines. Called for every part of a
+    /// reply an agent streams.
+    pub(crate) run: Notify,
+    /// The Hub changed, which is what `/api/hub`, `/api/hub/badge` or `/api/autopilot` answer:
+    /// the page reads the Hub, or only its badge while the Hub is hidden. Never called for a
+    /// run's part, or the badge would be read for each.
+    pub(crate) hub: Notify,
+}
+
+#[cfg(test)]
+impl Signals {
+    /// A page that is told nothing.
+    pub(crate) fn quiet() -> Self {
+        Self {
+            run: Arc::new(|| {}),
+            hub: Arc::new(|| {}),
+        }
+    }
+
+    /// A page told of the runs' changes through `run`, and not of the Hub's.
+    pub(crate) fn runs(run: Notify) -> Self {
+        Self {
+            run,
+            ..Self::quiet()
+        }
+    }
+}
 
 /// Maximum number of disk-read historical runs cached in memory per [`Runner`].
 const DISK_RUN_CACHE_CAP: usize = 8;
@@ -176,12 +208,21 @@ struct CachedDiskRun {
 }
 
 /// The runs of the open project, and the agent kept between them.
+///
+/// A poisoned lock of any mutex here is taken as it is, by choice. A change under these locks
+/// can set several fields (a send sets the slot's agent, run and chain), so a panic midway can
+/// leave them out of step. Treating the lock as poisoned instead would make every later
+/// request that touches the project panic too; a run shown out of step is the smaller harm.
 pub(crate) struct Runner {
     repo: Arc<Repo>,
     agents: Scanner,
     /// Team memory, which a fresh agent gets when the run asks for it ([`Memory::for_run`]).
     memory: Memory,
+    /// Tells the page a run changed.
     notify: Notify,
+    /// Tells the page the Hub changed, which shows each item's pipeline
+    /// ([`Runner::pipeline_changed`]).
+    hub_notify: Notify,
     /// Postil's home folder, `~/.postil`, under which threads' worktrees live
     /// (`thread.rs`); `None` when the home folder is unknown, which refuses every send.
     home: Option<PathBuf>,
@@ -651,7 +692,7 @@ impl Runner {
         repo: Arc<Repo>,
         agents: Scanner,
         memory: Memory,
-        notify: Notify,
+        signals: Signals,
         home: Option<PathBuf>,
         usage_file: Option<PathBuf>,
     ) -> Arc<Self> {
@@ -673,7 +714,8 @@ impl Runner {
             repo,
             agents,
             memory,
-            notify,
+            notify: signals.run,
+            hub_notify: signals.hub,
             home,
             usage_file,
             slots: Mutex::new(Slots::default()),
@@ -1080,19 +1122,27 @@ impl Runner {
     ///
     /// # Errors
     ///
-    /// [`Error::BadRequest`] when it has no thread (it ran before threads had worktrees), the
+    /// [`Error::BadRequest`] when the record has no such thread (it was forgotten), the
     /// thread ended, or the worktree of an open one is gone; [`Error::NotAWorktree`] when the
     /// record puts it where Postil puts no worktree; [`Error::NoHome`]; as [`thread::find`].
     fn open_thread(&self, id: &str) -> Result<Thread> {
-        self.open_thread_with_repo(id).map(|(thread, _)| thread)
+        self.open_thread_with_repo(id, false)
+            .map(|(thread, _)| thread)
     }
 
     /// As [`open_thread`], also returning the already-opened worktree `Repo` when the worktree
     /// is present so callers can reuse it without repeating `thread::open`.
-    fn open_thread_with_repo(&self, id: &str) -> Result<(Thread, Option<Repo>)> {
+    ///
+    /// `locked` says the caller holds the thread's lock ([`Runner::place`]). Only then is a
+    /// thread marked evicted whose worktree is still there marked open again in the record: an
+    /// eviction marks the thread, then checks and moves its worktree, all under that lock
+    /// ([`Runner::evict`]), and a request that marked it open in between, with no lock, would
+    /// leave an open thread with no worktree, which no run can start in. Without the lock such
+    /// a thread is only reported as open, and the run's launch reads it again under the lock.
+    fn open_thread_with_repo(&self, id: &str, locked: bool) -> Result<(Thread, Option<Repo>)> {
         let thread = thread::find(&self.repo, id)?.ok_or_else(|| {
             Error::BadRequest(format!(
-                "{id} ran before each thread had a worktree of its own: send its notes again"
+                "{id} has no thread in the record any more: send its notes again"
             ))
         })?;
         let ended = match thread.state {
@@ -1104,11 +1154,13 @@ impl Runner {
                     // An eviction, or a remake, cut short with the worktree still there
                     // ([`Runner::evict`]): taken back as it is, once it is known to be Postil's.
                     let repo = thread::open(&self.repo, home, &thread)?;
-                    thread::update(&self.repo, id, |stored| {
-                        if stored.state == State::Evicted {
-                            stored.state = State::Open;
-                        }
-                    })?;
+                    if locked {
+                        thread::update(&self.repo, id, |stored| {
+                            if stored.state == State::Evicted {
+                                stored.state = State::Open;
+                            }
+                        })?;
+                    }
                     return Ok((
                         Thread {
                             state: State::Open,
@@ -1270,7 +1322,7 @@ impl Runner {
 
     /// The latest turn of the thread that starts with run `first`, the run a note was sent in:
     /// `first` or its latest follow-up, where a memory is drafted ([`Runner::draft`]). `None`
-    /// when the run has no thread (it ran before threads had worktrees), or its thread ended
+    /// when the run has no thread (its thread was forgotten), or its thread ended
     /// (applied or discarded): the Remember dialog then starts from the note's text. Reads the
     /// record, and the header of every newer run for each follow-up.
     ///
@@ -1571,10 +1623,7 @@ impl Runner {
         let modified = meta.modified().ok();
         let len = meta.len();
         {
-            let mut cache = self
-                .disk_runs
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut cache = lock(&self.disk_runs);
             if let Some(pos) = cache
                 .iter()
                 .position(|entry| entry.id == of && entry.len == len && entry.modified == modified)
@@ -1587,10 +1636,7 @@ impl Runner {
         }
         let run = Run::read(&file).map(Arc::new).map_err(no_such)?;
         {
-            let mut cache = self
-                .disk_runs
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut cache = lock(&self.disk_runs);
             if let Some(pos) = cache.iter().position(|entry| entry.id == of) {
                 cache.remove(pos);
             } else if cache.len() >= DISK_RUN_CACHE_CAP {
@@ -1956,7 +2002,7 @@ impl Runner {
             Place::Open(record) => {
                 let record = *record;
                 let id = record.id;
-                let (thread, opened_repo) = self.open_thread_with_repo(&id)?;
+                let (thread, opened_repo) = self.open_thread_with_repo(&id, true)?;
                 let worktree = match thread.state {
                     State::Evicted => Worktree::Remake { snapshot },
                     State::Open | State::Applied | State::Discarded => Worktree::Made,
@@ -1982,7 +2028,7 @@ impl Runner {
             // hold the engineer's own commits and edits. Coalesce `last_run` + `tip` into one
             // `thread::update` and reuse `opened_repo` to avoid duplicate git/fsync work.
             Worktree::Made => {
-                match self.commit_worktree_before(run, &thread, opened_repo) {
+                match self.commit_worktree(run, &thread, Point::Before, opened_repo) {
                     Ok(commit) => {
                         thread.tip.clone_from(&commit);
                         if snapshot {
@@ -2182,10 +2228,7 @@ impl Runner {
     /// has changed, or a newer one has come.
     fn latest_on_disk(&self) -> Result<Option<Arc<Run>>> {
         let dir = self.repo.runs_dir();
-        let mut cache = self
-            .latest_on_disk
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut cache = lock(&self.latest_on_disk);
         if let Some(cached) = cache.as_ref() {
             let floor = cached.stamps.last().map_or(0, |stamp| stamp.0);
             if log_stamps(&dir, floor).is_some_and(|now| now == cached.stamps) {
@@ -2240,16 +2283,7 @@ impl Runner {
     /// As [`Runner::view_of`].
     pub(crate) fn recall_query(&self, id: &str) -> Result<String> {
         let thread = self.thread(id)?;
-        let mut seen = HashSet::new();
-        let mut paths = Vec::new();
-        for run in &thread {
-            for path in run.state().edited_paths() {
-                if seen.insert(path.clone()) {
-                    paths.push(path);
-                }
-            }
-        }
-        let mut text = paths.join("\n");
+        let mut text = edited_once(&thread).join("\n");
         for run in &thread {
             let state = run.state();
             let prompt = state.header.prompt.as_str();
@@ -2291,7 +2325,7 @@ impl Runner {
     /// # Errors
     ///
     /// As [`Runner::view_of`] for both runs; [`Error::BadRequest`] when `from` has no snapshot
-    /// before it (it ran before Postil took them, or its snapshot failed, which its log says)
+    /// before it (a run that only reads takes none, or its snapshot failed, which its log says)
     /// or `to` is older than `from`; and the errors of [`Repo::snapshot`] and [`Repo::diff`].
     pub(crate) fn changes(&self, from: &str, to: &str) -> Result<Changes> {
         let (first, last) = (self.run_by_id(from)?, self.run_by_id(to)?);
@@ -2304,8 +2338,8 @@ impl Runner {
             .map(str::to_owned)
             .ok_or_else(|| {
                 Error::BadRequest(format!(
-                    "{from} has no snapshot from before it: it ran before Postil took them, or \
-                     its log says why one could not be taken"
+                    "{from} has no snapshot from before it: it only read, or its log says why \
+                     one could not be taken"
                 ))
             })?;
         let after = last.state().snapshot(Point::After).map(str::to_owned);
@@ -2313,20 +2347,18 @@ impl Runner {
             Some(after) => after.clone(),
             None => self.files_now(&last)?,
         };
-        let patch = self.repo.diff(&before, &now)?;
+        let diff = self.repo.diff(&before, &now)?;
         Ok(Changes {
             before,
             after,
-            patch,
+            diff,
         })
     }
 
     /// A snapshot of the files `run` works on as they are now ([`Repo::snapshot`]): its
-    /// thread's worktree, or the engineer's working tree for a run from before threads had
-    /// worktrees. A run whose thread was forgotten, which also has no snapshot after it, is
-    /// taken for one of those too, and compared with the engineer's files: accepted, as it
-    /// takes a failed commit and a deleted log together, and the view says it compares with
-    /// the files as they are.
+    /// thread's worktree. A run whose thread was forgotten, which also has no snapshot after
+    /// it, is compared with the engineer's files: accepted, as it takes a failed commit and a
+    /// deleted log together, and the view says it compares with the files as they are.
     ///
     /// # Errors
     ///
@@ -2349,7 +2381,7 @@ impl Runner {
 
     /// The thread run `run` belongs to: its own for a run of notes, the reviewed run's for a
     /// review stage, the first run's for a follow-up, and for a memory draft that of the turn
-    /// it drafts after. `None` for a run from before threads had worktrees.
+    /// it drafts after. `None` for a run whose thread was forgotten.
     ///
     /// # Errors
     ///
@@ -2831,7 +2863,9 @@ impl Runner {
 
     /// Whether thread `id` is busy in this window ([`Slot::busy`]), or runs a pipeline between
     /// two stages, whose next one starts with no request ([`Runner::runs_pipeline_in`]). The
-    /// slots are let go before the pipelines are asked: the two are never held together.
+    /// slots are let go here before the pipelines are asked. Where the two locks are held
+    /// together (a launch that fails its pipeline's stage, [`Runner::fail_pipeline_run`]),
+    /// the slots are taken first: nothing may take the slots while it holds the pipelines.
     fn thread_busy(&self, id: &str) -> bool {
         let busy = self.slots().by_thread.get(id).is_some_and(Slot::busy);
         busy || self.runs_pipeline_in(id)
@@ -3384,7 +3418,7 @@ impl Runner {
         }
         // Commits nothing in a fresh checkout: reads the commit it is at, and records it as the
         // tip, as every run of an open thread starts ([`Runner::place`]).
-        self.commit_worktree(&pending.run, thread, Point::Before)
+        self.commit_worktree(&pending.run, thread, Point::Before, None)
             .map(Some)
     }
 
@@ -3392,27 +3426,15 @@ impl Runner {
     /// and returns the commit the worktree is then at, which becomes the thread's tip: a
     /// snapshot is a commit on the thread's branch. Before a run too, since a commit of work
     /// left in the worktree moves the branch, and a run that then never starts takes no
-    /// snapshot after it.
+    /// snapshot after it. `opened` is the worktree when the caller opened it already
+    /// ([`Runner::place`]): the record's write then marks the thread's latest run as now too.
     ///
     /// # Errors
     ///
     /// [`Error::NoHome`]; as [`thread::open`]; the errors of [`Repo::commit_all`], the work then
     /// left uncommitted in the worktree; and of [`thread::update`], the commit then made but the
     /// record's tip left behind it.
-    fn commit_worktree(&self, run: &Run, thread: &Thread, point: Point) -> Result<String> {
-        self.commit_worktree_inner(run, thread, point, None)
-    }
-
-    fn commit_worktree_before(
-        &self,
-        run: &Run,
-        thread: &Thread,
-        opened: Option<Repo>,
-    ) -> Result<String> {
-        self.commit_worktree_inner(run, thread, Point::Before, opened)
-    }
-
-    fn commit_worktree_inner(
+    fn commit_worktree(
         &self,
         run: &Run,
         thread: &Thread,
@@ -3460,7 +3482,7 @@ impl Runner {
             wanted
         };
         if wanted {
-            match self.commit_worktree(run, thread, Point::After) {
+            match self.commit_worktree(run, thread, Point::After, None) {
                 Ok(commit) => run.record_snapshot(Point::After, commit),
                 Err(error) => no_snapshot(run, &error),
             }
@@ -4074,20 +4096,23 @@ struct Kept {
 /// Edits a read-only run made were undone: there is no file to link for them.
 fn thread_files(thread: &[Arc<Run>], mode: Mode) -> Vec<String> {
     match mode {
-        Mode::Work => {
-            let mut seen = std::collections::HashSet::new();
-            let mut files = Vec::new();
-            for run in thread {
-                for path in run.state().edited_paths() {
-                    if seen.insert(path.clone()) {
-                        files.push(path);
-                    }
-                }
-            }
-            files
-        }
+        Mode::Work => edited_once(thread),
         Mode::Read => Vec::new(),
     }
+}
+
+/// The files the runs of `thread` edited, each once, in the order first edited.
+fn edited_once(thread: &[Arc<Run>]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut files = Vec::new();
+    for run in thread {
+        for path in run.state().edited_paths() {
+            if seen.insert(path.clone()) {
+                files.push(path);
+            }
+        }
+    }
+    files
 }
 
 /// What a memory draft asks before the note it drafts from (docs/review-assist.md, "Postil
@@ -4183,8 +4208,7 @@ fn thread_so_far(thread: &[Arc<Run>], mode: Mode) -> String {
 
 /// What ends a fresh agent's follow-up prompt, given the prompt the thread started with: a
 /// reminder of the report that prompt asked for, or the whole ask when it holds no
-/// `report::ASK` as worded now (a thread from before reports, run log version 5 and older, or
-/// from before a change to the wording).
+/// `report::ASK` as worded now (a thread that started before a change to the wording).
 fn report_ask(first_prompt: &str) -> &'static str {
     if first_prompt.contains(report::ASK) {
         report::ASK_AGAIN
@@ -4389,23 +4413,15 @@ fn file_uri(path: &Path) -> String {
     uri
 }
 
-/// Locks a runner's or a run's state. Poisoning is ignored, by choice. A change under these
-/// locks can set several fields (`RunState::apply` and `Run::write` update the summary and
-/// the entries; a send sets the slot's agent, run and chain), so a panic midway can leave
-/// them out of step. Treating the lock as poisoned instead would make every later request
-/// that touches the project panic too; a run shown out of step is the smaller harm.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// A fresh agent sees the thread's first prompt as history: a reminder suffices when that
-    /// prompt asked for the report, and a thread from before reports needs the whole ask.
+    /// prompt asked for the report, and a thread whose first prompt holds no ask as worded now
+    /// needs the whole ask.
     #[test]
-    fn a_fresh_follow_up_of_a_thread_from_before_reports_gets_the_whole_ask() {
+    fn a_fresh_follow_up_of_a_thread_whose_prompt_holds_no_ask_gets_the_whole_ask() {
         let asked = format!("Address every note.\n{}\n[N1] a.txt", report::ASK);
         assert_eq!(report_ask(&asked), report::ASK_AGAIN);
         assert_eq!(report_ask("Address every note.\n\n[N1] a.txt"), report::ASK);

@@ -25,19 +25,16 @@ test("a failed pipelines read keeps the last list and tells no one", async () =>
 
   await gate.sync();
   assert.deepEqual(seen, [["P1", "P2"]]);
-  gate.select("P2");
-  assert.equal(gate.current().id, "P2");
 
   await gate.sync();
   assert.deepEqual(
     gate.pipelines().map((p) => p.id),
     ["P1", "P2"],
   );
-  assert.equal(seen.length, 2, "only the select told the listeners");
+  assert.equal(seen.length, 1, "the failed read told no one");
 
   await gate.sync();
-  assert.deepEqual(seen.at(-1), ["P2"]);
-  assert.equal(gate.current().id, "P2");
+  assert.deepEqual(seen, [["P1", "P2"], ["P2"]]);
   assert.deepEqual(asked, ["api/pipelines", "api/pipelines", "api/pipelines"]);
 });
 
@@ -69,5 +66,5 @@ test("syncs asked during a read make one more read, and an unchanged list tells 
   await gate.sync();
   assert.equal(calls, 3);
   assert.deepEqual(seen, [["OLD"], ["NEW"]], "the same list read again tells no one");
-  assert.equal(planGateView().current(), null, "no pipelines: none current");
+  assert.deepEqual(planGateView().pipelines(), [], "none before the first read");
 });

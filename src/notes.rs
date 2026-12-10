@@ -38,20 +38,15 @@
 //! it does not freeze the window. A script that edits `review.json` without taking that lock
 //! can still lose an edit made during a write, a window of milliseconds.
 //!
-//! The format has a version. Every field added is a new version: a build refuses fields it
-//! does not know (so a typo in a hand edit fails loudly instead of being dropped on the next
-//! write), and an older build must say "version 2" rather than "unknown field". A newer build
-//! reads every older version. Version 2 added each note's `state`; a version 1 file reads
-//! with every note open. Version 3 added the resolved state. Version 4 added each note's
-//! `target` (`lines`, `file` or `folder`); an older file reads with every note on lines, and
-//! a file or folder note has no `lines` or `snippet`. Version 5 added each note's `intent`
-//! (`change` or `ask`); an older file reads with every note a change. Version 6 added each
-//! note's `memory`, the id of the team memory remembered from it, written only when it has
-//! one; an older file reads with none. Version 7 added `nextId`, the id the next note gets,
-//! so a deleted note's id is never given again; an older file reads as its highest id plus
-//! one. Version 8 added each line note's `context`, the lines around its snippet where it was
-//! last placed ([`Context`]), which tells copies of the snippet apart; an older file reads
-//! with none, and the next write saves it. The next write makes an older file version 8.
+//! The format has a version, and a build reads only its own: a file of any other version is
+//! refused and left as it is, never read as empty, since the next note would then replace
+//! every note in it. A build also refuses fields it does not know, so a typo in a hand edit
+//! fails loudly instead of being dropped on the next write. The file holds `nextId`, the id
+//! the next note gets, so a deleted note's id is never given again. Each note has a `target`
+//! (`lines`, `file` or `folder`; a file or folder note has no `lines` or `snippet`), a
+//! `state`, an `intent` (`change` or `ask`), a `memory` when a team memory was remembered
+//! from it, and for a line note a `context`, the lines around its snippet where it was last
+//! placed ([`Context`]), which tells copies of the snippet apart.
 //!
 //! A path in the file must be written as git writes paths (`Repo::kind`): one written another
 //! way (`./a.rs`, `src//a.rs`), which the page never sent, reads as lost.
@@ -78,15 +73,15 @@ use crate::anchor::{
     CONTEXT_LINES, Context, LineRange, Target, TargetKind, is_at, locate, locate_in_context,
 };
 use crate::error::{Error, Record, Result};
-use crate::files::{self, save_json, version_of};
+use crate::files::{self, Versioned, other_version, parse_versioned, save_json};
 use crate::memory::MemoryId;
 use crate::repo::{PathKind, Repo};
 use crate::report;
 use crate::settings::TeamMemory;
 use crate::standards;
 
-/// The format version this build writes. It reads this one and every older one; a file with
-/// a newer version is refused, not rewritten.
+/// The format version this build writes, and the only one it reads: a file of another
+/// version is refused, not rewritten.
 const VERSION: u32 = 8;
 
 /// Reads the review file and places every note: a line note where its snippet is now, a file
@@ -140,12 +135,12 @@ pub(crate) fn ids(repo: &Repo) -> Result<Vec<String>> {
 ///
 /// As [`current`] for reading the review file.
 pub(crate) fn is_ask(repo: &Repo, id: &str) -> Result<bool> {
-    let wanted = parse_ids(&[id.to_owned()])?;
+    let wanted = parse_id(id)?;
     let review = Review::load(&repo.review_file())?;
     Ok(review
         .notes
         .iter()
-        .any(|note| note.id == wanted[0] && note.intent == Intent::Ask))
+        .any(|note| note.id == wanted && note.intent == Intent::Ask))
 }
 
 /// Checks that note `id` exists, read from the review file as it is, as [`ids`] reads it: no
@@ -156,9 +151,9 @@ pub(crate) fn is_ask(repo: &Repo, id: &str) -> Result<bool> {
 /// As [`current`] for reading the review file; [`Error::BadRequest`] when `id` is not a note
 /// id, and [`Error::NoSuchNote`] when no note has it.
 pub(crate) fn exists(repo: &Repo, id: &str) -> Result<()> {
-    let wanted = parse_ids(&[id.to_owned()])?;
+    let wanted = parse_id(id)?;
     let review = Review::load(&repo.review_file())?;
-    if review.notes.iter().any(|note| note.id == wanted[0]) {
+    if review.notes.iter().any(|note| note.id == wanted) {
         Ok(())
     } else {
         Err(Error::NoSuchNote { id: id.to_owned() })
@@ -172,13 +167,13 @@ pub(crate) fn exists(repo: &Repo, id: &str) -> Result<()> {
 ///
 /// As [`body`].
 pub(crate) fn draft_source(repo: &Repo, id: &str) -> Result<DraftSource> {
-    let wanted = parse_ids(&[id.to_owned()])?;
+    let wanted = parse_id(id)?;
     let mut review = Review::load(&repo.review_file())?;
-    review.relocate_only(repo, &wanted);
+    review.relocate_only(repo, &[wanted]);
     let note = review
         .notes
         .into_iter()
-        .find(|note| note.id == wanted[0])
+        .find(|note| note.id == wanted)
         .ok_or_else(|| Error::NoSuchNote { id: id.to_owned() })?;
     let mut quoted = String::new();
     note.quote(&mut quoted, &mut Vec::new());
@@ -456,8 +451,7 @@ impl CheckedNote {
 /// it, as [`current`] for reading the file, [`Error::WriteRecord`] when the lock or the file
 /// cannot be written, and [`Error::RecordLocked`] when another process holds the lock.
 pub(crate) fn delete(repo: &Repo, id: &str) -> Result<Review> {
-    let wanted = NoteId::parse(id)
-        .ok_or_else(|| Error::BadRequest(format!("note id {id:?}: expected N and a number")))?;
+    let wanted = parse_id(id)?;
     let file = repo.review_file();
     let _lock = lock(&file)?;
     let mut review = Review::load(&file)?;
@@ -554,8 +548,7 @@ fn change_notes(
     id: &str,
     change: impl FnOnce(&mut Vec<Note>, usize),
 ) -> Result<Review> {
-    let wanted = NoteId::parse(id)
-        .ok_or_else(|| Error::BadRequest(format!("note id {id:?}: expected N and a number")))?;
+    let wanted = parse_id(id)?;
     let file = repo.review_file();
     let _lock = lock(&file)?;
     let mut review = current(repo)?;
@@ -733,11 +726,11 @@ pub(crate) fn closed_fences(body: &str) -> std::borrow::Cow<'_, str> {
 /// As [`current`]; [`Error::BadRequest`] when `id` is not a note id, and
 /// [`Error::NoSuchNote`] when no note has it.
 pub(crate) fn body(repo: &Repo, id: &str) -> Result<String> {
-    let wanted = parse_ids(&[id.to_owned()])?;
+    let wanted = parse_id(id)?;
     Review::load(&repo.review_file())?
         .notes
         .into_iter()
-        .find(|note| note.id == wanted[0])
+        .find(|note| note.id == wanted)
         .map(|note| note.body)
         .ok_or_else(|| Error::NoSuchNote { id: id.to_owned() })
 }
@@ -845,6 +838,12 @@ fn quotes_snippet(text: &str, snippet: &str) -> bool {
     })
 }
 
+/// Reads one note id as the page sends it.
+fn parse_id(text: &str) -> Result<NoteId> {
+    NoteId::parse(text)
+        .ok_or_else(|| Error::BadRequest(format!("note id {text:?}: expected N and a number")))
+}
+
 /// Reads note ids as the page sends them: at least one, none twice.
 fn parse_ids(ids: &[String]) -> Result<Vec<NoteId>> {
     if ids.is_empty() {
@@ -853,9 +852,7 @@ fn parse_ids(ids: &[String]) -> Result<Vec<NoteId>> {
     let mut wanted = Vec::with_capacity(ids.len());
     let mut seen = HashSet::with_capacity(ids.len());
     for text in ids {
-        let id = NoteId::parse(text).ok_or_else(|| {
-            Error::BadRequest(format!("note id {text:?}: expected N and a number"))
-        })?;
+        let id = parse_id(text)?;
         if !seen.insert(id) {
             return Err(Error::BadRequest(format!("note {text} is chosen twice")));
         }
@@ -870,9 +867,8 @@ fn parse_ids(ids: &[String]) -> Result<Vec<NoteId>> {
 pub(crate) struct Review {
     version: u32,
     /// The id the next note gets, unless a note's is as high (a hand edit): above every id
-    /// ever given, so a deleted note's id is never given again. Version 7 on; an older file
-    /// reads as the highest id plus one.
-    #[serde(rename = "nextId", default)]
+    /// ever given, so a deleted note's id is never given again.
+    #[serde(rename = "nextId")]
     next_id: u32,
     notes: Vec<Note>,
 }
@@ -881,9 +877,8 @@ pub(crate) struct Review {
 ///
 /// Stored as one flat object: `id`, `path`, `target`, then `lines` and `snippet` for a line
 /// note only, `body`, `anchor`, `state`, `intent`, then `memory` for a note remembered only and
-/// `context` for a line note placed since version 8. A
-/// script reads every note the same way, and a line note keeps the fields it had before
-/// version 4. Read through [`StoredNote`].
+/// `context` for a line note. A script reads every note the same way. Read through
+/// [`StoredNote`].
 #[derive(Deserialize)]
 #[serde(try_from = "StoredNote")]
 struct Note {
@@ -906,11 +901,10 @@ struct Note {
 }
 
 /// What a note asks of an agent (module docs, "Asks").
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Intent {
     /// A change to make: sent with other notes to an agent that works.
-    #[default]
     Change,
     /// A question to answer, by an agent that only reads.
     Ask,
@@ -1010,7 +1004,6 @@ enum NoteState {
 struct StoredNote {
     id: NoteId,
     path: String,
-    #[serde(default)]
     target: TargetKind,
     lines: Option<LineRange>,
     snippet: Option<String>,
@@ -1018,23 +1011,18 @@ struct StoredNote {
     /// Recomputed on every read, so a note written by hand may leave it out.
     #[serde(default)]
     anchor: Anchor,
-    /// Absent in version 1, where every note is open; a note written by hand may leave it
-    /// out too.
-    #[serde(default)]
     state: NoteState,
-    /// Absent before version 5, where every note is a change.
-    #[serde(default)]
     intent: Intent,
-    /// Absent before version 6, and on a note nothing was remembered from.
+    /// Absent on a note nothing was remembered from.
     #[serde(default)]
     memory: Option<MemoryId>,
-    /// Absent before version 8, and on a file or folder note.
+    /// Absent on a file or folder note, and on a line note not placed yet.
     #[serde(default)]
     context: Option<Context>,
 }
 
-/// What the page sends to create a note: `{path, lines, snippet, body}` for lines, as before
-/// version 4, or `{path, target: "file" | "folder", body}`.
+/// What the page sends to create a note: `{path, lines, snippet, body}` for lines, or
+/// `{path, target: "file" | "folder", body}`.
 #[derive(Deserialize)]
 #[serde(try_from = "RawNewNote")]
 pub(crate) struct NewNote {
@@ -1123,37 +1111,21 @@ impl Review {
             problem,
         };
 
-        // Parse directly in the common case; only inspect `version_of` on error so a newer format
-        // still gets the version mismatch diagnostic instead of failing on its first new field.
-        let mut review: Self = match serde_json::from_str(&json) {
-            Ok(review) => review,
-            Err(error) => {
-                if let Ok(version) = version_of(json.as_bytes())
-                    && !(1..=VERSION).contains(&version)
-                {
-                    return Err(invalid(format!(
-                        "version {version}, but this build of Postil reads versions 1 to {VERSION}"
-                    )));
-                }
-                return Err(parse_error(error));
-            }
-        };
-        if !(1..=VERSION).contains(&review.version) {
-            return Err(invalid(format!(
-                "version {}, but this build of Postil reads versions 1 to {VERSION}",
-                review.version
-            )));
-        }
-        // An older file is read as this version, and written as this version next time.
-        review.version = VERSION;
+        // A file of another version is refused, and so never written over: read as empty,
+        // the next note would replace every note in it.
+        let mut review: Self =
+            parse_versioned(json.as_bytes(), VERSION).map_err(|error| match error {
+                Versioned::Other(version) => invalid(other_version(version, VERSION)),
+                Versioned::Parse(source) => parse_error(source),
+            })?;
         let mut seen = HashSet::with_capacity(review.notes.len());
         for note in &review.notes {
             if !seen.insert(note.id) {
                 return Err(invalid(format!("note id {} is used twice", note.id)));
             }
         }
-        // Above every id in the file: an older file has no next id (read as 0), and one
-        // edited by hand may hold a higher note. Saturates: an add past the last id fails.
+        // Above every id in the file: one edited by hand may hold a higher note. Saturates:
+        // an add past the last id fails.
         let highest = review.notes.iter().map(|note| note.id.0).max().unwrap_or(0);
         review.next_id = review.next_id.max(highest.saturating_add(1));
         Ok(review)
@@ -1228,12 +1200,17 @@ impl Review {
             if only.is_some_and(|ids| !ids.contains(&note.id)) {
                 continue;
             }
-            let lines = matches!(note.target, Target::Lines { .. });
-            if lines {
-                *line_notes.entry(note.path.clone()).or_default() += 1;
-                if !read.contains_key(&note.path) {
-                    read.insert(note.path.clone(), repo.read(&note.path).ok());
-                }
+            if !matches!(note.target, Target::Lines { .. }) {
+                continue;
+            }
+            // The path is copied once for each file, not for each of its notes.
+            if let Some(count) = line_notes.get_mut(note.path.as_str()) {
+                *count += 1;
+                continue;
+            }
+            line_notes.insert(note.path.clone(), 1);
+            if !read.contains_key(&note.path) {
+                read.insert(note.path.clone(), repo.read(&note.path).ok());
             }
         }
         // A file with one line note is checked in place without splitting it (the note at its

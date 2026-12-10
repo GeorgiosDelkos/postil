@@ -222,3 +222,29 @@ test("a line of many unclosed labeled links is read in linear time", () => {
   const parsed = parseMermaid(`flowchart TD\nA -- ${label} --> B\n`);
   assert.equal(parsed.edges[0].label, label);
 });
+
+test("a note's long run of blanks and a label of many lines are read and drawn", () => {
+  // The note's line took seconds: its blanks were read again from each of them.
+  const started = performance.now();
+  parseMermaid(`sequenceDiagram\nA->>B: hi\nNote over A${" ".repeat(200_000)}!`);
+  // And when the blanks come before the name, where the pattern's blanks and the names'
+  // could each take them.
+  parseMermaid(`sequenceDiagram\nA->>B: hi\nNote over${" ".repeat(200_000)}A`);
+  const took = performance.now() - started;
+  assert.ok(took < 1000, `${took} ms`);
+  const noted = parseMermaid("sequenceDiagram\nNote over A , B : both\nA->>B: hi");
+  assert.deepEqual(noted.events[0].targets, ["A", "B"]);
+  assert.equal(noted.events[0].text, "both");
+
+  // More lines than a call takes arguments: measuring them once threw a RangeError.
+  const tall = parseMermaid(
+    `flowchart TD\nA["${"x<br>".repeat(200_000)}"] -->|${"y<br>".repeat(200_000)}| B`,
+  );
+  const previous = globalThis.document;
+  globalThis.document = makeFakeDocument();
+  try {
+    assert.ok(renderMermaidSvg(tall, dagre));
+  } finally {
+    globalThis.document = previous;
+  }
+});

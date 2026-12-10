@@ -110,7 +110,8 @@ export function runPanel({
     // Whether a run of the thread that starts at run `root` is under way, a memory draft
     // included, which the Run tab does not list.
     threadLive: store.threadLive,
-    // A memory draft started: its thread is busy from now on.
+    // A memory draft or an analysis run started, which no read of the latest run finds: followed
+    // from now on, its thread busy.
     started: store.started,
     // Opens the dialog of run `id`'s thread, one of its steps, or a review finding.
     openRun: (id) => dialog.open({ kind: "run", id }),
@@ -119,8 +120,7 @@ export function runPanel({
     // Draws the open dialog again when what it shows changed: an analysis read since changes
     // its Change map.
     drawDialog: dialog.draw,
-    // An analysis run, which the map starts and shows: followed, and stopped by its id.
-    track: store.track,
+    // Stops a run by its id: the map's analysis run.
     stopRun: store.stop,
     // Read-only accessors, actions, and render subscription for the full Runs & Reviews views.
     ids: store.ids,

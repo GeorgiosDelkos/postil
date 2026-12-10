@@ -4,7 +4,7 @@
 
 import { contextMenu } from "./context-menu.js";
 import { agentLogoIcon, el, isComposing, radioArrowKeys } from "./dom.js";
-import { agentState } from "./settings.js";
+import { agentState, sameJson } from "./settings.js";
 
 // How long a dialog waits before asking again while the agent scan runs. Arbitrary: short
 // enough that the list appears as soon as the scan ends, long enough not to busy the process.
@@ -346,7 +346,7 @@ export function modelReports({ onChange, onError }) {
     try {
       const reply = await fetchSettingsJson("api/agents/models", { method: "POST", body });
       if (id !== generation) return;
-      const changed = JSON.stringify(reply.models) !== JSON.stringify(models);
+      const changed = !sameJson(reply.models, models);
       models = reply.models;
       const failed = Object.values(models).some((report) => report.status === "failed");
       if (reply.loading) {

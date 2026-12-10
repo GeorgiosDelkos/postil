@@ -285,7 +285,7 @@ pub(crate) fn model_config(options: &[Value]) -> Option<ModelConfig> {
         .and_then(Value::as_str)
         .map(str::to_owned);
     let entries = select.get("options").and_then(Value::as_array);
-    let read = |entry: &Value| serde_json::from_value::<ModelOption>(entry.clone()).ok();
+    let read = |entry: &Value| ModelOption::deserialize(entry).ok();
     let options = entries
         .into_iter()
         .flatten()

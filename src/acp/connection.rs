@@ -27,6 +27,7 @@ use crate::acp::wire::{
 };
 use crate::agents;
 use crate::error::{Error, Result};
+use crate::sync::lock;
 
 /// How much of the agent's standard error is kept, from the end: enough for the last few
 /// lines of a crash or a sign-in hint, which is what an error message shows. Arbitrary.
@@ -456,7 +457,7 @@ impl Agent {
             prompt,
         };
         self.process
-            .send_prompt(&request(id, "session/prompt", &params))
+            .send_prompt(request(id, "session/prompt", &params))
     }
 
     /// Asks the agent to stop the turn, and answers every open request `cancelled` (a
@@ -480,10 +481,9 @@ impl Agent {
         let params = CancelParams {
             session_id: &self.session,
         };
-        self.process
-            .send(&notification("session/cancel", &params))?;
+        self.process.send(notification("session/cancel", &params))?;
         for open in open.values() {
-            self.process.send(&cancelled(open))?;
+            self.process.send(cancelled(open))?;
         }
         Ok(open.into_keys().collect())
     }
@@ -521,7 +521,7 @@ impl Agent {
             outcome: PermissionOutcome::Selected { option_id },
         };
         self.process
-            .send_reply(&response(&id, Outcome::Result(result)))
+            .send_reply(response(&id, Outcome::Result(result)))
     }
 
     /// Answers the question numbered `number` with `reply`: the form's values, or a skip.
@@ -549,7 +549,7 @@ impl Agent {
                 .id
         };
         self.process
-            .send_reply(&response(&id, Outcome::Result(reply)))
+            .send_reply(response(&id, Outcome::Result(reply)))
     }
 }
 
@@ -586,7 +586,10 @@ fn cancelled(open: &Open) -> String {
 struct Process {
     child: Child,
     /// The process group's id while the process is not reaped, for [`Stopper`]; `None` from
-    /// the moment the drop starts reaping it.
+    /// the moment the drop starts reaping it. A poisoned lock is taken as it is, because
+    /// nothing panics while it is held: [`Stopper::stop`] calls `agents::kill_group` under
+    /// it, which ignores every failure and has no panic path, and the drop makes one
+    /// assignment.
     group: Arc<Mutex<Option<u32>>>,
     /// Lines for the writer thread to send. A channel rather than a locked `ChildStdin`, so a
     /// caller on the request thread never blocks on an agent that stopped reading.
@@ -594,7 +597,12 @@ struct Process {
     shared: Arc<Shared>,
 }
 
-/// What the caller's thread and the reader thread share.
+/// What the caller's thread and the reader thread share. A poisoned lock of either mutex is
+/// taken as it is, because nothing panics while one is held: the code under them makes map
+/// operations and assignments, calls nothing outside this file, and each `expect` there
+/// follows the check that makes it hold. A change can set several fields (the reader's end
+/// clears the waiters, the turn and the requests), so the argument is that no panic happens
+/// midway, not that a change is one step.
 #[derive(Default)]
 struct Shared {
     state: Mutex<State>,
@@ -720,17 +728,6 @@ impl State {
     }
 }
 
-/// Locks one of [`Shared`]'s mutexes, or the process group's. Poisoning is ignored because
-/// nothing panics while one is held: the code under [`Shared`]'s locks makes map operations
-/// and assignments, calls nothing outside this file, and each `expect` there follows the check
-/// that makes it hold; under the group's, [`Stopper::stop`] calls `agents::kill_group`, which
-/// ignores every failure and has no panic path. A change can set several fields (the reader's
-/// end clears the waiters, the turn and the requests), so the argument is that no panic
-/// happens midway, not that a change is one step.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 impl Process {
     fn spawn(launch: &Launch<'_>, on_event: impl FnMut(Event) + Send + 'static) -> Result<Self> {
         let mut words = launch.command.split_whitespace();
@@ -830,7 +827,7 @@ impl Process {
         // `exited` takes the stderr lock.
         let registered = self.state().register(sender);
         let id = registered.ok_or_else(|| self.exited())?;
-        self.send_line(&request(id, method, params), Line::Request)?;
+        self.send_line(request(id, method, params), Line::Request)?;
         match receiver.recv_timeout(timeout) {
             Ok(Ok(result)) => read(result.as_deref()).map_err(|error| {
                 Error::AgentProtocol(format!("unreadable reply to {method}: {error}"))
@@ -853,33 +850,28 @@ impl Process {
     }
 
     /// Queues a cancel, or a reply that answers a request `cancelled`, for the writer thread.
-    fn send(&self, line: &str) -> Result<()> {
+    fn send(&self, line: String) -> Result<()> {
         self.send_line(line, Line::Unanswered)
     }
 
     /// Queues a reply to a request the agent waits on for the writer thread.
-    fn send_reply(&self, line: &str) -> Result<()> {
+    fn send_reply(&self, line: String) -> Result<()> {
         self.send_line(line, Line::Reply)
     }
 
     /// Queues a turn's prompt: unlike any other message, it leaves an answer that names no
     /// request attributable to the turn ([`State::last_written`]).
-    fn send_prompt(&self, line: &str) -> Result<()> {
+    fn send_prompt(&self, line: String) -> Result<()> {
         self.send_line(line, Line::Prompt)
     }
 
-    fn send_line(&self, line: &str, kind: Line) -> Result<()> {
+    fn send_line(&self, line: String, kind: Line) -> Result<()> {
         if self.state().gone {
             return Err(self.exited());
         }
-        self.queue(Outgoing {
-            line: line.to_owned(),
-            kind,
-        })
-    }
-
-    fn queue(&self, outgoing: Outgoing) -> Result<()> {
-        self.outbox.send(outgoing).map_err(|_| self.exited())
+        self.outbox
+            .send(Outgoing { line, kind })
+            .map_err(|_| self.exited())
     }
 
     fn exited(&self) -> Error {

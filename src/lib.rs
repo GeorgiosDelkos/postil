@@ -10,6 +10,7 @@ mod agents;
 mod analysis;
 mod anchor;
 mod autopilot;
+mod child;
 mod clone;
 mod definitions;
 mod dialog;
@@ -39,6 +40,7 @@ mod shell;
 mod site;
 mod skills;
 mod standards;
+mod sync;
 #[cfg(test)]
 mod testing;
 mod thread;

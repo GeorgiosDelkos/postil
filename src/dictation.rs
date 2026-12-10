@@ -429,6 +429,7 @@ mod macos {
     };
 
     use super::{Callbacks, Event, Internal, Rollover, StartOptions, State, level, level_strided};
+    use crate::sync::lock;
 
     /// Minimum interval between `Event::Level` updates (~25 Hz).
     const LEVEL_INTERVAL_MS: u64 = 40;
@@ -489,10 +490,7 @@ mod macos {
         fn swap_request(&self, next: Option<Retained<SFSpeechAudioBufferRecognitionRequest>>) {
             // Never skipped, even on a poisoned lock: the `SendRequest` SAFETY argument needs
             // the tap to have lost the old request before the main thread ends its audio.
-            *self
-                .request
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = next.map(SendRequest);
+            *lock(&self.request) = next.map(SendRequest);
         }
     }
 

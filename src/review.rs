@@ -63,7 +63,7 @@ pub(crate) struct Finding {
     /// The change the reviewer proposes.
     pub(crate) fix: Option<String>,
     /// The team memory the reviewer says the change contradicts or repeats: always one the
-    /// stage's [`MemoryBlock`] held. Absent in every log written before version 10.
+    /// stage's [`MemoryBlock`] held.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) memory: Option<String>,
 }

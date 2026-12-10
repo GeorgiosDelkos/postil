@@ -5,7 +5,8 @@
 //! streams.
 //!
 //! The app serves the page on the `postil://` scheme and tells it a run changed by calling
-//! `window.postil.runChanged()` (`shell.rs`). A browser driven by Playwright can do neither,
+//! `window.postil.runChanged()`, and that the Hub did by calling `window.postil.hubChanged()`
+//! (`shell.rs`). A browser driven by Playwright can do neither,
 //! so this bridge stands in for the window:
 //! - `POST /new` opens a new project, a fresh repository holding `src/a.rs`, `src/b.rs` and
 //!   `src/c.rs`, and answers `{"base": "/sN/"}`, `N` counting from 0, so that every test
@@ -34,9 +35,11 @@
 //!   otherwise; the site has finished its first check when the reply comes.
 //! - `/sN/<path>` is that site's [`Site::respond`] for `postil://localhost/<path>`. Every URL
 //!   the page uses is relative, so the page works under the prefix.
-//! - `GET /sN/events` is a stream of server-sent events, one per nudge of the site's
-//!   [`Notify`]; the tests' init script calls `runChanged` on each. The app coalesces nudges
-//!   into at most one pending call, so the page here draws at least as often as in the app.
+//! - `GET /sN/events` is a stream of server-sent events, one per nudge of the site's two
+//!   [`Notify`]s: `run` for a run's change, on which the tests' init script calls
+//!   `runChanged`, and `hub` for the Hub's, on which it calls `hubChanged`. The app coalesces
+//!   nudges into at most one pending call of each, so the page here draws at least as often
+//!   as in the app.
 //!
 //! One thread owns the sites and answers every request, one at a time, as
 //! `spawn_site_worker` does in the app; a thread per connection reads its request.
@@ -44,7 +47,6 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::PoisonError;
 use std::thread;
 
 use super::*;
@@ -206,10 +208,7 @@ fn answer(sites: &mut Vec<Bridged>, mut request: Request<Vec<u8>>, mut stream: T
         // the agent's thread in `Notify`; a timed-out write drops the stream instead.
         if stream.set_write_timeout(Some(WAIT)).is_ok() && stream.write_all(head.as_bytes()).is_ok()
         {
-            let mut listeners = bridged
-                .listeners
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut listeners = lock(&bridged.listeners);
             listeners.push(stream);
         }
         return;
@@ -270,17 +269,21 @@ fn bridged(number: usize, start: Start) -> Bridged {
         repo.write("src/c.rs", "sea\n");
     }
     let listeners = Listeners::default();
-    let notify: Notify = {
+    let nudge = |event: &'static [u8]| -> Notify {
         let listeners = Arc::clone(&listeners);
         Arc::new(move || {
             // A list of streams holds no invariant a panic could break.
-            let mut listeners = listeners.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut listeners = lock(&listeners);
             // A page that closed drops out on its first failed write.
-            listeners.retain_mut(|stream| stream.write_all(b"data: run\n\n").is_ok());
+            listeners.retain_mut(|stream| stream.write_all(event).is_ok());
         })
     };
+    let signals = Signals {
+        run: nudge(b"data: run\n\n"),
+        hub: nudge(b"data: hub\n\n"),
+    };
     let site = match start {
-        Start::FakeAgent { scenario, .. } => agent_site(&repo, &scenario, notify),
+        Start::FakeAgent { scenario, .. } => agent_site(&repo, &scenario, signals),
         // An empty search path, so agents installed on the developer's or runner's PATH
         // cannot change the wizard's first-run defaults.
         Start::FirstRun => Site::new(
@@ -288,7 +291,7 @@ fn bridged(number: usize, start: Start) -> Bridged {
             Some(&repo.home()),
             None,
             no_agents(),
-            notify,
+            signals,
         ),
         Start::FirstRunWithAntigravity => {
             // An empty script: the wizard asks it for its models, and it exits at once, so the
@@ -304,16 +307,16 @@ fn bridged(number: usize, start: Start) -> Bridged {
                 Some(&repo.home()),
                 None,
                 Scanner::new(move || search_path.clone()),
-                notify,
+                signals,
             )
         }
-        Start::OpenCode(scenario) => opencode_site(&repo, &scenario, notify),
-        Start::Memory => memory_site(&repo, notify),
+        Start::OpenCode(scenario) => opencode_site(&repo, &scenario, signals),
+        Start::Memory => memory_site(&repo, signals),
         Start::MemoryServer(scenario) => {
             let dir = repo.root.join(".git/memory-bin");
             let script = super::memory::server_script(&dir, "hippius-mem 0.7.1", "");
             let script = format!("#!/bin/sh\n{script}");
-            agent_site(&repo, &scenario, notify).with_memory(fake_memory(&repo, &script))
+            agent_site(&repo, &scenario, signals).with_memory(fake_memory(&repo, &script))
         }
         Start::FirstRunWithMemory { ready } => {
             let doctor = if ready { "exit 0" } else { "exit 1" };
@@ -323,7 +326,7 @@ fn bridged(number: usize, start: Start) -> Bridged {
                 Some(&repo.home()),
                 None,
                 no_agents(),
-                notify,
+                signals,
             )
             .with_memory(memory);
             // The page's first read then shows the state, so Skip saves from it.
@@ -344,7 +347,7 @@ fn bridged(number: usize, start: Start) -> Bridged {
 
 /// The site of [`Start::OpenCode`] on `repo`, its project open, OpenCode played by the fake
 /// agent in `scenario`.
-fn opencode_site(repo: &TempRepo, scenario: &str, notify: Notify) -> Site {
+fn opencode_site(repo: &TempRepo, scenario: &str, signals: Signals) -> Site {
     repo.commit();
     // OpenCode starts as `opencode acp`; the script drops the `acp` and runs the fake agent.
     let bin = repo.root.join(".git/test-bin");
@@ -364,7 +367,7 @@ fn opencode_site(repo: &TempRepo, scenario: &str, notify: Notify) -> Site {
         Some(&repo.home()),
         None,
         Scanner::new(move || search_path.clone()),
-        notify,
+        signals,
     );
     site.open(Repo::open(&repo.root).unwrap(), LiveRun::Stop)
         .unwrap();
@@ -381,7 +384,7 @@ fn opencode_site(repo: &TempRepo, scenario: &str, notify: Notify) -> Site {
 
 /// The site of [`Start::Memory`] on `repo`: hippius-mem is a script in a folder of its own,
 /// configured once its `quickstart --no-wire` ran.
-fn memory_site(repo: &TempRepo, notify: Notify) -> Site {
+fn memory_site(repo: &TempRepo, signals: Signals) -> Site {
     let configured = repo.root.join(".git/memory-bin/configured");
     let script = format!(
         r#"#!/bin/sh
@@ -396,7 +399,7 @@ esac
 "#,
         configured = configured.display()
     );
-    agent_site(repo, "plain", notify).with_memory(fake_memory(repo, &script))
+    agent_site(repo, "plain", signals).with_memory(fake_memory(repo, &script))
 }
 
 /// A memory whose `hippius-mem` is `script`, alone in a folder of its own in `repo`'s git

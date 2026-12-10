@@ -14,7 +14,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 #[cfg(test)]
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -24,6 +24,8 @@ use serde_json::Value;
 
 use crate::acp::METHOD_NOT_FOUND;
 use crate::agents;
+use crate::child::{self, Keep};
+use crate::sync::lock;
 use crate::usage::now_secs;
 
 mod claude;
@@ -499,10 +501,6 @@ fn store(state: &Mutex<PollerState>, name: &str, probe: u64, report: QuotaReport
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// Dispatches a live quota probe for a built-in agent name.
 fn probe_agent(name: &str, search_path: &OsStr) -> QuotaReport {
     match name {
@@ -557,9 +555,7 @@ fn probe_codex(search_path: &OsStr) -> QuotaReport {
     let result = query_stdio_server(&mut child, "codex app-server", requests, |_, stdout| {
         collect_codex_replies(stdout)
     });
-    agents::kill_group(child.id());
-    drop(child.kill());
-    drop(child.wait());
+    drop(child::end(&mut child));
 
     match result {
         Ok((account, limits)) => parse_codex_quota(account.as_ref(), limits.as_ref()),
@@ -878,8 +874,7 @@ fn probe_antigravity(search_path: &OsStr) -> QuotaReport {
                 "12s",
             ])
             .current_dir(&cwd)
-            .env("PATH", search_path)
-            .stdin(Stdio::null()),
+            .env("PATH", search_path),
         None,
         PROBE_TIMEOUT,
     ) {
@@ -1124,9 +1119,7 @@ fn probe_grok(search_path: &OsStr) -> QuotaReport {
         initialize,
         collect_grok_reply,
     );
-    agents::kill_group(child.id());
-    drop(child.kill());
-    drop(child.wait());
+    drop(child::end(&mut child));
 
     let has_api_key = std::env::var_os("XAI_API_KEY").is_some_and(|val| !val.is_empty());
     match result {
@@ -1342,21 +1335,19 @@ fn curl_json(
         .as_secs()
         .to_string();
     let output = run_timed(
-        Command::new("/usr/bin/curl")
-            .args([
-                // curl honours `--disable` only as its first argument. It skips the user's
-                // `~/.curlrc`, which could log the Authorization header to a file
-                // (`--trace-ascii`) or change the reply's shape (`--include`).
-                "--disable",
-                "--silent",
-                "--max-time",
-                &curl_max_time,
-                "--write-out",
-                &format!("{STATUS_MARK}%{{http_code}}"),
-                "--config",
-                "-",
-            ])
-            .stdin(Stdio::piped()),
+        Command::new("/usr/bin/curl").args([
+            // curl honours `--disable` only as its first argument. It skips the user's
+            // `~/.curlrc`, which could log the Authorization header to a file
+            // (`--trace-ascii`) or change the reply's shape (`--include`).
+            "--disable",
+            "--silent",
+            "--max-time",
+            &curl_max_time,
+            "--write-out",
+            &format!("{STATUS_MARK}%{{http_code}}"),
+            "--config",
+            "-",
+        ]),
         Some(config.as_bytes()),
         PROBE_TIMEOUT,
     )?;
@@ -1408,14 +1399,14 @@ fn curl_quote(value: &str) -> String {
 }
 
 /// Maximum bytes read from a quota probe child's stdout so a runaway probe cannot exhaust memory.
-const MAX_PROBE_STDOUT_BYTES: u64 = 256 * 1024;
+const MAX_PROBE_STDOUT_BYTES: usize = 256 * 1024;
 
 /// Maximum bytes kept of what `security` prints to stderr: why it failed, in a line or two.
-const MAX_KEPT_STDERR_BYTES: u64 = 16 * 1024;
+const MAX_KEPT_STDERR_BYTES: usize = 16 * 1024;
 
 /// Runs `cmd` in its own process group with optional stdin bytes and a hard `timeout`,
-/// killing the entire process group if the timeout elapses. The error says which step
-/// failed: starting the program, writing its stdin, or waiting for it. Its stderr is
+/// killing the entire process group if the timeout elapses ([`child::run`]). The error says
+/// which step failed: starting the program, or waiting for it. Its stderr is
 /// discarded: curl's can echo request details ([`run_timed_keeping_stderr`] keeps it).
 fn run_timed(
     cmd: &mut Command,
@@ -1442,122 +1433,25 @@ fn run_timed_as(
     timeout: Duration,
     keep_stderr: bool,
 ) -> Result<Output, String> {
-    use std::io::Read;
     let program = cmd.get_program().to_string_lossy().into_owned();
-    let mut child = cmd
-        .process_group(0)
-        .stdout(Stdio::piped())
-        .stderr(if keep_stderr {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .spawn()
-        .map_err(|error| format!("cannot start {program}: {error}"))?;
-    let pid = child.id();
-    if let (Some(bytes), Some(mut stdin)) = (stdin_bytes, child.stdin.take())
-        && let Err(error) = stdin.write_all(bytes)
-    {
-        agents::kill_group(pid);
-        drop(child.wait());
-        return Err(format!("cannot write to {program}: {error}"));
+    // A helper the probe left in its group is killed once the output ended.
+    let limits = child::Limits {
+        timeout,
+        stdout: Keep::Head(MAX_PROBE_STDOUT_BYTES),
+        stderr: keep_stderr.then_some(Keep::Head(MAX_KEPT_STDERR_BYTES)),
+        end_group: true,
+    };
+    match child::run(cmd, stdin_bytes, &limits, None) {
+        child::Outcome::NotStarted(error) => Err(format!("cannot start {program}: {error}")),
+        child::Outcome::TimedOut => Err(format!("{program} timed out after {timeout:?}")),
+        child::Outcome::Exited(exit) => Ok(Output {
+            status: exit
+                .status
+                .ok_or_else(|| format!("cannot wait for {program}"))?,
+            stdout: exit.stdout,
+            stderr: exit.stderr,
+        }),
     }
-    let (stdout_tx, stdout_rx) = mpsc::sync_channel(1);
-    let stdout_pipe = child.stdout.take();
-    let stdout_reader = std::thread::Builder::new()
-        .name("quota-stdout".to_owned())
-        .spawn(move || {
-            let mut stdout = Vec::new();
-            let result: std::io::Result<()> = stdout_pipe.map_or(Ok(()), |mut out| {
-                (&mut out)
-                    .take(MAX_PROBE_STDOUT_BYTES)
-                    .read_to_end(&mut stdout)?;
-                // Drain past the cap so a verbose probe exits cleanly instead of hitting SIGPIPE.
-                drop(std::io::copy(&mut out, &mut std::io::sink()));
-                Ok(())
-            });
-            drop(stdout_tx.send(result.map(|()| stdout)));
-        });
-    let stderr_pipe = child.stderr.take();
-    let (stderr_tx, stderr_rx) = mpsc::sync_channel(1);
-    let stderr_reader = match stdout_reader {
-        Ok(stdout_handle) => {
-            // Read beside stdout so neither pipe fills while the other is read; bytes past the
-            // cap are drained and dropped.
-            let stderr_handle = if let Some(mut err) = stderr_pipe {
-                Some(std::thread::spawn(move || {
-                    let mut kept = Vec::new();
-                    drop(
-                        (&mut err)
-                            .take(MAX_KEPT_STDERR_BYTES)
-                            .read_to_end(&mut kept),
-                    );
-                    drop(std::io::copy(&mut err, &mut std::io::sink()));
-                    drop(stderr_tx.send(kept));
-                }))
-            } else {
-                drop(stderr_tx.send(Vec::new()));
-                None
-            };
-            Ok((stdout_handle, stderr_handle))
-        }
-        Err(error) => Err(error),
-    };
-    let (stdout_handle, stderr_handle) = match stderr_reader {
-        Ok(handles) => handles,
-        Err(error) => {
-            agents::kill_group(pid);
-            drop(child.kill());
-            drop(child.wait());
-            return Err(format!(
-                "cannot start a thread to wait for {program}: {error}"
-            ));
-        }
-    };
-    let deadline = Instant::now() + timeout;
-    let Ok(stdout_result) = stdout_rx.recv_timeout(timeout) else {
-        kill_and_reap(&mut child, pid);
-        return Err(format!("{program} timed out after {timeout:?}"));
-    };
-    // Give stderr a brief grace window after stdout EOF so a normal probe finishes flushing
-    // stderr and closing its descriptors before we clean up stray process-group helpers,
-    // without turning a helper holding only stderr into a false timeout.
-    let stderr_grace = Duration::from_millis(50);
-    let stderr_wait = stderr_grace.min(deadline.saturating_duration_since(Instant::now()));
-    let stderr_early = stderr_rx.recv_timeout(stderr_wait).ok();
-    // Kill any stray helper still in the child's process group before reaping `child` (so
-    // `pid` cannot be reused yet).
-    agents::kill_group(pid);
-    let status_result = child.wait();
-    let (stderr, stderr_finished) = match stderr_early {
-        Some(bytes) => (bytes, true),
-        None => match stderr_rx.recv_timeout(stderr_grace) {
-            Ok(bytes) => (bytes, true),
-            Err(_) => (Vec::new(), false),
-        },
-    };
-    drop(stdout_handle.join());
-    // Join `stderr_handle` only when its channel already delivered; if a grandchild escaped
-    // the process group (e.g. via `setsid`) and kept stderr open, detach it instead of hanging.
-    if stderr_finished && let Some(handle) = stderr_handle {
-        drop(handle.join());
-    }
-    let stdout = stdout_result.map_err(|error| format!("cannot read from {program}: {error}"))?;
-    let status = status_result.map_err(|error| format!("cannot wait for {program}: {error}"))?;
-    Ok(Output {
-        status,
-        stdout,
-        stderr,
-    })
-}
-
-/// Kills the child's process group before reaping `child` (preventing PID reuse). Pipe reader
-/// threads are intentionally detached rather than joined so a grandchild that escaped the
-/// process group (e.g. via `setsid`) and inherited stdout/stderr cannot hang the timeout path.
-fn kill_and_reap(child: &mut std::process::Child, pid: u32) {
-    agents::kill_group(pid);
-    drop(child.kill());
-    drop(child.wait());
 }
 
 /// Most characters of provider-written text a quota message keeps. Arbitrary: about two
@@ -2386,6 +2280,26 @@ mod tests {
                 started.elapsed()
             );
         }
+    }
+
+    #[test]
+    fn a_pipe_held_open_after_a_probe_exits_does_not_turn_its_answer_into_a_timeout() {
+        // A helper left with the probe's standard output: the pipe does not end when the
+        // probe exits, as when another process inherited it.
+        let started = Instant::now();
+        let output = run_timed(
+            Command::new("/bin/sh").args(["-c", "/bin/sleep 20 & echo said; exit 3"]),
+            None,
+            Duration::from_secs(10),
+        )
+        .expect("answered after the grace, not the timeout");
+        assert_eq!(output.stdout, b"said\n");
+        assert_eq!(output.status.code(), Some(3));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

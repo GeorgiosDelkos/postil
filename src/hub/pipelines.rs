@@ -1,15 +1,17 @@
 //! The lane pipeline working on each Hub item, summed up for the page.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
-use crate::hub::{HubItem, canonical_or_raw};
+use crate::hub::HubItem;
 use crate::lane::{Lane, WorkKind};
 use crate::repo::{FileStamp, Repo};
 use crate::run::pipeline::{self, PipelineRun, PipelineStatus, StageStatus};
+use crate::sync::lock;
 
 /// Compact per-stage snapshot surfaced in the Hub for an active or recent pipeline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +56,10 @@ pub(crate) struct HubPipelineSummary {
     pub(crate) writable_pr: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) thread_state: Option<crate::thread::State>,
+    /// Another live Postil process runs it: nothing in this one hears of its changes, so the
+    /// page reads the Hub again on a timer while it shows one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) runs_elsewhere: bool,
 }
 
 /// Lightweight projection of a [`PipelineRun`] containing only the metadata needed by Hub
@@ -69,6 +75,7 @@ pub(crate) struct PipelineBrief {
     created_at: u64,
     pr_review_submitted: bool,
     writable_pr: bool,
+    runs_elsewhere: bool,
 }
 
 impl PipelineBrief {
@@ -99,6 +106,9 @@ impl PipelineBrief {
             created_at: p.created_at,
             pr_review_submitted: p.pr_review_submitted.is_some(),
             writable_pr: p.writable_pr,
+            // One whose owner died reads as stopped by now (`pipeline::read_pipelines_summary`).
+            runs_elsewhere: p.status == PipelineStatus::Running
+                && p.owner_pid.is_some_and(|pid| pid != std::process::id()),
         }
     }
 }
@@ -133,7 +143,8 @@ struct CachedDiskPipelines {
     stamp: FileStamp,
     has_running: bool,
     used: u64,
-    best: Arc<HashMap<(WorkKind, u64), PipelineBrief>>,
+    /// The pipeline the Hub shows for each issue or pull request.
+    best: Arc<BestBriefsMap>,
 }
 
 struct CachedDiskThreads {
@@ -158,14 +169,35 @@ fn disk_threads_cache() -> &'static Mutex<HashMap<PathBuf, CachedDiskThreads>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn cached_disk_pipelines(file: &Path) -> Arc<HashMap<(WorkKind, u64), PipelineBrief>> {
+/// Keeps `entry` for `file` in `cache`, which holds 64 files at most: a file past that takes
+/// the place of the one whose entry was `used` longest ago.
+fn insert_bounded<V>(
+    cache: &mut HashMap<PathBuf, V>,
+    file: PathBuf,
+    entry: V,
+    used: impl Fn(&V) -> u64,
+) {
+    if cache.len() >= 64
+        && !cache.contains_key(&file)
+        && let Some(oldest) = cache
+            .iter()
+            .min_by_key(|(_, kept)| used(kept))
+            .map(|(path, _)| path.clone())
+    {
+        cache.remove(&oldest);
+    }
+    cache.insert(file, entry);
+}
+
+/// The pipeline the Hub shows for each issue or pull request, of those in `file`, a
+/// `pipelines.json`, read again only when the file changed: the Hub is asked for often, and
+/// for every monitored repository.
+fn cached_disk_pipelines(file: &Path) -> Arc<BestBriefsMap> {
     let Some(stamp) = FileStamp::at(file) else {
-        return Arc::new(HashMap::new());
+        return Arc::default();
     };
     {
-        let mut cache = disk_pipelines_cache()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut cache = lock(disk_pipelines_cache());
         // Only reuse cached entries without `Running` status: a `Running` entry's effective
         // status can flip to `Failed` when its owner PID exits without modifying `pipelines.json`.
         if let Some(hit) = cache.get_mut(file)
@@ -179,19 +211,8 @@ fn cached_disk_pipelines(file: &Path) -> Arc<HashMap<(WorkKind, u64), PipelineBr
     let disk = pipeline::read_pipelines_summary(file);
     let has_running = disk.iter().any(|p| p.status == PipelineStatus::Running);
     let best = Arc::new(index_best_pipeline_briefs(disk.iter()));
-    let mut cache = disk_pipelines_cache()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if cache.len() >= 64
-        && !cache.contains_key(file)
-        && let Some(oldest) = cache
-            .iter()
-            .min_by_key(|(_, entry)| entry.used)
-            .map(|(path, _)| path.clone())
-    {
-        cache.remove(&oldest);
-    }
-    cache.insert(
+    insert_bounded(
+        &mut lock(disk_pipelines_cache()),
         file.to_path_buf(),
         CachedDiskPipelines {
             stamp,
@@ -199,6 +220,7 @@ fn cached_disk_pipelines(file: &Path) -> Arc<HashMap<(WorkKind, u64), PipelineBr
             used: next_cache_tick(),
             best: Arc::clone(&best),
         },
+        |entry| entry.used,
     );
     best
 }
@@ -209,9 +231,7 @@ fn cached_disk_threads(repo: &Repo) -> Arc<HashMap<String, ThreadBrief>> {
         return Arc::new(HashMap::new());
     };
     {
-        let mut cache = disk_threads_cache()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut cache = lock(disk_threads_cache());
         if let Some(hit) = cache.get_mut(&file)
             && hit.stamp == stamp
         {
@@ -242,25 +262,15 @@ fn cached_disk_threads(repo: &Repo) -> Arc<HashMap<String, ThreadBrief>> {
         })
         .collect();
     let by_id = Arc::new(by_id);
-    let mut cache = disk_threads_cache()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if cache.len() >= 64
-        && !cache.contains_key(&file)
-        && let Some(oldest) = cache
-            .iter()
-            .min_by_key(|(_, entry)| entry.used)
-            .map(|(path, _)| path.clone())
-    {
-        cache.remove(&oldest);
-    }
-    cache.insert(
+    insert_bounded(
+        &mut lock(disk_threads_cache()),
         file,
         CachedDiskThreads {
             stamp,
             used: next_cache_tick(),
             by_id: Arc::clone(&by_id),
         },
+        |entry| entry.used,
     );
     by_id
 }
@@ -277,7 +287,7 @@ pub(crate) fn attach_pipelines(
     let mut live_by_repo = HashMap::new();
     if let Some(root) = open_repo_root {
         live_by_repo.insert(
-            canonical_or_raw(root),
+            crate::hub::canonical_or_raw(root),
             index_best_pipeline_briefs(open_pipelines.iter()),
         );
     }
@@ -286,53 +296,79 @@ pub(crate) fn attach_pipelines(
     });
 }
 
-/// As [`attach_pipelines`], resolving repository handles through `resolve_repo` and using live
-/// in-memory pipeline briefs for every repo present in `live_by_repo` (open repo + pooled
-/// background runners) before falling back to `FileStamp`-cached `pipelines.json` summaries.
 type BestBriefsMap = HashMap<(WorkKind, u64), PipelineBrief>;
 
+/// Where the pipelines of one repository's items are read from.
+struct Sources<'a> {
+    /// The repository, once it was asked for: `None` inside when it does not open.
+    repo: OnceCell<Option<Arc<Repo>>>,
+    /// The runner's own pipelines, when one is open on the repository.
+    live: Option<&'a BestBriefsMap>,
+    /// Else what its `pipelines.json` holds.
+    disk: Arc<BestBriefsMap>,
+    /// Its threads by id, read for the first item that has a pipeline.
+    threads: OnceCell<Arc<HashMap<String, ThreadBrief>>>,
+}
+
+impl<'a> Sources<'a> {
+    /// The sources for the items whose `repo_path` is `path`. `live_by_repo` is keyed by
+    /// [`Repo::root`], which is canonical (git prints it with every link resolved), and so is
+    /// the path the Hub lists a repository by (`HubManager::add_repo`): no path is resolved
+    /// again here. A path written another way (a `hub.json` edited by hand) finds its runner
+    /// by the root of the repository it opens.
+    fn of(
+        path: &str,
+        live_by_repo: &'a HashMap<String, BestBriefsMap>,
+        resolve_repo: impl Fn(&str) -> Option<Arc<Repo>>,
+    ) -> Self {
+        let repo = OnceCell::new();
+        let mut live = live_by_repo.get(path);
+        let mut disk = Arc::default();
+        if live.is_none()
+            && let Some(opened) = repo.get_or_init(|| resolve_repo(path))
+        {
+            live = live_by_repo.get(&*opened.root().to_string_lossy());
+            if live.is_none() {
+                disk = cached_disk_pipelines(&opened.pipelines_file());
+            }
+        }
+        Self {
+            repo,
+            live,
+            disk,
+            threads: OnceCell::new(),
+        }
+    }
+
+    /// The pipeline shown for the item `key` names, if it has one.
+    fn best(&self, key: (WorkKind, u64)) -> Option<&PipelineBrief> {
+        self.live.unwrap_or(&self.disk).get(&key)
+    }
+}
+
+/// As [`attach_pipelines`], resolving repository handles through `resolve_repo` and using live
+/// in-memory pipeline briefs for every repo present in `live_by_repo` (open repo + pooled
+/// background runners), keyed by [`Repo::root`], before falling back to `FileStamp`-cached
+/// `pipelines.json` summaries.
 pub(crate) fn attach_pipelines_with_repos(
     items: &mut [HubItem],
     live_by_repo: &HashMap<String, BestBriefsMap>,
     resolve_repo: impl Fn(&str) -> Option<Arc<Repo>>,
 ) {
-    let mut canonical_cache: HashMap<String, String> = HashMap::new();
-    let mut repo_cache: HashMap<String, Option<Arc<Repo>>> = HashMap::new();
-    let mut disk_best_cache: HashMap<String, Arc<BestBriefsMap>> = HashMap::new();
-    let mut threads_cache: HashMap<String, Arc<HashMap<String, ThreadBrief>>> = HashMap::new();
+    let mut by_path: HashMap<String, Sources<'_>> = HashMap::new();
     for item in items.iter_mut() {
-        let item_canonical = canonical_cache
+        let sources: &Sources<'_> = by_path
             .entry(item.repo_path.clone())
-            .or_insert_with(|| canonical_or_raw(&item.repo_path));
-        let best = if let Some(live) = live_by_repo.get(item_canonical) {
-            live.get(&(item.kind, item.number))
-        } else {
-            let disk_best = disk_best_cache
-                .entry(item_canonical.clone())
-                .or_insert_with(|| {
-                    let repo = repo_cache
-                        .entry(item_canonical.clone())
-                        .or_insert_with(|| resolve_repo(&item.repo_path));
-                    repo.as_deref().map_or_else(
-                        || Arc::new(HashMap::new()),
-                        |r| cached_disk_pipelines(&r.postil_dir().join("pipelines.json")),
-                    )
-                });
-            disk_best.get(&(item.kind, item.number))
-        };
-        let Some(best) = best else {
+            .or_insert_with(|| Sources::of(&item.repo_path, live_by_repo, &resolve_repo));
+        let Some(best) = sources.best((item.kind, item.number)) else {
             item.pipeline = None;
             continue;
         };
-        let threads = threads_cache
-            .entry(item_canonical.clone())
-            .or_insert_with(|| {
-                let repo = repo_cache
-                    .entry(item_canonical.clone())
-                    .or_insert_with(|| resolve_repo(&item.repo_path));
-                repo.as_deref()
-                    .map_or_else(|| Arc::new(HashMap::new()), cached_disk_threads)
-            });
+        let threads = sources.threads.get_or_init(|| {
+            let repo = sources.repo.get_or_init(|| resolve_repo(&item.repo_path));
+            repo.as_deref()
+                .map_or_else(Arc::default, cached_disk_threads)
+        });
         item.pipeline = Some(summarize_pipeline(best, threads));
     }
 }
@@ -358,6 +394,7 @@ fn summarize_pipeline(
         pr_review_submitted: best.pr_review_submitted,
         writable_pr: best.writable_pr,
         thread_state: thread.map(|t| t.state.clone()),
+        runs_elsewhere: best.runs_elsewhere,
     }
 }
 
@@ -367,62 +404,64 @@ mod tests {
     use crate::hub::evaluate_issue;
     use crate::hub::tests::sample_issue;
 
-    #[test]
-    fn attach_pipelines_prefers_active_pipeline_and_resolves_current_stage_run_id() {
+    /// A custom lane's pipeline for issue #80, its one stage run by `run_id`.
+    fn pipe(id: &str, status: PipelineStatus, created_at: u64, run_id: &str) -> PipelineRun {
         use crate::lane::StageKind;
         use crate::run::pipeline::PipelineStageRecord;
         use crate::settings::CapabilityTier;
 
-        let make_pipe =
-            |id: &str, status: PipelineStatus, created_at: u64, run_id: &str| PipelineRun {
-                id: id.to_owned(),
-                lane: Lane::Custom,
-                kind: WorkKind::Issue,
-                number: 80,
-                title: "kill_group(0)".to_owned(),
-                body: String::new(),
-                url: String::new(),
-                labels: Vec::new(),
-                base_branch: None,
-                head_branch: None,
-                head_oid: None,
-                pr_diff: None,
-                human_gate: false,
-                use_memory: false,
-                status,
-                current_stage: 0,
-                stages: vec![PipelineStageRecord {
-                    index: 0,
-                    kind: StageKind::Implement,
-                    label: "Implementer".to_owned(),
-                    tier: CapabilityTier::Standard,
-                    agent: "Antigravity".to_owned(),
-                    model: Some("Gemini 4 Neon".to_owned()),
-                    command: String::new(),
-                    read_only: false,
-                    diverse: false,
-                    run_id: Some(run_id.to_owned()),
-                    status: StageStatus::Running,
-                    error: None,
-                }],
-                plan: None,
-                plan_reply: None,
-                plan_judge: None,
-                accepted_proposals: Vec::new(),
-                extra_instructions: None,
-                ci_context: None,
-                revision_feedback: None,
-                findings: Vec::new(),
-                memories: Vec::new(),
-                implement_run_id: None,
-                history_run_ids: Vec::new(),
-                pr_review_submitted: None,
-                writable_pr: false,
-                owner_pid: Some(std::process::id()),
-                created_at,
-                seen: None,
-            };
+        PipelineRun {
+            id: id.to_owned(),
+            lane: Lane::Custom,
+            kind: WorkKind::Issue,
+            number: 80,
+            title: "kill_group(0)".to_owned(),
+            body: String::new(),
+            url: String::new(),
+            labels: Vec::new(),
+            base_branch: None,
+            head_branch: None,
+            head_oid: None,
+            pr_diff: None,
+            human_gate: false,
+            use_memory: false,
+            status,
+            current_stage: 0,
+            stages: vec![PipelineStageRecord {
+                index: 0,
+                kind: StageKind::Implement,
+                label: "Implementer".to_owned(),
+                tier: CapabilityTier::Standard,
+                agent: "Antigravity".to_owned(),
+                model: Some("Gemini 4 Neon".to_owned()),
+                command: String::new(),
+                read_only: false,
+                diverse: false,
+                run_id: Some(run_id.to_owned()),
+                status: StageStatus::Running,
+                error: None,
+            }],
+            plan: None,
+            plan_reply: None,
+            plan_judge: None,
+            accepted_proposals: Vec::new(),
+            extra_instructions: None,
+            ci_context: None,
+            revision_feedback: None,
+            findings: Vec::new(),
+            memories: Vec::new(),
+            implement_run_id: None,
+            history_run_ids: Vec::new(),
+            pr_review_submitted: None,
+            writable_pr: false,
+            owner_pid: Some(std::process::id()),
+            created_at,
+            seen: None,
+        }
+    }
 
+    #[test]
+    fn attach_pipelines_prefers_active_pipeline_and_resolves_current_stage_run_id() {
         let mut items = vec![evaluate_issue(
             "/tmp/r",
             "postil",
@@ -431,8 +470,8 @@ mod tests {
             &[],
         )];
         let pipelines = vec![
-            make_pipe("R5", PipelineStatus::Completed, 200, "R5"),
-            make_pipe("R6", PipelineStatus::Running, 100, "R6"),
+            pipe("R5", PipelineStatus::Completed, 200, "R5"),
+            pipe("R6", PipelineStatus::Running, 100, "R6"),
         ];
         attach_pipelines(&mut items, Some("/tmp/r"), &pipelines);
         let attached = items[0]
@@ -442,6 +481,25 @@ mod tests {
         assert_eq!(attached.id, "R6");
         assert_eq!(attached.status, PipelineStatus::Running);
         assert_eq!(attached.active_run_id.as_deref(), Some("R6"));
+    }
+
+    /// Only a pipeline another process runs is marked for the page to read again on a timer:
+    /// this process tells of its own, and one that ended changes no more.
+    #[test]
+    fn only_a_pipeline_another_process_runs_is_marked_as_running_elsewhere() {
+        let elsewhere = |status, owner| {
+            let mut run = pipe("R6", status, 100, "R6");
+            run.owner_pid = owner;
+            PipelineBrief::from_run(&run).runs_elsewhere
+        };
+        // Pid 1 is never a test's.
+        assert!(elsewhere(PipelineStatus::Running, Some(1)));
+        assert!(!elsewhere(PipelineStatus::Completed, Some(1)));
+        assert!(!elsewhere(
+            PipelineStatus::Running,
+            Some(std::process::id())
+        ));
+        assert!(!elsewhere(PipelineStatus::Running, None));
     }
 
     #[test]

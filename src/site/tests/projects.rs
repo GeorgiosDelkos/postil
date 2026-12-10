@@ -364,11 +364,7 @@ fn a_full_background_pool_closes_an_idle_project_but_keeps_one_with_a_gate_waiti
         .iter()
         .map(|repo| site.runner_for_repo(&repo.root).unwrap())
         .collect();
-    let pool = || {
-        site.background_projects
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    };
+    let pool = || lock(&site.background_projects);
     // Idle, every one: one goes.
     assert_eq!(pool().len(), BACKGROUND_POOL);
     let evicted = evict_idle_when_full(&mut pool()).expect("an idle project goes");
@@ -440,20 +436,37 @@ fn switching_away_from_a_project_with_a_gate_waiting_keeps_it_in_the_background(
         assert!(Instant::now() < deadline, "the plan never reached its gate");
         std::thread::sleep(Duration::from_millis(20));
     }
+    // What the window read of the project is cached for it: a file, and the notes.
+    get_json(&site, "postil://localhost/api/file?path=a.txt");
+    get_json(&site, "postil://localhost/api/notes");
+    let caches = site
+        .open_project(|project| {
+            (
+                Arc::clone(&project.file_cache),
+                Arc::clone(&project.notes_cache),
+            )
+        })
+        .unwrap();
+    let cached = || {
+        let files = lock(&caches.0);
+        let notes = lock(&caches.1);
+        (files.entries.len(), files.total_bytes > 0, notes.is_some())
+    };
+    assert_eq!(cached(), (1, true, true));
 
     let other = TempRepo::new("switch-gate-other");
     other.write("a.txt", "a\n");
     other.commit();
     site.open(Repo::open(&other.root).unwrap(), LiveRun::Refuse)
         .unwrap();
-    let kept = site
-        .background_projects
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    let kept = lock(&site.background_projects)
         .get(&fs::canonicalize(&open.root).unwrap())
         .map(|project| Arc::clone(&project.runner));
     let kept = kept.expect("the project with a gate waiting is kept");
     assert!(kept.has_active_pipeline());
+    // No window shows the project now, so it holds no reply for one: up to 32 MB a project
+    // of highlighted files would otherwise stay for as long as it is kept.
+    assert_eq!(cached(), (0, false, false));
     site.shutdown();
 }
 
@@ -532,10 +545,7 @@ fn a_full_background_pool_closes_the_project_used_longest_ago() {
         site.runner_for_repo(&repo.root).unwrap();
     }
     site.runner_for_repo(&repos[BACKGROUND_POOL].root).unwrap();
-    let pool = site
-        .background_projects
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let pool = lock(&site.background_projects);
     assert_eq!(pool.len(), BACKGROUND_POOL);
     let held = |repo: &TempRepo| pool.contains_key(&fs::canonicalize(&repo.root).unwrap());
     assert!(!held(&repos[1]), "the project used longest ago is closed");

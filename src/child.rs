@@ -1,0 +1,418 @@
+//! Running a program to its end: `gh`, a quota probe, a `hippius-mem` command.
+//!
+//! [`run`] starts the program in a process group of its own, feeds its standard input, reads
+//! its output on threads of their own within a cap, and holds it to a time limit, after which
+//! the whole group is killed. What the output means, and what an error says, is each
+//! caller's. [`end`] is the one way a child and what it started are killed and reaped.
+
+use std::collections::HashSet;
+use std::io::{self, Read, Write as _};
+use std::os::unix::process::CommandExt as _;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use crate::agents;
+use crate::sync::lock;
+
+/// How long a pipe of the program's is still read once the program has exited. All it wrote
+/// is in the pipe by then, so its reader ends at once, unless another process holds the
+/// pipe's other end: one the program started and left running, or one Postil started on
+/// another thread between making the pipe and marking it close-on-exec (macOS has no
+/// `pipe2`). Waiting out the time limit for that process would turn a call that succeeded
+/// into one that timed out.
+const PIPE_GRACE: Duration = Duration::from_secs(1);
+
+/// How often [`Running::finish`] looks whether the program has exited while its pipes are
+/// still open.
+const EXIT_POLL: Duration = Duration::from_millis(50);
+
+/// How much of a stream is kept. The rest is read and dropped, so the program is never stuck
+/// writing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Keep {
+    /// Its first bytes, at most this many.
+    Head(usize),
+    /// Its last bytes, at most this many: a log, whose errors are at its end.
+    Tail(usize),
+}
+
+/// The bounds of one [`run`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Limits {
+    /// How long the program has to close its output and exit.
+    pub(crate) timeout: Duration,
+    /// What is kept of its standard output.
+    pub(crate) stdout: Keep,
+    /// What is kept of its standard error; `None` gives it none to write to, so a helper left
+    /// holding it is never waited for.
+    pub(crate) stderr: Option<Keep>,
+    /// Whether what the program left running in its group is killed once its output ended.
+    /// Killed before the program is reaped, so its pid, and with it the group id, cannot have
+    /// been reused; a program that exited is a zombie by then, which the kill does not change,
+    /// so its exit status is kept. A program seen to have exited while a pipe was still held
+    /// ([`PIPE_GRACE`]) is reaped by the look, and its group is then left alone. Without this,
+    /// a program that closed its output has the rest of the time limit to exit.
+    pub(crate) end_group: bool,
+}
+
+/// How a [`run`] ended.
+#[derive(Debug)]
+pub(crate) enum Outcome {
+    /// The program, or a thread to talk to it, could not be started.
+    NotStarted(io::Error),
+    /// It did not close its output and exit within the limit, and was killed with its group.
+    TimedOut,
+    /// It exited.
+    Exited(Exit),
+}
+
+/// What a program that exited left.
+#[derive(Debug)]
+pub(crate) struct Exit {
+    /// How it exited; `None` when it could not be waited for.
+    pub(crate) status: Option<ExitStatus>,
+    /// What was kept of its standard output.
+    pub(crate) stdout: Vec<u8>,
+    /// What was kept of its standard error.
+    pub(crate) stderr: Vec<u8>,
+    /// Whether its standard output was longer than what was kept.
+    pub(crate) cut: bool,
+}
+
+/// The process groups of the programs one owner has under way, and whether the owner closed,
+/// after which a program is ended as soon as it starts. Without it a program running as its
+/// window closes would outlive it: its group is its own, so the app's end does not reach it.
+#[derive(Debug, Default)]
+pub(crate) struct Groups {
+    /// The groups of the programs started and not yet reaped.
+    running: HashSet<u32>,
+    /// Whether [`Groups::close`] was called.
+    closed: bool,
+}
+
+impl Groups {
+    /// Kills every program under way, and each one started from now on. Called with the lock
+    /// held, under which a program leaves the set before it is reaped ([`Running`]), so each
+    /// id here is a child not yet reaped and not reused.
+    pub(crate) fn close(&mut self) {
+        self.closed = true;
+        for group in std::mem::take(&mut self.running) {
+            agents::kill_group(group);
+        }
+    }
+}
+
+/// Runs `command` to its end within `limits`, in a process group of its own. Its standard
+/// input is `input`, written whole on a thread and then closed, or closed at once when there
+/// is none, so it can never wait for an answer. The command's own streams are replaced; its
+/// arguments, folder and environment are the caller's. A program registered in `groups` is
+/// killed when its owner closes ([`Groups::close`]), and reads as ended by a signal.
+pub(crate) fn run(
+    command: &mut Command,
+    input: Option<&[u8]>,
+    limits: &Limits,
+    groups: Option<&Mutex<Groups>>,
+) -> Outcome {
+    let spawned = command
+        .process_group(0)
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(if limits.stderr.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .spawn();
+    let child = match spawned {
+        Ok(child) => child,
+        Err(error) => return Outcome::NotStarted(error),
+    };
+    let mut running = Running { child, groups };
+    if let Some(groups) = groups {
+        let mut groups = lock(groups);
+        if groups.closed {
+            agents::kill_group(running.child.id());
+        } else {
+            groups.running.insert(running.child.id());
+        }
+    }
+    let deadline = Instant::now() + limits.timeout;
+    // Without a thread to feed or drain it, the program would read an empty input or be taken
+    // for one that timed out: it is stopped before it does anything, and that is the error.
+    let (stdout, stderr) = match talk(&mut running.child, input, limits) {
+        Ok(pipes) => pipes,
+        Err(error) => {
+            drop(running.end());
+            return Outcome::NotStarted(io::Error::other(format!(
+                "could not start a thread to talk to it: {error}"
+            )));
+        }
+    };
+    let Some(status) = running.finish([&stdout, &stderr], deadline, limits.end_group) else {
+        drop(running.end());
+        return Outcome::TimedOut;
+    };
+    let (stdout, cut) = stdout.take();
+    let (stderr, _) = stderr.take();
+    Outcome::Exited(Exit {
+        status: status.ok(),
+        stdout,
+        stderr,
+        cut,
+    })
+}
+
+/// Kills `child` and whatever it started (its process group), and reaps it. The group is
+/// killed first: until the child is reaped its pid, and with it the group id, cannot have
+/// been reused. The child's own kill fails when the group's already took it, or it had
+/// exited: both fine. Says how the child exited.
+pub(crate) fn end(child: &mut Child) -> io::Result<ExitStatus> {
+    agents::kill_group(child.id());
+    drop(child.kill());
+    child.wait()
+}
+
+/// A program under way, and the set its group is registered in.
+struct Running<'a> {
+    /// The program.
+    child: Child,
+    /// Where its owner looks for the groups to kill when it closes.
+    groups: Option<&'a Mutex<Groups>>,
+}
+
+impl Running<'_> {
+    /// Kills the program and its group, and reaps it. Out of the set first: once reaped its
+    /// id may be reused, and its owner's close must not signal whoever has it then.
+    fn end(&mut self) -> io::Result<ExitStatus> {
+        if let Some(groups) = self.groups {
+            lock(groups).running.remove(&self.child.id());
+        }
+        end(&mut self.child)
+    }
+
+    /// How the program exited, if it has: reaped then, under the set's lock, and so out of the
+    /// set before its owner's close can take its id for a child still there.
+    fn reaped(&mut self) -> Option<io::Result<ExitStatus>> {
+        let mut groups = self.groups.map(lock);
+        let status = self.child.try_wait().transpose()?;
+        if let Some(groups) = &mut groups {
+            groups.running.remove(&self.child.id());
+        }
+        Some(status)
+    }
+
+    /// Waits for the program's pipes to end and for it to exit, and says how it exited (an
+    /// error when it could not be waited for), or `None` when it had not by `deadline`. Once
+    /// it has exited, a pipe still open gets [`PIPE_GRACE`] and is then taken as ended with
+    /// what was read of it: its reader thread stays until whoever holds the pipe lets go.
+    fn finish(
+        &mut self,
+        pipes: [&PipeReader; 2],
+        deadline: Instant,
+        end_group: bool,
+    ) -> Option<io::Result<ExitStatus>> {
+        let mut limit = deadline;
+        let mut exited = None;
+        for pipe in pipes {
+            loop {
+                let left = limit.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return exited;
+                }
+                match pipe.ended.recv_timeout(left.min(EXIT_POLL)) {
+                    Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if exited.is_none() {
+                            exited = self.reaped();
+                            if exited.is_some() {
+                                limit = deadline.min(Instant::now() + PIPE_GRACE);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if exited.is_some() {
+            return exited;
+        }
+        if end_group {
+            return Some(self.end());
+        }
+        loop {
+            if let Some(status) = self.reaped() {
+                return Some(status);
+            }
+            let left = deadline.checked_duration_since(Instant::now())?;
+            std::thread::sleep(left.min(Duration::from_millis(10)));
+        }
+    }
+}
+
+/// Starts the threads that write `input` to the program and read its output.
+fn talk(
+    child: &mut Child,
+    input: Option<&[u8]>,
+    limits: &Limits,
+) -> io::Result<(PipeReader, PipeReader)> {
+    if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
+        let bytes = bytes.to_vec();
+        // A program that exits without reading its input says why itself.
+        std::thread::Builder::new()
+            .name("child-stdin".to_owned())
+            .spawn(move || drop(stdin.write_all(&bytes)))?;
+    }
+    let stdout = read_pipe(child.stdout.take(), limits.stdout)?;
+    let stderr = read_pipe(child.stderr.take(), limits.stderr.unwrap_or(Keep::Head(0)))?;
+    Ok((stdout, stderr))
+}
+
+/// What has been read of a pipe so far, within its cap.
+#[derive(Debug, Default)]
+struct Held {
+    /// The bytes kept.
+    bytes: Vec<u8>,
+    /// Whether there were more than are kept.
+    more: bool,
+}
+
+impl Held {
+    /// Takes in the next `chunk` read, keeping what `keep` says. Of the last bytes, up to
+    /// twice the cap is held before the front is let go, so each byte is moved at most once.
+    fn push(&mut self, chunk: &[u8], keep: Keep) {
+        match keep {
+            Keep::Head(max) => {
+                let room = max.saturating_sub(self.bytes.len()).min(chunk.len());
+                self.bytes.extend_from_slice(&chunk[..room]);
+                self.more |= room < chunk.len();
+            }
+            Keep::Tail(max) => {
+                self.bytes.extend_from_slice(chunk);
+                if self.bytes.len() > max.saturating_mul(2) {
+                    self.bytes.drain(..self.bytes.len() - max);
+                    self.more = true;
+                }
+            }
+        }
+    }
+
+    /// The bytes kept, within what `keep` allows, and whether there were more.
+    fn take(&mut self, keep: Keep) -> (Vec<u8>, bool) {
+        let (Keep::Head(max) | Keep::Tail(max)) = keep;
+        let mut bytes = std::mem::take(&mut self.bytes);
+        if bytes.len() > max {
+            bytes.drain(..bytes.len() - max);
+            self.more = true;
+        }
+        (bytes, self.more)
+    }
+}
+
+/// A pipe of the program's being read on a thread of its own ([`read_pipe`]).
+#[derive(Debug)]
+struct PipeReader {
+    /// What the thread has read so far. A poisoned lock is taken as it is: what was read
+    /// before a panic is still the program's output.
+    held: Arc<Mutex<Held>>,
+    /// What is kept of it.
+    keep: Keep,
+    /// Hung up on when the pipe ended: nothing is ever sent.
+    ended: mpsc::Receiver<()>,
+}
+
+impl PipeReader {
+    /// What was read, and whether there was more than is kept.
+    fn take(&self) -> (Vec<u8>, bool) {
+        lock(&self.held).take(self.keep)
+    }
+}
+
+/// Reads `pipe` to its end on a thread of its own, keeping of it what `keep` says, so a
+/// program that fills one stream's pipe while the other is read does not block. No pipe reads
+/// as one that ended with nothing.
+///
+/// # Errors
+///
+/// When the thread cannot be started.
+fn read_pipe(pipe: Option<impl Read + Send + 'static>, keep: Keep) -> io::Result<PipeReader> {
+    let held = Arc::new(Mutex::new(Held::default()));
+    let (tx, ended) = mpsc::channel();
+    if let Some(mut pipe) = pipe {
+        let held = Arc::clone(&held);
+        std::thread::Builder::new()
+            .name("child-output".to_owned())
+            .spawn(move || {
+                read_into(&mut pipe, &held, keep);
+                drop(tx);
+            })?;
+    }
+    Ok(PipeReader { held, keep, ended })
+}
+
+/// Reads `pipe` to its end into `held`, which keeps of it what `keep` says. An interrupted
+/// read is asked again; any other error ends the output there.
+fn read_into(pipe: &mut impl Read, held: &Mutex<Held>, keep: Keep) {
+    let mut chunk = vec![0; 64 * 1024];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => lock(held).push(&chunk[..n], keep),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tail_read_keeps_the_last_bytes_and_says_whether_there_were_more() {
+        /// Answers each read with the next of its results, then the end.
+        struct Reads(Vec<io::Result<Vec<u8>>>);
+        impl Read for Reads {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.0.is_empty() {
+                    return Ok(0);
+                }
+                let bytes = self.0.remove(0)?;
+                buf[..bytes.len()].copy_from_slice(&bytes);
+                Ok(bytes.len())
+            }
+        }
+        /// The last `max` bytes of `pipe`, read to its end, and whether there were more.
+        fn read_tail(pipe: &mut impl Read, max: usize) -> (Vec<u8>, bool) {
+            let held = Mutex::default();
+            read_into(pipe, &held, Keep::Tail(max));
+            lock(&held).take(Keep::Tail(max))
+        }
+        let (short, more) = read_tail(&mut &b"abc"[..], 10);
+        assert_eq!((short.as_slice(), more), (&b"abc"[..], false));
+        let (exact, more) = read_tail(&mut &b"0123456789"[..], 10);
+        assert_eq!((exact.as_slice(), more), (&b"0123456789"[..], false));
+        let (tail, more) = read_tail(&mut &b"0123456789abc"[..], 10);
+        assert_eq!((tail.as_slice(), more), (&b"3456789abc"[..], true));
+
+        // Read seven bytes at a time, 700 in all: the front is let go as it reads, so no more
+        // than twice the tail and a read is ever held.
+        let mut sevens = Reads((0..100u8).map(|n| Ok(vec![n; 7])).collect());
+        let (tail, more) = read_tail(&mut sevens, 10);
+        assert_eq!(tail, [[98; 3].as_slice(), &[99; 7]].concat());
+        assert!(more);
+        assert!(tail.capacity() < 100, "{}", tail.capacity());
+
+        // An interrupted read is asked again; any other error ends the output there.
+        let mut reads = Reads(vec![
+            Err(io::ErrorKind::Interrupted.into()),
+            Ok(b"ab".to_vec()),
+            Err(io::ErrorKind::BrokenPipe.into()),
+            Ok(b"cd".to_vec()),
+        ]);
+        assert_eq!(read_tail(&mut reads, 10), (b"ab".to_vec(), false));
+    }
+}

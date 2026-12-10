@@ -25,10 +25,10 @@ use std::fs::File;
 use std::path::Path;
 
 use crate::error::{Error, Result, error_chain};
-#[cfg(test)]
-use crate::run::lock;
 use crate::run::log::hold_thread_lock;
 use crate::run::{Held, Runner};
+#[cfg(test)]
+use crate::sync::lock;
 use crate::thread::{self, State, Thread, Trashed};
 
 /// The most worktrees Postil keeps for one repository: Codex's default (Cursor keeps 20). One
@@ -104,7 +104,7 @@ impl Runner {
             .into_iter()
             .filter(|t| t.id != own && t.state == State::Open && t.path.is_dir())
             .collect();
-        // Oldest run first; a thread from version 1 of the record, with no time, before all.
+        // Oldest run first.
         others.sort_by_key(|t| t.last_run);
         let cap = self.max_worktrees();
         // The others' worktrees and `own`'s.

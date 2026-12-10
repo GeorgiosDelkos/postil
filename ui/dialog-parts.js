@@ -1,10 +1,12 @@
-// Parts that dialogs share: a diff, a Review section, the review button with its picker of
-// reviewers, the summary a run or a pipeline leads with, the tabs below it, the warning an ask
-// shows, and an agent's Markdown.
+// Parts that dialogs and views share: a diff, a Review section, the review button with its
+// picker of reviewers, the summary a run or a pipeline leads with, the tabs below it, the
+// warning an ask shows, a list's filter pill and search box, a CI check's row, a permission
+// request's card, and an agent's Markdown.
 
-import { closeButton, el } from "./dom.js";
+import { closeButton, el, webUrl } from "./dom.js";
 import { renderMermaidBlock } from "./mermaid.js";
-import { markdownBlocks, partLines } from "./run.js";
+import { keyFor, markdownBlocks, partLines, permissionKeys } from "./run.js";
+import { checkState, checkTone } from "./runs-overview.js";
 import { pickedReviewers } from "./settings.js";
 
 // A dialog's header: `lead` (an icon) before the title `title`, whose id `titleId` labels the
@@ -35,6 +37,80 @@ export function dialogSection(label, ...content) {
   heading.append(el("span", "", label));
   part.append(heading, ...content);
   return part;
+}
+
+// A filter's pill, in Runs and in Reviews: its label, then its count (`.runs-filter-count`,
+// which the view writes). A space between, so the name reads "Live 1/3", not "Live1/3".
+export function filterPill(label) {
+  const btn = el("button", "runs-filter-btn");
+  btn.type = "button";
+  btn.append(el("span", "", label), " ", el("span", "runs-filter-count"));
+  return btn;
+}
+
+// The box that filters a view's list, in Runs and in Reviews: `onQuery(text)` is called with
+// what it holds as it changes. Escape clears what is typed, and in an empty box lets go of
+// it, without reaching the page's own Escape.
+export function searchBox({ placeholder, label, onQuery }) {
+  const input = el("input", "field runs-search");
+  input.type = "search";
+  input.placeholder = placeholder;
+  input.setAttribute("aria-label", label);
+  input.addEventListener("input", () => onQuery(input.value));
+  input.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (input.value) {
+      input.value = "";
+      onQuery("");
+    } else {
+      input.blur();
+    }
+  });
+  return input;
+}
+
+// One CI check of a pull request as a row, in the Hub's inspector and a thread's CI drawer:
+// its state in its tone, its workflow and name, and a link to its log when it has one.
+export function checkRow(check) {
+  const row = el("div", "hub-mem-hit");
+  row.append(
+    el("span", `run-entry-status tone-${checkTone(check)}`, checkState(check).toLowerCase()),
+    el("span", "", check.workflowName ? `${check.workflowName} / ${check.name}` : check.name),
+  );
+  if (webUrl(check.detailsUrl)) {
+    const link = el("a", "md-link", "Log ↗");
+    link.href = webUrl(check.detailsUrl);
+    link.rel = "noopener noreferrer";
+    link.style.marginLeft = "auto";
+    row.append(link);
+  }
+  return row;
+}
+
+// Run `run`'s permission request `request` as a card, under `label`, with a button per option:
+// `answer(runId, request, optionId)` sends the one chosen. With `focusPrefix`, each button has a
+// focus key, for a view that draws the card again (dom.js, `keepFocus`). The Run tab's, and
+// the Runs view's.
+export function permissionCard(run, request, answer, label, focusPrefix = null) {
+  const card = el("div", "permission open");
+  card.append(el("div", "permission-label", label), el("div", "permission-title", request.title));
+  const keys = permissionKeys(request.options);
+  const buttons = el("div", "permission-actions");
+  for (const option of request.options) {
+    const primary = option.kind === "allow_once";
+    const button = el("button", primary ? "button primary" : "button");
+    button.type = "button";
+    if (focusPrefix) button.dataset.focusKey = `${focusPrefix}:${option.id}`;
+    button.append(option.name);
+    const key = keyFor(keys, option.id);
+    if (key) button.append(el("kbd", "", key));
+    button.addEventListener("click", () => void answer(run.id, request.request, option.id));
+    buttons.append(button);
+  }
+  card.append(buttons);
+  return card;
 }
 
 // A diff as lines marked removed, added or unchanged (run.js, `partLines`).
@@ -432,11 +508,22 @@ export function fillMarkdown(view, text) {
   });
 }
 
+// A Mermaid block as its diagram, or null to show it as code: when it is no diagram the
+// renderer draws, or when the renderer throws on it. It reads text an agent wrote, and a throw
+// here would lose the whole message.
+function mermaidDiagram(text) {
+  try {
+    return renderMermaidBlock(text);
+  } catch {
+    return null;
+  }
+}
+
 function appendBlocks(view, blocks) {
   for (const block of blocks) {
     if (block.type === "code") {
       if (block.lang.toLowerCase() === "mermaid") {
-        const diagram = renderMermaidBlock(block.text);
+        const diagram = mermaidDiagram(block.text);
         if (diagram) {
           view.append(diagram);
           continue;

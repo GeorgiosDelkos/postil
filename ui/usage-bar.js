@@ -28,7 +28,9 @@ const ERROR_FRESH_MS = 60_000;
 const AUTO_REFRESH_COOLDOWN_MS = 60_000;
 const MAX_POLLS = 45;
 
-function noteParagraph(text, isError = false) {
+// A quota's message as a paragraph, its `code` spans drawn as code: the popover's and the
+// Usage dialog's (usage-dialog.js).
+export function noteParagraph(text, isError = false) {
   const node = el("p", `usage-note${isError ? " is-error" : ""}`);
   const parts = String(text).split(/(`[^`]+`)/g);
   for (const part of parts) {

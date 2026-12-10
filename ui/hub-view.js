@@ -7,7 +7,7 @@
 // Builds the 3-pane shell and search input once so typing, scrolling, and background sync polls
 // never drop focus, caret position, or scroll offsets.
 
-import { fillMarkdown } from "./dialog-parts.js";
+import { checkRow, fillMarkdown } from "./dialog-parts.js";
 import {
   actOnSecondClick,
   agentLogoIcon,
@@ -42,7 +42,6 @@ import {
 } from "./hub.js";
 import { BIG_STEP, STEP } from "./panes.js";
 import {
-  checkTone,
   isFailingCheck,
   isPipelineActive,
   pipelineStatusLabel,
@@ -100,7 +99,7 @@ export function hubView({
 }) {
   const ui = {
     shown: false,
-    // A quiet reload after a run changed is under way, and another is owed after it.
+    // A quiet reload after the Hub changed is under way, and another is owed after it.
     refreshing: false,
     refreshAgain: false,
     refreshTimer: null,
@@ -127,8 +126,9 @@ export function hubView({
     // Background loads failed in a row: the poll waits longer after each.
     pollFailures: 0,
     lastAutoSyncMs: 0,
+    // The badge's count is being read, and whether it was asked for again meanwhile.
     badgeInFlight: false,
-    lastBadgeMs: 0,
+    badgeAgain: false,
     loadSeq: 0,
     // Bumped by a pause or resume: a load that started before it does not put the old state back.
     autopilotSeq: 0,
@@ -253,9 +253,9 @@ export function hubView({
   }
 
   /**
-   * Reloads the Hub quietly after a run changed: throttled to at most once per
-   * `BG_REFRESH_COOLDOWN_MS` with a single trailing reload so streaming agent output cannot
-   * trigger a tight HTTP polling storm.
+   * Reloads the Hub quietly after it changed (`changed`): throttled to at most once per
+   * `BG_REFRESH_COOLDOWN_MS` with a single trailing reload, so the repositories of one Sync
+   * all, each ending with a change of its own, do not reload the Hub one after another.
    */
   function refreshInBackground() {
     if (!ui.shown) return;
@@ -317,15 +317,24 @@ export function hubView({
     }
   }
 
+  // Reads the unread count for the rail's badge while the Hub is hidden: shown, its own loads
+  // bring the count. One read at a time: asked for during one, the count is read once more
+  // after it, as the one under way may be older than the change that asked. The Hub's changes
+  // are few (app.js, `hubChanged`), so the reads are not spaced out.
   async function syncBadge() {
-    if (ui.shown || ui.badgeInFlight) return;
-    const now = Date.now();
-    if (now - ui.lastBadgeMs < 1000) return;
+    if (ui.badgeInFlight) {
+      ui.badgeAgain = true;
+      return;
+    }
     ui.badgeInFlight = true;
-    ui.lastBadgeMs = now;
     try {
-      const badge = await fetchJson("api/hub/badge");
-      onUnreadChange?.(badge.unreadEvents ?? 0);
+      do {
+        ui.badgeAgain = false;
+        if (ui.shown) break;
+        const badge = await fetchJson("api/hub/badge");
+        // Shown meanwhile, the Hub's load is the newer read.
+        if (!ui.shown) onUnreadChange?.(badge.unreadEvents ?? 0);
+      } while (ui.badgeAgain);
     } catch {
       // Non-critical background badge update.
     } finally {
@@ -346,7 +355,9 @@ export function hubView({
 
   function syncPoll() {
     clearTimeout(ui.pollTimer);
-    const hasRunning = Boolean(ui.data?.items?.some((item) => item.pipeline?.status === "running"));
+    // A pipeline this app runs tells of its every change (`hubChanged`); one another Postil
+    // runs tells this one nothing, so the Hub is read again for it.
+    const runsElsewhere = Boolean(ui.data?.items?.some((item) => item.pipeline?.runsElsewhere));
     const scanning = Boolean(ui.data?.ghScanning);
     // Launches Autopilot put off (no free slot, or a quota window) start on the server's own
     // clock: a slow poll shows them start.
@@ -356,12 +367,12 @@ export function hubView({
       ui.autopilot?.enabled &&
       !ui.autopilot.paused &&
       ui.autopilot.pendingCount > 0;
-    if (ui.shown && (ui.data?.syncing || hasRunning || scanning || deferred)) {
+    if (ui.shown && (ui.data?.syncing || runsElsewhere || scanning || deferred)) {
       const base = scanning
         ? 400
         : ui.data?.syncing
           ? POLL_SYNC_MS
-          : hasRunning
+          : runsElsewhere
             ? 1500
             : POLL_DEFERRED_MS;
       const delay = Math.min(base * 2 ** Math.min(ui.pollFailures, 5), 15000);
@@ -1667,7 +1678,7 @@ export function hubView({
     // Structured CI Checks on Pull Requests
     if (item.kind === "pullRequest" && (item.checks?.length || item.isDraft)) {
       const ciSec = el("div", "hub-insp-section");
-      const ciHead = el("div", "hub-eval-head");
+      const ciHead = el("div", "hub-roster-head");
       ciHead.append(
         el(
           "div",
@@ -1701,23 +1712,7 @@ export function hubView({
       ciSec.append(ciHead);
       if (item.checks?.length) {
         const ciList = el("div", "runs-findings-list");
-        for (const chk of item.checks) {
-          const stateText = chk.conclusion || chk.status || "PENDING";
-          const chkTone = checkTone(chk);
-          const row = el("div", "hub-mem-hit");
-          row.append(
-            el("span", `run-entry-status tone-${chkTone}`, stateText.toLowerCase()),
-            el("span", "", chk.workflowName ? `${chk.workflowName} / ${chk.name}` : chk.name),
-          );
-          if (webUrl(chk.detailsUrl)) {
-            const link = el("a", "md-link", "Log ↗");
-            link.href = webUrl(chk.detailsUrl);
-            link.rel = "noopener noreferrer";
-            link.style.marginLeft = "auto";
-            row.append(link);
-          }
-          ciList.append(row);
-        }
+        for (const chk of item.checks) ciList.append(checkRow(chk));
         ciSec.append(ciList);
       }
       if (item.ciFailureExcerpt) {
@@ -2164,6 +2159,9 @@ export function hubView({
       clearTimeout(ui.refreshTimer);
       ui.refreshTimer = null;
       ui.refreshAgain = false;
+      // A change still waiting for its reload is let go with it: the count is read instead,
+      // as nothing reads it again until the Hub next changes.
+      void syncBadge();
       if (ui.dragging) {
         ui.dragging = null;
         document.body.classList.remove("resizing");
@@ -2188,13 +2186,14 @@ export function hubView({
       if (firstSelected) return firstSelected.path;
       return repos.find((r) => r.exists)?.path ?? null;
     },
-    refresh: () => {
-      if (ui.shown) void refreshInBackground();
+    // The Hub changed on the server: shown, it is read again, which brings the badge's count
+    // too; hidden, only the count is read.
+    changed() {
+      if (ui.shown) refreshInBackground();
+      else void syncBadge();
     },
-    syncBadge,
-    renderMemory: () => {
-      if (ui.shown && ui.dom) renderReposContent(ui.dom, getSettingsView?.() ?? null);
-    },
+    // Team memory's state is in the repositories' digest: drawn again when it changed.
+    renderMemory: render,
     async addMonitoredRepo(path) {
       await mutateRepo({ action: "add", path });
     },

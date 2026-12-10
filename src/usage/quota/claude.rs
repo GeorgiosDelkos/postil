@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::hash::BuildHasher;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -14,9 +14,10 @@ use serde_json::Value;
 
 use super::{
     CreditInfo, PROBE_TIMEOUT, QuotaReport, QuotaStatus, QuotaWindow, RATE_LIMIT_CACHE_TTL,
-    RATE_LIMIT_MAX_BACKOFF, clamp_percent, curl_json, curl_quote, lock, parse_rfc3339_secs,
-    run_timed, run_timed_keeping_stderr, title_case,
+    RATE_LIMIT_MAX_BACKOFF, clamp_percent, curl_json, curl_quote, parse_rfc3339_secs, run_timed,
+    run_timed_keeping_stderr, title_case,
 };
+use crate::sync::lock;
 use crate::usage::now_secs;
 
 /// Claude Code's public OAuth 2.0 client id and token refresh endpoint.
@@ -170,7 +171,7 @@ impl std::fmt::Debug for ClaudeTokenRefresh {
 pub(super) fn probe_claude() -> QuotaReport {
     let mut creds = match read_claude_credentials() {
         Ok(Some(mut creds)) => {
-            take_up_unsaved_sign_in_unlocked(unsaved_sign_in(), &mut creds, |creds| {
+            take_up_unsaved_sign_in(unsaved_sign_in(), &mut creds, |creds| {
                 persist_claude_credentials(creds).is_ok()
             });
             creds
@@ -613,15 +614,13 @@ fn stored_token(
     }
 }
 
-/// Takes the refreshed sign-in in `unsaved` in place of `creds`, read from the store, when the
-/// store still holds the refresh token that refresh replaced, and tries to save it again;
-/// `save` says whether it was saved. A store holding anything else (a new login, or Claude
-/// Code's own refresh) is newer, and the unsaved sign-in is let go. Returns whether `creds`
-/// were replaced.
-/// Applies any matching unsaved sign-in to `creds` and persists it without holding `mutex`
-/// across the potentially blocking Keychain subprocess. Clears stale unsaved entries when the
-/// credential store already holds a newer token.
-fn take_up_unsaved_sign_in_unlocked(
+/// Takes the refreshed sign-in kept in `mutex` in place of `creds`, read from the store, when
+/// the store still holds the refresh token that refresh replaced, and tries to save it again;
+/// `save` says whether it was saved, and a sign-in that was not stays kept. A store holding
+/// anything else (a new login, or Claude Code's own refresh) is newer, and the unsaved sign-in
+/// is let go. Returns whether `creds` were replaced. `mutex` is not held while `save` runs: it
+/// may wait on a Keychain subprocess.
+fn take_up_unsaved_sign_in(
     mutex: &Mutex<Option<(String, ClaudeCredentials)>>,
     creds: &mut ClaudeCredentials,
     save: impl FnOnce(&ClaudeCredentials) -> bool,
@@ -652,25 +651,6 @@ fn take_up_unsaved_sign_in_unlocked(
         }) {
             *unsaved = None;
         }
-    }
-    true
-}
-
-#[cfg(test)]
-fn take_up_unsaved_sign_in(
-    unsaved: &mut Option<(String, ClaudeCredentials)>,
-    creds: &mut ClaudeCredentials,
-    save: impl FnOnce(&ClaudeCredentials) -> bool,
-) -> bool {
-    let Some((replaced, refreshed)) = unsaved.take() else {
-        return false;
-    };
-    if creds.refresh_token.as_deref() != Some(replaced.as_str()) {
-        return false;
-    }
-    *creds = refreshed;
-    if !save(creds) {
-        *unsaved = Some((replaced, creds.clone()));
     }
     true
 }
@@ -929,6 +909,7 @@ fn parse_claude_quota(body: &str, plan: Option<String>) -> QuotaReport {
         retry_after: None,
     }
 }
+
 /// `security`'s exit status when the Keychain has no such item (`errSecItemNotFound`).
 #[cfg(target_os = "macos")]
 const KEYCHAIN_ITEM_NOT_FOUND: i32 = 44;
@@ -939,9 +920,7 @@ const KEYCHAIN_ITEM_NOT_FOUND: i32 = 44;
 #[cfg(target_os = "macos")]
 fn read_keychain_secret(service: &str) -> Result<Option<String>, String> {
     let output = run_timed_keeping_stderr(
-        Command::new("/usr/bin/security")
-            .args(["find-generic-password", "-s", service, "-w"])
-            .stdin(Stdio::null()),
+        Command::new("/usr/bin/security").args(["find-generic-password", "-s", service, "-w"]),
         None,
         PROBE_TIMEOUT,
     )?;
@@ -978,9 +957,7 @@ fn read_keychain_secret(_service: &str) -> Result<Option<String>, String> {
 #[cfg(target_os = "macos")]
 fn read_keychain_account(service: &str) -> Option<String> {
     let output = run_timed(
-        Command::new("/usr/bin/security")
-            .args(["find-generic-password", "-s", service])
-            .stdin(Stdio::null()),
+        Command::new("/usr/bin/security").args(["find-generic-password", "-s", service]),
         None,
         PROBE_TIMEOUT,
     )
@@ -1023,9 +1000,7 @@ fn write_keychain_secret(service: &str, account: Option<&str>, secret: &str) -> 
     }
     cmd.push_str(&format!(" -w {}\n", curl_quote(secret)));
     let output = run_timed_keeping_stderr(
-        Command::new("/usr/bin/security")
-            .arg("-i")
-            .stdin(Stdio::piped()),
+        Command::new("/usr/bin/security").arg("-i"),
         Some(cmd.as_bytes()),
         PROBE_TIMEOUT,
     )?;
@@ -1060,6 +1035,19 @@ fn write_keychain_secret(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`take_up_unsaved_sign_in`] on the unsaved sign-in in `slot`, which holds what is kept
+    /// after it.
+    fn take_up(
+        slot: &mut Option<(String, ClaudeCredentials)>,
+        creds: &mut ClaudeCredentials,
+        save: impl FnOnce(&ClaudeCredentials) -> bool,
+    ) -> bool {
+        let kept = Mutex::new(slot.take());
+        let taken = take_up_unsaved_sign_in(&kept, creds, save);
+        *slot = kept.into_inner().expect("no holder of the lock panicked");
+        taken
+    }
 
     #[test]
     fn parses_claude_usage_payload_with_model_windows_and_extra_usage() {
@@ -1161,15 +1149,13 @@ mod tests {
 
         // Nothing kept: the stored sign-in is used, and no save is tried.
         let mut held = creds("rt-spent", "at-old");
-        assert!(!take_up_unsaved_sign_in(&mut None, &mut held, |_| panic!(
-            "saved"
-        )));
+        assert!(!take_up(&mut None, &mut held, |_| panic!("saved")));
         assert_eq!(held.access_token, "at-old");
 
         // The store still holds the spent token: the kept sign-in replaces it and is saved.
         let mut slot = unsaved();
         let mut held = creds("rt-spent", "at-old");
-        assert!(take_up_unsaved_sign_in(&mut slot, &mut held, |c| {
+        assert!(take_up(&mut slot, &mut held, |c| {
             c.access_token == "at-rotated"
         }));
         assert_eq!(held.access_token, "at-rotated");
@@ -1178,7 +1164,7 @@ mod tests {
         // Saving fails again: it is kept for the next probe.
         let mut slot = unsaved();
         let mut held = creds("rt-spent", "at-old");
-        assert!(take_up_unsaved_sign_in(&mut slot, &mut held, |_| false));
+        assert!(take_up(&mut slot, &mut held, |_| false));
         assert_eq!(held.access_token, "at-rotated");
         assert_eq!(
             slot.map(|(replaced, _)| replaced).as_deref(),
@@ -1188,9 +1174,7 @@ mod tests {
         // The store holds another sign-in (a new login): that is newer, and the kept one goes.
         let mut slot = unsaved();
         let mut held = creds("rt-login", "at-login");
-        assert!(!take_up_unsaved_sign_in(&mut slot, &mut held, |_| panic!(
-            "saved"
-        )));
+        assert!(!take_up(&mut slot, &mut held, |_| panic!("saved")));
         assert_eq!(held.access_token, "at-login");
         assert!(slot.is_none());
     }
@@ -1222,7 +1206,7 @@ mod tests {
         // So the next probe, reading rt0 from the store, takes up rt2.
         let mut slot = Some(("rt0".to_owned(), creds("rt2")));
         let mut held = creds("rt0");
-        assert!(take_up_unsaved_sign_in(&mut slot, &mut held, |_| true));
+        assert!(take_up(&mut slot, &mut held, |_| true));
         assert_eq!(held.access_token, "at-rt2");
     }
 
@@ -1581,8 +1565,7 @@ mod tests {
             cmd.args([
                 "-c",
                 "cat >/dev/null; echo 'SecKeychainItemModify: denied' >&2",
-            ])
-            .stdin(Stdio::piped());
+            ]);
             cmd
         };
         let output = run_timed_keeping_stderr(

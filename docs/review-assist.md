@@ -322,7 +322,7 @@ The owner asked for the link to be visible in the code, as notes are.
 | Kind | Holds | Made by |
 |---|---|---|
 | Architecture | The system as it runs: its components and how they talk. | Analyze, Analyze deeper |
-| User Flow | The end-to-end journey through the application: what the user does, sees and decides (for a library or CLI, the caller's workflow). Stored as `user_flow`; analyses written before version 4 stored `"data"`, which still reads as User Flow. | Analyze |
+| User Flow | The end-to-end journey through the application: what the user does, sees and decides (for a library or CLI, the caller's workflow). Stored as `user_flow`. | Analyze |
 | Flow | One behavior as ordered steps through the code. | Asked for by name |
 | Change map | The Architecture with what a run touched marked. | Computed, never stored |
 
@@ -359,32 +359,35 @@ The owner asked for the link to be visible in the code, as notes are.
 
 ### Data structures
 
-Built in step 8.1 (`src/analysis.rs`, `GET /api/analysis`): the types below, the file at
-version 1 (version 2 from step 8.2, which adds each diagram's `dropped`; version 3 from step
-8.7, which adds `checked`, absent until a run stores an Architecture and in files of version 1
-and 2; version 4, which renames the `data` diagram kind to `user_flow`; version 5, which adds
-`lastDiagram` and each diagram's `lastNode`, the highest ids given, so a deleted diagram's or
-node's id is not given again and a run asked about it in another window cannot land on a new
-one), checking a citation, and placing every verified reference on each read. As built, an
-unverified reference has no `target`, only its path and, when its file could not be read, a
-`reason`: its lines may be zero, reversed or past the end of a file that may not exist.
-A file the page cannot use (unreadable, not of the format, or from a newer build) shows its
+Built in step 8.1 (`src/analysis.rs`, `GET /api/analysis`): the types below, the file, now at
+version 6 (each diagram's `dropped` from step 8.2; `checked` from step 8.7, absent until a run
+stores an Architecture; `lastDiagram` and each diagram's `lastNode`, the highest ids given, so
+a deleted diagram's or node's id is not given again and a run asked about it in another window
+cannot land on a new one; version 6 drops a node's citations past the cap and counts them),
+checking a citation, and placing every verified reference on each read. A file of any other
+version, older or newer, reads as no analysis and is written over by the next run: the
+analysis is drawn again, never migrated (decided 2026-12-10, while Postil has no users). As
+built, an unverified reference has no `target`, only its path and, when its file could not be
+read, a `reason`: its lines may be zero, reversed or past the end of a file that may not exist.
+A file of this version that the page cannot use (unreadable, or not of the format) shows its
 reason in the map with Start over (step 8.3, `POST /api/analysis/start-over`), which moves the
 file to the macOS Trash, refused while an analysis runs in the window.
 
 Looked up: every anchor of the open file, on each file open. Iterated: one diagram's nodes
 and edges, on each draw. Changed: whole diagrams, by an analysis run. A repository holds tens
 of diagrams of tens of nodes, so every operation is a scan, as for notes. One reply is held to
-that: at most 20 diagrams kept, 200 nodes and 800 edges a diagram, 20 citations checked a
-node, 64 KiB a snippet and 4 MiB of snippets in all; what is past a cap is counted in the
-diagram's `dropped`, or kept unverified with the reason. An update is held to the same
+that: at most 20 diagrams kept, 200 nodes and 800 edges a diagram, 20 citations a node,
+64 KiB a snippet and 4 MiB of snippets in all. A diagram, node, edge or citation past its cap
+is dropped and counted in the diagram's `dropped` (a citation past the 20 was once kept
+unverified, which let one reply of empty citations grow the file to about 100 MB; it is now
+dropped unread); a snippet past its cap is kept unverified with the reason. An update is held to the same
 diagram caps, the 800 edges included, however many replies add to it, and its prompt quotes
 at most 1 MiB of outdated code in all, naming the citations past that for the agent to read.
 The names in a prompt (labels, titles, paths, a new file's name) are put on one line each, and
 a node's detail in a fence it cannot close.
 
 ```rust
-/// `<git dir>/postil/analysis.json`, version 5.
+/// `<git dir>/postil/analysis.json`, version 6.
 struct Analysis {
     checked: Option<CommitId>, // The commit the Architecture was last compared with.
     last_diagram: u32,         // The highest diagram id given, deleted ones included.
@@ -457,8 +460,8 @@ enum RefState {
 
 Built in step 8.2 (`src/analysis/prompt.rs`, `src/analysis/merge.rs`, `Runner::analyze`,
 `POST /api/analysis`, `POST /api/analysis/update`, `DELETE /api/analysis?diagram=D3`), with
-`analysis.json` at version 2: each diagram keeps what its runs left out (`dropped`), so the
-pane's header can say it.
+each diagram keeping what its runs left out (`dropped`: nodes, edges, groups, citations,
+texts shortened, a reply cut), so the pane's header can say it.
 
 - **The agent** is the settings' Analyzer, a new choice beside the default agent and the
   reviewers, which starts as the default agent (`settings.json` version 3).
@@ -567,9 +570,8 @@ run's log exists, so of two windows one starts the run. A refused start answers 
 moves `checked` as it starts (on another history with nothing outdated it starts no run and
 answers `{"run": null}`); an Update of one diagram does not. A run that stores an Architecture
 sets `checked` to its fork when it is Analyze or the analysis had none; any other run leaves
-it. A file of version 1 or 2 is compared from the fork of its newest top-level Architecture
-diagram's run, or from `HEAD` when that run's thread is not in the record (an analysis written
-by hand); an analysis with no Architecture is not compared, and not written.
+it. An Architecture with no `checked` (an analysis written by hand) is compared from `HEAD`,
+which moves `checked` there with no run; an analysis with no Architecture is not compared, and not written.
 
 ### Drawing and layout
 

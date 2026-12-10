@@ -55,7 +55,7 @@ test("the send step never ticks an ask, open or sent", () => {
     ask("N3", { kind: "sent", run: "R1" }),
     note("N4", OPEN),
   ];
-  assert.deepEqual(sendable(notes), ["N2", "N4"], "a note from before intents is a change");
+  assert.deepEqual(sendable(notes), ["N2", "N4"], "a note that is no ask is a change");
   assert.deepEqual(
     notes.filter(waitsToSend).map((each) => each.id),
     ["N2", "N4"],
@@ -140,7 +140,7 @@ test("an update's command and exit code replace the call's, and a later one wins
   assert.deepEqual(
     [foldRun([tool("c2")]).items[0].command, foldRun([tool("c2")]).items[0].exit],
     [null, null],
-    "a call with neither, as in a log before version 5",
+    "a call the agent gave neither for",
   );
 });
 
@@ -191,6 +191,12 @@ test("a permission request takes its tool's title and is open until answered", (
   assert.equal(items[1].title, "cargo test");
   assert.equal(items[1].answer, "once");
   assert.equal(openPermission(items), items[2], "the unanswered one");
+
+  const two = foldRun([
+    { kind: "permission", request: 0, toolCall: "t1", title: "first", options },
+    { kind: "permission", request: 1, toolCall: "t2", title: "second", options },
+  ]).items;
+  assert.equal(openPermission(two), two[0], "the oldest open one, which the Run tab lists first");
 
   const cancelled = foldRun([
     { kind: "permission", request: 0, toolCall: "t1", title: "x", options },
@@ -354,6 +360,13 @@ test("diff counts are lines added and removed, for new files too", () => {
     { added: 1, removed: 2 },
     "summed over every diff",
   );
+  const part = { type: "diff", path: "a", oldText: "x\ny", newText: "x\nz" };
+  assert.deepEqual(diffStats([part]), { added: 1, removed: 1 });
+  assert.deepEqual(
+    diffStats([part, { type: "text", text: "x" }, part]),
+    { added: 2, removed: 2 },
+    "a part counted before counts the same in another list",
+  );
 });
 
 const run = (status, entries = []) => ({ status, agent: "Claude", entries });
@@ -503,6 +516,17 @@ test("inline marks: code first, and unclosed or in-word marks stay text", () => 
       { type: "text", text: ", [http](http://example.com) and [bad](javascript:alert(1))" },
     ],
   );
+});
+
+test("a link not yet closed, as a reply streams it, is read in no time", () => {
+  // The URL's pattern once backtracked without end on this: 26 characters took 200 ms, and
+  // each two more four times as long.
+  const open = `see [docs](https://example.com/${"a".repeat(200)} and more`;
+  const before = performance.now();
+  assert.deepEqual(inline(open), [{ type: "text", text: open }]);
+  assert.ok(performance.now() - before < 1000, "an unclosed link must not hang the page");
+  const href = `https://example.com/${"a".repeat(200)}_(x)`;
+  assert.deepEqual(inline(`[docs](${href})`), [{ type: "link", text: "docs", href }]);
 });
 
 test("markdown blocks: heading levels, code lang, blockquotes, and rules", () => {
@@ -744,7 +768,7 @@ test("a claim matches the last run of exactly that command, spaces aside", () =>
     [["cargo test --no", "passed", "not-seen"]],
     "a prefix of a command is not the command",
   );
-  // A log before version 5 kept no command: the title stands in, bare or in backticks.
+  // A call the agent gave no command for: the title stands in, bare or in backticks.
   const old = [ran("c1", null, { title: "`make lint`" }), ran("c2", null, { title: "make" })];
   assert.deepEqual(states(claims(["make lint"], ["make"]), old), [
     ["make lint", "passed", "passed"],

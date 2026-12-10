@@ -117,6 +117,7 @@ fn every_kind() -> Analysis {
         edges: 2,
         groups: 3,
         shortened: 4,
+        anchors: 5,
         reply_cut: true,
     };
     Analysis {
@@ -129,7 +130,7 @@ fn every_kind() -> Analysis {
 }
 
 const EVERY_KIND_JSON: &str = r#"{
-  "version": 5,
+  "version": 6,
   "checked": "0123456789abcdef0123456789abcdef01234567",
   "lastDiagram": 3,
   "diagrams": [
@@ -241,6 +242,7 @@ const EVERY_KIND_JSON: &str = r#"{
         "edges": 2,
         "groups": 3,
         "shortened": 4,
+        "anchors": 5,
         "replyCut": true
       }
     }
@@ -263,55 +265,23 @@ fn the_file_is_pretty_json_ending_in_a_newline_byte_for_byte() {
     assert_eq!(fs::read_to_string(&file).unwrap(), EVERY_KIND_JSON);
 }
 
+/// A file of another version, older or newer, whatever its shape, reads as no analysis, and
+/// the next save writes over it.
 #[test]
-fn a_version_2_analysis_reads_without_checked_and_legacy_data_kind_upgrades_to_the_current_version()
-{
-    let dir = TempDir::new("analysis-version-2");
+fn an_analysis_of_another_version_reads_as_absent_and_is_written_over() {
+    let dir = TempDir::new("analysis-other-version");
     let file = dir.path().join("postil/analysis.json");
     let _lock = lock(&file).unwrap();
-    let version_2 = EVERY_KIND_JSON
-        .replace(
-            "  \"version\": 5,\n  \"checked\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"lastDiagram\": 3,\n",
-            "  \"version\": 2,\n",
-        )
-        .replace("\"kind\": \"user_flow\"", "\"kind\": \"data\"");
-    fs::write(&file, &version_2).unwrap();
+    for other in [
+        EVERY_KIND_JSON.replace("\"version\": 6,", "\"version\": 5,"),
+        r#"{"version": 7, "later": "abc1234", "diagrams": []}"#.to_owned(),
+        r#"{"version": 1, "diagrams": [{"kind": "data"}]}"#.to_owned(),
+    ] {
+        fs::write(&file, &other).unwrap();
+        assert!(load(&file).unwrap().is_none(), "{other}");
+    }
 
-    let loaded = load(&file).unwrap().unwrap();
-    assert_eq!(loaded.checked, None);
-    assert_eq!(loaded.diagrams[1].kind, DiagramKind::UserFlow);
-    save(&file, &loaded).unwrap();
-    let written = fs::read_to_string(&file).unwrap();
-    assert_eq!(
-        written,
-        EVERY_KIND_JSON.replace(
-            "  \"checked\": \"0123456789abcdef0123456789abcdef01234567\",\n",
-            ""
-        ),
-        "the highest id stands for the highest given"
-    );
-}
-
-#[test]
-fn a_version_3_analysis_preserves_checked_and_upgrades_data_kind_to_user_flow() {
-    let dir = TempDir::new("analysis-version-3");
-    let file = dir.path().join("postil/analysis.json");
-    let _lock = lock(&file).unwrap();
-    let version_3 = EVERY_KIND_JSON
-        .replace("\"version\": 5,", "\"version\": 3,")
-        .replace("  \"lastDiagram\": 3,\n", "")
-        .replace("\"kind\": \"user_flow\"", "\"kind\": \"data\"");
-    fs::write(&file, &version_3).unwrap();
-
-    let loaded = load(&file).unwrap().unwrap();
-    assert_eq!(
-        loaded.checked,
-        Some(CommitId(
-            "0123456789abcdef0123456789abcdef01234567".to_owned()
-        ))
-    );
-    assert_eq!(loaded.diagrams[1].kind, DiagramKind::UserFlow);
-    save(&file, &loaded).unwrap();
+    save(&file, &every_kind()).unwrap();
     assert_eq!(fs::read_to_string(&file).unwrap(), EVERY_KIND_JSON);
 }
 
@@ -956,6 +926,7 @@ fn merge_keeps_invariants_and_counts_limits() {
             groups: 3,
             // a's label, summary and detail, the title, the edge's label.
             shortened: 5,
+            anchors: 0,
             reply_cut: false,
         }
     );
@@ -1589,22 +1560,60 @@ fn a_reply_s_edges_citations_and_diagrams_are_capped() {
         5 * 2,
         "the five diagrams past the cap, two nodes each"
     );
-    let reasons: Vec<Option<String>> = architecture.nodes[0]
+    // The 25th citation is dropped, not kept unverified: only the count says it was sent.
+    let kept: Vec<&str> = architecture.nodes[0]
         .anchors
         .iter()
-        .map(|anchor| match &anchor.detail {
-            RefDetail::Unverified { reason } => reason.clone(),
-            RefDetail::Verified { .. } => panic!("{anchor:?}"),
-        })
+        .map(|anchor| anchor.path.as_str())
         .collect();
-    assert_eq!(reasons.len(), 25);
-    assert!(reasons[..20].iter().all(Option::is_none), "{reasons:?}");
-    assert!(
-        reasons[20..]
-            .iter()
-            .all(|why| why.as_deref() == Some("not checked: a node's first 20 citations are")),
-        "{reasons:?}"
-    );
+    let first_20: Vec<String> = (0..20).map(|n| format!("missing{n}.rs")).collect();
+    assert_eq!(kept, first_20);
+    assert_eq!(architecture.dropped.anchors, 5);
+}
+
+/// A reply of nothing but empty citations stores at most the cap of each node, however many it
+/// sends: the file does not grow with the reply.
+#[test]
+fn citations_past_the_cap_are_dropped_and_counted_on_an_update_too() {
+    let dir = TempDir::new("analysis-merge-anchor-cap");
+    let worktree = Repo::init(dir.path()).unwrap();
+    let flooded = |key: &str, count: usize| {
+        let mut node = plain_node(key, None);
+        node["anchors"] = (0..count).map(|_| json!({})).collect();
+        node
+    };
+    let mut analysis = empty();
+    merge::merge_into(
+        &mut analysis,
+        &replied(&json!({"diagrams": [{"kind": "architecture", "title": "A",
+            "nodes": [flooded("a", 5_000), flooded("b", 20), flooded("c", 21)]}]})),
+        &worktree,
+        1,
+        &asked(AnalysisKind::Analyze, None, &[]),
+    )
+    .unwrap();
+
+    let diagram = &analysis.diagrams[0];
+    let counts: Vec<usize> = diagram
+        .nodes
+        .iter()
+        .map(|node| node.anchors.len())
+        .collect();
+    assert_eq!(counts, [20, 20, 20]);
+    assert_eq!(diagram.dropped.anchors, 4_980 + 1);
+
+    // An update's new node is held to the same cap, and its count is added to the diagram's.
+    merge::merge_into(
+        &mut analysis,
+        &replied(&json!({"diagrams": [{"id": "D1", "nodes": [flooded("d", 30)]}]})),
+        &worktree,
+        2,
+        &asked(AnalysisKind::Update, None, &[]),
+    )
+    .unwrap();
+    let diagram = &analysis.diagrams[0];
+    assert_eq!(diagram.nodes[3].anchors.len(), 20);
+    assert_eq!(diagram.dropped.anchors, 4_981 + 10);
 }
 
 /// A citation by an absolute path through a symbolic link (macOS's `/tmp` for

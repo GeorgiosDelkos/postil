@@ -2,11 +2,12 @@
 //! layout and the open folders.
 //!
 //! Each is a JSON object with a `version` field, written as pretty JSON ending in a newline by
-//! [`save_json`]. [`version_of`] reads that field alone, so a file in a newer format is told
-//! apart before its new fields fail the parse. The recent projects, the layout and the open
-//! folders are the app's own conveniences and read through [`load_versioned`], which never
-//! fails, and keeps a copy of a file it cannot parse before the next save replaces it; the
-//! settings and the notes are the engineer's and say why a file cannot be used.
+//! [`save_json`]. [`parse_versioned`] reads one at the version this build writes, and tells
+//! a file of another version apart before its other fields fail the parse. The recent
+//! projects, the layout and the open folders are the app's own conveniences and read through
+//! [`load_versioned`], which never fails, and keeps a copy of a file it cannot parse before
+//! the next save replaces it; the settings and the notes are the engineer's and say why a
+//! file cannot be used.
 //! The review file is changed under [`lock`], on a lock file beside it, from its read to its
 //! write, so two windows cannot drop each other's changes.
 
@@ -57,43 +58,58 @@ fn keep_unreadable(file: &Path, bytes: &[u8]) {
     drop(write_atomically(&copy, bytes));
 }
 
-/// Reads `file` as a `T` when its `version` is `version`, the one this build writes.
-pub(crate) fn load_versioned<T: DeserializeOwned>(file: &Path, version: u32) -> Stored<T> {
-    load_versioned_range(file, version, version)
+/// Why [`parse_versioned`] did not read a file.
+#[derive(Debug)]
+pub(crate) enum Versioned {
+    /// The file is of this other version, older or newer: what the caller makes of that is
+    /// its policy ([`other_version`] words a refusal).
+    Other(u32),
+    /// The file has no `version` to go by, or has this build's and is not of its shape.
+    Parse(serde_json::Error),
 }
 
-/// Reads `file` as a `T` when its `version` is in `min_version..=max_version`, returning
-/// [`Stored::Newer`] above `max_version` and reading the file once.
-pub(crate) fn load_versioned_range<T: DeserializeOwned>(
-    file: &Path,
-    min_version: u32,
-    max_version: u32,
-) -> Stored<T> {
-    let Ok(bytes) = fs::read(file) else {
-        return Stored::Nothing;
-    };
+/// Reads `json` as a `T` when its `version` is `version`, the one this build writes: the one
+/// check every reader of a versioned file makes, so a `T` it returns is of that version and
+/// no reader checks the field again.
+///
+/// # Errors
+///
+/// [`Versioned::Other`] for a file of another version, told apart before its other fields
+/// fail the parse; [`Versioned::Parse`] for one with no `version` ([`version_of`]), or that
+/// is not a `T`.
+pub(crate) fn parse_versioned<T: DeserializeOwned>(
+    json: &[u8],
+    version: u32,
+) -> std::result::Result<T, Versioned> {
     // Files written by `save_json` always put `"version": <u32>` as the first key. Peeking it
     // directly lets the matching-version fast path deserialize the file in a single pass instead
     // of parsing the entire JSON twice.
-    let parse = |bytes: &[u8]| {
-        if let Ok(stored) = serde_json::from_slice(bytes) {
-            Stored::Current(stored)
-        } else {
-            keep_unreadable(file, bytes);
-            Stored::Nothing
+    if peek_leading_version(json) != Some(version) {
+        let stored = version_of(json).map_err(Versioned::Parse)?;
+        if stored != version {
+            return Err(Versioned::Other(stored));
         }
-    };
-    if let Some(stored) = peek_leading_version(&bytes)
-        && (min_version..=max_version).contains(&stored)
-    {
-        return parse(&bytes);
     }
-    match version_of(&bytes) {
-        Ok(stored) if stored > max_version => Stored::Newer,
-        Ok(stored) if stored >= min_version => parse(&bytes),
-        // An older version is replaced as intended: what it held is migrated or let go.
-        Ok(_) => Stored::Nothing,
-        Err(_) => {
+    serde_json::from_slice(json).map_err(Versioned::Parse)
+}
+
+/// What a reader that refuses a file of version `stored` says of it, after naming the file:
+/// the one wording for it. `reads` is the version this build reads.
+pub(crate) fn other_version(stored: u32, reads: u32) -> String {
+    format!("version {stored}, and this build of Postil reads version {reads}")
+}
+
+/// Reads `file` as a `T` when its `version` is `version`, the one this build writes.
+pub(crate) fn load_versioned<T: DeserializeOwned>(file: &Path, version: u32) -> Stored<T> {
+    let Ok(bytes) = fs::read(file) else {
+        return Stored::Nothing;
+    };
+    match parse_versioned(&bytes, version) {
+        Ok(stored) => Stored::Current(stored),
+        Err(Versioned::Other(stored)) if stored > version => Stored::Newer,
+        // An older version reads as absent and is replaced: what it held is let go.
+        Err(Versioned::Other(_)) => Stored::Nothing,
+        Err(Versioned::Parse(_)) => {
             keep_unreadable(file, &bytes);
             Stored::Nothing
         }
@@ -137,7 +153,7 @@ fn trim_json_ws(bytes: &[u8]) -> &[u8] {
 ///
 /// When `json` is neither an object with a `version` that is a `u32` nor an array whose first
 /// element is one (serde's derive accepts both).
-pub(crate) fn version_of(json: &[u8]) -> serde_json::Result<u32> {
+fn version_of(json: &[u8]) -> serde_json::Result<u32> {
     // The name shows in serde's message for a value that is not an object ("expected struct
     // VersionOnly"), which the page shows for a broken review file or run log: renaming it
     // changes that message.

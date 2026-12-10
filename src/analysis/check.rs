@@ -40,21 +40,18 @@
 //! `checked` where it was, so the next check tries again; a run that started and then failed
 //! or was stopped has moved it, so it is not started again for this commit.
 //!
-//! A file of version 1 or 2 has no `checked`: the fork of the newest top-level Architecture
-//! diagram's run thread stands for it, or `HEAD` when no such thread is in the record (an
-//! analysis written by hand), which moves `checked` there with no run.
+//! An Architecture with no `checked` (an analysis written by hand) is compared from `HEAD`,
+//! which moves `checked` there with no run.
 
 use std::collections::HashSet;
 use std::path::Path;
 
 use super::{
     Analysis, CodeRef, CommitId, Diagram, DiagramKind, Planned, RefDetail, Target, VerifiedState,
-    cited_paths, covered, folders_above, has_architecture, load, lock, place_architecture_at,
-    prompt, save,
+    cited_paths, covered, folders_above, has_architecture, load, lock, place_at, prompt, save,
 };
 use crate::error::Result;
 use crate::repo::{Change, ChangedPath, PathKind, Repo};
-use crate::thread::{self, Mode};
 
 /// What [`check_head`] found.
 #[derive(Debug)]
@@ -77,13 +74,12 @@ pub(crate) enum Verdict {
 }
 
 /// Compares the analysis's `checked` with `HEAD` (module docs) and moves `checked` when no run
-/// is needed. Takes no lock but [`claim_check`]'s, for the write. Reads the record of threads
-/// when the file has no `checked`.
+/// is needed. Takes no lock but [`claim_check`]'s, for the write.
 ///
 /// # Errors
 ///
-/// As [`load`] and [`claim_check`]; as [`thread::all`]; the git errors of the commands above,
-/// other than a `checked` git does not have.
+/// As [`load`] and [`claim_check`]; the git errors of the commands above, other than a
+/// `checked` git does not have.
 pub(crate) fn check_head(repo: &Repo) -> Result<Verdict> {
     let Some(mut analysis) = load(&repo.analysis_file())? else {
         return Ok(Verdict::Same);
@@ -101,18 +97,14 @@ pub(crate) fn check_head(repo: &Repo) -> Result<Verdict> {
     }
 
     let expected = analysis.checked.clone();
-    let baseline = match &expected {
-        Some(checked) => Some(checked.clone()),
-        None => fork_of_architecture(repo, &analysis)?,
-    };
-    let Some(baseline) = baseline else {
-        return moved(repo, expected.as_ref(), &head);
+    let Some(baseline) = &expected else {
+        return moved(repo, None, &head);
     };
     let Some(from) = repo.resolve_commit(baseline.as_str())? else {
         return Ok(Verdict::Diverged);
     };
     if from == head.as_str() {
-        // A file of version 2 learns the commit it was compared with.
+        // An abbreviated `checked` (a hand edit) that names `HEAD`: stored in full.
         moved(repo, expected.as_ref(), &head)?;
         return Ok(Verdict::Same);
     }
@@ -130,8 +122,11 @@ pub(crate) fn check_head(repo: &Repo) -> Result<Verdict> {
     let files = repo.files_at(head.as_str())?;
     // First place only the touched Architecture anchors so untouched commits skip reading
     // every other cited file and every Flow/UserFlow diagram.
+    let architecture = |kind| kind == DiagramKind::Architecture;
     if !touched.is_empty() {
-        place_architecture_at(&mut analysis, repo, head.as_str(), &files, Some(&touched));
+        place_at(&mut analysis, repo, head.as_str(), &files, |kind, path| {
+            architecture(kind) && touched.contains(path)
+        });
     }
     let broken = architecture_anchors(&analysis).any(|anchor| {
         touched.contains(anchor.path.as_str())
@@ -146,9 +141,11 @@ pub(crate) fn check_head(repo: &Repo) -> Result<Verdict> {
     if !broken && added.is_empty() {
         return moved(repo, expected.as_ref(), &head);
     }
-    // An update is needed: place the remaining Architecture anchors that `plan_architecture_update`
-    // uses (still skipping non-Architecture diagrams).
-    place_architecture_at(&mut analysis, repo, head.as_str(), &files, None);
+    // An update is needed: place the Architecture anchors not placed above, which
+    // `plan_architecture_update` reads too (still skipping the other diagrams).
+    place_at(&mut analysis, repo, head.as_str(), &files, |kind, path| {
+        architecture(kind) && !touched.contains(path)
+    });
     let planned = prompt::plan_architecture_update(repo, &analysis, &files, &added)?;
     Ok(Verdict::Update {
         expected,
@@ -232,37 +229,13 @@ fn store_checked(file: &Path, analysis: &mut Analysis, head: &CommitId) -> Resul
     save(file, analysis)
 }
 
-/// The commit a file with no `checked` was last compared with: the fork of the thread of the
-/// newest top-level Architecture diagram's run, when that thread only read (an analysis run).
-/// None when it did not, or is gone: an older diagram's fork would be older than what the
-/// newest was drawn from, and start an Update for changes it already shows.
-fn fork_of_architecture(repo: &Repo, analysis: &Analysis) -> Result<Option<CommitId>> {
-    // Run numbers grow, so the highest is the newest.
-    let Some(newest) = analysis
-        .diagrams
-        .iter()
-        .filter(|diagram| diagram.maps_files())
-        .max_by_key(|diagram| diagram.run.0)
-    else {
-        return Ok(None);
-    };
-    let run = newest.run.to_string();
-    Ok(thread::all(repo)?
-        .iter()
-        .find(|thread| thread.id == run && thread.mode == Mode::Read)
-        .and_then(|thread| CommitId::parse(&thread.fork)))
-}
-
 /// Every reference of the Architecture diagrams, of their nodes and their edges.
 fn architecture_anchors(analysis: &Analysis) -> impl Iterator<Item = &CodeRef> {
     analysis
         .diagrams
         .iter()
         .filter(|diagram| diagram.kind == DiagramKind::Architecture)
-        .flat_map(|diagram| {
-            let nodes = diagram.nodes.iter().flat_map(|node| &node.anchors);
-            nodes.chain(diagram.edges.iter().filter_map(|edge| edge.anchor.as_ref()))
-        })
+        .flat_map(Diagram::anchors)
 }
 
 /// The paths of the verified Architecture references that `changes` touch: a changed path,

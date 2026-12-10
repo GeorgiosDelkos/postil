@@ -28,9 +28,10 @@ import {
   setHardHumanGate,
   setReviewerModel,
   setTierSlotModel,
+  settingsEffects,
 } from "./settings.js";
-import { modelSelectOptions } from "./settings-controls.js";
-import { pendingImplLabelSave } from "./settings-dialog.js";
+import { SCAN_POLL_MS, modelSelectOptions } from "./settings-controls.js";
+import { pendingImplLabelSave, settingsDialog } from "./settings-dialog.js";
 
 const BUILT_IN = ["Claude", "Codex", "Antigravity", "Grok", "OpenCode"];
 
@@ -63,6 +64,23 @@ test("the line height keeps the 22 px to 13 px proportion at every offered size"
   assert.deepEqual(codeMetrics(13), { fontSize: 13, lineHeight: 22 });
   assert.equal(codeMetrics(11).lineHeight, 19);
   assert.equal(codeMetrics(20).lineHeight, 34);
+});
+
+test("a change of the window's look asks neither a check of the analysis nor a Hub redraw", () => {
+  const before = settings();
+  assert.deepEqual(settingsEffects(null, before), { analyzer: true, workflow: true });
+  for (const look of [{ theme: "dark" }, { codeFontSize: 15 }, { tabWidth: 2 }]) {
+    assert.deepEqual(settingsEffects(before, { ...settings(), ...look }), {
+      analyzer: false,
+      workflow: false,
+    });
+  }
+  const reviewers = removeReviewer(before, 0).settings;
+  assert.deepEqual(settingsEffects(before, reviewers), { analyzer: false, workflow: true });
+  const analyzer = setAnalyzer(before, "Grok").settings;
+  assert.deepEqual(settingsEffects(before, analyzer), { analyzer: true, workflow: true });
+  const gate = { ...settings(), lanes: { hardHumanGate: false, autoTriage: true } };
+  assert.deepEqual(settingsEffects(before, gate), { analyzer: false, workflow: true });
 });
 
 test("rows say which agents are enabled and what each one is used for", () => {
@@ -438,3 +456,160 @@ test("pendingImplLabelSave returns a full settings update on dialog close when c
   assert.equal(pendingImplLabelSave(null, view, false), null);
   assert.equal(pendingImplLabelSave("new-label", null, false), null);
 });
+
+// ---- The dialog, on a few fake DOM nodes -----------------------------------------------------
+
+// As much of an element as the settings dialog draws with: its children, its listeners, and
+// the two lookups the dialog makes, by class and by `data-key`.
+class FakeNode {
+  constructor() {
+    this.className = "";
+    this.dataset = {};
+    this.style = {};
+    this.children = [];
+    this.listeners = [];
+    this.selectedOptions = [];
+    this.open = false;
+    this.classList = { add() {}, remove() {}, toggle() {}, contains: () => false };
+  }
+
+  setAttribute() {}
+
+  append(...items) {
+    this.children.push(...items.filter((item) => item instanceof FakeNode));
+  }
+
+  replaceChildren(...items) {
+    this.children = [];
+    this.append(...items);
+  }
+
+  after() {}
+
+  contains() {
+    return false;
+  }
+
+  addEventListener(type, listener) {
+    this.listeners.push([type, listener]);
+  }
+
+  showModal() {
+    this.open = true;
+  }
+
+  close() {
+    this.open = false;
+    for (const [type, listener] of this.listeners) if (type === "close") listener();
+  }
+
+  focus() {}
+
+  click() {
+    for (const [type, listener] of this.listeners) if (type === "click") listener();
+  }
+
+  querySelector(selector) {
+    const key = selector.match(/^\[data-key="(.*)"\]$/)?.[1];
+    const matches = (node) =>
+      key ? node.dataset.key === key : node.className.split(" ").includes(selector.slice(1));
+    for (const child of this.children) {
+      const found = matches(child) ? child : child.querySelector(selector);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  // Nothing is laid out here, so no section is measured: the list follows none.
+  querySelectorAll() {
+    return [];
+  }
+}
+
+// Runs `run(view, asked)` with the fake DOM and `fetch` answering every request with `view`,
+// the reply of api/settings, which a save's settings replace as the process would; `asked`
+// lists the requests.
+async function withSettingsPage(run) {
+  const saved = {
+    document: globalThis.document,
+    window: globalThis.window,
+    fetch: globalThis.fetch,
+  };
+  const view = {
+    settings: { ...settings(), customAgents: [], enabledAgents: [], agent: null, reviewers: [] },
+    revision: "r1",
+    agents: [],
+    fontSizes: [10, 20],
+    tabWidths: [2, 4, 8],
+    memory: { state: null, pending: false, setup: null },
+    problem: null,
+    file: "/settings.json",
+  };
+  const asked = [];
+  globalThis.document = { createElement: () => new FakeNode() };
+  globalThis.window = { addEventListener() {} };
+  globalThis.HTMLTextAreaElement = globalThis.HTMLInputElement = class {};
+  globalThis.fetch = async (route, init) => {
+    asked.push(`${init?.method ?? "GET"} ${route}`);
+    if (init?.method === "PUT") view.settings = JSON.parse(init.body).settings;
+    return { ok: true, text: async () => JSON.stringify(view) };
+  };
+  try {
+    await run(view, asked);
+  } finally {
+    globalThis.document = saved.document;
+    globalThis.window = saved.window;
+    globalThis.fetch = saved.fetch;
+    delete globalThis.HTMLTextAreaElement;
+    delete globalThis.HTMLInputElement;
+  }
+}
+
+// Lets the requests under way be answered, and what follows their replies run.
+async function settled() {
+  for (let turn = 0; turn < 10; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
+test("a saved change is applied to the page, though the dialog showed it before the reply", () =>
+  withSettingsPage(async () => {
+    const applied = [];
+    const dialogEl = new FakeNode();
+    const dialog = settingsDialog(dialogEl, { apply: (each) => applied.push(each.theme) });
+    await dialog.open();
+    assert.deepEqual(applied, ["system"]);
+    dialogEl.querySelector('[data-key="theme-dark"]').click();
+    await settled();
+    assert.deepEqual(applied, ["system", "dark"]);
+    // A reply that changes nothing applies nothing.
+    await dialog.load();
+    assert.deepEqual(applied, ["system", "dark"]);
+  }));
+
+test("a check of hippius-mem is followed to its end after the dialog closes", (t) =>
+  withSettingsPage(async (view, asked) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const states = [];
+    const dialogEl = new FakeNode();
+    const dialog = settingsDialog(dialogEl, {
+      apply: () => {},
+      onMemoryChanged: (memory) => states.push(memory.pending),
+    });
+    view.memory = { state: null, pending: true, setup: null };
+    await dialog.open();
+    dialogEl.close();
+    assert.equal(asked.length, 1);
+
+    view.memory = {
+      state: { kind: "missing", path: null, problem: null },
+      pending: false,
+      setup: null,
+    };
+    t.mock.timers.tick(SCAN_POLL_MS);
+    await settled();
+    assert.equal(asked.length, 2, "asked again with the dialog closed");
+    assert.deepEqual(states, [true, false]);
+    // Its end is the last ask.
+    t.mock.timers.tick(SCAN_POLL_MS);
+    await settled();
+    assert.equal(asked.length, 2);
+  }));

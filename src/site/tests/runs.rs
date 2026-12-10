@@ -1283,9 +1283,10 @@ fn a_follow_up_of_a_log_that_follows_itself_or_a_newer_run_is_refused() {
     fs::create_dir_all(&runs).unwrap();
     let follows = |file: &str, id: &str, of: &str| {
         let log = header(id).replace(
-            r#""version":1"#,
-            &format!(r#""version":3,"followUp":{{"of":"{of}","text":"x"}}"#),
+            r#""startedAt":1"#,
+            &format!(r#""startedAt":1,"followUp":{{"of":"{of}","text":"x"}}"#),
         );
+        assert!(log.contains("followUp"), "{log}");
         fs::write(runs.join(format!("{file}.jsonl")), format!("{log}\n")).unwrap();
     };
     // R2 follows itself; R3 and R4 follow each other; R6.jsonl names itself R7, so a
@@ -1338,6 +1339,7 @@ fn a_run_s_changes_are_the_diff_between_its_snapshots_and_the_index_is_left_alon
     let one: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(one["before"], snapshots[0]["tree"]);
     assert_eq!(one["after"], snapshots[1]["tree"]);
+    assert_eq!(one["tooLarge"], serde_json::json!([]));
     let patch = one["patch"].as_str().unwrap();
     for part in [
         "+++ b/a.txt",
@@ -1445,7 +1447,7 @@ fn changes_compare_with_the_files_now_without_a_snapshot_after_and_refuse_bad_lo
     );
 
     // A run with only the snapshot before it is compared with the files now.
-    let log = header("R5").replace(r#""version":1"#, r#""version":4"#);
+    let log = header("R5");
     fs::write(
         runs.join("R5.jsonl"),
         format!("{log}\n{{\"kind\":\"snapshot\",\"point\":\"before\",\"tree\":{tree}}}\n"),
@@ -1458,16 +1460,16 @@ fn changes_compare_with_the_files_now_without_a_snapshot_after_and_refuse_bad_lo
     assert_eq!(now["after"], serde_json::Value::Null);
     assert!(now["patch"].as_str().unwrap().contains("+now"), "{now}");
 
-    let old = header("R4").replace(r#""version":1"#, r#""version":3"#);
-    fs::write(runs.join("R4.jsonl"), format!("{old}\n")).unwrap();
-    let blank = header("R7").replace(r#""version":1"#, r#""version":4"#);
+    // A run with no snapshot before it: one that only read, or whose snapshot failed.
+    fs::write(runs.join("R4.jsonl"), format!("{}\n", header("R4"))).unwrap();
+    let blank = header("R7");
     fs::write(
         runs.join("R7.jsonl"),
         format!("{blank}\n{{\"kind\":\"snapshot\",\"point\":\"before\",\"tree\":\"\"}}\n"),
     )
     .unwrap();
     // A tree id is passed to git, so one edited into an option is refused, and so is none.
-    let edited = header("R6").replace(r#""version":1"#, r#""version":4"#);
+    let edited = header("R6");
     fs::write(
         runs.join("R6.jsonl"),
         format!(
@@ -1749,7 +1751,7 @@ fn closing_the_project_stops_its_agent() {
 
 fn header(id: &str) -> String {
     let fields = r#""agent":"Fake","notes":["N1"],"prompt":"p","startedAt":1"#;
-    format!(r#"{{"version":1,"id":"{id}",{fields}}}"#)
+    format!(r#"{{"version":10,"id":"{id}",{fields}}}"#)
 }
 
 #[test]
@@ -1864,13 +1866,14 @@ fn an_execute_call_keeps_its_command_and_exit_code_and_no_other_call_does() {
     assert_read_back(&repo, &ended);
 }
 
-/// A log written before commands were kept reads, its execute call without one.
+/// An execute call the agent gave no command line for reads without one, and without an
+/// exit code.
 #[test]
-fn a_version_4_log_reads_without_commands() {
-    let repo = TempRepo::new("run-version-4");
+fn an_execute_call_logged_without_a_command_reads_without_one() {
+    let repo = TempRepo::new("run-no-command");
     let runs = repo.root.join(".git/postil/runs");
     fs::create_dir_all(&runs).unwrap();
-    let header = header("R1").replace(r#""version":1"#, r#""version":4"#);
+    let header = header("R1");
     let tool = concat!(
         r#"{"kind":"tool","id":"c1","title":"cargo test","tool":"execute","#,
         r#""status":"completed","places":[],"output":[]}"#,
@@ -2028,52 +2031,6 @@ fn a_stopped_run_reads_no_report() {
     assert_eq!(report_entry(&ended), serde_json::Value::Null, "{ended}");
 }
 
-/// A log written before reports were kept reads: a run that ended well with no report entry,
-/// its command kept. It shares its path with the version 4 test, and is kept because every
-/// version bump adds a test that the version before it reads (the owner's rule, 2026-11-25).
-#[test]
-fn a_version_5_log_reads_without_a_report() {
-    let repo = TempRepo::new("run-version-5");
-    let runs = repo.root.join(".git/postil/runs");
-    fs::create_dir_all(&runs).unwrap();
-    let header = header("R1").replace(r#""version":1"#, r#""version":5"#);
-    let tool = concat!(
-        r#"{"kind":"tool","id":"c1","title":"cargo test","tool":"execute","#,
-        r#""status":"completed","places":[],"output":[],"command":"cargo test","exit":0}"#,
-    );
-    fs::write(
-        runs.join("R1.jsonl"),
-        format!("{header}\n{tool}\n{{\"kind\":\"ended\",\"reason\":\"end_turn\"}}\n"),
-    )
-    .unwrap();
-
-    let run = get_json(&repo.site(), RUN);
-    assert_eq!(run["problem"], serde_json::Value::Null, "{run}");
-    assert_eq!(run["status"], "ended", "{run}");
-    assert_eq!(
-        executions(&run),
-        [("c1".to_owned(), Some("cargo test".to_owned()), Some(0))]
-    );
-}
-
-#[test]
-fn a_version_7_log_reads_as_no_analysis() {
-    let repo = TempRepo::new("run-version-7");
-    let runs = repo.root.join(".git/postil/runs");
-    fs::create_dir_all(&runs).unwrap();
-    let header = header("R1").replace(r#""version":1"#, r#""version":7"#);
-    fs::write(
-        runs.join("R1.jsonl"),
-        format!("{header}\n{{\"kind\":\"ended\",\"reason\":\"end_turn\"}}\n"),
-    )
-    .unwrap();
-
-    let run = get_json(&repo.site(), RUN);
-    assert_eq!(run["id"], "R1", "{run}");
-    assert_eq!(run["analysis"], serde_json::Value::Null, "{run}");
-    assert_eq!(run["problem"], serde_json::Value::Null, "{run}");
-}
-
 #[test]
 fn a_shown_run_s_own_problem_and_a_newer_log_skipped_are_both_said() {
     let repo = TempRepo::new("run-skip-both");
@@ -2113,7 +2070,7 @@ fn an_unreadable_newest_log_is_skipped_and_named() {
         ("not a header\n", "its first line is not a run header"),
         (
             r#"{"version":11,"id":"R3","newField":1}"#,
-            "it is version 11, and this build of Postil reads versions 1 to 10",
+            "it is version 11, and this build of Postil reads version 10",
         ),
         (
             &*header("R3").replace(
@@ -2209,9 +2166,7 @@ fn a_memory_draft_is_passed_over_as_no_run_of_notes_and_one_unfinished_has_no_dr
     let repo = TempRepo::new("run-draft-log");
     let runs = repo.root.join(".git/postil/runs");
     fs::create_dir_all(&runs).unwrap();
-    // A version 8 header reads as no memory draft.
-    let older = header("R2").replace(r#""version":1"#, r#""version":8"#);
-    fs::write(runs.join("R2.jsonl"), format!("{older}\n")).unwrap();
+    fs::write(runs.join("R2.jsonl"), format!("{}\n", header("R2"))).unwrap();
     let draft = header("R3").replace(
         r#""startedAt":1"#,
         r#""startedAt":1,"readOnly":true,"remember":{"of":"R2"}"#,
@@ -2781,13 +2736,12 @@ fn a_run_started_after_the_switch_found_the_project_idle_is_kept_not_killed() {
         .unwrap_or_else(PoisonError::into_inner)
         .take()
         .unwrap();
-    site.retire_or_background_project(old, LiveRun::Refuse);
+    let to_close = site.retire(old, LiveRun::Refuse, &mut lock(&site.background_projects));
+    for retired in to_close {
+        retired.close();
+    }
     assert!(runner.busy(), "the run goes on");
-    let kept = site
-        .background_projects
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .contains_key(&fs::canonicalize(&repo.root).unwrap());
+    let kept = lock(&site.background_projects).contains_key(&fs::canonicalize(&repo.root).unwrap());
     assert!(kept, "its project is kept in the background");
     site.shutdown();
 }
@@ -2904,7 +2858,7 @@ fn run_ids_continue_after_the_highest_log_on_disk() {
     let runs = repo.root.join(".git/postil/runs");
     fs::create_dir_all(&runs).unwrap();
     let header =
-        r#"{"version":1,"id":"R9","agent":"Fake","notes":["N1"],"prompt":"p","startedAt":1}"#;
+        r#"{"version":10,"id":"R9","agent":"Fake","notes":["N1"],"prompt":"p","startedAt":1}"#;
     fs::write(runs.join("R9.jsonl"), format!("{header}\n")).unwrap();
     let (site, nudges) = run_site(&repo, "plain");
     post_note(&site, "a.txt", 1, 1, "one");

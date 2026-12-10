@@ -24,8 +24,6 @@ export function dividers({ onNarrow }) {
     limits: null,
     // Whether the map shows; kept for the window's session only, not in layout.json.
     mapOpen: false,
-    // Whether the file list drawer shows beside the activity bar; session-scoped.
-    filesOpen: true,
     // Whether the last draw found the window too narrow for the map beside the code.
     narrow: false,
     // The divider being dragged: a key of DIVIDERS.
@@ -58,7 +56,7 @@ export function dividers({ onNarrow }) {
   }
 
   function options() {
-    return { mapOpen: panes.mapOpen, filesOpen: panes.filesOpen };
+    return { mapOpen: panes.mapOpen };
   }
 
   const lastProps = new Map();
@@ -67,8 +65,7 @@ export function dividers({ onNarrow }) {
   function setRootProp(root, prop, value) {
     if (lastProps.get(prop) === value) return;
     lastProps.set(prop, value);
-    if (value === null) root.removeProperty(prop);
-    else root.setProperty(prop, value);
+    root.setProperty(prop, value);
   }
 
   function drawLayout({ forceNotify = false } = {}) {
@@ -82,14 +79,9 @@ export function dividers({ onNarrow }) {
           $(id).setAttribute("aria-valuenow", String(drawn[key]));
         }
       }
-      setRootProp(root, "--sidebar-drawn-width", panes.filesOpen ? `${drawn.sidebar}px` : "0px");
+      setRootProp(root, "--sidebar-drawn-width", `${drawn.sidebar}px`);
       panes.narrow = drawn.narrow;
-    } else if (!panes.filesOpen) {
-      setRootProp(root, "--sidebar-drawn-width", "0px");
-    } else {
-      setRootProp(root, "--sidebar-drawn-width", null);
     }
-    $("divider-files").hidden = !panes.filesOpen;
     // The map's divider shows only beside the map; a narrow window shows the map alone.
     $("divider-map").hidden = !panes.mapOpen || panes.narrow;
     if (forceNotify || panes.narrow !== lastNarrow) {
@@ -184,15 +176,11 @@ export function dividers({ onNarrow }) {
 
   return {
     load: loadLayout,
-    // Opening or closing the map or file list changes what the other panes must leave room for,
-    // so the panes are fitted again; nothing is saved.
+    // Opening or closing the map changes what the other panes must leave room for, so the panes
+    // are fitted again; nothing is saved.
     setMapOpen: (open) => {
       panes.mapOpen = open;
       drawLayout({ forceNotify: true });
-    },
-    setFilesOpen: (open) => {
-      panes.filesOpen = open;
-      drawLayout();
     },
     isNarrow: () => panes.narrow,
   };

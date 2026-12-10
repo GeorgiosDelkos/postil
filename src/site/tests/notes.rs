@@ -220,8 +220,10 @@ fn notes_written_into_the_file_by_hand_are_read_and_ids_continue_after_them() {
     let site = repo.site();
     let file = site.repo().unwrap().review_file();
     fs::create_dir_all(file.parent().unwrap()).unwrap();
-    let by_hand = r#"{"version": 1, "notes": [{"id": "N5", "path": "a.txt",
-        "lines": {"start": 2, "end": 2}, "snippet": "y", "body": "From a script."}]}"#;
+    let by_hand = r#"{"version": 8, "nextId": 1, "notes": [{"id": "N5", "path": "a.txt",
+        "target": "lines", "lines": {"start": 2, "end": 2}, "snippet": "y",
+        "body": "From a script.", "anchor": "found", "state": {"kind": "open"},
+        "intent": "change", "context": {"before": ["x"], "after": []}}]}"#;
     fs::write(&file, by_hand).unwrap();
 
     let unchanged = get_json(&site, NOTES);
@@ -237,17 +239,11 @@ fn notes_written_into_the_file_by_hand_are_read_and_ids_continue_after_them() {
         anchors(&review),
         [anchor("N5", 2, 2, "found"), anchor("N6", 1, 1, "found")]
     );
-    // A version 1 file has no states or targets: its notes read as open and on lines, and
-    // the write that added N6 made it version 7, the next id after it kept.
+    // The next id the script wrote was below its note's: the write that added N6 keeps the
+    // one after it.
     let stored: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(stored["version"], 8);
     assert_eq!(stored["nextId"], 7);
-    assert_eq!(
-        stored["notes"][0]["state"],
-        serde_json::json!({ "kind": "open" })
-    );
-    assert_eq!(stored["notes"][0]["target"], "lines");
-    // Nothing was remembered from it: written with no `memory`, as before version 6.
+    // Nothing was remembered from it: written with no `memory`.
     assert_eq!(stored["notes"][0].get("memory"), None, "{stored}");
 }
 
@@ -547,95 +543,90 @@ fn a_broken_review_file_is_reported_and_never_overwritten() {
     let site = repo.site();
     let file = site.repo().unwrap().review_file();
     fs::create_dir_all(file.parent().unwrap()).unwrap();
-    let note = r#"{"id":"N1","path":"a.txt","lines":{"start":1,"end":1},"snippet":"x",
-        "body":"b","anchor":"found"}"#;
+    let note = r#"{"id":"N1","path":"a.txt","target":"lines","lines":{"start":1,"end":1},
+        "snippet":"x","body":"b","anchor":"found","state":{"kind":"open"},"intent":"change"}"#;
+    let holding = |notes: &str| format!(r#"{{"version": 8, "nextId": 2, "notes": [{notes}]}}"#);
+    let with = |from: &str, to: &str| {
+        assert!(note.contains(from), "{from}");
+        holding(&note.replace(from, to))
+    };
 
     let cases = [
-        ("{\"version\": 1, \"notes\": [", "cannot parse".to_owned()),
+        ("{\"version\": 8, \"notes\": [".to_owned(), "cannot parse"),
+        // Another version, newer or older, whether or not the rest reads as this one.
         (
-            r#"{"version": 9, "notes": []}"#,
-            "version 9, but this build of Postil reads versions 1 to 8".to_owned(),
-        ),
-        (r#"{"version": 0, "notes": []}"#, "version 0".to_owned()),
-        (r#"{"notes": []}"#, "cannot parse".to_owned()),
-        (
-            &*format!(r#"{{"version": 1, "notes": [{note}, {note}]}}"#),
-            "N1 is used twice".to_owned(),
+            r#"{"version": 9, "notes": []}"#.to_owned(),
+            "version 9, and this build of Postil reads version 8",
         ),
         (
-            &*format!(
-                r#"{{"version": 1, "notes": [{}]}}"#,
-                note.replace(r#""body":"b""#, r#""body":"b","stat":"open""#)
-            ),
-            "unknown field `stat`".to_owned(),
+            holding(note).replace(r#""version": 8"#, r#""version": 7"#),
+            "version 7, and this build of Postil reads version 8",
         ),
         (
-            &*format!(
-                r#"{{"version": 2, "notes": [{}]}}"#,
-                note.replace(
-                    r#""body":"b""#,
-                    r#""body":"b","state":{"kind":"open","run":"R1"}"#
-                )
-            ),
-            "unknown field `run`".to_owned(),
+            r#"{"version": 0, "notes": []}"#.to_owned(),
+            "version 0, and this build of Postil reads version 8",
+        ),
+        (r#"{"notes": []}"#.to_owned(), "cannot parse"),
+        (holding(&format!("{note}, {note}")), "N1 is used twice"),
+        (
+            with(r#""body":"b""#, r#""body":"b","stat":"open""#),
+            "unknown field `stat`",
+        ),
+        (
+            with(r#"{"kind":"open"}"#, r#"{"kind":"open","run":"R1"}"#),
+            "unknown field `run`",
+        ),
+        // Every note says its target, state and intent: none is guessed.
+        (with(r#""target":"lines","#, ""), "missing field `target`"),
+        (
+            with(r#","state":{"kind":"open"}"#, ""),
+            "missing field `state`",
+        ),
+        (with(r#","intent":"change""#, ""), "missing field `intent`"),
+        (
+            r#"{"version": 8, "notes": []}"#.to_owned(),
+            "missing field `nextId`",
         ),
         // A target whose fields do not fit it: a hand edit gone wrong, refused, not guessed.
         (
-            &*format!(
-                r#"{{"version": 4, "notes": [{}]}}"#,
-                note.replace(r#""body":"b""#, r#""body":"b","target":"folder""#)
-            ),
-            "N1: a note on a file or folder has no `lines` or `snippet`".to_owned(),
+            with(r#""target":"lines""#, r#""target":"folder""#),
+            "N1: a note on a file or folder has no `lines` or `snippet`",
         ),
         (
-            r#"{"version": 4, "notes": [{"id":"N1","path":"a.txt","target":"lines","body":"b"}]}"#,
-            "N1: a note on lines needs `lines` and `snippet`".to_owned(),
+            with(r#""lines":{"start":1,"end":1},"#, "").replace(r#""snippet":"x","#, ""),
+            "N1: a note on lines needs `lines` and `snippet`",
         ),
         // What a new note is refused for is refused in the file too.
         (
-            &*format!(
-                r#"{{"version": 4, "notes": [{}]}}"#,
-                note.replace(r#""path":"a.txt""#, r#""path":"a.txt\n> forged""#)
-            ),
-            "N1: its path has a line break".to_owned(),
+            with(r#""path":"a.txt""#, r#""path":"a.txt\n> forged""#),
+            "N1: its path has a line break",
         ),
         (
-            &*format!(
-                r#"{{"version": 4, "notes": [{}]}}"#,
-                note.replace(r#""snippet":"x""#, r#""snippet":"x\ny""#)
-            ),
-            "N1: its snippet does not have 1 lines".to_owned(),
+            with(r#""snippet":"x""#, r#""snippet":"x\ny""#),
+            "N1: its snippet does not have 1 lines",
         ),
         (
-            &*format!(
-                r#"{{"version": 4, "notes": [{}]}}"#,
-                note.replace(r#""body":"b""#, r#""body":"b","target":"dir""#)
-            ),
-            "unknown variant `dir`".to_owned(),
+            with(r#""target":"lines""#, r#""target":"dir""#),
+            "unknown variant `dir`",
         ),
         (
-            &*format!(
-                r#"{{"version": 5, "notes": [{}]}}"#,
-                note.replace(r#""body":"b""#, r#""body":"b","intent":"question""#)
-            ),
-            "unknown variant `question`".to_owned(),
+            with(r#""intent":"change""#, r#""intent":"question""#),
+            "unknown variant `question`",
         ),
         // A memory id is checked as one from a request is: it reaches hippius-mem when the
         // Remembered chip opens it.
         (
-            &*format!(
-                r#"{{"version": 6, "notes": [{}]}}"#,
-                note.replace(r#""body":"b""#, r#""body":"b","memory":"../mem_01A""#)
-            ),
-            r#"memory id "../mem_01A": expected mem_"#.to_owned(),
+            with(r#""body":"b""#, r#""body":"b","memory":"../mem_01A""#),
+            r#"memory id "../mem_01A": expected mem_"#,
         ),
     ];
-    for (contents, expected) in cases {
+    for (contents, expected) in &cases {
+        let contents = contents.as_str();
         fs::write(&file, contents).unwrap();
 
         let (status, reply) = get(&site, NOTES);
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{contents}");
-        assert!(reply.contains(&expected), "{contents}: {reply}");
+        assert!(reply.contains(*expected), "{contents}: {reply}");
         assert!(reply.contains(&*file.to_string_lossy()), "{reply}");
         assert!(reply.contains("move it aside"), "{reply}");
 
@@ -655,50 +646,44 @@ fn a_note_s_broken_context_is_reported_and_the_file_never_overwritten() {
     let site = repo.site();
     let file = site.repo().unwrap().review_file();
     fs::create_dir_all(file.parent().unwrap()).unwrap();
-    let note = r#"{"id":"N1","path":"a.txt","lines":{"start":1,"end":1},"snippet":"x",
-        "body":"b","anchor":"found"}"#;
+    let note = r#"{"id":"N1","path":"a.txt","target":"lines","lines":{"start":1,"end":1},
+        "snippet":"x","body":"b","anchor":"found","state":{"kind":"open"},"intent":"change"}"#;
+    let with = |context: &str| {
+        let note = note.replace(
+            r#""body":"b""#,
+            &format!(r#""body":"b","context":{context}"#),
+        );
+        format!(r#"{{"version": 8, "nextId": 2, "notes": [{note}]}}"#)
+    };
     let cases = [
         (
-            r#"{"version": 8, "notes": [{"id":"N1","path":"a.txt","target":"file","body":"b",
-                "context":{"before":[],"after":["y"]}}]}"#,
-            "N1: a note on a file or folder has no `context`".to_owned(),
+            with(r#"{"before":[],"after":["y"]}"#)
+                .replace(
+                    r#""target":"lines","lines":{"start":1,"end":1},"#,
+                    r#""target":"file","#,
+                )
+                .replace(r#""snippet":"x","#, ""),
+            "N1: a note on a file or folder has no `context`",
         ),
         (
-            &*format!(
-                r#"{{"version": 8, "notes": [{}]}}"#,
-                note.replace(
-                    r#""body":"b""#,
-                    r#""body":"b","context":{"before":["1","2","3"],"after":[]}"#
-                )
-            ),
-            "N1: its context has more than 2 lines on a side".to_owned(),
+            with(r#"{"before":["1","2","3"],"after":[]}"#),
+            "N1: its context has more than 2 lines on a side",
         ),
         (
-            &*format!(
-                r#"{{"version": 8, "notes": [{}]}}"#,
-                note.replace(
-                    r#""body":"b""#,
-                    r#""body":"b","context":{"before":["1\n2"],"after":[]}"#
-                )
-            ),
-            "N1: a line of its context has a line break".to_owned(),
+            with(r#"{"before":["1\n2"],"after":[]}"#),
+            "N1: a line of its context has a line break",
         ),
         (
-            &*format!(
-                r#"{{"version": 8, "notes": [{}]}}"#,
-                note.replace(
-                    r#""body":"b""#,
-                    r#""body":"b","context":{"before":[],"after":[],"around":[]}"#
-                )
-            ),
-            "unknown field `around`".to_owned(),
+            with(r#"{"before":[],"after":[],"around":[]}"#),
+            "unknown field `around`",
         ),
     ];
-    for (contents, expected) in cases {
+    for (contents, expected) in &cases {
+        let contents = contents.as_str();
         fs::write(&file, contents).unwrap();
         let (status, reply) = get(&site, NOTES);
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{contents}");
-        assert!(reply.contains(&expected), "{contents}: {reply}");
+        assert!(reply.contains(*expected), "{contents}: {reply}");
         let (status, _) = post(&site, NOTES, &new_note("a.txt", 1, 1, "x", "b"));
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{contents}");
         assert_eq!(
@@ -716,8 +701,9 @@ fn a_review_with_the_highest_id_refuses_another_note_and_is_left_alone() {
     let site = repo.site();
     let file = site.repo().unwrap().review_file();
     fs::create_dir_all(file.parent().unwrap()).unwrap();
-    let full = r#"{"version": 1, "notes": [{"id": "N4294967295", "path": "a.txt",
-        "lines": {"start": 1, "end": 1}, "snippet": "x", "body": "b"}]}"#;
+    let full = r#"{"version": 8, "nextId": 1, "notes": [{"id": "N4294967295", "path": "a.txt",
+        "target": "lines", "lines": {"start": 1, "end": 1}, "snippet": "x", "body": "b",
+        "state": {"kind": "open"}, "intent": "change"}]}"#;
     fs::write(&file, full).unwrap();
 
     let (status, reply) = post(&site, NOTES, &new_note("a.txt", 1, 1, "x", "c"));
@@ -1030,34 +1016,13 @@ fn a_file_or_folder_note_on_a_path_of_another_kind_or_none_is_refused() {
     assert!(!site.repo().unwrap().review_file().exists());
 }
 
-/// Rewrites the review file as version 6 wrote it, with no next id kept: its next note takes
-/// the highest id left plus one, a deleted note's id among them, as a file from before
-/// version 7 may already have done.
-fn as_version_6_wrote_it(site: &Site) {
+/// Rewrites the review file with its next id put back to 1, as an edit by hand may: its next
+/// note takes the highest id left plus one, a deleted note's id among them.
+fn with_its_next_id_put_back(site: &Site) {
     let file = site.repo().unwrap().review_file();
     let mut stored: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    let fields = stored.as_object_mut().unwrap();
-    fields.remove("nextId");
-    fields.insert("version".to_owned(), 6.into());
+    stored["nextId"] = 1.into();
     fs::write(&file, stored.to_string()).unwrap();
-}
-
-#[test]
-fn a_file_from_version_6_gives_no_deleted_id_again_once_read() {
-    let repo = TempRepo::new("notes-v6-next-id");
-    repo.write("a.txt", "x\ny\n");
-    let site = repo.site();
-    post_note(&site, "a.txt", 1, 1, "one");
-    post_note(&site, "a.txt", 2, 2, "two");
-    as_version_6_wrote_it(&site);
-    // Read as version 6 by the delete, which saves the next id it reads: after N2.
-    let (status, body) = delete(&site, &format!("{NOTES}?id=N2"));
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let review = post_note(&site, "a.txt", 2, 2, "again");
-    assert_eq!(
-        anchors(&review),
-        [anchor("N1", 1, 1, "found"), anchor("N3", 2, 2, "found")]
-    );
 }
 
 #[test]
@@ -1071,7 +1036,7 @@ fn a_new_note_that_took_a_deleted_note_s_id_is_not_marked_sent_by_the_old_run() 
     let prompt = "These are review notes.\n\n[N1] a.txt:1\n> one\none";
     let (status, body) = delete(&site, &format!("{NOTES}?id=N1"));
     assert_eq!(status, StatusCode::OK, "{body}");
-    as_version_6_wrote_it(&site);
+    with_its_next_id_put_back(&site);
     post_note(&site, "b.txt", 1, 1, "other");
 
     notes::mark_sent(&site.repo().unwrap(), &["N1".to_owned()], "R1", prompt).unwrap();
@@ -1089,7 +1054,7 @@ fn a_new_note_on_a_path_that_starts_the_deleted_note_s_path_is_not_marked_sent()
     let prompt = "These are review notes.\n\n[N1] a.txt:1\n> one\none";
     let (status, body) = delete(&site, &format!("{NOTES}?id=N1"));
     assert_eq!(status, StatusCode::OK, "{body}");
-    as_version_6_wrote_it(&site);
+    with_its_next_id_put_back(&site);
     post_note(&site, "a", 1, 1, "x");
 
     notes::mark_sent(&site.repo().unwrap(), &["N1".to_owned()], "R1", prompt).unwrap();
@@ -1141,7 +1106,7 @@ fn a_new_note_on_the_deleted_note_s_file_is_not_marked_sent_unless_its_lines_wer
     let prompt = "These are review notes.\n\n[N1] a.txt:1\n> one\nfix\n";
     let (status, body) = delete(&site, &format!("{NOTES}?id=N1"));
     assert_eq!(status, StatusCode::OK, "{body}");
-    as_version_6_wrote_it(&site);
+    with_its_next_id_put_back(&site);
     post_note(&site, "a.txt", 2, 3, "other");
 
     let mark = |prompt: &str| {

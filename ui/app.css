@@ -452,7 +452,6 @@ textarea.field {
 }
 
 .activity-btn {
-  --activity-color: var(--text-soft);
   position: relative;
   height: 26px;
   display: inline-flex;
@@ -481,34 +480,6 @@ textarea.field {
   background: var(--pill-bg);
   border-color: var(--border);
   color: var(--text-soft);
-}
-
-.activity-btn-hub {
-  --activity-color: var(--syntax-keyword);
-}
-
-.activity-btn-files {
-  --activity-color: var(--accent);
-}
-
-.activity-btn-map {
-  --activity-color: var(--map);
-}
-
-.activity-btn-runs {
-  --activity-color: var(--added);
-}
-
-.activity-btn-reviews {
-  --activity-color: var(--note);
-}
-
-.activity-btn-usage {
-  --activity-color: var(--syntax-type);
-}
-
-.activity-btn-settings {
-  --activity-color: var(--attention);
 }
 
 .activity-btn:hover {
@@ -3573,13 +3544,6 @@ body.keyboard-input .slot-add:focus-visible {
 }
 
 /* A thread's branch, and Apply and Discard beside it. */
-.run-thread {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: var(--fs-sm);
-}
-
 .run-thread-branch {
   min-width: 0;
   overflow: hidden;
@@ -3590,26 +3554,6 @@ body.keyboard-input .slot-add:focus-visible {
 
 .run-thread-state {
   color: var(--text-muted);
-}
-
-.run-thread-actions {
-  display: flex;
-  gap: 6px;
-  margin-left: auto;
-}
-
-/* The thread's pull request, under its branch: a link and its state, or Open pull request. */
-.run-thread-pull {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-top: 6px;
-  font-size: var(--fs-sm);
-}
-
-.run-thread-pull > .note-dialog-said {
-  flex-basis: 100%;
 }
 
 .run-thread-link {
@@ -9317,7 +9261,6 @@ body.reviews-mode > .divider {
   min-height: 0;
 }
 
-.runs-list-pane,
 .runs-detail-pane {
   min-width: 0;
   min-height: 0;
@@ -9329,60 +9272,6 @@ body.reviews-mode > .divider {
   display: flex;
   align-items: center;
   gap: 8px;
-}
-
-.runs-summary-strip {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
-  padding: 10px var(--pane-pad) 8px;
-  border-bottom: 1px solid var(--border);
-}
-
-.runs-stat {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  padding: 6px 8px;
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  color: var(--text);
-  cursor: pointer;
-  text-align: left;
-  transition:
-    background-color 80ms linear,
-    border-color 80ms linear;
-}
-
-.runs-stat:hover,
-.runs-stat.active {
-  background: var(--hover);
-  border-color: var(--border-strong);
-}
-
-.runs-stat.tone-attention {
-  border-color: var(--attention-border);
-}
-
-.runs-stat.tone-attention .runs-stat-value {
-  color: var(--attention);
-}
-
-.runs-stat.tone-busy .runs-stat-value,
-.runs-stat.tone-accent .runs-stat-value {
-  color: var(--accent);
-}
-
-.runs-stat-value {
-  font: 600 var(--fs-md)/1.2 var(--font-mono);
-  color: var(--text-strong);
-}
-
-.runs-stat-label {
-  font-size: var(--fs-xs);
-  color: var(--text-muted);
 }
 
 .runs-filter-bar {
@@ -9523,10 +9412,6 @@ body.reviews-mode > .divider {
   border-color: var(--accent);
 }
 
-.runs-card.is-live {
-  border-left: 2px solid var(--accent);
-}
-
 .runs-card.is-gate {
   border-left: 2px solid var(--attention);
 }
@@ -9556,11 +9441,6 @@ body.reviews-mode > .divider {
   white-space: nowrap;
 }
 
-.runs-card-kind {
-  font: 500 var(--fs-xs)/1 var(--font-mono);
-  color: var(--text-muted);
-}
-
 .runs-card-title {
   font-size: var(--fs-md);
   font-weight: 500;
@@ -9585,40 +9465,6 @@ body.reviews-mode > .divider {
   padding: 2px 5px;
   background: var(--selection);
   border-radius: var(--radius-xs);
-}
-
-/* The stages stay on one row, so a three-stage pipeline's card is as tall as a one-stage
-   one's: when they do not fit, each label is cut short, and its tooltip names it whole. */
-.runs-mini-stages {
-  display: flex;
-  gap: 4px;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.runs-mini-stage {
-  display: inline-flex;
-  flex: 0 1 auto;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  font-size: var(--fs-xs);
-  color: var(--text-muted);
-  padding: 2px 6px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
-}
-
-.runs-mini-stage .status-icon {
-  flex: none;
-}
-
-.runs-mini-stage-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .runs-empty-list {
@@ -9927,10 +9773,6 @@ body.reviews-mode > .divider {
 
 .runs-turn-reply {
   padding-top: 4px;
-}
-
-.runs-review-summary {
-  padding-bottom: 4px;
 }
 
 .runs-finding-card {

@@ -163,7 +163,7 @@ test("what was kept for reviews no longer listed goes, but not what the engineer
 
 test("the diff section says when the pull request moved on since its review", () => {
   assert.equal(movedSinceReview(null), null);
-  assert.equal(movedSinceReview({ headOid: "abc1234567" }), null, "an older record");
+  assert.equal(movedSinceReview({ headOid: "abc1234567" }), null, "no review's diff");
   assert.equal(movedSinceReview({ headOid: "abc1234567", reviewedOid: "abc1234567" }), null);
   assert.equal(movedSinceReview({ reviewedOid: "abc1234567" }), null);
   assert.equal(
@@ -178,7 +178,6 @@ test("the saved diff comments the review body had no room for stay drafts", () =
   // Two findings came first: the drafts are comments 2 to 4; 0 is a finding left out.
   assert.deepEqual(draftsLeftOut(sent, 2, [0, 3, 4]), [{ body: "b" }, { body: "c" }]);
   assert.deepEqual(draftsLeftOut(sent, 2, []), []);
-  assert.deepEqual(draftsLeftOut(sent, 2, undefined), [], "an older server says nothing");
   assert.deepEqual(draftsLeftOut(), []);
 });
 
@@ -188,13 +187,15 @@ test("a comment is saved with the commit of the diff it was written on", () => {
   assert.equal(shownCommit(null), null);
 });
 
-test("noteDetailDigest updates as a run streams unless the engineer is editing the note", () => {
+test("noteDetailDigest changes with what the detail shows of the run, not with each chunk", () => {
   const note = makeNote("N1");
   const card = { status: { kind: "working", label: "Working" } };
+  const shown = { said: null, history: [{ kind: "tool", verb: "edit", state: "" }] };
   const tick1 = noteDetailDigest({
     note,
     card,
     run: { id: "R1", status: "running", total: 1 },
+    shown,
     isEditing: false,
     saving: false,
   });
@@ -202,15 +203,28 @@ test("noteDetailDigest updates as a run streams unless the engineer is editing t
     note,
     card,
     run: { id: "R1", status: "running", total: 2 },
+    shown: structuredClone(shown),
     isEditing: false,
     saving: false,
   });
-  assert.notEqual(tick1, tick2, "streaming entries must refresh note detail");
+  // Built again on a chunk that shows nothing new, the detail would disarm its two-click
+  // Delete and drop a click under way.
+  assert.equal(tick1, tick2, "a chunk that changes nothing shown must leave the detail alone");
+  const tick3 = noteDetailDigest({
+    note,
+    card,
+    run: { id: "R1", status: "running", total: 3 },
+    shown: { ...shown, said: "done" },
+    isEditing: false,
+    saving: false,
+  });
+  assert.notEqual(tick2, tick3, "what the agent said of the note must refresh note detail");
 
   const edit1 = noteDetailDigest({
     note,
     card,
     run: { id: "R1", status: "running", total: 1 },
+    shown,
     isEditing: true,
     saving: false,
   });
@@ -218,6 +232,7 @@ test("noteDetailDigest updates as a run streams unless the engineer is editing t
     note,
     card,
     run: { id: "R1", status: "running", total: 5 },
+    shown: { ...shown, said: "done" },
     isEditing: true,
     saving: false,
   });

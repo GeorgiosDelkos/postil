@@ -223,22 +223,18 @@ pub(crate) fn resolve_stages(
     };
 
     match (lane, kind) {
-        (Lane::Easy, WorkKind::Issue) => {
+        (Lane::Easy, _) => {
             // Prefer Fast if configured, else Standard.
             let tier = if settings.has_tier(CapabilityTier::Fast) {
                 CapabilityTier::Fast
             } else {
                 CapabilityTier::Standard
             };
-            Ok(vec![make(StageKind::Implement, tier, false, 0, &[])?])
-        }
-        (Lane::Easy, WorkKind::PullRequest) => {
-            let tier = if settings.has_tier(CapabilityTier::Fast) {
-                CapabilityTier::Fast
-            } else {
-                CapabilityTier::Standard
+            let (stage, read_only) = match kind {
+                WorkKind::Issue => (StageKind::Implement, false),
+                WorkKind::PullRequest => (StageKind::ReviewPropose, true),
             };
-            Ok(vec![make(StageKind::ReviewPropose, tier, true, 0, &[])?])
+            Ok(vec![make(stage, tier, read_only, 0, &[])?])
         }
         (Lane::Middle, WorkKind::Issue) => {
             let implement = make(
@@ -511,7 +507,9 @@ pub(crate) struct TaskContext {
     pub(crate) labels: Vec<String>,
     pub(crate) base_branch: Option<String>,
     pub(crate) head_branch: Option<String>,
-    pub(crate) diff: Option<String>,
+    /// A pull request's diff, shared with the pipeline that holds it rather than copied for
+    /// each prompt.
+    pub(crate) diff: Option<std::sync::Arc<str>>,
 }
 
 /// Writes what the server found of the CI failure a run fixes (`PipelineRun::ci_context`,
@@ -525,6 +523,18 @@ fn write_ci_context(text: &mut String, ci_context: Option<&str>) {
             text,
             "The CI failure to fix, as read from the repository's checks:\n{}\n",
             ci.trim()
+        )
+        .expect("writing to String cannot fail");
+    }
+}
+
+/// Writes the engineer's own instructions for the run, when there are any, under their
+/// heading.
+fn write_extra_instructions(text: &mut String, extra_instructions: Option<&str>) {
+    if let Some(extra) = extra_instructions.map(str::trim).filter(|s| !s.is_empty()) {
+        writeln!(
+            text,
+            "Additional instructions from the engineer:\n{extra}\n"
         )
         .expect("writing to String cannot fail");
     }
@@ -548,14 +558,7 @@ pub(crate) fn plan_prompt(
         text.push_str(memories.as_str());
     }
     write_ci_context(&mut text, ci_context);
-    if let Some(extra) = extra_instructions.filter(|s| !s.trim().is_empty()) {
-        writeln!(
-            text,
-            "Additional instructions from the engineer:\n{}\n",
-            extra.trim()
-        )
-        .expect("writing to String cannot fail");
-    }
+    write_extra_instructions(&mut text, extra_instructions);
     if let Some(feedback) = revision_feedback {
         writeln!(
             text,
@@ -649,14 +652,7 @@ pub(crate) fn plan_judge_prompt(
     if !memories.is_empty() {
         text.push_str(memories.as_str());
     }
-    if let Some(extra) = extra_instructions.filter(|s| !s.trim().is_empty()) {
-        writeln!(
-            text,
-            "Additional instructions from the engineer:\n{}\n",
-            extra.trim()
-        )
-        .expect("writing to String cannot fail");
-    }
+    write_extra_instructions(&mut text, extra_instructions);
     text.push_str("Proposed implementation plan:\n\n");
     if let Some(doc) = plan_doc {
         write_plan(
@@ -767,16 +763,7 @@ fn write_implement_inputs(text: &mut String, inputs: &ImplementInputs<'_>) {
         write_fenced(text, proposals.trim_end());
     }
     write_ci_context(text, inputs.ci_context);
-    if let Some(extra) = inputs.extra_instructions
-        && !extra.trim().is_empty()
-    {
-        writeln!(
-            text,
-            "Additional instructions from the engineer:\n{}\n",
-            extra.trim()
-        )
-        .expect("writing to String cannot fail");
-    }
+    write_extra_instructions(text, inputs.extra_instructions);
 }
 
 /// Builds the read-only Context/Architecture Audit prompt for Hard Lane PR review.
@@ -1583,7 +1570,7 @@ mod tests {
             labels: Vec::new(),
             base_branch: Some("main".to_owned()),
             head_branch: Some("feat/state".to_owned()),
-            diff: Some("diff --git a/src/a.rs b/src/a.rs\n".to_owned()),
+            diff: Some("diff --git a/src/a.rs b/src/a.rs\n".into()),
         };
         let pr_prompt = pr_review_prompt(&pr_task, &MemoryBlock::default(), Some(&plan));
         assert!(
@@ -1594,7 +1581,7 @@ mod tests {
         // A diff past the cap is cut on a character boundary, and says so; one with a fence of
         // its own is quoted in a longer one; an empty one is left out.
         let mut long = pr_task.clone();
-        long.diff = Some(format!("+```\n{}", "é".repeat(MAX_PROMPT_DIFF_BYTES)));
+        long.diff = Some(format!("+```\n{}", "é".repeat(MAX_PROMPT_DIFF_BYTES)).into());
         let long_prompt = pr_review_prompt(&long, &MemoryBlock::default(), None);
         assert!(
             long_prompt.contains("Pull request diff:\n````diff\n+```"),
@@ -1605,7 +1592,7 @@ mod tests {
             "{long_prompt}"
         );
         let mut empty = pr_task.clone();
-        empty.diff = Some(" \n".to_owned());
+        empty.diff = Some(" \n".into());
         let empty_prompt = pr_review_prompt(&empty, &MemoryBlock::default(), None);
         assert!(
             !empty_prompt.contains("Pull request diff:"),

@@ -26,14 +26,19 @@ if (!bridge)
 const WAIT = 10_000;
 
 // Stands in for the app's window (src/shell.rs): its IPC, which these tests do not use, and its
-// call of `runChanged` whenever the run changed, here on each event the bridge sends. It also
+// calls of `runChanged` whenever the run changed and of `hubChanged` whenever the Hub did, here
+// on each event the bridge sends, which names the one that changed. It also
 // counts the page's draws, each one task and so one observer callback: `run`, of the Run tab,
 // each of which writes the tray header's status (`renderHeader` in ui/run-tab.js); and
 // `noteDialog`, of the note dialog, each of which replaces at least its body.
 const init = () => {
   window.ipc = { postMessage() {} };
   window.e2eDraws = { run: 0, noteDialog: 0 };
-  new EventSource("events").onmessage = () => {
+  new EventSource("events").onmessage = (event) => {
+    if (event.data === "hub") {
+      window.postil?.hubChanged?.();
+      return;
+    }
     Promise.resolve(window.postil?.runChanged?.()).then(() => {
       window.e2eDraws.run += 1;
     });
@@ -529,6 +534,8 @@ test("a run's dialog leads with its summary, the box for a follow-up and its act
   await summary.locator(".run-summary-text", { hasText: "Working" }).waitFor();
   await summary.locator(".run-progress.indeterminate").waitFor();
   const order = ["run-summary", "follow-up", "run-actions", "run-thread-line", "detail-tabs"];
+  // The thread's line is drawn once its record is read, after the run's own parts.
+  await detail.locator(".note-dialog-body > .run-thread-line").waitFor();
   assert.deepEqual((await parts()).slice(0, order.length), order);
   // The decisions are at the bar's end, Apply last; the branch is said in words under it.
   const ends = await detail
@@ -1609,6 +1616,32 @@ test("a section chosen in Settings' list stays marked where the body stops short
   await nav.locator('[aria-current="true"]', { hasText: "Appearance" }).waitFor();
 });
 
+// The slow runner's case: the settings asked for as the dialog opens come back changed just
+// after the click, and the redraw replaces the body before its scroll has moved.
+test("a section chosen in Settings' list is scrolled to though the dialog is drawn again at once", async (t) => {
+  const { page } = await openProject(t, "plain");
+  let release;
+  const chosen = new Promise((done) => (release = done));
+  await page.route("**/api/settings", async (route) => {
+    const response = await route.fetch();
+    const view = await response.json();
+    await chosen;
+    await route.fulfill({ response, json: { ...view, file: `${view.file}.moved` } });
+  });
+  await page.locator("#open-settings").click();
+  const nav = page.locator("#settings .settings-nav");
+  await nav.getByRole("button", { name: "Autopilot" }).click();
+  release();
+  await page.locator("#settings .settings-file", { hasText: ".moved" }).waitFor();
+  await page.waitForFunction(
+    () => document.querySelector("#settings .settings-body").scrollTop > 0,
+  );
+  await nav.locator('[aria-current="true"]', { hasText: "Autopilot" }).waitFor();
+  await page.locator("#settings .settings-body").hover();
+  await page.mouse.wheel(0, -4000);
+  await nav.locator('[aria-current="true"]', { hasText: "Appearance" }).waitFor();
+});
+
 test("Settings lists the models the agent reports and saves one per slot", async (t) => {
   const { page, api } = await openProject(t, "plain");
   await page.locator("#open-settings").click();
@@ -2601,7 +2634,8 @@ test("Cmd-[ comes back to where the file was scrolled", async (t) => {
 // component on line 2 of src/a.rs inside a boundary, a store on src/b.rs, and an edge between
 // the two cards (src/analysis.rs, "The file").
 const ANALYSIS = {
-  version: 2,
+  version: 6,
+  lastDiagram: 1,
   diagrams: [
     {
       id: "D1",
@@ -2965,9 +2999,10 @@ const LONG_LABEL = "A parser whose name runs on far past the room a chip in the 
 
 // An Architecture diagram of src/m.rs: Server on lines 2 to 6, the long-named parser inside it
 // on 3 and 4, Old on lines 10 and 11, whose snippet is no longer there (outdated), and Far on
-// 150 to 152; and a Data diagram whose Token is on line 3 too.
+// 150 to 152; and a User Flow diagram whose Token is on line 3 too.
 const MARKED = {
-  version: 2,
+  version: 6,
+  lastDiagram: 2,
   diagrams: [
     {
       id: "D1",
@@ -2984,7 +3019,7 @@ const MARKED = {
     },
     {
       id: "D2",
-      kind: "data",
+      kind: "user_flow",
       title: "Types",
       run: "R1",
       nodes: [{ ...markedNode("D2.1", "Token", [markedCite(3, 3)]), kind: "store" }],
@@ -3053,7 +3088,7 @@ test("stripes and chips show before the map opens, and a chip opens the map at i
   assert.equal(await row(page, 0).locator(".map-stripe").count(), 0);
 
   // A chip on each node's first line, the long one cut with its whole name in its title, and
-  // the Data diagram's Token behind +1.
+  // the User Flow diagram's Token behind +1.
   assert.equal(await row(page, 1).locator(".map-chip").textContent(), "Server");
   const long = row(page, 2).locator(".map-chip");
   assert.equal(await long.getAttribute("title"), LONG_LABEL);
@@ -3734,7 +3769,8 @@ const component = (id, label, anchors) => ({
 // An Architecture of those files: Changed on lib.txt's changed line, Caller one edge from it
 // on line 1, Far two edges away on line 3, Gone on the deleted file and Rewritten on big.txt.
 const CHANGE_ANALYSIS = {
-  version: 2,
+  version: 6,
+  lastDiagram: 1,
   diagrams: [
     {
       id: "D1",
@@ -3774,7 +3810,11 @@ test("Change map waits for an Architecture, marks what the run touched at its fo
   // The window's focus reads the analysis again, which draws the open dialog again.
   const refresh = () => page.evaluate(() => dispatchEvent(new Event("focus")));
   const [architecture] = CHANGE_ANALYSIS.diagrams;
-  await writeAnalysis(api, { version: 2, diagrams: [{ ...architecture, kind: "data" }] });
+  await writeAnalysis(api, {
+    version: 6,
+    lastDiagram: 1,
+    diagrams: [{ ...architecture, kind: "user_flow" }],
+  });
   await refresh();
   const offered = detail.locator(".run-detail-change-map");
   await detail.locator(".run-detail-change-map:disabled").waitFor();

@@ -42,6 +42,7 @@ import {
   removeCustomAgent,
   removeReviewer,
   removeTierSlot,
+  sameJson,
   saveCustomAgent,
   setAgent,
   setAgentModel,
@@ -111,6 +112,11 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     // The Autopilot label being typed, until its change saves it; null when none is. Kept
     // here so a redraw meanwhile (a model report, a poll) does not drop it.
     implLabelDraft: null,
+    // The settings last given to `apply`, as JSON: the page follows a reply that differs from
+    // them, not from the ones on screen, which a save shows before its reply. Nor from the
+    // page's own, which hold the wizard's draft while it previews one: a reply that changes
+    // nothing (a poll while hippius-mem is checked) must leave that preview.
+    applied: null,
     pollTimer: null,
   };
 
@@ -135,7 +141,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   function show(view, sent = ui.saves) {
     const ahead = (ui.pending > 0 || sent !== ui.saves) && ui.view !== null;
     const scanning = view.agents === null;
-    const prevSettingsJson = ui.view ? JSON.stringify(ui.view.settings) : null;
+    const settingsJson = JSON.stringify(view.settings);
     const prevMemoryJson = ui.view ? JSON.stringify(ui.view.memory) : null;
     const next = {
       ...view,
@@ -143,12 +149,15 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       revision: ahead ? ui.view.revision : view.revision,
       agents: scanning ? (ui.view?.agents ?? null) : view.agents,
     };
-    const unchanged = scanning === ui.scanning && JSON.stringify(next) === JSON.stringify(ui.view);
-    const settingsChanged = !ahead && JSON.stringify(view.settings) !== prevSettingsJson;
+    const unchanged = scanning === ui.scanning && sameJson(next, ui.view);
+    const settingsChanged = !ahead && settingsJson !== ui.applied;
     const memoryChanged = JSON.stringify(next.memory) !== prevMemoryJson;
     ui.view = next;
     ui.scanning = scanning;
-    if (settingsChanged) apply(view.settings);
+    if (settingsChanged) {
+      ui.applied = settingsJson;
+      apply(view.settings);
+    }
     if (memoryChanged) onMemoryChanged?.(next.memory);
     if (dialogEl.open && !view.problem) models.request(ui.view.settings);
     clearTimeout(ui.pollTimer);
@@ -243,7 +252,15 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     const next = panel();
     if (dialogEl.contains(agentMenu.element)) dialogEl.firstElementChild.replaceWith(next);
     else dialogEl.replaceChildren(next, agentMenu.element);
-    dialogEl.querySelector(".settings-body").scrollTop = scrolled;
+    const body = dialogEl.querySelector(".settings-body");
+    // A section chosen in the list is where the body is, or is scrolling to, and replacing
+    // the body ended that scroll: the new one is put at the section, not where the old was.
+    const chosen = ui.chosen && body.querySelector(`[data-section="${ui.section}"]`);
+    body.scrollTop = chosen ? chosen.offsetTop - body.offsetTop : scrolled;
+    // A scroll the body before this one had not yet been followed for is followed here: its
+    // own frame finds that body gone, and setting the same position again is no scroll.
+    // Not while the dialog is closed: nothing is laid out then, and nothing can be measured.
+    if (body.clientHeight > 0) followScroll(body, dialogEl.querySelector(".settings-nav"));
     restoreDialogFocus(dialogEl, focused, selection);
   }
 
@@ -287,7 +304,9 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         if (scrollRaf) return;
         scrollRaf = requestAnimationFrame(() => {
           scrollRaf = 0;
-          followScroll(body, nav);
+          // Drawn again since the scroll: the new body was followed as it was drawn, and
+          // this one, out of the page, measures as if every section were at its top.
+          if (body.isConnected) followScroll(body, nav);
         });
       },
       { passive: true },
@@ -395,7 +414,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   }
 
   // Controls are off while the file cannot be saved over: a change would only be refused.
-  const locked = () => Boolean(ui.view.problem);
+  const locked = () => Boolean(ui.view?.problem);
 
   function appearance() {
     const settings = ui.view.settings;
@@ -1174,7 +1193,9 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   }
 
   dialogEl.addEventListener("close", () => {
-    clearTimeout(ui.pollTimer);
+    // A check or set up of hippius-mem is followed to its end with the dialog closed too
+    // (`show`): the page shows its state, and a set up started here turns team memory on.
+    if (!ui.view?.memory.pending) clearTimeout(ui.pollTimer);
     const pending = pendingImplLabelSave(ui.implLabelDraft, ui.view, locked());
     ui.implLabelDraft = null;
     if (pending) void save(pending);

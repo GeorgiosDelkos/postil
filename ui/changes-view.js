@@ -34,6 +34,12 @@ const LINES_SHOWN = 400;
 // behind a "Show file" button.
 const INITIAL_LINE_BUDGET = 1200;
 
+// A diff as the server sends one (src/repo.rs, `PageDiff`), read for the view: its files, and
+// whether the server stopped reading before its end.
+function readDiff({ patch, tooLarge, cutShort }) {
+  return { files: parsePatch(patch, tooLarge), cutShort };
+}
+
 // `viewEl` is the view's element. `setHeader(title, meta, controls)` fills the code pane's header,
 // `controls` being elements to show beside the meta; `notes()` gives the notes; `noteCard(note)`
 // builds a note's card, which opens its dialog; `addNote(path, line, text)` writes a note on
@@ -57,7 +63,7 @@ export function changesView({
   // What is shown: `{ from, to, run, rawTitle }`, or null while the view is closed.
   let shown = null;
   let request = 0;
-  // The diff once read: `{ files, sinceNow }`.
+  // The diff once read: `{ files, cutShort, sinceNow }`.
   let read = null;
   // "walkthrough" or "files", and whether steps rated `eyes` come first.
   let order = "files";
@@ -148,7 +154,7 @@ export function changesView({
       onError(reply.problem);
       return;
     }
-    read = { files: parsePatch(reply.patch), sinceNow: reply.after === null };
+    read = { ...readDiff(reply), sinceNow: reply.after === null };
     focusOn(match);
   }
 
@@ -192,9 +198,9 @@ export function changesView({
     });
   }
 
-  // Whether `focus` wants one of `entries` (`{ file, hunk }`): they are then drawn whole.
-  // Whether `entries` are drawn whole: they hold the hunk a change-map click scrolls to, or
-  // the line a note is being written on, which a redraw must not fold away with its draft.
+  // Whether `entries` (`{ file, hunk }`) are drawn whole: they hold the hunk a change-map click
+  // scrolls to, or the line a note is being written on, which a redraw must not fold away with
+  // its draft.
   function holdsFocus(entries) {
     const draft = inlineComposer;
     return entries.some(
@@ -246,7 +252,7 @@ export function changesView({
   }
 
   function draw() {
-    const { files, sinceNow } = read;
+    const { files, sinceNow, cutShort } = read;
     const added = files.reduce((sum, file) => sum + file.added, 0);
     const removed = files.reduce((sum, file) => sum + file.removed, 0);
     const count = files.length === 1 ? "1 file" : `${files.length} files`;
@@ -264,6 +270,16 @@ export function changesView({
           "div",
           "changes-notice",
           "Compared with the files as they are now: the run has no snapshot after it.",
+        ),
+      );
+    }
+    // The server stopped reading a diff of hundreds of megabytes: what it had read is here.
+    if (cutShort) {
+      parts.push(
+        el(
+          "div",
+          "changes-notice",
+          "These changes are too large to read whole: the files after these are not listed.",
         ),
       );
     }
@@ -633,9 +649,11 @@ export function changesView({
   }
 
   function noHunks(file) {
-    const text = file.binary
-      ? "A binary file: its change is not shown."
-      : "No line changed: only the file's mode or its existence.";
+    const text = file.tooLarge
+      ? "Not shown: these changes are too large to show whole."
+      : file.binary
+        ? "A binary file: its change is not shown."
+        : "No line changed: only the file's mode or its existence.";
     return el("div", "changes-notice changes-no-hunks", text);
   }
 
@@ -1081,8 +1099,9 @@ export function changesView({
     return { path: number.dataset.path, line: Number(number.dataset.line) };
   }
 
-  // Opens a raw unified diff (such as `GET api/working-diff`) directly in Changes view.
-  function showRawDiff(title, diffText) {
+  // Opens a diff that is not a run's (`diff`, the reply of `GET api/working-diff`) directly in
+  // Changes view.
+  function showRawDiff(title, diff) {
     if (holdDraft("showing other changes")) return;
     closeInlineComposer();
     request += 1;
@@ -1095,8 +1114,7 @@ export function changesView({
     cachedGuide = null;
     order = "files";
     current = 0;
-    const files = parsePatch(diffText ?? "");
-    read = { files, sinceNow: null };
+    read = { ...readDiff(diff), sinceNow: null };
     viewEl.hidden = false;
     draw();
     viewEl.scrollTop = 0;

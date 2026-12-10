@@ -1,15 +1,19 @@
-// Reads the unified diff `git diff` prints (src/repo.rs, `Repo::diff`) into files and hunks,
+// Reads the unified diff `git diff` prints (src/repo.rs, `PageDiff`) into files and hunks,
 // for the changes view. Plain functions, apart from the document, so `node --test` runs them.
 
 import { onLines } from "./note-place.js";
 
-// The files of `patch`, in its order. Each is `{ path, status, binary, added, removed, hunks }`:
-// `status` is "added", "deleted" or "modified"; a hunk is `{ header, oldStart, oldCount,
-// newStart, newCount, lines }`, with its header's ranges, and a line is `{ kind, old, new,
-// text }` with `kind` "context", "add" or "del" and the line numbers it has on each side (null
-// on the side it is not on). A side with no lines (a new file's old side, a deleted or emptied
-// file's new side) has count 0.
-export function parsePatch(patch) {
+// The files of `patch`, in its order. Each is `{ path, status, binary, tooLarge, added, removed,
+// hunks }`: `status` is "added", "deleted" or "modified"; a hunk is `{ header, oldStart,
+// oldCount, newStart, newCount, lines }`, with its header's ranges, and a line is `{ kind, old,
+// new, text }` with `kind` "context", "add" or "del" and the line numbers it has on each side
+// (null on the side it is not on). A side with no lines (a new file's old side, a deleted or
+// emptied file's new side) has count 0.
+//
+// `tooLarge` lists the files the server sent without their hunks, the diff being over what a
+// reply carries (src/repo.rs, `PageDiff`): each `{ file, added, removed }`, `file` its place in
+// the patch from 0. Such a file has `tooLarge` set, no hunks, and the counts the server took.
+export function parsePatch(patch, tooLarge = []) {
   const files = [];
   let file = null;
   let hunk = null;
@@ -21,6 +25,7 @@ export function parsePatch(patch) {
         path: pathOf(line),
         status: "modified",
         binary: false,
+        tooLarge: false,
         added: 0,
         removed: 0,
         hunks: [],
@@ -68,6 +73,9 @@ export function parsePatch(patch) {
     }
     // "\ No newline at end of file", and the empty string after the last newline, are not
     // lines of either side.
+  }
+  for (const { file: index, added, removed } of tooLarge) {
+    if (files[index]) Object.assign(files[index], { tooLarge: true, added, removed });
   }
   return files;
 }

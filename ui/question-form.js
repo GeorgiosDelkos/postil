@@ -44,10 +44,15 @@ export function questionForm(question, agent, answer) {
   form.append(actions);
   // Sent once: the buttons stay disabled while the reply is on its way, and the run's next
   // draw replaces the form. A reply that was not taken (the post failed) can be sent again.
+  // `sent` holds back Cmd-Enter too: `requestSubmit` submits though Send answer is disabled.
+  let sent = false;
   const reply = async (content) => {
+    if (sent) return;
+    sent = true;
     skip.disabled = true;
     send.disabled = true;
     if (await answer(content)) return;
+    sent = false;
     skip.disabled = false;
     send.disabled = false;
   };

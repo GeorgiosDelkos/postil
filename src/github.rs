@@ -4,17 +4,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Read, Write as _};
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::agents;
+use crate::child::{self, Keep};
 use crate::error::{Error, Result};
 use crate::thread::PullState;
 
@@ -79,10 +76,15 @@ pub(crate) fn create(
 /// The last line of `text` that is a pull request's URL: `https://` and `/pull/`. Only such a
 /// line is kept, since the page opens it in the browser.
 fn pull_request_url(text: &str) -> Option<String> {
+    last_url_line(text, "/pull/")
+}
+
+/// The last line of `text` that is a web address (`https://`) with `part` in it.
+fn last_url_line(text: &str, part: &str) -> Option<String> {
     text.lines()
         .rev()
         .map(str::trim)
-        .find(|line| line.starts_with("https://") && line.contains("/pull/"))
+        .find(|line| line.starts_with("https://") && line.contains(part))
         .map(str::to_owned)
 }
 
@@ -451,13 +453,13 @@ pub(crate) fn create_issue(
     search_path: &OsStr,
     new: &NewIssue<'_>,
 ) -> Result<GhIssue> {
-    let labels: Vec<String> = new
-        .labels
-        .iter()
-        .map(|label| label.trim())
-        .filter(|label| !label.is_empty())
-        .map(csv_field)
-        .collect();
+    let named = || {
+        new.labels
+            .iter()
+            .map(|label| label.trim())
+            .filter(|label| !label.is_empty())
+    };
+    let labels: Vec<String> = named().map(csv_field).collect();
     let mut args: Vec<&str> = vec!["issue", "create", "--title", new.title, "--body-file", "-"];
     for label in &labels {
         args.push("--label");
@@ -488,12 +490,7 @@ pub(crate) fn create_issue(
         title: new.title.to_owned(),
         body: new.body.to_owned(),
         url,
-        labels: new
-            .labels
-            .iter()
-            .map(|l| l.trim().to_owned())
-            .filter(|l| !l.is_empty())
-            .collect(),
+        labels: named().map(str::to_owned).collect(),
         assignees: Vec::new(),
         author: String::new(),
         created_at: String::new(),
@@ -503,11 +500,7 @@ pub(crate) fn create_issue(
 
 /// The last line of `text` that is an issue's URL: `https://` and `/issues/`.
 fn issue_url(text: &str) -> Option<String> {
-    text.lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| line.starts_with("https://") && line.contains("/issues/"))
-        .map(str::to_owned)
+    last_url_line(text, "/issues/")
 }
 
 /// Extracts the trailing numeric issue ID from a GitHub issue URL.
@@ -913,7 +906,14 @@ pub(crate) fn run_failed_log(
     }
     let args = ["run", "view", trimmed, "--log-failed"];
     // Only its end is kept, so a log past what `gh` output may hold still gives that end.
-    let raw = run_keeping(program, dir, search_path, &args, None, Keep::Tail)?;
+    let raw = run_keeping(
+        program,
+        dir,
+        search_path,
+        &args,
+        None,
+        Keep::Tail(max_output()),
+    )?;
     if raw.len() <= MAX_CHECK_LOG_BYTES {
         return Ok(raw);
     }
@@ -1961,13 +1961,7 @@ fn parse_checks(rollup: Option<&Value>) -> Vec<GhCheck> {
     };
     let mut out = Vec::with_capacity(items.len());
     for entry in items {
-        let get_str = |key: &str| {
-            entry
-                .get(key)
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned()
-        };
+        let get_str = |key: &str| text(entry, key);
         let name = {
             let n = get_str("name");
             if n.is_empty() { get_str("context") } else { n }
@@ -2064,19 +2058,24 @@ fn run(
     args: &[&str],
     input: Option<&str>,
 ) -> Result<String> {
-    run_keeping(program, dir, search_path, args, input, Keep::Head)
+    run_keeping(
+        program,
+        dir,
+        search_path,
+        args,
+        input,
+        Keep::Head(max_output()),
+    )
 }
 
-/// What [`run_keeping`] makes of output past [`MAX_GH_OUTPUT`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Keep {
-    /// An error: a diff or a JSON list cut short reads as whole, or fails to parse.
-    Head,
-    /// Its last [`MAX_GH_OUTPUT`] bytes: a log, whose errors are at its end.
-    Tail,
+/// [`MAX_GH_OUTPUT`] as a length.
+fn max_output() -> usize {
+    usize::try_from(MAX_GH_OUTPUT).unwrap_or(usize::MAX)
 }
 
-/// [`run`], keeping of output past [`MAX_GH_OUTPUT`] what `keep` says.
+/// [`run`], keeping of its output what `keep` says. Output past a [`Keep::Head`] is an error:
+/// a diff or a JSON list cut short reads as whole, or fails to parse. A [`Keep::Tail`] is for
+/// a log, whose errors are at its end.
 #[expect(
     clippy::too_many_arguments,
     reason = "`run`'s five, and what to keep of a long output"
@@ -2089,15 +2088,14 @@ fn run_keeping(
     input: Option<&str>,
     keep: Keep,
 ) -> Result<String> {
-    let command_line = format!("gh {}", args[..args.len().min(2)].join(" "));
     let failed = |message: String| Error::GitHub {
-        command: command_line.clone(),
+        command: format!("gh {}", args[..args.len().min(2)].join(" ")),
         message,
     };
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .current_dir(dir)
-        .process_group(0)
         // Strip inherited git repository overrides so `gh`'s internal git lookups target `dir`.
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
@@ -2108,62 +2106,35 @@ fn run_keeping(
         // Never a question on a terminal there is none of: gh fails and says why instead.
         .env("GH_PROMPT_DISABLED", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("NO_COLOR", "1")
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| failed(error.to_string()))?;
-
-    // Without a thread to feed or drain it, gh would post an empty body or be taken for one
-    // that timed out: it is stopped before it does anything, and that is the error.
-    let stop = |child: &mut std::process::Child, error: io::Error| {
-        agents::kill_group(child.id());
-        drop(child.kill());
-        drop(child.wait());
-        failed(format!("could not start a thread to talk to it: {error}"))
+        .env("NO_COLOR", "1");
+    // A gh that closed its output is waited for, not killed: it may still be finishing.
+    let limits = child::Limits {
+        timeout: GH_TIMEOUT,
+        stdout: keep,
+        stderr: Some(Keep::Head(max_output())),
+        end_group: false,
     };
-    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
-        let bytes = text.as_bytes().to_vec();
-        if let Err(error) = std::thread::Builder::new()
-            .name("gh-stdin".to_owned())
-            .spawn(move || drop(stdin.write_all(&bytes)))
-        {
-            return Err(stop(&mut child, error));
+    let exit = match child::run(&mut command, input.map(str::as_bytes), &limits, None) {
+        child::Outcome::Exited(exit) => exit,
+        child::Outcome::NotStarted(error) => return Err(failed(error.to_string())),
+        child::Outcome::TimedOut => {
+            return Err(failed(format!(
+                "timed out after {} s",
+                GH_TIMEOUT.as_secs()
+            )));
         }
-    }
-
-    let deadline = Instant::now() + GH_TIMEOUT;
-    let pipes = read_pipe(child.stdout.take(), keep)
-        .and_then(|out| Ok((out, read_pipe(child.stderr.take(), Keep::Head)?)));
-    let (stdout_rx, stderr_rx) = match pipes {
-        Ok(pipes) => pipes,
-        Err(error) => return Err(stop(&mut child, error)),
     };
-    let stdout = recv_before(&stdout_rx, deadline);
-    let stderr = stdout
-        .as_ref()
-        .and_then(|_| recv_before(&stderr_rx, deadline));
-    let (Some((stdout, cut)), Some((stderr, _))) = (stdout, stderr) else {
-        agents::kill_group(child.id());
-        drop(child.kill());
-        drop(child.wait());
-        return Err(failed(format!(
-            "timed out after {} s",
-            GH_TIMEOUT.as_secs()
-        )));
+    let Some(status) = exit.status else {
+        return Err(failed("could not wait for it to exit".to_owned()));
     };
-    let status = wait_gh_until(&mut child, deadline, &failed)?;
+    let stdout = String::from_utf8_lossy(&exit.stdout).into_owned();
     // A failure says why first, though it printed too much as well (a diff cut off by a 502):
     // its words, then what it printed. Output that long is no message, and is left out of one;
     // what is shown of either is its end, where the reason is, at most a few KiB.
     if !status.success() {
+        let stderr = String::from_utf8_lossy(&exit.stderr);
         let err = message_end(stderr.trim());
-        let out = message_end(if cut { "" } else { stdout.trim() });
+        let out = message_end(if exit.cut { "" } else { stdout.trim() });
         let combined = match (err.is_empty(), out.is_empty()) {
             (false, false) => format!("{err} ({out})"),
             (false, true) => err.into_owned(),
@@ -2172,43 +2143,13 @@ fn run_keeping(
         };
         return Err(failed(combined));
     }
-    if cut && keep == Keep::Head {
+    if exit.cut && matches!(keep, Keep::Head(_)) {
         return Err(failed(format!(
             "it printed more than {} MiB",
             MAX_GH_OUTPUT / (1024 * 1024)
         )));
     }
     Ok(stdout)
-}
-
-fn wait_gh_until(
-    child: &mut std::process::Child,
-    deadline: Instant,
-    failed: &impl Fn(String) -> Error,
-) -> Result<std::process::ExitStatus> {
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Ok(status),
-            Ok(None) => {
-                let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-                    agents::kill_group(child.id());
-                    drop(child.kill());
-                    drop(child.wait());
-                    return Err(failed(format!(
-                        "timed out after {} s",
-                        GH_TIMEOUT.as_secs()
-                    )));
-                };
-                std::thread::sleep(left.min(Duration::from_millis(10)));
-            }
-            Err(error) => {
-                agents::kill_group(child.id());
-                drop(child.kill());
-                drop(child.wait());
-                return Err(failed(error.to_string()));
-            }
-        }
-    }
 }
 
 /// The most of a failed command's output an error message holds.
@@ -2223,72 +2164,10 @@ fn message_end(text: &str) -> std::borrow::Cow<'_, str> {
     format!("…{}", &text[start..]).into()
 }
 
-/// Reads `pipe` to its end on a thread of its own and sends [`MAX_GH_OUTPUT`] bytes of it, the
-/// first or the last as `keep` says, and whether there were more. The rest is read and dropped
-/// so `gh` is never stuck writing.
-///
-/// # Errors
-///
-/// When the thread cannot be started.
-fn read_pipe(
-    pipe: Option<impl Read + Send + 'static>,
-    keep: Keep,
-) -> io::Result<mpsc::Receiver<(String, bool)>> {
-    let (tx, rx) = mpsc::sync_channel(1);
-    if let Some(mut pipe) = pipe {
-        std::thread::Builder::new()
-            .name("gh-output".to_owned())
-            .spawn(move || {
-                let (bytes, more) = match keep {
-                    Keep::Head => {
-                        let mut bytes = Vec::new();
-                        drop((&mut pipe).take(MAX_GH_OUTPUT).read_to_end(&mut bytes));
-                        let rest = io::copy(&mut pipe, &mut io::sink());
-                        (bytes, rest.is_ok_and(|rest| rest > 0))
-                    }
-                    Keep::Tail => read_tail(
-                        &mut pipe,
-                        usize::try_from(MAX_GH_OUTPUT).unwrap_or(usize::MAX),
-                    ),
-                };
-                drop(tx.send((String::from_utf8_lossy(&bytes).into_owned(), more)));
-            })?;
-    }
-    Ok(rx)
-}
-
-/// The last `max` bytes of `pipe`, read to its end, and whether there were more. Up to twice
-/// that is held before the front is let go, so each byte is moved at most once.
-fn read_tail(pipe: &mut impl Read, max: usize) -> (Vec<u8>, bool) {
-    let mut bytes = Vec::new();
-    let mut chunk = vec![0; 64 * 1024];
-    let mut more = false;
-    loop {
-        match pipe.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => break,
-        }
-        if bytes.len() > max.saturating_mul(2) {
-            bytes.drain(..bytes.len() - max);
-            more = true;
-        }
-    }
-    if bytes.len() > max {
-        bytes.drain(..bytes.len() - max);
-        more = true;
-    }
-    (bytes, more)
-}
-
-fn recv_before<T>(rx: &mpsc::Receiver<T>, deadline: Instant) -> Option<T> {
-    let left = deadline.saturating_duration_since(Instant::now());
-    rx.recv_timeout(left).ok()
-}
-
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
 
     #[test]
@@ -3159,42 +3038,27 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
     }
 
     #[test]
-    fn a_tail_read_keeps_the_last_bytes_and_says_whether_there_were_more() {
-        /// Answers each read with the next of its results, then the end.
-        struct Reads(Vec<io::Result<Vec<u8>>>);
-        impl Read for Reads {
-            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-                if self.0.is_empty() {
-                    return Ok(0);
-                }
-                let bytes = self.0.remove(0)?;
-                buf[..bytes.len()].copy_from_slice(&bytes);
-                Ok(bytes.len())
-            }
-        }
-        let (short, more) = read_tail(&mut &b"abc"[..], 10);
-        assert_eq!((short.as_slice(), more), (&b"abc"[..], false));
-        let (exact, more) = read_tail(&mut &b"0123456789"[..], 10);
-        assert_eq!((exact.as_slice(), more), (&b"0123456789"[..], false));
-        let (tail, more) = read_tail(&mut &b"0123456789abc"[..], 10);
-        assert_eq!((tail.as_slice(), more), (&b"3456789abc"[..], true));
+    fn a_pipe_held_open_after_gh_exits_does_not_turn_its_answer_into_a_timeout() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // A `gh` that leaves a process running with its standard output and error: the pipes
+        // do not end when it exits, as when another process inherited them.
+        let dir = crate::testing::TempDir::new("gh-held-pipe");
+        let program = dir.path().join("gh");
+        std::fs::write(&program, "#!/bin/sh\nsleep 20 &\necho said\nexit \"$1\"\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        // Read seven bytes at a time, 700 in all: the front is let go as it reads, so no more
-        // than twice the tail and a read is ever held.
-        let mut sevens = Reads((0..100u8).map(|n| Ok(vec![n; 7])).collect());
-        let (tail, more) = read_tail(&mut sevens, 10);
-        assert_eq!(tail, [[98; 3].as_slice(), &[99; 7]].concat());
-        assert!(more);
-        assert!(tail.capacity() < 100, "{}", tail.capacity());
-
-        // An interrupted read is asked again; any other error ends the output there.
-        let mut reads = Reads(vec![
-            Err(io::ErrorKind::Interrupted.into()),
-            Ok(b"ab".to_vec()),
-            Err(io::ErrorKind::BrokenPipe.into()),
-            Ok(b"cd".to_vec()),
-        ]);
-        assert_eq!(read_tail(&mut reads, 10), (b"ab".to_vec(), false));
+        let started = Instant::now();
+        let said = run(&program, dir.path(), search(), &["0", "x"], None).unwrap();
+        assert_eq!(said, "said\n");
+        let error = run(&program, dir.path(), search(), &["3", "x"], None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("said"), "{error}");
+        assert!(
+            started.elapsed() < GH_TIMEOUT / 2,
+            "answered after the grace, not the timeout: {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

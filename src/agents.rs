@@ -19,8 +19,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::time::Duration;
+
+use crate::sync::lock;
 
 /// An agent in the catalog.
 #[derive(Debug)]
@@ -123,6 +125,8 @@ struct ScanState {
 pub(crate) struct Scanner {
     find: Arc<dyn Fn() -> OsString + Send + Sync>,
     /// The latest scan state. Locked only to read or replace; never held while a scan runs.
+    /// A poisoned lock is taken as it is: the state is replaced whole, so a panic in a scan
+    /// cannot leave it half-written.
     state: Arc<Mutex<ScanState>>,
     /// Signalled whenever a scan stores its path, for [`Scanner::wait`].
     found: Arc<Condvar>,
@@ -244,12 +248,6 @@ impl fmt::Debug for Scanner {
     }
 }
 
-/// Locks the scan state. Poisoning is ignored: the state is replaced whole, so a panic in a
-/// scan cannot leave it half-written.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// The directories to look for agents in: the login shell's `PATH`, then this process's.
 /// Either part is left out when it is unknown.
 ///
@@ -301,7 +299,7 @@ const END: &str = "__POSTIL_PATH_END__";
 /// runs, so output larger than the pipe holds does not block it, and the reading stops at the
 /// end marker: a background job that a start-up file left holding the pipe cannot keep it
 /// waiting. The timeout covers starting, printing and reading; after it, or after the
-/// `PATH` arrived, the shell's process group is killed ([`kill_group`]), which closes the
+/// `PATH` arrived, the shell's process group is killed ([`crate::child::end`]), which closes the
 /// pipe, and so ends a reader still waiting on it, unless a process outside the group holds
 /// it too.
 fn login_shell_path(shell: &Path, timeout: Duration) -> Option<OsString> {
@@ -327,10 +325,7 @@ fn login_shell_path(shell: &Path, timeout: Duration) -> Option<OsString> {
         reader.ok()?;
         receiver.recv_timeout(timeout).ok().flatten()
     });
-    kill_group(child.id());
-    // Fails when the group's kill already took the shell, or it had exited: both fine.
-    drop(child.kill());
-    drop(child.wait());
+    drop(crate::child::end(&mut child));
     path
 }
 

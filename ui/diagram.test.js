@@ -15,6 +15,7 @@ import {
   checkFlowQuestion,
   clampTransform,
   diagramCounts,
+  droppedText,
   fileMarks,
   fitTransform,
   innermost,
@@ -219,14 +220,22 @@ test("a node no reference of which was found is unverified, and one gone is outd
     node("D1.2", { anchors: [outdated] }),
     node("D1.3"),
   ];
-  const dropped = { nodes: 2, edges: 1, groups: 0, shortened: 3, replyCut: true };
+  const dropped = { nodes: 2, edges: 1, groups: 0, shortened: 3, anchors: 0, replyCut: true };
   assert.deepEqual(diagramCounts(diagram(nodes, [], { dropped })), {
     total: 3,
     unverified: 1,
     outdated: 1,
     dropped: "Left out 2 nodes and 1 edge; 3 texts shortened; the reply was cut to its last 2 MiB",
   });
-  assert.equal(diagramCounts(diagram(nodes)).dropped, null, "a version 1 diagram has none");
+  assert.equal(diagramCounts(diagram(nodes)).dropped, null, "nothing was left out");
+  assert.equal(
+    droppedText({ nodes: 1, edges: 0, groups: 0, shortened: 0, anchors: 4, replyCut: false }),
+    "Left out 1 node and 4 citations",
+  );
+  assert.equal(
+    droppedText({ nodes: 0, edges: 0, groups: 0, shortened: 0, anchors: 1, replyCut: false }),
+    "Left out 1 citation",
+  );
 });
 
 test("the breadcrumb follows parent nodes up to the top level", () => {

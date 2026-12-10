@@ -1,13 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { CODE_MIN, GAP, GAPS, MAP_MIN, RAIL_WIDTH, drag, fit, gaps, reset, step } from "./panes.js";
+import { CODE_MIN, GAPS, MAP_MIN, RAIL_WIDTH, drag, fit, reset, step } from "./panes.js";
 
 const limits = { sidebar: [200, 480], tray: [280, 720], map: [320, 960] };
 const layout = (sidebar, tray, map = 400) => ({ sidebar, tray, map });
 const open = { mapOpen: true };
-const collapsed = { filesOpen: false };
-const mapNoFiles = { mapOpen: true, filesOpen: false };
 const widths = ({ sidebar, tray, map }) => ({ sidebar, tray, map });
 
 test("a wide window draws the widths as kept", () => {
@@ -61,35 +59,6 @@ test("a window too narrow for the map and the code side by side shows one, whole
   assert.deepEqual(widths(narrow), layout(300, 499));
   assert.equal(fit(layout(300, 460), limits, 1259).narrow, false, "a closed map is never narrow");
   assert.equal(fit(layout(300, 460), limits, 800, open).narrow, true);
-});
-
-test("a collapsed file list frees its room for the map, code, and tray", () => {
-  // With files collapsed, the minimum side-by-side width drops by the file list's least
-  // (200 px) and its gap (10 px), from 1260 to 1050: the body drops its left padding.
-  const sideBySide = fit(layout(300, 460, 400), limits, 1050, mapNoFiles);
-  assert.equal(sideBySide.narrow, false);
-  assert.equal(sideBySide.tray, 280);
-  assert.equal(1050 - sideBySide.tray - sideBySide.map - gaps(false), CODE_MIN);
-  assert.equal(sideBySide.map, 320);
-  // Sidebar keeps its clamped saved width even while collapsed.
-  assert.equal(sideBySide.sidebar, 300);
-  assert.equal(fit(layout(300, 460, 400), limits, 1049, mapNoFiles).narrow, true);
-  // Map starts after the 10 px left gap when files are collapsed.
-  assert.equal(drag(layout(248, 320), limits, "map", 510, 3000, mapNoFiles).map, 500);
-  // Tray can grow into the room freed by the collapsed file list.
-  assert.equal(fit(layout(300, 500), limits, 1100, collapsed).tray, 500);
-  // The tray may take all but the code's least and the 30 px of gaps.
-  assert.equal(fit(layout(300, 640), limits, 1090, collapsed).tray, 640);
-  assert.equal(fit(layout(300, 640), limits, 1089, collapsed).tray, 639);
-});
-
-test("the fixed space is the body's padding and gaps, one gap fewer with the file list collapsed", () => {
-  // app.css: 10 px padding each side and a 10 px gap between each of the three columns; a
-  // collapsed file list's column is 0 px and the body drops its left padding.
-  assert.equal(GAP, 10);
-  assert.equal(gaps(true), GAPS);
-  assert.equal(gaps(), GAPS);
-  assert.equal(gaps(false), GAPS - GAP);
 });
 
 test("dragging the file list's divider follows the pointer within the list's limits", () => {

@@ -42,6 +42,13 @@ export function prNumberOf(url) {
   return url?.match(/\/pull\/(\d+)/)?.[1] ?? null;
 }
 
+// Where a review's finding is, as its card says it: its file and line, or "General" for one
+// about no file.
+export function findingPlace(finding) {
+  if (!finding.path) return "General";
+  return finding.line ? `${finding.path}:${finding.line}` : finding.path;
+}
+
 // The worst state of the checks `turn`'s report claims (`worstEvidence`), or null when it
 // claims none. The latest turn's: a later turn's checks are what the work stands on now.
 // Memoized by `turn.entries` (replaced, never mutated, on growth) so historical runs are not

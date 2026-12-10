@@ -275,12 +275,7 @@ export function reviewOf(id, views) {
   // A stage that did not end well, or a proposer whose findings say why it stopped the
   // review, ends the chain before its judge.
   const stopped = chain.some(
-    (view) =>
-      (!isLive(view) && view.status !== "ended") ||
-      view.entries.some(
-        (entry) => entry.kind === "findings" && /stops here/.test(entry.problem ?? ""),
-      ) ||
-      view.entries.some((entry) => entry.kind === "ended" && entry.reason !== "end_turn"),
+    (view) => (!isLive(view) && view.status !== "ended") || stageLog(view.entries).stopped,
   );
   const judge = chain.find((view) => reviewers > 1 && view.review.reviewer === reviewers) ?? null;
   const verdict = (finding) => {
@@ -300,19 +295,37 @@ export function reviewOf(id, views) {
     return { word: isLive(judge) ? "judging" : "no word", text: "" };
   };
   const findings = chain.flatMap((view) =>
-    view.entries
-      .filter((entry) => entry.kind === "findings")
-      .flatMap((entry) =>
-        entry.findings.map((finding) => ({ ...finding, from: view.id, verdict: verdict(finding) })),
-      ),
+    stageLog(view.entries).findings.flatMap((entry) =>
+      entry.findings.map((finding) => ({ ...finding, from: view.id, verdict: verdict(finding) })),
+    ),
   );
   const problems = chain.flatMap((view) =>
-    view.entries
-      .filter((entry) => entry.kind === "findings" && entry.problem)
+    stageLog(view.entries)
+      .findings.filter((entry) => entry.problem)
       .map((entry) => `${view.id}: ${entry.problem}`),
   );
   const notices = [...new Set(chain.map((view) => view.memoryNotice).filter(Boolean))];
   return { stages: chain, reviewers, findings, problems, notices, stopped };
+}
+
+// What `reviewOf` reads of a stage's log: its findings entries, and whether the log itself
+// ends the chain. Read once per entries list, which is replaced, not changed, when it grows
+// (run.js, `foldRun`): every draw of Reviews asks for each reviewed run's review, and a
+// stage's log is long.
+const stageLogs = new WeakMap();
+function stageLog(entries) {
+  let log = stageLogs.get(entries);
+  if (!log) {
+    const findings = entries.filter((entry) => entry.kind === "findings");
+    log = {
+      findings,
+      stopped:
+        findings.some((entry) => /stops here/.test(entry.problem ?? "")) ||
+        entries.some((entry) => entry.kind === "ended" && entry.reason !== "end_turn"),
+    };
+    stageLogs.set(entries, log);
+  }
+  return log;
 }
 
 // Why a failed run failed, from its log, or null.
@@ -513,10 +526,9 @@ function reportShown(entry) {
 
 // Whether follow-up `turn` went to a fresh agent, told the thread first, rather than to the
 // thread's kept agent. A kept agent's prompt is the engineer's words, then a blank line and a
-// reminder to end with a report (src/run.rs, `follow_up`); a log from before the reminder has
-// the words alone. A fresh agent's prompt starts with a fixed sentence about the thread
-// (`fresh_follow_up`), which words that are themselves that whole sentence would match: no
-// engineer writes that.
+// reminder to end with a report (src/run.rs, `follow_up`). A fresh agent's prompt starts with
+// a fixed sentence about the thread (`fresh_follow_up`), which words that are themselves that
+// whole sentence would match: no engineer writes that.
 export function freshAgent(turn) {
   const words = turn.followUp.text;
   return turn.prompt !== words && !turn.prompt.startsWith(`${words}\n\n`);
@@ -527,18 +539,20 @@ export function freshAgent(turn) {
 // built again only when this changes, so while the agent writes its step cards, Changes and
 // Review keep their clicks and its follow-up box keeps the focus.
 export function threadKey(thread) {
-  return JSON.stringify(thread.map(shownOnce));
+  return `[${thread.map(shownOnce).join(",")}]`;
 }
 
-// A turn no longer live never changes, and is the same object while the store holds it: its
-// part of the key is worked out once, not again for each chunk a later turn streams.
-const endedShown = new WeakMap();
+// A turn's part of the key, as JSON. A turn is a view of the run the store never changes: a
+// run that goes on gets a new view with each fetch, and one no longer live keeps its view
+// while the store holds it (run-store.js). So the part is worked out once per view, not again
+// for each draw of each dialog and view that shows the turn, nor, for an ended turn, for each
+// chunk a later turn streams.
+const turnsShown = new WeakMap();
 function shownOnce(turn) {
-  if (isLive(turn)) return turnShown(turn);
-  let shown = endedShown.get(turn);
+  let shown = turnsShown.get(turn);
   if (shown === undefined) {
-    shown = turnShown(turn);
-    endedShown.set(turn, shown);
+    shown = JSON.stringify(turnShown(turn));
+    turnsShown.set(turn, shown);
   }
   return shown;
 }
@@ -757,7 +771,7 @@ export function pipelineSummary(pipeline) {
     facts.push({ label: `${found} ${found === 1 ? "finding" : "findings"}`, tone: "attention" });
   }
   // Only a pipeline still going runs on with nothing to measure by: one with no stages that
-  // ended (an older `pipelines.json`) is full.
+  // ended is full.
   const going = ["running", "awaitingGate"].includes(pipeline.status);
   let progress = going ? null : 1;
   if (stages.length) progress = finished / stages.length;

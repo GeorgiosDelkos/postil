@@ -16,7 +16,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 #[cfg(test)]
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
@@ -24,6 +24,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::Value;
 
 use crate::acp::{PromptUsage, UsageCost};
+use crate::sync::lock;
 use crate::usage::ledger::{
     LedgerRecord, RECORD_VERSION, RunOrigin, RunOutcome, strip_macos_private,
 };
@@ -228,10 +229,6 @@ impl Drop for ScanEnded<'_> {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 fn scan_home(home: &Path, cache: &mut HashMap<PathBuf, FileStamp>) -> Vec<LedgerRecord> {
     let postil_dir = PathBuf::from(normalize_cwd(&home.join(".postil").to_string_lossy()));
     let prev: &HashMap<PathBuf, FileStamp> = cache;
@@ -284,7 +281,7 @@ fn scan_home(home: &Path, cache: &mut HashMap<PathBuf, FileStamp>) -> Vec<Ledger
 
 thread_local! {
     /// Whether a transcript read on this thread failed partway since [`cached_or_parse`] last
-    /// cleared it: set by [`for_each_jsonl_line_matching`], so a parse need not pass it back.
+    /// cleared it: set by [`read_lines`] and [`read_small_json`], so a parse need not pass it back.
     static READ_FAILED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -1175,63 +1172,17 @@ fn claude_from_cost_state(
     if entries.is_empty() {
         return None;
     }
-    // Primary model gets the session duration (and any unattributed tool calls): the model
-    // with the most tokens rather than whichever name sorts first alphabetically.
-    let primary_idx = entries
-        .iter()
-        .enumerate()
-        .max_by(|(_, a), (_, b)| {
-            a.1.total_tokens
-                .unwrap_or(0)
-                .cmp(&b.1.total_tokens.unwrap_or(0))
-                .then_with(|| b.0.cmp(&a.0))
-        })
-        .map_or(0, |(idx, _)| idx);
-    let assigned_tools: u64 = entries
-        .iter()
-        .map(|(name, _, _)| acc.tool_calls_by_model.get(name).copied().unwrap_or(0))
-        .sum();
-    let leftover_tools = acc.tool_calls.saturating_sub(assigned_tools);
-
-    let out: Vec<LedgerRecord> = entries
-        .into_iter()
-        .enumerate()
-        .map(|(idx, (model_name, tokens, cost_usd))| {
-            let secondary = idx != primary_idx;
-            let model_tools = acc
-                .tool_calls_by_model
-                .get(&model_name)
-                .copied()
-                .unwrap_or(0);
-            LedgerRecord {
-                version: RECORD_VERSION,
-                run_id: format!("cli:{session_id}"),
-                repo: acc.cwd.clone(),
-                agent: "Claude".to_owned(),
-                model: Some(model_name),
-                origin: RunOrigin::Notes,
-                outcome: RunOutcome::Ended,
-                started_at,
-                ended_at: if secondary {
-                    started_at
-                } else {
-                    started_at.saturating_add(duration)
-                },
-                tokens,
-                context_used: None,
-                context_size: None,
-                cost: cost_usd.map(usd),
-                tool_calls: if secondary {
-                    model_tools
-                } else {
-                    model_tools.saturating_add(leftover_tools)
-                },
-                secondary_model: secondary,
-                whole_process: true,
-            }
-        })
-        .collect();
-    Some(out)
+    let session = ModelSession {
+        agent: "Claude",
+        session_id,
+        cwd: &acc.cwd,
+        started_at,
+        ended_at: started_at.saturating_add(duration),
+        tool_calls: acc.tool_calls,
+        tool_calls_by_model: &acc.tool_calls_by_model,
+        whole_process: true,
+    };
+    Some(session.records(entries))
 }
 
 fn claude_from_requests(acc: ClaudeAccum, session_id: &str, fallback_ts: u64) -> Vec<LedgerRecord> {
@@ -1244,53 +1195,91 @@ fn claude_from_requests(acc: ClaudeAccum, session_id: &str, fallback_ts: u64) ->
     }
     let started_at = acc.first_ts.unwrap_or(fallback_ts);
     let ended_at = acc.last_ts.unwrap_or(started_at).max(started_at);
-    let entries: Vec<(String, PromptUsage)> = by_model.into_iter().collect();
-    let primary_idx = entries
-        .iter()
-        .enumerate()
-        .max_by(|(_, a), (_, b)| {
-            a.1.total_tokens
-                .unwrap_or(0)
-                .cmp(&b.1.total_tokens.unwrap_or(0))
-                .then_with(|| b.0.cmp(&a.0))
-        })
-        .map_or(0, |(idx, _)| idx);
-    let assigned_tools: u64 = entries
-        .iter()
-        .map(|(name, _)| acc.tool_calls_by_model.get(name).copied().unwrap_or(0))
-        .sum();
-    let leftover_tools = acc.tool_calls.saturating_sub(assigned_tools);
+    let session = ModelSession {
+        agent: "Claude",
+        session_id,
+        cwd: &acc.cwd,
+        started_at,
+        ended_at,
+        tool_calls: acc.tool_calls,
+        tool_calls_by_model: &acc.tool_calls_by_model,
+        whole_process: false,
+    };
+    session.records(
+        by_model
+            .into_iter()
+            .map(|(model, tokens)| (model, tokens, None))
+            .collect(),
+    )
+}
 
-    entries
-        .into_iter()
-        .enumerate()
-        .map(|(idx, (model, tokens))| {
-            let secondary = idx != primary_idx;
-            let model_tools = acc.tool_calls_by_model.get(&model).copied().unwrap_or(0);
-            LedgerRecord {
-                version: RECORD_VERSION,
-                run_id: format!("cli:{session_id}"),
-                repo: acc.cwd.clone(),
-                agent: "Claude".to_owned(),
-                model: Some(model),
-                origin: RunOrigin::Notes,
-                outcome: RunOutcome::Ended,
-                started_at,
-                ended_at: if secondary { started_at } else { ended_at },
-                tokens,
-                context_used: None,
-                context_size: None,
-                cost: None,
-                tool_calls: if secondary {
-                    model_tools
-                } else {
-                    model_tools.saturating_add(leftover_tools)
-                },
-                secondary_model: secondary,
-                whole_process: false,
-            }
-        })
-        .collect()
+/// A session that ran on one or more models, to be told as one record per model.
+struct ModelSession<'a> {
+    agent: &'static str,
+    session_id: &'a str,
+    cwd: &'a str,
+    started_at: u64,
+    ended_at: u64,
+    /// Every tool call of the session, and those known to be a model's.
+    tool_calls: u64,
+    tool_calls_by_model: &'a BTreeMap<String, u64>,
+    whole_process: bool,
+}
+
+impl ModelSession<'_> {
+    /// One record per model of `entries`: its name, its tokens, and its cost in US dollars when
+    /// known. The model with the most tokens (the first by name among equals, rather than
+    /// whichever sorts first) is the session's own record, with its time and the tool calls no
+    /// model of `entries` made; the others are more model rows of the same session.
+    fn records(&self, entries: Vec<(String, PromptUsage, Option<f64>)>) -> Vec<LedgerRecord> {
+        let primary_idx = entries
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| {
+                a.1.total_tokens
+                    .unwrap_or(0)
+                    .cmp(&b.1.total_tokens.unwrap_or(0))
+                    .then_with(|| b.0.cmp(&a.0))
+            })
+            .map_or(0, |(idx, _)| idx);
+        let tools_of = |model: &str| self.tool_calls_by_model.get(model).copied().unwrap_or(0);
+        let assigned_tools: u64 = entries.iter().map(|(name, _, _)| tools_of(name)).sum();
+        let leftover_tools = self.tool_calls.saturating_sub(assigned_tools);
+        entries
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (model, tokens, cost_usd))| {
+                let secondary = idx != primary_idx;
+                let model_tools = tools_of(&model);
+                LedgerRecord {
+                    version: RECORD_VERSION,
+                    run_id: format!("cli:{}", self.session_id),
+                    repo: self.cwd.to_owned(),
+                    agent: self.agent.to_owned(),
+                    model: Some(model),
+                    origin: RunOrigin::Notes,
+                    outcome: RunOutcome::Ended,
+                    started_at: self.started_at,
+                    ended_at: if secondary {
+                        self.started_at
+                    } else {
+                        self.ended_at
+                    },
+                    tokens,
+                    context_used: None,
+                    context_size: None,
+                    cost: cost_usd.map(usd),
+                    tool_calls: if secondary {
+                        model_tools
+                    } else {
+                        model_tools.saturating_add(leftover_tools)
+                    },
+                    secondary_model: secondary,
+                    whole_process: self.whole_process,
+                }
+            })
+            .collect()
+    }
 }
 
 // ---- Codex (`~/.codex/sessions/**/*.jsonl`) -------------------------------------------------
@@ -1802,53 +1791,22 @@ fn parse_antigravity_from(
     }
     let started_at = acc.first_ts.unwrap_or(fallback_ts);
     let ended_at = acc.last_ts.unwrap_or(started_at).max(started_at);
-    let entries: Vec<(String, PromptUsage)> = acc.by_model.into_iter().collect();
-    let primary_idx = entries
-        .iter()
-        .enumerate()
-        .max_by(|(_, a), (_, b)| {
-            a.1.total_tokens
-                .unwrap_or(0)
-                .cmp(&b.1.total_tokens.unwrap_or(0))
-                .then_with(|| b.0.cmp(&a.0))
-        })
-        .map_or(0, |(idx, _)| idx);
-    let assigned_tools: u64 = entries
-        .iter()
-        .map(|(name, _)| acc.tool_calls_by_model.get(name).copied().unwrap_or(0))
-        .sum();
-    let leftover_tools = acc.tool_calls.saturating_sub(assigned_tools);
-
-    let out = entries
-        .into_iter()
-        .enumerate()
-        .map(|(idx, (model, tokens))| {
-            let secondary = idx != primary_idx;
-            let model_tools = acc.tool_calls_by_model.get(&model).copied().unwrap_or(0);
-            LedgerRecord {
-                version: RECORD_VERSION,
-                run_id: format!("cli:{}", session.id),
-                repo: acc.cwd.clone(),
-                agent: "Antigravity".to_owned(),
-                model: Some(model),
-                origin: RunOrigin::Notes,
-                outcome: RunOutcome::Ended,
-                started_at,
-                ended_at: if secondary { started_at } else { ended_at },
-                tokens,
-                context_used: None,
-                context_size: None,
-                cost: None,
-                tool_calls: if secondary {
-                    model_tools
-                } else {
-                    model_tools.saturating_add(leftover_tools)
-                },
-                secondary_model: secondary,
-                whole_process: false,
-            }
-        })
-        .collect();
+    let model_session = ModelSession {
+        agent: "Antigravity",
+        session_id: session.id,
+        cwd: &acc.cwd,
+        started_at,
+        ended_at,
+        tool_calls: acc.tool_calls,
+        tool_calls_by_model: &acc.tool_calls_by_model,
+        whole_process: false,
+    };
+    let out = model_session.records(
+        acc.by_model
+            .into_iter()
+            .map(|(model, tokens)| (model, tokens, None))
+            .collect(),
+    );
     (out, resume)
 }
 
@@ -2581,13 +2539,7 @@ mod tests {
         assert!(!busy_after);
 
         let now = parse_rfc3339_secs("2026-11-26T15:00:00Z").unwrap();
-        let (summary, agents) = aggregate(
-            records.iter(),
-            Some("/Users/me/repo"),
-            Range::Day,
-            now,
-            true,
-        );
+        let (summary, agents) = aggregate(records.iter(), Some("/Users/me/repo"), Range::Day, now);
         // 3 Claude sessions + 1 Codex + 1 Grok + 1 Antigravity = 6 sessions (not 8: Claude's
         // secondary Haiku bucket and the subagent's transcript do not inflate session count).
         assert_eq!(summary.runs, 6, "{summary:?}");

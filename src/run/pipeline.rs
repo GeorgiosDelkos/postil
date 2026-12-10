@@ -25,10 +25,11 @@ use crate::memory::{HubMemoryHit, HubRecallRequest};
 use crate::notes::Prompt;
 use crate::review::{self, Finding, MemoryBlock, MemoryNote, Work};
 use crate::run::log::{Origin, Run};
-use crate::run::{Content, Conversation, NewRun, Place, Runner, lock};
+use crate::run::{Content, Conversation, NewRun, Place, Runner};
 use crate::settings::{CapabilityTier, Settings, TeamMemory};
 use crate::skills;
 use crate::standards;
+use crate::sync::lock;
 use crate::thread::Mode;
 use crate::usage::now_secs;
 
@@ -89,25 +90,13 @@ pub(crate) struct PipelineStageRecord {
     pub(crate) label: String,
     pub(crate) tier: CapabilityTier,
     pub(crate) agent: String,
-    #[serde(default)]
     pub(crate) model: Option<String>,
     pub(crate) command: String,
     pub(crate) read_only: bool,
-    #[serde(default)]
     pub(crate) diverse: bool,
-    #[serde(default)]
     pub(crate) run_id: Option<String>,
     pub(crate) status: StageStatus,
-    #[serde(default)]
     pub(crate) error: Option<String>,
-}
-
-/// Reads an optional string into a shared one.
-fn shared_text<'de, D>(deserializer: D) -> std::result::Result<Option<Arc<str>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Option::<String>::deserialize(deserializer).map(|text| text.map(Arc::from))
 }
 
 /// Record of a PR review submitted to GitHub from Postil.
@@ -129,27 +118,20 @@ pub(crate) struct PipelineRun {
     pub(crate) kind: WorkKind,
     pub(crate) number: u64,
     pub(crate) title: String,
-    #[serde(default)]
     pub(crate) body: String,
-    #[serde(default)]
     pub(crate) url: String,
-    #[serde(default)]
     pub(crate) labels: Vec<String>,
-    #[serde(default)]
     pub(crate) base_branch: Option<String>,
-    #[serde(default)]
     pub(crate) head_branch: Option<String>,
     /// Resolved PR head commit OID (used to fork the review worktree and pin `commit_id` on
     /// GitHub review submission).
-    #[serde(default)]
     pub(crate) head_oid: Option<String>,
     /// The PR diff of a PR review pipeline, held by the process that made it. Stored apart, in
     /// `pipelines/<id>.diff`, which a load leaves on disk ([`Runner::pr_diff`] reads it for a
     /// prompt, a review's submission or its diff on the page). Never serialized: not
     /// into `pipelines.json`, and not to the page, which does not read it. Shared, so the many
-    /// copies of the pipeline list ([`Runner::pipelines`]) do not copy it. Read when present,
-    /// as files written before the diffs moved out still hold it.
-    #[serde(default, skip_serializing, deserialize_with = "shared_text")]
+    /// copies of the pipeline list ([`Runner::pipelines`]) do not copy it.
+    #[serde(skip)]
     pub(crate) pr_diff: Option<Arc<str>>,
     pub(crate) human_gate: bool,
     pub(crate) use_memory: bool,
@@ -157,46 +139,33 @@ pub(crate) struct PipelineRun {
     /// Index in `stages` currently running or waiting at the gate.
     pub(crate) current_stage: usize,
     pub(crate) stages: Vec<PipelineStageRecord>,
-    #[serde(default)]
     pub(crate) plan: Option<PlanDocument>,
-    #[serde(default)]
     pub(crate) plan_reply: Option<String>,
-    #[serde(default)]
     pub(crate) plan_judge: Option<PlanJudgeResult>,
-    #[serde(default)]
     pub(crate) accepted_proposals: Vec<String>,
-    #[serde(default)]
     pub(crate) extra_instructions: Option<String>,
     /// What the server found of a CI failure for a run that fixes it (the failing job's log, or
     /// the failing checks), kept apart from the engineer's instructions: it is the repository's
     /// text, and approving or revising the plan leaves it as it was.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) ci_context: Option<String>,
     /// The engineer's latest feedback from the Plan Gate (Revise), kept so a Plan stage that
     /// fails and is retried plans again with it rather than without.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) revision_feedback: Option<String>,
-    #[serde(default)]
     pub(crate) findings: Vec<Finding>,
-    #[serde(default)]
     pub(crate) memories: Vec<HubMemoryHit>,
-    #[serde(default)]
     pub(crate) implement_run_id: Option<String>,
     /// Superseded run IDs (e.g. from prior Plan Gate revisions) kept so their logs aren't purged.
-    #[serde(default)]
     pub(crate) history_run_ids: Vec<String>,
-    #[serde(default)]
     pub(crate) pr_review_submitted: Option<PrSubmitted>,
     /// True when a `PullRequest` pipeline runs in writable "Fix & Ready" mode on the PR's head
     /// branch rather than read-only review mode.
-    #[serde(default)]
     pub(crate) writable_pr: bool,
     /// PID of the Postil process that launched/owns this pipeline. With that process's owner
     /// lock ([`hold_owner_lock`]) it tells a pipeline still running in another window from one
     /// stranded by a crash, in [`load_pipelines`] and [`read_pipelines_summary`].
-    #[serde(default)]
     pub(crate) owner_pid: Option<u32>,
-    #[serde(default)]
     pub(crate) created_at: u64,
     /// The [`fingerprint`] of the file's copy as this process last read or wrote it: a file
     /// copy that no longer matches was changed by another process since, and a save takes it
@@ -218,7 +187,7 @@ impl PipelineRun {
     }
 
     /// The task as the prompts give it, with `diff`, the PR's ([`Runner::pr_diff`]).
-    fn task_context(&self, diff: Option<&str>) -> TaskContext {
+    fn task_context(&self, diff: Option<Arc<str>>) -> TaskContext {
         TaskContext {
             kind: self.kind,
             number: self.number,
@@ -228,8 +197,52 @@ impl PipelineRun {
             labels: self.labels.clone(),
             base_branch: self.base_branch.clone(),
             head_branch: self.head_branch.clone(),
-            diff: diff.map(str::to_owned),
+            diff,
         }
+    }
+
+    /// Every run id the pipeline holds: its own (its thread's first run), those of its
+    /// history, and its stages'.
+    fn run_ids(&self) -> impl Iterator<Item = &str> {
+        let stages = self.stages.iter().filter_map(|st| st.run_id.as_deref());
+        std::iter::once(self.id.as_str())
+            .chain(self.history_run_ids.iter().map(String::as_str))
+            .chain(stages)
+    }
+
+    /// Stops the pipeline, failing a stage that was running with `why`.
+    fn stop(&mut self, why: &str) {
+        self.status = PipelineStatus::Stopped;
+        for stage in &mut self.stages {
+            if stage.status == StageStatus::Running {
+                stage.status = StageStatus::Failed;
+                stage.error = Some(why.to_owned());
+            }
+        }
+    }
+
+    /// Where the pipeline goes once its stage `current` completed: on to the next stage, set
+    /// running, or to its end.
+    fn move_on(&mut self, current: usize) -> Step {
+        let mut next = current + 1;
+        // Skip write-capable Final Judge & Fixer when reviewers found zero issues.
+        if self.stage_work() == WorkKind::Issue
+            && self.findings.is_empty()
+            && let Some(judge) = self.stages.get_mut(next)
+            && judge.kind == StageKind::ReviewJudge
+        {
+            judge.status = StageStatus::Skipped;
+            next += 1;
+        }
+        let Some(stage) = self.stages.get_mut(next) else {
+            self.status = PipelineStatus::Completed;
+            return Step::Done {
+                read_only: self.stages.iter().all(|s| s.read_only),
+            };
+        };
+        stage.status = StageStatus::Running;
+        self.current_stage = next;
+        Step::Launch(next)
     }
 
     fn memory_block(&self) -> MemoryBlock {
@@ -385,21 +398,34 @@ pub(super) struct RunsOnDisk {
 /// its history), with its pipeline's id. Empty when the file cannot be read, or a newer
 /// Postil wrote it.
 fn runs_in(file: &Path) -> HashMap<String, String> {
-    let Stored::Current(stored) = load_versioned::<PipelinesFile>(file, PIPELINES_VERSION) else {
+    /// What is read of the file: each pipeline's run ids, and nothing of its task, plan or
+    /// findings, which are most of the file and are not kept here.
+    #[derive(Deserialize)]
+    struct Ids {
+        pipelines: Vec<IdsOf>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct IdsOf {
+        id: String,
+        history_run_ids: Vec<String>,
+        stages: Vec<StageId>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct StageId {
+        run_id: Option<String>,
+    }
+    let Stored::Current(stored) = load_versioned::<Ids>(file, PIPELINES_VERSION) else {
         return HashMap::new();
     };
     let mut owners = HashMap::new();
     for pipeline in stored.pipelines {
-        let stages = pipeline
-            .stages
-            .iter()
-            .filter_map(|stage| stage.run_id.clone());
-        for run in std::iter::once(pipeline.id.clone())
-            .chain(pipeline.history_run_ids.iter().cloned())
-            .chain(stages)
-        {
+        let stages = pipeline.stages.into_iter().filter_map(|stage| stage.run_id);
+        for run in pipeline.history_run_ids.into_iter().chain(stages) {
             owners.entry(run).or_insert_with(|| pipeline.id.clone());
         }
+        owners.entry(pipeline.id.clone()).or_insert(pipeline.id);
     }
     owners
 }
@@ -637,7 +663,7 @@ pub(crate) fn discard_persisted_gate(file: &Path, pipeline_id: &str) -> Result<(
     Ok(())
 }
 
-/// Reads persisted pipelines without loading externalized `.diff` files (used by `/api/inbox`).
+/// Reads persisted pipelines without loading externalized `.diff` files.
 pub(crate) fn read_pipelines_summary(file: &Path) -> Vec<PipelineRun> {
     if !file.exists() {
         return Vec::new();
@@ -664,13 +690,7 @@ fn stop_if_interrupted(file: &Path, p: &mut PipelineRun) -> bool {
     {
         return false;
     }
-    p.status = PipelineStatus::Stopped;
-    for stage in &mut p.stages {
-        if stage.status == StageStatus::Running {
-            stage.status = StageStatus::Failed;
-            stage.error = Some("interrupted when Postil closed".to_owned());
-        }
-    }
+    p.stop("interrupted when Postil closed");
     true
 }
 
@@ -822,11 +842,7 @@ fn save_pipelines_dropping(
         .filter(|p| !on_disk_ids.contains(p.id.as_str()))
         .chain(on_disk.iter().map(|(p, _)| p))
         .collect();
-    pipelines.sort_by(|a, b| {
-        b.created_at
-            .cmp(&a.created_at)
-            .then_with(|| b.id.cmp(&a.id))
-    });
+    pipelines.sort_by(|a, b| newest_first(a, b));
     // Newest first: every active pipeline is kept, and the newest finished ones up to the cap.
     // So is each pull request's newest review not yet posted, beside the cap: pruned, its
     // findings would go unread, with no word. An older one of the same pull request is
@@ -896,11 +912,29 @@ fn save_pipelines_dropping(
     saved
 }
 
+/// The order pipelines are listed and kept in: the newest first.
+fn newest_first(a: &PipelineRun, b: &PipelineRun) -> std::cmp::Ordering {
+    b.created_at
+        .cmp(&a.created_at)
+        .then_with(|| b.id.cmp(&a.id))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StageOutcome {
     Continue,
     PauseAtGate,
     Failed,
+}
+
+/// What [`Runner::advance_pipeline`] does once a stage's end is recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// Launches the stage at this index, which the pipeline moved to.
+    Launch(usize),
+    /// Nothing more: the pipeline completed, with `read_only` when no stage of it could write.
+    Done { read_only: bool },
+    /// Nothing more: the pipeline failed, or waits at its Plan Gate.
+    Rest,
 }
 
 fn apply_stage_output(
@@ -1067,6 +1101,22 @@ const FAILED_OR_STOPPED: Wanted = Wanted {
     refusal: "is not failed or stopped",
 };
 
+/// The refusal of a start or a retry for issue or pull request `number` while `other`, an
+/// active pipeline, holds it.
+fn held_by(other: &PipelineRun, number: u64) -> Error {
+    Error::PipelineActive(format!(
+        "Pipeline {} is already {} for #{number}",
+        other.id,
+        other.status.label(),
+    ))
+}
+
+/// The refusal of a start or a retry for issue or pull request `number` while a pipeline for
+/// it is starting.
+fn starting_already(number: u64) -> Error {
+    Error::PipelineActive(format!("A pipeline is already starting for #{number}"))
+}
+
 /// The error of a stage launch the pipeline no longer waits for ([`awaits_launch`]).
 fn stopped_before_launch(id: &str) -> Error {
     Error::PipelineConflict(format!(
@@ -1134,11 +1184,7 @@ impl Runner {
     /// Lists every pipeline for this repository, newest first.
     pub(crate) fn pipelines(&self) -> Vec<PipelineRun> {
         let mut list: Vec<PipelineRun> = lock(&self.pipelines).values().cloned().collect();
-        list.sort_by(|a, b| {
-            b.created_at
-                .cmp(&a.created_at)
-                .then_with(|| b.id.cmp(&a.id))
-        });
+        list.sort_by(newest_first);
         list
     }
 
@@ -1155,34 +1201,29 @@ impl Runner {
         {
             let guard = lock(&self.pipelines);
             for p in guard.values() {
-                ids.insert(p.id.clone());
-                for run_id in &p.history_run_ids {
-                    ids.insert(run_id.clone());
-                }
-                for stage in &p.stages {
-                    if let Some(run_id) = &stage.run_id {
-                        ids.insert(run_id.clone());
-                    }
-                }
+                ids.extend(p.run_ids().map(str::to_owned));
             }
         }
-        let file = self.repo.pipelines_file();
-        if let Some(stamp) = crate::repo::FileStamp::at(&file) {
-            let mut cached = lock(&self.pipeline_runs_on_disk);
-            if cached.as_ref().is_none_or(|on_disk| on_disk.stamp != stamp) {
-                *cached = Some(RunsOnDisk {
-                    stamp,
-                    owners: runs_in(&file),
-                });
-            }
-            if let Some(on_disk) = cached.as_ref() {
-                for (run_id, root_id) in &on_disk.owners {
-                    ids.insert(run_id.clone());
-                    ids.insert(root_id.clone());
-                }
-            }
-        }
+        // Each pipeline's own id is among its runs.
+        self.with_runs_on_disk(|owners| ids.extend(owners.keys().cloned()));
         ids
+    }
+
+    /// Calls `read` with the run ids of the pipelines file, each with its pipeline's id
+    /// ([`runs_in`]): read again only once the file changed, and only for its run ids, with no
+    /// other window's owner lock looked at. `None` when there is no file.
+    fn with_runs_on_disk<T>(&self, read: impl FnOnce(&HashMap<String, String>) -> T) -> Option<T> {
+        let file = self.repo.pipelines_file();
+        let stamp = crate::repo::FileStamp::at(&file)?;
+        let mut cached = lock(&self.pipeline_runs_on_disk);
+        let on_disk = match &mut *cached {
+            Some(on_disk) if on_disk.stamp == stamp => on_disk,
+            stale => stale.insert(RunsOnDisk {
+                stamp,
+                owners: runs_in(&file),
+            }),
+        };
+        Some(read(&on_disk.owners))
     }
 
     /// Compact summary projection of the best (active, else newest) pipeline per `(WorkKind, u64)`
@@ -1197,28 +1238,14 @@ impl Runner {
     /// window's pipelines first, then the file's, which holds those another window started
     /// since this one read it.
     pub(super) fn thread_of_pipeline_run(&self, run_id: &str) -> Option<String> {
-        let owns = |p: &PipelineRun| {
-            p.id == run_id
-                || p.history_run_ids.iter().any(|id| id == run_id)
-                || p.stages
-                    .iter()
-                    .any(|st| st.run_id.as_deref() == Some(run_id))
-        };
-        if let Some(p) = lock(&self.pipelines).values().find(|p| owns(p)) {
+        if let Some(p) = lock(&self.pipelines)
+            .values()
+            .find(|p| p.run_ids().any(|id| id == run_id))
+        {
             return Some(p.id.clone());
         }
-        // Most runs are no pipeline's: the file is read again only once it changed, and only
-        // for its run ids, with no other window's owner lock looked at.
-        let file = self.repo.pipelines_file();
-        let stamp = crate::repo::FileStamp::at(&file)?;
-        let mut cached = lock(&self.pipeline_runs_on_disk);
-        if cached.as_ref().is_none_or(|on_disk| on_disk.stamp != stamp) {
-            *cached = Some(RunsOnDisk {
-                stamp,
-                owners: runs_in(&file),
-            });
-        }
-        cached.as_ref()?.owners.get(run_id).cloned()
+        // Most runs are no pipeline's, and end here.
+        self.with_runs_on_disk(|owners| owners.get(run_id).cloned())?
     }
 
     /// Concise git commit subject for a pipeline stage run (e.g. `Issue #42 — Implement`),
@@ -1272,6 +1299,15 @@ impl Runner {
             .any(|p| p.status.is_active() && runs_here(p))
     }
 
+    /// Tells the page a pipeline changed: its runs and pipelines are read again, and so is the
+    /// Hub, which shows each item's pipeline. Called with the pipelines let go, and only for a
+    /// pipeline's own change: a run's part is no change of the Hub's
+    /// ([`super::Signals::hub`]).
+    fn pipeline_changed(&self) {
+        (self.notify)();
+        (self.hub_notify)();
+    }
+
     /// Marks every `Running` pipeline this process runs as `Stopped` when the project or app
     /// closes. One another Postil process runs is left to it: it is still running there.
     pub(super) fn stop_all_pipelines(&self) {
@@ -1279,18 +1315,14 @@ impl Runner {
         let mut changed = false;
         for pipeline in map.values_mut() {
             if pipeline.status == PipelineStatus::Running && runs_here(pipeline) {
-                pipeline.status = PipelineStatus::Stopped;
-                if let Some(stage) = pipeline.stages.get_mut(pipeline.current_stage)
-                    && stage.status == StageStatus::Running
-                {
-                    stage.status = StageStatus::Failed;
-                    stage.error = Some("stopped: Postil closed the project".to_owned());
-                }
+                pipeline.stop("stopped: Postil closed the project");
                 changed = true;
             }
         }
         if changed {
             save_pipelines(&self.repo.pipelines_file(), &mut map);
+            drop(map);
+            self.pipeline_changed();
         }
     }
 
@@ -1317,6 +1349,9 @@ impl Runner {
         pipeline.stages[current].status = StageStatus::Failed;
         pipeline.stages[current].error = Some(error);
         save_pipelines(&self.repo.pipelines_file(), &mut map);
+        drop(map);
+        // The Hub alone: the caller tells of the run that failed, and with it of its pipeline.
+        (self.hub_notify)();
     }
 
     /// Puts `prior` back after the launch of its stage `stage` failed, as the gate or the
@@ -1336,6 +1371,9 @@ impl Runner {
             *current = prior;
             current.seen = seen;
             save_pipelines(&self.repo.pipelines_file(), &mut map);
+            drop(map);
+            // A read between the launch's save and this one saw a stage running.
+            self.pipeline_changed();
         }
     }
 
@@ -1383,20 +1421,13 @@ impl Runner {
         {
             let mut starting = lock(&self.starting_pipelines);
             if starting.contains(&key) {
-                return Err(Error::PipelineActive(format!(
-                    "A pipeline is already starting for #{}",
-                    request.number,
-                )));
+                return Err(starting_already(request.number));
             }
-            if let Some(existing) = lock(&self.pipelines).values().find(|p| {
-                p.kind == request.kind && p.number == request.number && p.status.is_active()
-            }) {
-                return Err(Error::PipelineActive(format!(
-                    "Pipeline {} is already {} for #{}",
-                    existing.id,
-                    existing.status.label(),
-                    request.number,
-                )));
+            if let Some(existing) = lock(&self.pipelines)
+                .values()
+                .find(|p| (p.kind, p.number) == key && p.status.is_active())
+            {
+                return Err(held_by(existing, request.number));
             }
             starting.insert(key);
         }
@@ -1408,7 +1439,8 @@ impl Runner {
             },
             other => other,
         };
-        let stage_kind = if request.kind == WorkKind::PullRequest && request.writable_pr {
+        let writable_pr = request.kind == WorkKind::PullRequest && request.writable_pr;
+        let stage_kind = if writable_pr {
             WorkKind::Issue
         } else {
             request.kind
@@ -1447,7 +1479,6 @@ impl Runner {
         }
         // Checked before `gh` is asked for the PR's diff: a request that cannot start is
         // refused as such, whether or not `gh` is there.
-        let writable_pr = request.kind == WorkKind::PullRequest && request.writable_pr;
         if writable_pr
             && request
                 .head_branch
@@ -1729,6 +1760,9 @@ impl Runner {
                     &self.repo.pipelines_file(),
                     &root_id,
                 )));
+                drop(map);
+                // A read between the launch's save and this one saw the pipeline.
+                self.pipeline_changed();
             }
             return Err(error);
         }
@@ -1754,7 +1788,7 @@ impl Runner {
             }));
         }
 
-        (self.notify)();
+        self.pipeline_changed();
         Ok(draft)
     }
 
@@ -1782,7 +1816,7 @@ impl Runner {
                 let snapshot = pipeline.clone();
                 save_pipelines(&self.repo.pipelines_file(), &mut map);
                 drop(map);
-                (self.notify)();
+                self.pipeline_changed();
                 return Ok(snapshot);
             }
             pipeline.current_stage = next;
@@ -1866,21 +1900,13 @@ impl Runner {
             // One active pipeline per issue or PR, as `start_pipeline` keeps: one started for
             // it since this one stopped holds it now.
             if starting.contains(&key) {
-                return Err(Error::PipelineActive(format!(
-                    "A pipeline is already starting for #{}",
-                    key.1
-                )));
+                return Err(starting_already(key.1));
             }
             if let Some(other) = map
                 .values()
                 .find(|p| p.id != pipeline_id && (p.kind, p.number) == key && p.status.is_active())
             {
-                return Err(Error::PipelineActive(format!(
-                    "Pipeline {} is already {} for #{}",
-                    other.id,
-                    other.status.label(),
-                    key.1,
-                )));
+                return Err(held_by(other, key.1));
             }
             drop(starting);
             let pipeline = map
@@ -1968,7 +1994,8 @@ impl Runner {
             self.undo_failed_launch(prior, stage);
             return Err(error);
         }
-        Ok(self.pipeline(&id).expect("pipeline exists after launch"))
+        // Gone only if its stage failed at once and it was then pruned as an old finished one.
+        self.pipeline(&id).ok_or(Error::NoSuchPipeline { id })
     }
 
     /// Submits a PR review (selected findings + engineer notes) to GitHub via `gh`.
@@ -2080,7 +2107,7 @@ impl Runner {
                 );
             }
         }
-        (self.notify)();
+        self.pipeline_changed();
         Ok(outcome)
     }
 
@@ -2138,12 +2165,7 @@ impl Runner {
         match on_disk.iter().find(|p| {
             Some(p.id.as_str()) != except && (p.kind, p.number) == key && p.status.is_active()
         }) {
-            Some(other) => Err(Error::PipelineActive(format!(
-                "Pipeline {} is already {} for #{}",
-                other.id,
-                other.status.label(),
-                key.1,
-            ))),
+            Some(other) => Err(held_by(other, key.1)),
             None => Ok(()),
         }
     }
@@ -2260,16 +2282,10 @@ impl Runner {
         if let Some(pipeline) = map.get_mut(thread_id)
             && stops(pipeline.status)
         {
-            pipeline.status = PipelineStatus::Stopped;
-            if let Some(stage) = pipeline.stages.get_mut(pipeline.current_stage)
-                && stage.status == StageStatus::Running
-            {
-                stage.status = StageStatus::Failed;
-                stage.error = Some("stopped by engineer".to_owned());
-            }
+            pipeline.stop("stopped by engineer");
             save_pipelines(&self.repo.pipelines_file(), &mut map);
             drop(map);
-            (self.notify)();
+            self.pipeline_changed();
         }
     }
 
@@ -2291,14 +2307,14 @@ impl Runner {
             (state.header.id.clone(), state.reply(), state.failure())
         };
 
-        let (next_step, cleanup_read_only): (Option<usize>, bool) = {
+        let step = {
             let mut map = lock(&self.pipelines);
-            let Some(pipeline) = map.get_mut(thread_id) else {
+            let Some(pipeline) = map
+                .get_mut(thread_id)
+                .filter(|pipeline| pipeline.status == PipelineStatus::Running)
+            else {
                 return;
             };
-            if pipeline.status != PipelineStatus::Running {
-                return;
-            }
             let current = pipeline.current_stage;
             if pipeline
                 .stages
@@ -2308,79 +2324,50 @@ impl Runner {
             {
                 return;
             }
-            if !ended_well {
-                pipeline.status = PipelineStatus::Failed;
-                pipeline.stages[current].status = StageStatus::Failed;
+            let outcome = if ended_well {
+                apply_stage_output(pipeline, current, &ended_id, &reply_text)
+            } else {
                 // The run's own account when it has one: a read-only stage whose edits were
                 // put back says so, and which files.
                 pipeline.stages[current].error =
                     Some(failure.unwrap_or_else(|| "stage did not complete cleanly".to_owned()));
-                save_pipelines(&self.repo.pipelines_file(), &mut map);
-                drop(map);
-                (self.notify)();
-                return;
-            }
-
-            match apply_stage_output(pipeline, current, &ended_id, &reply_text) {
+                StageOutcome::Failed
+            };
+            let step = match outcome {
                 StageOutcome::Failed => {
                     pipeline.stages[current].status = StageStatus::Failed;
                     pipeline.status = PipelineStatus::Failed;
-                    save_pipelines(&self.repo.pipelines_file(), &mut map);
-                    drop(map);
-                    (self.notify)();
-                    return;
+                    Step::Rest
                 }
                 StageOutcome::PauseAtGate => {
                     pipeline.stages[current].status = StageStatus::Completed;
                     pipeline.status = PipelineStatus::AwaitingGate;
-                    save_pipelines(&self.repo.pipelines_file(), &mut map);
-                    drop(map);
-                    (self.notify)();
-                    return;
+                    Step::Rest
                 }
                 StageOutcome::Continue => {
                     pipeline.stages[current].status = StageStatus::Completed;
+                    pipeline.move_on(current)
                 }
-            }
-
-            let mut next = current + 1;
-            // Skip write-capable Final Judge & Fixer when reviewers found zero issues.
-            if next < pipeline.stages.len()
-                && (pipeline.kind == WorkKind::Issue || pipeline.writable_pr)
-                && pipeline.stages[next].kind == StageKind::ReviewJudge
-                && pipeline.findings.is_empty()
-            {
-                pipeline.stages[next].status = StageStatus::Skipped;
-                next += 1;
-            }
-            if next >= pipeline.stages.len() {
-                pipeline.status = PipelineStatus::Completed;
-                let all_read_only = pipeline.stages.iter().all(|s| s.read_only);
-                save_pipelines(&self.repo.pipelines_file(), &mut map);
-                (None, all_read_only)
-            } else {
-                pipeline.current_stage = next;
-                pipeline.stages[next].status = StageStatus::Running;
-                save_pipelines(&self.repo.pipelines_file(), &mut map);
-                (Some(next), false)
-            }
+            };
+            save_pipelines(&self.repo.pipelines_file(), &mut map);
+            step
         };
 
-        if cleanup_read_only {
-            drop(self.end_thread(thread_id, crate::run::Ending::Discard));
-            (self.notify)();
-            return;
-        }
-        if next_step.is_none() {
-            (self.notify)();
-            return;
-        }
-
-        if let Some(next_index) = next_step
-            && let Err(error) = self.launch_next_pipeline_stage(thread_id, next_index, None)
-        {
-            self.fail_unstarted_stage(thread_id, next_index, &error);
-            (self.notify)();
+        match step {
+            // A stage that starts tells the page itself.
+            Step::Launch(next) => {
+                if let Err(error) = self.launch_next_pipeline_stage(thread_id, next, None) {
+                    self.fail_unstarted_stage(thread_id, next, &error);
+                    self.pipeline_changed();
+                }
+            }
+            Step::Done { read_only } => {
+                if read_only {
+                    drop(self.end_thread(thread_id, crate::run::Ending::Discard));
+                }
+                self.pipeline_changed();
+            }
+            Step::Rest => self.pipeline_changed(),
         }
     }
 
@@ -2476,7 +2463,7 @@ impl Runner {
             }
             return Err(error);
         }
-        (self.notify)();
+        self.pipeline_changed();
         Ok(())
     }
 
@@ -2486,10 +2473,16 @@ impl Runner {
         stage_index: usize,
         revision_feedback: Option<&str>,
     ) -> String {
-        let task = pipeline.task_context(self.pr_diff(pipeline).as_deref());
+        let effective_kind = pipeline.stage_work();
+        // Only a review's prompts quote the pull request's diff: a writable run's, which
+        // implement as an issue's do, never read it from its file.
+        let diff = match effective_kind {
+            WorkKind::PullRequest => self.pr_diff(pipeline),
+            WorkKind::Issue => None,
+        };
+        let task = pipeline.task_context(diff);
         let mem_block = pipeline.memory_block();
         let stage = &pipeline.stages[stage_index];
-        let effective_kind = pipeline.stage_work();
         let base = match (effective_kind, stage.kind) {
             (WorkKind::Issue, StageKind::Plan) => lane::plan_prompt(
                 &task,
@@ -2549,7 +2542,7 @@ impl Runner {
         // edit and to recall memory are not theirs, and its memory block would come twice.
         let accepted = pipeline.accepted_proposal_items();
         let task = lane::issue_review_task(
-            &pipeline.task_context(self.pr_diff(pipeline).as_deref()),
+            &pipeline.task_context(None),
             &lane::ImplementInputs {
                 plan: pipeline.plan.as_ref(),
                 accepted_proposals: &accepted,
@@ -2618,6 +2611,7 @@ mod tests {
     use crate::agents::Scanner;
     use crate::memory::Memory;
     use crate::repo::Repo;
+    use crate::run::Signals;
     use crate::testing::TempDir;
 
     /// A pipeline `id` for `kind` #7 in `status`, with a stage of each of `stages`, the first
@@ -2703,6 +2697,46 @@ mod tests {
         pipeline
     }
 
+    #[test]
+    fn a_completed_stage_moves_on_past_a_judge_with_nothing_to_judge() {
+        let stages = [
+            StageKind::Implement,
+            StageKind::ReviewPropose,
+            StageKind::ReviewJudge,
+        ];
+        // The next stage is set running.
+        let mut issue = sample("R1", WorkKind::Issue, PipelineStatus::Running, &stages);
+        assert_eq!(issue.move_on(0), Step::Launch(1));
+        assert_eq!(issue.current_stage, 1);
+        assert_eq!(issue.stages[1].status, StageStatus::Running);
+        // With no findings, the issue's judge, which fixes them, is skipped: the pipeline ends,
+        // and not as one that only read.
+        assert_eq!(issue.move_on(1), Step::Done { read_only: false });
+        assert_eq!(issue.stages[2].status, StageStatus::Skipped);
+        assert_eq!(issue.status, PipelineStatus::Completed);
+        // A review's judge concludes it, findings or none, and every stage of it only reads.
+        let review = [StageKind::ReviewPropose, StageKind::ReviewJudge];
+        let mut pull = sample(
+            "R2",
+            WorkKind::PullRequest,
+            PipelineStatus::Running,
+            &review,
+        );
+        assert_eq!(pull.move_on(0), Step::Launch(1));
+        assert_eq!(pull.stages[1].status, StageStatus::Running);
+        assert_eq!(pull.move_on(1), Step::Done { read_only: true });
+        // A writable pull request's stages are an issue's.
+        let mut fix = sample(
+            "R3",
+            WorkKind::PullRequest,
+            PipelineStatus::Running,
+            &stages,
+        );
+        fix.writable_pr = true;
+        assert_eq!(fix.move_on(1), Step::Done { read_only: false });
+        assert_eq!(fix.stages[2].status, StageStatus::Skipped);
+    }
+
     /// A runner on a new repository in `dir`, with no home folder: every launch fails, as
     /// no thread can be opened or made.
     fn runner(dir: &TempDir) -> Arc<Runner> {
@@ -2718,7 +2752,7 @@ mod tests {
             Arc::new(Repo::open(dir.path()).unwrap()),
             scanner.clone(),
             Memory::new(scanner),
-            Arc::new(|| {}),
+            Signals::quiet(),
             None,
             None,
         )
@@ -2952,24 +2986,6 @@ mod tests {
                 .contains("mem_1 (gotcha): Locks\n\nmem_2 (context): Tests\n\n")
         );
         assert!(!block.as_str().contains("```"), "{}", block.as_str());
-    }
-
-    #[test]
-    fn a_pr_diff_written_inline_by_an_older_postil_is_read_and_never_written_back() {
-        let mut stored = serde_json::to_value(sample(
-            "R1",
-            WorkKind::PullRequest,
-            PipelineStatus::Completed,
-            &[],
-        ))
-        .unwrap();
-        assert!(stored.get("prDiff").is_none(), "{stored}");
-        stored["prDiff"] = serde_json::json!("diff --git a/x b/x\n");
-        let read: PipelineRun = serde_json::from_value(stored.clone()).unwrap();
-        assert_eq!(read.pr_diff.as_deref(), Some("diff --git a/x b/x\n"));
-        stored["prDiff"] = serde_json::Value::Null;
-        let read: PipelineRun = serde_json::from_value(stored).unwrap();
-        assert_eq!(read.pr_diff, None);
     }
 
     #[test]
@@ -3302,7 +3318,7 @@ mod tests {
             Arc::clone(&first.repo),
             Scanner::new(OsString::new),
             Memory::new(Scanner::new(OsString::new)),
-            Arc::new(|| {}),
+            Signals::quiet(),
             None,
             None,
         );

@@ -7,10 +7,14 @@
 
 import { DONE_SHOWN } from "./inbox.js";
 import {
+  checkRow,
   fillMarkdown,
+  filterPill,
   keepPick,
+  permissionCard,
   reviewButton,
   reviewPicker,
+  searchBox,
   summaryBox,
   tabBar,
 } from "./dialog-parts.js";
@@ -18,6 +22,7 @@ import {
   actOnSecondClick,
   agentLogoIcon,
   el,
+  isComposing,
   keepFocus,
   postilCheckbox,
   statusIcon,
@@ -29,12 +34,12 @@ import { shortPlace } from "./note-place.js";
 import { keptQuestion } from "./question-form.js";
 import { reviewCandidates } from "./settings.js";
 import {
-  checkState,
   checkTone,
   collectAttentionItems,
   collectRunThreads,
   collectSessionSummary,
   filterRunsAndPipelines,
+  findingPlace,
   isPipelineActive,
   pipelineStatusLabel,
   prNumberOf,
@@ -49,11 +54,10 @@ import {
   hasBeforeSnapshot,
   iconKind,
   isLive,
-  keyFor,
   openPermission,
-  permissionKeys,
   statusLine,
   statusWord,
+  toolMark,
   toolRow,
 } from "./run.js";
 import {
@@ -154,11 +158,8 @@ export function runsView({
     filterTabs.setAttribute("aria-label", "Show in the inbox");
     const filterButtons = new Map();
     for (const item of FILTERS) {
-      const btn = el("button", "runs-filter-btn");
-      btn.type = "button";
+      const btn = filterPill(item.label);
       btn.dataset.filter = item.id;
-      // A space between, so the name reads "Live 1/3", not "Live1/3".
-      btn.append(el("span", "", item.label), " ", el("span", "runs-filter-count"));
       btn.addEventListener("click", () => {
         ui.filter = item.id;
         syncFilterButtons();
@@ -168,25 +169,13 @@ export function runsView({
       filterTabs.append(btn);
     }
 
-    const searchInput = el("input", "field runs-search");
-    searchInput.type = "search";
-    searchInput.placeholder = "Filter runs, agents, notes, pipelines…";
-    searchInput.setAttribute("aria-label", "Filter runs and pipelines");
-    searchInput.addEventListener("input", () => {
-      ui.query = searchInput.value;
-      render();
-    });
-    searchInput.addEventListener("keydown", (event) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (searchInput.value) {
-        searchInput.value = "";
-        ui.query = "";
+    const searchInput = searchBox({
+      placeholder: "Filter runs, agents, notes, pipelines…",
+      label: "Filter runs and pipelines",
+      onQuery: (query) => {
+        ui.query = query;
         render();
-      } else {
-        searchInput.blur();
-      }
+      },
     });
     const refreshBtn = el("button", "icon-button");
     refreshBtn.type = "button";
@@ -381,32 +370,6 @@ export function runsView({
       query: ui.query,
     });
     return { ...filtered, selected: ui.selected, everything: true };
-  }
-
-  // A permission the selected run waits on, with its answers.
-  function renderPermissionCard(run, permission) {
-    const card = el("div", "permission open runs-attention-card");
-    card.append(
-      el("div", "permission-label", `Permission · ${run.id} · ${run.agent}`),
-      el("div", "permission-title", permission.title),
-    );
-    const keys = permissionKeys(permission.options);
-    const buttons = el("div", "permission-actions");
-    for (const option of permission.options) {
-      const primary = option.kind === "allow_once";
-      const btn = el("button", primary ? "button primary" : "button");
-      btn.type = "button";
-      btn.dataset.focusKey = `perm:detail:${run.id}:${permission.request}:${option.id}`;
-      btn.append(option.name);
-      const key = keyFor(keys, option.id);
-      if (key) btn.append(el("kbd", "", key));
-      btn.addEventListener("click", () => {
-        void runs.answer(run.id, permission.request, option.id);
-      });
-      buttons.append(btn);
-    }
-    card.append(buttons);
-    return card;
   }
 
   // ---- Right Pane: Detail & Handling ---------------------------------------------------------
@@ -672,8 +635,7 @@ export function runsView({
       for (const f of pipeline.findings) {
         const card = el("div", "runs-finding-card");
         const head = el("div", "runs-finding-head");
-        const where = f.path ? `${f.path}${f.line ? `:${f.line}` : ""}` : "General";
-        head.append(el("span", "run-id", f.id), el("span", "runs-finding-where", where));
+        head.append(el("span", "run-id", f.id), el("span", "runs-finding-where", findingPlace(f)));
         if (f.path) {
           const openBtn = el("button", "button", "Open file");
           openBtn.type = "button";
@@ -976,7 +938,16 @@ export function runsView({
       const items = foldRun(live.entries).items;
       const perm = openPermission(items);
       if (perm) {
-        sections.push(renderPermissionCard(live, perm));
+        // The permission the run waits on, with its answers.
+        const card = permissionCard(
+          live,
+          perm,
+          runs.answer,
+          `Permission · ${live.id} · ${live.agent}`,
+          `perm:detail:${live.id}:${perm.request}`,
+        );
+        card.classList.add("runs-attention-card");
+        sections.push(card);
       }
       ui.asking = keptQuestion(ui.asking, live, runs.answerQuestion);
       if (ui.asking) {
@@ -1418,22 +1389,8 @@ export function runsView({
       } else {
         let hasFailing = false;
         for (const chk of extras.checks) {
-          const upper = checkState(chk);
-          const tone = checkTone(chk);
-          if (tone === "failed") hasFailing = true;
-          const row = el("div", "hub-mem-hit");
-          row.append(
-            el("span", `run-entry-status tone-${tone}`, upper.toLowerCase()),
-            el("span", "", chk.workflowName ? `${chk.workflowName} / ${chk.name}` : chk.name),
-          );
-          if (webUrl(chk.detailsUrl)) {
-            const link = el("a", "md-link", "Log ↗");
-            link.href = webUrl(chk.detailsUrl);
-            link.rel = "noopener noreferrer";
-            link.style.marginLeft = "auto";
-            row.append(link);
-          }
-          ciBox.append(row);
+          if (checkTone(chk) === "failed") hasFailing = true;
+          ciBox.append(checkRow(chk));
         }
         if (hasFailing) {
           const fixBtn = el("button", "button primary", "Fix Failing CI with Agent");
@@ -1621,10 +1578,9 @@ export function runsView({
     for (const f of review.findings) {
       const btn = el("button", "runs-finding-btn");
       btn.type = "button";
-      const where = f.path ? `${f.path}${f.line ? `:${f.line}` : ""}` : "General";
       btn.append(
         el("span", "run-id", f.id),
-        el("span", "runs-finding-where", where),
+        el("span", "runs-finding-where", findingPlace(f)),
         el("span", "runs-finding-preview", f.text),
         el("span", "run-chevron", "›"),
       );
@@ -1796,11 +1752,7 @@ export function runsView({
         const btn = el("button", "runs-tool-row");
         btn.type = "button";
         btn.append(
-          el(
-            "span",
-            `tool-state ${rowData.state}`,
-            rowData.running ? "…" : rowData.state === "failed" ? "×" : "✓",
-          ),
+          el("span", `tool-state ${rowData.state}`, toolMark(rowData)),
           el("span", "runs-tool-verb", rowData.verb),
           el("span", "runs-tool-target", rowData.target),
         );
@@ -1841,6 +1793,8 @@ export function runsView({
         submitBtn.disabled = box.busy || ui.followSending.has(root.id) || !textarea.value.trim();
       });
       textarea.addEventListener("keydown", (event) => {
+        // An input method's ⌘↵ picks its candidate: the text is not yet what was typed.
+        if (isComposing(event)) return;
         if (event.key === "Enter" && event.metaKey) {
           event.preventDefault();
           form.requestSubmit();
