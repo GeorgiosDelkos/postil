@@ -979,24 +979,30 @@ impl Site {
         {
             return Ok(Arc::clone(&open.runner));
         }
-        let (runner, evicted) = {
+        if let Some(existing) = lock(&self.background_projects).get_mut(&root) {
+            self.touch(existing);
+            return Ok(Arc::clone(&existing.runner));
+        }
+        // Made with the pool's lock released: its runner reads the pipelines file under that
+        // file's lock, which another window can hold for up to `files::LOCK_WAIT`, and the
+        // Hub's and Autopilot's views read the pool. `open_lock`, held, keeps any other
+        // project for the repository from being made meanwhile.
+        let mut project = self.new_project(repo, None);
+        self.touch(&mut project);
+        let runner = Arc::clone(&project.runner);
+        let evicted = {
             let mut bg = lock(&self.background_projects);
-            if let Some(existing) = bg.get_mut(&root) {
-                self.touch(existing);
-                return Ok(Arc::clone(&existing.runner));
-            }
             // Checked under the pool's lock, which `shutdown` drains it under after it sets
-            // `closing`: a runner made now would be one nothing closes, its agents outliving
-            // the window.
+            // `closing`: a runner put in now would be one nothing closes, its agents
+            // outliving the window.
             if self.is_closing() {
+                drop(bg);
+                project.close();
                 return Err(Error::Closing("the window"));
             }
             let evicted = evict_idle_when_full(&mut bg);
-            let mut project = self.new_project(repo, None);
-            self.touch(&mut project);
-            let runner = Arc::clone(&project.runner);
             bg.insert(root, project);
-            (runner, evicted)
+            evicted
         };
         if let Some(old) = evicted {
             old.close();

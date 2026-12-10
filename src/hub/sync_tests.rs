@@ -334,6 +334,17 @@ fn a_full_fetch_asked_for_is_still_owed_after_a_sync_that_failed() {
     );
     fake.sync(false);
     assert_eq!(lists(), before + 2, "and only once");
+
+    // A forced sync (Sync all) takes no flag, and is owed as well when it fails.
+    fake.answer("issues", "", "gh: HTTP 502\n", 1);
+    assert!(fake.sync(true).error.is_some());
+    fake.answer("issues", &issues(&[1]), "", 0);
+    assert_eq!(fake.sync(false).error, None);
+    assert_eq!(
+        lists(),
+        before + 4,
+        "the forced fetch and its retry, in full"
+    );
 }
 
 /// A sync that fails with no full fetch asked for owes none: its retry may trust an unchanged

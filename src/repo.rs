@@ -3863,6 +3863,8 @@ mod tests {
             ("user.name", "Postil Test"),
             ("user.email", "postil-test@example.invalid"),
             ("gpg.format", "ssh"),
+            // Not the signing program of the engineer's own config, which has no such key.
+            ("gpg.ssh.program", "ssh-keygen"),
             ("user.signingKey", key.to_str().unwrap()),
             ("gpg.ssh.allowedSignersFile", signers.to_str().unwrap()),
             ("log.showSignature", "true"),
@@ -3870,12 +3872,20 @@ mod tests {
             git(&root, &["config", name, value]).unwrap();
         }
         let repo = Repo::open(&root).unwrap();
-        let commit = |message: &str| {
+        let signed = |message: &str| {
             let args = ["commit", "--quiet", "--allow-empty", "-S", "-m", message];
-            git(&root, &args).unwrap();
+            git(&root, &args)
+        };
+        // A git that cannot sign with an ssh key (before 2.34) has nothing to show here.
+        if let Err(error) = signed("first") {
+            eprintln!("skipped: git cannot sign with an ssh key: {error}");
+            return;
+        }
+        let commit = |message: &str| {
+            signed(message).unwrap();
             repo.head().unwrap().unwrap()
         };
-        let first = commit("first");
+        let first = repo.head().unwrap().unwrap();
         commit("second");
         let third = commit("third");
         let listed = repo.commits_between(&first, &third, 5).unwrap();

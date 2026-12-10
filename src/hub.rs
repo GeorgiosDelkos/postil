@@ -1698,9 +1698,10 @@ impl HubManager {
                     state.failed(error);
                     // A full fetch asked for (`full_fetch_wanted`, taken as this one began)
                     // did not land: it is owed still, or the retry could trust an unchanged
-                    // events feed and keep what the fetch was asked to replace. One not asked
-                    // for is not owed: the retry may take the shortcut as this sync could.
-                    state.full_fetch_wanted |= taken;
+                    // events feed and keep what the fetch was asked to replace. So is a
+                    // forced one (Sync all), which takes no flag. One not asked for is not
+                    // owed: the retry may take the shortcut as this sync could.
+                    state.full_fetch_wanted |= taken || force;
                     (None, Vec::new(), Vec::new(), None)
                 }
             }
