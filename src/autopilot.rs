@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,7 @@ use crate::github;
 use crate::hub::{HubEvent, HubEventKind, HubItem, HubManager, Priority};
 use crate::lane::{Lane, WorkKind};
 use crate::settings::{AutopilotSettings, NotificationLevel};
+use crate::sync::lock;
 
 /// The count in each history entry's id, one for the process across managers (a test makes
 /// several), so no two entries of one process share an id.
@@ -1019,10 +1020,6 @@ fn repeats(state: &HistoryState, item: &HubItem, rec: &AutopilotRecord) -> bool 
                     && e.revision == item.revision
             })
             .is_some_and(|latest| latest.outcome == rec.outcome)
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

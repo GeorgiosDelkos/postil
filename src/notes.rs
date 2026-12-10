@@ -73,7 +73,7 @@ use crate::anchor::{
     CONTEXT_LINES, Context, LineRange, Target, TargetKind, is_at, locate, locate_in_context,
 };
 use crate::error::{Error, Record, Result};
-use crate::files::{self, save_json, version_of};
+use crate::files::{self, Versioned, other_version, parse_versioned, save_json};
 use crate::memory::MemoryId;
 use crate::repo::{PathKind, Repo};
 use crate::report;
@@ -1111,26 +1111,13 @@ impl Review {
             problem,
         };
 
-        // Parse directly in the common case; only inspect `version_of` on error so a file of
-        // another version gets the version diagnostic instead of failing on its first
-        // unknown or missing field.
-        let other_version = |version: u32| {
-            invalid(format!(
-                "version {version}, but this build of Postil reads version {VERSION}"
-            ))
-        };
-        let mut review: Self = match serde_json::from_str(&json) {
-            Ok(review) => review,
-            Err(error) => {
-                return Err(match version_of(json.as_bytes()) {
-                    Ok(version) if version != VERSION => other_version(version),
-                    _ => parse_error(error),
-                });
-            }
-        };
-        if review.version != VERSION {
-            return Err(other_version(review.version));
-        }
+        // A file of another version is refused, and so never written over: read as empty,
+        // the next note would replace every note in it.
+        let mut review: Self =
+            parse_versioned(json.as_bytes(), VERSION).map_err(|error| match error {
+                Versioned::Other(version) => invalid(other_version(version, VERSION)),
+                Versioned::Parse(source) => parse_error(source),
+            })?;
         let mut seen = HashSet::with_capacity(review.notes.len());
         for note in &review.notes {
             if !seen.insert(note.id) {

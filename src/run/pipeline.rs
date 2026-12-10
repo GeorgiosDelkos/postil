@@ -25,10 +25,11 @@ use crate::memory::{HubMemoryHit, HubRecallRequest};
 use crate::notes::Prompt;
 use crate::review::{self, Finding, MemoryBlock, MemoryNote, Work};
 use crate::run::log::{Origin, Run};
-use crate::run::{Content, Conversation, NewRun, Place, Runner, lock};
+use crate::run::{Content, Conversation, NewRun, Place, Runner};
 use crate::settings::{CapabilityTier, Settings, TeamMemory};
 use crate::skills;
 use crate::standards;
+use crate::sync::lock;
 use crate::thread::Mode;
 use crate::usage::now_secs;
 
@@ -89,16 +90,12 @@ pub(crate) struct PipelineStageRecord {
     pub(crate) label: String,
     pub(crate) tier: CapabilityTier,
     pub(crate) agent: String,
-    #[serde(default)]
     pub(crate) model: Option<String>,
     pub(crate) command: String,
     pub(crate) read_only: bool,
-    #[serde(default)]
     pub(crate) diverse: bool,
-    #[serde(default)]
     pub(crate) run_id: Option<String>,
     pub(crate) status: StageStatus,
-    #[serde(default)]
     pub(crate) error: Option<String>,
 }
 
@@ -121,19 +118,13 @@ pub(crate) struct PipelineRun {
     pub(crate) kind: WorkKind,
     pub(crate) number: u64,
     pub(crate) title: String,
-    #[serde(default)]
     pub(crate) body: String,
-    #[serde(default)]
     pub(crate) url: String,
-    #[serde(default)]
     pub(crate) labels: Vec<String>,
-    #[serde(default)]
     pub(crate) base_branch: Option<String>,
-    #[serde(default)]
     pub(crate) head_branch: Option<String>,
     /// Resolved PR head commit OID (used to fork the review worktree and pin `commit_id` on
     /// GitHub review submission).
-    #[serde(default)]
     pub(crate) head_oid: Option<String>,
     /// The PR diff of a PR review pipeline, held by the process that made it. Stored apart, in
     /// `pipelines/<id>.diff`, which a load leaves on disk ([`Runner::pr_diff`] reads it for a
@@ -148,46 +139,33 @@ pub(crate) struct PipelineRun {
     /// Index in `stages` currently running or waiting at the gate.
     pub(crate) current_stage: usize,
     pub(crate) stages: Vec<PipelineStageRecord>,
-    #[serde(default)]
     pub(crate) plan: Option<PlanDocument>,
-    #[serde(default)]
     pub(crate) plan_reply: Option<String>,
-    #[serde(default)]
     pub(crate) plan_judge: Option<PlanJudgeResult>,
-    #[serde(default)]
     pub(crate) accepted_proposals: Vec<String>,
-    #[serde(default)]
     pub(crate) extra_instructions: Option<String>,
     /// What the server found of a CI failure for a run that fixes it (the failing job's log, or
     /// the failing checks), kept apart from the engineer's instructions: it is the repository's
     /// text, and approving or revising the plan leaves it as it was.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) ci_context: Option<String>,
     /// The engineer's latest feedback from the Plan Gate (Revise), kept so a Plan stage that
     /// fails and is retried plans again with it rather than without.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) revision_feedback: Option<String>,
-    #[serde(default)]
     pub(crate) findings: Vec<Finding>,
-    #[serde(default)]
     pub(crate) memories: Vec<HubMemoryHit>,
-    #[serde(default)]
     pub(crate) implement_run_id: Option<String>,
     /// Superseded run IDs (e.g. from prior Plan Gate revisions) kept so their logs aren't purged.
-    #[serde(default)]
     pub(crate) history_run_ids: Vec<String>,
-    #[serde(default)]
     pub(crate) pr_review_submitted: Option<PrSubmitted>,
     /// True when a `PullRequest` pipeline runs in writable "Fix & Ready" mode on the PR's head
     /// branch rather than read-only review mode.
-    #[serde(default)]
     pub(crate) writable_pr: bool,
     /// PID of the Postil process that launched/owns this pipeline. With that process's owner
     /// lock ([`hold_owner_lock`]) it tells a pipeline still running in another window from one
     /// stranded by a crash, in [`load_pipelines`] and [`read_pipelines_summary`].
-    #[serde(default)]
     pub(crate) owner_pid: Option<u32>,
-    #[serde(default)]
     pub(crate) created_at: u64,
     /// The [`fingerprint`] of the file's copy as this process last read or wrote it: a file
     /// copy that no longer matches was changed by another process since, and a save takes it
@@ -430,15 +408,12 @@ fn runs_in(file: &Path) -> HashMap<String, String> {
     #[serde(rename_all = "camelCase")]
     struct IdsOf {
         id: String,
-        #[serde(default)]
         history_run_ids: Vec<String>,
-        #[serde(default)]
         stages: Vec<StageId>,
     }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct StageId {
-        #[serde(default)]
         run_id: Option<String>,
     }
     let Stored::Current(stored) = load_versioned::<Ids>(file, PIPELINES_VERSION) else {
@@ -1324,6 +1299,15 @@ impl Runner {
             .any(|p| p.status.is_active() && runs_here(p))
     }
 
+    /// Tells the page a pipeline changed: its runs and pipelines are read again, and so is the
+    /// Hub, which shows each item's pipeline. Called with the pipelines let go, and only for a
+    /// pipeline's own change: a run's part is no change of the Hub's
+    /// ([`super::Signals::hub`]).
+    fn pipeline_changed(&self) {
+        (self.notify)();
+        (self.hub_notify)();
+    }
+
     /// Marks every `Running` pipeline this process runs as `Stopped` when the project or app
     /// closes. One another Postil process runs is left to it: it is still running there.
     pub(super) fn stop_all_pipelines(&self) {
@@ -1337,6 +1321,8 @@ impl Runner {
         }
         if changed {
             save_pipelines(&self.repo.pipelines_file(), &mut map);
+            drop(map);
+            self.pipeline_changed();
         }
     }
 
@@ -1363,6 +1349,9 @@ impl Runner {
         pipeline.stages[current].status = StageStatus::Failed;
         pipeline.stages[current].error = Some(error);
         save_pipelines(&self.repo.pipelines_file(), &mut map);
+        drop(map);
+        // The Hub alone: the caller tells of the run that failed, and with it of its pipeline.
+        (self.hub_notify)();
     }
 
     /// Puts `prior` back after the launch of its stage `stage` failed, as the gate or the
@@ -1382,6 +1371,9 @@ impl Runner {
             *current = prior;
             current.seen = seen;
             save_pipelines(&self.repo.pipelines_file(), &mut map);
+            drop(map);
+            // A read between the launch's save and this one saw a stage running.
+            self.pipeline_changed();
         }
     }
 
@@ -1767,6 +1759,9 @@ impl Runner {
                     &self.repo.pipelines_file(),
                     &root_id,
                 )));
+                drop(map);
+                // A read between the launch's save and this one saw the pipeline.
+                self.pipeline_changed();
             }
             return Err(error);
         }
@@ -1792,7 +1787,7 @@ impl Runner {
             }));
         }
 
-        (self.notify)();
+        self.pipeline_changed();
         Ok(draft)
     }
 
@@ -1820,7 +1815,7 @@ impl Runner {
                 let snapshot = pipeline.clone();
                 save_pipelines(&self.repo.pipelines_file(), &mut map);
                 drop(map);
-                (self.notify)();
+                self.pipeline_changed();
                 return Ok(snapshot);
             }
             pipeline.current_stage = next;
@@ -2111,7 +2106,7 @@ impl Runner {
                 );
             }
         }
-        (self.notify)();
+        self.pipeline_changed();
         Ok(outcome)
     }
 
@@ -2289,7 +2284,7 @@ impl Runner {
             pipeline.stop("stopped by engineer");
             save_pipelines(&self.repo.pipelines_file(), &mut map);
             drop(map);
-            (self.notify)();
+            self.pipeline_changed();
         }
     }
 
@@ -2362,16 +2357,16 @@ impl Runner {
             Step::Launch(next) => {
                 if let Err(error) = self.launch_next_pipeline_stage(thread_id, next, None) {
                     self.fail_unstarted_stage(thread_id, next, &error);
-                    (self.notify)();
+                    self.pipeline_changed();
                 }
             }
             Step::Done { read_only } => {
                 if read_only {
                     drop(self.end_thread(thread_id, crate::run::Ending::Discard));
                 }
-                (self.notify)();
+                self.pipeline_changed();
             }
-            Step::Rest => (self.notify)(),
+            Step::Rest => self.pipeline_changed(),
         }
     }
 
@@ -2467,7 +2462,7 @@ impl Runner {
             }
             return Err(error);
         }
-        (self.notify)();
+        self.pipeline_changed();
         Ok(())
     }
 
@@ -2615,6 +2610,7 @@ mod tests {
     use crate::agents::Scanner;
     use crate::memory::Memory;
     use crate::repo::Repo;
+    use crate::run::Signals;
     use crate::testing::TempDir;
 
     /// A pipeline `id` for `kind` #7 in `status`, with a stage of each of `stages`, the first
@@ -2755,7 +2751,7 @@ mod tests {
             Arc::new(Repo::open(dir.path()).unwrap()),
             scanner.clone(),
             Memory::new(scanner),
-            Arc::new(|| {}),
+            Signals::quiet(),
             None,
             None,
         )
@@ -3321,7 +3317,7 @@ mod tests {
             Arc::clone(&first.repo),
             Scanner::new(OsString::new),
             Memory::new(Scanner::new(OsString::new)),
-            Arc::new(|| {}),
+            Signals::quiet(),
             None,
             None,
         );

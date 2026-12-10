@@ -34,6 +34,12 @@ const LINES_SHOWN = 400;
 // behind a "Show file" button.
 const INITIAL_LINE_BUDGET = 1200;
 
+// A diff as the server sends one (src/repo.rs, `PageDiff`), read for the view: its files, and
+// whether the server stopped reading before its end.
+function readDiff({ patch, tooLarge, cutShort }) {
+  return { files: parsePatch(patch, tooLarge), cutShort };
+}
+
 // `viewEl` is the view's element. `setHeader(title, meta, controls)` fills the code pane's header,
 // `controls` being elements to show beside the meta; `notes()` gives the notes; `noteCard(note)`
 // builds a note's card, which opens its dialog; `addNote(path, line, text)` writes a note on
@@ -57,7 +63,7 @@ export function changesView({
   // What is shown: `{ from, to, run, rawTitle }`, or null while the view is closed.
   let shown = null;
   let request = 0;
-  // The diff once read: `{ files, sinceNow }`.
+  // The diff once read: `{ files, cutShort, sinceNow }`.
   let read = null;
   // "walkthrough" or "files", and whether steps rated `eyes` come first.
   let order = "files";
@@ -148,11 +154,7 @@ export function changesView({
       onError(reply.problem);
       return;
     }
-    read = {
-      files: parsePatch(reply.patch, reply.tooLarge),
-      sinceNow: reply.after === null,
-      cutShort: reply.cutShort,
-    };
+    read = { ...readDiff(reply), sinceNow: reply.after === null };
     focusOn(match);
   }
 
@@ -1097,9 +1099,9 @@ export function changesView({
     return { path: number.dataset.path, line: Number(number.dataset.line) };
   }
 
-  // Opens a diff that is not a run's (the reply of `GET api/working-diff`: `patch` and
-  // `tooLarge` as `parsePatch` takes them, and `cutShort`) directly in Changes view.
-  function showRawDiff(title, { patch, tooLarge, cutShort }) {
+  // Opens a diff that is not a run's (`diff`, the reply of `GET api/working-diff`) directly in
+  // Changes view.
+  function showRawDiff(title, diff) {
     if (holdDraft("showing other changes")) return;
     closeInlineComposer();
     request += 1;
@@ -1112,8 +1114,7 @@ export function changesView({
     cachedGuide = null;
     order = "files";
     current = 0;
-    const files = parsePatch(patch, tooLarge);
-    read = { files, sinceNow: null, cutShort };
+    read = { ...readDiff(diff), sinceNow: null };
     viewEl.hidden = false;
     draw();
     viewEl.scrollTop = 0;

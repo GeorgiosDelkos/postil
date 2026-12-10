@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::hash::BuildHasher;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -14,9 +14,10 @@ use serde_json::Value;
 
 use super::{
     CreditInfo, PROBE_TIMEOUT, QuotaReport, QuotaStatus, QuotaWindow, RATE_LIMIT_CACHE_TTL,
-    RATE_LIMIT_MAX_BACKOFF, clamp_percent, curl_json, curl_quote, lock, parse_rfc3339_secs,
-    run_timed, run_timed_keeping_stderr, title_case,
+    RATE_LIMIT_MAX_BACKOFF, clamp_percent, curl_json, curl_quote, parse_rfc3339_secs, run_timed,
+    run_timed_keeping_stderr, title_case,
 };
+use crate::sync::lock;
 use crate::usage::now_secs;
 
 /// Claude Code's public OAuth 2.0 client id and token refresh endpoint.
@@ -919,9 +920,7 @@ const KEYCHAIN_ITEM_NOT_FOUND: i32 = 44;
 #[cfg(target_os = "macos")]
 fn read_keychain_secret(service: &str) -> Result<Option<String>, String> {
     let output = run_timed_keeping_stderr(
-        Command::new("/usr/bin/security")
-            .args(["find-generic-password", "-s", service, "-w"])
-            .stdin(Stdio::null()),
+        Command::new("/usr/bin/security").args(["find-generic-password", "-s", service, "-w"]),
         None,
         PROBE_TIMEOUT,
     )?;
@@ -958,9 +957,7 @@ fn read_keychain_secret(_service: &str) -> Result<Option<String>, String> {
 #[cfg(target_os = "macos")]
 fn read_keychain_account(service: &str) -> Option<String> {
     let output = run_timed(
-        Command::new("/usr/bin/security")
-            .args(["find-generic-password", "-s", service])
-            .stdin(Stdio::null()),
+        Command::new("/usr/bin/security").args(["find-generic-password", "-s", service]),
         None,
         PROBE_TIMEOUT,
     )
@@ -1003,9 +1000,7 @@ fn write_keychain_secret(service: &str, account: Option<&str>, secret: &str) -> 
     }
     cmd.push_str(&format!(" -w {}\n", curl_quote(secret)));
     let output = run_timed_keeping_stderr(
-        Command::new("/usr/bin/security")
-            .arg("-i")
-            .stdin(Stdio::piped()),
+        Command::new("/usr/bin/security").arg("-i"),
         Some(cmd.as_bytes()),
         PROBE_TIMEOUT,
     )?;
@@ -1570,8 +1565,7 @@ mod tests {
             cmd.args([
                 "-c",
                 "cat >/dev/null; echo 'SecKeychainItemModify: denied' >&2",
-            ])
-            .stdin(Stdio::piped());
+            ]);
             cmd
         };
         let output = run_timed_keeping_stderr(

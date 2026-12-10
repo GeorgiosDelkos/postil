@@ -27,6 +27,7 @@ import {
   addReviewer,
   moveReviewer,
   removeReviewer,
+  sameJson,
   setAgent,
   setAgentModel,
   setReviewerModel,
@@ -141,10 +142,7 @@ export function wizardDialog(
       agents: scanning ? (ui.view?.agents ?? null) : view.agents,
       tools: scanning ? (ui.view?.tools ?? null) : view.tools,
     };
-    const unchanged =
-      !resetDraft &&
-      scanning === ui.scanning &&
-      JSON.stringify(nextView) === JSON.stringify(ui.view);
+    const unchanged = !resetDraft && scanning === ui.scanning && sameJson(nextView, ui.view);
     ui.view = nextView;
     ui.scanning = scanning;
     // Once the file exists, this is no longer a first run, so Skip goes away.

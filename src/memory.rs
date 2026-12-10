@@ -130,10 +130,9 @@ use std::collections::{HashMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::hash::Hash;
-use std::io::{self, Read, Write as _};
-use std::os::unix::process::CommandExt;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
@@ -143,6 +142,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use crate::acp::{EnvVariable, McpServer};
 use crate::agents::{self, Scanner};
+use crate::child;
 use crate::error::{Error, Result, error_chain};
 use crate::memory::client::{CallError, Note, RawRemembered, Server, StartError};
 pub(crate) use crate::memory::client::{Detail, Recall, Refreshed};
@@ -150,6 +150,7 @@ use crate::notes;
 use crate::repo::Repo;
 use crate::review::{self, MemoryNote};
 use crate::settings::TeamMemory;
+use crate::sync::lock;
 
 /// The program's name on the search path.
 pub(crate) const PROGRAM: &str = "hippius-mem";
@@ -234,7 +235,7 @@ const NO_CONFIGURATION: &str = "failed to load configuration";
 
 /// The most of each output stream kept, in bytes. Arbitrary: far above the few lines
 /// `doctor` and `quickstart` print; the rest is read and dropped.
-const MAX_OUTPUT: u64 = 64 * 1024;
+const MAX_OUTPUT: usize = 64 * 1024;
 
 /// Where hippius-mem stands on this machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -374,17 +375,7 @@ struct Shared {
     work: Condvar,
     /// The one-shot commands under way (`doctor`, `quickstart`, `upgrade`, a recall, the
     /// version), each in a process group of its own, so [`Memory::close`] can end them.
-    children: Mutex<Children>,
-}
-
-/// [`Shared::children`]: the process groups of the one-shot commands under way, and whether
-/// the window closed, after which a command is ended as soon as it starts. Without it a
-/// command running as the app quits would outlive it: its group is its own, so the app's end
-/// does not reach it.
-#[derive(Debug, Default)]
-struct Children {
-    groups: std::collections::HashSet<u32>,
-    closed: bool,
+    children: Mutex<child::Groups>,
 }
 
 /// Locked only to read a field, replace one whole, or change one with a single std call (a
@@ -866,10 +857,7 @@ impl Memory {
         // Poisoning is ignored: no code panics with a field half-changed under this lock. Each
         // field is replaced whole or changed by one std call (a push, an insert, a remove), and
         // an allocation failure aborts rather than panics.
-        self.shared
-            .inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        lock(&self.shared.inner)
     }
 }
 
@@ -1254,17 +1242,7 @@ impl Memory {
         inner.calls.kill_server();
         self.shared.work.notify_all();
         drop(inner);
-        let mut children = self
-            .shared
-            .children
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        children.closed = true;
-        // Killed with the lock held: a command leaves the set, under it, before it is waited
-        // for ([`run_with_stdin`]), so each id here is a child not yet reaped and not reused.
-        for group in std::mem::take(&mut children.groups) {
-            agents::kill_group(group);
-        }
+        lock(&self.shared.children).close();
     }
 
     /// The answer `answered` finds, else what stops the call, else `task` queued and
@@ -2870,118 +2848,34 @@ fn parse_cli_recall(stdout: &str) -> Vec<HubMemoryHit> {
     hits
 }
 
-fn run(command: Command, timeout: Duration, children: &Mutex<Children>) -> Outcome {
+fn run(command: Command, timeout: Duration, children: &Mutex<child::Groups>) -> Outcome {
     run_with_stdin(command, None, timeout, children)
 }
 
-/// Runs `command`, reading its output as it runs, for at most `timeout`. Its standard input
-/// is `input`, written whole and then closed, or closed at once when there is none, so it can
-/// never wait for an answer.
-///
-/// It runs in its own process group. Once its output is closed, or at the timeout, the group
-/// is killed ([`agents::kill_group`]) before the program is reaped, so its pid, and with it
-/// the group id, cannot have been reused, and nothing it left running stays. A program that
-/// exited is a zombie by then, which the kill does not change, so its exit code is kept.
+/// Runs `command` for at most `timeout` ([`child::run`]), its standard input `input`. Its
+/// group is in `children` while it runs, so the window's close ends it, and what it left
+/// running in the group is killed once its output closed.
 fn run_with_stdin(
     mut command: Command,
     input: Option<&[u8]>,
     timeout: Duration,
-    children: &Mutex<Children>,
+    children: &Mutex<child::Groups>,
 ) -> Outcome {
-    let spawned = command
-        .process_group(0)
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut child = match spawned {
-        Ok(child) => child,
-        Err(error) => return Outcome::NotStarted(error),
+    let limits = child::Limits {
+        timeout,
+        stdout: child::Keep::Head(MAX_OUTPUT),
+        stderr: Some(child::Keep::Head(MAX_OUTPUT)),
+        end_group: true,
     };
-    {
-        let mut children = children.lock().unwrap_or_else(PoisonError::into_inner);
-        if children.closed {
-            // The window closed while this started: it ends now. Killed, it closes its output
-            // at once, and reads as exited by a signal (no `code`), which no caller takes for
-            // an answer.
-            agents::kill_group(child.id());
-        } else {
-            children.groups.insert(child.id());
-        }
-    }
-    if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
-        let owned = bytes.to_vec();
-        drop(
-            std::thread::Builder::new()
-                .name("memory-stdin".to_owned())
-                .spawn(move || {
-                    drop(stdin.write_all(&owned));
-                }),
-        );
-    }
-
-    let deadline = Instant::now() + timeout;
-    let stdout = read_on_thread(child.stdout.take());
-    let stderr = read_on_thread(child.stderr.take());
-    let stdout = receive(&stdout, deadline);
-    let stderr = stdout.as_ref().and_then(|_| receive(&stderr, deadline));
-    agents::kill_group(child.id());
-    // Fails when the group's kill already took it, or it had exited: both fine.
-    drop(child.kill());
-    // Out of the set before the wait reaps it: once reaped its id may be reused, and the
-    // window's close must not signal whoever has it then ([`Memory::close`]).
-    children
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .groups
-        .remove(&child.id());
-    let code = child.wait().ok().and_then(|status| status.code());
-    match (stdout, stderr) {
-        (Some(stdout), Some(stderr)) => Outcome::Exited {
-            code,
-            stdout,
-            stderr,
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim_end().to_owned();
+    match child::run(&mut command, input, &limits, Some(children)) {
+        child::Outcome::NotStarted(error) => Outcome::NotStarted(error),
+        child::Outcome::TimedOut => Outcome::TimedOut,
+        child::Outcome::Exited(exit) => Outcome::Exited {
+            code: exit.status.and_then(|status| status.code()),
+            stdout: text(&exit.stdout),
+            stderr: text(&exit.stderr),
         },
-        _ => Outcome::TimedOut,
-    }
-}
-
-/// Reads `pipe` to its end on a thread of its own, so a program that fills one stream's pipe
-/// while the other is read does not block. The receiver gets the text once.
-fn read_on_thread(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<String> {
-    let (sender, receiver) = mpsc::sync_channel(1);
-    if let Some(mut pipe) = pipe {
-        let read = move || {
-            let mut bytes = Vec::new();
-            // A read error ends the text; what came before it is kept.
-            drop((&mut pipe).take(MAX_OUTPUT).read_to_end(&mut bytes));
-            // The rest is read and dropped, so the program never blocks on a full pipe.
-            drop(io::copy(&mut pipe, &mut io::sink()));
-            let text = String::from_utf8_lossy(&bytes).trim_end().to_owned();
-            // The receiver is gone once the timeout passed; nobody wants the text then.
-            drop(sender.send(text));
-        };
-        // A thread that cannot start drops the sender with the closure, which `receive`
-        // reads as no output.
-        drop(
-            std::thread::Builder::new()
-                .name("memory-output".to_owned())
-                .spawn(read),
-        );
-    }
-    receiver
-}
-
-/// The text from `receiver`, or `None` when it did not come by `deadline`.
-fn receive(receiver: &mpsc::Receiver<String>, deadline: Instant) -> Option<String> {
-    match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        Ok(text) => Some(text),
-        Err(mpsc::RecvTimeoutError::Timeout) => None,
-        Err(mpsc::RecvTimeoutError::Disconnected) => Some(String::new()),
     }
 }
 
@@ -3150,6 +3044,25 @@ mod tests {
     use std::os::unix::ffi::OsStringExt;
 
     use super::*;
+
+    #[test]
+    fn a_pipe_held_open_after_a_command_exits_does_not_turn_its_answer_into_a_timeout() {
+        // A helper left with the command's standard output and error: the pipes do not end
+        // when the command exits, as when another process inherited them.
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "/bin/sleep 20 & echo said; exit 3"]);
+        let started = Instant::now();
+        let outcome = run(command, Duration::from_secs(10), &Mutex::default());
+        assert!(
+            matches!(&outcome, Outcome::Exited { code: Some(3), stdout, .. } if stdout == "said"),
+            "{outcome:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "answered after the grace, not the timeout: {:?}",
+            started.elapsed()
+        );
+    }
 
     const FILE: &str = "hippius-mem/hippius-mem.toml";
 

@@ -37,9 +37,10 @@ use crate::dictation::{self, Dictation, StartOptions};
 use crate::error::{Error, Result};
 #[cfg(target_os = "macos")]
 use crate::menu::Command;
-use crate::run::Notify;
+use crate::run::{Notify, Signals};
 use crate::settings;
 use crate::site::{Reply, Site, page_asset, reply, start_site};
+use crate::sync::lock;
 
 /// The `--canvas` colors of `ui/app.css`, painted behind the page so the window does not
 /// flash white before the first frame.
@@ -182,7 +183,11 @@ fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>>
     // its badge for them, and not at all for a run's every chunk.
     let (run_changed, run_nudged) = nudger(event_loop.create_proxy(), || AppEvent::RunChanged);
     let (hub_changed, hub_nudged) = nudger(event_loop.create_proxy(), || AppEvent::HubChanged);
-    let (site, settings) = start_site(dir, bench, run_changed, hub_changed)?;
+    let signals = Signals {
+        run: run_changed,
+        hub: hub_changed,
+    };
+    let (site, settings) = start_site(dir, bench, signals)?;
     // tao unwraps the main screen when it makes the window: without one it would panic. Asked
     // only now, so a folder or a file that cannot be opened is named first, and before the
     // site's worker starts, so nothing runs for a window that will not open.
@@ -547,10 +552,7 @@ fn spawn_worker_pool(
             .spawn(move || {
                 let _working = working;
                 loop {
-                    let next = rx
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .recv();
+                    let next = lock(&rx).recv();
                     let Ok((request, answer)) = next else {
                         break;
                     };

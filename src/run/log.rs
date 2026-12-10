@@ -41,10 +41,11 @@ use crate::acp::{
 };
 use crate::analysis::AnalysisRun;
 use crate::error::{Error, Result};
-use crate::files::version_of;
+use crate::files::{Versioned, other_version, parse_versioned};
 use crate::report::Report;
 use crate::review::{Diff, Finding, MemoryBlock, Stage, Work};
-use crate::run::{FORCE_AFTER, lock};
+use crate::run::FORCE_AFTER;
+use crate::sync::lock;
 use crate::usage::ledger::{self, LedgerRecord, LedgerSink, RECORD_VERSION, RunOrigin, RunOutcome};
 use crate::usage::now_secs;
 
@@ -100,6 +101,10 @@ pub(crate) struct Run {
     file: PathBuf,
     /// Where a summary record is appended once this run finishes, when configured.
     usage: Option<LedgerSink>,
+    /// The run as it stands. A poisoned lock is taken as it is, by choice: `RunState::apply`
+    /// and [`Run::write`] update the summary and the entries, so a panic midway can leave
+    /// them out of step, but refusing the lock would make every later request that touches
+    /// the run panic too, and a run shown out of step is the smaller harm.
     state: Mutex<RunState>,
     /// Told when git work in the run's worktree that others wait for ends ([`Run::wait_while`]).
     git_done: Condvar,
@@ -1735,18 +1740,14 @@ pub(super) fn run_number(id: &str) -> Option<u64> {
     rest.parse().ok()
 }
 
-/// A run log's first line, its header. The version is read on its own first: a newer header
-/// would otherwise fail on its first new field, with a message that hides the real reason.
+/// A run log's first line, its header. A log of another version is skipped, and named with
+/// its version: its header would otherwise fail on its first new field, with a message that
+/// hides the real reason.
 fn parse_header(first: &[u8]) -> std::result::Result<Header, String> {
-    let version = version_of(first)
-        .map_err(|error| format!("its first line is not a run header ({error})"))?;
-    if version != LOG_VERSION {
-        return Err(format!(
-            "it is version {version}, and this build of Postil reads version {LOG_VERSION}"
-        ));
-    }
-    let header: Header = serde_json::from_slice(first)
-        .map_err(|error| format!("its first line is not a run header ({error})"))?;
+    let header: Header = parse_versioned(first, LOG_VERSION).map_err(|error| match error {
+        Versioned::Other(version) => format!("it is {}", other_version(version, LOG_VERSION)),
+        Versioned::Parse(error) => format!("its first line is not a run header ({error})"),
+    })?;
     // `Origin` makes the four exclusive when Postil writes a header, and an analysis and a
     // memory draft read-only; this holds a hand edit to it.
     let origins = [

@@ -36,7 +36,8 @@ export function settingsEffects(before, after) {
   };
 }
 
-function sameJson(a, b) {
+// Whether two values of a reply are alike: read from JSON, so alike when written as it.
+export function sameJson(a, b) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 

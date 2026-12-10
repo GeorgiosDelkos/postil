@@ -30,6 +30,7 @@ use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use super::*;
+use crate::run::Notify;
 use crate::testing::{make_fifo, read_fifo, skip_as_root};
 
 // The page's files, as the tests that check its links and colours read them.
@@ -123,9 +124,9 @@ fn git_out(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
-/// A page that is never told about runs.
-fn quiet() -> Notify {
-    Arc::new(|| {})
+/// A page that is never told of a change.
+fn quiet() -> Signals {
+    Signals::quiet()
 }
 
 /// A scanner whose search path is empty: every agent is missing.
@@ -281,14 +282,20 @@ fn fake_agent(scenario: &str) -> String {
 pub(crate) fn run_site(repo: &TempRepo, scenario: &str) -> (Site, mpsc::Receiver<()>) {
     let (sender, nudges) = mpsc::channel();
     // The receiver is gone once the test finished.
-    let notify: Notify = Arc::new(move || sender.send(()).unwrap_or_default());
-    (agent_site(repo, scenario, notify), nudges)
+    (agent_site(repo, scenario, run_nudges(sender)), nudges)
+}
+
+/// The signals of a page that sends `sender` one message per nudge of a run's change, and is
+/// not told of the Hub's.
+fn run_nudges(sender: mpsc::Sender<()>) -> Signals {
+    // The receiver is gone once the test finished.
+    Signals::runs(Arc::new(move || sender.send(()).unwrap_or_default()))
 }
 
 /// A site on `repo` whose agent is the fake agent in `scenario`, called Fake, with this
-/// process's PATH (to find `node`), telling `notify` when a run changes. Commits the files
+/// process's PATH (to find `node`), telling `signals` of its changes. Commits the files
 /// as they are first, so a send has a commit to start its thread from.
-fn agent_site(repo: &TempRepo, scenario: &str, notify: Notify) -> Site {
+fn agent_site(repo: &TempRepo, scenario: &str, signals: Signals) -> Site {
     repo.commit();
     let path = std::env::var_os("PATH").expect("PATH is set");
     let site = Site::new(
@@ -296,7 +303,7 @@ fn agent_site(repo: &TempRepo, scenario: &str, notify: Notify) -> Site {
         Some(&repo.home()),
         None,
         Scanner::new(move || path.clone()),
-        notify,
+        signals,
     );
     site.open(Repo::open(&repo.root).unwrap(), LiveRun::Stop)
         .unwrap();

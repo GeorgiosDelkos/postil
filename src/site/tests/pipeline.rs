@@ -101,13 +101,12 @@ pub(super) fn site_with(
     ));
     let path = std::env::join_paths(dirs).unwrap();
     let (sender, nudges) = mpsc::channel();
-    let notify: Notify = Arc::new(move || sender.send(()).unwrap_or_default());
     let site = Site::new(
         Some(&repo.config()),
         Some(&repo.home()),
         None,
         Scanner::new(move || path.clone()),
-        notify,
+        run_nudges(sender),
     );
     site.open(Repo::open(&repo.root).unwrap(), LiveRun::Stop)
         .unwrap();
@@ -248,6 +247,63 @@ fn discarding_a_plan_gate_stops_the_pipeline_for_good() {
     // The issue is free for a new pipeline.
     let next = start(&site, &issue("easy", 32, false));
     assert_ne!(next, id);
+}
+
+/// The Hub shows each item's pipeline, so a pipeline's change is a change of the Hub's, in a
+/// project kept in the background too, of which the page reads nothing else. A run's parts
+/// are not: a page with the Hub hidden would read its badge for each.
+#[test]
+fn a_pipeline_s_change_in_the_background_nudges_the_hub_and_a_run_s_parts_do_not() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let open = TempRepo::new("lane-hub-nudge-open");
+    open.write("a.txt", "a\n");
+    let background = TempRepo::new("lane-hub-nudge-background");
+    background.write("b.txt", "b\n");
+    background.commit();
+    let (sender, nudges) = mpsc::channel();
+    let hubs = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&hubs);
+    let signals = Signals {
+        hub: Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }),
+        ..run_nudges(sender)
+    };
+    let site = agent_site(&open, "pipeline", signals);
+
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    wait_for(&site, &nudges, "ended");
+    assert_eq!(
+        hubs.load(Ordering::SeqCst),
+        0,
+        "a run is no change of the Hub"
+    );
+
+    let runner = site.runner_for_repo(&background.root).unwrap();
+    let request = serde_json::from_value(issue("hard", 32, true)).unwrap();
+    let id = runner
+        .start_pipeline(request, &site.current_settings())
+        .unwrap()
+        .id;
+    assert!(hubs.load(Ordering::SeqCst) > 0, "a pipeline started");
+    let deadline = Instant::now() + WAIT;
+    while runner.pipeline(&id).unwrap().status != crate::run::pipeline::PipelineStatus::AwaitingGate
+    {
+        assert!(Instant::now() < deadline, "{:?}", runner.pipeline(&id));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let at_gate = hubs.load(Ordering::SeqCst);
+
+    let named = serde_json::json!({ "pipeline": id, "repo": background.root }).to_string();
+    let (status, body) = post(&site, LANE_DISCARD, &named);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        hubs.load(Ordering::SeqCst) > at_gate,
+        "the gate was discarded"
+    );
+    site.shutdown();
 }
 
 /// A read-only stage that edits fails the pipeline, and the stage says why: the run's notice

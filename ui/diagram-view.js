@@ -348,7 +348,7 @@ export function diagramView({
       view.runId = reply.run;
       view.retry = { route: "api/analysis/update", request: {} };
       view.check = null;
-      await runs.track();
+      await runs.started();
       render();
       return;
     }
@@ -911,7 +911,7 @@ export function diagramView({
     }
     view.runId = run;
     view.retry = { route, request };
-    await runs.track();
+    await runs.started();
     render();
     return true;
   }

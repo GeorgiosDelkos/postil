@@ -71,7 +71,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::anchor::{LineRange, Target, TargetKind, locate_lines};
 use crate::error::{Error, Record, Result};
-use crate::files::{self, save_json, version_of};
+use crate::files::{self, Versioned, parse_versioned, save_json};
 use crate::repo::{MAX_READ, PathKind, Repo};
 use crate::thread;
 
@@ -200,14 +200,11 @@ pub(crate) fn load(file: &Path) -> Result<Option<Analysis>> {
         problem,
     };
 
-    let stored = match serde_json::from_str::<AnalysisFile>(&json) {
-        Ok(stored) if stored.version == VERSION => stored,
-        Ok(_) => return Ok(None),
-        // Another version's shape is not this one's: its version is asked alone.
-        Err(_) if version_of(json.as_bytes()).is_ok_and(|version| version != VERSION) => {
-            return Ok(None);
-        }
-        Err(error) => return Err(parse_error(error)),
+    let stored = match parse_versioned::<AnalysisFile>(json.as_bytes(), VERSION) {
+        Ok(stored) => stored,
+        // Another version reads as absent, and the next analysis writes over it.
+        Err(Versioned::Other(_)) => return Ok(None),
+        Err(Versioned::Parse(error)) => return Err(parse_error(error)),
     };
     check_graph(&stored.diagrams).map_err(invalid)?;
     Ok(Some(Analysis {
@@ -1052,6 +1049,11 @@ impl fmt::Debug for Unmapped {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AnalysisFile {
+    #[expect(
+        dead_code,
+        reason = "`files::parse_versioned` checks the version before the parse; the field \
+                  is what lets the file's `version` through `deny_unknown_fields`"
+    )]
     version: u32,
     /// Absent until a run stores an Architecture.
     #[serde(default)]

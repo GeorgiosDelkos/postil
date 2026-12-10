@@ -215,7 +215,7 @@ impl Shared {
     /// Locks the state. Poisoning is ignored: every change to the state is one assignment,
     /// made with no call in between that could panic, so no panic leaves it half-written.
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::sync::lock(&self.state)
     }
 
     fn closed(&self) -> bool {

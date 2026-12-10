@@ -220,6 +220,8 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/layout.rs`, `ui/panes.js` | The pane widths (the file list, the tray, the map), `~/.config/postil/layout.json`, and the rules for dragging and fitting them. |
 | `src/settings.rs` | The settings, `~/.config/postil/settings.json`, and their rules. |
 | `src/agents.rs` | The agent catalog, the login shell's `PATH`, and finding installed agents. |
+| `src/child.rs` | Running a program to its end (`gh`, a quota probe, a `hippius-mem` command): in a process group of its own, its output read within a cap, held to a time limit, after which the whole group is killed. |
+| `src/sync.rs` | `lock`, the one way a `Mutex` is locked: a poisoned one is taken as it is, and why that is safe is said on each `Mutex` field. |
 | `src/memory.rs`, `src/memory/client.rs` | Team memory: finding hippius-mem, `doctor` and the trial vault's set up, on threads of their own; the MCP client of its server, which the thread named `memory` alone calls (the Hub runs `hippius-mem recall` as a command instead). A reply naming no request (an error with a null id, a line over 16 MiB) fails the request waiting, not after its deadline. |
 | `ui/memory.js`, `ui/memory-tab.js`, `ui/memory-dialog.js` | Team memory on the page: its rules and polling, the tray's Memory tab and the run dialog's Memory section, and a memory's dialog. |
 | `src/files.rs` | Atomic file writes and the configuration directory. |
@@ -654,9 +656,12 @@ Built in `src/run.rs` and `src/run/log.rs`, with the API the page calls (`src/si
 - **The page** is told about changes by a script call (`window.postil.runChanged()`) and
   fetches the entries it has not seen. Calls are coalesced: none is queued while one is
   pending, since an agent streams its reply in many small parts. The Hub's changes (a sync
-  ended, an event raised or read, Autopilot launched or paused) come by a call of their own,
+  ended, an event raised or read, Autopilot launched or paused, a pipeline of any project
+  this app has open moved on) come by a call of their own,
   `window.postil.hubChanged()`, coalesced the same way: the page then reads the Hub again, or
-  only its badge's count while the Hub is hidden, and reads neither for a run's chunk.
+  only its badge's count while the Hub is hidden, and reads neither for a run's chunk. A
+  pipeline another Postil process runs tells this one nothing: while the Hub shows one
+  (`runsElsewhere` on its item's pipeline) the page reads the Hub again every 1.5 s.
 - Closing the project or quitting kills the agent's process group (`npx` leaves `node`
   running), a starting agent's too. A run cut short this way ends as failed ("stopped: Postil
   closed the project while it ran"). Not every way out goes through that, and a run such a

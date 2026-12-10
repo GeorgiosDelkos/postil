@@ -16,6 +16,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use crate::error::{Error, Result};
+use crate::sync::lock;
 
 /// The largest file [`Repo::read`] reads, in bytes: 20 MB, the owner's choice (2026-11-23).
 /// Larger files are refused rather than shown: the page holds every line of the open file,
@@ -192,7 +193,7 @@ impl<T: Clone> Shared<T> {
     /// gives, waited for. A waiter's failure is an [`Error::Git`] with the run's message.
     fn get(&self, list: impl FnOnce() -> Result<T>) -> Result<T> {
         let leader = {
-            let mut running = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut running = lock(&self.0);
             if let Some(flight) = running.as_ref() {
                 let flight = Arc::clone(flight);
                 drop(running);
@@ -220,7 +221,7 @@ impl<T: Clone> Shared<T> {
 impl<T: Clone> Flight<T> {
     /// Waits for the run to end, and returns a copy of what it gave.
     fn wait(&self) -> Result<T> {
-        let mut done = self.done.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut done = lock(&self.done);
         loop {
             match done.as_ref() {
                 Some(Ok(listed)) => return Ok(listed.clone()),
@@ -247,18 +248,14 @@ impl<T> Leader<'_, T> {
     /// repository's file list is not free). Does nothing for a run that ended already.
     fn end(&self, outcome: impl FnOnce() -> std::result::Result<T, String>) {
         let waited_for = {
-            let mut running = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut running = lock(&self.shared.0);
             // No waiter joins from here on, so the count below is final. A later run in the
             // slot is another caller's: this is called again when the leader is dropped.
             drop(running.take_if(|flight| Arc::ptr_eq(flight, &self.flight)));
             Arc::strong_count(&self.flight) > 1
         };
         if waited_for {
-            let mut done = self
-                .flight
-                .done
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut done = lock(&self.flight.done);
             if done.is_none() {
                 *done = Some(outcome());
             }
@@ -507,10 +504,7 @@ impl Repo {
         let config_path = self.config_file_path();
         let stamp = FileStamp::at(&config_path);
         if let Some(stamp) = stamp {
-            let guard = self
-                .memory_name_cache
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let guard = lock(&self.memory_name_cache);
             if let Some(cached) = guard.as_ref()
                 && cached.stamp == Some(stamp)
             {
@@ -526,10 +520,7 @@ impl Repo {
             .as_deref()
             .and_then(|u| crate::github::remote_url_host(u).map(str::to_owned));
         if let Some(stamp) = stamp {
-            *self
-                .memory_name_cache
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(MemoryNameCache {
+            *lock(&self.memory_name_cache) = Some(MemoryNameCache {
                 stamp: Some(stamp),
                 name: name.clone(),
                 host: host.clone(),
@@ -676,10 +667,7 @@ impl Repo {
     pub(crate) fn files_at(&self, commit: &str) -> Result<Arc<HashSet<String>>> {
         check_object_id("commit", commit)?;
         {
-            let mut cache = self
-                .files_at_cache
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut cache = lock(&self.files_at_cache);
             if let Some(pos) = cache.iter().position(|(id, _)| id == commit) {
                 let entry = cache.remove(pos);
                 let set = Arc::clone(&entry.1);
@@ -718,10 +706,7 @@ impl Repo {
                 .collect(),
         );
         {
-            let mut cache = self
-                .files_at_cache
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut cache = lock(&self.files_at_cache);
             if let Some(pos) = cache.iter().position(|(id, _)| id == commit) {
                 cache.remove(pos);
             } else if cache.len() >= FILES_AT_CACHE_CAP {
@@ -755,10 +740,7 @@ impl Repo {
     /// [`Error::CopyIndex`] when the real index cannot be copied, and the git errors, such as
     /// another window's snapshot holding git's lock on the index.
     pub(crate) fn snapshot(&self) -> Result<String> {
-        let _writing = self
-            .snapshotting
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _writing = lock(&self.snapshotting);
         let index = self.snapshot_dir().join("index");
         if !index.exists() || self.ignored_differ(&index) {
             self.copy_index(&index)?;
@@ -1773,33 +1755,6 @@ impl Repo {
                 stderr,
             }),
         }
-    }
-
-    /// Per-file git status codes (`"M"`, `"A"`, `"D"`, `"R"`, `"?"`) for the working tree.
-    #[cfg(test)]
-    pub(crate) fn file_statuses(&self) -> HashMap<String, String> {
-        let mut map = HashMap::new();
-        let Ok(raw) = git(
-            &self.root,
-            &[
-                "--no-optional-locks",
-                "status",
-                "--porcelain=v1",
-                "-z",
-                "--untracked-files=all",
-                "--ignore-submodules=all",
-            ],
-        ) else {
-            return map;
-        };
-        // A rename's or copy's source is passed over: the page marks where the file is now.
-        for (xy, path, _) in status_entries(&raw) {
-            if path.is_empty() {
-                continue;
-            }
-            map.insert(path.to_owned(), status_code(xy).to_owned());
-        }
-        map
     }
 
     /// All uncommitted changes in the working tree against `HEAD` (or the index when the
@@ -3703,7 +3658,7 @@ mod tests {
     }
 
     #[test]
-    fn file_statuses_skips_a_rename_s_source_in_either_column() {
+    fn statuses_skip_a_rename_s_source_in_either_column() {
         let dir = TempDir::new("repo-file-statuses");
         let root = dir.path();
         git(root, &["init", "--quiet"]).unwrap();
@@ -3729,7 +3684,7 @@ mod tests {
         fs::write(root.join("kept.txt"), "edited\n").unwrap();
         fs::write(root.join("new.txt"), "new\n").unwrap();
 
-        let statuses = Repo::open(root).unwrap().file_statuses();
+        let statuses = Repo::open(root).unwrap().files_and_statuses().unwrap().1;
         let mut found: Vec<(&str, &str)> = statuses
             .iter()
             .map(|(path, code)| (path.as_str(), code.as_str()))
@@ -3776,7 +3731,7 @@ mod tests {
     }
 
     #[test]
-    fn files_and_statuses_matches_files_and_file_statuses_across_renames_and_untracked() {
+    fn files_and_statuses_matches_files_across_renames_and_untracked() {
         let dir = TempDir::new("repo-files-and-statuses");
         let root = dir.path();
         git(root, &["init", "--quiet"]).unwrap();
@@ -3797,9 +3752,16 @@ mod tests {
 
         let repo = Repo::open(root).unwrap();
         let expected_files = repo.files().unwrap();
-        let expected_statuses = repo.file_statuses();
         let (files, statuses) = repo.files_and_statuses().unwrap();
         assert_eq!(files, expected_files);
-        assert_eq!(statuses, expected_statuses);
+        let mut found: Vec<(&str, &str)> = statuses
+            .iter()
+            .map(|(path, code)| (path.as_str(), code.as_str()))
+            .collect();
+        found.sort_unstable();
+        assert_eq!(
+            found,
+            [("kept.txt", "M"), ("moved.txt", "R"), ("new.txt", "?")]
+        );
     }
 }

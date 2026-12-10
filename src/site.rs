@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::SystemTime;
 
 use serde::de::DeserializeOwned;
@@ -38,8 +38,9 @@ use crate::repo::{FileStamp, Repo};
 use crate::run::pipeline::{
     ApproveGateRequest, ReviseGateRequest, StartPipelineRequest, SubmitPrReviewRequest,
 };
-use crate::run::{Ending, Notify, Runner, StartedUpdate};
+use crate::run::{Ending, Runner, Signals, StartedUpdate};
 use crate::settings::{self, AgentSlot, CustomAgent, RawSettings, Settings, TeamMemory};
+use crate::sync::lock;
 use crate::usage::{
     ledger::{self, AgentActivity, Range, Scope, Totals},
     now_secs,
@@ -130,8 +131,7 @@ const SETTINGS_FILE: &str = "settings.json";
 pub(crate) fn start_site(
     dir: Option<&Path>,
     bench: Option<&str>,
-    notify: Notify,
-    hub_notify: Notify,
+    signals: Signals,
 ) -> Result<(Site, Settings)> {
     // Without a configuration directory the recent list and the settings are off, which the
     // page says: both are conveniences, so they never stop the app from starting.
@@ -153,8 +153,7 @@ pub(crate) fn start_site(
         Some(_) => SessionScanner::disabled(),
         None => SessionScanner::new(user_home),
     };
-    let site = Site::new(config.as_deref(), home.as_deref(), bench, agents, notify)
-        .with_hub_notify(hub_notify)
+    let site = Site::new(config.as_deref(), home.as_deref(), bench, agents, signals)
         .with_session_scanner(sessions);
     if let Some(repo) = startup_repo(dir, &settings, site.recent_file.as_deref())? {
         site.open_with_settings(repo, LiveRun::Stop, Some(&settings))?;
@@ -233,6 +232,10 @@ fn evict_when_full<T>(
 /// Shared across the request worker pool (`spawn_site_worker`), so the open project sits behind
 /// an `RwLock`: read-only routes take a brief read lock to clone `Arc` handles, while project
 /// open/close takes the write lock.
+///
+/// A poisoned lock of one of the site's mutexes, or of a [`Project`]'s, is taken as it is: each
+/// holds a cache or a pool that is replaced or changed in one step, so a panic under the lock
+/// leaves nothing half-written.
 pub(crate) struct Site {
     /// The open project, if any.
     project: RwLock<Option<Project>>,
@@ -298,11 +301,9 @@ pub(crate) struct Site {
     autopilot_lock: Mutex<()>,
     /// Set by [`Site::shutdown`]: the background services then start nothing more.
     closing: AtomicBool,
-    /// Tells the page a run changed (`run.rs`).
-    notify: Notify,
-    /// Tells the page the Hub changed: what `/api/hub`, `/api/hub/badge` or `/api/autopilot`
-    /// answer. The Hub's manager holds the same one.
-    hub_notify: Notify,
+    /// Tells the page a run changed, or the Hub did. The Hub's manager holds the Hub's, and
+    /// each project's runner both.
+    signals: Signals,
 }
 
 /// Cached parsed `usage.jsonl` records, invalidated when `(modified, len)` changes.
@@ -988,7 +989,7 @@ impl Site {
         home: Option<&Path>,
         bench: Option<&str>,
         agents: Scanner,
-        notify: Notify,
+        signals: Signals,
     ) -> Self {
         // A test that sets no memory up must not run the machine's hippius-mem, whose `doctor`
         // writes a probe into the engineer's vault: its memory finds no program.
@@ -1000,7 +1001,7 @@ impl Site {
             config.map(|dir| dir.join("hub.json")),
             agents.clone(),
             memory.clone(),
-            Arc::clone(&notify),
+            Arc::clone(&signals.hub),
         );
         let autopilot = AutopilotManager::new(config.map(|dir| dir.join("autopilot-history.json")));
         Self {
@@ -1027,18 +1028,8 @@ impl Site {
             agents,
             quotas: QuotaPoller::live(),
             sessions: SessionScanner::disabled(),
-            hub_notify: Arc::clone(&notify),
-            notify,
+            signals,
         }
-    }
-
-    /// Tells the page of the Hub's changes through `notify`, apart from the runs'. Without
-    /// this the two share one nudge, and whoever hears it takes it for both. Called before
-    /// the background services start, which copy the Hub's manager.
-    pub(crate) fn with_hub_notify(mut self, notify: Notify) -> Self {
-        self.hub.set_notify(Arc::clone(&notify));
-        self.hub_notify = notify;
-        self
     }
 
     pub(crate) fn with_session_scanner(mut self, sessions: SessionScanner) -> Self {
@@ -1302,7 +1293,7 @@ impl Site {
             Arc::clone(&repo),
             self.agents.clone(),
             self.memory.clone(),
-            Arc::clone(&self.notify),
+            self.signals.clone(),
             self.home.clone(),
             self.usage_file.clone(),
         );
@@ -1400,15 +1391,6 @@ impl Site {
         let evicted = evict_idle_when_full(bg);
         bg.insert(old.repo.root().to_path_buf(), old);
         evicted.into_iter().collect()
-    }
-
-    /// [`Site::retire`] for a project a test took out of the window itself.
-    #[cfg(test)]
-    fn retire_or_background_project(&self, old: Project, live: LiveRun) {
-        let to_close = self.retire(old, live, &mut lock(&self.background_projects));
-        for retired in to_close {
-            retired.close();
-        }
     }
 
     /// The reply to `request`: a page file, or the API route its path names. Each route is
@@ -2229,7 +2211,7 @@ impl Site {
         if !req.paused {
             self.wake_for_pending();
         }
-        (self.hub_notify)();
+        (self.signals.hub)();
         Ok(to_json(&self.autopilot_view()))
     }
 
@@ -3753,12 +3735,6 @@ fn uncommitted_among(repo: &Repo, files: &[String]) -> UncommittedView {
         uncommitted_noted,
         uncommitted_error,
     }
-}
-
-/// Locks one of the site's own mutexes. Poisoning is ignored: each holds a cache or a pool that
-/// is replaced or changed in one step, so a panic under the lock leaves nothing half-written.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn to_json<T: Serialize>(value: &T) -> Vec<u8> {

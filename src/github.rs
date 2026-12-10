@@ -4,17 +4,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Read, Write as _};
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::agents;
+use crate::child::{self, Keep};
 use crate::error::{Error, Result};
 use crate::thread::PullState;
 
@@ -909,7 +906,14 @@ pub(crate) fn run_failed_log(
     }
     let args = ["run", "view", trimmed, "--log-failed"];
     // Only its end is kept, so a log past what `gh` output may hold still gives that end.
-    let raw = run_keeping(program, dir, search_path, &args, None, Keep::Tail)?;
+    let raw = run_keeping(
+        program,
+        dir,
+        search_path,
+        &args,
+        None,
+        Keep::Tail(max_output()),
+    )?;
     if raw.len() <= MAX_CHECK_LOG_BYTES {
         return Ok(raw);
     }
@@ -2054,19 +2058,24 @@ fn run(
     args: &[&str],
     input: Option<&str>,
 ) -> Result<String> {
-    run_keeping(program, dir, search_path, args, input, Keep::Head)
+    run_keeping(
+        program,
+        dir,
+        search_path,
+        args,
+        input,
+        Keep::Head(max_output()),
+    )
 }
 
-/// What [`run_keeping`] makes of output past [`MAX_GH_OUTPUT`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Keep {
-    /// An error: a diff or a JSON list cut short reads as whole, or fails to parse.
-    Head,
-    /// Its last [`MAX_GH_OUTPUT`] bytes: a log, whose errors are at its end.
-    Tail,
+/// [`MAX_GH_OUTPUT`] as a length.
+fn max_output() -> usize {
+    usize::try_from(MAX_GH_OUTPUT).unwrap_or(usize::MAX)
 }
 
-/// [`run`], keeping of output past [`MAX_GH_OUTPUT`] what `keep` says.
+/// [`run`], keeping of its output what `keep` says. Output past a [`Keep::Head`] is an error:
+/// a diff or a JSON list cut short reads as whole, or fails to parse. A [`Keep::Tail`] is for
+/// a log, whose errors are at its end.
 #[expect(
     clippy::too_many_arguments,
     reason = "`run`'s five, and what to keep of a long output"
@@ -2079,15 +2088,14 @@ fn run_keeping(
     input: Option<&str>,
     keep: Keep,
 ) -> Result<String> {
-    let command_line = format!("gh {}", args[..args.len().min(2)].join(" "));
     let failed = |message: String| Error::GitHub {
-        command: command_line.clone(),
+        command: format!("gh {}", args[..args.len().min(2)].join(" ")),
         message,
     };
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .current_dir(dir)
-        .process_group(0)
         // Strip inherited git repository overrides so `gh`'s internal git lookups target `dir`.
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
@@ -2098,56 +2106,35 @@ fn run_keeping(
         // Never a question on a terminal there is none of: gh fails and says why instead.
         .env("GH_PROMPT_DISABLED", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("NO_COLOR", "1")
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| failed(error.to_string()))?;
-
-    // Without a thread to feed or drain it, gh would post an empty body or be taken for one
-    // that timed out: it is stopped before it does anything, and that is the error.
-    let stop = |child: &mut std::process::Child, error: io::Error| {
-        end(child);
-        failed(format!("could not start a thread to talk to it: {error}"))
+        .env("NO_COLOR", "1");
+    // A gh that closed its output is waited for, not killed: it may still be finishing.
+    let limits = child::Limits {
+        timeout: GH_TIMEOUT,
+        stdout: keep,
+        stderr: Some(Keep::Head(max_output())),
+        end_group: false,
     };
-    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
-        let bytes = text.as_bytes().to_vec();
-        if let Err(error) = std::thread::Builder::new()
-            .name("gh-stdin".to_owned())
-            .spawn(move || drop(stdin.write_all(&bytes)))
-        {
-            return Err(stop(&mut child, error));
+    let exit = match child::run(&mut command, input.map(str::as_bytes), &limits, None) {
+        child::Outcome::Exited(exit) => exit,
+        child::Outcome::NotStarted(error) => return Err(failed(error.to_string())),
+        child::Outcome::TimedOut => {
+            return Err(failed(format!(
+                "timed out after {} s",
+                GH_TIMEOUT.as_secs()
+            )));
         }
-    }
-
-    let deadline = Instant::now() + GH_TIMEOUT;
-    let pipes = read_pipe(child.stdout.take(), keep)
-        .and_then(|out| Ok((out, read_pipe(child.stderr.take(), Keep::Head)?)));
-    let (stdout, stderr) = match pipes {
-        Ok(pipes) => pipes,
-        Err(error) => return Err(stop(&mut child, error)),
     };
-    if !wait_pipes(&mut child, [&stdout, &stderr], deadline) {
-        end(&mut child);
-        return Err(failed(format!(
-            "timed out after {} s",
-            GH_TIMEOUT.as_secs()
-        )));
-    }
-    let status = wait_gh_until(&mut child, deadline, &failed)?;
-    let (stdout, cut) = stdout.text();
-    let (stderr, _) = stderr.text();
+    let Some(status) = exit.status else {
+        return Err(failed("could not wait for it to exit".to_owned()));
+    };
+    let stdout = String::from_utf8_lossy(&exit.stdout).into_owned();
     // A failure says why first, though it printed too much as well (a diff cut off by a 502):
     // its words, then what it printed. Output that long is no message, and is left out of one;
     // what is shown of either is its end, where the reason is, at most a few KiB.
     if !status.success() {
+        let stderr = String::from_utf8_lossy(&exit.stderr);
         let err = message_end(stderr.trim());
-        let out = message_end(if cut { "" } else { stdout.trim() });
+        let out = message_end(if exit.cut { "" } else { stdout.trim() });
         let combined = match (err.is_empty(), out.is_empty()) {
             (false, false) => format!("{err} ({out})"),
             (false, true) => err.into_owned(),
@@ -2156,46 +2143,13 @@ fn run_keeping(
         };
         return Err(failed(combined));
     }
-    if cut && keep == Keep::Head {
+    if exit.cut && matches!(keep, Keep::Head(_)) {
         return Err(failed(format!(
             "it printed more than {} MiB",
             MAX_GH_OUTPUT / (1024 * 1024)
         )));
     }
     Ok(stdout)
-}
-
-/// Ends `gh` and whatever it started (its process group), and waits for it to be gone.
-fn end(child: &mut std::process::Child) {
-    agents::kill_group(child.id());
-    drop(child.kill());
-    drop(child.wait());
-}
-
-fn wait_gh_until(
-    child: &mut std::process::Child,
-    deadline: Instant,
-    failed: &impl Fn(String) -> Error,
-) -> Result<std::process::ExitStatus> {
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Ok(status),
-            Ok(None) => {
-                let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-                    end(child);
-                    return Err(failed(format!(
-                        "timed out after {} s",
-                        GH_TIMEOUT.as_secs()
-                    )));
-                };
-                std::thread::sleep(left.min(Duration::from_millis(10)));
-            }
-            Err(error) => {
-                end(child);
-                return Err(failed(error.to_string()));
-            }
-        }
-    }
 }
 
 /// The most of a failed command's output an error message holds.
@@ -2210,148 +2164,10 @@ fn message_end(text: &str) -> std::borrow::Cow<'_, str> {
     format!("…{}", &text[start..]).into()
 }
 
-/// How long a pipe of `gh`'s is still read once `gh` has exited. All it wrote is in the pipe
-/// by then, so its reader ends at once, unless another process holds the pipe's other end: one
-/// `gh` started and left running, or one Postil started on another thread between making the
-/// pipe and marking it close-on-exec (macOS has no `pipe2`). Waiting out [`GH_TIMEOUT`] for
-/// that process would turn a call that succeeded into one that timed out.
-const PIPE_GRACE: Duration = Duration::from_secs(1);
-
-/// How often [`wait_pipes`] looks whether `gh` has exited while its pipes are still open.
-const EXIT_POLL: Duration = Duration::from_millis(50);
-
-/// What has been read of a pipe so far, within [`MAX_GH_OUTPUT`].
-#[derive(Debug, Default)]
-struct Held {
-    /// The bytes kept.
-    bytes: Vec<u8>,
-    /// Whether there were more than are kept.
-    more: bool,
-}
-
-impl Held {
-    /// Takes in the next `chunk` read, keeping `max` bytes: the first, or the last as `keep`
-    /// says. Of the last, up to twice that is held before the front is let go, so each byte is
-    /// moved at most once.
-    fn push(&mut self, chunk: &[u8], keep: Keep, max: usize) {
-        match keep {
-            Keep::Head => {
-                let room = max.saturating_sub(self.bytes.len()).min(chunk.len());
-                self.bytes.extend_from_slice(&chunk[..room]);
-                self.more |= room < chunk.len();
-            }
-            Keep::Tail => {
-                self.bytes.extend_from_slice(chunk);
-                if self.bytes.len() > max.saturating_mul(2) {
-                    self.bytes.drain(..self.bytes.len() - max);
-                    self.more = true;
-                }
-            }
-        }
-    }
-
-    /// The at most `max` bytes kept, and whether there were more.
-    fn take(&mut self, max: usize) -> (Vec<u8>, bool) {
-        let mut bytes = std::mem::take(&mut self.bytes);
-        if bytes.len() > max {
-            bytes.drain(..bytes.len() - max);
-            self.more = true;
-        }
-        (bytes, self.more)
-    }
-}
-
-/// A pipe of `gh`'s being read on a thread of its own ([`read_pipe`]).
-#[derive(Debug)]
-struct PipeReader {
-    /// What the thread has read so far.
-    held: Arc<Mutex<Held>>,
-    /// Hung up on when the pipe ended: nothing is ever sent.
-    ended: mpsc::Receiver<()>,
-}
-
-impl PipeReader {
-    /// What was read, as text, and whether there was more than [`MAX_GH_OUTPUT`].
-    fn text(&self) -> (String, bool) {
-        let (bytes, more) = lock(&self.held).take(max_output());
-        (String::from_utf8_lossy(&bytes).into_owned(), more)
-    }
-}
-
-/// [`MAX_GH_OUTPUT`] as a length.
-fn max_output() -> usize {
-    usize::try_from(MAX_GH_OUTPUT).unwrap_or(usize::MAX)
-}
-
-/// Locks `mutex`, taking the value as it is if a thread panicked holding it.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Reads `pipe` to its end on a thread of its own, keeping [`MAX_GH_OUTPUT`] bytes of it, the
-/// first or the last as `keep` says. The rest is read and dropped so `gh` is never stuck
-/// writing.
-///
-/// # Errors
-///
-/// When the thread cannot be started.
-fn read_pipe(pipe: Option<impl Read + Send + 'static>, keep: Keep) -> io::Result<PipeReader> {
-    let held = Arc::new(Mutex::new(Held::default()));
-    let (tx, ended) = mpsc::channel();
-    if let Some(mut pipe) = pipe {
-        let held = Arc::clone(&held);
-        std::thread::Builder::new()
-            .name("gh-output".to_owned())
-            .spawn(move || {
-                read_into(&mut pipe, &held, keep, max_output());
-                drop(tx);
-            })?;
-    }
-    Ok(PipeReader { held, ended })
-}
-
-/// Reads `pipe` to its end into `held`, which keeps `max` bytes of it as `keep` says. An
-/// interrupted read is asked again; any other error ends the output there.
-fn read_into(pipe: &mut impl Read, held: &Mutex<Held>, keep: Keep, max: usize) {
-    let mut chunk = vec![0; 64 * 1024];
-    loop {
-        match pipe.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => lock(held).push(&chunk[..n], keep, max),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => break,
-        }
-    }
-}
-
-/// Waits for `gh`'s pipes to end, and says whether they did before `deadline`. Once `gh` has
-/// exited, a pipe still open gets [`PIPE_GRACE`] and is then taken as ended with what was read
-/// of it: its reader thread stays until whoever holds the pipe lets go.
-fn wait_pipes(child: &mut std::process::Child, pipes: [&PipeReader; 2], deadline: Instant) -> bool {
-    let mut limit = deadline;
-    let mut exited = false;
-    for pipe in pipes {
-        loop {
-            let left = limit.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return exited;
-            }
-            match pipe.ended.recv_timeout(left.min(EXIT_POLL)) {
-                Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if !exited && matches!(child.try_wait(), Ok(Some(_))) {
-                        exited = true;
-                        limit = deadline.min(Instant::now() + PIPE_GRACE);
-                    }
-                }
-            }
-        }
-    }
-    true
-}
-
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
 
     #[test]
@@ -3219,51 +3035,6 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
         let log = run_failed_log(&gh.program(), gh.dir(), search(), "7").unwrap();
         assert!(log.starts_with("... (log truncated) ...\n"));
         assert!(log.ends_with("aaathe error at the end\n"));
-    }
-
-    #[test]
-    fn a_tail_read_keeps_the_last_bytes_and_says_whether_there_were_more() {
-        /// Answers each read with the next of its results, then the end.
-        struct Reads(Vec<io::Result<Vec<u8>>>);
-        impl Read for Reads {
-            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-                if self.0.is_empty() {
-                    return Ok(0);
-                }
-                let bytes = self.0.remove(0)?;
-                buf[..bytes.len()].copy_from_slice(&bytes);
-                Ok(bytes.len())
-            }
-        }
-        /// The last `max` bytes of `pipe`, read to its end, and whether there were more.
-        fn read_tail(pipe: &mut impl Read, max: usize) -> (Vec<u8>, bool) {
-            let held = Mutex::default();
-            read_into(pipe, &held, Keep::Tail, max);
-            lock(&held).take(max)
-        }
-        let (short, more) = read_tail(&mut &b"abc"[..], 10);
-        assert_eq!((short.as_slice(), more), (&b"abc"[..], false));
-        let (exact, more) = read_tail(&mut &b"0123456789"[..], 10);
-        assert_eq!((exact.as_slice(), more), (&b"0123456789"[..], false));
-        let (tail, more) = read_tail(&mut &b"0123456789abc"[..], 10);
-        assert_eq!((tail.as_slice(), more), (&b"3456789abc"[..], true));
-
-        // Read seven bytes at a time, 700 in all: the front is let go as it reads, so no more
-        // than twice the tail and a read is ever held.
-        let mut sevens = Reads((0..100u8).map(|n| Ok(vec![n; 7])).collect());
-        let (tail, more) = read_tail(&mut sevens, 10);
-        assert_eq!(tail, [[98; 3].as_slice(), &[99; 7]].concat());
-        assert!(more);
-        assert!(tail.capacity() < 100, "{}", tail.capacity());
-
-        // An interrupted read is asked again; any other error ends the output there.
-        let mut reads = Reads(vec![
-            Err(io::ErrorKind::Interrupted.into()),
-            Ok(b"ab".to_vec()),
-            Err(io::ErrorKind::BrokenPipe.into()),
-            Ok(b"cd".to_vec()),
-        ]);
-        assert_eq!(read_tail(&mut reads, 10), (b"ab".to_vec(), false));
     }
 
     #[test]

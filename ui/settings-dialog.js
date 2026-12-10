@@ -42,6 +42,7 @@ import {
   removeCustomAgent,
   removeReviewer,
   removeTierSlot,
+  sameJson,
   saveCustomAgent,
   setAgent,
   setAgentModel,
@@ -112,7 +113,9 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     // here so a redraw meanwhile (a model report, a poll) does not drop it.
     implLabelDraft: null,
     // The settings last given to `apply`, as JSON: the page follows a reply that differs from
-    // them, not from the ones on screen, which a save shows before its reply.
+    // them, not from the ones on screen, which a save shows before its reply. Nor from the
+    // page's own, which hold the wizard's draft while it previews one: a reply that changes
+    // nothing (a poll while hippius-mem is checked) must leave that preview.
     applied: null,
     pollTimer: null,
   };
@@ -146,7 +149,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       revision: ahead ? ui.view.revision : view.revision,
       agents: scanning ? (ui.view?.agents ?? null) : view.agents,
     };
-    const unchanged = scanning === ui.scanning && JSON.stringify(next) === JSON.stringify(ui.view);
+    const unchanged = scanning === ui.scanning && sameJson(next, ui.view);
     const settingsChanged = !ahead && settingsJson !== ui.applied;
     const memoryChanged = JSON.stringify(next.memory) !== prevMemoryJson;
     ui.view = next;

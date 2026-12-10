@@ -556,15 +556,15 @@ fn a_broken_review_file_is_reported_and_never_overwritten() {
         // Another version, newer or older, whether or not the rest reads as this one.
         (
             r#"{"version": 9, "notes": []}"#.to_owned(),
-            "version 9, but this build of Postil reads version 8",
+            "version 9, and this build of Postil reads version 8",
         ),
         (
             holding(note).replace(r#""version": 8"#, r#""version": 7"#),
-            "version 7, but this build of Postil reads version 8",
+            "version 7, and this build of Postil reads version 8",
         ),
         (
             r#"{"version": 0, "notes": []}"#.to_owned(),
-            "version 0, but this build of Postil reads version 8",
+            "version 0, and this build of Postil reads version 8",
         ),
         (r#"{"notes": []}"#.to_owned(), "cannot parse"),
         (holding(&format!("{note}, {note}")), "N1 is used twice"),

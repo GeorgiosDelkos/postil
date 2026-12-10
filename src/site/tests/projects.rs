@@ -364,11 +364,7 @@ fn a_full_background_pool_closes_an_idle_project_but_keeps_one_with_a_gate_waiti
         .iter()
         .map(|repo| site.runner_for_repo(&repo.root).unwrap())
         .collect();
-    let pool = || {
-        site.background_projects
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    };
+    let pool = || lock(&site.background_projects);
     // Idle, every one: one goes.
     assert_eq!(pool().len(), BACKGROUND_POOL);
     let evicted = evict_idle_when_full(&mut pool()).expect("an idle project goes");
@@ -452,8 +448,8 @@ fn switching_away_from_a_project_with_a_gate_waiting_keeps_it_in_the_background(
         })
         .unwrap();
     let cached = || {
-        let files = caches.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let notes = caches.1.lock().unwrap_or_else(PoisonError::into_inner);
+        let files = lock(&caches.0);
+        let notes = lock(&caches.1);
         (files.entries.len(), files.total_bytes > 0, notes.is_some())
     };
     assert_eq!(cached(), (1, true, true));
@@ -463,10 +459,7 @@ fn switching_away_from_a_project_with_a_gate_waiting_keeps_it_in_the_background(
     other.commit();
     site.open(Repo::open(&other.root).unwrap(), LiveRun::Refuse)
         .unwrap();
-    let kept = site
-        .background_projects
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    let kept = lock(&site.background_projects)
         .get(&fs::canonicalize(&open.root).unwrap())
         .map(|project| Arc::clone(&project.runner));
     let kept = kept.expect("the project with a gate waiting is kept");
@@ -552,10 +545,7 @@ fn a_full_background_pool_closes_the_project_used_longest_ago() {
         site.runner_for_repo(&repo.root).unwrap();
     }
     site.runner_for_repo(&repos[BACKGROUND_POOL].root).unwrap();
-    let pool = site
-        .background_projects
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let pool = lock(&site.background_projects);
     assert_eq!(pool.len(), BACKGROUND_POOL);
     let held = |repo: &TempRepo| pool.contains_key(&fs::canonicalize(&repo.root).unwrap());
     assert!(!held(&repos[1]), "the project used longest ago is closed");

@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 #[cfg(test)]
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -29,6 +29,7 @@ use serde::Serialize;
 use crate::acp::{Agent, Launch, ModelOption, Opened, Stopper};
 use crate::agents::Scanner;
 use crate::error::error_chain;
+use crate::sync::lock;
 
 /// How long each start-up step of a probe (`initialize`, `session/new`) may take. Arbitrary:
 /// Claude's adapter took several seconds through `npx` on 2026-11-26, and a first `npx`
@@ -68,6 +69,9 @@ pub(crate) struct ModelProber {
     probe: ProbeFn,
     /// Where agents' programs are looked for; a probe waits for its scan.
     agents: Scanner,
+    /// The reports kept and the probes under way. A poisoned lock is taken as it is: every
+    /// change under the lock is a map operation or an assignment, so a panic cannot leave
+    /// an entry half-written.
     state: Arc<Mutex<State>>,
     /// How long a failed report is served. Always [`FAILED_TTL`] outside tests.
     failed_ttl: Duration,
@@ -281,12 +285,6 @@ fn store(state: &Mutex<State>, command: &str, probe: u64, report: ModelReport) {
         entry.updated = Instant::now();
         entry.stopper = None;
     }
-}
-
-/// Locks the prober's state. Poisoning is ignored: every change under the lock is a map
-/// operation or an assignment, so a panic cannot leave an entry half-written.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Starts the agent `command` in `$TMPDIR/postil-models`, opens a session, and reports the

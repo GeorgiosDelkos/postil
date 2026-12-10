@@ -792,11 +792,6 @@ inbox = inboxView({
 
 runs.onRender(drawViews);
 pipelineGate.onChange(drawViews);
-// The Hub draws each item's pipeline, and no Hub change comes with one of this project's
-// approved or retried outside it.
-pipelineGate.onChange(() => {
-  if (hub.isShown()) hub.changed();
-});
 
 // Presses the rail's button of `view` ("hub", "runs" or "reviews"), the one view that shows
 // over the workspace, and no other.
@@ -2407,7 +2402,7 @@ async function start() {
   files.render();
   tray.render();
   updateReviewsBadge();
-  void hub.syncBadge();
+  hub.changed();
   if (analysis) {
     await map.applyAnalysis(analysis).catch((error) => showToast(String(error)));
   }

@@ -32,10 +32,11 @@ use crate::agents::find_program;
 use crate::error::{Error, Result, error_chain};
 use crate::github::{self, GhPrComment, MergeMethod, NewPullRequest};
 use crate::notes;
+use crate::run::Runner;
 use crate::run::log::hold_thread_lock;
-use crate::run::{Runner, lock};
 use crate::settings::Settings;
 use crate::standards;
+use crate::sync::lock;
 use crate::thread::{self, Mode, PullRequest, PullState, State, Thread};
 
 /// The longest title a pull request takes from a note, in characters: GitHub shows about this
@@ -159,27 +160,16 @@ impl Runner {
     /// [`Error::NoHome`]; [`Error::TurnRunning`] while the thread is busy in this window, and
     /// [`Error::RunElsewhere`] while another window holds its lock; [`Error::BadRequest`] for
     /// no open or evicted thread `id`, one that only reads, one with a pull request already, or
-    /// one being opened; [`Error::PullRequestRefused`] with the reason (module docs); as
-    /// [`thread::check`], for work Postil did not commit; and the git errors.
+    /// one whose pull request work is under way; [`Error::PullRequestRefused`] with the reason
+    /// (module docs); as [`thread::check`], for work Postil did not commit; and the git errors.
     pub(crate) fn open_pull_request(self: &Arc<Self>, id: &str) -> Result<()> {
         // Before the thread's lock, which an opening of this window holds: taking it again
         // would wait out its patience and blame another window.
-        if lock(&self.pull_work)
-            .get(id)
-            .is_some_and(PullWork::under_way)
-        {
-            return Err(Error::BadRequest(format!(
-                "the pull request of {id} is being opened or read"
-            )));
-        }
+        self.refuse_during_pull_work(id)?;
         let opening = self.check_opening(id)?;
         // Several page workers serve requests, so another Open may have started its work since
         // the check above: this one is refused rather than push and open a second time.
-        if !self.start_pull_work(id, PullWork::Opening) {
-            return Err(Error::BadRequest(format!(
-                "the pull request of {id} is being opened or read"
-            )));
-        }
+        self.begin_pull_work(id, PullWork::Opening)?;
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
         self.spawn_pull_work(id, move |search_path| {
@@ -837,28 +827,19 @@ impl Runner {
         Ok(())
     }
 
-    /// [`Runner::start_pull_work`], refusing as [`Runner::refuse_during_pull_work`] does when
-    /// other work is under way.
+    /// Marks `work` under way for thread `id` and tells the page, refusing as
+    /// [`Runner::refuse_during_pull_work`] does when other work is under way there. A failure
+    /// before is replaced.
     fn begin_pull_work(&self, id: &str, work: PullWork) -> Result<()> {
-        if self.start_pull_work(id, work) {
-            Ok(())
-        } else {
-            Err(under_way_already(id))
-        }
-    }
-
-    /// Marks `work` under way for thread `id` and tells the page, unless other work is under
-    /// way there; returns whether it was marked. A failure before is replaced.
-    fn start_pull_work(&self, id: &str, work: PullWork) -> bool {
         {
             let mut pulls = lock(&self.pull_work);
             if pulls.get(id).is_some_and(PullWork::under_way) {
-                return false;
+                return Err(under_way_already(id));
             }
             pulls.insert(id.to_owned(), work);
         }
         (self.notify)();
-        true
+        Ok(())
     }
 
     /// Runs `job` with the login shell's search path on a thread of its own, then clears
@@ -922,6 +903,8 @@ impl Runner {
             }
         }
         (self.notify)();
+        // The thread's pull request is part of what the Hub shows of an item's pipeline.
+        (self.hub_notify)();
     }
 }
 

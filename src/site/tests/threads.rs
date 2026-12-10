@@ -483,7 +483,7 @@ fn an_unreadable_thread_record_fails_the_send_and_is_never_written_over() {
         fs::write(&record, &other).unwrap();
         let (status, body) = send(&site, &["N1"]);
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
-        let wanted = format!("version {version}, and this Postil reads version 6");
+        let wanted = format!("version {version}, and this build of Postil reads version 6");
         assert!(body.contains(&wanted), "{body}");
         assert_eq!(fs::read_to_string(&record).unwrap(), other);
     }

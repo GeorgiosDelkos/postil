@@ -27,6 +27,7 @@ use crate::acp::wire::{
 };
 use crate::agents;
 use crate::error::{Error, Result};
+use crate::sync::lock;
 
 /// How much of the agent's standard error is kept, from the end: enough for the last few
 /// lines of a crash or a sign-in hint, which is what an error message shows. Arbitrary.
@@ -585,7 +586,10 @@ fn cancelled(open: &Open) -> String {
 struct Process {
     child: Child,
     /// The process group's id while the process is not reaped, for [`Stopper`]; `None` from
-    /// the moment the drop starts reaping it.
+    /// the moment the drop starts reaping it. A poisoned lock is taken as it is, because
+    /// nothing panics while it is held: [`Stopper::stop`] calls `agents::kill_group` under
+    /// it, which ignores every failure and has no panic path, and the drop makes one
+    /// assignment.
     group: Arc<Mutex<Option<u32>>>,
     /// Lines for the writer thread to send. A channel rather than a locked `ChildStdin`, so a
     /// caller on the request thread never blocks on an agent that stopped reading.
@@ -593,7 +597,12 @@ struct Process {
     shared: Arc<Shared>,
 }
 
-/// What the caller's thread and the reader thread share.
+/// What the caller's thread and the reader thread share. A poisoned lock of either mutex is
+/// taken as it is, because nothing panics while one is held: the code under them makes map
+/// operations and assignments, calls nothing outside this file, and each `expect` there
+/// follows the check that makes it hold. A change can set several fields (the reader's end
+/// clears the waiters, the turn and the requests), so the argument is that no panic happens
+/// midway, not that a change is one step.
 #[derive(Default)]
 struct Shared {
     state: Mutex<State>,
@@ -717,17 +726,6 @@ impl State {
         self.waiters.insert(id, caller);
         Some(id)
     }
-}
-
-/// Locks one of [`Shared`]'s mutexes, or the process group's. Poisoning is ignored because
-/// nothing panics while one is held: the code under [`Shared`]'s locks makes map operations
-/// and assignments, calls nothing outside this file, and each `expect` there follows the check
-/// that makes it hold; under the group's, [`Stopper::stop`] calls `agents::kill_group`, which
-/// ignores every failure and has no panic path. A change can set several fields (the reader's
-/// end clears the waiters, the turn and the requests), so the argument is that no panic
-/// happens midway, not that a change is one step.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Process {

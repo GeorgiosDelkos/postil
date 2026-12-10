@@ -3,7 +3,7 @@
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +11,7 @@ use crate::hub::HubItem;
 use crate::lane::{Lane, WorkKind};
 use crate::repo::{FileStamp, Repo};
 use crate::run::pipeline::{self, PipelineRun, PipelineStatus, StageStatus};
+use crate::sync::lock;
 
 /// Compact per-stage snapshot surfaced in the Hub for an active or recent pipeline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +56,10 @@ pub(crate) struct HubPipelineSummary {
     pub(crate) writable_pr: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) thread_state: Option<crate::thread::State>,
+    /// Another live Postil process runs it: nothing in this one hears of its changes, so the
+    /// page reads the Hub again on a timer while it shows one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) runs_elsewhere: bool,
 }
 
 /// Lightweight projection of a [`PipelineRun`] containing only the metadata needed by Hub
@@ -70,6 +75,7 @@ pub(crate) struct PipelineBrief {
     created_at: u64,
     pr_review_submitted: bool,
     writable_pr: bool,
+    runs_elsewhere: bool,
 }
 
 impl PipelineBrief {
@@ -100,6 +106,9 @@ impl PipelineBrief {
             created_at: p.created_at,
             pr_review_submitted: p.pr_review_submitted.is_some(),
             writable_pr: p.writable_pr,
+            // One whose owner died reads as stopped by now (`pipeline::read_pipelines_summary`).
+            runs_elsewhere: p.status == PipelineStatus::Running
+                && p.owner_pid.is_some_and(|pid| pid != std::process::id()),
         }
     }
 }
@@ -188,9 +197,7 @@ fn cached_disk_pipelines(file: &Path) -> Arc<BestBriefsMap> {
         return Arc::default();
     };
     {
-        let mut cache = disk_pipelines_cache()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut cache = lock(disk_pipelines_cache());
         // Only reuse cached entries without `Running` status: a `Running` entry's effective
         // status can flip to `Failed` when its owner PID exits without modifying `pipelines.json`.
         if let Some(hit) = cache.get_mut(file)
@@ -205,9 +212,7 @@ fn cached_disk_pipelines(file: &Path) -> Arc<BestBriefsMap> {
     let has_running = disk.iter().any(|p| p.status == PipelineStatus::Running);
     let best = Arc::new(index_best_pipeline_briefs(disk.iter()));
     insert_bounded(
-        &mut disk_pipelines_cache()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner),
+        &mut lock(disk_pipelines_cache()),
         file.to_path_buf(),
         CachedDiskPipelines {
             stamp,
@@ -226,9 +231,7 @@ fn cached_disk_threads(repo: &Repo) -> Arc<HashMap<String, ThreadBrief>> {
         return Arc::new(HashMap::new());
     };
     {
-        let mut cache = disk_threads_cache()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut cache = lock(disk_threads_cache());
         if let Some(hit) = cache.get_mut(&file)
             && hit.stamp == stamp
         {
@@ -260,9 +263,7 @@ fn cached_disk_threads(repo: &Repo) -> Arc<HashMap<String, ThreadBrief>> {
         .collect();
     let by_id = Arc::new(by_id);
     insert_bounded(
-        &mut disk_threads_cache()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner),
+        &mut lock(disk_threads_cache()),
         file,
         CachedDiskThreads {
             stamp,
@@ -393,6 +394,7 @@ fn summarize_pipeline(
         pr_review_submitted: best.pr_review_submitted,
         writable_pr: best.writable_pr,
         thread_state: thread.map(|t| t.state.clone()),
+        runs_elsewhere: best.runs_elsewhere,
     }
 }
 
@@ -479,6 +481,25 @@ mod tests {
         assert_eq!(attached.id, "R6");
         assert_eq!(attached.status, PipelineStatus::Running);
         assert_eq!(attached.active_run_id.as_deref(), Some("R6"));
+    }
+
+    /// Only a pipeline another process runs is marked for the page to read again on a timer:
+    /// this process tells of its own, and one that ended changes no more.
+    #[test]
+    fn only_a_pipeline_another_process_runs_is_marked_as_running_elsewhere() {
+        let elsewhere = |status, owner| {
+            let mut run = pipe("R6", status, 100, "R6");
+            run.owner_pid = owner;
+            PipelineBrief::from_run(&run).runs_elsewhere
+        };
+        // Pid 1 is never a test's.
+        assert!(elsewhere(PipelineStatus::Running, Some(1)));
+        assert!(!elsewhere(PipelineStatus::Completed, Some(1)));
+        assert!(!elsewhere(
+            PipelineStatus::Running,
+            Some(std::process::id())
+        ));
+        assert!(!elsewhere(PipelineStatus::Running, None));
     }
 
     #[test]

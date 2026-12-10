@@ -355,7 +355,9 @@ export function hubView({
 
   function syncPoll() {
     clearTimeout(ui.pollTimer);
-    const hasRunning = Boolean(ui.data?.items?.some((item) => item.pipeline?.status === "running"));
+    // A pipeline this app runs tells of its every change (`hubChanged`); one another Postil
+    // runs tells this one nothing, so the Hub is read again for it.
+    const runsElsewhere = Boolean(ui.data?.items?.some((item) => item.pipeline?.runsElsewhere));
     const scanning = Boolean(ui.data?.ghScanning);
     // Launches Autopilot put off (no free slot, or a quota window) start on the server's own
     // clock: a slow poll shows them start.
@@ -365,12 +367,12 @@ export function hubView({
       ui.autopilot?.enabled &&
       !ui.autopilot.paused &&
       ui.autopilot.pendingCount > 0;
-    if (ui.shown && (ui.data?.syncing || hasRunning || scanning || deferred)) {
+    if (ui.shown && (ui.data?.syncing || runsElsewhere || scanning || deferred)) {
       const base = scanning
         ? 400
         : ui.data?.syncing
           ? POLL_SYNC_MS
-          : hasRunning
+          : runsElsewhere
             ? 1500
             : POLL_DEFERRED_MS;
       const delay = Math.min(base * 2 ** Math.min(ui.pollFailures, 5), 15000);
@@ -2190,7 +2192,6 @@ export function hubView({
       if (ui.shown) refreshInBackground();
       else void syncBadge();
     },
-    syncBadge,
     // Team memory's state is in the repositories' digest: drawn again when it changed.
     renderMemory: render,
     async addMonitoredRepo(path) {

@@ -6,6 +6,7 @@
 
 import { agentLogoIcon, asCloseButton, el } from "./dom.js";
 import { controlButton, segmented } from "./settings-controls.js";
+import { sameJson } from "./settings.js";
 import { noteParagraph } from "./usage-bar.js";
 import {
   formatCost,
@@ -50,8 +51,7 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
 
   function show(view) {
     const merged = mergeUsageView(ui.view, view);
-    const unchanged =
-      !ui.refreshing && ui.error === null && JSON.stringify(merged) === JSON.stringify(ui.view);
+    const unchanged = !ui.refreshing && ui.error === null && sameJson(merged, ui.view);
     ui.view = merged;
     ui.scope = merged.scope;
     ui.range = merged.range;

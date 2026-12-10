@@ -51,8 +51,9 @@ use serde::{Deserialize, Serialize};
 use crate::clone::clone_folder;
 use crate::disk;
 use crate::error::{Error, Record, Result, error_chain};
-use crate::files::{save_json, version_of};
+use crate::files::{Versioned, other_version, parse_versioned, save_json};
 use crate::repo::{Checkout, Repo};
+use crate::sync::lock;
 
 /// The format version of `threads.json`, and the only one read: a record of another version
 /// is refused and left as it is, never read as no threads, since the sweep would then free
@@ -834,10 +835,7 @@ pub(crate) fn empty_trash(trash: &Path) {
     impl Drop for ActiveGuard {
         fn drop(&mut self) {
             if self.armed {
-                let mut guard = self
-                    .active
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut guard = lock(self.active);
                 guard.remove(&self.dir);
             }
         }
@@ -847,9 +845,7 @@ pub(crate) fn empty_trash(trash: &Path) {
     let active = ACTIVE.get_or_init(|| Mutex::new(HashMap::new()));
     let trash = trash.to_owned();
     {
-        let mut guard = active
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = lock(active);
         if let Some(rerun) = guard.get_mut(&trash) {
             *rerun = true;
             return;
@@ -867,9 +863,7 @@ pub(crate) fn empty_trash(trash: &Path) {
             };
             loop {
                 empty(&dir);
-                let mut guard = active
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut guard = lock(active);
                 if guard.get(&dir).copied().unwrap_or(false) {
                     guard.insert(dir.clone(), false);
                 } else {
@@ -880,9 +874,7 @@ pub(crate) fn empty_trash(trash: &Path) {
             }
         });
     if spawned.is_err() {
-        let mut guard = active
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = lock(active);
         guard.remove(&trash);
     }
 }
@@ -1047,27 +1039,12 @@ fn read(file: &Path) -> Result<Threads> {
         }
         Err(error) => return Err(problem(error.to_string())),
     };
-    // Parse directly in the common case; only inspect `version_of` on error so a record of
-    // another version gets the version diagnostic instead of failing on its first unknown or
-    // missing field.
-    let other_version = |version: u32| {
-        problem(format!(
-            "version {version}, and this Postil reads version {THREADS_VERSION}"
-        ))
-    };
-    let threads: Threads = match serde_json::from_slice(&json) {
-        Ok(threads) => threads,
-        Err(error) => {
-            return Err(match version_of(&json) {
-                Ok(version) if version != THREADS_VERSION => other_version(version),
-                _ => problem(error.to_string()),
-            });
-        }
-    };
-    if threads.version != THREADS_VERSION {
-        return Err(other_version(threads.version));
-    }
-    Ok(threads)
+    // A record of another version is refused, and so never written over: read as empty, the
+    // worktree sweep would free the worktrees of live threads.
+    parse_versioned(&json, THREADS_VERSION).map_err(|error| match error {
+        Versioned::Other(version) => problem(other_version(version, THREADS_VERSION)),
+        Versioned::Parse(error) => problem(error.to_string()),
+    })
 }
 
 /// Reads the record, lets `update` change its threads, and writes it, under the lock. An
@@ -1429,9 +1406,12 @@ mod tests {
         assert!(known.contains("invalid type"), "{known}");
         // Another one, whether or not the rest parses: the version.
         let newer = problem(r#"{"version":99,"threads":"none"}"#);
-        assert_eq!(newer, "version 99, and this Postil reads version 6");
+        assert_eq!(
+            newer,
+            "version 99, and this build of Postil reads version 6"
+        );
         let older = problem(r#"{"version":5,"threads":[]}"#);
-        assert_eq!(older, "version 5, and this Postil reads version 6");
+        assert_eq!(older, "version 5, and this build of Postil reads version 6");
         // No file: no threads.
         fs::remove_file(&file).unwrap();
         assert_eq!(read(&file).unwrap().threads.len(), 0);

@@ -8,7 +8,7 @@ mod triage;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,7 @@ use crate::lane::{Lane, WorkKind};
 use crate::memory::{HubMemoryHit, HubRecallRequest, Memory};
 use crate::repo::Repo;
 use crate::run::Notify;
+use crate::sync::lock;
 
 const HUB_VERSION: u32 = 1;
 /// The version of a repository's cache, and the only one read: lists of up to 101 (one past
@@ -594,13 +595,9 @@ enum Kept {
 }
 
 impl HubManager {
-    /// Tells the page of every change through `notify` from now on. For the clones made
-    /// after: one made before keeps the notifier it had.
-    pub(crate) fn set_notify(&mut self, notify: Notify) {
-        self.notify = notify;
-    }
-
-    /// Creates a new Hub manager backed by `<config dir>/hub.json` when `file` is `Some`.
+    /// Creates a new Hub manager backed by `<config dir>/hub.json` when `file` is `Some`,
+    /// which tells the page of its every change through `notify`
+    /// ([`crate::run::Signals::hub`]).
     pub(crate) fn new(
         file: Option<PathBuf>,
         agents: Scanner,
@@ -2243,10 +2240,6 @@ fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

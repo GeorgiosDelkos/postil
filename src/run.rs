@@ -80,7 +80,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write as _};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -105,6 +105,7 @@ use crate::run::log::{
 use crate::settings::TeamMemory;
 use crate::skills::{self, SkillAccess, SkillTask};
 use crate::standards;
+use crate::sync::lock;
 use crate::thread::{self, Mode, State, Thread};
 use crate::usage::ledger::LedgerSink;
 
@@ -126,9 +127,40 @@ const FORCE_AFTER: Duration = Duration::from_secs(3);
 /// immediately after (~10-30 ms).
 const AVAILABLE_COMMANDS_GRACE: Duration = Duration::from_millis(150);
 
-/// Tells the page that a run changed. In the app it wakes the event loop, which calls the
-/// page; tests count the calls.
+/// Tells the page that something changed. In the app it wakes the event loop, which calls
+/// the page; tests count the calls.
 pub(crate) type Notify = Arc<dyn Fn() + Send + Sync>;
+
+/// The two nudges the page hears, each for what it then reads again.
+#[derive(Clone)]
+pub(crate) struct Signals {
+    /// A run changed: the page reads its runs and pipelines. Called for every part of a
+    /// reply an agent streams.
+    pub(crate) run: Notify,
+    /// The Hub changed, which is what `/api/hub`, `/api/hub/badge` or `/api/autopilot` answer:
+    /// the page reads the Hub, or only its badge while the Hub is hidden. Never called for a
+    /// run's part, or the badge would be read for each.
+    pub(crate) hub: Notify,
+}
+
+#[cfg(test)]
+impl Signals {
+    /// A page that is told nothing.
+    pub(crate) fn quiet() -> Self {
+        Self {
+            run: Arc::new(|| {}),
+            hub: Arc::new(|| {}),
+        }
+    }
+
+    /// A page told of the runs' changes through `run`, and not of the Hub's.
+    pub(crate) fn runs(run: Notify) -> Self {
+        Self {
+            run,
+            ..Self::quiet()
+        }
+    }
+}
 
 /// Maximum number of disk-read historical runs cached in memory per [`Runner`].
 const DISK_RUN_CACHE_CAP: usize = 8;
@@ -176,12 +208,21 @@ struct CachedDiskRun {
 }
 
 /// The runs of the open project, and the agent kept between them.
+///
+/// A poisoned lock of any mutex here is taken as it is, by choice. A change under these locks
+/// can set several fields (a send sets the slot's agent, run and chain), so a panic midway can
+/// leave them out of step. Treating the lock as poisoned instead would make every later
+/// request that touches the project panic too; a run shown out of step is the smaller harm.
 pub(crate) struct Runner {
     repo: Arc<Repo>,
     agents: Scanner,
     /// Team memory, which a fresh agent gets when the run asks for it ([`Memory::for_run`]).
     memory: Memory,
+    /// Tells the page a run changed.
     notify: Notify,
+    /// Tells the page the Hub changed, which shows each item's pipeline
+    /// ([`Runner::pipeline_changed`]).
+    hub_notify: Notify,
     /// Postil's home folder, `~/.postil`, under which threads' worktrees live
     /// (`thread.rs`); `None` when the home folder is unknown, which refuses every send.
     home: Option<PathBuf>,
@@ -651,7 +692,7 @@ impl Runner {
         repo: Arc<Repo>,
         agents: Scanner,
         memory: Memory,
-        notify: Notify,
+        signals: Signals,
         home: Option<PathBuf>,
         usage_file: Option<PathBuf>,
     ) -> Arc<Self> {
@@ -673,7 +714,8 @@ impl Runner {
             repo,
             agents,
             memory,
-            notify,
+            notify: signals.run,
+            hub_notify: signals.hub,
             home,
             usage_file,
             slots: Mutex::new(Slots::default()),
@@ -4332,15 +4374,6 @@ fn file_uri(path: &Path) -> String {
         }
     }
     uri
-}
-
-/// Locks a runner's or a run's state. Poisoning is ignored, by choice. A change under these
-/// locks can set several fields (`RunState::apply` and `Run::write` update the summary and
-/// the entries; a send sets the slot's agent, run and chain), so a panic midway can leave
-/// them out of step. Treating the lock as poisoned instead would make every later request
-/// that touches the project panic too; a run shown out of step is the smaller harm.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

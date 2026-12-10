@@ -2736,13 +2736,12 @@ fn a_run_started_after_the_switch_found_the_project_idle_is_kept_not_killed() {
         .unwrap_or_else(PoisonError::into_inner)
         .take()
         .unwrap();
-    site.retire_or_background_project(old, LiveRun::Refuse);
+    let to_close = site.retire(old, LiveRun::Refuse, &mut lock(&site.background_projects));
+    for retired in to_close {
+        retired.close();
+    }
     assert!(runner.busy(), "the run goes on");
-    let kept = site
-        .background_projects
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .contains_key(&fs::canonicalize(&repo.root).unwrap());
+    let kept = lock(&site.background_projects).contains_key(&fs::canonicalize(&repo.root).unwrap());
     assert!(kept, "its project is kept in the background");
     site.shutdown();
 }

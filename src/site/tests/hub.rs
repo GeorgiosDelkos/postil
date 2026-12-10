@@ -788,10 +788,7 @@ fn a_retry_of_the_queue_does_not_wait_for_a_launch_under_way() {
     );
     pause_autopilot(&site, false);
 
-    let launching = site
-        .autopilot_lock
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let launching = lock(&site.autopilot_lock);
     assert!(site.drain_pending_autopilot(), "retried on the next tick");
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["pendingCount"], 1, "{view}");
@@ -996,10 +993,7 @@ fn autopilot_runner_pool_launches_background_repo_pipeline_and_enforces_caps() {
 
     // Headless background runner for repo B must NOT eagerly initialize symbol Definitions.
     {
-        let bg = site
-            .background_projects
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let bg = lock(&site.background_projects);
         let canon_b = std::fs::canonicalize(&repo_b.root).unwrap();
         let proj_b = bg.get(&canon_b).expect("repo B pooled in background");
         assert!(
@@ -1312,11 +1306,7 @@ fn a_repository_autopilot_pooled_keeps_its_one_runner_when_it_is_opened() {
     );
     let canonical = std::fs::canonicalize(&repo_b.root).unwrap();
     assert!(
-        !site
-            .background_projects
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains_key(&canonical),
+        !lock(&site.background_projects).contains_key(&canonical),
         "the opened repository left the pool"
     );
     let open_again = site.runner_for_repo(&repo_b.root).unwrap();
@@ -1641,10 +1631,7 @@ fn closing_waits_for_no_launch_and_opens_no_project_after() {
     let repo = TempRepo::new("autopilot-close-launch");
     let other = TempRepo::new("autopilot-close-other");
     let (site, _nudges) = run_site(&repo, "echo");
-    let launching = site
-        .autopilot_lock
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let launching = lock(&site.autopilot_lock);
     let closing = Instant::now();
     site.shutdown();
     assert!(
@@ -1657,12 +1644,7 @@ fn closing_waits_for_no_launch_and_opens_no_project_after() {
     let refused = late.unwrap_err();
     assert!(matches!(refused, Error::Closing(_)), "{refused:?}");
     assert_eq!(status_of(&refused), StatusCode::CONFLICT);
-    assert!(
-        site.background_projects
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_empty()
-    );
+    assert!(lock(&site.background_projects).is_empty());
 }
 
 /// Events from a sync that ends as the window closes are let go: no CI log is fetched for them
@@ -1885,7 +1867,7 @@ fn an_event_while_the_agent_s_quota_is_past_the_limit_is_queued_saying_so() {
     );
 }
 
-/// The Hub's changes reach the page by a nudge of their own (`with_hub_notify`), not by the
+/// The Hub's changes reach the page by a nudge of their own ([`Signals::hub`]), not by the
 /// runs': a page with the Hub hidden reads its badge for each, and must not for a run's every
 /// chunk.
 #[test]
@@ -1903,8 +1885,11 @@ fn a_hub_change_nudges_the_hub_s_signal_and_not_the_runs() {
     let repo = TempRepo::new("hub-own-nudge");
     let (runs, run_changed) = counter();
     let (hubs, hub_changed) = counter();
-    let site = Site::new(Some(&repo.config()), None, None, no_agents(), run_changed)
-        .with_hub_notify(hub_changed);
+    let signals = Signals {
+        run: run_changed,
+        hub: hub_changed,
+    };
+    let site = Site::new(Some(&repo.config()), None, None, no_agents(), signals);
 
     // The site's own change: Autopilot's state, which the Hub shows.
     pause_autopilot(&site, true);

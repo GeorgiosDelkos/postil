@@ -538,7 +538,6 @@ export function runStore({ render, onChange, onLoaded, onError }) {
     answer,
     stop,
     liveRuns,
-    track: started,
     // The thread live run `id` works in, by its first run's id; undefined for a run not live.
     liveThread: (id) => liveThreads.get(id),
     // Whether a run of the thread that starts at run `root` is under way in this window.

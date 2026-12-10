@@ -16,7 +16,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 #[cfg(test)]
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
@@ -24,6 +24,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::Value;
 
 use crate::acp::{PromptUsage, UsageCost};
+use crate::sync::lock;
 use crate::usage::ledger::{
     LedgerRecord, RECORD_VERSION, RunOrigin, RunOutcome, strip_macos_private,
 };
@@ -226,10 +227,6 @@ impl Drop for ScanEnded<'_> {
         state.in_flight = false;
         state.again = false;
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn scan_home(home: &Path, cache: &mut HashMap<PathBuf, FileStamp>) -> Vec<LedgerRecord> {

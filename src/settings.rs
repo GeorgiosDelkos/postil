@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::{self, AgentChoice, BUILT_IN};
 use crate::error::{Error, Result};
-use crate::files::{save_json, version_of};
+use crate::files::{Versioned, other_version, parse_versioned, save_json};
 
 /// The format version this build reads and writes.
 const VERSION: u32 = 6;
@@ -707,22 +707,13 @@ fn revision_of(json: &str) -> String {
 
 fn parse(file: &Path, json: &str) -> std::result::Result<Settings, String> {
     let shown = file.display();
-    // `None` when the field is missing or the text does not parse: the parse below says why.
-    let version = version_of(json.as_bytes()).ok();
-    match version {
-        Some(version) if version > VERSION => {
-            return Err(format!(
-                "{shown} was written by a newer Postil (format version {version})"
-            ));
-        }
-        Some(version) if version != VERSION => {
-            return Err(format!("{shown} has an unknown format version {version}"));
-        }
-        _ => {}
-    }
-    let unreadable =
-        |error: serde_json::Error| format!("{shown} is not valid settings JSON: {error}");
-    let stored: SettingsFile<RawSettings> = serde_json::from_str(json).map_err(unreadable)?;
+    let stored: SettingsFile<RawSettings> =
+        parse_versioned(json.as_bytes(), VERSION).map_err(|error| match error {
+            Versioned::Other(version) => {
+                format!("{shown} is {}", other_version(version, VERSION))
+            }
+            Versioned::Parse(error) => format!("{shown} is not valid settings JSON: {error}"),
+        })?;
     Settings::try_from(stored.settings)
         .map_err(|problem| format!("{shown} breaks a rule: {problem}"))
 }

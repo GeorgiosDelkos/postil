@@ -65,13 +65,12 @@ fn site_on(repo: &TempRepo, dirs: &[PathBuf]) -> (Site, mpsc::Receiver<()>) {
     repo.commit();
     let path = std::env::join_paths(dirs).unwrap();
     let (sender, nudges) = mpsc::channel();
-    let notify: Notify = Arc::new(move || sender.send(()).unwrap_or_default());
     let site = Site::new(
         Some(&repo.config()),
         Some(&repo.home()),
         None,
         Scanner::new(move || path.clone()),
-        notify,
+        run_nudges(sender),
     );
     site.open(Repo::open(&repo.root).unwrap(), LiveRun::Stop)
         .unwrap();
@@ -351,7 +350,7 @@ fn a_thread_cannot_be_ended_while_its_pull_request_is_being_opened() {
     let (status, body) = ask(&site, "pr", "R1");
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(
-        body.contains("is being opened"),
+        body.contains("already under way for R1"),
         "not another window's: {body}"
     );
 

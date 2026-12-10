@@ -25,10 +25,10 @@ use std::fs::File;
 use std::path::Path;
 
 use crate::error::{Error, Result, error_chain};
-#[cfg(test)]
-use crate::run::lock;
 use crate::run::log::hold_thread_lock;
 use crate::run::{Held, Runner};
+#[cfg(test)]
+use crate::sync::lock;
 use crate::thread::{self, State, Thread, Trashed};
 
 /// The most worktrees Postil keeps for one repository: Codex's default (Cursor keeps 20). One

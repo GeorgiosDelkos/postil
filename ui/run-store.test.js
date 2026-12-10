@@ -145,7 +145,7 @@ test("a live run of another thread is followed while there is no latest run, as 
     onError: (text) => assert.fail(text),
   });
 
-  await store.track();
+  await store.started();
   assert.equal(store.byId("R1").status, "running");
   // The nudge of its next entry: the list is not stale, and still the run is read again.
   await store.sync();
@@ -219,7 +219,7 @@ test("a live run that ended after forget() is read final and reported", async (t
     onError: (text) => assert.fail(text),
   });
 
-  await store.track();
+  await store.started();
   assert.equal(store.byId("R1").status, "running");
   // The window's focus forgets what may have changed; R1 ends, and the list no longer names it.
   store.forget();

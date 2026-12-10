@@ -5,16 +5,29 @@
 //! The rules themselves, the queue and the audit trail are `crate::autopilot`; this is the
 //! part that needs the site's projects, settings and Hub.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, TryLockError};
+use std::sync::TryLockError;
 
-use super::{Site, lock};
+use super::Site;
 use crate::autopilot::{self, AutopilotOutcome, AutopilotPlan, AutopilotRecord, RuleMatch};
 use crate::error::{Error, error_chain};
+use crate::hub::HubItem;
 use crate::lane::{self, WorkKind};
-use crate::run::Runner;
 use crate::run::pipeline::StartPipelineRequest;
 use crate::settings::{Settings, TeamMemory};
+use crate::sync::lock;
+
+/// The room left for Autopilot's launches over one batch of events or queued plans: each
+/// launch takes its place in it.
+struct LaunchRoom {
+    /// The most pipelines that run at once, over every repository.
+    max: usize,
+    /// How many are active now.
+    active: usize,
+    /// The repositories with one active, which take no second.
+    active_repos: HashSet<PathBuf>,
+}
 
 impl Site {
     /// What Autopilot needs of `gh` for `events`, asked before its lock is taken, as closing
@@ -24,7 +37,7 @@ impl Site {
     fn ask_gh_before_launching(
         &self,
         events: &[crate::hub::HubEvent],
-        items: &[crate::hub::HubItem],
+        items: &[HubItem],
         ap: &crate::settings::AutopilotSettings,
     ) -> Option<String> {
         if !ap.auto_fix_my_failing_ci {
@@ -58,7 +71,7 @@ impl Site {
     pub(super) fn process_autopilot_events(
         &self,
         events: &[crate::hub::HubEvent],
-        items: &[crate::hub::HubItem],
+        items: &[HubItem],
     ) {
         if self.is_closing() {
             return;
@@ -80,8 +93,7 @@ impl Site {
         if !ap.enabled {
             return;
         }
-        let max_concurrent = usize::from(ap.max_concurrent_pipelines.clamp(1, 4));
-        let (mut total_active, mut active_repos) = self.active_pipeline_counts();
+        let mut room = self.launch_room(ap);
         let mut changed = false;
 
         for event in events {
@@ -137,14 +149,7 @@ impl Site {
                     changed = true;
                 }
                 RuleMatch::Launch(plan) => {
-                    if self.try_launch_autopilot(
-                        item,
-                        &plan,
-                        &settings,
-                        max_concurrent,
-                        &mut total_active,
-                        &mut active_repos,
-                    ) {
+                    if self.try_launch_autopilot(item, &plan, &settings, &mut room) {
                         changed = true;
                     }
                 }
@@ -152,7 +157,7 @@ impl Site {
         }
         self.wake_for_pending();
         if changed {
-            (self.hub_notify)();
+            (self.signals.hub)();
         }
     }
 
@@ -199,8 +204,7 @@ impl Site {
         if pending.is_empty() {
             return false;
         }
-        let max_concurrent = usize::from(ap.max_concurrent_pipelines.clamp(1, 4));
-        let (mut total_active, mut active_repos) = self.active_pipeline_counts();
+        let mut room = self.launch_room(ap);
         let mut changed = false;
         for entry in pending {
             // The queue holds the item as it was when deferred. Launch on what the Hub holds
@@ -251,19 +255,12 @@ impl Site {
                 self.autopilot.enqueue_pending(item, entry.plan);
                 continue;
             }
-            if self.try_launch_autopilot(
-                &item,
-                &entry.plan,
-                &settings,
-                max_concurrent,
-                &mut total_active,
-                &mut active_repos,
-            ) {
+            if self.try_launch_autopilot(&item, &entry.plan, &settings, &mut room) {
                 changed = true;
             }
         }
         if changed {
-            (self.hub_notify)();
+            (self.signals.hub)();
         }
         self.autopilot.has_pending()
     }
@@ -276,7 +273,7 @@ impl Site {
         &self,
         entry: &autopilot::PendingAutopilot,
         ap: &crate::settings::AutopilotSettings,
-    ) -> std::result::Result<crate::hub::HubItem, &'static str> {
+    ) -> std::result::Result<HubItem, &'static str> {
         let queued = &entry.item;
         if !self.hub.is_monitored(&queued.repo_path) {
             return Err("Dropped: the repository is no longer monitored");
@@ -304,7 +301,7 @@ impl Site {
 
     fn autopilot_quota_block(
         &self,
-        item: &crate::hub::HubItem,
+        item: &HubItem,
         plan: &AutopilotPlan,
         settings: &Settings,
     ) -> Option<(AutopilotOutcome, String)> {
@@ -338,35 +335,27 @@ impl Site {
         })
     }
 
-    /// The runner of `item`'s repository, or why it cannot be opened. A pipeline for `item`
-    /// already under way is not looked for here: its repository has one active, and so waits
-    /// before this ([`Self::active_pipeline_counts`]); one started since is refused by
-    /// [`Runner::start_pipeline`] ([`Error::PipelineActive`]).
-    fn autopilot_runner(
-        &self,
-        item: &crate::hub::HubItem,
-    ) -> std::result::Result<Arc<Runner>, (AutopilotOutcome, String)> {
-        self.runner_for_repo(Path::new(&item.repo_path))
-            .map_err(|err| {
-                (
-                    AutopilotOutcome::Failed,
-                    format!("Could not open repo runner: {}", error_chain(&err)),
-                )
-            })
+    /// The room for the launches of one batch, as the pipelines stand now.
+    fn launch_room(&self, ap: &crate::settings::AutopilotSettings) -> LaunchRoom {
+        let (active, active_repos) = self.active_pipeline_counts();
+        LaunchRoom {
+            max: usize::from(ap.max_concurrent_pipelines.clamp(1, 4)),
+            active,
+            active_repos,
+        }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "internal helper sharing mutable concurrency counters across an event batch"
-    )]
+    /// Launches `plan` on `item` when `room` and the quota allow, counting it in `room`, and
+    /// records what came of it; returns whether anything was recorded. A pipeline for `item`
+    /// already under way is not looked for here: its repository has one active, and so waits
+    /// for room; one started since is refused by [`crate::run::Runner::start_pipeline`]
+    /// ([`Error::PipelineActive`]).
     fn try_launch_autopilot(
         &self,
-        item: &crate::hub::HubItem,
+        item: &HubItem,
         plan: &AutopilotPlan,
         settings: &Settings,
-        max_concurrent: usize,
-        total_active: &mut usize,
-        active_repos: &mut std::collections::HashSet<PathBuf>,
+        room: &mut LaunchRoom,
     ) -> bool {
         if self.autopilot.has_launched_revision(item, plan.rule) {
             return false;
@@ -392,9 +381,10 @@ impl Site {
             self.autopilot.enqueue_pending(item.clone(), plan.clone());
             record_outcome(AutopilotOutcome::DeferredConcurrency, detail, None);
         };
-        if active_repos.contains(&repo_root) || *total_active >= max_concurrent {
+        if room.active_repos.contains(&repo_root) || room.active >= room.max {
             defer(format!(
-                "Deferred: {total_active}/{max_concurrent} active pipelines (max 1 per repo)"
+                "Deferred: {}/{} active pipelines (max 1 per repo)",
+                room.active, room.max
             ));
             return true;
         }
@@ -405,10 +395,14 @@ impl Site {
             record_outcome(outcome, detail, None);
             return true;
         }
-        let runner = match self.autopilot_runner(item) {
+        let runner = match self.runner_for_repo(Path::new(&item.repo_path)) {
             Ok(runner) => runner,
-            Err((outcome, detail)) => {
-                record_outcome(outcome, detail, None);
+            Err(err) => {
+                record_outcome(
+                    AutopilotOutcome::Failed,
+                    format!("Could not open repo runner: {}", error_chain(&err)),
+                    None,
+                );
                 return true;
             }
         };
@@ -427,8 +421,8 @@ impl Site {
         );
         match runner.start_pipeline(request, settings) {
             Ok(pipeline) => {
-                *total_active += 1;
-                active_repos.insert(repo_root);
+                room.active += 1;
+                room.active_repos.insert(repo_root);
                 record_outcome(
                     AutopilotOutcome::Launched,
                     format!(
@@ -482,7 +476,7 @@ const PROMPT_CHECKS_MAX: usize = 30;
 /// with no log excerpt; `None` when none failed. Their names are the repository's, so fenced
 /// as data. A commit status has its state in `status` and no conclusion; a name that runs over
 /// lines is put on one.
-pub(super) fn failing_checks_for_prompt(item: &crate::hub::HubItem) -> Option<String> {
+pub(super) fn failing_checks_for_prompt(item: &HubItem) -> Option<String> {
     let failing: Vec<_> = item
         .checks
         .iter()
@@ -529,7 +523,7 @@ pub(super) fn failing_checks_for_prompt(item: &crate::hub::HubItem) -> Option<St
 /// failing checks; `None` while no check fails (a job run again that passed), as an old log
 /// would send the agent after a failure that is gone.
 pub(super) fn ci_context_for(
-    item: &crate::hub::HubItem,
+    item: &HubItem,
     excerpt: Option<&str>,
     head: Option<&str>,
 ) -> Option<String> {
@@ -544,7 +538,7 @@ pub(super) fn ci_context_for(
 }
 
 pub(super) fn build_autopilot_request(
-    item: &crate::hub::HubItem,
+    item: &HubItem,
     plan: &AutopilotPlan,
     use_memory: bool,
     ci_excerpt: Option<&str>,

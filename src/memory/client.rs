@@ -16,7 +16,7 @@ use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::de::{DeserializeOwned, IgnoredAny};
@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agents;
+use crate::sync::lock;
 
 /// The tools Postil calls. A server whose `tools/list` lacks one does not match this Postil.
 pub(super) const REQUIRED_TOOLS: [&str; 5] = ["get", "history", "recall", "refresh", "remember"];
@@ -240,7 +241,7 @@ impl Server {
     }
 
     fn exited(&self) -> CallError {
-        let tail = self.stderr.lock().unwrap_or_else(PoisonError::into_inner);
+        let tail = lock(&self.stderr);
         CallError::Exited {
             stderr: String::from_utf8_lossy(&tail).trim().to_owned(),
         }
@@ -367,7 +368,7 @@ fn keep_tail(mut stderr: impl Read, tail: &Mutex<Vec<u8>>) {
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
             Err(_) => return,
         };
-        let mut tail = tail.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut tail = lock(tail);
         tail.extend_from_slice(&buffer[..read]);
         let excess = tail.len().saturating_sub(STDERR_TAIL);
         tail.drain(..excess);

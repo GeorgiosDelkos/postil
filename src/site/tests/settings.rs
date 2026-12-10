@@ -266,7 +266,7 @@ fn a_settings_file_that_cannot_be_used_is_kept_until_it_is_reset() {
         ),
         (
             "{\"version\": 7, \"settings\": {}}",
-            "written by a newer Postil (format version 7)",
+            "is version 7, and this build of Postil reads version 6",
         ),
         (
             "{\"version\": 6, \"settings\": {\"agent\": 7}}",
@@ -274,11 +274,11 @@ fn a_settings_file_that_cannot_be_used_is_kept_until_it_is_reset() {
         ),
         (
             "{\"version\": 0, \"settings\": {}}",
-            "unknown format version 0",
+            "is version 0, and this build of Postil reads version 6",
         ),
         (
             "{\"version\": 5, \"settings\": {}}",
-            "unknown format version 5",
+            "is version 5, and this build of Postil reads version 6",
         ),
         (
             "{\"version\": 6, \"settings\": {\"tabWidth\": 5}}",
