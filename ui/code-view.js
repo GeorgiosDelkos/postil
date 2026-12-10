@@ -1,12 +1,12 @@
 // The code pane: the open file as a virtual list, the selection of lines, copying, the
-// right-click menu's actions on the code, and the composer that writes a note.
+// right-click menu's actions on the code, find in file, and the composer that writes a note.
 
 import { definitionsDialog } from "./definitions-dialog.js";
 import { NO_DEFINITION, jumpHistory, nameAt } from "./definitions.js";
 import { askWarning } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
-import { $, el, isComposing, showToast } from "./dom.js";
-import { onLines } from "./note-place.js";
+import { $, el, isComposing, scrollSmoothly, showToast } from "./dom.js";
+import { lineText, onLines } from "./note-place.js";
 import { shouldReveal } from "./tree.js";
 
 // `.code-rows` has this much padding above the first and below the last line (app.css).
@@ -20,6 +20,18 @@ const COMPOSER_HEIGHT_GUESS = 138;
 // How long to wait before asking again for definitions while the index is first built, in
 // ms: the owner's choice (2026-11-26), as the settings dialog asks again during its scan.
 const DEFINITIONS_POLL_MS = 250;
+
+// Each line of a file read, as find in file compares it: its text, lowercased. Made once per
+// read of the file, not on every key typed in the find box.
+const searchable = new WeakMap();
+function searchableLines(lines) {
+  let texts = searchable.get(lines);
+  if (!texts) {
+    texts = lines.map((tokens) => lineText(tokens).toLowerCase());
+    searchable.set(lines, texts);
+  }
+  return texts;
+}
 
 // `state` is the page's state: the view keeps `file`, `wanted`, `selection` and `composer`,
 // and reads `noteByLine`, `noteMarkByLine`, `markByLine` and `mapMarkers`. `menu` is the context
@@ -172,6 +184,9 @@ export function codeView({
     }
     renderCode({ force: true });
     onActiveLine();
+    // The matches found in the lines shown before are another file's, or this one's before
+    // its lines moved: found again, and from where the find was when the file is the same.
+    if (!findBar.hidden) findInFile({ keep: keepView && previous === path });
   }
 
   function renderHeader(path) {
@@ -237,9 +252,7 @@ export function codeView({
     mapped = lines && { path: anchor.path, start: lines.start - 1, end: lines.end - 1 };
     held = lines && lines.start - 1;
     redecorateRows();
-    const top = lines ? lineTop(lines.start - 1) - codeEl.clientHeight / 3 : 0;
-    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    codeEl.scrollTo({ top, behavior: reduce ? "auto" : "smooth" });
+    scrollSmoothly(codeEl, lines ? lineTop(lines.start - 1) - codeEl.clientHeight / 3 : 0);
   }
 
   // Opens a line or file note's file, at the note's lines or at the top. A folder note has no
@@ -252,8 +265,7 @@ export function codeView({
     onActiveLine();
     // A third of the way down reads better than the very top edge.
     const top = onLines(note) ? lineTop(note.lines.start - 1) - codeEl.clientHeight / 3 : 0;
-    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    codeEl.scrollTo({ top, behavior: reduce ? "auto" : "smooth" });
+    scrollSmoothly(codeEl, top);
   }
 
   // ---- A virtual list ---------------------------------------------------------------------
@@ -745,8 +757,10 @@ export function codeView({
 
   // The text of lines `start` to `end` (0-based, inclusive) as the page shows them.
   function linesText({ start, end }) {
-    const lines = state.file.lines.slice(start, end + 1);
-    return lines.map((tokens) => tokens.map(([, text]) => text).join("")).join("\n");
+    return state.file.lines
+      .slice(start, end + 1)
+      .map((tokens) => lineText(tokens))
+      .join("\n");
   }
 
   // The code the text selection covers, without the line numbers, map chips and note chips
@@ -786,11 +800,15 @@ export function codeView({
     event.clipboardData.setData("text/plain", text);
   });
 
-  // Cmd-C with lines selected. With text selected, the browser copies and the `copy` handler
-  // fixes the text: returns false. Lines chosen in the gutter have no text selection, so the
-  // whole lines are copied here: returns true.
+  // Cmd-C with lines selected. With text selected, the browser copies, and in the code the
+  // `copy` handler fixes the text: returns false. Lines chosen in the gutter have no text
+  // selection, so the whole lines are copied here: returns true.
   function copyLines() {
     if (selectedCodeText() !== null) return false;
+    // Text selected elsewhere on the page (a run's message, the prompt) is what Cmd-C copies:
+    // the lines chosen in the gutter stay chosen while the engineer reads another pane.
+    const selection = window.getSelection();
+    if (!selection.isCollapsed && !rowsEl.contains(selection.anchorNode)) return false;
     copyText(linesText(selectedRange()));
     return true;
   }
@@ -1041,9 +1059,8 @@ export function codeView({
     jumped = returning ? null : { path: place.path, index: place.line - 1 };
     held = null;
     redecorateRows();
-    const top = returning ? place.scrollTop : lineTop(place.line - 1) - codeEl.clientHeight / 3;
-    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    codeEl.scrollTo({ top, behavior: returning || reduce ? "auto" : "smooth" });
+    if (returning) codeEl.scrollTo({ top: place.scrollTop, behavior: "auto" });
+    else scrollSmoothly(codeEl, lineTop(place.line - 1) - codeEl.clientHeight / 3);
     return "shown";
   }
 
@@ -1072,6 +1089,106 @@ export function codeView({
       stepping = false;
     }
   }
+
+  // ---- Find in file (Cmd-F) and go to line (Cmd-G) -----------------------------------------
+  //
+  // The bar above the code: what is typed is looked for in the open file's lines, case ignored,
+  // and `:` then a number goes to that line.
+
+  const findBar = $("code-find-bar");
+  const findInput = $("code-find-input");
+  const findCount = $("code-find-count");
+  // The 1-based lines that match, and which of them the pane shows.
+  let findMatches = [];
+  let findIndex = 0;
+
+  // Finds what the box holds in the open file. `keep`: the file was read again (a refresh),
+  // and the engineer is still where they were: the find goes on from the match at or after the
+  // line last shown, not from the first.
+  function findInFile({ keep = false } = {}) {
+    const raw = findInput.value;
+    const was = keep ? findMatches[findIndex] : undefined;
+    findMatches = [];
+    findIndex = 0;
+    if (!state.file || !raw) {
+      findCount.textContent = "";
+      return;
+    }
+    if (raw.startsWith(":")) {
+      const line = Number(raw.slice(1).trim());
+      const max = lineCount();
+      if (Number.isInteger(line) && line >= 1 && line <= max) {
+        findMatches = [line];
+        findCount.textContent = `Line ${line}/${max}`;
+      } else {
+        findCount.textContent = `1–${max}`;
+      }
+      return;
+    }
+    const needle = raw.toLowerCase();
+    const lines = searchableLines(state.file.lines);
+    for (let index = 0; index < lines.length; index += 1) {
+      if (lines[index].includes(needle)) findMatches.push(index + 1);
+    }
+    if (was !== undefined && findMatches.length > 0) {
+      const at = findMatches.findIndex((line) => line >= was);
+      findIndex = at === -1 ? findMatches.length - 1 : at;
+    }
+    findCount.textContent = findMatches.length
+      ? `${findIndex + 1} / ${findMatches.length}`
+      : "0 matches";
+  }
+
+  // Shows the match `delta` after the one shown (0 for that one), wrapping round.
+  function stepFind(delta) {
+    if (!state.file || findMatches.length === 0) return;
+    findIndex = (findIndex + delta + findMatches.length) % findMatches.length;
+    if (!findInput.value.startsWith(":")) {
+      findCount.textContent = `${findIndex + 1} / ${findMatches.length}`;
+    }
+    showLine(findMatches[findIndex]);
+  }
+
+  // Opens the bar, with `initial` in its box when given: ":" for Cmd-G, the caret after it.
+  function openFind(initial = "") {
+    findBar.hidden = false;
+    if (initial !== "") findInput.value = initial;
+    findInFile();
+    findInput.focus();
+    if (initial === ":") findInput.setSelectionRange(1, 1);
+    else findInput.select();
+  }
+
+  // Closes the bar, and returns whether it was open.
+  function closeFind() {
+    if (findBar.hidden) return false;
+    findBar.hidden = true;
+    codeEl.focus();
+    return true;
+  }
+
+  findInput.addEventListener("input", () => {
+    findInFile();
+    if (findMatches.length > 0 && !findInput.value.startsWith(":")) stepFind(0);
+  });
+  findInput.addEventListener("keydown", (event) => {
+    if (isComposing(event)) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeFind();
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      if (!findInput.value.startsWith(":")) stepFind(event.shiftKey ? -1 : 1);
+      else if (findMatches.length > 0) {
+        stepFind(0);
+        closeFind();
+      }
+    }
+  });
+  $("code-find-prev").addEventListener("click", () => stepFind(-1));
+  $("code-find-next").addEventListener("click", () => stepFind(1));
+  $("code-find-close").addEventListener("click", closeFind);
 
   // ---- Composer ---------------------------------------------------------------------------
 
@@ -1314,7 +1431,8 @@ export function codeView({
     bringFile,
     showNote,
     showAnchor,
-    showLine,
+    openFind,
+    closeFind,
     lineCount,
     activeLine,
     render: renderCode,

@@ -356,7 +356,7 @@ export function firstFound(node) {
 
 // The longest question a flow takes, in characters (src/analysis/prompt.rs, `MAX_QUESTION`),
 // and the most files not on the map an update sends (`MAX_NEW_FILES` there).
-export const MAX_FLOW_QUESTION = 300;
+const MAX_FLOW_QUESTION = 300;
 export const MAX_UPDATE_FILES = 200;
 
 // Why `text` is no flow's question, in words, or null when it is one: 1 to 300 characters once
@@ -419,7 +419,7 @@ export function searchNodes(diagram, query) {
 }
 
 // The id of the diagram node `nodeId` (`D2.3`) is in (`D2`).
-export const diagramOf = (nodeId) => nodeId.slice(0, nodeId.indexOf("."));
+const diagramOf = (nodeId) => nodeId.slice(0, nodeId.indexOf("."));
 
 // The diagrams from the top level down to `diagram`, through each one's parent node, as
 // `[{ id, title }]`. A parent missing from `analysis` ends the walk; the file's check rules out

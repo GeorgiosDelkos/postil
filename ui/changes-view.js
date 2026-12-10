@@ -11,7 +11,7 @@
 // then the hunks no step names. Each hunk shows its rating, `mechanical` hunks start folded,
 // and a review's findings show beside their lines. Files order is the diff's own.
 
-import { el, isComposing } from "./dom.js";
+import { el, isComposing, scrollSmoothly } from "./dom.js";
 import { findingMemories, findingMemoryLink } from "./memory-tab.js";
 import {
   findingsByLine,
@@ -187,14 +187,12 @@ export function changesView({
     }
     requestAnimationFrame(() => {
       if (!scrollTarget.isConnected) return;
-      const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-      const padding = paddingTop();
       const top =
         scrollTarget.getBoundingClientRect().top -
         viewEl.getBoundingClientRect().top +
         viewEl.scrollTop -
-        padding;
-      viewEl.scrollTo({ top, behavior: reduce ? "auto" : "smooth" });
+        paddingTop();
+      scrollSmoothly(viewEl, top);
     });
   }
 
@@ -585,10 +583,8 @@ export function changesView({
       aim(part, file, null);
       return part;
     }
+    if (viewedFiles.has(file.path)) return part;
     const rows = el("div", "changes-rows");
-    if (viewedFiles.has(file.path)) {
-      return part;
-    }
     let used = 0;
     const total = file.hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0);
     for (const hunk of file.hunks) {
@@ -793,15 +789,8 @@ export function changesView({
   function splitCell(file, line, side, range) {
     if (!line) return el("div", "changes-split-cell empty");
     const cell = el("div", `changes-split-cell ${line.kind}`);
-    if (side === "new" && line.new !== null) {
-      const btn = el("button", "changes-number new", String(line.new));
-      btn.type = "button";
-      btn.title = `Write a note on ${file.path}:${line.new}`;
-      btn.dataset.path = file.path;
-      btn.dataset.line = String(line.new);
-      btn.dataset.snippet = line.text;
-      cell.append(btn);
-    } else {
+    if (side === "new" && line.new !== null) cell.append(noteNumber(file, line));
+    else {
       const n = side === "old" ? line.old : line.new;
       cell.append(el("span", "changes-number", n === null ? "" : String(n)));
     }
@@ -846,17 +835,21 @@ export function changesView({
     const sign = { add: "+", del: "-", context: " " }[line.kind];
     row.append(el("span", "changes-number", line.old === null ? "" : String(line.old)));
     // Only a line that is in the file now can carry a new note.
-    if (line.new !== null) {
-      const button = el("button", "changes-number new", String(line.new));
-      button.type = "button";
-      button.title = `Write a note on ${file.path}:${line.new}`;
-      button.dataset.path = file.path;
-      button.dataset.line = String(line.new);
-      button.dataset.snippet = line.text;
-      row.append(button);
-    } else row.append(el("span", "changes-number", ""));
+    row.append(line.new !== null ? noteNumber(file, line) : el("span", "changes-number", ""));
     row.append(el("span", "changes-sign", sign), renderDiffText(line.text, range));
     return row;
+  }
+
+  // The new side's number of `line`, a button that writes a note on it (the view's one click
+  // listener, below, reads where from the button).
+  function noteNumber(file, line) {
+    const button = el("button", "changes-number new", String(line.new));
+    button.type = "button";
+    button.title = `Write a note on ${file.path}:${line.new}`;
+    button.dataset.path = file.path;
+    button.dataset.line = String(line.new);
+    button.dataset.snippet = line.text;
+    return button;
   }
 
   // Puts `node` in the place of `old`, a part drawn again whole. A step replaced loses its
@@ -887,19 +880,6 @@ export function changesView({
     if (viewPaddingTop === null)
       viewPaddingTop = parseFloat(getComputedStyle(viewEl).paddingTop) || 0;
     return viewPaddingTop;
-  }
-
-  // Moves to the next (`by` 1) or previous (-1) step. Nothing at either end.
-  function move(by) {
-    const all = steps();
-    const next = current + by;
-    if (next < 0 || next >= all.length) return;
-    // Read layout before mutating `aria-current` so the browser does not force a reflow.
-    const top = all[next].offsetTop - paddingTop();
-    current = next;
-    markCurrent();
-    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    viewEl.scrollTo({ top, behavior: reduce ? "auto" : "smooth" });
   }
 
   // Closes the view. Not while a note is being written in it: it says so and returns false.
@@ -1063,14 +1043,19 @@ export function changesView({
     }
   });
 
-  // Moves to the next (`by` 1) or previous (-1) step, or hunk when in Files order.
+  // Moves to the next (`by` 1) or previous (-1) step, or hunk when in Files order. Returns
+  // whether it moved: nothing at either end.
   function step(by) {
     if (!shown || !read) return false;
     if (order === "walkthrough") {
       const all = steps();
       const next = current + by;
       if (next < 0 || next >= all.length) return false;
-      move(by);
+      // Read layout before mutating `aria-current` so the browser does not force a reflow.
+      const top = all[next].offsetTop - paddingTop();
+      current = next;
+      markCurrent();
+      scrollSmoothly(viewEl, top);
       return true;
     }
     const blocks = [...viewEl.querySelectorAll(".changes-hunk-block")];
@@ -1078,12 +1063,7 @@ export function changesView({
     const next = Math.max(0, Math.min(blocks.length - 1, current + by));
     if (next === current && by !== 0) return false;
     current = next;
-    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const padding = paddingTop();
-    viewEl.scrollTo({
-      top: blocks[next].offsetTop - padding,
-      behavior: reduce ? "auto" : "smooth",
-    });
+    scrollSmoothly(viewEl, blocks[next].offsetTop - paddingTop());
     return true;
   }
 
