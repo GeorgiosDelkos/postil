@@ -346,23 +346,26 @@ async function loadSprite(file) {
   document.body.prepend(root);
 }
 
-// Puts `text` on the clipboard. The Clipboard API needs a secure context, which a custom URL
-// scheme may not count as; the older copy command works from any page with a selection, so
-// it is the fallback.
+// Puts `text` on the clipboard, and says how: "clipboard", "command", or null when it could
+// not. The Clipboard API needs a secure context, which a custom URL scheme may not count as;
+// the older copy command works from any page with a selection, so it is the fallback
+// ("command"). Its selection takes the focus, and it is made inside the open modal dialog
+// when there is one: outside it the page is inert, and nothing there can be selected.
 export async function copyText(text) {
   try {
     await navigator.clipboard.writeText(text);
-    return;
+    return "clipboard";
   } catch {
     // Fall through to the copy command below.
   }
   const area = el("textarea");
   area.value = text;
   area.className = "copy-buffer";
-  document.body.append(area);
+  (document.querySelector("dialog:modal") ?? document.body).append(area);
   area.select();
-  document.execCommand("copy");
+  const copied = document.execCommand("copy");
   area.remove();
+  return copied ? "command" : null;
 }
 
 // A short message at the bottom of the window, for failures with no better place to show.

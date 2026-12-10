@@ -828,10 +828,9 @@ export function codeView({
     return true;
   }
 
-  // Copies `text` and gives the code its focus back, which the fallback's selection takes.
+  // Copies `text` and gives the code its focus back when the fallback's selection took it.
   async function copyText(text) {
-    await copyToClipboard(text);
-    codeEl.focus();
+    if ((await copyToClipboard(text)) === "command") codeEl.focus();
   }
 
   // ---- Context menu -----------------------------------------------------------------------

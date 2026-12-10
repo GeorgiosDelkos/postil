@@ -20,7 +20,10 @@ const FENCE = /^\s*(`{3,}|~{3,})\s*([^\s`]*)([^\n]*)$/;
 const RULE = /^\s*([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const HEADING = /^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/;
 const QUOTE = /^\s*>[ \t]?(.*)$/;
-const ITEM = /^(\s*)([-*+]|(\d{1,9})[.)])(\s+)(\S.*)$/;
+// An item's marker, then its text. The text may be yet to come (`- `, `2.`), as it is for a
+// moment in every list that streams; a number alone on its line is an item only when it is
+// short, so a sentence that ends `in\n2024.` stays one.
+const ITEM = /^(\s*)([-*+]|(\d{1,9})[.)])(?:(\s+)(\S.*))?\s*$/;
 const DETAILS_OPEN = /^\s*<details(\s+open)?>\s*$/i;
 const DETAILS_CLOSE = /^\s*<\/details>\s*$/i;
 const ALERT = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i;
@@ -69,15 +72,16 @@ function outdent(line, columns) {
 function itemOf(line) {
   const match = line.match(ITEM);
   if (!match || RULE.test(line)) return null;
+  if (match[5] === undefined && match[3]?.length > 3) return null;
   const indent = indentOf(match[1]);
   // More than four spaces after the marker are the text's own (an indented block): one counts.
-  const gap = match[4].length > 4 ? 1 : match[4].length;
+  const gap = match[4] === undefined || match[4].length > 4 ? 1 : match[4].length;
   return {
     indent,
     content: indent + match[2].length + gap,
     ordered: match[3] !== undefined,
     number: match[3] === undefined ? null : Number(match[3]),
-    text: match[5],
+    text: match[5] ?? "",
   };
 }
 
@@ -218,8 +222,25 @@ function blocksOf(lines, depth) {
       index = parsed.next - 1;
       continue;
     }
-    if (line.trim() === "") flush();
-    else paragraph.push(line.trim());
+    if (line.trim() === "") {
+      flush();
+    } else if (paragraph.length === 0 && indentOf(line) >= 4) {
+      // Lines indented by four with no paragraph above them: code, with its own indentation
+      // kept, to the first line that is not. Blank lines inside it are part of it.
+      const code = [];
+      let end = index;
+      for (let at = index; at < lines.length; at += 1) {
+        if (lines[at].trim() === "") code.push("");
+        else if (indentOf(lines[at]) >= 4) {
+          code.push(outdent(lines[at], 4));
+          end = at;
+        } else break;
+      }
+      blocks.push({ type: "code", lang: "", text: code.slice(0, end - index + 1).join("\n") });
+      index = end;
+    } else {
+      paragraph.push(line.trim());
+    }
   }
   flush();
   return blocks;
@@ -239,12 +260,15 @@ function listBlock(lines, start, first, depth) {
     if (!item || item.ordered !== first.ordered) break;
     const own = [item.text];
     let fence = fenceOpen(item.text);
+    // Whether the item's last line is a paragraph's, which an unindented line may carry on.
+    let prose = item.text !== "" && !fence && !startsBlock(item.text);
     index += 1;
     while (index < lines.length) {
       const line = lines[index];
       if (fence) {
         own.push(outdent(line, item.content));
         if (fence.close.test(line)) fence = null;
+        prose = false;
         index += 1;
         continue;
       }
@@ -259,7 +283,8 @@ function listBlock(lines, start, first, depth) {
         const inner = outdent(line, item.content);
         own.push(inner);
         fence = fenceOpen(inner);
-      } else if (itemOf(line) || startsBlock(line)) {
+        prose = !fence && !startsBlock(inner);
+      } else if (!prose || itemOf(line) || startsBlock(line)) {
         break;
       } else {
         own.push(line.trim());
@@ -581,13 +606,18 @@ const isWeb = (href) => /^https:\/\//i.test(href);
 
 // A bare address without the punctuation that ends the sentence it stands in.
 function trimUrl(url) {
+  // How many more `)` than `(` it holds: those at its end close something around it.
+  let unopened = 0;
+  for (const ch of url) {
+    if (ch === "(") unopened -= 1;
+    else if (ch === ")") unopened += 1;
+  }
   let end = url.length;
   for (;;) {
     const last = url[end - 1];
     if (/[.,;:!?'"*_~]/.test(last)) end -= 1;
-    else if (last === ")") {
-      const kept = url.slice(0, end);
-      if (kept.split("(").length >= kept.split(")").length) break;
+    else if (last === ")" && unopened > 0) {
+      unopened -= 1;
       end -= 1;
     } else break;
   }

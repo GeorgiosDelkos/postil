@@ -29,12 +29,16 @@ const drawnBlocks = new WeakMap();
 // finished Mermaid diagram is not laid out again on every frame and keeps its Diagram or
 // Source choice, and a code block keeps its colors. A text that kept its frozen prefix (an
 // append-only reply) is parsed only from there on.
-export function fillMarkdown(view, text) {
+// `files: false` is for text of another repository than the open one (an issue in the Hub):
+// a path it names is not made a button, which would open this repository's file of that name.
+export function fillMarkdown(view, text, { files = true } = {}) {
   const trimmed = text.trim();
   const prev = drawnBlocks.get(view);
-  // Nodes someone else moved or removed since: start over.
+  // Nodes someone else moved or removed since, or files named that are no longer the
+  // repository's: start over.
   const whole =
     prev !== undefined &&
+    prev.linked === (files ? fileLinksVersion : null) &&
     prev.drawn.every((block) => block.nodes.every((node) => node.parentNode === view));
   if (whole && prev.text === trimmed) return;
 
@@ -66,14 +70,20 @@ export function fillMarkdown(view, text) {
   for (let index = same; index < blocks.length; index += 1) {
     const start = view.childNodes.length;
     const built = new Map();
-    appendBlocks(view, [blocks[index]], { spare, built });
+    appendBlocks(view, [blocks[index]], { spare, built, files });
     const nodes = [];
     for (let at = start; at < view.childNodes.length; at += 1) nodes.push(view.childNodes[at]);
     drawn.push({ key: keys[index], nodes, built });
   }
 
   // The frozen prefix grows by what settled in `rest`, when its blocks are the first drawn.
-  const next = { text: trimmed, drawn, frozenLen: from, frozen };
+  const next = {
+    text: trimmed,
+    drawn,
+    frozenLen: from,
+    frozen,
+    linked: files ? fileLinksVersion : null,
+  };
   const boundary = stableMarkdownBoundary(rest);
   if (boundary > 0) {
     const settled = markdownBlocks(rest.slice(0, boundary).trim());
@@ -112,7 +122,7 @@ export function fillInlineMarkdown(node, text) {
   node.replaceChildren();
   const classes = node.className.split(" ").filter(Boolean);
   if (!classes.includes("md-inline")) node.className = [...classes, "md-inline"].join(" ");
-  appendInline(node, inline(text));
+  appendInline(node, inline(text), true);
   return node;
 }
 
@@ -139,9 +149,18 @@ export function markdownStream(view, shown, read) {
 // `resolve(path)` gives the repository's path for one an agent wrote, or null, and
 // `open(path, line)` shows it in the code pane. Null in a page with no project, and in tests.
 let fileLinks = null;
+// Counts the changes of what `resolve` answers: a view drawn before the last one is drawn
+// whole again when it is next filled, so its buttons are for the files there are now.
+let fileLinksVersion = 0;
 
 export function setFileLinks(links) {
   fileLinks = links;
+  fileLinksVersion += 1;
+}
+
+// Says that the repository's files changed, or that another repository is open.
+export function fileLinksChanged() {
+  fileLinksVersion += 1;
 }
 
 // The file of the repository `written` names, as `{ path, line }`, or null.
@@ -268,11 +287,24 @@ function colorCode(pre, language, text) {
   }, COLOR_AFTER_MS);
 }
 
-// The class of a line of a `diff` block: added, removed, a hunk's head, or none.
-function diffClass(line) {
-  if (/^\+(?!\+\+ )/.test(line)) return "md-diff-add";
-  if (/^-(?!-- )/.test(line)) return "md-diff-del";
-  return line.startsWith("@@") ? "md-diff-hunk" : "";
+// The lines of a `diff` block as tokens, each with its class: added, removed, a hunk's head,
+// or none. `--- a/file` and `+++ b/file` name the files only before the first hunk: inside
+// one, `--- old` is the removed line `-- old` (a comment in SQL or Lua).
+function diffLines(text) {
+  let inHunk = false;
+  return text.split("\n").map((line) => {
+    let kind = "";
+    if (line.startsWith("@@")) {
+      inHunk = true;
+      kind = "md-diff-hunk";
+    } else if (line.startsWith("diff ")) {
+      inHunk = false;
+    } else if (inHunk || !/^(?:--- |\+\+\+ )/.test(line)) {
+      if (line.startsWith("+")) kind = "md-diff-add";
+      else if (line.startsWith("-")) kind = "md-diff-del";
+    }
+    return [[kind, line]];
+  });
 }
 
 // How long a code block's Copy button says it copied, in ms.
@@ -288,10 +320,7 @@ function codeBlock(block) {
   const pre = el("pre", "run-code");
   const language = block.lang.toLowerCase();
   if (language === "diff" || language === "patch") {
-    paintLines(
-      pre,
-      block.text.split("\n").map((line) => [[diffClass(line), line]]),
-    );
+    paintLines(pre, diffLines(block.text));
   } else {
     pre.textContent = block.text;
     if (!PLAIN.has(language)) colorCode(pre, language, block.text);
@@ -302,8 +331,7 @@ function codeBlock(block) {
   copy.type = "button";
   copy.setAttribute("aria-label", "Copy code");
   copy.addEventListener("click", async () => {
-    await copyText(block.text);
-    copy.textContent = "Copied";
+    copy.textContent = (await copyText(block.text)) ? "Copied" : "Not copied";
     setTimeout(() => {
       copy.textContent = "Copy";
     }, COPIED_FOR_MS);
@@ -340,11 +368,11 @@ function codeNode(block, reuse) {
 
 // ---- Blocks and inline parts ---------------------------------------------------------------
 
-function tableBlock(block) {
+function tableBlock(block, files) {
   const wrap = el("div", "md-table-wrap");
   const table = el("table", "md-table");
   const cell = (tag, parts, col) => {
-    const node = appendInline(el(tag), parts);
+    const node = appendInline(el(tag), parts, files);
     if (block.align[col]) node.style.textAlign = block.align[col];
     return node;
   };
@@ -383,7 +411,7 @@ function listBlock(block, reuse) {
     }
     const [first, ...others] = item.blocks;
     if (!block.loose && first?.type === "paragraph") {
-      appendInline(body, first.inline);
+      appendInline(body, first.inline, reuse.files);
       appendBlocks(body, others, reuse);
     } else {
       appendBlocks(body, item.blocks, reuse);
@@ -398,7 +426,7 @@ function appendBlocks(view, blocks, reuse) {
     if (block.type === "code") {
       view.append(codeNode(block, reuse));
     } else if (block.type === "table") {
-      view.append(tableBlock(block));
+      view.append(tableBlock(block, reuse.files));
     } else if (block.type === "hr") {
       view.append(el("hr", "md-hr"));
     } else if (block.type === "quote") {
@@ -412,7 +440,7 @@ function appendBlocks(view, blocks, reuse) {
     } else if (block.type === "details") {
       const details = el("details", "md-details");
       if (block.open) details.open = true;
-      const summary = appendInline(el("summary", "md-details-summary"), block.summary);
+      const summary = appendInline(el("summary", "md-details-summary"), block.summary, reuse.files);
       const body = el("div", "md-details-body");
       appendBlocks(body, block.blocks, reuse);
       details.append(summary, body);
@@ -422,15 +450,18 @@ function appendBlocks(view, blocks, reuse) {
     } else if (block.type === "heading") {
       // A reply's title is a section of the view it is shown in, so it starts at h2.
       const tag = `h${Math.min(block.level + 1, 5)}`;
-      view.append(appendInline(el(tag), block.inline));
+      view.append(appendInline(el(tag), block.inline, reuse.files));
     } else {
-      view.append(appendInline(el("p"), block.inline));
+      view.append(appendInline(el("p"), block.inline, reuse.files));
     }
   }
 }
 
-// Appends `parts` (ui/markdown.js, `inline`) to `node`, and returns it.
-function appendInline(node, parts) {
+// Appends `parts` (ui/markdown.js, `inline`) to `node`, and returns it. With `files`, a path
+// that names a file of the repository is a button that opens it; without, it is text: in
+// another repository's text, and inside a link's label, where the link is what a click
+// follows.
+function appendInline(node, parts, files) {
   for (const part of parts) {
     if (part.type === "text") {
       node.append(part.text);
@@ -439,7 +470,7 @@ function appendInline(node, parts) {
     } else if (part.type === "code") {
       const code = el("code", "", part.text);
       // A name alone (`main`, `test`) is a word of the text far more often than a file.
-      const file = /[./]/.test(part.text) ? fileNamed(part.text) : null;
+      const file = files && /[./]/.test(part.text) ? fileNamed(part.text) : null;
       if (file) {
         const button = fileButton(file);
         button.append(code);
@@ -448,7 +479,7 @@ function appendInline(node, parts) {
         node.append(code);
       }
     } else if (part.type === "link") {
-      const a = appendInline(el("a", "md-link"), part.parts);
+      const a = appendInline(el("a", "md-link"), part.parts, false);
       a.href = part.href;
       a.rel = "noopener noreferrer";
       a.title = part.href;
@@ -456,17 +487,17 @@ function appendInline(node, parts) {
     } else if (part.type === "ref") {
       // An address the window does not open (`http://`, `javascript:`, a path that is no
       // file here): its label. A file of the repository opens in the code pane.
-      const file = fileNamed(part.href);
+      const file = files ? fileNamed(part.href) : null;
       if (file) {
-        node.append(appendInline(fileButton(file), part.parts));
+        node.append(appendInline(fileButton(file), part.parts, false));
       } else {
-        const ref = appendInline(el("span", "md-ref"), part.parts);
+        const ref = appendInline(el("span", "md-ref"), part.parts, false);
         if (part.href) ref.title = part.href;
         node.append(ref);
       }
     } else {
       // `strong`, `em` and `del` are the names of their elements.
-      node.append(appendInline(el(part.type), part.parts));
+      node.append(appendInline(el(part.type), part.parts, files));
     }
   }
   return node;

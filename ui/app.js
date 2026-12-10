@@ -12,7 +12,7 @@ import { codeView } from "./code-view.js";
 import { contextMenu } from "./context-menu.js";
 import { diagramView } from "./diagram-view.js";
 import { fileMarks } from "./diagram.js";
-import { setFileLinks } from "./markdown-view.js";
+import { fileLinksChanged, setFileLinks } from "./markdown-view.js";
 import {
   getDictationContext,
   isBoxDictating,
@@ -1867,7 +1867,10 @@ function showRepo(repo) {
   state.repo = repo;
   const filesChanged = !sameStrings(prevFiles, repo.files);
   if (filesChanged) state.tree = buildTree(repo.files);
-  if (filesChanged || prevRoot !== repo.root) fileNamed = fileIndex(repo.files, repo.root);
+  if (filesChanged || prevRoot !== repo.root) {
+    fileNamed = fileIndex(repo.files, repo.root);
+    fileLinksChanged();
+  }
   $("repo-name").textContent = repo.name;
   $("repo-name").title = `${repo.root}\nSwitch project (⇧⌘O)`;
   $("repo-branch").textContent = repo.branch || "detached HEAD";

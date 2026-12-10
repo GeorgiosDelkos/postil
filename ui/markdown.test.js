@@ -517,3 +517,86 @@ test("a code block is colored once it has settled, and at once the next time", a
     globalThis.document = previous.document;
   }
 });
+
+test("review of PR #143: indented code, empty items, what follows an item's code", () => {
+  // Four spaces with no paragraph above: code, its own indentation kept.
+  assert.deepEqual(
+    markdownBlocks("Example:\n\n    def f():\n        return 1\n\n    f()\n\nDone"),
+    [
+      paragraph(text("Example:")),
+      { type: "code", lang: "", text: "def f():\n    return 1\n\nf()" },
+      paragraph(text("Done")),
+    ],
+  );
+  assert.deepEqual(markdownBlocks("a line\n    carried on"), [
+    paragraph(text("a line\ncarried on")),
+  ]);
+  assert.deepEqual(types(markdownBlocks("    - an item, indented")), ["list"]);
+
+  // A marker whose text is yet to come is an item, not a line of the one above.
+  const streaming = markdownBlocks("1. one\n2.")[0];
+  assert.equal(streaming.items.length, 2);
+  assert.deepEqual(streaming.items[1].blocks, []);
+  assert.equal(markdownBlocks("- a\n- \n- b")[0].items.length, 3);
+  assert.deepEqual(types(markdownBlocks("It was in\n2024.")), ["paragraph"]);
+  assert.deepEqual(markdownBlocks("- released in\n2024.")[0].items[0].blocks, [
+    paragraph(text("released in\n2024.")),
+  ]);
+
+  // A line after an item's code block is not the item's: the list ends there.
+  const blocks = markdownBlocks("1. Run it:\n   ```sh\n   cargo test\n   ```\nThen read.");
+  assert.deepEqual(types(blocks), ["list", "paragraph"]);
+  assert.equal(blocks[0].loose, false);
+});
+
+test("review of PR #143: an address before many brackets is read in no time", () => {
+  const before = performance.now();
+  const parts = inline(`https://a.io/x_(y)${")".repeat(50000)}`);
+  assert.equal(parts[0].href, "https://a.io/x_(y)");
+  assert.ok(performance.now() - before < 1000);
+});
+
+test("review of PR #143: a link's label holds no button, and other repositories no files", () =>
+  withDocument(() => {
+    setFileLinks({ resolve: fileIndex(["src/math.rs"]), open() {} });
+    try {
+      const view = new FakeNode("div");
+      const text =
+        "[`src/math.rs:12`](src/math.rs#L12) and [`src/math.rs`](https://a.io) and `src/math.rs`";
+      fillMarkdown(view, text);
+      assert.equal(
+        outline(view.childNodes[0]),
+        "p(button.md-file(code(src/math.rs:12)) and a.md-link(code(src/math.rs)) and " +
+          "button.md-file(code(src/math.rs)))",
+      );
+      const hub = new FakeNode("div");
+      fillMarkdown(hub, text, { files: false });
+      assert.equal(
+        outline(hub.childNodes[0]),
+        "p(span.md-ref(code(src/math.rs:12)) and a.md-link(code(src/math.rs)) and code(src/math.rs))",
+      );
+      // The repository's files changed: the same text is drawn again, for the files there are.
+      setFileLinks({ resolve: () => null, open() {} });
+      fillMarkdown(view, text);
+      assert.equal(
+        outline(view.childNodes[0]),
+        "p(span.md-ref(code(src/math.rs:12)) and a.md-link(code(src/math.rs)) and code(src/math.rs))",
+      );
+    } finally {
+      setFileLinks(null);
+    }
+  }));
+
+test("review of PR #143: in a diff, a removed line that starts with dashes is a removed line", () =>
+  withDocument(() => {
+    const view = new FakeNode("div");
+    fillMarkdown(
+      view,
+      "```diff\n--- a/q.sql\n+++ b/q.sql\n@@ -1 +1 @@\n--- old index\n+++ new\n same\n```",
+    );
+    assert.equal(
+      outline(view.childNodes[0].childNodes[1]),
+      "pre.run-code(--- a/q.sql\n+++ b/q.sql\nspan.md-diff-hunk(@@ -1 +1 @@)\n" +
+        "span.md-diff-del(--- old index)\nspan.md-diff-add(+++ new)\n same)",
+    );
+  }));
