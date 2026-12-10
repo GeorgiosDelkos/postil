@@ -14,11 +14,11 @@ use serde_json::Value;
 
 use super::{
     CreditInfo, PROBE_TIMEOUT, QuotaReport, QuotaStatus, QuotaWindow, RATE_LIMIT_CACHE_TTL,
-    RATE_LIMIT_MAX_BACKOFF, clamp_percent, curl_json, curl_quote, parse_rfc3339_secs, run_timed,
+    RATE_LIMIT_MAX_BACKOFF, clamp_percent, curl_json, curl_quote, run_timed,
     run_timed_keeping_stderr, title_case,
 };
 use crate::sync::lock;
-use crate::usage::now_secs;
+use crate::usage::{now_secs, parse_rfc3339_secs};
 
 /// Claude Code's public OAuth 2.0 client id and token refresh endpoint.
 const CLAUDE_OAUTH_CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
@@ -899,15 +899,7 @@ fn parse_claude_quota(body: &str, plan: Option<String>) -> QuotaReport {
     if windows.is_empty() && credits.is_none() {
         return QuotaReport::unavailable("Claude reported no active quota windows");
     }
-    QuotaReport {
-        status: QuotaStatus::Ok,
-        plan,
-        windows,
-        credits,
-        message: None,
-        fetched_at: Some(now_secs()),
-        retry_after: None,
-    }
+    QuotaReport::ok(plan, windows, credits)
 }
 
 /// `security`'s exit status when the Keychain has no such item (`errSecItemNotFound`).

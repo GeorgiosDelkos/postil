@@ -28,7 +28,8 @@ use crate::sync::lock;
 use crate::usage::ledger::{
     LedgerRecord, RECORD_VERSION, RunOrigin, RunOutcome, strip_macos_private,
 };
-use crate::usage::quota::{QuotaFetch, parse_rfc3339_secs};
+use crate::usage::parse_rfc3339_secs;
+use crate::usage::quota::QuotaFetch;
 
 /// How long a finished session scan stays fresh before the next open re-scans directory mtimes.
 /// Aligned with `quota::CACHE_TTL` so `GET /api/usage` does not enter polling mode just for a
@@ -229,6 +230,16 @@ impl Drop for ScanEnded<'_> {
     }
 }
 
+/// Scans one agent's sessions directory: the directory, `~/.postil`, the last scan's stamps,
+/// this scan's, and the records found.
+type ScanDir = fn(
+    &Path,
+    &Path,
+    &HashMap<PathBuf, FileStamp>,
+    &mut HashMap<PathBuf, FileStamp>,
+    &mut Vec<LedgerRecord>,
+);
+
 fn scan_home(home: &Path, cache: &mut HashMap<PathBuf, FileStamp>) -> Vec<LedgerRecord> {
     let postil_dir = PathBuf::from(normalize_cwd(&home.join(".postil").to_string_lossy()));
     let prev: &HashMap<PathBuf, FileStamp> = cache;
@@ -237,34 +248,23 @@ fn scan_home(home: &Path, cache: &mut HashMap<PathBuf, FileStamp>) -> Vec<Ledger
     let grok_dir = home.join(".grok/sessions");
     let agy_dir = home.join(".gemini/antigravity-cli/brain");
 
+    // One agent's sessions under `dir`: the stamps of the files read, and their records.
+    let run = |scan: ScanDir, dir: &Path| {
+        let mut next = HashMap::new();
+        let mut out = Vec::new();
+        scan(dir, &postil_dir, prev, &mut next, &mut out);
+        (next, out)
+    };
     let (claude, codex, grok, agy) = std::thread::scope(|scope| {
-        let postil = &postil_dir;
-        let h_claude = scope.spawn(move || {
-            let mut next = HashMap::new();
-            let mut out = Vec::new();
-            scan_claude_projects(&claude_dir, postil, prev, &mut next, &mut out);
-            (next, out)
-        });
-        let h_codex = scope.spawn(move || {
-            let mut next = HashMap::new();
-            let mut out = Vec::new();
-            scan_codex_dir(&codex_dir, postil, prev, &mut next, &mut out);
-            (next, out)
-        });
-        let h_grok = scope.spawn(move || {
-            let mut next = HashMap::new();
-            let mut out = Vec::new();
-            scan_grok_projects(&grok_dir, postil, prev, &mut next, &mut out);
-            (next, out)
-        });
-        let mut agy_next = HashMap::new();
-        let mut agy_out = Vec::new();
-        scan_antigravity_brain(&agy_dir, postil, prev, &mut agy_next, &mut agy_out);
+        let h_claude = scope.spawn(|| run(scan_claude_projects, &claude_dir));
+        let h_codex = scope.spawn(|| run(scan_codex_dir, &codex_dir));
+        let h_grok = scope.spawn(|| run(scan_grok_projects, &grok_dir));
+        let agy = run(scan_antigravity_brain, &agy_dir);
         (
             h_claude.join().expect("claude scanner does not panic"),
             h_codex.join().expect("codex scanner does not panic"),
             h_grok.join().expect("grok scanner does not panic"),
-            (agy_next, agy_out),
+            agy,
         )
     });
 
@@ -368,13 +368,14 @@ fn read_on<A: Clone + Default>(
 ) -> (A, bool, Option<Resume<A>>) {
     let (start, mut acc) = from.map_or((0, A::default()), |from| (from.offset, from.acc));
     let mut skipped = false;
-    // The state before the line that is not whole yet: only the last can be.
+    // The state before the line that is not whole yet: only the last can be. Copied only when
+    // it is kept.
     let mut before_partial: Option<A> = None;
     let offset = read_lines(
         path,
         start,
         |line, whole| {
-            if !whole {
+            if keep && !whole {
                 before_partial = Some(acc.clone());
             }
             read_line(line, &mut acc, &mut skipped)
@@ -1388,7 +1389,7 @@ fn parse_codex_from(
         |line, acc, skipped| read_codex_line(line, acc, skipped, postil_dir),
         |_| None,
     );
-    if skipped || should_skip_cwd(&acc.cwd, postil_dir) {
+    if skipped {
         return (Vec::new(), resume);
     }
     let Some(tokens) = acc.last_usage else {
@@ -1602,19 +1603,23 @@ fn parse_grok_session(
         .get("primaryModelId")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty());
+    // The session's own record, with its time and its tool calls, which no model is told for.
+    let own = |record: &mut LedgerRecord| {
+        record.secondary_model = false;
+        record.ended_at = started_at.saturating_add(duration);
+        record.tool_calls = tool_calls;
+    };
     let mut out = Vec::new();
     if let Some(by_model) = session_obj.get("modelUsage").and_then(Value::as_object) {
-        for (model_name, bucket) in by_model {
-            if let Some(rec) = grok_model_record(
+        out.extend(by_model.iter().filter_map(|(model_name, bucket)| {
+            grok_model_slice(
                 &session_id,
                 &cwd,
                 Some(model_name.as_str()),
                 bucket,
-                (started_at, 0, 0, true),
-            ) {
-                out.push(rec);
-            }
-        }
+                started_at,
+            )
+        }));
         if !out.is_empty() {
             let primary_idx = primary_model
                 .and_then(|name| out.iter().position(|r| r.model.as_deref() == Some(name)))
@@ -1630,32 +1635,28 @@ fn parse_grok_session(
                         })
                         .map_or(0, |(idx, _)| idx)
                 });
-            let primary = &mut out[primary_idx];
-            primary.secondary_model = false;
-            primary.ended_at = started_at.saturating_add(duration);
-            primary.tool_calls = tool_calls;
+            own(&mut out[primary_idx]);
         }
     }
     if out.is_empty()
-        && let Some(rec) = grok_model_record(
-            &session_id,
-            &cwd,
-            primary_model,
-            session_obj,
-            (started_at, duration, tool_calls, false),
-        )
+        && let Some(mut rec) =
+            grok_model_slice(&session_id, &cwd, primary_model, session_obj, started_at)
     {
+        own(&mut rec);
         out.push(rec);
     }
     out
 }
 
-fn grok_model_record(
+/// What `bucket` (one model's usage, or the whole session's) counts, as one more model row of
+/// its session; the caller makes one the session's own record. `None` when it holds neither
+/// tokens nor a cost.
+fn grok_model_slice(
     session_id: &str,
     cwd: &str,
     model: Option<&str>,
     bucket: &Value,
-    (started_at, duration, tool_calls, secondary): (u64, u64, u64, bool),
+    started_at: u64,
 ) -> Option<LedgerRecord> {
     let in_tok = u64_of(bucket, "inputTokens").unwrap_or(0);
     let out_tok = u64_of(bucket, "outputTokens").unwrap_or(0);
@@ -1683,11 +1684,7 @@ fn grok_model_record(
         origin: RunOrigin::Notes,
         outcome: RunOutcome::Ended,
         started_at,
-        ended_at: if secondary {
-            started_at
-        } else {
-            started_at.saturating_add(duration)
-        },
+        ended_at: started_at,
         tokens: PromptUsage {
             input_tokens: Some(in_tok),
             output_tokens: Some(out_tok),
@@ -1699,8 +1696,8 @@ fn grok_model_record(
         context_used: None,
         context_size: None,
         cost,
-        tool_calls: if secondary { 0 } else { tool_calls },
-        secondary_model: secondary,
+        tool_calls: 0,
+        secondary_model: true,
         whole_process: false,
     })
 }
@@ -1786,7 +1783,7 @@ fn parse_antigravity_from(
         |line, acc, skipped| read_antigravity_line(line, acc, skipped, session.postil_dir),
         antigravity_long_line,
     );
-    if skipped || should_skip_cwd(&acc.cwd, session.postil_dir) || acc.by_model.is_empty() {
+    if skipped || acc.by_model.is_empty() {
         return (Vec::new(), resume);
     }
     let started_at = acc.first_ts.unwrap_or(fallback_ts);
