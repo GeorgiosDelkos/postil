@@ -423,7 +423,9 @@ function parseSequence(lines) {
     }
     // The names' class holds the blanks before the colon: a `\s*` after it had a long run of
     // blanks with no colon read once from each of its blanks, which grows as its square.
-    const note = line.match(/^Note\s+(left of|right of|over)\s+([A-Za-z0-9_.,\s-]+):\s*(.*)$/i);
+    const note = line.match(
+      /^Note\s+(left of|right of|over)\s+([A-Za-z0-9_.,-][A-Za-z0-9_.,\s-]*):\s*(.*)$/i,
+    );
     if (note) {
       const targets = note[2]
         .split(",")

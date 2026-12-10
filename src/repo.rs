@@ -53,14 +53,20 @@ struct DiffLimits {
     total: u64,
     /// The largest diff of one file that keeps its hunks in a diff over `total`.
     file: u64,
+    /// The most of git's output that is read: past it git is stopped, and the files it had
+    /// not reached are not in the reply, which says so ([`PageDiff::cut_short`]).
+    read: u64,
 }
 
 impl DiffLimits {
     /// The page's: [`MAX_READ`] in all, the limit a file opened has, and 1 MB a file, some
-    /// twenty thousand changed lines, which nobody reads in the changes view.
+    /// twenty thousand changed lines, which nobody reads in the changes view. Sixteen times
+    /// the whole is read to list and count the files left out: more than that would hold a
+    /// page worker for as long as git takes to print gigabytes.
     const PAGE: Self = Self {
         total: MAX_READ,
         file: 1_000_000,
+        read: 16 * MAX_READ,
     };
 }
 
@@ -77,6 +83,9 @@ pub(crate) struct PageDiff {
     /// The files whose hunks were left out, in the patch's order: empty unless the whole
     /// diff is over the bound.
     pub(crate) too_large: Vec<TooLarge>,
+    /// Whether the diff went on past what is read of one: the files after the last in
+    /// `patch` are not in it, and that last one's counts stop where the reading did.
+    pub(crate) cut_short: bool,
 }
 
 /// A file of a [`PageDiff`] whose diff is too large to show, with the line counts its hunks
@@ -2280,7 +2289,8 @@ fn read_stderr(mut stderr: std::process::ChildStderr) -> String {
 /// Runs `git diff` in the page's format ([`PAGE_DIFF`]) on `revisions` in `dir`, and reads it
 /// within `limits` ([`PageDiff`]). One git process whatever the size: its output is read to
 /// the end and what is over the bounds let go as it passes ([`DiffFilter`]), so nothing is
-/// held but what the reply carries, and no file is diffed twice.
+/// held but what the reply carries, and no file is diffed twice. Past `limits.read` it is
+/// read no further.
 fn page_diff(dir: &Path, revisions: &[&str], limits: DiffLimits) -> Result<PageDiff> {
     let args = [PAGE_DIFF.as_slice(), revisions].concat();
     let mut child = git_command(dir, Search::Here)
@@ -2302,6 +2312,10 @@ fn page_diff(dir: &Path, revisions: &[&str], limits: DiffLimits) -> Result<PageD
     });
     let status = child.wait().map_err(Error::SpawnGit)?;
     let command = args.join(" ");
+    // Stopped at the bound, git ended at a write to the closed pipe: that is no failure.
+    if filter.cut_short {
+        return Ok(filter.finish());
+    }
     if let Err(source) = read {
         return Err(Error::Git {
             command,
@@ -2341,6 +2355,10 @@ struct DiffFilter {
     /// Whether the diff went over `total`.
     over: bool,
     too_large: Vec<TooLarge>,
+    /// The bytes of output read so far.
+    seen: u64,
+    /// Whether the reading stopped at `read`, before the output ended.
+    cut_short: bool,
 }
 
 /// A file of the diff a [`DiffFilter`] reads.
@@ -2382,10 +2400,13 @@ impl DiffFilter {
             whole: Vec::new(),
             over: false,
             too_large: Vec::new(),
+            seen: 0,
+            cut_short: false,
         }
     }
 
-    /// Reads `output` to its end, a line or [`DIFF_CHUNK`] bytes of one at a time.
+    /// Reads `output` to its end, or as far as `read` allows, a line or [`DIFF_CHUNK`] bytes
+    /// of one at a time.
     fn read(&mut self, mut output: impl io::BufRead) -> io::Result<()> {
         let mut piece = Vec::new();
         // Whether the piece starts a line: not when it is the rest of a long one.
@@ -2398,6 +2419,24 @@ impl DiffFilter {
             }
             self.take(&piece, starts_line);
             starts_line = piece.ends_with(b"\n");
+            self.seen += piece.len() as u64;
+            if self.seen > self.limits.read {
+                self.stop();
+                return Ok(());
+            }
+        }
+    }
+
+    /// Stops the reading before the output ended: the file being read was not read whole, so
+    /// its hunks go, and it is listed with the lines counted so far.
+    fn stop(&mut self) {
+        self.cut_short = true;
+        if let Some(file) = &mut self.current
+            && let Some(hunks) = file.hunks
+            && !file.cut
+        {
+            self.patch.truncate(hunks);
+            file.cut = true;
         }
     }
 
@@ -2506,6 +2545,7 @@ impl DiffFilter {
                 Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
             },
             too_large: self.too_large,
+            cut_short: self.cut_short,
         }
     }
 }
@@ -3083,6 +3123,7 @@ mod tests {
         let limits = DiffLimits {
             total: 1_000_000,
             file: 1_000,
+            read: u64::MAX,
         };
         let diff = repo.working_diff_within(limits).unwrap();
         assert_eq!(diff.too_large, []);
@@ -3113,6 +3154,7 @@ mod tests {
         let limits = DiffLimits {
             total: 20_000,
             file: 5_000,
+            read: u64::MAX,
         };
         let diff = repo.working_diff_within(limits).unwrap();
         assert_eq!(
@@ -3161,6 +3203,7 @@ mod tests {
         let limits = DiffLimits {
             total: 43_000,
             file: 5_000,
+            read: u64::MAX,
         };
         let diff = repo.working_diff_within(limits).unwrap();
         assert_eq!(
@@ -3189,6 +3232,7 @@ mod tests {
         let limits = DiffLimits {
             total: whole.find("diff --git a/small.txt").unwrap() as u64 - 1,
             file: 5_000,
+            read: u64::MAX,
         };
         let diff = repo.working_diff_within(limits).unwrap();
         assert_eq!(files_with_hunks(&diff.patch), ["large.txt", "new.txt"]);
@@ -3224,6 +3268,7 @@ mod tests {
         let cut = read(DiffLimits {
             total: 100,
             file: 100,
+            read: u64::MAX,
         });
         assert_eq!(
             cut.patch,
@@ -3237,6 +3282,46 @@ mod tests {
                 removed: 1
             }]
         );
+    }
+
+    /// Past the most that is read of a diff, git is stopped and the reply says it was cut
+    /// short: the files read whole are in it, the one being read is listed without its
+    /// hunks, and the rest are not there. That is no error, though git ended at a closed pipe.
+    #[test]
+    fn a_diff_past_what_is_read_is_cut_short_and_says_so() {
+        let dir = TempDir::new("repo-working-diff-cut-short");
+        git(dir.path(), &["init", "--quiet"]).unwrap();
+        let repo = Repo::open(dir.path()).unwrap();
+        // Three files that each grow by 2 MiB, more than a pipe holds, so git is still
+        // writing when the reading stops in the second.
+        let names = ["a.txt", "b.txt", "c.txt"];
+        for name in names {
+            fs::write(dir.path().join(name), "one\n").unwrap();
+        }
+        repo.commit_all("first").unwrap();
+        let text = "a line of the file\n".repeat(2 * 1024 * 1024 / 19);
+        for name in names {
+            fs::write(dir.path().join(name), &text).unwrap();
+        }
+        let limits = DiffLimits {
+            total: u64::MAX,
+            file: u64::MAX,
+            read: 3 * 1024 * 1024,
+        };
+        let diff = repo.working_diff_within(limits).unwrap();
+        assert!(diff.cut_short);
+        assert!(diff.patch.contains("+++ b/a.txt\n@@"), "a.txt is whole");
+        assert!(
+            diff.patch.ends_with("+++ b/b.txt\n"),
+            "b.txt lost its hunks"
+        );
+        assert!(!diff.patch.contains("c.txt"), "c.txt was not reached");
+        assert_eq!(diff.too_large.len(), 1);
+        assert_eq!(diff.too_large[0].file, 1);
+
+        let whole = repo.working_diff_within(DiffLimits::PAGE).unwrap();
+        assert!(!whole.cut_short);
+        assert!(whole.patch.contains("c.txt"));
     }
 
     /// A diff with a change to a file not in UTF-8 is shown, with a replacement character;

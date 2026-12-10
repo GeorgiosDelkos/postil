@@ -791,11 +791,13 @@ owner on 2026-11-23: snapshots are git trees, and the view is a unified diff per
   the patch stays within the 20 MB with it. Every other file is still in the patch with its
   header lines (path, new or deleted, binary), and the reply's `tooLarge` lists it by its
   place in the patch with the lines its diff added and removed; the view shows it in the list
-  with those counts and "Too large to show" in place of its hunks, and the change map still
-  marks what cites it. One `git diff` runs whatever the size: its output is read to the end
-  in pieces of at most 64 KiB, and the hunks over the bound are counted and let go as they
-  pass, so git diffs no file twice and Postil holds no more than the reply carries. Reading
-  a diff of gigabytes takes as long as git takes to write it.
+  with those counts and "Not shown: these changes are too large to show whole" in place of
+  its hunks, and the change map still marks what cites it. One `git diff` runs whatever the
+  size: its output is read in pieces of at most 64 KiB, and the hunks over the bound are
+  counted and let go as they pass, so git diffs no file twice and Postil holds no more than
+  the reply carries. At most 320 MB of it is read, sixteen times the bound: past that git is
+  stopped, the reply's `cutShort` says so, the file being read is listed without its hunks,
+  and the view says the files after it are not listed.
 - **The view** shows each file with its hunks and line numbers on both sides, and each note
   beside the changed line its lines end on. A click on a line number of the new side opens
   that file at that line with the composer: the next note goes on the change itself, and a

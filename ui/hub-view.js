@@ -2157,6 +2157,9 @@ export function hubView({
       clearTimeout(ui.refreshTimer);
       ui.refreshTimer = null;
       ui.refreshAgain = false;
+      // A change still waiting for its reload is let go with it: the count is read instead,
+      // as nothing reads it again until the Hub next changes.
+      void syncBadge();
       if (ui.dragging) {
         ui.dragging = null;
         document.body.classList.remove("resizing");

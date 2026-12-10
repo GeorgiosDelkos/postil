@@ -148,7 +148,11 @@ export function changesView({
       onError(reply.problem);
       return;
     }
-    read = { files: parsePatch(reply.patch, reply.tooLarge), sinceNow: reply.after === null };
+    read = {
+      files: parsePatch(reply.patch, reply.tooLarge),
+      sinceNow: reply.after === null,
+      cutShort: reply.cutShort,
+    };
     focusOn(match);
   }
 
@@ -246,7 +250,7 @@ export function changesView({
   }
 
   function draw() {
-    const { files, sinceNow } = read;
+    const { files, sinceNow, cutShort } = read;
     const added = files.reduce((sum, file) => sum + file.added, 0);
     const removed = files.reduce((sum, file) => sum + file.removed, 0);
     const count = files.length === 1 ? "1 file" : `${files.length} files`;
@@ -264,6 +268,16 @@ export function changesView({
           "div",
           "changes-notice",
           "Compared with the files as they are now: the run has no snapshot after it.",
+        ),
+      );
+    }
+    // The server stopped reading a diff of hundreds of megabytes: what it had read is here.
+    if (cutShort) {
+      parts.push(
+        el(
+          "div",
+          "changes-notice",
+          "These changes are too large to read whole: the files after these are not listed.",
         ),
       );
     }
@@ -634,7 +648,7 @@ export function changesView({
 
   function noHunks(file) {
     const text = file.tooLarge
-      ? "Too large to show."
+      ? "Not shown: these changes are too large to show whole."
       : file.binary
         ? "A binary file: its change is not shown."
         : "No line changed: only the file's mode or its existence.";
@@ -1083,9 +1097,9 @@ export function changesView({
     return { path: number.dataset.path, line: Number(number.dataset.line) };
   }
 
-  // Opens a diff that is not a run's (the reply of `GET api/working-diff`: `{ patch, tooLarge }`,
-  // as `parsePatch` takes them) directly in Changes view.
-  function showRawDiff(title, { patch, tooLarge }) {
+  // Opens a diff that is not a run's (the reply of `GET api/working-diff`: `patch` and
+  // `tooLarge` as `parsePatch` takes them, and `cutShort`) directly in Changes view.
+  function showRawDiff(title, { patch, tooLarge, cutShort }) {
     if (holdDraft("showing other changes")) return;
     closeInlineComposer();
     request += 1;
@@ -1099,7 +1113,7 @@ export function changesView({
     order = "files";
     current = 0;
     const files = parsePatch(patch, tooLarge);
-    read = { files, sinceNow: null };
+    read = { files, sinceNow: null, cutShort };
     viewEl.hidden = false;
     draw();
     viewEl.scrollTop = 0;
