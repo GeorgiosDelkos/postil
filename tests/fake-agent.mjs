@@ -1196,7 +1196,6 @@ const handle = (line) => {
     case "initialize":
       capabilities = message.params.clientCapabilities;
       if (scenario === "silent") return;
-      if (scenario === "no-session-id") return initialize(message.id);
       if (scenario === "exit-on-start") {
         process.stderr.write("Please sign in: run `fake login`\n");
         return process.exit(3);
