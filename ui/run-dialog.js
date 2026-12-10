@@ -29,6 +29,7 @@ import { findingMemories, findingMemoryLink, runMemory } from "./memory-tab.js";
 import { keptQuestion } from "./question-form.js";
 import { MAX_LIVE } from "./run-store.js";
 import { reviewCandidates } from "./settings.js";
+import { prNumberOf } from "./runs-overview.js";
 import {
   CHECK_WORDS,
   elapsed,
@@ -36,8 +37,10 @@ import {
   foldRun,
   iconKind,
   isLive,
+  onFile,
   statusLine,
   statusWord,
+  stepKey,
   toolRow,
 } from "./run.js";
 import {
@@ -662,7 +665,7 @@ export function runDialog({
   function pullRequestButton(root, record, busy) {
     const pull = record.pullRequest;
     if (pull) {
-      const number = pull.url.match(/\/pull\/(\d+)/)?.[1];
+      const number = prNumberOf(pull.url);
       const link = el("a", "button run-thread-link", number ? `PR #${number}` : "Pull request");
       link.href = webUrl(pull.url);
       link.title = `${pull.url} (${pull.state})`;
@@ -798,7 +801,7 @@ export function runDialog({
     button.type = "button";
     button.append(...parts, el("span", "run-chevron", "›"));
     button.addEventListener("click", () =>
-      openDetail({ kind: "step", id: turn.id, key: itemKey(item) }),
+      openDetail({ kind: "step", id: turn.id, key: stepKey(item) }),
     );
     return button;
   }
@@ -1141,6 +1144,13 @@ export function runDialog({
       } else body.append(el("div", "run-detail-text muted", questionState(item)));
       return [detailHeader(null, "Question", `${view.id} · ${questionState(item)}`), body];
     }
+    // A failure or a notice is a step too (`stepsOf`), which ← and → reach from the step
+    // beside it though its card opens nothing: it is no tool call, and has only its text.
+    if (item.type !== "tool") {
+      const failed = item.type === "error";
+      body.append(el("div", failed ? "run-error" : "run-notice", item.text));
+      return [detailHeader(null, failed ? "Failed" : "Notice", view.id), body];
+    }
     const row = toolRow(item, isLive(view));
     const kind = row.state === "failed" ? "failed" : row.running ? "working" : "addressed";
     const actions = [];
@@ -1156,8 +1166,7 @@ export function runDialog({
       actions.push(show);
     }
     // A command's title is the command; a file tool's only repeats the header.
-    const onFile = ["read", "edit", "delete", "move"].includes(item.tool);
-    if (!onFile) body.append(el("pre", "run-detail-command", item.title));
+    if (!onFile(item)) body.append(el("pre", "run-detail-command", item.title));
     for (const part of item.output) {
       if (part.type === "diff") body.append(section(part.path, diffView(part)));
       else body.append(el("pre", "tool-output", part.text));
@@ -1186,7 +1195,7 @@ function readsOnly(root, record) {
 function stepsOf(view) {
   const live = isLive(view);
   return foldRun(view.entries)
-    .items.map((item, index) => ({ item, index, key: itemKey(item, index) }))
+    .items.map((item, index) => ({ item, index, key: stepKey(item, index) }))
     .filter(
       ({ item }) =>
         item.type !== "message" &&
@@ -1196,12 +1205,6 @@ function stepsOf(view) {
           item.answer === undefined
         ),
     );
-}
-
-function itemKey(item, index) {
-  if (item.type === "tool") return `tool:${item.id}`;
-  if (item.type === "permission") return `permission:${item.request}`;
-  return `${item.type}:${index}`;
 }
 
 function section(label, ...content) {

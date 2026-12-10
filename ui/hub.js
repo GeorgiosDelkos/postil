@@ -126,12 +126,9 @@ export function applyStageOverride(stages, index, { agent, model }) {
 
 // Summarizes hippius-mem storage backend status for the Hub sidebar and Settings.
 export function memoryBackendSummary(memoryView) {
-  if (!memoryView) {
-    return { kind: "unchecked", storage: "unknown", title: "hippius-mem", detail: "Checking…" };
-  }
-  const state = memoryView.state;
-  const backend = memoryView.backend;
-  if (state === null) {
+  const state = memoryView?.state;
+  const backend = memoryView?.backend;
+  if (!state) {
     return { kind: "unchecked", storage: "unknown", title: "hippius-mem", detail: "Checking…" };
   }
   if (state.kind === "missing") {

@@ -241,6 +241,14 @@ function agentCell(agentName, name) {
   return node;
 }
 
+// The agent cell of a slot row whose agent is not picked there: its logo and its name, cut to
+// its column, with a tooltip that shows it whole.
+export function slotAgentName(name) {
+  const node = agentCell(name, el("span", "slot-agent-name", name));
+  node.title = name;
+  return node;
+}
+
 // One slot, the agent notes are sent to by default, and its model, as the one row of a slot
 // card: a muted arrow in the lead column, the agent picker, and the model picker to the card's
 // edge (this row has no buttons). `key` names the agent select; the model select is
@@ -453,9 +461,7 @@ export function reviewerControls(
   const list = el("ol", "reviewer-list");
   settings.reviewers.forEach((slot, index) => {
     const { name } = slot;
-    // The name is cut to its column; the tooltip shows it whole.
-    const agent = agentCell(name, el("span", "slot-agent-name", name));
-    agent.title = name;
+    const agent = slotAgentName(name);
     const model = modelSelect(
       `reviewer-model-${index}`,
       slot,
@@ -489,7 +495,8 @@ export function reviewerControls(
   });
 
   const card = el("div", "slot-card");
-  card.append(list, addReviewerRow(settings.enabledAgents, { disabled, menu, quotaBadge, onAdd }));
+  const adding = { disabled, menu, quotaBadge, onAdd };
+  card.append(list, slotAddRow("reviewer-add", "Add reviewer", settings.enabledAgents, adding));
   const control = el("div", "reviewers");
   if (!settings.reviewers.length) {
     const none = "No review: the agent's work comes straight back to you.";
@@ -524,26 +531,31 @@ export function agentActionsRow({
   return row;
 }
 
-// The last row of the reviewers' card: "+ Add reviewer", which opens `menu` under itself on
-// the `enabled` agents, each with its logo; `onAdd` gets the one chosen. With no agent turned
+// The last row of a slot card (the reviewers', a capability tier's): "+ `label`", which opens
+// `menu` under itself on the `enabled` agents, each with its logo; `onAdd` gets the one chosen.
+// `key` is the button's, which gets the focus back when the menu closes. With no agent turned
 // on it is disabled, and its tooltip says why.
-function addReviewerRow(enabled, { disabled, menu, quotaBadge, onAdd }) {
-  const add = controlButton("", "reviewer-add", () => {
-    const { left, bottom } = add.getBoundingClientRect();
-    const actions = enabled.map((name) => ({
-      label: name,
-      icon: agentLogoIcon(name),
-      badge: quotaBadge?.(name) ?? null,
-      run: () => onAdd(name),
-    }));
-    menu.open(left, bottom + 4, actions);
-  });
-  add.className = "slot-add";
+export function slotAddRow(key, label, enabled, { disabled, menu, quotaBadge, onAdd }) {
+  const add = controlButton(
+    "",
+    key,
+    () => {
+      const { left, bottom } = add.getBoundingClientRect();
+      const actions = enabled.map((name) => ({
+        label: name,
+        icon: agentLogoIcon(name),
+        badge: quotaBadge?.(name) ?? null,
+        run: () => onAdd(name),
+      }));
+      menu.open(left, bottom + 4, actions, key);
+    },
+    "slot-add",
+  );
   // In the Tab order, which WebKit leaves buttons out of (see the reviewers' buttons).
   add.tabIndex = 0;
   add.setAttribute("aria-haspopup", "menu");
-  add.setAttribute("aria-label", "Add reviewer");
-  add.append(el("span", "slot-lead", "+"), el("span", "", "Add reviewer"));
+  add.setAttribute("aria-label", label);
+  add.append(el("span", "slot-lead", "+"), el("span", "", label));
   add.disabled = disabled || enabled.length === 0;
   if (enabled.length === 0) add.title = "Turn on an agent first";
   const row = el("div", "slot-row");
@@ -578,11 +590,31 @@ export function dialogMenu(dialogEl) {
 
 // Whether `node` is a field typed in that has a caret: a text area, or a text or password
 // input (a checkbox's `setSelectionRange` throws).
-export function hasCaret(node) {
+function hasCaret(node) {
   return (
     node instanceof HTMLTextAreaElement ||
     (node instanceof HTMLInputElement && ["text", "password"].includes(node.type))
   );
+}
+
+// What a full redraw of `dialogEl` must give back, for `restoreDialogFocus`: the `key` of the
+// control to focus, `focusNext` when given, else the one focused now; and, for a field typed
+// in, where its caret is (`selection`): a poll's redraw must not move it.
+export function dialogFocus(dialogEl, focusNext = null) {
+  const active = document.activeElement;
+  const key = focusNext ?? (dialogEl.contains(active) ? active.dataset.key : undefined);
+  const selection =
+    hasCaret(active) && active.dataset.key === key
+      ? { start: active.selectionStart, end: active.selectionEnd }
+      : null;
+  return { key, selection };
+}
+
+// Puts `panel` in `dialogEl` in place of the one drawn before, and keeps `menu` (a
+// `dialogMenu`) after it, so an open menu keeps the focus.
+export function replacePanel(dialogEl, panel, menu) {
+  if (dialogEl.contains(menu.element)) dialogEl.firstElementChild.replaceWith(panel);
+  else dialogEl.replaceChildren(panel, menu.element);
 }
 
 // Restores focus inside `dialogEl` after a full redraw, using each control's `data-key`;

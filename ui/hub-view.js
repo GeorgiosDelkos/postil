@@ -1,10 +1,11 @@
 // The multi-repo Agentic Developer Hub view:
-// Left column: monitored repositories + hippius-mem storage pill (Local Vault vs Remote S3)
-// Center column: priority-ranked Issues & Pull Requests across selected repos
-// Right column: task evaluation, hippius-mem memories, affected architecture, lane selector,
-//               live tier-resolved stage roster, and launch button.
+// Queue pane: its head holds the monitored repositories and the hippius-mem storage pill (Local
+//             Vault vs Remote S3) as chips; below, priority-ranked Issues & Pull Requests
+//             across selected repos.
+// Inspector:  task evaluation, hippius-mem memories, affected architecture, lane selector,
+//             live tier-resolved stage roster, and launch button.
 //
-// Builds the 3-pane shell and search input once so typing, scrolling, and background sync polls
+// Builds the 2-pane shell and search input once so typing, scrolling, and background sync polls
 // never drop focus, caret position, or scroll offsets.
 
 import { checkRow, fillMarkdown } from "./dialog-parts.js";
@@ -66,6 +67,26 @@ function sentenceCase(text) {
   return text[0].toUpperCase() + text.slice(1);
 }
 
+// Whether `lane`, run with `stages`, has a Plan Judge stage, which the Plan Gate follows.
+function hasPlanJudge(lane, stages) {
+  return (
+    lane === "hard" || (lane === "custom" && Boolean(stages?.some((s) => s.kind === "planJudge")))
+  );
+}
+
+// "gate" or "running": how an active pipeline `pipe` is toned.
+const activeTone = (pipe) => (pipe.status === "awaitingGate" ? "gate" : "running");
+
+// The pill that says what `item` is: its kind's icon and its number.
+function kindPill(item) {
+  const pill = el("span", "hub-kind-pill");
+  pill.append(
+    uiIcon(item.kind === "pullRequest" ? "pr" : "issue", "hub-meta-icon"),
+    el("span", "", `#${item.number}`),
+  );
+  return pill;
+}
+
 function loadHubLayout() {
   try {
     const raw = localStorage.getItem(HUB_LAYOUT_KEY);
@@ -115,6 +136,7 @@ export function hubView({
     selectedKey: null,
     chosenLane: null,
     baseLane: null,
+    prMode: "review",
     customStages: null,
     humanGate: true,
     stagePreview: null,
@@ -156,6 +178,12 @@ export function hubView({
     },
     onError: () => {},
   });
+
+  // Opens active pipeline `pipe` of `item`: at its Plan Gate, or at the run under way.
+  function goToActive(item, pipe) {
+    const runId = pipe.status === "awaitingGate" ? null : (pipe.activeRunId ?? pipe.id);
+    goToPipeline(item.repoPath, pipe.id, runId);
+  }
 
   function goToPipeline(repoPath, pipelineId, runId) {
     if (!openPipeline) return;
@@ -221,13 +249,15 @@ export function hubView({
         syncPoll();
         return;
       }
-      ui.lastHubText = hubText;
       const hub = JSON.parse(hubText);
-      if (autopilotText !== null) ui.lastAutopilotText = autopilotText;
-      const autopilot = autopilotText !== null ? JSON.parse(autopilotText) : ui.autopilot;
-      setHub(hub);
+      setHub(hub, hubText);
       ui.recent = recent;
-      if (autopilotSeq === ui.autopilotSeq) ui.autopilot = autopilot;
+      // The text is kept only with the state it was parsed into: kept for a state a pause or
+      // resume made older, the same text read again would pass for what is drawn.
+      if (autopilotText !== null && autopilotSeq === ui.autopilotSeq) {
+        ui.lastAutopilotText = autopilotText;
+        ui.autopilot = JSON.parse(autopilotText);
+      }
       onUnreadChange?.(hub.unreadEvents ?? 0);
       const latestRepoSync = (hub.repos ?? []).reduce(
         (max, r) => Math.max(max, r.lastSynced ? r.lastSynced * 1000 : 0),
@@ -293,8 +323,11 @@ export function hubView({
   }
 
   // Puts `hub`, a reply of the server's, on screen, with each pull request marked ready here
-  // still drawn ready until a snapshot reads it back (`keepMarkedReady`).
-  function setHub(hub) {
+  // still drawn ready until a snapshot reads it back (`keepMarkedReady`). `text` is the reply
+  // it was parsed from, when a load read it: a background load that reads the same text again
+  // draws nothing. A reply to a change has none, so the next load is drawn whatever it reads.
+  function setHub(hub, text = null) {
+    ui.lastHubText = text;
     ui.data = keepMarkedReady(hub, ui.markedReady);
   }
 
@@ -307,7 +340,6 @@ export function hubView({
       // Newer than any load under way: one landing after would put the old state back. That
       // load's end would have polled again, so this does.
       ++ui.loadSeq;
-      ui.lastHubText = null;
       setHub(updated);
       onUnreadChange?.(updated.unreadEvents ?? 0);
       syncPoll();
@@ -467,17 +499,26 @@ export function hubView({
     return items.find((item) => itemKey(item) === ui.selectedKey) ?? items[0];
   }
 
-  function selectItem(item) {
-    const settingsView = getSettingsView?.() ?? null;
+  // Makes `item` the one inspected, with its recommended lane and the settings' gate. The
+  // stage preview is kept: it is read by lane and kind (`fetchStagePreview`), not by item.
+  function choose(item, settingsView) {
     ui.selectedKey = itemKey(item);
     ui.chosenLane = item.recommendedLane;
     ui.baseLane = item.recommendedLane;
     ui.prMode = "review";
     ui.customStages = null;
     ui.humanGate = settingsView?.settings?.lanes?.hardHumanGate ?? true;
-    ui.stagePreviewKey = null;
-    ui.stagePreview = null;
-    ui.stagePreviewError = null;
+  }
+
+  // A stage preview that failed is asked for again by the next draw: called when the engineer
+  // picks an item or a lane, not on every draw, which would ask without end.
+  function retryFailedPreview() {
+    if (ui.stagePreviewError) ui.stagePreviewKey = null;
+  }
+
+  function selectItem(item) {
+    choose(item, getSettingsView?.() ?? null);
+    retryFailedPreview();
     render();
   }
 
@@ -548,7 +589,6 @@ export function hubView({
         ui.chosenLane = updated.recommendedLane;
         ui.baseLane = updated.recommendedLane;
         ui.customStages = null;
-        ui.stagePreviewKey = null;
       }
     } catch (error) {
       onError(String(error.message ?? error));
@@ -569,9 +609,6 @@ export function hubView({
     try {
       const stages = activeStages();
       const writablePr = item.kind === "pullRequest" && ui.prMode === "fix";
-      const hasPlanJudge =
-        lane === "hard" ||
-        (lane === "custom" && Boolean(stages?.some((s) => s.kind === "planJudge")));
       const payload = {
         repoPath: item.repoPath,
         lane,
@@ -584,7 +621,7 @@ export function hubView({
         baseBranch: item.baseRef,
         headBranch: item.headRef,
         headOid: item.headOid ?? null,
-        humanGate: hasPlanJudge ? ui.humanGate : false,
+        humanGate: hasPlanJudge(lane, stages) ? ui.humanGate : false,
         memories: item.memories ?? [],
         writablePr,
         isDraft: item.kind === "pullRequest" ? Boolean(item.isDraft) : null,
@@ -899,6 +936,7 @@ export function hubView({
           body: JSON.stringify({ paused: !ui.autopilot.paused }),
         });
         ui.autopilotSeq += 1;
+        ui.lastAutopilotText = null;
         ui.autopilot = next;
         syncPoll();
         render();
@@ -1091,14 +1129,7 @@ export function hubView({
     const selected = activeItem(items);
     if (selected) {
       const key = itemKey(selected);
-      if (ui.selectedKey !== key) {
-        ui.selectedKey = key;
-        ui.chosenLane = selected.recommendedLane;
-        ui.baseLane = selected.recommendedLane;
-        ui.prMode = "review";
-        ui.customStages = null;
-        ui.humanGate = settingsView?.settings?.lanes?.hardHumanGate ?? true;
-      }
+      if (ui.selectedKey !== key) choose(selected, settingsView);
       const lane = ui.chosenLane ?? selected.recommendedLane;
       if (!isPipelineActive(selected.pipeline)) {
         void fetchStagePreview(
@@ -1173,7 +1204,7 @@ export function hubView({
       const focusedKey = dom.queueList.contains(document.activeElement)
         ? document.activeElement.closest(".hub-card")?.dataset.key
         : undefined;
-      renderQueueContent(dom, items, selected);
+      renderQueueContent(dom, items, selected, kindTotals);
       dom.queueList.scrollTop = queueScroll;
       if (focusedKey !== undefined) {
         const card = [...dom.queueList.querySelectorAll(".hub-card")].find(
@@ -1305,8 +1336,7 @@ export function hubView({
     dom.repoList.replaceChildren(frag);
   }
 
-  function renderQueueContent(dom, items, selected) {
-    const kindTotals = countItemsByKind(ui.data?.items);
+  function renderQueueContent(dom, items, selected, kindTotals) {
     for (const [value, btn] of dom.kindButtons.entries()) {
       btn.setAttribute("aria-checked", String(ui.kind === value));
     }
@@ -1470,10 +1500,7 @@ export function hubView({
                 : stage
                   ? `${pipe.id} · ${stage.label} (${pipe.currentStage + 1}/${pipe.stages.length})`
                   : `${pipe.id} · Working`;
-            const runPill = el(
-              "button",
-              `hub-run-pill status-${pipe.status === "awaitingGate" ? "gate" : "running"}`,
-            );
+            const runPill = el("button", `hub-run-pill status-${activeTone(pipe)}`);
             runPill.type = "button";
             runPill.title = `Open ${pipe.id} in Run view`;
             if (pipe.status === "running") {
@@ -1484,11 +1511,7 @@ export function hubView({
             runPill.append(el("span", "", stageText), uiIcon("arrowRight", "hub-run-arrow"));
             runPill.addEventListener("click", (event) => {
               event.stopPropagation();
-              goToPipeline(
-                item.repoPath,
-                pipe.id,
-                pipe.status === "awaitingGate" ? null : (pipe.activeRunId ?? pipe.id),
-              );
+              goToActive(item, pipe);
             });
             badges.append(runPill);
           } else {
@@ -1540,13 +1563,7 @@ export function hubView({
 
           const row2 = el("div", "hub-card-meta");
           const leftMeta = el("div", "hub-card-sub");
-          const repoTag = el("span", "hub-repo-pill", item.repoName);
-          const kindTag = el("span", "hub-kind-pill");
-          kindTag.append(
-            uiIcon(item.kind === "pullRequest" ? "pr" : "issue", "hub-meta-icon"),
-            el("span", "", `#${item.number}`),
-          );
-          leftMeta.append(repoTag, kindTag);
+          leftMeta.append(el("span", "hub-repo-pill", item.repoName), kindPill(item));
           if (item.priorityReason) {
             leftMeta.append(
               el("span", "hub-card-sep", "·"),
@@ -1616,7 +1633,7 @@ export function hubView({
 
     dom.inspLaneChip.hidden = false;
     if (activePipe) {
-      dom.inspLaneChip.className = `hub-lane-chip status-${pipe.status === "awaitingGate" ? "gate" : "running"}`;
+      dom.inspLaneChip.className = `hub-lane-chip status-${activeTone(pipe)}`;
       dom.inspLaneChip.textContent = `${pipe.id} · ${pipelineStatusLabel(pipe.status)}`;
     } else {
       dom.inspLaneChip.className = `hub-lane-chip lane-${lane}`;
@@ -1626,13 +1643,7 @@ export function hubView({
     const frag = document.createDocumentFragment();
     const metaLine = el("div", "hub-insp-meta");
     const prioBadge = el("span", `hub-prio-badge tone-${tone}`, item.priority);
-    const repoTag = el("span", "hub-repo-pill", item.repoName);
-    const kindTag = el("span", "hub-kind-pill");
-    kindTag.append(
-      uiIcon(item.kind === "pullRequest" ? "pr" : "issue", "hub-meta-icon"),
-      el("span", "", `#${item.number}`),
-    );
-    metaLine.append(prioBadge, repoTag, kindTag);
+    metaLine.append(prioBadge, el("span", "hub-repo-pill", item.repoName), kindPill(item));
     const age = formatAge(item.updatedAt);
     if (age) metaLine.append(el("span", "hub-insp-age", age));
     if (webUrl(item.url)) {
@@ -1795,10 +1806,7 @@ export function hubView({
       }
       activeHead.append(activeHeadRight);
 
-      const banner = el(
-        "div",
-        `hub-active-run-card status-${pipe.status === "awaitingGate" ? "gate" : "running"}`,
-      );
+      const banner = el("div", `hub-active-run-card status-${activeTone(pipe)}`);
       const bannerTop = el("div", "hub-active-run-top");
       bannerTop.append(
         el("span", pipe.status === "running" ? "hub-run-spinner" : "hub-run-dot"),
@@ -1932,18 +1940,16 @@ export function hubView({
           { id: "fix", label: "Fix & Ready PR (Writable)" },
         ];
         for (const m of prModes) {
-          const active = (ui.prMode ?? "review") === m.id;
+          const active = ui.prMode === m.id;
           const opt = el("button", `hub-lane-opt${active ? " active" : ""}`, m.label);
           opt.type = "button";
           opt.dataset.focusKey = `pr-mode:${m.id}`;
           opt.setAttribute("aria-pressed", String(active));
           opt.addEventListener("click", () => {
             if (ui.prMode === m.id) return;
+            // The preview is read by mode too: the draw asks for this mode's.
             ui.prMode = m.id;
             ui.customStages = null;
-            ui.stagePreviewKey = null;
-            ui.stagePreview = null;
-            ui.stagePreviewError = null;
             render();
           });
           modeGroup.append(opt);
@@ -1977,7 +1983,7 @@ export function hubView({
           ui.chosenLane = candidate;
           ui.baseLane = candidate;
           ui.customStages = null;
-          ui.stagePreviewKey = null;
+          retryFailedPreview();
           render();
         });
         const head = el("div", "hub-lane-opt-head");
@@ -2075,10 +2081,7 @@ export function hubView({
         );
       }
 
-      const hasPlanJudge =
-        lane === "hard" ||
-        (lane === "custom" && Boolean(stages?.some((s) => s.kind === "planJudge")));
-      if (hasPlanJudge && (item.kind === "issue" || ui.prMode === "fix")) {
+      if (hasPlanJudge(lane, stages) && (item.kind === "issue" || ui.prMode === "fix")) {
         const gateRow = el("div", "hub-gate-toggle");
         const gateSwitch = toggleSwitch(
           "hub-hard-human-gate",
@@ -2117,13 +2120,7 @@ export function hubView({
         ),
         uiIcon("arrowRight"),
       );
-      goBtn.addEventListener("click", () => {
-        goToPipeline(
-          item.repoPath,
-          pipe.id,
-          pipe.status === "awaitingGate" ? null : (pipe.activeRunId ?? pipe.id),
-        );
-      });
+      goBtn.addEventListener("click", () => goToActive(item, pipe));
       dom.inspFoot.replaceChildren(openBtn, goBtn);
     } else {
       const verb =
@@ -2164,6 +2161,7 @@ export function hubView({
       void syncBadge();
       if (ui.dragging) {
         ui.dragging = null;
+        ui.dom?.inspDivider.classList.remove("active");
         document.body.classList.remove("resizing");
       }
       models.reset();

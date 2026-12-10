@@ -44,8 +44,12 @@ export function collectReviewRuns({ knownViews = [] }) {
     .filter((v) => !v.review && !v.followUp && !v.analysis && !v.remember)
     .sort((a, b) => Number(b.id.slice(1)) - Number(a.id.slice(1)));
 
+  // Only a run some review names is looked up: `reviewOf` reads every view, and this runs on
+  // each draw of the view, where most runs have no review.
+  const reviewed = new Set(knownViews.map((v) => v.review?.of));
   const items = [];
   for (const root of roots) {
+    if (!reviewed.has(root.id)) continue;
     const review = reviewOf(root.id, knownViews);
     if (!review) continue;
     const latest = latests.get(root.id) ?? root;

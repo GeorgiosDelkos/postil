@@ -1,7 +1,6 @@
 // Pure state, filtering and summary rules for the Runs view and the rail's inbox.
 // Kept free of DOM globals so `node --test ui/runs-overview.test.js` runs them directly.
 
-import { MAX_LIVE } from "./run-store.js";
 import {
   evidence,
   foldRun,
@@ -138,17 +137,6 @@ export function collectRunThreads({
     }
   }
   const latests = latestOfThreads(knownViews);
-  // Precompute root-thread follow-up counts and live-run lookup once in O(N) instead of
-  // rebuilding a Map per view inside the candidate loop.
-  const knownById = new Map(knownViews.map((v) => [v.id, v]));
-  const followUpCountByRoot = new Map();
-  for (const v of knownViews) {
-    if (v.review || !v.followUp) continue;
-    const rootId = rootOfView(v, knownById);
-    if (rootId !== v.id) {
-      followUpCountByRoot.set(rootId, (followUpCountByRoot.get(rootId) ?? 0) + 1);
-    }
-  }
   const liveByThread = new Map();
   for (const r of liveRuns) {
     const threadId = liveThread?.(r.id);
@@ -167,7 +155,6 @@ export function collectRunThreads({
           problem,
           live: false,
           needsAttention: false,
-          followUpCount: 0,
         });
       }
       continue;
@@ -186,48 +173,9 @@ export function collectRunThreads({
         needsAttention = Boolean(openPermission(items) || openQuestion(items));
       }
     }
-    const followUpCount = followUpCountByRoot.get(id) ?? 0;
-    threads.push({
-      id,
-      root: view,
-      latest,
-      problem: null,
-      live,
-      needsAttention,
-      followUpCount,
-    });
+    threads.push({ id, root: view, latest, problem: null, live, needsAttention });
   }
   return threads;
-}
-
-function rootOfView(view, byId) {
-  let cur = view;
-  const visited = new Set();
-  while (cur?.followUp?.of && !visited.has(cur.id)) {
-    visited.add(cur.id);
-    const parent = byId.get(cur.followUp.of);
-    if (!parent) break;
-    cur = parent;
-  }
-  return cur?.id ?? view.id;
-}
-
-export function collectSessionSummary({
-  liveRuns = [],
-  pipelines = [],
-  threads = [],
-  attention = null,
-}) {
-  const items = attention ?? collectAttentionItems({ liveRuns, pipelines });
-  const activePipelineCount = pipelines.filter(isPipelineActive).length;
-  return {
-    liveCount: liveRuns.length,
-    maxLive: MAX_LIVE,
-    attentionCount: items.length,
-    pipelineCount: pipelines.length,
-    activePipelineCount,
-    threadCount: threads.length,
-  };
 }
 
 export function filterRunsAndPipelines({

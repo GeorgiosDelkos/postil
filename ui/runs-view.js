@@ -32,12 +32,12 @@ import {
 import { laneLabel } from "./hub.js";
 import { shortPlace } from "./note-place.js";
 import { keptQuestion } from "./question-form.js";
+import { MAX_LIVE } from "./run-store.js";
 import { reviewCandidates } from "./settings.js";
 import {
   checkTone,
   collectAttentionItems,
   collectRunThreads,
-  collectSessionSummary,
   filterRunsAndPipelines,
   findingPlace,
   isPipelineActive,
@@ -57,6 +57,7 @@ import {
   openPermission,
   statusLine,
   statusWord,
+  stepKey,
   toolMark,
   toolRow,
 } from "./run.js";
@@ -123,6 +124,8 @@ export function runsView({
     query: "",
     // `{ kind: "pipeline" | "run", id: string } | null`
     selected: null,
+    // What the detail last showed, as `kind:id`, to start another at its top.
+    shownKey: null,
     streamed: [],
     dom: null,
     detailDigest: null,
@@ -232,9 +235,15 @@ export function runsView({
       failure: runs.failure,
       maxRuns,
     });
-    const attention = collectAttentionItems({ liveRuns, pipelines });
-    const summary = collectSessionSummary({ liveRuns, pipelines, threads, attention });
-    return { pipelines, liveRuns, knownViews, threads, attention, summary };
+    return { pipelines, liveRuns, knownViews, threads };
+  }
+
+  // What the rail's badge counts: what is under way, and what waits on the engineer.
+  function badgeOf(liveRuns, pipelines) {
+    return {
+      liveCount: liveRuns.length + pipelines.filter((p) => p.status === "running").length,
+      attentionCount: collectAttentionItems({ liveRuns, pipelines }).length,
+    };
   }
 
   function resolveSelection(filteredPipelines, filteredThreads, allPipelines, allThreads) {
@@ -259,7 +268,7 @@ export function runsView({
     cachedBadgeSnapshot = null;
     if (!ui.shown) return;
     ensureShell();
-    const { pipelines, liveRuns, knownViews, threads, attention, summary } = gatherData();
+    const { pipelines, liveRuns, knownViews, threads } = gatherData();
     forgetGoneExtras(pipelines, threads);
     // What the inbox lists, so the view never selects or counts a row it does not show.
     const rows = listedThreads(pipelines, threads);
@@ -271,14 +280,17 @@ export function runsView({
     });
     ui.selected = resolveSelection(filtered.pipelines, filtered.threads, pipelines, threads);
     cachedInboxSnapshot = { ...filtered, selected: ui.selected, everything: true };
-    cachedBadgeSnapshot = {
-      liveCount: liveRuns.length + pipelines.filter((p) => p.status === "running").length,
-      attentionCount: attention.length,
-    };
+    cachedBadgeSnapshot = badgeOf(liveRuns, pipelines);
 
-    renderFilterCounts(summary, rows, pipelines);
+    renderFilterCounts(liveRuns.length, rows, pipelines);
     if (notifyInbox) onListChange();
+    // Another run or pipeline starts at its top: the body is one node, which would otherwise
+    // show it scrolled to where the one before it was read.
+    const shownKey = ui.selected ? `${ui.selected.kind}:${ui.selected.id}` : null;
+    const moved = shownKey !== ui.shownKey;
+    ui.shownKey = shownKey;
     keepFocus(viewEl, () => renderDetailPane(pipelines, threads, liveRuns, knownViews));
+    if (moved) ui.dom.detailBody.scrollTop = 0;
     syncClock(liveRuns.length > 0);
   }
 
@@ -316,7 +328,7 @@ export function runsView({
   // Each filter's count, as the Dusk board has them: what is live of the most that may be,
   // what needs the engineer, the pipelines, and what is done.
   // Each filter's count is the rows the inbox lists for it; Live counts the agents' slots.
-  function renderFilterCounts(summary, threads, pipelines) {
+  function renderFilterCounts(liveCount, threads, pipelines) {
     const rows = (filter) => {
       const shown = filterRunsAndPipelines({ pipelines, threads, filter });
       return shown.pipelines.length + shown.threads.length;
@@ -325,7 +337,7 @@ export function runsView({
     const attention = rows("attention");
     const counts = {
       all: "",
-      live: `${summary.liveCount}/${summary.maxLive}`,
+      live: `${liveCount}/${MAX_LIVE}`,
       attention: count(attention),
       pipelines: count(rows("pipelines")),
       completed: count(rows("completed")),
@@ -531,8 +543,9 @@ export function runsView({
         retryBtn.disabled = true;
         retryBtn.textContent = "Retrying…";
         try {
+          // `post` reads the runs again itself.
           await runs.post("api/lane/retry", { pipeline: pipeline.id });
-          await Promise.all([runs.sync(), pipelineGate.sync()]);
+          await pipelineGate.sync();
         } catch (error) {
           onError(String(error?.message ?? error));
         } finally {
@@ -1727,11 +1740,8 @@ export function runsView({
       }
       return sec;
     }
-    const folded = foldRun(turn.entries);
     const live = isLive(turn);
-    const tools = folded.items
-      .map((item, idx) => ({ item, idx }))
-      .filter(({ item }) => item.type === "tool");
+    const tools = foldRun(turn.entries).items.filter((item) => item.type === "tool");
 
     if (tools.length > 0) {
       const toolList = el("div", "runs-tool-list");
@@ -1747,7 +1757,7 @@ export function runsView({
         more.addEventListener("click", () => runs.openRun(turn.id));
         toolList.append(more);
       }
-      for (const { item } of visibleTools) {
+      for (const item of visibleTools) {
         const rowData = toolRow(item, live);
         const btn = el("button", "runs-tool-row");
         btn.type = "button";
@@ -1756,11 +1766,7 @@ export function runsView({
           el("span", "runs-tool-verb", rowData.verb),
           el("span", "runs-tool-target", rowData.target),
         );
-        if (item.id) {
-          btn.addEventListener("click", () => runs.openStep(turn.id, `tool:${item.id}`));
-        } else {
-          btn.addEventListener("click", () => runs.openRun(turn.id));
-        }
+        btn.addEventListener("click", () => runs.openStep(turn.id, stepKey(item)));
         toolList.append(btn);
       }
       sec.append(toolList);
@@ -1840,13 +1846,7 @@ export function runsView({
       cachedBadgeSnapshot = null;
       return snap;
     }
-    const liveRuns = runs.liveRuns();
-    const pipelines = pipelineGate.pipelines();
-    const attention = collectAttentionItems({ liveRuns, pipelines });
-    return {
-      liveCount: liveRuns.length + pipelines.filter((p) => p.status === "running").length,
-      attentionCount: attention.length,
-    };
+    return badgeOf(runs.liveRuns(), pipelineGate.pipelines());
   }
 
   return {

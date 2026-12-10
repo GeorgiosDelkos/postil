@@ -47,8 +47,10 @@ function choices(field) {
   if (!field || typeof field !== "object") return [];
   const listed = field.oneOf ?? field.anyOf;
   if (Array.isArray(listed)) {
+    // An entry that is no object (an agent's schema may hold anything) is no choice: `in`
+    // throws on a string, which would take the whole dialog's draw with it.
     return listed
-      .filter((option) => option && "const" in option)
+      .filter((option) => option && typeof option === "object" && "const" in option)
       .map((option) => ({
         value: option.const,
         title: typeof option.title === "string" ? option.title : String(option.const),

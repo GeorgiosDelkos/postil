@@ -1,8 +1,8 @@
-// The form that answers an agent's question, shared by the note and run dialogs. ui/question.js
-// has the rules that read the question's fields and build the answer.
+// The form that answers an agent's question, shared by the note and run dialogs and the Runs
+// view. ui/question.js has the rules that read the question's fields and build the answer.
 
 import { attachDictation } from "./dictation.js";
-import { el } from "./dom.js";
+import { el, isComposing } from "./dom.js";
 import { questionContent, questionFields } from "./question.js";
 import { foldRun, isLive, openQuestion } from "./run.js";
 
@@ -23,9 +23,8 @@ export function keptQuestion(kept, run, answer) {
 
 // The agent's open question as a form (board 9 on the design canvas): its message, a field
 // per form field, Skip and Send answer (Cmd-Enter). `answer(content)` sends the reply: the
-// form's values, or `null` to skip; it resolves to whether the reply was taken. Shared by
-// the note and run dialogs.
-export function questionForm(question, agent, answer) {
+// form's values, or `null` to skip; it resolves to whether the reply was taken.
+function questionForm(question, agent, answer) {
   const fields = questionFields(question.fields);
   const values = {};
   const form = el("form", "question");
@@ -62,7 +61,8 @@ export function questionForm(question, agent, answer) {
     reply(questionContent(fields, values));
   });
   form.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter") return;
+    // An input method's Enter or ⌘↵ picks its candidate: the text is not yet what was typed.
+    if (event.key !== "Enter" || isComposing(event)) return;
     if (event.metaKey) {
       event.preventDefault();
       event.stopPropagation();

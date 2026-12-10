@@ -344,9 +344,9 @@ const ALERT_TITLES = {
   caution: "Caution",
 };
 
-// Fills `view` with Markdown as elements, built node by node: its text is never parsed as HTML.
-// Styled by `.run-message` or `.hub-prose` in app.css.
-// What `fillMarkdown` drew last in each view: `{ text, frozenLen, frozenNodes, tail }`.
+// What `fillMarkdown` drew last in each view: `{ text, drawn, frozenLen, frozen }`. `drawn`
+// holds each block's `{ key, nodes }`; the first `frozen` of them are the blocks of the text's
+// first `frozenLen` characters, which end at a settled boundary (`stableMarkdownBoundary`).
 const drawnBlocks = new WeakMap();
 
 // Finds the last `\n\n` boundary outside fenced code and `<details>` blocks so append-only
@@ -395,117 +395,64 @@ export function stableMarkdownBoundary(text) {
   return boundary;
 }
 
+// Fills `view` with Markdown as elements, built node by node: its text is never parsed as HTML.
+// Styled by `.run-message` or `.hub-prose` in app.css.
 // A view filled again (a streaming reply, a frame at a time) keeps the nodes of the blocks
 // that did not change, and draws only from the first that did: a finished Mermaid diagram is
-// not laid out again on every frame, and keeps its Diagram or Source choice.
+// not laid out again on every frame, and keeps its Diagram or Source choice. A text that kept
+// its frozen prefix (an append-only reply) is parsed only from there on.
 export function fillMarkdown(view, text) {
   const trimmed = text.trim();
   const prev = drawnBlocks.get(view);
-  if (prev && prev.text === trimmed && prev.allNodes.every((node) => node.parentNode === view)) {
-    return;
-  }
-
-  // Fast streaming path: text grew by appending after an intact frozen prefix.
-  if (
-    prev &&
-    prev.frozenLen > 0 &&
-    trimmed.startsWith(prev.text.slice(0, prev.frozenLen)) &&
-    prev.allNodes.every((node) => node.parentNode === view)
-  ) {
-    const tailText = trimmed.slice(prev.frozenLen);
-    const tailBlocks = markdownBlocks(tailText);
-    const tailKeys = tailBlocks.map((block) => JSON.stringify(block));
-    const before = prev.tail;
-    let same = 0;
-    while (same < before.length && same < tailKeys.length && before[same].key === tailKeys[same]) {
-      same += 1;
-    }
-    for (const stale of before.slice(same)) for (const node of stale.nodes) node.remove();
-    const drawnTail = before.slice(0, same);
-    for (let index = same; index < tailBlocks.length; index += 1) {
-      const start = view.childNodes.length;
-      appendBlocks(view, [tailBlocks[index]]);
-      drawnTail.push({ key: tailKeys[index], nodes: [...view.childNodes].slice(start) });
-    }
-    // Advance the frozen prefix if the tail itself now contains new settled boundaries.
-    const extraFreeze = stableMarkdownBoundary(tailText);
-    let frozenLen = prev.frozenLen;
-    let frozenNodes = prev.frozenNodes;
-    let finalTail = drawnTail;
-    if (extraFreeze > 0) {
-      const prefixBlocks = markdownBlocks(tailText.slice(0, extraFreeze).trim());
-      if (prefixBlocks.length > 0 && prefixBlocks.length <= drawnTail.length) {
-        const prefixKeys = prefixBlocks.map((block) => JSON.stringify(block));
-        const matches = prefixKeys.every((key, idx) => drawnTail[idx].key === key);
-        if (matches) {
-          frozenLen += extraFreeze;
-          frozenNodes = [
-            ...frozenNodes,
-            ...drawnTail.slice(0, prefixBlocks.length).flatMap((d) => d.nodes),
-          ];
-          finalTail = drawnTail.slice(prefixBlocks.length);
-        }
-      }
-    }
-    const allDrawn = prev.allDrawn
-      ? [...prev.allDrawn.slice(0, prev.allDrawn.length - prev.tail.length), ...drawnTail]
-      : null;
-    drawnBlocks.set(view, {
-      text: trimmed,
-      frozenLen,
-      frozenNodes,
-      tail: finalTail,
-      allDrawn,
-      allNodes: [...frozenNodes, ...finalTail.flatMap((d) => d.nodes)],
-    });
-    return;
-  }
-
-  const blocks = markdownBlocks(trimmed);
-  const keys = blocks.map((block) => JSON.stringify(block));
-  const before = prev?.allDrawn ?? [];
   // Nodes someone else moved or removed since: start over.
-  const intact =
-    before.length > 0 &&
-    before.every((drawn) => drawn.nodes.every((node) => node.parentNode === view));
+  const whole =
+    prev !== undefined &&
+    prev.drawn.every((block) => block.nodes.every((node) => node.parentNode === view));
+  if (whole && prev.text === trimmed) return;
+
+  const kept =
+    whole && prev.frozenLen > 0 && trimmed.startsWith(prev.text.slice(0, prev.frozenLen));
+  const from = kept ? prev.frozenLen : 0;
+  const frozen = kept ? prev.frozen : 0;
+  const rest = trimmed.slice(from);
+  const blocks = markdownBlocks(rest);
+  const keys = blocks.map((block) => JSON.stringify(block));
+  const before = whole && prev.drawn.length > 0 ? prev.drawn : [];
+  if (before.length === 0) view.replaceChildren();
+  // `before[frozen + n]` was drawn for what is now `blocks[n]`.
   let same = 0;
-  if (intact) {
-    while (same < before.length && same < keys.length && before[same].key === keys[same]) {
-      same += 1;
-    }
-    for (const stale of before.slice(same)) for (const node of stale.nodes) node.remove();
-  } else {
-    view.replaceChildren();
+  while (
+    frozen + same < before.length &&
+    same < keys.length &&
+    before[frozen + same].key === keys[same]
+  ) {
+    same += 1;
   }
-  const drawn = before.slice(0, same);
+  for (const stale of before.slice(frozen + same)) for (const node of stale.nodes) node.remove();
+  const drawn = before.slice(0, frozen + same);
   for (let index = same; index < blocks.length; index += 1) {
     const start = view.childNodes.length;
     appendBlocks(view, [blocks[index]]);
-    drawn.push({ key: keys[index], nodes: [...view.childNodes].slice(start) });
+    const nodes = [];
+    for (let at = start; at < view.childNodes.length; at += 1) nodes.push(view.childNodes[at]);
+    drawn.push({ key: keys[index], nodes });
   }
-  const frozenLen = stableMarkdownBoundary(trimmed);
-  let frozenNodes = [];
-  let tail = drawn;
-  let actualFrozenLen = 0;
-  if (frozenLen > 0) {
-    const prefixBlocks = markdownBlocks(trimmed.slice(0, frozenLen).trim());
-    if (prefixBlocks.length > 0 && prefixBlocks.length <= drawn.length) {
-      const prefixKeys = prefixBlocks.map((block) => JSON.stringify(block));
-      if (prefixKeys.every((key, idx) => drawn[idx].key === key)) {
-        actualFrozenLen = frozenLen;
-        frozenNodes = drawn.slice(0, prefixBlocks.length).flatMap((d) => d.nodes);
-        tail = drawn.slice(prefixBlocks.length);
-      }
+
+  // The frozen prefix grows by what settled in `rest`, when its blocks are the first drawn.
+  const next = { text: trimmed, drawn, frozenLen: from, frozen };
+  const boundary = stableMarkdownBoundary(rest);
+  if (boundary > 0) {
+    const settled = markdownBlocks(rest.slice(0, boundary).trim());
+    if (
+      settled.length > 0 &&
+      settled.length <= keys.length &&
+      settled.every((block, index) => JSON.stringify(block) === keys[index])
+    ) {
+      next.frozenLen = from + boundary;
+      next.frozen = frozen + settled.length;
     }
   }
-  drawnBlocks.set(view, {
-    text: trimmed,
-    frozenLen: actualFrozenLen,
-    frozenNodes,
-    tail,
-    allDrawn: drawn,
-    allNodes: drawn.flatMap((d) => d.nodes),
-  });
+  drawnBlocks.set(view, next);
 }
 
 // A Mermaid block as its diagram, or null to show it as code: when it is no diagram the

@@ -159,7 +159,6 @@ export function reviewsView({
       btn.addEventListener("click", () => {
         ui.category = item.id;
         syncFilterControls();
-        ui.listDigest = null;
         render();
       });
       catButtons.set(item.id, btn);
@@ -173,7 +172,6 @@ export function reviewsView({
       btn.addEventListener("click", () => {
         ui.noteFilter = item.id;
         syncFilterControls();
-        ui.listDigest = null;
         render();
       });
       noteFilterButtons.set(item.id, btn);
@@ -185,7 +183,6 @@ export function reviewsView({
       label: "Filter reviews",
       onQuery: (query) => {
         ui.query = query;
-        ui.listDigest = null;
         render();
       },
     });
@@ -376,9 +373,24 @@ export function reviewsView({
       ui.editing = null;
     }
     ui.selected = { kind, id };
-    ui.listDigest = null;
+    redrawDetail();
+  }
+
+  // Draws the view with its detail built anew, whatever its redraw check says: after a change
+  // that check does not hold (a draft's text, an editor opened or closed).
+  function redrawDetail() {
     ui.detailDigest = null;
     render();
+  }
+
+  // Puts `sections` in the detail's body. Drawn again for the same thing (`key`) it stays
+  // scrolled where it was; for another it starts at the top, not where the last one was left.
+  function fillDetail(key, sections) {
+    const { detailBody } = ui.dom;
+    const scrollTop = detailBody.dataset.shows === key ? detailBody.scrollTop : 0;
+    detailBody.dataset.shows = key;
+    detailBody.replaceChildren(...sections);
+    detailBody.scrollTop = scrollTop;
   }
 
   function renderListPane(data, filtered) {
@@ -571,21 +583,18 @@ export function reviewsView({
   // ---- Right Pane: Detail Inspectors ---------------------------------------------------------
 
   function renderDetailPane(data) {
-    const { detailHeader, detailBody } = ui.dom;
-
     if (!ui.selected) {
       const sig = "empty";
       if (ui.detailDigest === sig) return;
       ui.detailDigest = sig;
-      detailHeader.replaceChildren(el("span", "hub-pane-title", "Review Inspector"));
-      delete detailBody.dataset.prId;
-      detailBody.replaceChildren(
+      ui.dom.detailHeader.replaceChildren(el("span", "hub-pane-title", "Review Inspector"));
+      fillDetail("empty", [
         el(
           "div",
           "runs-detail-empty",
           "Select a margin note, agent peer review, or pull request review on the left to inspect and act on it.",
         ),
-      );
+      ]);
       return;
     }
 
@@ -639,7 +648,7 @@ export function reviewsView({
   }
 
   function renderNoteDetail(note, card) {
-    const { detailHeader, detailBody } = ui.dom;
+    const { detailHeader } = ui.dom;
     const run = tray.runFor(note);
     const isEditing = ui.editing?.noteId === note.id;
     const shown = isEditing ? null : runShown(note, run);
@@ -740,8 +749,7 @@ export function reviewsView({
           return;
         }
         ui.editing = { noteId: note.id, text: note.body, original: note.body, saving: false };
-        ui.detailDigest = null;
-        render();
+        redrawDetail();
       });
       bodyBtns.append(editBtn);
 
@@ -799,16 +807,14 @@ export function reviewsView({
         const nextBody = ui.editing?.text.trim() ?? "";
         if (!nextBody || ui.editing.saving) return;
         ui.editing.saving = true;
-        ui.detailDigest = null;
-        render();
+        redrawDetail();
         const saved = await editNote(note, nextBody);
         // Only this note's edit: another may have been opened while the save was on its way.
         if (ui.editing?.noteId === note.id) {
           if (saved) ui.editing = null;
           else ui.editing.saving = false;
         }
-        ui.detailDigest = null;
-        render();
+        redrawDetail();
       };
       textarea.addEventListener("keydown", (event) => {
         // A key that ends an input method's composition is the method's, not a command.
@@ -826,8 +832,7 @@ export function reviewsView({
             return;
           }
           ui.editing = null;
-          ui.detailDigest = null;
-          render();
+          redrawDetail();
         }
       });
       const editActions = el("div", "plan-gate-actions");
@@ -836,8 +841,7 @@ export function reviewsView({
       cancelBtn.disabled = ui.editing.saving;
       cancelBtn.addEventListener("click", () => {
         ui.editing = null;
-        ui.detailDigest = null;
-        render();
+        redrawDetail();
       });
       const saveBtn = el("button", "button primary", ui.editing.saving ? "Saving…" : "Save");
       saveBtn.type = "button";
@@ -927,12 +931,11 @@ export function reviewsView({
       sections.push(runSec);
     }
 
-    delete detailBody.dataset.prId;
-    detailBody.replaceChildren(...sections);
+    fillDetail(`note:${note.id}`, sections);
   }
 
   function renderAgentReviewDetail(item) {
-    const { detailHeader, detailBody } = ui.dom;
+    const { detailHeader } = ui.dom;
     const { root, latest, review } = item;
     const busy = Boolean(runs.busyThread(root.id));
     const sig = JSON.stringify(["agent", root.id, latest.id, reviewKey(review), busy, reviewers()]);
@@ -969,8 +972,7 @@ export function reviewsView({
     againBtn.addEventListener("click", () => {
       againBtn.disabled = true;
       void runs.startReview(root.id).finally(() => {
-        ui.detailDigest = null;
-        render();
+        redrawDetail();
       });
     });
     actions.append(againBtn);
@@ -1070,8 +1072,7 @@ export function reviewsView({
     }
     sections.push(findSec);
 
-    delete detailBody.dataset.prId;
-    detailBody.replaceChildren(...sections);
+    fillDetail(`agent:${root.id}`, sections);
   }
 
   // A pull request's manual diff comments, saved by its number (`api/pr/draft-comments`), and
@@ -1115,16 +1116,14 @@ export function reviewsView({
     const st = diffViewOf(prDiffStateFor(number), pr.id);
     if (st.open) {
       st.open = false;
-      ui.detailDigest = null;
-      render();
+      redrawDetail();
       return;
     }
     st.open = true;
     if (!st.detail && !st.loading) {
       st.loading = true;
       st.error = null;
-      ui.detailDigest = null;
-      render();
+      redrawDetail();
       try {
         const query = `number=${encodeURIComponent(number)}&pipeline=${encodeURIComponent(pr.id)}`;
         // The saved comments are read once for the pull request, whichever of its reviews
@@ -1149,12 +1148,10 @@ export function reviewsView({
         st.error = String(error?.message ?? error);
       } finally {
         st.loading = false;
-        ui.detailDigest = null;
-        render();
+        redrawDetail();
       }
     } else {
-      ui.detailDigest = null;
-      render();
+      redrawDetail();
     }
   }
 
@@ -1194,8 +1191,7 @@ export function reviewsView({
   function persistPrDraftComments(number, comments) {
     const st = prDiffStateFor(number);
     st.draftComments = comments;
-    ui.detailDigest = null;
-    render();
+    redrawDetail();
     // One save at a time, each of the comments as they are when it is sent: two quick changes
     // saved at once could land in either order, and the older list be kept.
     st.saving = st.saving.then(() => saveDraftComments(number, st));
@@ -1279,16 +1275,14 @@ export function reviewsView({
     const draft = prDraftFor(pr);
     ui.prSubmitting.add(pr.id);
     ui.prErrors.delete(pr.id);
-    ui.detailDigest = null;
-    render();
+    redrawDetail();
     try {
       await postPrReview(pr, draft);
     } catch (error) {
       ui.prErrors.set(pr.id, String(error?.message ?? error));
     } finally {
       ui.prSubmitting.delete(pr.id);
-      ui.detailDigest = null;
-      render();
+      redrawDetail();
     }
   }
 
@@ -1653,7 +1647,7 @@ export function reviewsView({
   }
 
   function renderPrDetail(pr) {
-    const { detailHeader, detailBody } = ui.dom;
+    const { detailHeader } = ui.dom;
     const draft = prDraftFor(pr);
     const diffState = prDiffStateFor(pr.number);
     const diffView = diffViewOf(diffState, pr.id);
@@ -1772,8 +1766,7 @@ export function reviewsView({
               event.preventDefault();
               event.stopPropagation();
               draft.editingFinding = null;
-              ui.detailDigest = null;
-              render();
+              redrawDetail();
             }
           });
           queueMicrotask(() => focusUnlessTyping(area));
@@ -1781,8 +1774,7 @@ export function reviewsView({
           doneBtn.type = "button";
           doneBtn.addEventListener("click", () => {
             draft.editingFinding = null;
-            ui.detailDigest = null;
-            render();
+            redrawDetail();
           });
           info.append(area, doneBtn);
         } else {
@@ -1795,8 +1787,7 @@ export function reviewsView({
           editBtn.disabled = submitting;
           editBtn.addEventListener("click", () => {
             draft.editingFinding = f.id;
-            ui.detailDigest = null;
-            render();
+            redrawDetail();
           });
           row.append(editBtn);
         }
@@ -1894,12 +1885,7 @@ export function reviewsView({
     submitSec.append(verdictRow, sumLabel, foot);
     sections.push(submitSec);
 
-    const prKey = String(pr.id);
-    const samePr = detailBody.dataset.prId === prKey;
-    const scrollTop = samePr ? detailBody.scrollTop : 0;
-    detailBody.dataset.prId = prKey;
-    detailBody.replaceChildren(...sections);
-    detailBody.scrollTop = scrollTop;
+    fillDetail(`pr:${pr.id}`, sections);
   }
 
   function badgeState() {
@@ -1944,23 +1930,6 @@ export function reviewsView({
     },
     render,
     badgeState,
-    selectNote(id) {
-      ui.selected = { kind: "note", id };
-      ui.listDigest = null;
-      ui.detailDigest = null;
-      if (ui.shown) render();
-    },
-    selectReviewRun(id) {
-      ui.selected = { kind: "agent", id };
-      ui.listDigest = null;
-      ui.detailDigest = null;
-      if (ui.shown) render();
-    },
-    selectPr(id) {
-      ui.selected = { kind: "pr", id };
-      ui.listDigest = null;
-      ui.detailDigest = null;
-      if (ui.shown) render();
-    },
+    selectPr: (id) => selectItem("pr", id),
   };
 }

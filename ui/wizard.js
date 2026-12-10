@@ -2,7 +2,13 @@
 // draft agent toggling (which cleans up dependent selections instead of refusing), environment
 // warnings, and the final summary. Tested with `node --test 'ui/*.test.js'`.
 
-import { formatSlot, removeCustomAgent, saveCustomAgent, setEnabled } from "./settings.js";
+import {
+  formatSlot,
+  mapTierSlots,
+  removeCustomAgent,
+  saveCustomAgent,
+  setEnabled,
+} from "./settings.js";
 
 export const STEPS = [
   { id: "agents", label: "Agents", title: "Connect your coding agents" },
@@ -51,18 +57,13 @@ export function toggleWizardAgent(draft, name, enabled) {
     return next.agent === null ? { ...next, agent: { name, model: null } } : next;
   }
   const enabledAgents = draft.enabledAgents.filter((each) => each !== name);
-  const reviewers = draft.reviewers.filter((slot) => slot.name !== name);
+  const without = (slots) => slots.filter((slot) => slot.name !== name);
+  const reviewers = without(draft.reviewers);
   const fallback = enabledAgents.length ? { name: enabledAgents[0], model: null } : null;
   const agent = draft.agent?.name === name ? fallback : draft.agent;
   // Analyses then go to the default agent.
   const analyzer = draft.analyzer?.name === name ? null : (draft.analyzer ?? null);
-  const modelTiers = draft.modelTiers
-    ? {
-        fast: (draft.modelTiers.fast ?? []).filter((slot) => slot.name !== name),
-        standard: (draft.modelTiers.standard ?? []).filter((slot) => slot.name !== name),
-        frontier: (draft.modelTiers.frontier ?? []).filter((slot) => slot.name !== name),
-      }
-    : draft.modelTiers;
+  const modelTiers = draft.modelTiers ? mapTierSlots(draft.modelTiers, without) : draft.modelTiers;
   return { ...draft, enabledAgents, agent, analyzer, reviewers, modelTiers };
 }
 

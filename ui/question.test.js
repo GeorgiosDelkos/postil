@@ -77,6 +77,20 @@ test("plain JSON Schema fields are read too, and unknown ones are left out", () 
   assert.deepEqual(questionFields(null), []);
 });
 
+test("a choice that is no object is left out, not thrown on", () => {
+  const fields = questionFields({
+    type: "object",
+    properties: {
+      pick: { type: "string", oneOf: ["red", 3, null, { const: "blue" }] },
+      all: { type: "array", items: { anyOf: ["red"] } },
+    },
+  });
+  assert.deepEqual(
+    fields.map((field) => [field.key, field.kind, field.options.map((option) => option.value)]),
+    [["pick", "one", ["blue"]]],
+  );
+});
+
 test("the reply holds what was chosen or typed, and leaves skipped fields out", () => {
   const fields = questionFields(claude);
   assert.deepEqual(
