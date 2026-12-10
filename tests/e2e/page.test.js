@@ -534,6 +534,8 @@ test("a run's dialog leads with its summary, the box for a follow-up and its act
   await summary.locator(".run-summary-text", { hasText: "Working" }).waitFor();
   await summary.locator(".run-progress.indeterminate").waitFor();
   const order = ["run-summary", "follow-up", "run-actions", "run-thread-line", "detail-tabs"];
+  // The thread's line is drawn once its record is read, after the run's own parts.
+  await detail.locator(".note-dialog-body > .run-thread-line").waitFor();
   assert.deepEqual((await parts()).slice(0, order.length), order);
   // The decisions are at the bar's end, Apply last; the branch is said in words under it.
   const ends = await detail
