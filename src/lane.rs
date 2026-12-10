@@ -473,27 +473,6 @@ fn pick_from_pool(pool: &[(AgentChoice, CapabilityTier)], avoid: &[&AgentChoice]
         })
 }
 
-/// Heuristically classifies a model ID string into a [`CapabilityTier`] for UI suggestions.
-#[cfg(test)]
-fn classify_model_tier(model_id: &str) -> CapabilityTier {
-    let lower = model_id.to_ascii_lowercase();
-    if [
-        "opus", "o3", "o1", "ultra", "max", "deep", "thinking", "reason", "neon",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
-    {
-        return CapabilityTier::Frontier;
-    }
-    if ["haiku", "flash", "mini", "nano", "lite", "small", "fast"]
-        .iter()
-        .any(|needle| lower.contains(needle))
-    {
-        return CapabilityTier::Fast;
-    }
-    CapabilityTier::Standard
-}
-
 // ---- Prompts & Structured Parsers -----------------------------------------------------------
 
 /// Information about a GitHub Issue or PR passed into lane prompts.
@@ -1493,27 +1472,6 @@ mod tests {
         );
         assert!(
             !plan_prompt(&task, &MemoryBlock::default(), None, None, None).contains("CI failure")
-        );
-    }
-
-    #[test]
-    fn classify_model_tier_recognizes_common_model_families() {
-        assert_eq!(
-            classify_model_tier("claude-opus-4-5"),
-            CapabilityTier::Frontier
-        );
-        assert_eq!(classify_model_tier("o3-pro"), CapabilityTier::Frontier);
-        assert_eq!(
-            classify_model_tier("claude-haiku-4-5"),
-            CapabilityTier::Fast
-        );
-        assert_eq!(
-            classify_model_tier("gemini-2.5-flash"),
-            CapabilityTier::Fast
-        );
-        assert_eq!(
-            classify_model_tier("claude-sonnet-4-5"),
-            CapabilityTier::Standard
         );
     }
 
