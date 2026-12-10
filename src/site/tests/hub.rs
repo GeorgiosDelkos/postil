@@ -1956,3 +1956,55 @@ fn a_retry_that_leaves_a_plan_waiting_as_it_did_does_not_nudge_the_hub() {
     assert_eq!(hubs.load(Ordering::SeqCst), deferred, "nothing changed");
     drop(blocker);
 }
+
+/// A plan can join the queue with nothing recorded, when its deferral repeats the history's
+/// latest entry (one another window wrote): how many plans wait is on the page, so the Hub
+/// is told all the same.
+#[test]
+fn a_plan_that_joins_the_queue_with_nothing_recorded_nudges_the_hub() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let repo_a = TempRepo::new("autopilot-queue-joined-open");
+    repo_a.write("a.txt", "open repo\n");
+    let repo_b = TempRepo::new("autopilot-queue-joined-bg");
+    repo_b.write("b.txt", "background repo\n");
+    repo_b.commit();
+    let hubs = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&hubs);
+    let hub_changed: Notify = Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+    });
+    let signals = Signals {
+        run: Arc::new(|| {}),
+        hub: hub_changed,
+    };
+    let site = agent_site(&repo_a, "writes", signals);
+    enable_autopilot(&site, &[]);
+
+    // The launch cannot have this process's owner lock on repository B, so the plan waits.
+    let owners = repo_b.root.join(".git/postil/owners");
+    std::fs::create_dir_all(&owners).unwrap();
+    let blocker =
+        std::fs::File::create(owners.join(format!("{}.lock", std::process::id()))).unwrap();
+    blocker.try_lock().unwrap();
+    let bg_path = repo_b.root.to_string_lossy().into_owned();
+    let item = sample_auto_issue(&bg_path, 302, "Fix typo in tooltip");
+    site.hub.seed_snapshot(&bg_path, vec![item.clone()]);
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-302", &item)],
+        std::slice::from_ref(&item),
+    );
+    // The history holds the deferral, as it would with another window's read in; the queue
+    // does not hold the plan.
+    assert_eq!(site.autopilot.take_pending().len(), 1);
+    let before = hubs.load(Ordering::SeqCst);
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-302-again", &item)],
+        std::slice::from_ref(&item),
+    );
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pendingCount"], 1, "{view}");
+    assert_eq!(view["entries"].as_array().unwrap().len(), 1, "{view}");
+    assert!(hubs.load(Ordering::SeqCst) > before, "one more plan waits");
+    drop(blocker);
+}
