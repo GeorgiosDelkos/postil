@@ -31,11 +31,20 @@ pub(crate) const MAX_READ: u64 = 20_000_000;
 /// backslashes, blank context lines kept, no textconv drivers, whose text would not match
 /// the files, and a submodule's move as a diff of its commit (not `diff.submodule=log`'s
 /// summary, which has no diff header).
-const PAGE_DIFF: [&str; 13] = [
+///
+/// The index is only read (`diff.autoRefreshIndex=false`): a diff of the working tree would
+/// else write back the stat data of each file whose time changed and text did not, under the
+/// index's lock, and a `git add` or `git commit` of the engineer's or an agent's at that moment
+/// fails on the lock. `--no-optional-locks` does not stop it (git 2.56). Such a file is
+/// compared again at each diff, and is in none: git writes no header for a file it finds the
+/// same.
+const PAGE_DIFF: [&str; 15] = [
     "-c",
     "core.quotePath=false",
     "-c",
     "diff.suppressBlankEmpty=false",
+    "-c",
+    "diff.autoRefreshIndex=false",
     "diff",
     "--no-color",
     "--no-ext-diff",
@@ -147,6 +156,11 @@ impl FileStamp {
     /// The stamp of the file at `path`, following links; `None` when it is not a file.
     pub(crate) fn at(path: &Path) -> Option<Self> {
         Self::of(&fs::metadata(path).ok()?)
+    }
+
+    /// The file's length in bytes.
+    pub(crate) fn len(&self) -> u64 {
+        self.len
     }
 }
 
@@ -1119,7 +1133,10 @@ impl Repo {
     pub(crate) fn commits_between(&self, from: &str, to: &str, most: usize) -> Result<Vec<String>> {
         let range = format!("{from}..{to}");
         let count = format!("--max-count={most}");
-        let log = git(&self.root, &["log", &count, "--format=%h %s", &range, "--"])?;
+        // With `log.showSignature` set, git writes a line or more about each signed commit's
+        // signature before the commit's own.
+        let log = ["log", "--no-show-signature", &count, "--format=%h %s"];
+        let log = git(&self.root, &[&log[..], &[&range, "--"]].concat())?;
         Ok(log.lines().map(str::to_owned).collect())
     }
 
@@ -1571,6 +1588,9 @@ impl Repo {
                 "--no-textconv",
                 "--binary",
                 "--find-renames",
+                // Whatever `diff.context` says: `git apply` refuses a hunk that removes a line
+                // with no line around it, and places by the lines around.
+                "--unified=3",
                 // A submodule's move as `Subproject commit` lines `git apply` takes, whatever
                 // `diff.submodule` or `diff.ignoreSubmodules` say: else it is left out.
                 "--submodule=short",
@@ -3077,6 +3097,34 @@ mod tests {
         assert!(moved.contains("--- /dev/null\n+++ b/b.txt\n"), "{moved}");
     }
 
+    /// A tracked file saved again with the same text has new stat data and no change. `git
+    /// diff` would by default write the stat data to the index, under the index's lock, which
+    /// the engineer's or an agent's own `git add` at that moment then fails on.
+    #[test]
+    fn working_diff_leaves_the_index_alone_when_only_a_file_s_time_changed() {
+        let dir = TempDir::new("repo-working-diff-index");
+        git(dir.path(), &["init", "--quiet"]).unwrap();
+        let repo = Repo::open(dir.path()).unwrap();
+        let file = dir.path().join("a.txt");
+        fs::write(&file, "one\n").unwrap();
+        repo.commit_all("first").unwrap();
+        let index = dir.path().join(".git/index");
+        for against_head in [true, false] {
+            if !against_head {
+                // No commit: the diff is of the index and the working tree.
+                fs::remove_dir_all(dir.path().join(".git/refs/heads")).unwrap();
+                assert_eq!(repo.head().unwrap(), None);
+            }
+            let touched = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+            let opened = File::options().write(true).open(&file).unwrap();
+            opened.set_modified(touched).unwrap();
+            drop(opened);
+            let before = fs::read(&index).unwrap();
+            assert_eq!(repo.working_diff().unwrap(), PageDiff::default());
+            assert!(fs::read(&index).unwrap() == before, "the index was written");
+        }
+    }
+
     /// A repository whose working tree changes `small.txt` (one line), `large.txt` (400
     /// lines of 100 bytes added, 2 removed), `tiny.txt` (one line), a binary file, and renames
     /// `old.txt` to `new.txt`: the diffs the bounded reader's tests read.
@@ -3410,6 +3458,26 @@ mod tests {
             patch.contains(&format!("+Subproject commit {second}")),
             "{patch}"
         );
+    }
+
+    /// With `diff.context` set to 0 a patch's hunks have no line around them, and `git apply`
+    /// refuses one that removes a line, even on the very files the patch was made from.
+    #[test]
+    fn a_patch_applies_whatever_context_the_config_asks_for() {
+        let dir = TempDir::new("repo-patch-context");
+        let root = dir.path();
+        git(root, &["init", "--quiet"]).unwrap();
+        let repo = Repo::open(root).unwrap();
+        fs::write(root.join("a.txt"), "1\n2\n3\n4\n5\n6\n7\n8\n").unwrap();
+        let fork = repo.commit_all("first").unwrap();
+        let changed = "1\n2\nnew\n3\n4\n5\n7\n8\n";
+        fs::write(root.join("a.txt"), changed).unwrap();
+        let tip = repo.commit_all("second").unwrap();
+        git(root, &["config", "diff.context", "0"]).unwrap();
+        let patch = repo.patch(&fork, &tip).unwrap();
+        git(root, &["checkout", "--quiet", &fork, "--", "a.txt"]).unwrap();
+        repo.apply(&patch).unwrap();
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), changed);
     }
 
     #[test]
@@ -3769,6 +3837,54 @@ mod tests {
         assert!(matches!(tree, Error::Git { .. }), "not a commit: {tree:?}");
         let named = repo.resolve_commit("--all").unwrap_err();
         assert!(matches!(named, Error::BadRequest(_)), "{named:?}");
+    }
+
+    /// With `log.showSignature` set, `git log` writes what it makes of each signed commit's
+    /// signature before the commit, on standard output: those lines are no commits.
+    #[test]
+    fn commits_between_lists_signed_commits_alone_whatever_the_config() {
+        let dir = TempDir::new("repo-commits-signed");
+        let root = dir.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        let key = dir.path().join("key");
+        let made = Command::new("ssh-keygen")
+            .args(["-t", "ed25519", "-N", "", "-q", "-f"])
+            .arg(&key)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            eprintln!("skipped: no ssh-keygen to make a signing key with");
+            return;
+        }
+        let public = fs::read_to_string(key.with_extension("pub")).unwrap();
+        let signers = dir.path().join("signers");
+        fs::write(&signers, format!("postil-test@example.invalid {public}")).unwrap();
+        git(&root, &["init", "--quiet"]).unwrap();
+        for (name, value) in [
+            ("user.name", "Postil Test"),
+            ("user.email", "postil-test@example.invalid"),
+            ("gpg.format", "ssh"),
+            ("user.signingKey", key.to_str().unwrap()),
+            ("gpg.ssh.allowedSignersFile", signers.to_str().unwrap()),
+            ("log.showSignature", "true"),
+        ] {
+            git(&root, &["config", name, value]).unwrap();
+        }
+        let repo = Repo::open(&root).unwrap();
+        let commit = |message: &str| {
+            let args = ["commit", "--quiet", "--allow-empty", "-S", "-m", message];
+            git(&root, &args).unwrap();
+            repo.head().unwrap().unwrap()
+        };
+        let first = commit("first");
+        commit("second");
+        let third = commit("third");
+        let listed = repo.commits_between(&first, &third, 5).unwrap();
+        let subjects: Vec<&str> = listed
+            .iter()
+            .filter_map(|line| line.split_once(' '))
+            .map(|(_, subject)| subject)
+            .collect();
+        assert_eq!(subjects, ["third", "second"], "{listed:?}");
     }
 
     #[test]
