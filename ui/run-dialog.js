@@ -48,8 +48,10 @@ import {
   reportNotice,
   reportOf,
   reviewKey,
-  runSummary,
   reviewOf,
+  reviewOutcome,
+  runSummary,
+  stageReason,
   threadKey,
   threadOf,
 } from "./status.js";
@@ -924,6 +926,8 @@ export function runDialog({
       );
       button.addEventListener("click", () => openDetail({ kind: "run", id: stage.id }));
       cards.append(button);
+      const reason = stageReason(stage);
+      if (reason) cards.append(el("div", "run-notice", `${stage.id}: ${reason}`));
     }
     part.append(cards);
     for (const finding of review.findings) {
@@ -963,7 +967,14 @@ export function runDialog({
     const parts = [];
     if (found) parts.push(section(`Findings · ${found}`, findingCards));
     else if (!review.stages.some((stage) => isLive(stage))) {
-      parts.push(el("p", "muted", "The reviewers found nothing."));
+      const outcome = reviewOutcome(review);
+      parts.push(
+        el(
+          "p",
+          "muted",
+          outcome.label === "Clean" ? "The reviewers found nothing." : outcome.emptyMessage,
+        ),
+      );
     }
     parts.push(part);
     for (const notice of review.notices) parts.push(el("div", "run-notice", notice));

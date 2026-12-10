@@ -9734,6 +9734,14 @@ body.reviews-mode > .divider {
   color: var(--text-muted);
 }
 
+.runs-stage-reason {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  line-height: 1.4;
+  white-space: normal;
+  word-break: break-word;
+}
+
 .runs-stage-who {
   display: flex;
   align-items: center;
