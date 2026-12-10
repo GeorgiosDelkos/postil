@@ -1277,7 +1277,8 @@ window.addEventListener("keydown", (event) => {
   }
 
   // Cmd-F finds in the open file, and Cmd-G goes to one of its lines (code-view.js, `openFind`).
-  const find = { f: "", g: ":" }[event.key.toLowerCase()];
+  // A `keydown` a script made, not a key, has no `key`: it is no command, and must not throw.
+  const find = { f: "", g: ":" }[event.key?.toLowerCase()];
   if (
     event.metaKey &&
     !event.shiftKey &&

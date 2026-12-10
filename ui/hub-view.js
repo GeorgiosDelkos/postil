@@ -527,7 +527,9 @@ export function hubView({
     const modeTag = kind === "pullRequest" && writablePr ? "fix" : "review";
     const key = `${previewLane}:${kind}:${modeTag}`;
     // Asked already, answered or not: a draw while the answer is on its way asks nothing more.
-    // Choosing another item or lane clears the key, which asks again.
+    // Another lane, kind or mode is another key, which asks again; an item of the same three
+    // keeps the answer, and one that failed is asked for again once its key is cleared
+    // (`retryFailedPreview`, `invalidateStages`).
     if (ui.stagePreviewKey === key) return;
     ui.stagePreviewKey = key;
     ui.stagePreview = null;
