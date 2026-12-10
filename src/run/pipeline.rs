@@ -765,29 +765,22 @@ fn theirs_on_disk(
         .pipelines
         .into_iter()
         .filter_map(|theirs| {
-            let keep = match map.get(&theirs.id) {
-                None => {
-                    if dropped.contains(&theirs.id.as_str()) {
-                        return None;
-                    }
-                    true
-                }
-                Some(mine) => {
-                    if mine.owner_pid == Some(ours) {
-                        return None;
-                    }
-                    let print = fingerprint(&theirs);
-                    let changed = mine.seen != Some(print)
-                        || theirs
-                            .owner_pid
-                            .is_some_and(|pid| other_owner_alive(file, pid));
-                    return changed.then_some((theirs, print));
-                }
+            let mine = map.get(&theirs.id);
+            let passed_over = match mine {
+                None => dropped.contains(&theirs.id.as_str()),
+                Some(mine) => mine.owner_pid == Some(ours),
             };
-            keep.then(|| {
-                let print = fingerprint(&theirs);
-                (theirs, print)
-            })
+            if passed_over {
+                return None;
+            }
+            let print = fingerprint(&theirs);
+            let kept = mine.is_none_or(|mine| {
+                mine.seen != Some(print)
+                    || theirs
+                        .owner_pid
+                        .is_some_and(|pid| other_owner_alive(file, pid))
+            });
+            kept.then_some((theirs, print))
         })
         .collect();
     Some(keep)
@@ -1124,6 +1117,65 @@ fn stopped_before_launch(id: &str) -> Error {
     ))
 }
 
+/// The stages a start of `request` runs: those of its lane, or of the lane a custom one is
+/// based on, for an issue's work when `writable_pr`; each with the agent and model the request
+/// names in its place, when it names any.
+///
+/// # Errors
+///
+/// Those of [`lane::resolve_stages`] and of [`Settings::choice`], and [`Error::BadRequest`]
+/// when the request names agents for another number of stages than the lane has.
+fn stages_to_start(
+    settings: &Settings,
+    request: &StartPipelineRequest,
+    writable_pr: bool,
+) -> Result<Vec<ResolvedStage>> {
+    let template_lane = match request.lane {
+        Lane::Custom => match request.base_lane {
+            Some(Lane::Custom) | None => Lane::Middle,
+            Some(other) => other,
+        },
+        other => other,
+    };
+    let stage_kind = if writable_pr {
+        WorkKind::Issue
+    } else {
+        request.kind
+    };
+    let mut resolved = lane::resolve_stages(settings, template_lane, stage_kind)?;
+    if request.stage_overrides.is_empty() {
+        return Ok(resolved);
+    }
+    if request.stage_overrides.len() != resolved.len() {
+        return Err(Error::BadRequest(format!(
+            "stageOverrides length {} does not match {} stage(s) for {} lane",
+            request.stage_overrides.len(),
+            resolved.len(),
+            template_lane.label(),
+        )));
+    }
+    for (stage, ov) in resolved.iter_mut().zip(&request.stage_overrides) {
+        let model = ov
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(ToOwned::to_owned);
+        let choice = settings.choice(&ov.agent, model)?;
+        stage.agent.clone_from(&choice.name);
+        stage.model.clone_from(&choice.model);
+        // The tier is the chosen agent's, not the one it replaced.
+        stage.tier = crate::lane::tier_of(settings, &choice, stage.tier);
+        stage.choice = choice;
+    }
+    for idx in 1..resolved.len() {
+        let prev = &resolved[idx - 1];
+        let curr_diverse = resolved[idx].agent != prev.agent || resolved[idx].model != prev.model;
+        resolved[idx].diverse = curr_diverse;
+    }
+    Ok(resolved)
+}
+
 /// RAII guard removing an in-flight `(WorkKind, u64)` key from `Runner::starting_pipelines`.
 struct StartReservation<'a> {
     runner: &'a Runner,
@@ -1181,11 +1233,19 @@ impl Runner {
         Ok(std::process::id())
     }
 
-    /// Lists every pipeline for this repository, newest first.
+    /// A copy of every pipeline for this repository, newest first, for the tests to read.
+    #[cfg(test)]
     pub(crate) fn pipelines(&self) -> Vec<PipelineRun> {
-        let mut list: Vec<PipelineRun> = lock(&self.pipelines).values().cloned().collect();
-        list.sort_by(newest_first);
-        list
+        self.with_pipelines(|list| list.iter().copied().cloned().collect())
+    }
+
+    /// What `read` makes of every pipeline for this repository, newest first. Lent, not
+    /// copied: the page's poll only serializes them, bodies, plans and findings included.
+    pub(crate) fn with_pipelines<T>(&self, read: impl FnOnce(&[&PipelineRun]) -> T) -> T {
+        let pipelines = lock(&self.pipelines);
+        let mut list: Vec<&PipelineRun> = pipelines.values().collect();
+        list.sort_by(|a, b| newest_first(a, b));
+        read(&list)
     }
 
     /// Returns one pipeline by its root thread id.
@@ -1398,15 +1458,11 @@ impl Runner {
     ///
     /// # Errors
     ///
-    /// [`Error::PipelineConflict`] when a pipeline for the same item is active or starting, and
+    /// [`Error::PipelineActive`] when a pipeline for the same item is active or starting, and
     /// errors from stage resolution, git `HEAD` lookup, or launching the first stage.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "coordinates stage resolution, PR diff fetch, memory recall, launch, and persistence in one flow"
-    )]
     pub(crate) fn start_pipeline(
         self: &Arc<Self>,
-        mut request: StartPipelineRequest,
+        request: StartPipelineRequest,
         settings: &Settings,
     ) -> Result<PipelineRun> {
         if request.title.trim().is_empty() {
@@ -1432,51 +1488,22 @@ impl Runner {
             starting.insert(key);
         }
         let _reservation = StartReservation { runner: self, key };
-        let template_lane = match request.lane {
-            Lane::Custom => match request.base_lane {
-                Some(Lane::Custom) | None => Lane::Middle,
-                Some(other) => other,
-            },
-            other => other,
-        };
+        let is_draft = request.is_draft;
+        let (draft, fork) = self.new_pipeline(request, settings)?;
+        self.launch_first_stage(draft, fork, settings.team_memory(), is_draft)
+    }
+
+    /// The pipeline a start of `request` makes, its first stage running with no run yet, and
+    /// the commit its thread forks from. It has no id until its first run has one
+    /// ([`Runner::launch_first_stage`]). A pull request's diff and head are asked of `gh`
+    /// ([`Runner::pull_request_to_start_on`]).
+    fn new_pipeline(
+        &self,
+        mut request: StartPipelineRequest,
+        settings: &Settings,
+    ) -> Result<(PipelineRun, String)> {
         let writable_pr = request.kind == WorkKind::PullRequest && request.writable_pr;
-        let stage_kind = if writable_pr {
-            WorkKind::Issue
-        } else {
-            request.kind
-        };
-        let mut resolved: Vec<ResolvedStage> =
-            lane::resolve_stages(settings, template_lane, stage_kind)?;
-        if !request.stage_overrides.is_empty() {
-            if request.stage_overrides.len() != resolved.len() {
-                return Err(Error::BadRequest(format!(
-                    "stageOverrides length {} does not match {} stage(s) for {} lane",
-                    request.stage_overrides.len(),
-                    resolved.len(),
-                    template_lane.label(),
-                )));
-            }
-            for (stage, ov) in resolved.iter_mut().zip(request.stage_overrides.iter()) {
-                let model = ov
-                    .model
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|m| !m.is_empty())
-                    .map(ToOwned::to_owned);
-                let choice = settings.choice(&ov.agent, model)?;
-                stage.agent.clone_from(&choice.name);
-                stage.model.clone_from(&choice.model);
-                // The tier is the chosen agent's, not the one it replaced.
-                stage.tier = crate::lane::tier_of(settings, &choice, stage.tier);
-                stage.choice = choice;
-            }
-            for idx in 1..resolved.len() {
-                let prev = &resolved[idx - 1];
-                let curr_diverse =
-                    resolved[idx].agent != prev.agent || resolved[idx].model != prev.model;
-                resolved[idx].diverse = curr_diverse;
-            }
-        }
+        let resolved = stages_to_start(settings, &request, writable_pr)?;
         // Checked before `gh` is asked for the PR's diff: a request that cannot start is
         // refused as such, whether or not `gh` is there.
         if writable_pr
@@ -1490,7 +1517,6 @@ impl Runner {
                 request.number
             )));
         }
-        let team_memory = settings.team_memory();
         let human_gate = request
             .human_gate
             .unwrap_or(settings.lanes().hard_human_gate);
@@ -1498,94 +1524,17 @@ impl Runner {
         // Fetch PR diff and resolve the PR's head commit when reviewing a PR so the read-only
         // worktree checks out the PR's actual code rather than the engineer's local HEAD.
         let (pr_diff, head_oid, fork) = if request.kind == WorkKind::PullRequest {
-            let search_path = self.agents.wait();
-            let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
-            // Fetch diff, PR metadata, and the remote PR ref concurrently so startup pays one
-            // network round-trip instead of three sequential ones. If a push landed while the
-            // initial fetch raced ahead of `pr_head`, fetch once more below when `head` is not
-            // yet in the local object store.
-            let remote = self.repo.default_remote().ok().flatten();
-            let (fetched, diff, read_head) = std::thread::scope(|scope| {
-                let fetch_handle = scope.spawn(|| {
-                    remote.as_deref().and_then(|r| {
-                        self.repo
-                            .fetch_pr_head(r, request.number, &search_path)
-                            .ok()
-                    })
-                });
-                let head_handle = scope
-                    .spawn(|| github::pr_head(&gh, self.repo.root(), &search_path, request.number));
-                let diff = github::pr_diff(&gh, self.repo.root(), &search_path, request.number);
-                let fetched = fetch_handle
-                    .join()
-                    .expect("fetch_pr_head thread does not panic");
-                let read_head = head_handle.join().expect("pr_head thread does not panic");
-                (fetched, diff, read_head)
-            });
-            let diff = diff?;
-            if let Ok(head) = &read_head
-                && let Some(base) = &head.base_branch
-            {
-                request.base_branch = Some(base.clone());
-            }
-            if writable_pr {
-                // Fix & Ready pushes to the head's branch in this repository: of a fork's pull
-                // request, that would be another branch here (its `main` this one's), and the
-                // pull request would not change. The page's branch name is not taken either.
-                let head = read_head.as_ref().map_err(|error| {
-                    Error::BadRequest(format!(
-                        "could not read where PR #{}'s branch is, so Fix & Ready cannot push \
-                         to it: {error}",
-                        request.number
-                    ))
-                })?;
-                if head.from_fork {
-                    return Err(Error::BadRequest(format!(
-                        "PR #{} comes from a fork: Fix & Ready pushes to a branch of this \
-                         repository, which would not update it. Review it instead",
-                        request.number
-                    )));
-                }
-                if let Some(branch) = &head.branch {
-                    request.head_branch = Some(branch.clone());
-                }
-            }
-            let gh_head = read_head.ok().and_then(|head| head.oid);
-            let local = |oid: &str| self.repo.resolve_commit(oid).ok().flatten();
-            let resolved_pr_head = match gh_head {
-                Some(head) => {
-                    let found = local(&head).or_else(|| {
-                        remote.as_deref().and_then(|r| {
-                            drop(self.repo.fetch_pr_head(r, request.number, &search_path));
-                            local(&head)
-                        })
-                    });
-                    Some(found.ok_or_else(|| {
-                        Error::BadRequest(format!(
-                            "PR #{} is at {head}, which the default remote did not give: fetch the \
-                             pull request's head, then start again",
-                            request.number
-                        ))
-                    })?)
-                }
-                None => fetched.or_else(|| request.head_oid.as_deref().and_then(local)),
-            };
-            let fork = resolved_pr_head.clone().ok_or_else(|| {
-                Error::BadRequest(format!(
-                    "could not resolve or fetch PR #{} head commit from the git remote",
-                    request.number
-                ))
-            })?;
-            let recorded_oid = resolved_pr_head.or(request.head_oid);
-            (Some(Arc::from(diff)), recorded_oid, fork)
+            let (diff, head_oid, fork) =
+                self.pull_request_to_start_on(&mut request, writable_pr)?;
+            (Some(diff), head_oid, fork)
         } else {
             let fork = self.repo.head()?.ok_or(Error::NoCommit)?;
-            (None, request.head_oid, fork)
+            (None, request.head_oid.take(), fork)
         };
 
         // Read at another head than the run starts from (pushed to since), the failure may be
         // gone: it is let go rather than sent after.
-        let ci_context = request.ci_context.filter(|_| {
+        let ci_context = request.ci_context.take().filter(|_| {
             request
                 .ci_context_head
                 .as_deref()
@@ -1593,27 +1542,9 @@ impl Runner {
         });
 
         // Enrich with hippius-mem recalls when team memory is enabled (or auto and ready).
-        let use_memory = team_memory.resolve(self.memory.is_ready());
+        let use_memory = settings.team_memory().resolve(self.memory.is_ready());
         let memories = if use_memory {
-            if !request.memories.is_empty() {
-                request.memories
-            } else if self.memory.is_ready() {
-                let repo_name = self.repo.memory_name();
-                let query = format!("{} {}", request.title, request.labels.join(" "));
-                self.memory
-                    .recall_for_hub_repo(&HubRecallRequest {
-                        repo_dir: self.repo.root(),
-                        repo_name: repo_name.as_deref(),
-                        query: &query,
-                        limit: 6,
-                        wait_for_check: false,
-                    })
-                    // A recall that failed starts the pipeline without memories, as one
-                    // that found none would: the pipeline's work does not wait on them.
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            }
+            self.memories_to_start_with(&mut request)
         } else {
             Vec::new()
         };
@@ -1641,17 +1572,12 @@ impl Runner {
             })
             .collect();
 
-        let pr_url_for_thread = request.url.clone();
-        let pr_head_branch_for_thread = request.head_branch.clone();
-        let pr_base_branch_for_thread = request.base_branch.clone();
-        let pr_is_draft_for_thread = request.is_draft;
-        let pr_head_oid_for_thread = head_oid.clone();
-        let mut draft = PipelineRun {
+        let draft = PipelineRun {
             id: String::new(),
             lane: request.lane,
             kind: request.kind,
             number: request.number,
-            title: request.title.clone(),
+            title: request.title,
             body: request.body,
             url: request.url,
             labels: request.labels,
@@ -1681,7 +1607,137 @@ impl Runner {
             created_at: now_secs(),
             seen: None,
         };
+        Ok((draft, fork))
+    }
 
+    /// What a pipeline for the pull request of `request` starts on: its diff, its head commit
+    /// as the pipeline records it, and the commit its thread forks from, which is that head
+    /// in this repository. Takes the request's head commit, and sets its base branch to the
+    /// one GitHub names and, for a writable run, its head branch.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoGh`] or [`Error::GitHub`] when `gh` is missing or gives no diff, and
+    /// [`Error::BadRequest`] for a writable run of a fork's pull request or of one whose head
+    /// `gh` cannot read, and when the head commit is not in this repository and cannot be
+    /// fetched.
+    fn pull_request_to_start_on(
+        &self,
+        request: &mut StartPipelineRequest,
+        writable_pr: bool,
+    ) -> Result<(Arc<str>, Option<String>, String)> {
+        let number = request.number;
+        let search_path = self.agents.wait();
+        let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
+        // Fetch diff, PR metadata, and the remote PR ref concurrently so startup pays one
+        // network round-trip instead of three sequential ones. If a push landed while the
+        // initial fetch raced ahead of `pr_head`, fetch once more below when `head` is not
+        // yet in the local object store.
+        let remote = self.repo.default_remote().ok().flatten();
+        let (fetched, diff, read_head) = std::thread::scope(|scope| {
+            let fetch_handle = scope.spawn(|| {
+                remote
+                    .as_deref()
+                    .and_then(|r| self.repo.fetch_pr_head(r, number, &search_path).ok())
+            });
+            let head_handle =
+                scope.spawn(|| github::pr_head(&gh, self.repo.root(), &search_path, number));
+            let diff = github::pr_diff(&gh, self.repo.root(), &search_path, number);
+            let fetched = fetch_handle
+                .join()
+                .expect("fetch_pr_head thread does not panic");
+            let read_head = head_handle.join().expect("pr_head thread does not panic");
+            (fetched, diff, read_head)
+        });
+        let diff = diff?;
+        if let Ok(head) = &read_head
+            && let Some(base) = &head.base_branch
+        {
+            request.base_branch = Some(base.clone());
+        }
+        if writable_pr {
+            // Fix & Ready pushes to the head's branch in this repository: of a fork's pull
+            // request, that would be another branch here (its `main` this one's), and the
+            // pull request would not change. The page's branch name is not taken either.
+            let head = read_head.as_ref().map_err(|error| {
+                Error::BadRequest(format!(
+                    "could not read where PR #{number}'s branch is, so Fix & Ready cannot push \
+                     to it: {error}"
+                ))
+            })?;
+            if head.from_fork {
+                return Err(Error::BadRequest(format!(
+                    "PR #{number} comes from a fork: Fix & Ready pushes to a branch of this \
+                     repository, which would not update it. Review it instead"
+                )));
+            }
+            if let Some(branch) = &head.branch {
+                request.head_branch = Some(branch.clone());
+            }
+        }
+        let gh_head = read_head.ok().and_then(|head| head.oid);
+        let local = |oid: &str| self.repo.resolve_commit(oid).ok().flatten();
+        let asked_head = request.head_oid.take();
+        let resolved_pr_head = match gh_head {
+            Some(head) => {
+                let found = local(&head).or_else(|| {
+                    remote.as_deref().and_then(|r| {
+                        drop(self.repo.fetch_pr_head(r, number, &search_path));
+                        local(&head)
+                    })
+                });
+                Some(found.ok_or_else(|| {
+                    Error::BadRequest(format!(
+                        "PR #{number} is at {head}, which the default remote did not give: fetch \
+                         the pull request's head, then start again"
+                    ))
+                })?)
+            }
+            None => fetched.or_else(|| asked_head.as_deref().and_then(local)),
+        };
+        let fork = resolved_pr_head.clone().ok_or_else(|| {
+            Error::BadRequest(format!(
+                "could not resolve or fetch PR #{number} head commit from the git remote"
+            ))
+        })?;
+        Ok((Arc::from(diff), resolved_pr_head.or(asked_head), fork))
+    }
+
+    /// The team memories a new pipeline carries: those `request` names, taken from it, else
+    /// what a recall for its title and labels finds once team memory is ready.
+    fn memories_to_start_with(&self, request: &mut StartPipelineRequest) -> Vec<HubMemoryHit> {
+        if !request.memories.is_empty() {
+            return std::mem::take(&mut request.memories);
+        }
+        if !self.memory.is_ready() {
+            return Vec::new();
+        }
+        let repo_name = self.repo.memory_name();
+        let query = format!("{} {}", request.title, request.labels.join(" "));
+        self.memory
+            .recall_for_hub_repo(&HubRecallRequest {
+                repo_dir: self.repo.root(),
+                repo_name: repo_name.as_deref(),
+                query: &query,
+                limit: 6,
+                wait_for_check: false,
+            })
+            // A recall that failed starts the pipeline without memories, as one that found
+            // none would: the pipeline's work does not wait on them.
+            .unwrap_or_default()
+    }
+
+    /// Launches the first stage of `draft`, a new pipeline, in a new thread forked at `fork`,
+    /// and returns the pipeline, whose id is that run's. A pipeline whose stage could not
+    /// start is taken back out of the list and the file. `is_draft` is whether its pull
+    /// request is a draft, for the thread of a writable run.
+    fn launch_first_stage(
+        self: &Arc<Self>,
+        mut draft: PipelineRun,
+        fork: String,
+        team_memory: TeamMemory,
+        is_draft: Option<bool>,
+    ) -> Result<PipelineRun> {
         let first_prompt = self.build_stage_prompt(&draft, 0, None);
         let first_stage = &draft.stages[0];
         let first_agent = draft
@@ -1720,8 +1776,8 @@ impl Runner {
         };
 
         // Register the pipeline *before* `launch` spawns the agent thread so a fast-exiting
-        // agent cannot race ahead of `self.pipelines` registration in `advance_pipeline`.
-        let mut registered_id: Option<String> = None;
+        // agent cannot race ahead of `self.pipelines` registration in `advance_pipeline`. It
+        // has its id from then on, and none while it is not registered.
         let launch_result = self.launch(self.slots(), new, |run_id| {
             let root_id = run_id.to_owned();
             draft.id.clone_from(&root_id);
@@ -1735,10 +1791,9 @@ impl Runner {
             // waiting out this save.
             {
                 let mut map = lock(&self.pipelines);
-                map.insert(root_id.clone(), draft.clone());
+                map.insert(root_id, draft.clone());
                 save_pipelines(&self.repo.pipelines_file(), &mut map);
             }
-            registered_id = Some(root_id);
             Ok(Content {
                 notes: Vec::new(),
                 prompt: Prompt {
@@ -1748,48 +1803,52 @@ impl Runner {
             })
         });
         if let Err(error) = launch_result {
-            if let Some(root_id) = registered_id {
-                let mut map = lock(&self.pipelines);
-                map.remove(&root_id);
-                let file = self.repo.pipelines_file();
-                let _guard = files::lock(&pipelines_lock_file(&file)).ok();
-                save_pipelines_dropping(&file, &mut map, &[root_id.as_str()]);
-                // Its saved diff too: no pipeline names it now, and a later one given the same
-                // id would load it as its own.
-                drop(fs::remove_file(pipeline_diff_file(
-                    &self.repo.pipelines_file(),
-                    &root_id,
-                )));
-                drop(map);
-                // A read between the launch's save and this one saw the pipeline.
-                self.pipeline_changed();
+            if !draft.id.is_empty() {
+                self.drop_failed_start(&draft.id);
             }
             return Err(error);
         }
-
-        if writable_pr
-            && let Some(root_id) = &registered_id
-            && !pr_url_for_thread.is_empty()
-        {
-            drop(crate::thread::update(&self.repo, root_id, |stored| {
-                // Record the PR's real base branch (not whichever branch the main worktree
-                // happened to have checked out) so `push_pull_request` never refuses a push
-                // when the engineer has their own PR branch checked out locally.
-                if pr_base_branch_for_thread.is_some() {
-                    stored.base.clone_from(&pr_base_branch_for_thread);
-                }
-                stored.pull_request = Some(crate::thread::PullRequest {
-                    url: pr_url_for_thread.clone(),
-                    state: crate::thread::PullState::Open,
-                    is_draft: pr_is_draft_for_thread,
-                    last_pushed: pr_head_oid_for_thread.clone(),
-                    target_ref: pr_head_branch_for_thread.clone(),
-                });
-            }));
+        if draft.writable_pr && !draft.id.is_empty() && !draft.url.is_empty() {
+            self.record_pull_request(&draft, is_draft);
         }
-
         self.pipeline_changed();
         Ok(draft)
+    }
+
+    /// Takes pipeline `id`, whose first stage could not start, back out of the list and the
+    /// file, its diff too.
+    fn drop_failed_start(&self, id: &str) {
+        let mut map = lock(&self.pipelines);
+        map.remove(id);
+        let file = self.repo.pipelines_file();
+        let _guard = files::lock(&pipelines_lock_file(&file)).ok();
+        save_pipelines_dropping(&file, &mut map, &[id]);
+        // Its saved diff too: no pipeline names it now, and a later one given the same id
+        // would load it as its own.
+        drop(fs::remove_file(pipeline_diff_file(&file, id)));
+        drop(map);
+        // A read between the launch's save and this one saw the pipeline.
+        self.pipeline_changed();
+    }
+
+    /// Records on the thread of `pipeline`, a writable run of a pull request, the pull
+    /// request it pushes to; `is_draft` is whether that is a draft.
+    fn record_pull_request(&self, pipeline: &PipelineRun, is_draft: Option<bool>) {
+        drop(crate::thread::update(&self.repo, &pipeline.id, |stored| {
+            // Record the PR's real base branch (not whichever branch the main worktree
+            // happened to have checked out) so `push_pull_request` never refuses a push
+            // when the engineer has their own PR branch checked out locally.
+            if pipeline.base_branch.is_some() {
+                stored.base.clone_from(&pipeline.base_branch);
+            }
+            stored.pull_request = Some(crate::thread::PullRequest {
+                url: pipeline.url.clone(),
+                state: crate::thread::PullState::Open,
+                is_draft,
+                last_pushed: pipeline.head_oid.clone(),
+                target_ref: pipeline.head_branch.clone(),
+            });
+        }));
     }
 
     /// Approves a paused Hard Lane Plan Gate and launches Stage 3 (`Implement`).
@@ -2083,22 +2142,22 @@ impl Runner {
         )?;
         if let Some(pid) = &request.pipeline {
             let mut map = lock(&self.pipelines);
-            let recorded = map.get_mut(pid).is_some_and(|pipeline| {
+            if let Some(pipeline) = map.get_mut(pid) {
                 pipeline.pr_review_submitted = Some(PrSubmitted {
                     verdict: request.verdict,
                     comments_count: outcome.inline_posted + outcome.folded_into_body,
                     submitted_at: now_secs(),
                 });
-                true
-            });
+            }
             // Kept only in memory, it would be forgotten at the next start, and the review
-            // offered to be sent again.
+            // offered to be sent again. A save puts no pipeline into `map`, so one it holds
+            // after it was there to take the record.
             let saved = save_pipelines(&self.repo.pipelines_file(), &mut map);
             let kept = map
                 .get(pid)
                 .is_some_and(|pipeline| pipeline.pr_review_submitted.is_some());
             drop(map);
-            if !(recorded && saved && kept) {
+            if !(saved && kept) {
                 outcome.not_recorded = Some(
                     Error::ReviewNotRecorded {
                         number: request.number,
@@ -2121,6 +2180,8 @@ impl Runner {
     ///
     /// # Errors
     ///
+    /// [`Error::NoSuchPipeline`] when there is no pipeline `id`, here or in the file: `id` is
+    /// then at most a thread of the engineer's own, which is not this request's to discard.
     /// [`Error::PipelineConflict`] when another live Postil process owns the pipeline: its
     /// next save would undo the discard, so it is that process's to make.
     pub(crate) fn discard_pipeline(self: &Arc<Self>, id: &str) -> Result<()> {
@@ -2128,9 +2189,10 @@ impl Runner {
         {
             let mut map = lock(&self.pipelines);
             Self::apply_refreshed_pipeline(&mut map, id, refreshed);
-            if let Some(pipeline) = map.get(id) {
-                self.refuse_if_held_elsewhere(pipeline)?;
-            }
+            let pipeline = map
+                .get(id)
+                .ok_or_else(|| Error::NoSuchPipeline { id: id.to_owned() })?;
+            self.refuse_if_held_elsewhere(pipeline)?;
         }
         self.stop_pipeline(id);
         let live = {
@@ -2385,13 +2447,11 @@ impl Runner {
         if !awaits_launch(&pipeline, stage_index) {
             return Err(stopped_before_launch(thread_id));
         }
-        let stage = pipeline
-            .stages
-            .get(stage_index)
-            .ok_or_else(|| Error::BadRequest(format!("stage {stage_index} out of range")))?;
+        // A stage awaited is one the pipeline has.
+        let stage = &pipeline.stages[stage_index];
         let choice = pipeline
             .stage_choice(stage_index)
-            .expect("stage_index validated above");
+            .expect("a stage awaited is one the pipeline has");
         let prompt_text = self.build_stage_prompt(&pipeline, stage_index, revision_feedback);
         let record = self.open_thread(thread_id)?;
         let team_memory = if pipeline.use_memory {

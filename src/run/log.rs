@@ -774,16 +774,7 @@ impl Run {
         file: &Path,
         keep: impl FnOnce(&Header) -> bool,
     ) -> std::result::Result<Option<Self>, String> {
-        let opened = File::open(file).map_err(|error| format!("it cannot be read ({error})"))?;
-        let mut reader = BufReader::new(opened);
-        let mut first = Vec::new();
-        reader
-            .read_until(b'\n', &mut first)
-            .map_err(|error| format!("it cannot be read ({error})"))?;
-        if first.last() == Some(&b'\n') {
-            first.pop();
-        }
-        let header = parse_header(&first)?;
+        let (header, reader) = open_log(file)?;
         if !keep(&header) {
             return Ok(None);
         }
@@ -1782,13 +1773,21 @@ fn parse_header(first: &[u8]) -> std::result::Result<Header, String> {
 
 /// The header of the run log `file`, its first line only: a long run's log is not read whole.
 pub(super) fn read_header(file: &Path) -> std::result::Result<Header, String> {
+    open_log(file).map(|(header, _)| header)
+}
+
+/// Opens the run log `file` and reads its header, its first line: the reader is left at the
+/// log's entries. The error says why the header cannot be read.
+fn open_log(file: &Path) -> std::result::Result<(Header, BufReader<File>), String> {
     let mut first = Vec::new();
-    File::open(file)
+    let mut reader = File::open(file)
         .map(BufReader::new)
-        .and_then(|mut reader| reader.read_until(b'\n', &mut first))
+        .map_err(|error| format!("it cannot be read ({error})"))?;
+    reader
+        .read_until(b'\n', &mut first)
         .map_err(|error| format!("it cannot be read ({error})"))?;
     // The line keeps its newline: JSON allows whitespace after the value.
-    parse_header(&first)
+    Ok((parse_header(&first)?, reader))
 }
 
 /// The highest run number among the logs in `dir`; 0 when there is none.

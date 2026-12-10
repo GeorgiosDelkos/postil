@@ -249,6 +249,29 @@ fn discarding_a_plan_gate_stops_the_pipeline_for_good() {
     assert_ne!(next, id);
 }
 
+/// A gate's discard names a pipeline. A thread of the engineer's own notes is no pipeline's:
+/// a discard that names its id is refused, and the thread is left open.
+#[test]
+fn a_gate_s_discard_that_names_no_pipeline_leaves_the_thread_of_that_id() {
+    let repo = TempRepo::new("lane-discard-no-pipeline");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline");
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    let run = wait_for(&site, &nudges, "ended");
+    let id = run["id"].as_str().unwrap();
+    assert_eq!(super::threads::thread(&site, id)["state"], "open");
+
+    for named in [
+        serde_json::json!({ "pipeline": id }),
+        serde_json::json!({ "pipeline": id, "repo": repo.root }),
+    ] {
+        let (status, body) = post(&site, LANE_DISCARD, &named.to_string());
+        assert_eq!(status, StatusCode::NOT_FOUND, "{named}: {body}");
+    }
+    assert_eq!(super::threads::thread(&site, id)["state"], "open");
+}
+
 /// The Hub shows each item's pipeline, so a pipeline's change is a change of the Hub's, in a
 /// project kept in the background too, of which the page reads nothing else. A run's parts
 /// are not: a page with the Hub hidden would read its badge for each.

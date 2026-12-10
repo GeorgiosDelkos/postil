@@ -6,7 +6,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +16,7 @@ use crate::hub::{HubEvent, HubEventKind, HubItem, HubManager, Priority};
 use crate::lane::{Lane, WorkKind};
 use crate::settings::{AutopilotSettings, NotificationLevel};
 use crate::sync::lock;
+use crate::usage::now_secs;
 
 /// The count in each history entry's id, one for the process across managers (a test makes
 /// several), so no two entries of one process share an id.
@@ -103,6 +103,16 @@ pub(crate) struct AutopilotEntry {
     pub(crate) detail: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pipeline_id: Option<String>,
+}
+
+impl AutopilotEntry {
+    /// Whether it records `rule` for `item`'s issue or pull request, at any revision.
+    fn is_of(&self, item: &HubItem, rule: AutopilotRule) -> bool {
+        self.rule == rule
+            && self.repo_path == item.repo_path
+            && self.kind == item.kind
+            && self.number == item.number
+    }
 }
 
 /// Reply to `GET /api/autopilot` and `POST /api/autopilot/pause`.
@@ -307,10 +317,7 @@ impl AutopilotManager {
         self.merge_file(&mut state);
         state.entries.iter().any(|e| {
             e.outcome == AutopilotOutcome::Launched
-                && e.rule == rule
-                && e.repo_path == item.repo_path
-                && e.kind == item.kind
-                && e.number == item.number
+                && e.is_of(item, rule)
                 && e.revision == item.revision
         })
     }
@@ -323,13 +330,7 @@ impl AutopilotManager {
         state
             .entries
             .iter()
-            .filter(|e| {
-                e.outcome == AutopilotOutcome::Launched
-                    && e.rule == rule
-                    && e.repo_path == item.repo_path
-                    && e.kind == item.kind
-                    && e.number == item.number
-            })
+            .filter(|e| e.outcome == AutopilotOutcome::Launched && e.is_of(item, rule))
             .count()
     }
 
@@ -356,13 +357,16 @@ impl AutopilotManager {
     pub(crate) fn record(&self, item: &HubItem, rec: AutopilotRecord) {
         let now = now_secs();
         // The same deferral again records nothing (`repeats`).
-        if repeats(&lock(&self.state), item, &rec) {
-            return;
-        }
+        let newer_file = {
+            let state = lock(&self.state);
+            if repeats(&state, item, &rec) {
+                return;
+            }
+            state.newer_file
+        };
         // The file's lock is waited for, and the file read, before `state` is locked, and the
         // file written after: a second Postil writing it, or a slow disk, would otherwise hold
         // every call on this manager (the page's view of it among them) for as long as it took.
-        let newer_file = lock(&self.state).newer_file;
         let disk = self.file.as_ref().filter(|_| !newer_file).map(|file| {
             // Another process (a second Postil) writes the file too: under its lock, what it
             // wrote since is read back in, so neither write drops the other's entries, and
@@ -702,15 +706,18 @@ fn evaluate_issue_opened(
     None
 }
 
+/// The first of `item`'s labels that `ignore_labels` names, whatever its case and the blanks
+/// around either.
 fn ignored_label_match(item: &HubItem, ignore_labels: &[String]) -> Option<String> {
-    let ignore: HashSet<String> = ignore_labels
-        .iter()
-        .map(|l| l.trim().to_ascii_lowercase())
-        .filter(|l| !l.is_empty())
-        .collect();
     item.labels
         .iter()
-        .find(|label| ignore.contains(&label.trim().to_ascii_lowercase()))
+        .find(|label| {
+            let label = label.trim();
+            !label.is_empty()
+                && ignore_labels
+                    .iter()
+                    .any(|ignored| ignored.trim().eq_ignore_ascii_case(label))
+        })
         .cloned()
 }
 
@@ -999,12 +1006,6 @@ fn load_history(file: &Path) -> (Vec<AutopilotEntry>, bool) {
     }
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
 /// Whether `rec` is a deferral the history holds already as the latest entry for its rule
 /// and item revision: recorded again, a deferral each sync re-raises would fill the history.
 fn repeats(state: &HistoryState, item: &HubItem, rec: &AutopilotRecord) -> bool {
@@ -1012,13 +1013,7 @@ fn repeats(state: &HistoryState, item: &HubItem, rec: &AutopilotRecord) -> bool 
         && state
             .entries
             .iter()
-            .find(|e| {
-                e.rule == rec.rule
-                    && e.repo_path == item.repo_path
-                    && e.kind == item.kind
-                    && e.number == item.number
-                    && e.revision == item.revision
-            })
+            .find(|e| e.is_of(item, rec.rule) && e.revision == item.revision)
             .is_some_and(|latest| latest.outcome == rec.outcome)
 }
 
