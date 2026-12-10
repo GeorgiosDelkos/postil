@@ -134,6 +134,7 @@ use std::io::{self, Read, Write as _};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -647,6 +648,7 @@ impl Memory {
             self.shared.work.notify_all();
         } else {
             inner.setup = Some(Setup::Running);
+            self.shared.changed.notify_all();
         }
         Ok(())
     }
@@ -1115,6 +1117,7 @@ impl Memory {
             return Ok(Vec::new());
         }
         let (reply, answer) = mpsc::sync_channel(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
         let id;
         {
             let mut inner = self.lock();
@@ -1134,6 +1137,7 @@ impl Memory {
                 id,
                 queries: queries.into_iter().map(cut).collect(),
                 reply,
+                cancelled: Arc::clone(&cancelled),
             };
             self.queue(&mut inner, Task::Review(task))
                 .map_err(|error| error_chain(&error))?;
@@ -1141,9 +1145,9 @@ impl Memory {
         match answer.recv_timeout(self.review_wait) {
             Ok(found) => found,
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                // No one will read its answer: a review still queued leaves the queue, so it
-                // neither runs ahead of the page's clicks nor fills the queue that a Save
-                // needs room in. One already running finishes, its answer dropped.
+                // No one will read its answer: signal cancellation so an in-flight review
+                // stops before its remaining RPCs, and drop it if still queued.
+                cancelled.store(true, Ordering::Relaxed);
                 self.lock()
                     .calls
                     .queue
@@ -1398,7 +1402,7 @@ impl Memory {
             }
             Task::Remember(job) => self.run_remember(server, next, job),
             Task::Review(review) => {
-                let found = self.review_memories(server, next, &review.queries);
+                let found = self.review_memories(server, next, &review.queries, &review.cancelled);
                 self.lock().calls.running = None;
                 self.shared.changed.notify_all();
                 // Fails only when the start thread stopped waiting and dropped its end: no one
@@ -1415,13 +1419,19 @@ impl Memory {
         server: &mut Option<Running>,
         next: &Next,
         queries: &[String],
+        cancelled: &AtomicBool,
     ) -> std::result::Result<Vec<MemoryNote>, String> {
+        // Run the recalls even if the caller timed out so their results stay cached for the
+        // next review; only skip the uncached per-note `get` RPCs once cancelled.
         let mut recalls = Vec::with_capacity(queries.len());
         for query in queries {
             recalls.push(self.review_recall(server, next, query)?);
         }
         let mut notes = Vec::new();
         for id in strong_by_rank(&recalls) {
+            if cancelled.load(Ordering::Relaxed) {
+                return Ok(notes);
+            }
             if notes.len() == review::MAX_MEMORIES {
                 break;
             }
@@ -2104,6 +2114,7 @@ struct ReviewRecall {
     id: u64,
     queries: Vec<String>,
     reply: mpsc::SyncSender<std::result::Result<Vec<MemoryNote>, String>>,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl PartialEq for ReviewRecall {
@@ -3299,6 +3310,7 @@ endpoint = "https://s3.hippius.com"
                 id,
                 queries: vec!["secret prompt".to_owned(), "a.txt".to_owned()],
                 reply,
+                cancelled: Arc::new(AtomicBool::new(false)),
             })
         };
         let mut calls = Calls::default();

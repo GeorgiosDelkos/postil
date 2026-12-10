@@ -174,6 +174,18 @@ export function runsView({
       ui.query = searchInput.value;
       render();
     });
+    searchInput.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (searchInput.value) {
+        searchInput.value = "";
+        ui.query = "";
+        render();
+      } else {
+        searchInput.blur();
+      }
+    });
     const refreshBtn = el("button", "icon-button");
     refreshBtn.type = "button";
     refreshBtn.title = "Refresh runs and pipelines";
@@ -208,6 +220,11 @@ export function runsView({
     }
   }
 
+  // Snapshot computed by `render()` and reused by `inboxData()` / `badgeState()` during the
+  // same `drawViews()` pass so streaming ticks do not recompute `gatherData()` 3x.
+  let cachedInboxSnapshot = null;
+  let cachedBadgeSnapshot = null;
+
   // `maxRuns` bounds the runs read for it: the inbox, drawn in every view, reads no more than it
   // lists, where Runs reads its `MAX_OVERVIEW_RUNS`.
   function gatherData({ maxRuns } = {}) {
@@ -225,7 +242,7 @@ export function runsView({
       maxRuns,
     });
     const attention = collectAttentionItems({ liveRuns, pipelines });
-    const summary = collectSessionSummary({ liveRuns, pipelines, threads });
+    const summary = collectSessionSummary({ liveRuns, pipelines, threads, attention });
     return { pipelines, liveRuns, knownViews, threads, attention, summary };
   }
 
@@ -246,10 +263,12 @@ export function runsView({
     return null;
   }
 
-  function render() {
+  function render({ notifyInbox = true } = {}) {
+    cachedInboxSnapshot = null;
+    cachedBadgeSnapshot = null;
     if (!ui.shown) return;
     ensureShell();
-    const { pipelines, liveRuns, knownViews, threads, summary } = gatherData();
+    const { pipelines, liveRuns, knownViews, threads, attention, summary } = gatherData();
     forgetGoneExtras(pipelines, threads);
     // What the inbox lists, so the view never selects or counts a row it does not show.
     const rows = listedThreads(pipelines, threads);
@@ -260,9 +279,14 @@ export function runsView({
       query: ui.query,
     });
     ui.selected = resolveSelection(filtered.pipelines, filtered.threads, pipelines, threads);
+    cachedInboxSnapshot = { ...filtered, selected: ui.selected, everything: true };
+    cachedBadgeSnapshot = {
+      liveCount: liveRuns.length + pipelines.filter((p) => p.status === "running").length,
+      attentionCount: attention.length,
+    };
 
     renderFilterCounts(summary, rows, pipelines);
-    onListChange();
+    if (notifyInbox) onListChange();
     keepFocus(viewEl, () => renderDetailPane(pipelines, threads, liveRuns, knownViews));
     syncClock(liveRuns.length > 0);
   }
@@ -339,6 +363,11 @@ export function runsView({
    * and the inbox marks the selected one.
    */
   function inboxData() {
+    if (cachedInboxSnapshot) {
+      const snap = cachedInboxSnapshot;
+      cachedInboxSnapshot = null;
+      return snap;
+    }
     // Hidden, the view reads only the newest runs for it (`INBOX_RUN_READS`).
     const { pipelines, threads } = gatherData({ maxRuns: ui.shown ? undefined : INBOX_RUN_READS });
     const standalone = listedThreads(pipelines, threads);
@@ -1520,15 +1549,22 @@ export function runsView({
           ),
       });
     }
-    const checks = thread.map((turn) => checksList(turn, thread.length > 1)).filter(Boolean);
-    if (checks.length) tabs.push({ key: "checks", label: "Checks", draw: () => checks });
-    const context = [notesList(root, latest), planList(latest)].filter(Boolean);
-    if (context.length) {
+    const hasChecks = thread.some((turn) => Boolean(reportOf(turn)?.report?.checks?.length));
+    if (hasChecks) {
+      tabs.push({
+        key: "checks",
+        label: "Checks",
+        draw: () => thread.map((turn) => checksList(turn, thread.length > 1)).filter(Boolean),
+      });
+    }
+    const hasNotes = Boolean(root.notes?.length);
+    const hasPlan = Boolean(foldRun(latest.entries).plan?.length);
+    if (hasNotes || hasPlan) {
       tabs.push({
         key: "context",
         label: "Context",
         count: root.notes?.length ?? 0,
-        draw: () => context,
+        draw: () => [notesList(root, latest), planList(latest)].filter(Boolean),
       });
     }
     return tabs;
@@ -1809,6 +1845,11 @@ export function runsView({
   }
 
   function badgeState() {
+    if (cachedBadgeSnapshot) {
+      const snap = cachedBadgeSnapshot;
+      cachedBadgeSnapshot = null;
+      return snap;
+    }
     const liveRuns = runs.liveRuns();
     const pipelines = pipelineGate.pipelines();
     const attention = collectAttentionItems({ liveRuns, pipelines });
@@ -1862,15 +1903,10 @@ export function runsView({
     render,
     badgeState,
     selectPipeline(id) {
-      ui.selected = { kind: "pipeline", id };
-      ui.detailDigest = null;
-      if (ui.shown) render();
+      this.select({ kind: "pipeline", id });
     },
     selectRun(id) {
-      runs.want(id);
-      ui.selected = { kind: "run", id };
-      ui.detailDigest = null;
-      if (ui.shown) render();
+      this.select({ kind: "run", id });
     },
   };
 }

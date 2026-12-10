@@ -681,6 +681,8 @@ pub(crate) struct PrHead {
     pub(crate) oid: Option<String>,
     /// Its branch's name, in the repository it comes from; `None` when GitHub gives none.
     pub(crate) branch: Option<String>,
+    /// Its target base branch name (e.g. `main`); `None` when GitHub gives none.
+    pub(crate) base_branch: Option<String>,
     /// True when it comes from another repository (a fork): its branch is not one of this
     /// repository's, so pushing a branch of that name here would not update it.
     pub(crate) from_fork: bool,
@@ -704,7 +706,7 @@ pub(crate) fn pr_head(
         "view",
         &num,
         "--json",
-        "headRefOid,headRefName,isCrossRepository",
+        "headRefOid,headRefName,baseRefName,isCrossRepository",
     ];
     let out = run(program, dir, search_path, &args, None)?;
     let val: Value = serde_json::from_str(&out).map_err(|error| Error::GitHub {
@@ -720,6 +722,7 @@ pub(crate) fn pr_head(
     Ok(PrHead {
         oid: text("headRefOid"),
         branch: text("headRefName"),
+        base_branch: text("baseRefName"),
         from_fork: val
             .get("isCrossRepository")
             .and_then(Value::as_bool)
@@ -1470,8 +1473,50 @@ pub(crate) fn url_host(url: &str) -> Option<&str> {
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))?;
     let host = rest.split('/').next()?;
-    (!host.is_empty() && !host.starts_with('-') && !host.contains(char::is_whitespace))
-        .then_some(host)
+    (!host.is_empty()
+        && !host.starts_with('-')
+        && !host.contains('/')
+        && !host.contains(char::is_whitespace))
+    .then_some(host)
+}
+
+/// The host of a git remote URL (`https://host/...`, `ssh://git@host/...`, or `git@host:...`).
+pub(crate) fn remote_url_host(url: &str) -> Option<&str> {
+    let trimmed = url.trim();
+    let host = if let Some(after) = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .or_else(|| trimmed.strip_prefix("ssh://"))
+        .or_else(|| trimmed.strip_prefix("git://"))
+    {
+        let authority = after.split('/').next()?;
+        let host_port = authority.rsplit('@').next().unwrap_or(authority);
+        if let Some(after_open) = host_port.strip_prefix('[') {
+            let end = after_open.find(']')?;
+            &host_port[..=end + 1]
+        } else {
+            host_port.split(':').next()?
+        }
+    } else if let Some((_, after)) = trimmed.split_once('@') {
+        if let Some(after_open) = after.strip_prefix('[') {
+            let end = after_open.find(']')?;
+            &after[..=end + 1]
+        } else {
+            after.split(':').next()?
+        }
+    } else {
+        return None;
+    };
+    (!host.is_empty()
+        && !host.starts_with('-')
+        && !host.contains('/')
+        && !host.contains(char::is_whitespace))
+    .then_some(host)
+}
+
+fn normalize_review_path(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    trimmed.strip_prefix("./").unwrap_or(trimmed)
 }
 
 fn build_review_payload(
@@ -1484,7 +1529,10 @@ fn build_review_payload(
         .map(|c| {
             let side = c.side.as_api_str();
             let mut obj = serde_json::Map::new();
-            obj.insert("path".to_owned(), Value::String(c.path.trim().to_owned()));
+            obj.insert(
+                "path".to_owned(),
+                Value::String(normalize_review_path(&c.path).to_owned()),
+            );
             obj.insert("line".to_owned(), Value::from(c.line));
             obj.insert("side".to_owned(), Value::String(side.to_owned()));
             obj.insert("body".to_owned(), Value::String(c.body.trim().to_owned()));
@@ -1585,8 +1633,7 @@ fn partition_comments<'a>(
     let index = diff_commentable_hunks(diff);
     let mut inline = Vec::new();
     for c in comments {
-        let path = c.path.trim();
-        let path = path.strip_prefix("./").unwrap_or(path);
+        let path = normalize_review_path(&c.path);
         let valid_start = c.start_line.filter(|&s| s >= 1 && s < c.line);
         let in_hunk = index.get(path).is_some_and(|hunks| {
             hunks.iter().any(|(left, right)| {
@@ -2051,6 +2098,11 @@ fn run_keeping(
         .args(args)
         .current_dir(dir)
         .process_group(0)
+        // Strip inherited git repository overrides so `gh`'s internal git lookups target `dir`.
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_INDEX_FILE")
         // Credential helpers and `git`, which gh runs, are found by the login shell's PATH.
         .env("PATH", search_path)
         // Never a question on a terminal there is none of: gh fails and says why instead.
@@ -2105,7 +2157,7 @@ fn run_keeping(
             GH_TIMEOUT.as_secs()
         )));
     };
-    let status = child.wait().map_err(|error| failed(error.to_string()))?;
+    let status = wait_gh_until(&mut child, deadline, &failed)?;
     // A failure says why first, though it printed too much as well (a diff cut off by a 502):
     // its words, then what it printed. Output that long is no message, and is left out of one;
     // what is shown of either is its end, where the reason is, at most a few KiB.
@@ -2127,6 +2179,36 @@ fn run_keeping(
         )));
     }
     Ok(stdout)
+}
+
+fn wait_gh_until(
+    child: &mut std::process::Child,
+    deadline: Instant,
+    failed: &impl Fn(String) -> Error,
+) -> Result<std::process::ExitStatus> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => {
+                let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                    agents::kill_group(child.id());
+                    drop(child.kill());
+                    drop(child.wait());
+                    return Err(failed(format!(
+                        "timed out after {} s",
+                        GH_TIMEOUT.as_secs()
+                    )));
+                };
+                std::thread::sleep(left.min(Duration::from_millis(10)));
+            }
+            Err(error) => {
+                agents::kill_group(child.id());
+                drop(child.kill());
+                drop(child.wait());
+                return Err(failed(error.to_string()));
+            }
+        }
+    }
 }
 
 /// The most of a failed command's output an error message holds.
@@ -3610,5 +3692,28 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
         assert_eq!(json_pages("[1] {\"message\":\"x\"} [2]"), None);
         assert_eq!(json_pages("[1] [2"), None);
         assert_eq!(json_pages("not json"), None);
+    }
+
+    #[test]
+    fn remote_url_host_parses_https_ssh_scp_and_ipv6_urls() {
+        assert_eq!(
+            remote_url_host("https://github.com/org/repo.git"),
+            Some("github.com")
+        );
+        assert_eq!(
+            remote_url_host("ssh://git@ghe.example.com:2222/org/repo.git"),
+            Some("ghe.example.com")
+        );
+        assert_eq!(
+            remote_url_host("git@github.com:org/repo.git"),
+            Some("github.com")
+        );
+        assert_eq!(
+            remote_url_host("https://[::1]:8443/org/repo.git"),
+            Some("[::1]")
+        );
+        assert_eq!(remote_url_host("git@[::1]:org/repo.git"), Some("[::1]"));
+        assert_eq!(remote_url_host("/local/path/repo"), None);
+        assert_eq!(remote_url_host("/Users/a@corp/repo"), None);
     }
 }

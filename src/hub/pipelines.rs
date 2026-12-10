@@ -1,15 +1,14 @@
 //! The lane pipeline working on each Hub item, summed up for the page.
 
 use std::collections::HashMap;
-#[cfg(test)]
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
 use crate::hub::{HubItem, canonical_or_raw};
 use crate::lane::{Lane, WorkKind};
-use crate::repo::Repo;
+use crate::repo::{FileStamp, Repo};
 use crate::run::pipeline::{self, PipelineRun, PipelineStatus, StageStatus};
 
 /// Compact per-stage snapshot surfaced in the Hub for an active or recent pipeline.
@@ -57,6 +56,215 @@ pub(crate) struct HubPipelineSummary {
     pub(crate) thread_state: Option<crate::thread::State>,
 }
 
+/// Lightweight projection of a [`PipelineRun`] containing only the metadata needed by Hub
+/// summaries, avoiding deep clones of plans, findings, diffs, and bodies.
+#[derive(Debug, Clone)]
+pub(crate) struct PipelineBrief {
+    id: String,
+    lane: Lane,
+    status: PipelineStatus,
+    current_stage: usize,
+    stages: Vec<HubPipelineStageSummary>,
+    active_run_id: Option<String>,
+    created_at: u64,
+    pr_review_submitted: bool,
+    writable_pr: bool,
+}
+
+impl PipelineBrief {
+    fn from_run(p: &PipelineRun) -> Self {
+        let active_run_id = p
+            .stages
+            .get(p.current_stage)
+            .and_then(|s| s.run_id.clone())
+            .or_else(|| p.stages.iter().rev().find_map(|s| s.run_id.clone()))
+            .or_else(|| Some(p.id.clone()));
+        Self {
+            id: p.id.clone(),
+            lane: p.lane,
+            status: p.status,
+            current_stage: p.current_stage,
+            stages: p
+                .stages
+                .iter()
+                .map(|s| HubPipelineStageSummary {
+                    label: s.label.clone(),
+                    agent: s.agent.clone(),
+                    model: s.model.clone(),
+                    status: s.status,
+                    run_id: s.run_id.clone(),
+                })
+                .collect(),
+            active_run_id,
+            created_at: p.created_at,
+            pr_review_submitted: p.pr_review_submitted.is_some(),
+            writable_pr: p.writable_pr,
+        }
+    }
+}
+
+/// Projects the best (active, else newest) pipeline per `(WorkKind, u64)` without deep-cloning
+/// full [`PipelineRun`] bodies, plans, or diffs.
+pub(crate) fn index_best_pipeline_briefs<'a>(
+    pipelines: impl IntoIterator<Item = &'a PipelineRun>,
+) -> HashMap<(WorkKind, u64), PipelineBrief> {
+    let mut best: HashMap<(WorkKind, u64), &'a PipelineRun> = HashMap::new();
+    for p in pipelines {
+        let key = (p.kind, p.number);
+        let replace = best
+            .get(&key)
+            .is_none_or(|cur| pipeline_rank(p) > pipeline_rank(cur));
+        if replace {
+            best.insert(key, p);
+        }
+    }
+    best.into_iter()
+        .map(|(key, p)| (key, PipelineBrief::from_run(p)))
+        .collect()
+}
+
+#[derive(Clone)]
+struct ThreadBrief {
+    state: crate::thread::State,
+    pull_request: Option<HubPipelinePrSummary>,
+}
+
+struct CachedDiskPipelines {
+    stamp: FileStamp,
+    has_running: bool,
+    used: u64,
+    best: Arc<HashMap<(WorkKind, u64), PipelineBrief>>,
+}
+
+struct CachedDiskThreads {
+    stamp: FileStamp,
+    used: u64,
+    by_id: Arc<HashMap<String, ThreadBrief>>,
+}
+
+fn next_cache_tick() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TICK: AtomicU64 = AtomicU64::new(1);
+    TICK.fetch_add(1, Ordering::Relaxed)
+}
+
+fn disk_pipelines_cache() -> &'static Mutex<HashMap<PathBuf, CachedDiskPipelines>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedDiskPipelines>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn disk_threads_cache() -> &'static Mutex<HashMap<PathBuf, CachedDiskThreads>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedDiskThreads>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cached_disk_pipelines(file: &Path) -> Arc<HashMap<(WorkKind, u64), PipelineBrief>> {
+    let Some(stamp) = FileStamp::at(file) else {
+        return Arc::new(HashMap::new());
+    };
+    {
+        let mut cache = disk_pipelines_cache()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // Only reuse cached entries without `Running` status: a `Running` entry's effective
+        // status can flip to `Failed` when its owner PID exits without modifying `pipelines.json`.
+        if let Some(hit) = cache.get_mut(file)
+            && hit.stamp == stamp
+            && !hit.has_running
+        {
+            hit.used = next_cache_tick();
+            return Arc::clone(&hit.best);
+        }
+    }
+    let disk = pipeline::read_pipelines_summary(file);
+    let has_running = disk.iter().any(|p| p.status == PipelineStatus::Running);
+    let best = Arc::new(index_best_pipeline_briefs(disk.iter()));
+    let mut cache = disk_pipelines_cache()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if cache.len() >= 64
+        && !cache.contains_key(file)
+        && let Some(oldest) = cache
+            .iter()
+            .min_by_key(|(_, entry)| entry.used)
+            .map(|(path, _)| path.clone())
+    {
+        cache.remove(&oldest);
+    }
+    cache.insert(
+        file.to_path_buf(),
+        CachedDiskPipelines {
+            stamp,
+            has_running,
+            used: next_cache_tick(),
+            best: Arc::clone(&best),
+        },
+    );
+    best
+}
+
+fn cached_disk_threads(repo: &Repo) -> Arc<HashMap<String, ThreadBrief>> {
+    let file = repo.postil_dir().join("threads.json");
+    let Some(stamp) = FileStamp::at(&file) else {
+        return Arc::new(HashMap::new());
+    };
+    {
+        let mut cache = disk_threads_cache()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(hit) = cache.get_mut(&file)
+            && hit.stamp == stamp
+        {
+            hit.used = next_cache_tick();
+            return Arc::clone(&hit.by_id);
+        }
+    }
+    // Never cache an error as an empty map: a transient read/parse failure must retry on the
+    // next request rather than pinning missing PR URLs and thread states until rewrite.
+    let Ok(list) = crate::thread::all(repo) else {
+        return Arc::new(HashMap::new());
+    };
+    let by_id: HashMap<String, ThreadBrief> = list
+        .into_iter()
+        .map(|t| {
+            let pull_request = t.pull_request.map(|pr| HubPipelinePrSummary {
+                url: pr.url,
+                state: pr.state,
+                is_draft: pr.is_draft,
+            });
+            (
+                t.id,
+                ThreadBrief {
+                    state: t.state,
+                    pull_request,
+                },
+            )
+        })
+        .collect();
+    let by_id = Arc::new(by_id);
+    let mut cache = disk_threads_cache()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if cache.len() >= 64
+        && !cache.contains_key(&file)
+        && let Some(oldest) = cache
+            .iter()
+            .min_by_key(|(_, entry)| entry.used)
+            .map(|(path, _)| path.clone())
+    {
+        cache.remove(&oldest);
+    }
+    cache.insert(
+        file,
+        CachedDiskThreads {
+            stamp,
+            used: next_cache_tick(),
+            by_id: Arc::clone(&by_id),
+        },
+    );
+    by_id
+}
+
 /// Attaches the active (or most recent finished) lane pipeline summary to each Hub item.
 /// Uses live in-memory `open_pipelines` for `open_repo_root`, and reads persisted `pipelines.json`
 /// summaries (skipping externalized `.diff` files) for any other monitored repositories.
@@ -68,7 +276,10 @@ pub(crate) fn attach_pipelines(
 ) {
     let mut live_by_repo = HashMap::new();
     if let Some(root) = open_repo_root {
-        live_by_repo.insert(canonical_or_raw(root), open_pipelines.to_vec());
+        live_by_repo.insert(
+            canonical_or_raw(root),
+            index_best_pipeline_briefs(open_pipelines.iter()),
+        );
     }
     attach_pipelines_with_repos(items, &live_by_repo, |path| {
         Repo::open(Path::new(path)).ok().map(Arc::new)
@@ -76,35 +287,40 @@ pub(crate) fn attach_pipelines(
 }
 
 /// As [`attach_pipelines`], resolving repository handles through `resolve_repo` and using live
-/// in-memory pipelines for every repo present in `live_by_repo` (open repo + pooled background
-/// runners) before falling back to persisted `pipelines.json` summaries.
+/// in-memory pipeline briefs for every repo present in `live_by_repo` (open repo + pooled
+/// background runners) before falling back to `FileStamp`-cached `pipelines.json` summaries.
+type BestBriefsMap = HashMap<(WorkKind, u64), PipelineBrief>;
+
 pub(crate) fn attach_pipelines_with_repos(
     items: &mut [HubItem],
-    live_by_repo: &HashMap<String, Vec<PipelineRun>>,
+    live_by_repo: &HashMap<String, BestBriefsMap>,
     resolve_repo: impl Fn(&str) -> Option<Arc<Repo>>,
 ) {
     let mut canonical_cache: HashMap<String, String> = HashMap::new();
     let mut repo_cache: HashMap<String, Option<Arc<Repo>>> = HashMap::new();
-    let mut best_cache: HashMap<String, HashMap<(WorkKind, u64), PipelineRun>> = HashMap::new();
-    let mut threads_cache: HashMap<String, HashMap<String, crate::thread::Thread>> = HashMap::new();
+    let mut disk_best_cache: HashMap<String, Arc<BestBriefsMap>> = HashMap::new();
+    let mut threads_cache: HashMap<String, Arc<HashMap<String, ThreadBrief>>> = HashMap::new();
     for item in items.iter_mut() {
         let item_canonical = canonical_cache
             .entry(item.repo_path.clone())
             .or_insert_with(|| canonical_or_raw(&item.repo_path));
-        let best_by_item = best_cache.entry(item_canonical.clone()).or_insert_with(|| {
-            if let Some(live) = live_by_repo.get(item_canonical) {
-                index_best_pipelines(live.iter().cloned())
-            } else {
-                let repo = repo_cache
-                    .entry(item_canonical.clone())
-                    .or_insert_with(|| resolve_repo(&item.repo_path));
-                let disk = repo.as_deref().map_or_else(Vec::new, |r| {
-                    pipeline::read_pipelines_summary(&r.postil_dir().join("pipelines.json"))
+        let best = if let Some(live) = live_by_repo.get(item_canonical) {
+            live.get(&(item.kind, item.number))
+        } else {
+            let disk_best = disk_best_cache
+                .entry(item_canonical.clone())
+                .or_insert_with(|| {
+                    let repo = repo_cache
+                        .entry(item_canonical.clone())
+                        .or_insert_with(|| resolve_repo(&item.repo_path));
+                    repo.as_deref().map_or_else(
+                        || Arc::new(HashMap::new()),
+                        |r| cached_disk_pipelines(&r.postil_dir().join("pipelines.json")),
+                    )
                 });
-                index_best_pipelines(disk.into_iter())
-            }
-        });
-        let Some(best) = best_by_item.get(&(item.kind, item.number)) else {
+            disk_best.get(&(item.kind, item.number))
+        };
+        let Some(best) = best else {
             item.pipeline = None;
             continue;
         };
@@ -115,8 +331,7 @@ pub(crate) fn attach_pipelines_with_repos(
                     .entry(item_canonical.clone())
                     .or_insert_with(|| resolve_repo(&item.repo_path));
                 repo.as_deref()
-                    .and_then(|r| crate::thread::all(r).ok())
-                    .map_or_default(|list| list.into_iter().map(|t| (t.id.clone(), t)).collect())
+                    .map_or_else(|| Arc::new(HashMap::new()), cached_disk_threads)
             });
         item.pipeline = Some(summarize_pipeline(best, threads));
     }
@@ -126,60 +341,21 @@ fn pipeline_rank(p: &PipelineRun) -> (bool, u64, &str) {
     (p.status.is_active(), p.created_at, p.id.as_str())
 }
 
-fn index_best_pipelines(
-    pipelines: impl Iterator<Item = PipelineRun>,
-) -> HashMap<(WorkKind, u64), PipelineRun> {
-    let mut best: HashMap<(WorkKind, u64), PipelineRun> = HashMap::new();
-    for p in pipelines {
-        let key = (p.kind, p.number);
-        let replace = best
-            .get(&key)
-            .is_none_or(|cur| pipeline_rank(&p) > pipeline_rank(cur));
-        if replace {
-            best.insert(key, p);
-        }
-    }
-    best
-}
-
 fn summarize_pipeline(
-    best: &PipelineRun,
-    threads: &HashMap<String, crate::thread::Thread>,
+    best: &PipelineBrief,
+    threads: &HashMap<String, ThreadBrief>,
 ) -> HubPipelineSummary {
-    let active_run_id = best
-        .stages
-        .get(best.current_stage)
-        .and_then(|s| s.run_id.clone())
-        .or_else(|| best.stages.iter().rev().find_map(|s| s.run_id.clone()))
-        .or_else(|| Some(best.id.clone()));
     let thread = threads.get(&best.id);
-    let pull_request = thread.and_then(|t| {
-        t.pull_request.as_ref().map(|pr| HubPipelinePrSummary {
-            url: pr.url.clone(),
-            state: pr.state,
-            is_draft: pr.is_draft,
-        })
-    });
     HubPipelineSummary {
         id: best.id.clone(),
         lane: best.lane,
         status: best.status,
         current_stage: best.current_stage,
-        stages: best
-            .stages
-            .iter()
-            .map(|s| HubPipelineStageSummary {
-                label: s.label.clone(),
-                agent: s.agent.clone(),
-                model: s.model.clone(),
-                status: s.status,
-                run_id: s.run_id.clone(),
-            })
-            .collect(),
-        active_run_id,
+        stages: best.stages.clone(),
+        active_run_id: best.active_run_id.clone(),
         created_at: best.created_at,
-        pull_request,
-        pr_review_submitted: best.pr_review_submitted.is_some(),
+        pull_request: thread.and_then(|t| t.pull_request.clone()),
+        pr_review_submitted: best.pr_review_submitted,
         writable_pr: best.writable_pr,
         thread_state: thread.map(|t| t.state.clone()),
     }
@@ -266,5 +442,44 @@ mod tests {
         assert_eq!(attached.id, "R6");
         assert_eq!(attached.status, PipelineStatus::Running);
         assert_eq!(attached.active_run_id.as_deref(), Some("R6"));
+    }
+
+    #[test]
+    fn cached_disk_threads_does_not_pin_transient_read_errors() {
+        let dir = crate::testing::TempDir::new("hub-disk-threads-err");
+        let status = std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let repo = Repo::open(dir.path()).unwrap();
+        let file = repo.postil_dir().join("threads.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{corrupt json").unwrap();
+
+        let first = cached_disk_threads(&repo);
+        assert!(first.is_empty());
+
+        // Overwrite with a valid record of the exact same stamp if coarse mtime: write a
+        // valid threads.json and confirm the earlier error was not pinned in cache.
+        let valid = serde_json::json!({
+            "version": 6,
+            "threads": [{
+                "id": "R1",
+                "branch": "postil/r1-t",
+                "path": dir.path().join("wt"),
+                "fork": "abc1234",
+                "tip": "abc1234",
+                "base": "main",
+                "mode": "work",
+                "state": "open",
+                "skipped": [],
+                "lastRun": 100
+            }]
+        });
+        std::fs::write(&file, serde_json::to_vec(&valid).unwrap()).unwrap();
+        let second = cached_disk_threads(&repo);
+        assert!(second.contains_key("R1"));
     }
 }

@@ -210,3 +210,20 @@ export function filterReviews({
     prPipelines: prPipelines.filter(matchesPr),
   };
 }
+
+// Digest for Reviews note-detail rendering: tracks streaming `run.total` while reading so
+// live replies and diff stats stay current, but suppresses churn while editing a note.
+export function noteDetailDigest({ note, card, run, isEditing, saving }) {
+  return JSON.stringify([
+    "note",
+    note,
+    card,
+    run?.id ?? null,
+    run?.status ?? null,
+    run?.permission?.id ?? null,
+    run?.question?.id ?? null,
+    isEditing ? null : (run?.total ?? 0),
+    Boolean(isEditing),
+    isEditing ? Boolean(saving) : false,
+  ]);
+}

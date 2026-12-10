@@ -15,6 +15,7 @@ import {
   stepReviewsPane,
   movedSinceReview,
   draftsLeftOut,
+  noteDetailDigest,
   shownCommit,
 } from "./reviews-overview.js";
 
@@ -185,4 +186,49 @@ test("a comment is saved with the commit of the diff it was written on", () => {
   assert.equal(shownCommit({ headOid: "new", reviewedOid: "old" }), "old");
   assert.equal(shownCommit({ headOid: "new" }), "new");
   assert.equal(shownCommit(null), null);
+});
+
+test("noteDetailDigest updates as a run streams unless the engineer is editing the note", () => {
+  const note = makeNote("N1");
+  const card = { status: { kind: "working", label: "Working" } };
+  const tick1 = noteDetailDigest({
+    note,
+    card,
+    run: { id: "R1", status: "running", total: 1 },
+    isEditing: false,
+    saving: false,
+  });
+  const tick2 = noteDetailDigest({
+    note,
+    card,
+    run: { id: "R1", status: "running", total: 2 },
+    isEditing: false,
+    saving: false,
+  });
+  assert.notEqual(tick1, tick2, "streaming entries must refresh note detail");
+
+  const edit1 = noteDetailDigest({
+    note,
+    card,
+    run: { id: "R1", status: "running", total: 1 },
+    isEditing: true,
+    saving: false,
+  });
+  const edit2 = noteDetailDigest({
+    note,
+    card,
+    run: { id: "R1", status: "running", total: 5 },
+    isEditing: true,
+    saving: false,
+  });
+  assert.equal(edit1, edit2, "streaming must not clobber an active note edit");
+
+  const editSaving = noteDetailDigest({
+    note,
+    card,
+    run: { id: "R1", status: "running", total: 5 },
+    isEditing: true,
+    saving: true,
+  });
+  assert.notEqual(edit2, editSaving);
 });

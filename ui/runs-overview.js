@@ -205,13 +205,18 @@ function rootOfView(view, byId) {
   return cur?.id ?? view.id;
 }
 
-export function collectSessionSummary({ liveRuns = [], pipelines = [], threads = [] }) {
-  const attention = collectAttentionItems({ liveRuns, pipelines });
+export function collectSessionSummary({
+  liveRuns = [],
+  pipelines = [],
+  threads = [],
+  attention = null,
+}) {
+  const items = attention ?? collectAttentionItems({ liveRuns, pipelines });
   const activePipelineCount = pipelines.filter(isPipelineActive).length;
   return {
     liveCount: liveRuns.length,
     maxLive: MAX_LIVE,
-    attentionCount: attention.length,
+    attentionCount: items.length,
     pipelineCount: pipelines.length,
     activePipelineCount,
     threadCount: threads.length,

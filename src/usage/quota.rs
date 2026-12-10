@@ -1462,56 +1462,102 @@ fn run_timed_as(
         drop(child.wait());
         return Err(format!("cannot write to {program}: {error}"));
     }
-    let (sender, receiver) = mpsc::sync_channel(1);
-    let waiter = std::thread::Builder::new()
-        .name("quota-wait".to_owned())
+    let (stdout_tx, stdout_rx) = mpsc::sync_channel(1);
+    let stdout_pipe = child.stdout.take();
+    let stdout_reader = std::thread::Builder::new()
+        .name("quota-stdout".to_owned())
         .spawn(move || {
-            // Read beside stdout, so that neither pipe fills while the other is read; what is
-            // past the cap is read and dropped, so the child never blocks on it.
-            let stderr_reader = child.stderr.take().map(|err| {
-                std::thread::spawn(move || {
+            let mut stdout = Vec::new();
+            let result: std::io::Result<()> = stdout_pipe.map_or(Ok(()), |mut out| {
+                (&mut out)
+                    .take(MAX_PROBE_STDOUT_BYTES)
+                    .read_to_end(&mut stdout)?;
+                // Drain past the cap so a verbose probe exits cleanly instead of hitting SIGPIPE.
+                drop(std::io::copy(&mut out, &mut std::io::sink()));
+                Ok(())
+            });
+            drop(stdout_tx.send(result.map(|()| stdout)));
+        });
+    let stderr_pipe = child.stderr.take();
+    let (stderr_tx, stderr_rx) = mpsc::sync_channel(1);
+    let stderr_reader = match stdout_reader {
+        Ok(stdout_handle) => {
+            // Read beside stdout so neither pipe fills while the other is read; bytes past the
+            // cap are drained and dropped.
+            let stderr_handle = if let Some(mut err) = stderr_pipe {
+                Some(std::thread::spawn(move || {
                     let mut kept = Vec::new();
-                    let mut err = err;
                     drop(
                         (&mut err)
                             .take(MAX_KEPT_STDERR_BYTES)
                             .read_to_end(&mut kept),
                     );
                     drop(std::io::copy(&mut err, &mut std::io::sink()));
-                    kept
-                })
-            });
-            let mut stdout = Vec::new();
-            let read_result = child.stdout.take().map_or(Ok(0), |out| {
-                out.take(MAX_PROBE_STDOUT_BYTES).read_to_end(&mut stdout)
-            });
-            // What it left running in its group goes too, before it is reaped (so its pid, the
-            // group's id, cannot have been reused). A helper that holds the output open is only
-            // reached at the timeout.
+                    drop(stderr_tx.send(kept));
+                }))
+            } else {
+                drop(stderr_tx.send(Vec::new()));
+                None
+            };
+            Ok((stdout_handle, stderr_handle))
+        }
+        Err(error) => Err(error),
+    };
+    let (stdout_handle, stderr_handle) = match stderr_reader {
+        Ok(handles) => handles,
+        Err(error) => {
             agents::kill_group(pid);
-            let stderr = stderr_reader
-                .and_then(|reader| reader.join().ok())
-                .unwrap_or_default();
-            let result = read_result.and_then(|_| {
-                child.wait().map(|status| Output {
-                    status,
-                    stdout,
-                    stderr,
-                })
-            });
-            drop(sender.send(result));
-        });
-    if let Err(error) = waiter {
-        agents::kill_group(pid);
-        return Err(format!(
-            "cannot start a thread to wait for {program}: {error}"
-        ));
-    }
-    let Ok(output) = receiver.recv_timeout(timeout) else {
-        agents::kill_group(pid);
+            drop(child.kill());
+            drop(child.wait());
+            return Err(format!(
+                "cannot start a thread to wait for {program}: {error}"
+            ));
+        }
+    };
+    let deadline = Instant::now() + timeout;
+    let Ok(stdout_result) = stdout_rx.recv_timeout(timeout) else {
+        kill_and_reap(&mut child, pid);
         return Err(format!("{program} timed out after {timeout:?}"));
     };
-    output.map_err(|error| format!("cannot read from {program}: {error}"))
+    // Give stderr a brief grace window after stdout EOF so a normal probe finishes flushing
+    // stderr and closing its descriptors before we clean up stray process-group helpers,
+    // without turning a helper holding only stderr into a false timeout.
+    let stderr_grace = Duration::from_millis(50);
+    let stderr_wait = stderr_grace.min(deadline.saturating_duration_since(Instant::now()));
+    let stderr_early = stderr_rx.recv_timeout(stderr_wait).ok();
+    // Kill any stray helper still in the child's process group before reaping `child` (so
+    // `pid` cannot be reused yet).
+    agents::kill_group(pid);
+    let status_result = child.wait();
+    let (stderr, stderr_finished) = match stderr_early {
+        Some(bytes) => (bytes, true),
+        None => match stderr_rx.recv_timeout(stderr_grace) {
+            Ok(bytes) => (bytes, true),
+            Err(_) => (Vec::new(), false),
+        },
+    };
+    drop(stdout_handle.join());
+    // Join `stderr_handle` only when its channel already delivered; if a grandchild escaped
+    // the process group (e.g. via `setsid`) and kept stderr open, detach it instead of hanging.
+    if stderr_finished && let Some(handle) = stderr_handle {
+        drop(handle.join());
+    }
+    let stdout = stdout_result.map_err(|error| format!("cannot read from {program}: {error}"))?;
+    let status = status_result.map_err(|error| format!("cannot wait for {program}: {error}"))?;
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// Kills the child's process group before reaping `child` (preventing PID reuse). Pipe reader
+/// threads are intentionally detached rather than joined so a grandchild that escaped the
+/// process group (e.g. via `setsid`) and inherited stdout/stderr cannot hang the timeout path.
+fn kill_and_reap(child: &mut std::process::Child, pid: u32) {
+    agents::kill_group(pid);
+    drop(child.kill());
+    drop(child.wait());
 }
 
 /// Most characters of provider-written text a quota message keeps. Arbitrary: about two
@@ -2305,6 +2351,41 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(!alive(), "the helper {} still runs", pid.trim());
+    }
+
+    #[test]
+    fn run_timed_handles_helper_holding_stderr_and_detached_grandchild_timeout() {
+        // A helper in the probe's process group that inherits stderr (but not stdout) must not
+        // turn a successful probe into a false timeout.
+        let output = run_timed(
+            Command::new("/bin/sh").args(["-c", "/bin/sleep 30 >/dev/null & echo ok"]),
+            None,
+            Duration::from_secs(2),
+        )
+        .expect("probe whose helper holds stderr still succeeds");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok");
+
+        // A grandchild that starts a new session (`setsid`) escapes `kill_group` and keeps
+        // stdout open; `run_timed` must return a timeout promptly without hanging on `join()`.
+        if std::path::Path::new("/usr/bin/perl").exists() {
+            let started = Instant::now();
+            let err = run_timed(
+                Command::new("/usr/bin/perl").args([
+                    "-MPOSIX",
+                    "-e",
+                    "my $p = fork(); if ($p == 0) { POSIX::setsid(); sleep 2; exit 0; } sleep 2;",
+                ]),
+                None,
+                Duration::from_millis(80),
+            )
+            .unwrap_err();
+            assert!(err.contains("timed out"), "{err}");
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "timeout path waited for detached grandchild: {:?}",
+                started.elapsed()
+            );
+        }
     }
 
     #[test]

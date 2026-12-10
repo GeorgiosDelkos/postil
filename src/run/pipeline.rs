@@ -15,9 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::{self, AgentChoice};
 use crate::error::{Error, Result, error_chain};
-use crate::files::{
-    self, Stored, is_newer_version, load_versioned, save_json_relaxed, write_atomically,
-};
+use crate::files::{self, Stored, load_versioned, save_json_relaxed, write_atomically};
 use crate::github::{self, PrReviewComment, PrReviewVerdict};
 use crate::lane::{
     self, Lane, PlanDocument, PlanJudgeResult, PlanProposal, ResolvedStage, StageKind, TaskContext,
@@ -729,39 +727,71 @@ fn save_pipelines(file: &Path, map: &mut HashMap<String, PipelineRun>) -> bool {
 ///   marking it interrupted at the load), unless its owner still runs.
 ///
 /// The save then takes the file's copies into `map` as well.
+/// Returns the on-disk pipelines that should override `map`'s copies, along with their
+/// fingerprints, or `None` when the file belongs to a newer Postil version (so the caller must
+/// not overwrite it). Reads `pipelines.json` once.
 fn theirs_on_disk(
     file: &Path,
     map: &HashMap<String, PipelineRun>,
     dropped: &[&str],
-) -> Vec<PipelineRun> {
-    let Stored::Current(stored) = load_versioned::<PipelinesFile>(file, PIPELINES_VERSION) else {
-        return Vec::new();
+) -> Option<Vec<(PipelineRun, u64)>> {
+    let stored = match load_versioned::<PipelinesFile>(file, PIPELINES_VERSION) {
+        Stored::Current(stored) => stored,
+        Stored::Nothing => return Some(Vec::new()),
+        Stored::Newer => return None,
     };
     let ours = std::process::id();
-    stored
+    let keep = stored
         .pipelines
         .into_iter()
-        .filter(|theirs| match map.get(&theirs.id) {
-            None => !dropped.contains(&theirs.id.as_str()),
-            Some(mine) => {
-                mine.owner_pid != Some(ours)
-                    && (mine.seen != Some(fingerprint(theirs))
+        .filter_map(|theirs| {
+            let keep = match map.get(&theirs.id) {
+                None => {
+                    if dropped.contains(&theirs.id.as_str()) {
+                        return None;
+                    }
+                    true
+                }
+                Some(mine) => {
+                    if mine.owner_pid == Some(ours) {
+                        return None;
+                    }
+                    let print = fingerprint(&theirs);
+                    let changed = mine.seen != Some(print)
                         || theirs
                             .owner_pid
-                            .is_some_and(|pid| other_owner_alive(file, pid)))
-            }
+                            .is_some_and(|pid| other_owner_alive(file, pid));
+                    return changed.then_some((theirs, print));
+                }
+            };
+            keep.then(|| {
+                let print = fingerprint(&theirs);
+                (theirs, print)
+            })
         })
-        .collect()
+        .collect();
+    Some(keep)
+}
+
+/// Zero-allocation `io::Write` sink that feeds bytes straight into a `Hasher`.
+struct HashWriter<'a, H>(&'a mut H);
+
+impl<H: std::hash::Hasher> std::io::Write for HashWriter<'_, H> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// A hash of `pipeline` as the file stores it, to tell whether the file's copy changed since
 /// this process read or wrote it ([`PipelineRun::seen`]). Within one process only.
 fn fingerprint(pipeline: &PipelineRun) -> u64 {
-    use std::hash::{Hash, Hasher};
+    use std::hash::Hasher;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    serde_json::to_vec(pipeline)
-        .unwrap_or_default()
-        .hash(&mut hasher);
+    drop(serde_json::to_writer(HashWriter(&mut hasher), pipeline));
     hasher.finish()
 }
 
@@ -783,15 +813,14 @@ fn save_pipelines_dropping(
         version: u32,
         pipelines: Vec<&'a PipelineRun>,
     }
-    if is_newer_version(file, PIPELINES_VERSION) {
+    let Some(on_disk) = theirs_on_disk(file, map, dropped) else {
         return false;
-    }
-    let on_disk = theirs_on_disk(file, map, dropped);
-    let on_disk_ids: HashSet<&str> = on_disk.iter().map(|p| p.id.as_str()).collect();
+    };
+    let on_disk_ids: HashSet<&str> = on_disk.iter().map(|(p, _)| p.id.as_str()).collect();
     let mut pipelines: Vec<&PipelineRun> = map
         .values()
         .filter(|p| !on_disk_ids.contains(p.id.as_str()))
-        .chain(&on_disk)
+        .chain(on_disk.iter().map(|(p, _)| p))
         .collect();
     pipelines.sort_by(|a, b| {
         b.created_at
@@ -846,16 +875,18 @@ fn save_pipelines_dropping(
         }
         // In the file now, as `map` holds them: a later change made elsewhere is newer.
         for pipeline in map.values_mut() {
-            pipeline.seen = Some(fingerprint(pipeline));
+            if !on_disk_ids.contains(pipeline.id.as_str()) {
+                pipeline.seen = Some(fingerprint(pipeline));
+            }
         }
     }
     // The file's copy, preferred to `map`'s, is the one to go by here too: a pipeline another
     // window finished must not stay running in this one's checks until it reopens. The diff
     // is not in the file, and is the same for both.
-    for mut theirs in on_disk {
+    for (mut theirs, print) in on_disk {
         if let Some(mine) = map.get_mut(&theirs.id) {
             let diff = mine.pr_diff.take();
-            theirs.seen = Some(fingerprint(&theirs));
+            theirs.seen = Some(print);
             *mine = theirs;
             if mine.pr_diff.is_none() {
                 mine.pr_diff = diff;
@@ -1120,21 +1151,45 @@ impl Runner {
     /// window may have started since this one read it (so `delete_runs_without_notes` keeps
     /// their logs, a stage under way there included).
     pub(super) fn pipeline_run_ids(&self) -> HashSet<String> {
-        let on_disk = read_pipelines_summary(&self.repo.pipelines_file());
-        let guard = lock(&self.pipelines);
         let mut ids = HashSet::new();
-        for p in guard.values().chain(&on_disk) {
-            ids.insert(p.id.clone());
-            for run_id in &p.history_run_ids {
-                ids.insert(run_id.clone());
-            }
-            for stage in &p.stages {
-                if let Some(run_id) = &stage.run_id {
+        {
+            let guard = lock(&self.pipelines);
+            for p in guard.values() {
+                ids.insert(p.id.clone());
+                for run_id in &p.history_run_ids {
                     ids.insert(run_id.clone());
+                }
+                for stage in &p.stages {
+                    if let Some(run_id) = &stage.run_id {
+                        ids.insert(run_id.clone());
+                    }
+                }
+            }
+        }
+        let file = self.repo.pipelines_file();
+        if let Some(stamp) = crate::repo::FileStamp::at(&file) {
+            let mut cached = lock(&self.pipeline_runs_on_disk);
+            if cached.as_ref().is_none_or(|on_disk| on_disk.stamp != stamp) {
+                *cached = Some(RunsOnDisk {
+                    stamp,
+                    owners: runs_in(&file),
+                });
+            }
+            if let Some(on_disk) = cached.as_ref() {
+                for (run_id, root_id) in &on_disk.owners {
+                    ids.insert(run_id.clone());
+                    ids.insert(root_id.clone());
                 }
             }
         }
         ids
+    }
+
+    /// Compact summary projection of the best (active, else newest) pipeline per `(WorkKind, u64)`
+    /// without cloning full `PipelineRun` bodies, plans, or diffs.
+    pub(crate) fn best_hub_pipelines(&self) -> HashMap<(WorkKind, u64), crate::hub::PipelineBrief> {
+        let guard = lock(&self.pipelines);
+        crate::hub::index_best_pipeline_briefs(guard.values())
     }
 
     /// Returns the root thread id if `run_id` is any stage of a pipeline (so `thread_of`
@@ -1414,26 +1469,34 @@ impl Runner {
         let (pr_diff, head_oid, fork) = if request.kind == WorkKind::PullRequest {
             let search_path = self.agents.wait();
             let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
-            // The head as it is now, fetched next to the diff: the Hub's head may be older
-            // (pushed to since its sync), and a review of its code would be posted against
-            // the new diff, its comments on lines that hold other code. The Hub's head serves
-            // only when the fetch fails.
-            let fetched = self
-                .repo
-                .default_remote()
-                .ok()
-                .flatten()
-                .and_then(|remote| {
-                    self.repo
-                        .fetch_pr_head(&remote, request.number, &search_path)
-                        .ok()
+            // Fetch diff, PR metadata, and the remote PR ref concurrently so startup pays one
+            // network round-trip instead of three sequential ones. If a push landed while the
+            // initial fetch raced ahead of `pr_head`, fetch once more below when `head` is not
+            // yet in the local object store.
+            let remote = self.repo.default_remote().ok().flatten();
+            let (fetched, diff, read_head) = std::thread::scope(|scope| {
+                let fetch_handle = scope.spawn(|| {
+                    remote.as_deref().and_then(|r| {
+                        self.repo
+                            .fetch_pr_head(r, request.number, &search_path)
+                            .ok()
+                    })
                 });
-            let diff = github::pr_diff(&gh, self.repo.root(), &search_path, request.number)?;
-            // The head `gh` gives for the pull request whose diff that is. The default remote
-            // need not be the repository `gh` finds it in (a fork's own PR of the same number),
-            // so its fetched head is not taken: the fetch serves to bring gh's head in, and
-            // that head is used once it is here, whatever the remote gave.
-            let read_head = github::pr_head(&gh, self.repo.root(), &search_path, request.number);
+                let head_handle = scope
+                    .spawn(|| github::pr_head(&gh, self.repo.root(), &search_path, request.number));
+                let diff = github::pr_diff(&gh, self.repo.root(), &search_path, request.number);
+                let fetched = fetch_handle
+                    .join()
+                    .expect("fetch_pr_head thread does not panic");
+                let read_head = head_handle.join().expect("pr_head thread does not panic");
+                (fetched, diff, read_head)
+            });
+            let diff = diff?;
+            if let Ok(head) = &read_head
+                && let Some(base) = &head.base_branch
+            {
+                request.base_branch = Some(base.clone());
+            }
             if writable_pr {
                 // Fix & Ready pushes to the head's branch in this repository: of a fork's pull
                 // request, that would be another branch here (its `main` this one's), and the
@@ -1459,13 +1522,21 @@ impl Runner {
             let gh_head = read_head.ok().and_then(|head| head.oid);
             let local = |oid: &str| self.repo.resolve_commit(oid).ok().flatten();
             let resolved_pr_head = match gh_head {
-                Some(head) => Some(local(&head).ok_or_else(|| {
-                    Error::BadRequest(format!(
-                        "PR #{} is at {head}, which the default remote did not give: fetch the \
-                         pull request's head, then start again",
-                        request.number
-                    ))
-                })?),
+                Some(head) => {
+                    let found = local(&head).or_else(|| {
+                        remote.as_deref().and_then(|r| {
+                            drop(self.repo.fetch_pr_head(r, request.number, &search_path));
+                            local(&head)
+                        })
+                    });
+                    Some(found.ok_or_else(|| {
+                        Error::BadRequest(format!(
+                            "PR #{} is at {head}, which the default remote did not give: fetch the \
+                             pull request's head, then start again",
+                            request.number
+                        ))
+                    })?)
+                }
                 None => fetched.or_else(|| request.head_oid.as_deref().and_then(local)),
             };
             let fork = resolved_pr_head.clone().ok_or_else(|| {
@@ -1540,6 +1611,7 @@ impl Runner {
 
         let pr_url_for_thread = request.url.clone();
         let pr_head_branch_for_thread = request.head_branch.clone();
+        let pr_base_branch_for_thread = request.base_branch.clone();
         let pr_is_draft_for_thread = request.is_draft;
         let pr_head_oid_for_thread = head_oid.clone();
         let mut draft = PipelineRun {
@@ -1665,6 +1737,12 @@ impl Runner {
             && !pr_url_for_thread.is_empty()
         {
             drop(crate::thread::update(&self.repo, root_id, |stored| {
+                // Record the PR's real base branch (not whichever branch the main worktree
+                // happened to have checked out) so `push_pull_request` never refuses a push
+                // when the engineer has their own PR branch checked out locally.
+                if pr_base_branch_for_thread.is_some() {
+                    stored.base.clone_from(&pr_base_branch_for_thread);
+                }
                 stored.pull_request = Some(crate::thread::PullRequest {
                     url: pr_url_for_thread.clone(),
                     state: crate::thread::PullState::Open,
@@ -1689,9 +1767,10 @@ impl Runner {
         self: &Arc<Self>,
         request: ApproveGateRequest,
     ) -> Result<PipelineRun> {
+        let refreshed = self.load_pipeline_from_file(&request.pipeline);
         let (prior, next_index) = {
             let mut map = lock(&self.pipelines);
-            let pipeline = self.take_up(&mut map, &request.pipeline, AT_GATE)?;
+            let pipeline = self.take_up(&mut map, &request.pipeline, AT_GATE, refreshed)?;
             let prior = self.claim(pipeline)?;
             pipeline.accepted_proposals = request.accepted_proposals;
             pipeline.extra_instructions = request.extra_instructions;
@@ -1728,16 +1807,16 @@ impl Runner {
                 "provide revision feedback for the planner".to_owned(),
             ));
         }
+        let refreshed = self.load_pipeline_from_file(&request.pipeline);
         let prior = {
             let mut map = lock(&self.pipelines);
-            let pipeline = self.take_up(&mut map, &request.pipeline, AT_GATE)?;
+            let pipeline = self.take_up(&mut map, &request.pipeline, AT_GATE, refreshed)?;
             let prior = self.claim(pipeline)?;
             pipeline.current_stage = 0;
             pipeline.plan = None;
             pipeline.plan_reply = None;
             pipeline.plan_judge = None;
             pipeline.accepted_proposals.clear();
-            pipeline.extra_instructions = None;
             pipeline.revision_feedback = Some(request.feedback.clone());
             pipeline.findings.clear();
             for (idx, stage) in pipeline.stages.iter_mut().enumerate() {
@@ -1774,12 +1853,13 @@ impl Runner {
         if let Some(key) = key {
             self.refuse_if_active_in_file(key, Some(pipeline_id))?;
         }
+        let refreshed = self.load_pipeline_from_file(pipeline_id);
         let (prior, retry_index) = {
             // In `start_pipeline`'s order, which holds both while it checks the same.
             let starting = lock(&self.starting_pipelines);
             let mut map = lock(&self.pipelines);
             let key = {
-                let pipeline = self.take_up(&mut map, pipeline_id, FAILED_OR_STOPPED)?;
+                let pipeline = self.take_up(&mut map, pipeline_id, FAILED_OR_STOPPED, refreshed)?;
                 (pipeline.kind, pipeline.number)
             };
             // One active pipeline per issue or PR, as `start_pipeline` keeps: one started for
@@ -1827,8 +1907,9 @@ impl Runner {
     }
 
     /// Pipeline `id` from `map`, which the caller has locked, for an engineer's gate action or
-    /// retry: the file's copy when another window moved it on ([`Runner::refresh_from_file`]),
-    /// in a status `wanted` holds, with stages to run, and held by no other live Postil process.
+    /// retry: merges `refreshed` (read outside `self.pipelines` by
+    /// [`Runner::load_pipeline_from_file`]), checks `wanted` statuses and that stages exist, and
+    /// refuses if held by another live Postil process.
     ///
     /// # Errors
     ///
@@ -1840,8 +1921,9 @@ impl Runner {
         map: &'m mut HashMap<String, PipelineRun>,
         id: &str,
         wanted: Wanted,
+        refreshed: Option<(PipelineRun, u64, bool)>,
     ) -> Result<&'m mut PipelineRun> {
-        self.refresh_from_file(map, id);
+        Self::apply_refreshed_pipeline(map, id, refreshed);
         let pipeline = map
             .get_mut(id)
             .ok_or_else(|| Error::NoSuchPipeline { id: id.to_owned() })?;
@@ -1922,9 +2004,10 @@ impl Runner {
         let (commit_id, pr_diff) = match request.pipeline.as_deref() {
             None => (None, None),
             Some(pid) => {
+                // Read outside `self.pipelines` so another window's file lock cannot stall reads.
+                let refreshed = self.load_pipeline_from_file(pid);
                 let mut map = lock(&self.pipelines);
-                // Another window may have posted it since this one read the file.
-                self.refresh_from_file(&mut map, pid);
+                Self::apply_refreshed_pipeline(&mut map, pid, refreshed);
                 // One no longer kept (finished, and pruned past the newest 200) is said to be
                 // gone, not to be another PR's review.
                 let pipeline = map
@@ -2013,9 +2096,10 @@ impl Runner {
     /// [`Error::PipelineConflict`] when another live Postil process owns the pipeline: its
     /// next save would undo the discard, so it is that process's to make.
     pub(crate) fn discard_pipeline(self: &Arc<Self>, id: &str) -> Result<()> {
+        let refreshed = self.load_pipeline_from_file(id);
         {
             let mut map = lock(&self.pipelines);
-            self.refresh_from_file(&mut map, id);
+            Self::apply_refreshed_pipeline(&mut map, id, refreshed);
             if let Some(pipeline) = map.get(id) {
                 self.refuse_if_held_elsewhere(pipeline)?;
             }
@@ -2063,36 +2147,55 @@ impl Runner {
         }
     }
 
-    /// Takes the file's copy of pipeline `id` into `map` when another Postil process moved it
-    /// on since this one last read or wrote it ([`PipelineRun::seen`]), and this one does not
-    /// own it: a gate action then checks the pipeline as it is (approved, run on and finished in
-    /// another window, say), not as this window last saw it, which it would otherwise act on
-    /// and write back over the file.
-    fn refresh_from_file(&self, map: &mut HashMap<String, PipelineRun>, id: &str) {
-        let file = self.repo.pipelines_file();
-        let Some(mine) = map.get(id) else {
-            return;
-        };
-        if mine.owner_pid == Some(std::process::id()) {
-            return;
+    /// Reads pipeline `id` from `pipelines.json` outside `self.pipelines`, downgrading any
+    /// `Running` pipeline whose owner process is gone ([`stop_if_interrupted`]). Returns
+    /// `None` when this process already owns `id`, or when the file has no current entry for
+    /// `id`.
+    fn load_pipeline_from_file(&self, id: &str) -> Option<(PipelineRun, u64, bool)> {
+        if lock(&self.pipelines)
+            .get(id)
+            .is_some_and(|mine| mine.owner_pid == Some(std::process::id()))
+        {
+            return None;
         }
+        let file = self.repo.pipelines_file();
         let _guard = files::lock(&pipelines_lock_file(&file)).ok();
         let Stored::Current(stored) = load_versioned::<PipelinesFile>(&file, PIPELINES_VERSION)
         else {
-            return;
+            return None;
         };
-        let Some(mut theirs) = stored.pipelines.into_iter().find(|p| p.id == id) else {
-            return;
-        };
+        let mut theirs = stored.pipelines.into_iter().find(|p| p.id == id)?;
         let print = fingerprint(&theirs);
-        if mine.seen == Some(print) {
+        let interrupted = stop_if_interrupted(&file, &mut theirs);
+        Some((theirs, print, interrupted))
+    }
+
+    /// Takes a pre-read file copy of pipeline `id` (from [`Runner::load_pipeline_from_file`])
+    /// into `map` when another Postil process moved it on since this one last read or wrote it
+    /// ([`PipelineRun::seen`]), or its dead owner caused [`stop_if_interrupted`] to downgrade
+    /// it, and this process still does not own it.
+    fn apply_refreshed_pipeline(
+        map: &mut HashMap<String, PipelineRun>,
+        id: &str,
+        refreshed: Option<(PipelineRun, u64, bool)>,
+    ) {
+        let Some((mut theirs, print, interrupted)) = refreshed else {
             return;
+        };
+        if let Some(mine) = map.get(id) {
+            if mine.owner_pid == Some(std::process::id()) {
+                return;
+            }
+            if mine.seen == Some(print) && !(interrupted && mine.status == PipelineStatus::Running)
+            {
+                return;
+            }
+            // The diff is kept beside the file, not in it.
+            if theirs.pr_diff.is_none() {
+                theirs.pr_diff.clone_from(&mine.pr_diff);
+            }
         }
         theirs.seen = Some(print);
-        // The diff is kept beside the file, not in it.
-        if theirs.pr_diff.is_none() {
-            theirs.pr_diff.clone_from(&mine.pr_diff);
-        }
         map.insert(id.to_owned(), theirs);
     }
 
@@ -2392,12 +2495,14 @@ impl Runner {
                 &mem_block,
                 revision_feedback.or(pipeline.revision_feedback.as_deref()),
                 pipeline.ci_context.as_deref(),
+                pipeline.extra_instructions.as_deref(),
             ),
             (WorkKind::Issue, StageKind::PlanJudge) => lane::plan_judge_prompt(
                 &task,
                 pipeline.plan_reply.as_deref().unwrap_or(""),
                 pipeline.plan.as_ref(),
                 &mem_block,
+                pipeline.extra_instructions.as_deref(),
             ),
             (WorkKind::Issue, StageKind::Implement) => {
                 let accepted = pipeline.accepted_proposal_items();

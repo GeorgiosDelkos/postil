@@ -427,6 +427,7 @@ function parseSequence(lines) {
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean);
+      if (targets.length === 0) continue;
       for (const t of targets) ensureParticipant(t);
       events.push({
         type: "note",

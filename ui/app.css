@@ -1599,7 +1599,9 @@ body.welcome-mode {
 
 body.welcome-mode > .left-rail,
 body.welcome-mode > .pane,
-body.welcome-mode > .hub {
+body.welcome-mode > .hub,
+body.welcome-mode > .runs-view,
+body.welcome-mode > .reviews-view {
   display: none;
 }
 
@@ -3934,19 +3936,22 @@ body.keyboard-input .slot-add:focus-visible {
   transition: width 200ms ease;
 }
 
-/* A live run with no plan to measure by: a stripe runs along the bar. */
+/* A live run with no plan to measure by: a stripe runs along the bar using a composited
+   transform instead of layout-triggering `left`. */
 .run-progress.indeterminate .run-progress-fill {
   position: absolute;
+  left: 0;
   width: 30%;
+  will-change: transform;
   animation: run-progress-run 1.4s ease-in-out infinite;
 }
 
 @keyframes run-progress-run {
   from {
-    left: -30%;
+    transform: translateX(-100%);
   }
   to {
-    left: 100%;
+    transform: translateX(334%);
   }
 }
 
@@ -3955,6 +3960,7 @@ body.keyboard-input .slot-add:focus-visible {
     left: 0;
     width: 100%;
     opacity: 0.5;
+    transform: none;
     animation: none;
   }
 }
@@ -9277,6 +9283,11 @@ button.hub-chip:hover {
 body.runs-mode,
 body.reviews-mode {
   grid-template-columns: var(--sidebar-drawn-width, 248px) minmax(0, 1fr);
+}
+
+body.welcome-mode.runs-mode,
+body.welcome-mode.reviews-mode {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 body.runs-mode > .pane,

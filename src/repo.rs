@@ -97,11 +97,12 @@ impl FileStamp {
 /// Maximum number of immutable commit file-sets cached per [`Repo`] by [`Repo::files_at`].
 const FILES_AT_CACHE_CAP: usize = 16;
 
-/// Cached `origin` remote name keyed by git config `(mtime, len)`.
+/// Cached `origin` remote metadata keyed by git config [`FileStamp`].
 #[derive(Debug, Default)]
 struct MemoryNameCache {
-    stamp: Option<(SystemTime, u64)>,
+    stamp: Option<FileStamp>,
     name: Option<String>,
+    host: Option<String>,
 }
 
 /// In-flight coalescer for concurrent [`Repo::files`] calls.
@@ -135,6 +136,47 @@ impl Drop for FilesFlightGuard<'_> {
     }
 }
 
+type FilesAndStatusesPair = (Vec<String>, HashMap<String, String>);
+type FilesAndStatusesDone = std::result::Result<Arc<FilesAndStatusesPair>, String>;
+
+/// In-flight coalescer for concurrent [`Repo::files_and_statuses`] calls.
+#[derive(Debug)]
+struct InFlightFilesAndStatuses {
+    done: Mutex<Option<FilesAndStatusesDone>>,
+    ready: Condvar,
+}
+
+/// Ensures an in-flight [`Repo::files_and_statuses`] leader clears the slot and wakes waiters
+/// even on unwind.
+struct FilesAndStatusesFlightGuard<'a> {
+    slot: &'a Mutex<Option<Arc<InFlightFilesAndStatuses>>>,
+    leader: Arc<InFlightFilesAndStatuses>,
+    completed: bool,
+}
+
+impl Drop for FilesAndStatusesFlightGuard<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+            if slot
+                .as_ref()
+                .is_some_and(|cur| Arc::ptr_eq(cur, &self.leader))
+            {
+                *slot = None;
+            }
+            let mut done = self
+                .leader
+                .done
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if done.is_none() {
+                *done = Some(Err("files and statuses listing aborted".to_owned()));
+            }
+            self.leader.ready.notify_all();
+        }
+    }
+}
+
 /// A git working tree on disk.
 #[derive(Debug)]
 pub(crate) struct Repo {
@@ -151,11 +193,18 @@ pub(crate) struct Repo {
     /// Coalesces concurrent [`Repo::files`] calls (e.g. `GET /api/repo`, `GET /api/analysis`,
     /// and `Definitions` on open/focus) into a single pair of `git ls-files` spawns.
     files_in_flight: Mutex<Option<Arc<InFlightFiles>>>,
+    /// Coalesces concurrent [`Repo::files_and_statuses`] calls (`GET /api/repo`) into a single
+    /// `ls-files` + `git status` pair.
+    files_and_statuses_in_flight: Mutex<Option<Arc<InFlightFilesAndStatuses>>>,
     /// Bounded LRU cache of immutable commit tree file sets returned by [`Repo::files_at`].
     files_at_cache: Mutex<Vec<(String, Arc<HashSet<String>>)>>,
     /// The git directory every worktree of this repository shares (`git rev-parse
     /// --git-common-dir`), absolute, asked once: it does not change for a working tree.
     common_dir: std::sync::OnceLock<PathBuf>,
+    /// Canonicalized `git_dir` cached on first `Ok` for [`Repo::is_git_files`].
+    canonical_git_dir: std::sync::OnceLock<PathBuf>,
+    /// Canonicalized `common_dir` cached on first `Ok` for [`Repo::is_git_files`].
+    canonical_common_dir: std::sync::OnceLock<PathBuf>,
     /// How many times a copy of the real index was started, for tests: git
     /// replaces the index file on every write, so nothing on disk tells a copy apart.
     #[cfg(test)]
@@ -260,8 +309,11 @@ impl Repo {
             snapshotting: Mutex::new(()),
             memory_name_cache: Mutex::new(None),
             files_in_flight: Mutex::new(None),
+            files_and_statuses_in_flight: Mutex::new(None),
             files_at_cache: Mutex::new(Vec::new()),
             common_dir: std::sync::OnceLock::new(),
+            canonical_git_dir: std::sync::OnceLock::new(),
+            canonical_common_dir: std::sync::OnceLock::new(),
             #[cfg(test)]
             copies: AtomicU64::new(0),
         })
@@ -341,12 +393,20 @@ impl Repo {
 
     /// The name hippius-mem gives this repository's notes: the last segment of its `origin`
     /// remote, as [`memory_repo_name`] reads it. `None` with no `origin`, or one it cannot
-    /// read, when hippius-mem binds no repository either. Cached by git config `(mtime, len)`.
+    /// read, when hippius-mem binds no repository either. Cached by git config [`FileStamp`].
     pub(crate) fn memory_name(&self) -> Option<String> {
+        self.origin_info().0
+    }
+
+    /// Hostname of the `origin` remote URL (e.g. `github.com`), cached by git config
+    /// [`FileStamp`].
+    pub(crate) fn origin_host(&self) -> Option<String> {
+        self.origin_info().1
+    }
+
+    fn origin_info(&self) -> (Option<String>, Option<String>) {
         let config_path = self.config_file_path();
-        let stamp = fs::metadata(&config_path)
-            .ok()
-            .and_then(|meta| meta.modified().ok().map(|modified| (modified, meta.len())));
+        let stamp = FileStamp::at(&config_path);
         if let Some(stamp) = stamp {
             let guard = self
                 .memory_name_cache
@@ -355,13 +415,17 @@ impl Repo {
             if let Some(cached) = guard.as_ref()
                 && cached.stamp == Some(stamp)
             {
-                return cached.name.clone();
+                return (cached.name.clone(), cached.host.clone());
             }
         }
         // Fails when there is no `origin`: no name then, as for hippius-mem.
-        let name = git(&self.root, &["remote", "get-url", "origin"])
-            .ok()
-            .and_then(|url| memory_repo_name(&url).map(str::to_owned));
+        let url = git(&self.root, &["remote", "get-url", "origin"]).ok();
+        let name = url
+            .as_deref()
+            .and_then(|u| memory_repo_name(u).map(str::to_owned));
+        let host = url
+            .as_deref()
+            .and_then(|u| crate::github::remote_url_host(u).map(str::to_owned));
         if let Some(stamp) = stamp {
             *self
                 .memory_name_cache
@@ -369,9 +433,10 @@ impl Repo {
                 .unwrap_or_else(PoisonError::into_inner) = Some(MemoryNameCache {
                 stamp: Some(stamp),
                 name: name.clone(),
+                host: host.clone(),
             });
         }
-        name
+        (name, host)
     }
 
     /// Resolves the repository's `config` file (following `commondir` in a linked worktree).
@@ -437,7 +502,10 @@ impl Repo {
                 }
                 return match done.as_ref().expect("in-flight files completed") {
                     Ok(files) => Ok(files.to_vec()),
-                    Err(_) => self.files_uncached(),
+                    Err(stderr) => Err(Error::Git {
+                        command: "ls-files".to_owned(),
+                        stderr: stderr.clone(),
+                    }),
                 };
             }
             let flight = Arc::new(InFlightFiles {
@@ -487,27 +555,7 @@ impl Repo {
         });
         let tracked = tracked?;
         let untracked = untracked?;
-        let mut files = Vec::new();
-        for entry in tracked.split_terminator('\0') {
-            // `<tag> <mode> <object> <stage>\t<path>`. A submodule is mode 160000, a gitlink.
-            // Tag `S` is skip-worktree: a file outside a sparse checkout, which is not on
-            // disk, or one hidden from `git status` by `update-index --skip-worktree`, which
-            // is. Only `S` entries cost a look at the disk.
-            let Some((fields, path)) = entry.split_once('\t') else {
-                return Err(Error::Git {
-                    command: tracked_args.join(" "),
-                    // git exited successfully and wrote nothing to stderr; this field then
-                    // says what was wrong with its output instead.
-                    stderr: format!("(no error output, but an entry without a tab: {entry:?})"),
-                });
-            };
-            let mut fields = fields.split(' ');
-            let (tag, mode) = (fields.next(), fields.next());
-            let gone = tag == Some("S") && fs::symlink_metadata(self.root.join(path)).is_err();
-            if !gone && mode != Some("160000") {
-                files.push(path.to_owned());
-            }
-        }
+        let mut files = parse_tracked_files(&self.root, &tracked, &tracked_args)?;
         // git lists an untracked repository as its directory, with a trailing slash.
         files.extend(
             untracked
@@ -519,6 +567,126 @@ impl Repo {
         // During a merge conflict git lists a conflicted path once per stage.
         files.dedup();
         Ok(files)
+    }
+
+    /// Lists files and working-tree git statuses together in one pair of parallel `git` calls
+    /// (`ls-files --stage -t` + `status --porcelain=v1 -z --untracked-files=all
+    /// --ignore-submodules=all`), coalescing concurrent callers so overlapping `GET /api/repo`
+    /// refreshes share one pair of subprocesses.
+    pub(crate) fn files_and_statuses(
+        &self,
+    ) -> Result<(Vec<String>, std::collections::HashMap<String, String>)> {
+        let leader = {
+            let mut slot = self
+                .files_and_statuses_in_flight
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(existing) = slot.as_ref() {
+                let existing = Arc::clone(existing);
+                drop(slot);
+                let mut done = existing.done.lock().unwrap_or_else(PoisonError::into_inner);
+                while done.is_none() {
+                    done = existing
+                        .ready
+                        .wait(done)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+                return match done
+                    .as_ref()
+                    .expect("in-flight files_and_statuses completed")
+                {
+                    Ok(pair) => Ok((pair.0.clone(), pair.1.clone())),
+                    Err(stderr) => Err(Error::Git {
+                        command: "ls-files".to_owned(),
+                        stderr: stderr.clone(),
+                    }),
+                };
+            }
+            let flight = Arc::new(InFlightFilesAndStatuses {
+                done: Mutex::new(None),
+                ready: Condvar::new(),
+            });
+            *slot = Some(Arc::clone(&flight));
+            flight
+        };
+
+        let mut guard = FilesAndStatusesFlightGuard {
+            slot: &self.files_and_statuses_in_flight,
+            leader: Arc::clone(&leader),
+            completed: false,
+        };
+
+        let result = self.files_and_statuses_uncached();
+        {
+            let mut slot = self
+                .files_and_statuses_in_flight
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *slot = None;
+        }
+        {
+            let mut done = leader.done.lock().unwrap_or_else(PoisonError::into_inner);
+            *done = Some(match &result {
+                Ok(pair) => Ok(Arc::new(pair.clone())),
+                Err(error) => Err(error.to_string()),
+            });
+            leader.ready.notify_all();
+        }
+        guard.completed = true;
+        result
+    }
+
+    fn files_and_statuses_uncached(
+        &self,
+    ) -> Result<(Vec<String>, std::collections::HashMap<String, String>)> {
+        let tracked_args = ["ls-files", "-z", "--stage", "-t"];
+        let status_args = [
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=all",
+        ];
+        let (tracked, status_raw) = std::thread::scope(|scope| {
+            let status_handle = scope.spawn(|| git(&self.root, &status_args));
+            let tracked = git(&self.root, &tracked_args);
+            let status_raw = status_handle
+                .join()
+                .expect("git status worker does not panic");
+            (tracked, status_raw)
+        });
+        let tracked = tracked?;
+        let Ok(raw) = status_raw else {
+            return Ok((self.files()?, std::collections::HashMap::new()));
+        };
+        let mut files = parse_tracked_files(&self.root, &tracked, &tracked_args)?;
+        let mut map = std::collections::HashMap::new();
+        for (xy, path, _) in status_entries(&raw) {
+            if path.is_empty() {
+                continue;
+            }
+            if xy == "??" {
+                if !path.ends_with('/') {
+                    files.push(path.to_owned());
+                    map.insert(path.to_owned(), "?".to_owned());
+                }
+                continue;
+            }
+            let code = if xy.contains('D') {
+                "D"
+            } else if xy.contains('A') {
+                "A"
+            } else if xy.contains('R') {
+                "R"
+            } else {
+                "M"
+            };
+            map.insert(path.to_owned(), code.to_owned());
+        }
+        files.sort_unstable();
+        files.dedup();
+        Ok((files, map))
     }
 
     /// The files commit `commit` holds, relative to the root, submodules left out as
@@ -1641,6 +1809,7 @@ impl Repo {
     }
 
     /// Per-file git status codes (`"M"`, `"A"`, `"D"`, `"R"`, `"?"`) for the working tree.
+    #[cfg(test)]
     pub(crate) fn file_statuses(&self) -> std::collections::HashMap<String, String> {
         let mut map = std::collections::HashMap::new();
         let Ok(raw) = git(
@@ -1651,6 +1820,7 @@ impl Repo {
                 "--porcelain=v1",
                 "-z",
                 "--untracked-files=all",
+                "--ignore-submodules=all",
             ],
         ) else {
             return map;
@@ -1767,6 +1937,12 @@ impl Repo {
     /// descriptor when it is a regular file, avoiding extra `stat` syscalls.
     pub(crate) fn read_with_stamp(&self, file: &str) -> Result<(String, Option<FileStamp>)> {
         let path = self.inside(file)?;
+        Self::read_inside_with_stamp(path)
+    }
+
+    /// Reads an already-validated repository path (from [`Repo::inside`]), returning its text
+    /// and open-fd [`FileStamp`] without repeating `fs::canonicalize`.
+    pub(crate) fn read_inside_with_stamp(path: PathBuf) -> Result<(String, Option<FileStamp>)> {
         // A named pipe (or a link to one) would hold the open until something writes to it,
         // and the page worker with it: only a file or a folder (refused as one below) is
         // opened. A device or socket is no text to show either.
@@ -1876,7 +2052,7 @@ impl Repo {
         let valid_paths: Vec<&str> = paths
             .iter()
             .copied()
-            .filter(|file| !file.contains(['\n', '\r', '\0']) && self.inside(file).is_ok())
+            .filter(|file| !file.contains(['\n', '\r', '\0']) && is_plain_repo_path(file))
             .collect();
         if valid_paths.is_empty() {
             return results;
@@ -2025,14 +2201,7 @@ impl Repo {
     /// `.git/config`, are no part of the repository's files. Nor is a link that resolves into
     /// them, though other links are followed wherever they point.
     pub(crate) fn inside(&self, file: &str) -> Result<PathBuf> {
-        let plain = !file.is_empty()
-            && file.split('/').all(|name| {
-                !name.is_empty()
-                    && name != "."
-                    && name != ".."
-                    && !name.eq_ignore_ascii_case(".git")
-            });
-        if !plain {
+        if !is_plain_repo_path(file) {
             return Err(Error::OutsideRepository {
                 path: file.to_owned(),
             });
@@ -2052,11 +2221,57 @@ impl Repo {
     }
 
     /// Whether `real`, a resolved path, is in this working tree's git directory or the one
-    /// every worktree shares.
+    /// every worktree shares. Canonical paths are cached once successfully resolved (never
+    /// pinning a transient error as `None`).
     fn is_git_files(&self, real: &Path) -> bool {
-        let under = |dir: &Path| fs::canonicalize(dir).is_ok_and(|dir| real.starts_with(dir));
-        under(&self.git_dir) || self.common_dir().is_ok_and(under)
+        let under_cached = |cell: &std::sync::OnceLock<PathBuf>, dir: &Path| {
+            if let Some(cached) = cell.get() {
+                return real.starts_with(cached);
+            }
+            if let Ok(resolved) = fs::canonicalize(dir) {
+                let inside = real.starts_with(&resolved);
+                drop(cell.set(resolved));
+                return inside;
+            }
+            false
+        };
+        under_cached(&self.canonical_git_dir, &self.git_dir)
+            || self
+                .common_dir()
+                .is_ok_and(|dir| under_cached(&self.canonical_common_dir, dir))
     }
+}
+
+fn is_plain_repo_path(file: &str) -> bool {
+    !file.is_empty()
+        && file.split('/').all(|name| {
+            !name.is_empty() && name != "." && name != ".." && !name.eq_ignore_ascii_case(".git")
+        })
+}
+
+fn parse_tracked_files(root: &Path, tracked: &str, tracked_args: &[&str]) -> Result<Vec<String>> {
+    let mut files = Vec::new();
+    for entry in tracked.split_terminator('\0') {
+        // `<tag> <mode> <object> <stage>\t<path>`. A submodule is mode 160000, a gitlink.
+        // Tag `S` is skip-worktree: a file outside a sparse checkout, which is not on disk, or
+        // one hidden from `git status` by `update-index --skip-worktree`, which is. Only `S`
+        // entries cost a look at the disk.
+        let Some((fields, path)) = entry.split_once('\t') else {
+            return Err(Error::Git {
+                command: tracked_args.join(" "),
+                // git exited successfully and wrote nothing to stderr; this field then says
+                // what was wrong with its output instead.
+                stderr: format!("(no error output, but an entry without a tab: {entry:?})"),
+            });
+        };
+        let mut fields = fields.split(' ');
+        let (tag, mode) = (fields.next(), fields.next());
+        let gone = tag == Some("S") && fs::symlink_metadata(root.join(path)).is_err();
+        if !gone && mode != Some("160000") {
+            files.push(path.to_owned());
+        }
+    }
+    Ok(files)
 }
 
 /// A path that differs between two commits, and how ([`Repo::changed_paths`]).
@@ -3134,5 +3349,33 @@ mod tests {
         assert!(matches!(tree, Error::Git { .. }), "not a commit: {tree:?}");
         let named = repo.resolve_commit("--all").unwrap_err();
         assert!(matches!(named, Error::BadRequest(_)), "{named:?}");
+    }
+
+    #[test]
+    fn files_and_statuses_matches_files_and_file_statuses_across_renames_and_untracked() {
+        let dir = TempDir::new("repo-files-and-statuses");
+        let root = dir.path();
+        git(root, &["init", "--quiet"]).unwrap();
+        git(root, &["config", "user.name", "Postil Test"]).unwrap();
+        git(
+            root,
+            &["config", "user.email", "postil-test@example.invalid"],
+        )
+        .unwrap();
+        fs::write(root.join("kept.txt"), "hello\n").unwrap();
+        fs::write(root.join("old.txt"), "move me\n").unwrap();
+        git(root, &["add", "."]).unwrap();
+        git(root, &["commit", "--quiet", "--message", "init"]).unwrap();
+
+        fs::write(root.join("kept.txt"), "changed\n").unwrap();
+        fs::write(root.join("new.txt"), "untracked\n").unwrap();
+        git(root, &["mv", "old.txt", "moved.txt"]).unwrap();
+
+        let repo = Repo::open(root).unwrap();
+        let expected_files = repo.files().unwrap();
+        let expected_statuses = repo.file_statuses();
+        let (files, statuses) = repo.files_and_statuses().unwrap();
+        assert_eq!(files, expected_files);
+        assert_eq!(statuses, expected_statuses);
     }
 }

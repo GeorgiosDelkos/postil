@@ -311,10 +311,10 @@ struct LedgerCache {
     records: Arc<[ledger::LedgerRecord]>,
 }
 
-/// Cached `settings.json` load result, invalidated when `(modified, len)` changes.
+/// Cached `settings.json` load result, invalidated when [`FileStamp`] changes.
 struct SettingsCache {
     /// `None` when the file did not exist at the cached check.
-    stamp: Option<(SystemTime, u64)>,
+    stamp: Option<FileStamp>,
     loaded: settings::Loaded,
 }
 
@@ -1082,9 +1082,11 @@ impl Site {
             return;
         }
         let settings = self.current_settings();
-        autopilot::prefetch_ci_failures(self.agents.clone(), self.hub.clone(), events, items);
         autopilot::notify_events(events, settings.autopilot().notifications);
+        // Run Autopilot first so any CI log fetched synchronously is already cached before the
+        // background prefetch runs, avoiding duplicate `gh run view --log-failed` spawns.
         self.process_autopilot_events(events, items);
+        autopilot::prefetch_ci_failures(self.agents.clone(), self.hub.clone(), events, items);
     }
 
     /// Returns a live [`Runner`] for `path` (reusing the open project or a background project, or
@@ -1697,14 +1699,8 @@ impl Site {
             }
             same
         };
-        let warning = match (&self.recent_file, &self.bench) {
-            (_, Some(_)) => None,
-            (None, None) => Some(format!("recent projects are off: {}", Error::NoHome)),
-            (Some(file), None) => recent::record(file, repo.root())
-                .err()
-                .map(|error| error_chain(&error)),
-        };
         if same {
+            let warning = self.record_recent(repo.root());
             let mut project = self.project.write().unwrap_or_else(PoisonError::into_inner);
             if let Some(open) = project.as_mut() {
                 open.warning = warning;
@@ -1715,21 +1711,27 @@ impl Site {
             || self.current_settings().team_memory(),
             Settings::team_memory,
         );
-        let reused = {
-            let mut bg = self
-                .background_projects
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            bg.remove(repo.root())
-        };
-        if let Some(mut restored) = reused {
-            restored.warning = warning;
-            return self.commit_open_project(restored, live, team_memory, true);
+        let committed_repo = self.commit_open_project(repo, live, team_memory)?;
+        let warning = self.record_recent(committed_repo.root());
+        if warning.is_some() {
+            let mut project = self.project.write().unwrap_or_else(PoisonError::into_inner);
+            if let Some(open) = project.as_mut()
+                && open.repo.root() == committed_repo.root()
+            {
+                open.warning = warning;
+            }
         }
-        let next = self.new_project(repo, warning);
-        // Opened in the window, its index starts building at once.
-        drop(next.definitions());
-        self.commit_open_project(next, live, team_memory, false)
+        Ok(())
+    }
+
+    fn record_recent(&self, root: &Path) -> Option<String> {
+        match (&self.recent_file, &self.bench) {
+            (_, Some(_)) => None,
+            (None, None) => Some(format!("recent projects are off: {}", Error::NoHome)),
+            (Some(file), None) => recent::record(file, root)
+                .err()
+                .map(|error| error_chain(&error)),
+        }
     }
 
     /// A project for `repo` with a runner of its own, and its index not started: the window
@@ -1762,55 +1764,83 @@ impl Site {
 
     fn commit_open_project(
         &self,
-        next: Project,
+        repo: Repo,
         live: LiveRun,
         team_memory: TeamMemory,
-        was_background: bool,
-    ) -> Result<()> {
-        let repo_arc = Arc::clone(&next.repo);
-        let old = {
+    ) -> Result<Arc<Repo>> {
+        // Transfer between `self.project` and `self.background_projects` under one lock pair
+        // (`project.write()` -> `background_projects.lock()`) so a live project is never absent
+        // from both collections during a switch, and check `self.is_closing()` under those locks
+        // so a concurrent `Site::shutdown()` can neither race `bg` nor leave an orphaned runner.
+        let mut to_close: Vec<Project> = Vec::new();
+        let (repo_arc, restored_defs) = {
             let mut project = self.project.write().unwrap_or_else(PoisonError::into_inner);
+            if self.is_closing() {
+                return Err(Error::Closing("the window"));
+            }
             if matches!(live, LiveRun::Refuse)
                 && project.as_ref().is_some_and(|open| open.runner.busy())
             {
-                drop(project);
-                if was_background {
-                    let mut next = next;
-                    self.touch(&mut next);
-                    let mut bg = self
-                        .background_projects
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
-                    bg.insert(next.repo.root().to_path_buf(), next);
-                } else {
-                    next.close();
-                }
                 return Err(Error::RunInOpenProject);
             }
-            project.replace(next)
+            let mut bg = self
+                .background_projects
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if self.is_closing() {
+                return Err(Error::Closing("the window"));
+            }
+            let (mut next, was_background) = match bg.remove(repo.root()) {
+                Some(restored) => (restored, true),
+                None => (self.new_project(repo, None), false),
+            };
+            next.warning = None;
+            let repo_arc = Arc::clone(&next.repo);
+            let restored_defs = if was_background {
+                if let Some(defs) = next.definitions.get() {
+                    Some(defs.clone())
+                } else {
+                    drop(next.definitions());
+                    None
+                }
+            } else {
+                // Opened in the window, its index starts building at once.
+                drop(next.definitions());
+                None
+            };
+            let old = project.replace(next);
+            if let Some(mut old) = old {
+                let close = match live {
+                    LiveRun::Stop => old.runner.busy() || !old.runner.has_active_pipeline(),
+                    LiveRun::Refuse | LiveRun::KeepBackground => old.runner.seal_if_idle(),
+                };
+                if close {
+                    to_close.push(old);
+                } else {
+                    self.touch(&mut old);
+                    if let Some(evicted) = evict_idle_when_full(&mut bg) {
+                        to_close.push(evicted);
+                    }
+                    bg.insert(old.repo.root().to_path_buf(), old);
+                }
+            }
+            (repo_arc, restored_defs)
         };
-        // Switch `Memory` only after `project.replace(next)` commits so a refused open never
-        // switches team memory away from the still-open busy project.
+        if let Some(defs) = restored_defs {
+            defs.refresh();
+        }
+        // Switch `Memory` and close retired projects strictly outside both locks.
         self.memory.open_project(&repo_arc);
         if team_memory == TeamMemory::On {
             drop(self.memory.status());
         }
-        if let Some(old) = old {
-            self.retire_or_background_project(old, live);
+        for retired in to_close {
+            retired.close();
         }
-        Ok(())
+        Ok(repo_arc)
     }
 
-    /// Closes `old`, the project switched away from, or keeps it in the background pool: when
-    /// the engineer asked to keep its runs, or when a pipeline of it waits at its Plan Gate. A
-    /// gate is no run, so the switch did not ask about it; closed, it would leave Autopilot's
-    /// count, and a second pipeline could start in that repository (`evict_idle_when_full`).
-    /// A project whose runs the engineer asked to stop is closed, its gates with it.
-    ///
-    /// A request that took `old`'s runner before the switch may have started a run after the
-    /// switch found it idle: the engineer was not asked about that run, so unless they asked to
-    /// stop runs it is kept in the background, not killed. [`Runner::seal_if_idle`] decides
-    /// under the lock runs start under, so none starts between its check and the close.
+    #[cfg(test)]
     fn retire_or_background_project(&self, mut old: Project, live: LiveRun) {
         let close = match live {
             LiveRun::Stop => old.runner.busy() || !old.runner.has_active_pipeline(),
@@ -1949,27 +1979,21 @@ impl Site {
         else {
             return Ok(b"null".to_vec());
         };
-        let (branch, files, memory_repo, file_status) = std::thread::scope(|scope| {
-            let files_handle = scope.spawn(|| repo.files());
-            let memory_handle = scope.spawn(|| repo.memory_name());
-            let status_handle = scope.spawn(|| repo.file_statuses());
+        let (branch, memory_repo, files_and_status) = std::thread::scope(|scope| {
+            let files_handle = scope.spawn(|| repo.files_and_statuses());
             let branch = repo.branch();
-            let files = files_handle
+            let memory_repo = repo.memory_name();
+            let files_and_status = files_handle
                 .join()
-                .expect("repo.files worker does not panic");
-            let memory_repo = memory_handle
-                .join()
-                .expect("repo.memory_name worker does not panic");
-            let file_status = status_handle
-                .join()
-                .expect("repo.file_statuses worker does not panic");
-            (branch, files, memory_repo, file_status)
+                .expect("repo.files_and_statuses worker does not panic");
+            (branch, memory_repo, files_and_status)
         });
+        let (files, file_status) = files_and_status?;
         let info = RepoInfo {
             name: repo.name(),
             root: repo.root().to_string_lossy().into_owned(),
             branch: branch?,
-            files: files?,
+            files,
             bench: self.bench.as_deref(),
             warning,
             memory_repo,
@@ -2204,6 +2228,25 @@ impl Site {
         } else {
             LiveRun::Refuse
         };
+        // Refuse before running `open_repo` (`Repo::init` creates `.git/` on disk) if a live
+        // run in a different open project would reject the switch anyway. Snapshot the open
+        // root and drop `self.project`'s read lock before running `Repo::open` (`git rev-parse`).
+        if matches!(live, LiveRun::Refuse) {
+            let busy_root = {
+                let project = self.project.read().unwrap_or_else(PoisonError::into_inner);
+                project
+                    .as_ref()
+                    .filter(|open| open.runner.busy())
+                    .map(|open| open.repo.root().to_path_buf())
+            };
+            if let Some(open_root) = busy_root {
+                let same_repo =
+                    Repo::open(&request.path).is_ok_and(|r| r.root() == open_root.as_path());
+                if !same_repo {
+                    return Err(Error::RunInOpenProject);
+                }
+            }
+        }
         self.open(open_repo(&request.path)?, live)?;
         Ok(b"{}".to_vec())
     }
@@ -2211,8 +2254,8 @@ impl Site {
     fn file_view(&self, path: &str) -> Result<Vec<u8>> {
         let (repo, file_cache) = self
             .open_project(|project| (Arc::clone(&project.repo), Arc::clone(&project.file_cache)))?;
-        let read_stamp = || repo.inside(path).ok().and_then(|full| FileStamp::at(&full));
-        if let Some(stamp) = read_stamp()
+        let full = repo.inside(path)?;
+        if let Some(stamp) = FileStamp::at(&full)
             && let Some(cached) = file_cache
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -2220,7 +2263,7 @@ impl Site {
         {
             return Ok(cached.to_vec());
         }
-        let (text, stamp) = repo.read_with_stamp(path)?;
+        let (text, stamp) = Repo::read_inside_with_stamp(full.clone())?;
         let lines = self.highlighter.lines(path, &text)?;
         let view = FileView {
             path,
@@ -2236,7 +2279,7 @@ impl Site {
         // populate the cache under a stale stamp.
         if let Some(stamp) = stamp
             && out.len() <= FILE_CACHE_MAX_ENTRY_BYTES
-            && read_stamp() == Some(stamp)
+            && FileStamp::at(&full) == Some(stamp)
         {
             file_cache
                 .lock()
@@ -2290,9 +2333,11 @@ impl Site {
         let (review, path_stamps) =
             notes::current_with(&repo, |review| NotesCache::path_stamps(&repo, review))?;
         let json = to_json(&review);
-        // A review file replaced while the notes were placed: the reply may be of either, so
-        // cache nothing.
-        let entry = (FileStamp::at(&repo.review_file()) == review_stamp).then(|| {
+        // A review file replaced while the notes were placed (or an existing file that failed
+        // to open, e.g. `chmod 000`) is not cached, so a permission fix takes effect at once.
+        let cacheable = FileStamp::at(&repo.review_file()) == review_stamp
+            && !review.has_unreadable_lost_line_note(&repo);
+        let entry = cacheable.then(|| {
             Arc::new(NotesCache {
                 review_stamp,
                 path_stamps,
@@ -2754,7 +2799,7 @@ impl Site {
     fn attach_hub_pipelines(&self, items: &mut [crate::hub::HubItem]) {
         let mut live_by_repo: std::collections::HashMap<
             String,
-            Vec<crate::run::pipeline::PipelineRun>,
+            std::collections::HashMap<(crate::lane::WorkKind, u64), crate::hub::PipelineBrief>,
         > = std::collections::HashMap::new();
         let (open_repo, open_root) = match self.repo_and_runner() {
             Ok((repo, runner)) => {
@@ -2763,7 +2808,7 @@ impl Site {
                     .ok()
                     .and_then(|p| p.to_str().map(str::to_owned))
                     .unwrap_or_else(|| root.clone());
-                live_by_repo.insert(canonical, runner.pipelines());
+                live_by_repo.insert(canonical, runner.best_hub_pipelines());
                 (Some(repo), Some(root))
             }
             Err(_) => (None, None),
@@ -2782,7 +2827,7 @@ impl Site {
                 .unwrap_or_else(|| root.to_string_lossy().into_owned());
             live_by_repo
                 .entry(key)
-                .or_insert_with(|| runner.pipelines());
+                .or_insert_with(|| runner.best_hub_pipelines());
         }
         crate::hub::attach_pipelines_with_repos(items, &live_by_repo, |path| {
             if let Some(repo) = &open_repo
@@ -3132,42 +3177,40 @@ impl Site {
             repo: Option<String>,
         }
         let request: DiscardGateRequest = parse_body(body, Error::BadRequest)?;
-        // The open project's repository and runner read together, so a switch of project
-        // between two reads cannot discard the gate of a project the body does not name.
-        let open = self.repo_and_runner().ok();
-        let open_runner = open.and_then(|(repo, runner)| {
-            let named = match &request.repo {
-                None => true,
-                Some(req_repo) => matches!(
-                    (
-                        std::fs::canonicalize(req_repo),
-                        std::fs::canonicalize(repo.root()),
-                    ),
-                    (Ok(a), Ok(b)) if a == b
-                ),
-            };
-            named.then_some(runner)
-        });
-        if let Some(runner) = open_runner {
+        let Some(repo_path) = request.repo.as_deref() else {
+            let (_, runner) = self.repo_and_runner()?;
+            runner.discard_pipeline(&request.pipeline)?;
+            return Ok(to_json(&self.hub_view()));
+        };
+        // Resolve the repository root first (normalizing subdirectories and symlinks), then
+        // check both `self.project` and `self.background_projects` under `open_lock` so a
+        // concurrent project switch can never fall through to an out-of-band file mutation.
+        let repo = Repo::open(Path::new(repo_path))?;
+        let root = repo.root();
+        let live_runner = {
+            let _open_guard = self
+                .open_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let open = self
+                .project
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .filter(|p| p.repo.root() == root)
+                .map(|p| Arc::clone(&p.runner));
+            open.or_else(|| {
+                self.background_projects
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(root)
+                    .map(|p| Arc::clone(&p.runner))
+            })
+        };
+        if let Some(runner) = live_runner {
             runner.discard_pipeline(&request.pipeline)?;
             return Ok(to_json(&self.hub_view()));
         }
-        let Some(repo_path) = request.repo.as_deref() else {
-            return Err(Error::NoProject);
-        };
-        if let Ok(canonical_req) = std::fs::canonicalize(repo_path) {
-            let bg = self
-                .background_projects
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if let Some(project) = bg.get(&canonical_req) {
-                let runner = Arc::clone(&project.runner);
-                drop(bg);
-                runner.discard_pipeline(&request.pipeline)?;
-                return Ok(to_json(&self.hub_view()));
-            }
-        }
-        let repo = Repo::open(Path::new(repo_path))?;
         crate::run::pipeline::discard_persisted_gate(&repo.pipelines_file(), &request.pipeline)?;
         Ok(to_json(&self.hub_view()))
     }
@@ -3260,9 +3303,7 @@ impl Site {
         };
         let (gh, search_path) = self.gh()?;
         crate::github::pr_ready(&gh, &repo_root, &search_path, target)?;
-        if let Some(path) = request.repo.as_deref() {
-            self.hub.mark_ready(path, target);
-        }
+        self.hub.mark_ready(&repo_root.to_string_lossy(), target);
         Ok(to_json(&serde_json::json!({ "ok": true })))
     }
 
@@ -3304,6 +3345,9 @@ impl Site {
         let number = parse_pr_number_query(query)?;
         let repo = self.repo()?;
         let path = pr_drafts_file(&repo, number);
+        if crate::files::is_newer_version(&path, PR_DRAFTS_VERSION) {
+            return Err(Error::NewerPrDrafts { number });
+        }
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(b"[]".to_vec()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(b"[]".to_vec()),
@@ -3696,13 +3740,13 @@ impl Site {
         Ok(b"{}".to_vec())
     }
 
-    /// Loads `settings.json` with an `(mtime, len)` cache so repeated polls skip re-parsing; a
+    /// Loads `settings.json` with a [`FileStamp`] cache so repeated polls skip re-parsing; a
     /// file that cannot be used is not cached.
     fn load_settings_cached(&self, file: &Path) -> settings::Loaded {
         let stamp = match std::fs::metadata(file) {
-            Ok(meta) => match meta.modified() {
-                Ok(modified) => Some((modified, meta.len())),
-                Err(_) => return settings::load(file),
+            Ok(meta) => match FileStamp::of(&meta) {
+                Some(stamp) => Some(stamp),
+                None => return settings::load(file),
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(_) => return settings::load(file),
@@ -4003,7 +4047,9 @@ impl Site {
                 if cached.seen_len == len && cached.modified == modified {
                     return Ok(Arc::clone(&cached.records));
                 }
-                if len >= cached.parsed_offset {
+                // Only tail incrementally when the file grew: a same-length in-place edit
+                // with a new `mtime` (or truncation) falls through to a full re-read from 0.
+                if len > cached.seen_len {
                     Some((cached.parsed_offset, Arc::clone(&cached.records)))
                 } else {
                     None

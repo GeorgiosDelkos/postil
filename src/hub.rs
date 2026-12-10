@@ -14,7 +14,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 pub(crate) use events::{EventStore, HubEvent, HubEventKind};
-pub(crate) use pipelines::{HubPipelineSummary, attach_pipelines_with_repos};
+pub(crate) use pipelines::{
+    HubPipelineSummary, PipelineBrief, attach_pipelines_with_repos, index_best_pipeline_briefs,
+};
 use triage::re_score_item;
 pub(crate) use triage::{evaluate_issue, evaluate_pr};
 
@@ -216,28 +218,84 @@ pub(crate) struct HubView {
 }
 
 /// The repository's events check ([`github::check_repo_events_etag`]), sending `etag`. `gh api`
-/// goes to github.com unless told a host, and the one the newest item was found on is the
-/// repository's: with no item to tell it, there is no check (`None`), and a full fetch.
+/// goes to github.com unless told a host: taken from the newest item when there is one, else
+/// from `repo`'s `origin` remote URL so 0-item repositories still benefit from `ETag` 304 checks.
 fn check_events(
     gh: &Path,
-    dir: &Path,
+    repo: &Repo,
     search_path: &std::ffi::OsStr,
     items: &HashMap<(WorkKind, u64), HubItem>,
     etag: Option<&str>,
 ) -> Option<github::EtagCheck> {
     // The newest item's, should the items hold two (a repository moved to another host).
-    let host = items
+    let from_items = items
         .values()
         .filter_map(|item| Some((github::url_host(&item.url)?, &item.created_at)))
         .max_by_key(|(_, created)| *created)
-        .map(|(host, _)| host)?;
+        .map(|(host, _)| host.to_owned());
+    let host = from_items.or_else(|| repo.origin_host())?;
     Some(github::check_repo_events_etag(
         gh,
-        dir,
+        repo.root(),
         search_path,
-        host,
+        &host,
         etag,
     ))
+}
+
+enum EventsAndLists {
+    Unchanged,
+    Fetched {
+        etag: Option<String>,
+        issues: Result<Vec<github::GhIssue>>,
+        prs: Result<Vec<github::GhPr>>,
+    },
+}
+
+struct EtagQuery<'a> {
+    prev_by_key: &'a HashMap<(WorkKind, u64), HubItem>,
+    prev_etag: Option<&'a str>,
+    shortcut: bool,
+}
+
+fn fetch_events_and_lists(
+    gh: &Path,
+    repo: &Repo,
+    search_path: &std::ffi::OsStr,
+    query: &EtagQuery<'_>,
+) -> EventsAndLists {
+    if query.shortcut {
+        let check = check_events(gh, repo, search_path, query.prev_by_key, query.prev_etag);
+        let etag = match check {
+            Some(github::EtagCheck::Unchanged) => return EventsAndLists::Unchanged,
+            Some(github::EtagCheck::Changed(etag)) => etag,
+            None => None,
+        };
+        let (issues, prs) = std::thread::scope(|scope| {
+            let pr_handle = scope.spawn(|| github::list_prs(gh, repo.root(), search_path));
+            let issues = github::list_issues(gh, repo.root(), search_path);
+            let prs = pr_handle.join().expect("gh pr list thread does not panic");
+            (issues, prs)
+        });
+        return EventsAndLists::Fetched { etag, issues, prs };
+    }
+    let (check, issues, prs) = std::thread::scope(|scope| {
+        let check_handle =
+            scope.spawn(|| check_events(gh, repo, search_path, query.prev_by_key, query.prev_etag));
+        let pr_handle = scope.spawn(|| github::list_prs(gh, repo.root(), search_path));
+        let issues = github::list_issues(gh, repo.root(), search_path);
+        let check = check_handle
+            .join()
+            .expect("gh events etag thread does not panic");
+        let prs = pr_handle.join().expect("gh pr list thread does not panic");
+        (check, issues, prs)
+    });
+    let etag = match check {
+        Some(github::EtagCheck::Changed(etag)) => etag,
+        Some(github::EtagCheck::Unchanged) => query.prev_etag.map(str::to_owned),
+        None => None,
+    };
+    EventsAndLists::Fetched { etag, issues, prs }
 }
 
 /// Callback invoked outside internal locks whenever a sync produces new [`HubEvent`]s.
@@ -1662,30 +1720,22 @@ impl HubManager {
             (prev_map, etag, shortcut)
         };
 
-        let check = check_events(
+        // When the 304 shortcut is eligible, check events first so an unchanged repo skips
+        // `list_issues` and `list_prs` completely. On forced or cold syncs, run `check_events`
+        // in parallel with the full list fetch to avoid an extra sequential round-trip.
+        let (new_etag, issues, prs) = match fetch_events_and_lists(
             &gh,
-            repo.root(),
+            &repo,
             &search_path,
-            &prev_by_key,
-            // Sent whether or not the shortcut may be taken: an unchanged feed costs no rate
-            // limit, and a full fetch follows all the same when it may not.
-            prev_etag.as_deref(),
-        );
-        let new_etag = match check {
-            Some(github::EtagCheck::Unchanged) if !force && shortcut => {
-                return Ok(SyncFetch::Unchanged);
-            }
-            Some(github::EtagCheck::Changed(etag)) => etag,
-            Some(github::EtagCheck::Unchanged) => prev_etag,
-            None => None,
+            &EtagQuery {
+                prev_by_key: &prev_by_key,
+                prev_etag: prev_etag.as_deref(),
+                shortcut: !force && shortcut,
+            },
+        ) {
+            EventsAndLists::Unchanged => return Ok(SyncFetch::Unchanged),
+            EventsAndLists::Fetched { etag, issues, prs } => (etag, issues, prs),
         };
-
-        let (issues, prs) = std::thread::scope(|scope| {
-            let pr_handle = scope.spawn(|| github::list_prs(&gh, repo.root(), &search_path));
-            let issues = github::list_issues(&gh, repo.root(), &search_path);
-            let prs = pr_handle.join().expect("gh pr list thread does not panic");
-            (issues, prs)
-        });
         let issues = issues.map_err(|e| error_chain(&e))?;
         let prs = prs.map_err(|e| error_chain(&e))?;
 
@@ -1736,7 +1786,11 @@ impl HubManager {
                     fresh_memories.get(&key),
                     checked_now && fresh_memories.contains_key(&key),
                 );
-                let mut scored = re_score_item(item, memories, &components);
+                let mut scored = if memories.is_empty() {
+                    item
+                } else {
+                    re_score_item(item, memories, &components)
+                };
                 scored.memories_checked = checked;
                 scored
             })

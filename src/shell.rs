@@ -478,21 +478,69 @@ impl fmt::Debug for Job {
 /// WebKit delivers it on the main thread's run loop and waits for that. So the main thread
 /// must never wait for this one while its run loop is stopped: the site is closed by a job
 /// while the event loop still runs, and the event loop exits once `closed` tells it.
-fn spawn_site_worker(site: Site, closed: impl Fn() + Send + 'static) -> Result<Sender<Job>> {
-    const WORKER_COUNT: usize = 4;
-    let site = Arc::new(site);
-    site.start_background_services();
-    let (work_tx, work_rx) = mpsc::channel::<(Request<Vec<u8>>, Answer)>();
-    let work_rx = Arc::new(std::sync::Mutex::new(work_rx));
-    let mut workers = Vec::with_capacity(WORKER_COUNT);
-    for index in 0..WORKER_COUNT {
-        let site = Arc::clone(&site);
-        let work_rx = Arc::clone(&work_rx);
+/// Routes that call `gh` over the network or run heavy git/worktree/search operations, sent to
+/// their own worker pool so they never head-of-line block fast local reads or interactive
+/// control actions (`/api/file`, `/api/notes`, `/api/run/cancel`, `/api/run/permission`, ...).
+fn is_slow_route(request: &Request<Vec<u8>>) -> bool {
+    let path = request.uri().path();
+    let is_post = request.method() == wry::http::Method::POST;
+    if (path.starts_with("/api/pr/") && path != "/api/pr/draft-comments")
+        || path.starts_with("/api/thread/pr")
+    {
+        return true;
+    }
+    matches!(
+        (is_post, path),
+        (
+            true,
+            "/api/hub/sync"
+                | "/api/hub/evaluate"
+                | "/api/hub/issues"
+                | "/api/open"
+                | "/api/init"
+                | "/api/lane/start"
+                | "/api/lane/gate/approve"
+                | "/api/lane/gate/revise"
+                | "/api/lane/gate/discard"
+                | "/api/lane/retry"
+                | "/api/run"
+                | "/api/run/ask"
+                | "/api/run/follow"
+                | "/api/run/review"
+                | "/api/thread/apply"
+                | "/api/thread/discard"
+                | "/api/thread/fix-ci"
+                | "/api/thread/address-comments"
+                | "/api/usage/refresh"
+        ) | (false, "/api/hub" | "/api/search" | "/api/working-diff")
+    )
+}
+
+/// How long `Job::Close` waits for in-flight workers to finish before running `site.shutdown()`,
+/// so a hung `gh` or git call on either pool never prevents live agents and `hippius-mem` from
+/// being shut down cleanly within [`QUIT_WAIT`].
+const WORKER_DRAIN_WAIT: Duration = Duration::from_secs(2);
+
+type WorkerPool = (
+    Sender<(Request<Vec<u8>>, Answer)>,
+    Vec<thread::JoinHandle<()>>,
+    Arc<(std::sync::Mutex<usize>, std::sync::Condvar)>,
+);
+
+fn spawn_worker_pool(site: &Arc<Site>, prefix: &str, count: usize) -> Result<WorkerPool> {
+    let (tx, rx) = mpsc::channel::<(Request<Vec<u8>>, Answer)>();
+    let rx = Arc::new(std::sync::Mutex::new(rx));
+    let done = Arc::new((std::sync::Mutex::new(0usize), std::sync::Condvar::new()));
+    let mut workers = Vec::with_capacity(count);
+    for index in 0..count {
+        let site = Arc::clone(site);
+        let rx = Arc::clone(&rx);
+        let done = Arc::clone(&done);
         let handle = thread::Builder::new()
-            .name(format!("page-worker-{index}"))
+            .name(format!("{prefix}-{index}"))
             .spawn(move || {
                 loop {
-                    let next = work_rx
+                    let next = rx
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .recv();
@@ -501,32 +549,89 @@ fn spawn_site_worker(site: Site, closed: impl Fn() + Send + 'static) -> Result<S
                     };
                     answer(site.respond(&request));
                 }
+                let mut finished = done
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *finished += 1;
+                done.1.notify_all();
             })
             .map_err(Error::SpawnWorker)?;
         workers.push(handle);
     }
+    Ok((tx, workers, done))
+}
+
+fn drain_pool_until(
+    workers: &mut Vec<thread::JoinHandle<()>>,
+    done: &(std::sync::Mutex<usize>, std::sync::Condvar),
+    expected: usize,
+    deadline: Instant,
+) {
+    let mut count = done
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    while *count < expected {
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        let (guard, _) = done
+            .1
+            .wait_timeout(count, left)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        count = guard;
+    }
+    let all_done = *count >= expected;
+    drop(count);
+    if all_done {
+        for worker in workers.drain(..) {
+            drop(worker.join());
+        }
+    }
+}
+
+fn spawn_site_worker(site: Site, closed: impl Fn() + Send + 'static) -> Result<Sender<Job>> {
+    const FAST_WORKERS: usize = 4;
+    const SLOW_WORKERS: usize = 4;
+    let site = Arc::new(site);
+    site.start_background_services();
+    let (fast_tx, fast_workers, fast_done) = spawn_worker_pool(&site, "page-worker", FAST_WORKERS)?;
+    let (slow_tx, slow_workers, slow_done) =
+        spawn_worker_pool(&site, "page-io-worker", SLOW_WORKERS)?;
 
     let (sender, jobs) = mpsc::channel::<Job>();
     thread::Builder::new()
         .name("page-requests".to_owned())
         .spawn(move || {
             let mut site = Some(site);
-            let mut work_tx = Some(work_tx);
-            let mut workers = workers;
+            let mut fast_tx = Some(fast_tx);
+            let mut slow_tx = Some(slow_tx);
+            let mut fast_workers = fast_workers;
+            let mut slow_workers = slow_workers;
             for job in jobs {
                 match job {
                     Job::Answer(request, answer) => {
                         // After a close the request is dropped unanswered: answering goes
                         // through the main run loop, which may have stopped by then.
-                        if let Some(tx) = &work_tx {
+                        let tx = if is_slow_route(&request) {
+                            slow_tx.as_ref()
+                        } else {
+                            fast_tx.as_ref()
+                        };
+                        if let Some(tx) = tx {
                             drop(tx.send((request, answer)));
                         }
                     }
                     Job::Close => {
-                        drop(work_tx.take());
-                        for worker in workers.drain(..) {
-                            drop(worker.join());
-                        }
+                        drop(fast_tx.take());
+                        drop(slow_tx.take());
+                        // Bound draining of BOTH pools so a stuck worker on either cannot
+                        // prevent `site.shutdown()` from terminating live agents and
+                        // `hippius-mem` well within `QUIT_WAIT`.
+                        let deadline = Instant::now() + WORKER_DRAIN_WAIT;
+                        drain_pool_until(&mut fast_workers, &fast_done, FAST_WORKERS, deadline);
+                        drain_pool_until(&mut slow_workers, &slow_done, SLOW_WORKERS, deadline);
                         // Closed here, not by the drop: a background service may hold the
                         // site a moment longer, past the app's exit.
                         if let Some(site) = site.take() {
@@ -1154,5 +1259,60 @@ mod tests {
             answered,
             [("first", StatusCode::OK), ("second", StatusCode::OK)]
         );
+    }
+
+    #[test]
+    fn is_slow_route_routes_heavy_work_off_the_fast_pool() {
+        let req = |method: &str, uri: &str| {
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .body(Vec::new())
+                .unwrap()
+        };
+        let slow = [
+            ("GET", "postil://localhost/api/hub"),
+            ("GET", "postil://localhost/api/search?q=foo"),
+            ("GET", "postil://localhost/api/working-diff"),
+            ("GET", "postil://localhost/api/pr/diff?number=1"),
+            ("POST", "postil://localhost/api/pr/submit-review"),
+            ("POST", "postil://localhost/api/thread/pr"),
+            ("POST", "postil://localhost/api/thread/apply"),
+            ("POST", "postil://localhost/api/thread/discard"),
+            ("POST", "postil://localhost/api/open"),
+            ("POST", "postil://localhost/api/init"),
+            ("POST", "postil://localhost/api/lane/start"),
+            ("POST", "postil://localhost/api/lane/gate/approve"),
+            ("POST", "postil://localhost/api/lane/gate/revise"),
+            ("POST", "postil://localhost/api/lane/gate/discard"),
+            ("POST", "postil://localhost/api/lane/retry"),
+            ("POST", "postil://localhost/api/run"),
+            ("POST", "postil://localhost/api/run/review"),
+            ("POST", "postil://localhost/api/hub/sync"),
+            ("POST", "postil://localhost/api/usage/refresh"),
+        ];
+        for (method, uri) in slow {
+            assert!(
+                is_slow_route(&req(method, uri)),
+                "expected slow: {method} {uri}"
+            );
+        }
+        let fast = [
+            ("GET", "postil://localhost/api/repo"),
+            ("GET", "postil://localhost/api/notes"),
+            ("GET", "postil://localhost/api/file?path=src/lib.rs"),
+            ("GET", "postil://localhost/api/pr/draft-comments?number=1"),
+            ("POST", "postil://localhost/api/pr/draft-comments"),
+            ("POST", "postil://localhost/api/run/cancel"),
+            ("POST", "postil://localhost/api/run/permission"),
+            ("POST", "postil://localhost/api/run/question"),
+            ("GET", "postil://localhost/api/hub/badge"),
+        ];
+        for (method, uri) in fast {
+            assert!(
+                !is_slow_route(&req(method, uri)),
+                "expected fast: {method} {uri}"
+            );
+        }
     }
 }

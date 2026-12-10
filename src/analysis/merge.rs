@@ -903,39 +903,43 @@ fn join(
     edges: Vec<CheckedEdge>,
     dropped: &mut Dropped,
 ) -> bool {
-    let resolve = |name: &str, nodes: &[Node]| {
+    let mut node_index: HashMap<NodeId, usize> = diagram
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| (node.id, index))
+        .collect();
+    let resolve = |name: &str, node_index: &HashMap<NodeId, usize>| {
         by_key
             .get(name)
             .copied()
-            .or_else(|| NodeId::parse(name).filter(|id| nodes.iter().any(|node| node.id == *id)))
+            .or_else(|| NodeId::parse(name).filter(|id| node_index.contains_key(id)))
     };
     for PendingGroup { node: id, group } in groups {
         // A group that would close a loop is not given, so the groups of the nodes the update
         // did not change stay as they are; breaking loops afterwards could clear one of theirs.
-        let named =
-            resolve(&group, &diagram.nodes).filter(|named| !leads_to(&diagram.nodes, *named, id));
-        let node = diagram
-            .nodes
-            .iter_mut()
-            .find(|node| node.id == id)
-            .expect("the node was kept or added by the update");
+        let named = resolve(&group, &node_index)
+            .filter(|named| !leads_to(&diagram.nodes, &node_index, *named, id));
+        let index = node_index[&id];
         match named {
-            Some(named) => node.group = Some(named),
+            Some(named) => diagram.nodes[index].group = Some(named),
             None => dropped.groups += 1,
         }
     }
+    let mut seen_edges: HashSet<(NodeId, NodeId, String)> = diagram
+        .edges
+        .iter()
+        .map(|kept| (kept.from, kept.to, kept.label.clone()))
+        .collect();
     let mut added = false;
     for edge in edges {
-        let from = resolve(&edge.from, &diagram.nodes);
-        let to = resolve(&edge.to, &diagram.nodes);
+        let from = resolve(&edge.from, &node_index);
+        let to = resolve(&edge.to, &node_index);
         match (from, to) {
             // An edge the diagram has already (the same ends and label) is not drawn twice:
             // an update can give back the edges out of a node whose replacement it dropped.
             (Some(from), Some(to))
-                if from != to
-                    && !diagram.edges.iter().any(|kept| {
-                        kept.from == from && kept.to == to && kept.label == edge.label
-                    }) =>
+                if from != to && !seen_edges.contains(&(from, to, edge.label.clone())) =>
             {
                 // As a first reply's edges are (`MAX_EDGES`): updates do not grow a diagram
                 // past it, each reply adding its own.
@@ -943,6 +947,7 @@ fn join(
                     dropped.edges += 1;
                     continue;
                 }
+                seen_edges.insert((from, to, edge.label.clone()));
                 diagram.edges.push(Edge {
                     from,
                     to,
@@ -955,22 +960,25 @@ fn join(
             _ => dropped.edges += 1,
         }
     }
+    node_index.clear();
     added
 }
 
 /// Whether following groups from `start`, itself included, reaches `target`. The groups of
 /// `nodes` never loop when this is asked, so the walk ends within as many steps as there are
 /// nodes.
-fn leads_to(nodes: &[Node], start: NodeId, target: NodeId) -> bool {
+fn leads_to(
+    nodes: &[Node],
+    node_index: &HashMap<NodeId, usize>,
+    start: NodeId,
+    target: NodeId,
+) -> bool {
     let mut at = Some(start);
     for _ in 0..=nodes.len() {
         match at {
             Some(id) if id == target => return true,
             Some(id) => {
-                at = nodes
-                    .iter()
-                    .find(|node| node.id == id)
-                    .and_then(|node| node.group);
+                at = node_index.get(&id).and_then(|&index| nodes[index].group);
             }
             None => return false,
         }

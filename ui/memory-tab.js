@@ -62,8 +62,14 @@ function memoryCard(pointer, openMemory, now) {
 // settings. No recall runs while the tab is hidden; one runs when it shows and when a file
 // opens while it shows, and its answer is kept per file for the session (`show`, `fileOpened`).
 export function memoryTab({ panelEl, headerEl, currentFile, openMemory, openSettings }) {
-  // The answers kept, by file and node.
+  // The answers kept, by file and node, bounded so long sessions stay light.
+  const MAX_KEPT = 100;
   const kept = new Map();
+  function rememberKept(key, reply) {
+    kept.delete(key);
+    kept.set(key, reply);
+    while (kept.size > MAX_KEPT) kept.delete(kept.keys().next().value);
+  }
   // The recall being asked: `{ key, stop }`.
   let asking = null;
   let shown = false;
@@ -114,7 +120,7 @@ export function memoryTab({ panelEl, headerEl, currentFile, openMemory, openSett
       onReply: (reply) => {
         if (reply.state !== "pending") {
           asking = null;
-          if (reply.state === "ready") kept.set(key, reply);
+          if (reply.state === "ready") rememberKept(key, reply);
         }
         draw(reply);
       },

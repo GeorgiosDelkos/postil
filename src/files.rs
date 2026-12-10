@@ -149,8 +149,25 @@ pub(crate) fn version_of(json: &[u8]) -> serde_json::Result<u32> {
 }
 
 /// Whether `file` exists and holds a JSON object whose `version` is newer than `version`,
-/// without deserializing the rest of the file.
+/// peeking the leading bytes first so common versioned files are checked in O(1) I/O.
 pub(crate) fn is_newer_version(file: &Path, version: u32) -> bool {
+    use std::io::Read as _;
+    let Ok(mut handle) = File::open(file) else {
+        return false;
+    };
+    let mut head = [0u8; 64];
+    let mut n = 0;
+    while n < head.len() {
+        match handle.read(&mut head[n..]) {
+            Ok(0) => break,
+            Ok(read) => n += read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return false,
+        }
+    }
+    if let Some(stored) = peek_leading_version(&head[..n]) {
+        return stored > version;
+    }
     let Ok(bytes) = fs::read(file) else {
         return false;
     };

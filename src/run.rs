@@ -1084,6 +1084,12 @@ impl Runner {
     /// thread ended, or the worktree of an open one is gone; [`Error::NotAWorktree`] when the
     /// record puts it where Postil puts no worktree; [`Error::NoHome`]; as [`thread::find`].
     fn open_thread(&self, id: &str) -> Result<Thread> {
+        self.open_thread_with_repo(id).map(|(thread, _)| thread)
+    }
+
+    /// As [`open_thread`], also returning the already-opened worktree `Repo` when the worktree
+    /// is present so callers can reuse it without repeating `thread::open`.
+    fn open_thread_with_repo(&self, id: &str) -> Result<(Thread, Option<Repo>)> {
         let thread = thread::find(&self.repo, id)?.ok_or_else(|| {
             Error::BadRequest(format!(
                 "{id} ran before each thread had a worktree of its own: send its notes again"
@@ -1097,25 +1103,28 @@ impl Runner {
                 if thread.path.is_dir() {
                     // An eviction, or a remake, cut short with the worktree still there
                     // ([`Runner::evict`]): taken back as it is, once it is known to be Postil's.
-                    thread::open(&self.repo, home, &thread)?;
+                    let repo = thread::open(&self.repo, home, &thread)?;
                     thread::update(&self.repo, id, |stored| {
                         if stored.state == State::Evicted {
                             stored.state = State::Open;
                         }
                     })?;
-                    return Ok(Thread {
-                        state: State::Open,
-                        ..thread
-                    });
+                    return Ok((
+                        Thread {
+                            state: State::Open,
+                            ..thread
+                        },
+                        Some(repo),
+                    ));
                 }
-                return Ok(thread);
+                return Ok((thread, None));
             }
             State::Open if thread.path.is_dir() => {
                 // The record is a file a hand edit can point anywhere: a commit, an agent and
                 // a proposer's undo go only into a worktree of Postil's ([`thread::open`]).
                 let home = self.home.as_deref().ok_or(Error::NoHome)?;
-                thread::open(&self.repo, home, &thread)?;
-                return Ok(thread);
+                let repo = thread::open(&self.repo, home, &thread)?;
+                return Ok((thread, Some(repo)));
             }
             State::Open => {
                 let again = match thread.mode {
@@ -1610,8 +1619,12 @@ impl Runner {
     ) -> Result<()> {
         // Prepare the thread check, diff prompt, and repo guidance outside `self.slots()` so
         // disk I/O and LCS diffing never stall page requests or other live agents' callbacks.
-        // `launch` re-reads the thread under its lock.
-        let record = self.open_thread(&chain.stage.of)?;
+        // `launch` re-reads the thread under its lock. Resolve non-root pipeline stage runs
+        // back to their pipeline's root thread id.
+        let thread_id = self
+            .thread_of_pipeline_run(&chain.stage.of)
+            .unwrap_or_else(|| chain.stage.of.clone());
+        let record = self.open_thread(&thread_id)?;
         let reviewer = chain.reviewers[chain.stage.reviewer - 1].clone();
         let (base_text, access, role) = if chain.stage.judges() {
             (
@@ -1927,9 +1940,9 @@ impl Runner {
     /// removed; for an open one as [`Runner::open_thread`]; and without `snapshot` (a
     /// proposer, or a thread that only reads), as [`Runner::commit_worktree`].
     fn place(&self, run: &Run, place: Place, snapshot: bool) -> Result<(Thread, Worktree)> {
-        let (mut thread, worktree) = match place {
+        let (mut thread, worktree, opened_repo) = match place {
             Place::New { fork, title, mode } => match self.new_thread(run, &fork, &title, mode) {
-                Ok(thread) => (thread, Worktree::Make { snapshot }),
+                Ok(thread) => (thread, Worktree::Make { snapshot }, None),
                 Err(error) => {
                     // No record names the thread, so nothing would ever forget its lock file.
                     // Removed while the run still holds the lock (its failure is recorded
@@ -1943,17 +1956,19 @@ impl Runner {
             Place::Open(record) => {
                 let record = *record;
                 let id = record.id;
-                let thread = self.open_thread(&id)?;
+                let (thread, opened_repo) = self.open_thread_with_repo(&id)?;
                 let worktree = match thread.state {
                     State::Evicted => Worktree::Remake { snapshot },
                     State::Open | State::Applied | State::Discarded => Worktree::Made,
                 };
-                // Eviction takes the thread whose latest run is oldest first. A record that
-                // cannot be written leaves it older than it is, which is no harm.
-                drop(thread::update(&self.repo, &id, |stored| {
-                    stored.last_run = thread::now();
-                }));
-                (thread, worktree)
+                if !matches!(worktree, Worktree::Made) {
+                    // Eviction takes the thread whose latest run is oldest first. A record
+                    // that cannot be written leaves it older than it is, which is no harm.
+                    drop(thread::update(&self.repo, &id, |stored| {
+                        stored.last_run = thread::now();
+                    }));
+                }
+                (thread, worktree, opened_repo)
             }
         };
         match worktree {
@@ -1964,19 +1979,27 @@ impl Runner {
             Worktree::Make { .. } | Worktree::Remake { .. } => {}
             // Every run of an open thread starts from a commit of what was left there, a
             // read-only one's too: undoing its edits goes back to that commit, which must
-            // hold the engineer's own commits and edits.
-            Worktree::Made => match self.commit_worktree(run, &thread, Point::Before) {
-                Ok(commit) => {
-                    thread.tip.clone_from(&commit);
-                    if snapshot {
-                        run.record_snapshot(Point::Before, commit);
+            // hold the engineer's own commits and edits. Coalesce `last_run` + `tip` into one
+            // `thread::update` and reuse `opened_repo` to avoid duplicate git/fsync work.
+            Worktree::Made => {
+                match self.commit_worktree_before(run, &thread, opened_repo) {
+                    Ok(commit) => {
+                        thread.tip.clone_from(&commit);
+                        if snapshot {
+                            run.record_snapshot(Point::Before, commit);
+                        }
+                    }
+                    // A read-only run whose start could not be marked would be blamed, and
+                    // undone, for what was left: it does not start.
+                    Err(error) if !snapshot => return Err(error),
+                    Err(error) => {
+                        drop(thread::update(&self.repo, &thread.id, |stored| {
+                            stored.last_run = thread::now();
+                        }));
+                        no_snapshot(run, &error);
                     }
                 }
-                // A read-only run whose start could not be marked would be blamed, and undone,
-                // for what was left: it does not start.
-                Err(error) if !snapshot => return Err(error),
-                Err(error) => no_snapshot(run, &error),
-            },
+            }
         }
         Ok((thread, worktree))
     }
@@ -2348,7 +2371,7 @@ impl Runner {
             (state.header.id.clone(), review, follow_of, drafted)
         };
         let first = match (review, drafted, follow_of) {
-            (Some(of), _, _) => of,
+            (Some(of), _, _) => self.thread_of_pipeline_run(&of).unwrap_or(of),
             (None, Some(of), _) | (None, None, Some(of)) => self.root_run_id(&of)?,
             (None, None, None) => self.thread_of_pipeline_run(&id).unwrap_or(id),
         };
@@ -3376,13 +3399,41 @@ impl Runner {
     /// left uncommitted in the worktree; and of [`thread::update`], the commit then made but the
     /// record's tip left behind it.
     fn commit_worktree(&self, run: &Run, thread: &Thread, point: Point) -> Result<String> {
+        self.commit_worktree_inner(run, thread, point, None)
+    }
+
+    fn commit_worktree_before(
+        &self,
+        run: &Run,
+        thread: &Thread,
+        opened: Option<Repo>,
+    ) -> Result<String> {
+        self.commit_worktree_inner(run, thread, Point::Before, opened)
+    }
+
+    fn commit_worktree_inner(
+        &self,
+        run: &Run,
+        thread: &Thread,
+        point: Point,
+        opened: Option<Repo>,
+    ) -> Result<String> {
         let header = run.state().header.clone();
         let pipeline_label = self.pipeline_commit_label(&header.id);
         let message = commit_message(&header, point, pipeline_label.as_deref());
-        let home = self.home.as_deref().ok_or(Error::NoHome)?;
-        let commit = thread::open(&self.repo, home, thread)?.commit_all(&message)?;
+        let touch_last_run = matches!(point, Point::Before) && opened.is_some();
+        let repo = if let Some(repo) = opened {
+            repo
+        } else {
+            let home = self.home.as_deref().ok_or(Error::NoHome)?;
+            thread::open(&self.repo, home, thread)?
+        };
+        let commit = repo.commit_all(&message)?;
         thread::update(&self.repo, &thread.id, |stored| {
             stored.tip.clone_from(&commit);
+            if touch_last_run {
+                stored.last_run = thread::now();
+            }
         })?;
         Ok(commit)
     }

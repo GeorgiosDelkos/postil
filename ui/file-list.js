@@ -207,6 +207,7 @@ export function fileList({
           ),
         );
       } else {
+        activeMatch = Math.min(activeMatch, Math.max(0, filtered.length - 1));
         replaceRows(
           filesEl,
           filtered.map((path, index) => {
@@ -260,7 +261,8 @@ export function fileList({
     }
     const viewHeight = filesEl.clientHeight || 600;
     const maxScroll = Math.max(0, count * ROW_HEIGHT + TREE_PADDING_BOTTOM - viewHeight);
-    const scrollTop = Math.min(filesEl.scrollTop, maxScroll);
+    const rawScrollTop = filesEl.scrollTop;
+    const scrollTop = Math.min(rawScrollTop, maxScroll);
     const visibleFirst = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT));
     const visibleLast = Math.min(count, Math.ceil((scrollTop + viewHeight) / ROW_HEIGHT) + 1);
     const { first, last } = treeWindow;
@@ -296,7 +298,7 @@ export function fileList({
     filesEl.replaceChildren(fragment);
     filesEl.style.paddingTop = `${newFirst * ROW_HEIGHT}px`;
     filesEl.style.paddingBottom = `${(count - newLast) * ROW_HEIGHT + TREE_PADDING_BOTTOM}px`;
-    if (filesEl.scrollTop > maxScroll) filesEl.scrollTop = maxScroll;
+    if (rawScrollTop > maxScroll) filesEl.scrollTop = maxScroll;
     if (activePath) {
       filesEl.querySelector(rowSelector(activePath))?.focus({ preventScroll: true });
     }

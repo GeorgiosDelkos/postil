@@ -359,7 +359,28 @@ fn is_token_past_expiry(expires_at_ms: Option<u64>, now_secs: u64) -> bool {
 /// stored sign-in is read again first, and when someone has refreshed since `creds` were read
 /// (another probe, or Claude Code itself) that sign-in is taken instead of spending the old token.
 fn try_refresh_claude_credentials(creds: &mut ClaudeCredentials) -> Result<(), RefreshOutcome> {
-    refresh_unless_refreshed(creds, read_claude_credentials, refresh_claude_credentials)
+    refresh_unless_refreshed(
+        creds,
+        read_claude_credentials_effective,
+        refresh_claude_credentials,
+    )
+}
+
+/// Reads stored Claude credentials, overlaying any unsaved in-memory rotated token whose
+/// `replaced` token still matches the store. Prevents concurrent probes from re-spending a
+/// revoked token or reverting to it after a failed Keychain write.
+fn read_claude_credentials_effective() -> Result<Option<ClaudeCredentials>, String> {
+    let stored = read_claude_credentials()?;
+    let Some(stored) = stored else {
+        return Ok(None);
+    };
+    let unsaved = lock(unsaved_sign_in());
+    if let Some((replaced, refreshed)) = unsaved.as_ref()
+        && stored.refresh_token.as_deref() == Some(replaced.as_str())
+    {
+        return Ok(Some(refreshed.clone()));
+    }
+    Ok(Some(stored))
 }
 
 /// [`try_refresh_claude_credentials`] with the stored sign-in read by `read_stored` and the
@@ -438,6 +459,7 @@ fn refresh_claude_credentials(creds: &mut ClaudeCredentials) -> Result<(), Refre
                     "Could not refresh Claude session (unreadable OAuth reply)".to_owned(),
                 )
             })?;
+            let prev_refresh_token = creds.refresh_token.clone();
             let replaced = {
                 let unsaved = lock(unsaved_sign_in());
                 stored_token(unsaved.as_ref(), creds)
@@ -451,9 +473,11 @@ fn refresh_claude_credentials(creds: &mut ClaudeCredentials) -> Result<(), Refre
             let mut unsaved = lock(unsaved_sign_in());
             if persisted {
                 if let Some(ref replaced) = replaced
-                    && unsaved
-                        .as_ref()
-                        .is_some_and(|(stored, _)| stored == replaced)
+                    && unsaved.as_ref().is_some_and(|(stored, held)| {
+                        stored == replaced
+                            && (held.refresh_token == prev_refresh_token
+                                || held.refresh_token == creds.refresh_token)
+                    })
                 {
                     *unsaved = None;
                 }
@@ -623,10 +647,9 @@ fn take_up_unsaved_sign_in_unlocked(
     *creds = refreshed;
     if save(creds) {
         let mut unsaved = lock(mutex);
-        if unsaved
-            .as_ref()
-            .is_some_and(|(stored, _)| stored == &replaced)
-        {
+        if unsaved.as_ref().is_some_and(|(stored, held)| {
+            stored == &replaced && held.refresh_token == creds.refresh_token
+        }) {
             *unsaved = None;
         }
     }

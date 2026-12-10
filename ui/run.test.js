@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { fillMarkdown, stableMarkdownBoundary } from "./dialog-parts.js";
 import {
   MAX_EDITS,
   diffLines,
@@ -849,4 +850,83 @@ test("foldRun tracks completedEdits incrementally across tool starts, updates, a
   // A call re-reported as failed decrements the counter.
   const failed = [...deleted, { kind: "toolUpdate", id: "e1", status: "failed" }];
   assert.equal(foldRun(failed).completedEdits, 1);
+});
+
+test("stableMarkdownBoundary does not split partial ordered lists or details blocks", () => {
+  assert.equal(stableMarkdownBoundary("1. first\n\n2"), 0);
+  assert.equal(stableMarkdownBoundary("1. first\n\n2. second\n"), 0);
+  assert.equal(stableMarkdownBoundary("1. first\n\n2) second\n"), 0);
+  assert.equal(
+    stableMarkdownBoundary("<details>\n<summary>More</summary>\n\nBody\n\nStill inside\n"),
+    0,
+  );
+  const settled = "Intro\n\nSecond paragraph\n\nPartial";
+  assert.equal(settled.slice(0, stableMarkdownBoundary(settled)), "Intro\n\n");
+});
+
+test("fillMarkdown chunked streaming matches a single full render for lists and details", () => {
+  class FakeNode {
+    constructor(tag, text = "") {
+      this.tag = tag;
+      this.textContent = text;
+      this.className = "";
+      this.attrs = {};
+      this.childNodes = [];
+      this.parentNode = null;
+    }
+    setAttribute(name, value) {
+      this.attrs[name] = String(value);
+    }
+    append(...nodes) {
+      for (const n of nodes) {
+        const node = typeof n === "string" ? new FakeNode("#text", n) : n;
+        node.parentNode = this;
+        this.childNodes.push(node);
+      }
+    }
+    replaceChildren(...nodes) {
+      for (const c of this.childNodes) c.parentNode = null;
+      this.childNodes = [];
+      this.append(...nodes);
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.childNodes.indexOf(this);
+      if (idx >= 0) this.parentNode.childNodes.splice(idx, 1);
+      this.parentNode = null;
+    }
+  }
+  const serialize = (node) =>
+    node.tag === "#text"
+      ? node.textContent
+      : {
+          tag: node.tag,
+          cls: node.className,
+          attrs: node.attrs,
+          text: node.childNodes.length ? undefined : node.textContent,
+          children: node.childNodes.length ? node.childNodes.map(serialize) : undefined,
+        };
+  const prevDoc = globalThis.document;
+  globalThis.document = {
+    createElement: (tag) => new FakeNode(tag),
+    createTextNode: (text) => new FakeNode("#text", text),
+  };
+  try {
+    const chunks = [
+      "Intro paragraph.\n\n1. First item\n\n2",
+      ". Second item\n\n3) Third item\n\n<details>\n<summary>Notes</summary>\n\nLine A\n\nLine B\n",
+      "</details>\n\nDone.",
+    ];
+    const streamed = new FakeNode("div");
+    let acc = "";
+    for (const chunk of chunks) {
+      acc += chunk;
+      fillMarkdown(streamed, acc);
+    }
+    const full = new FakeNode("div");
+    fillMarkdown(full, acc);
+    assert.deepEqual(serialize(streamed), serialize(full));
+  } finally {
+    globalThis.document = prevDoc;
+  }
 });

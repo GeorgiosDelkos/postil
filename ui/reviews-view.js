@@ -34,6 +34,7 @@ import {
   fitReviewsPanes,
   movedSinceReview,
   draftsLeftOut,
+  noteDetailDigest,
   pruneStale,
   resetReviewsPane,
   shownCommit,
@@ -186,6 +187,19 @@ export function reviewsView({
       ui.query = searchInput.value;
       ui.listDigest = null;
       render();
+    });
+    searchInput.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (searchInput.value) {
+        searchInput.value = "";
+        ui.query = "";
+        ui.listDigest = null;
+        render();
+      } else {
+        searchInput.blur();
+      }
     });
 
     filterBar.append(catTabs, noteStatusTabs, searchInput);
@@ -627,16 +641,13 @@ export function reviewsView({
     const { detailHeader, detailBody } = ui.dom;
     const run = tray.runFor(note);
     const isEditing = ui.editing?.noteId === note.id;
-    const sig = JSON.stringify([
-      "note",
+    const sig = noteDetailDigest({
       note,
       card,
-      run?.id ?? null,
-      run?.status ?? null,
-      isEditing ? null : (run?.total ?? 0),
+      run,
       isEditing,
-      isEditing ? ui.editing.saving : false,
-    ]);
+      saving: isEditing ? ui.editing.saving : false,
+    });
     if (sig === ui.detailDigest) return;
     ui.detailDigest = sig;
 
@@ -1070,7 +1081,7 @@ export function reviewsView({
   function diffViewOf(st, id) {
     let view = st.views.get(id);
     if (!view) {
-      view = { open: false, loading: false, error: null, detail: null };
+      view = { open: false, loading: false, error: null, detail: null, expandedFiles: new Set() };
       st.views.set(id, view);
     }
     return view;
@@ -1385,6 +1396,180 @@ export function reviewsView({
       ),
     );
 
+    // Progressive line budget matching `changes-view.js` + delegated click handling and
+    // in-place inline comment composer so large PR diffs never stall or rebuild on click.
+    const INITIAL_LINE_BUDGET = 800;
+    const FILE_LINE_CAP = 300;
+    let remainingBudget = INITIAL_LINE_BUDGET;
+    let activeComposerEl = null;
+
+    function closeComposerInPlace() {
+      if (activeComposerEl) {
+        activeComposerEl.remove();
+        activeComposerEl = null;
+      }
+      diffState.composer = null;
+    }
+
+    function buildComposerEl(path, lineNum, side) {
+      const comp = el("div", "reviews-pr-diff-composer");
+      const area = el("textarea", "field");
+      area.rows = 2;
+      area.dataset.focusKey = `diff-comment:${pr.id}:${path}:${lineNum}:${side}`;
+      area.placeholder = `Comment on ${path}:${lineNum} (${side})…`;
+      area.value = diffState.composer?.text ?? "";
+      area.addEventListener("input", () => {
+        if (diffState.composer) diffState.composer.text = area.value;
+      });
+      area.addEventListener("keydown", (event) => {
+        if (isComposing(event)) return;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          if (holdsComment(diffState)) return;
+          closeComposerInPlace();
+        }
+      });
+      queueMicrotask(() => focusUnlessTyping(area));
+      const compActs = el("div", "plan-gate-actions");
+      const cancelBtn = el("button", "button", "Cancel");
+      cancelBtn.type = "button";
+      cancelBtn.addEventListener("click", closeComposerInPlace);
+      const addBtn = el("button", "button primary", "Add Comment");
+      addBtn.type = "button";
+      addBtn.addEventListener("click", () => {
+        const body = (diffState.composer?.text ?? area.value).trim();
+        if (!body) return;
+        // Saved with the commit it was written on, which places it when posted.
+        const commit = shownCommit(view.detail);
+        const next = [
+          ...diffState.draftComments,
+          {
+            path,
+            line: lineNum,
+            side,
+            body,
+            ...(commit ? { commit } : {}),
+          },
+        ];
+        closeComposerInPlace();
+        void persistPrDraftComments(pr.number, next);
+      });
+      compActs.append(cancelBtn, addBtn);
+      comp.append(area, compActs);
+      return comp;
+    }
+
+    function buildLineRow(filePath, line) {
+      const isDel = line.kind === "del";
+      const lineNum = isDel ? line.old : line.new;
+      const side = isDel ? "LEFT" : "RIGHT";
+      const row = el("div", `changes-line ${line.kind}`);
+      let oldCell;
+      if (isDel && line.old !== null) {
+        oldCell = el("button", "changes-number new", String(line.old));
+        oldCell.type = "button";
+        oldCell.title = `Add PR comment on ${filePath}:${line.old} (LEFT)`;
+        oldCell.dataset.commentPath = filePath;
+        oldCell.dataset.commentLine = String(line.old);
+        oldCell.dataset.commentSide = "LEFT";
+      } else {
+        oldCell = el("span", "changes-number", line.old === null ? "" : String(line.old));
+      }
+      let newCell;
+      if (!isDel && line.new !== null) {
+        newCell = el("button", "changes-number new", String(line.new));
+        newCell.type = "button";
+        newCell.title = `Add PR comment on ${filePath}:${line.new} (RIGHT)`;
+        newCell.dataset.commentPath = filePath;
+        newCell.dataset.commentLine = String(line.new);
+        newCell.dataset.commentSide = "RIGHT";
+      } else {
+        newCell = el("span", "changes-number", line.new === null ? "" : String(line.new));
+      }
+      const prefix = line.kind === "add" ? "+" : line.kind === "del" ? "-" : " ";
+      row.append(
+        oldCell,
+        newCell,
+        el("span", "changes-sign", prefix),
+        el("span", "changes-text", line.text),
+      );
+      return { row, lineNum, side };
+    }
+
+    function appendHunks(fileBox, file, startIndex, maxLines) {
+      const flat = [];
+      for (const hunk of file.hunks) {
+        flat.push({ kind: "hunk", header: hunk.header });
+        for (const line of hunk.lines) flat.push({ kind: "line", line });
+      }
+      let drawnLines = 0;
+      let idx = startIndex;
+      let currentHunk = null;
+      while (idx < flat.length && drawnLines < maxLines) {
+        const entry = flat[idx];
+        idx += 1;
+        if (entry.kind === "hunk") {
+          currentHunk = el("div", "changes-hunk-block");
+          const hunkHead = el("div", "changes-hunk");
+          hunkHead.append(el("span", "changes-hunk-header", entry.header));
+          currentHunk.append(hunkHead);
+          fileBox.append(currentHunk);
+          continue;
+        }
+        if (!currentHunk) {
+          currentHunk = el("div", "changes-hunk-block");
+          fileBox.append(currentHunk);
+        }
+        const { row, lineNum, side } = buildLineRow(file.path, entry.line);
+        currentHunk.append(row);
+        drawnLines += 1;
+        if (
+          diffState.composer &&
+          diffState.composer.pipeline === pr.id &&
+          diffState.composer.path === file.path &&
+          diffState.composer.line === lineNum &&
+          diffState.composer.side === side
+        ) {
+          activeComposerEl = buildComposerEl(file.path, lineNum, side);
+          currentHunk.append(activeComposerEl);
+        }
+      }
+      const hiddenLines = flat.slice(idx).filter((entry) => entry.kind === "line").length;
+      if (hiddenLines > 0) {
+        const moreBtn = el(
+          "button",
+          "button changes-more",
+          `Show remaining ${hiddenLines} line${hiddenLines === 1 ? "" : "s"}`,
+        );
+        moreBtn.type = "button";
+        moreBtn.addEventListener("click", () => {
+          view.expandedFiles.add(file.path);
+          moreBtn.remove();
+          appendHunks(fileBox, file, idx, Number.POSITIVE_INFINITY);
+        });
+        fileBox.append(moreBtn);
+      }
+      return drawnLines;
+    }
+
+    sec.addEventListener("click", (event) => {
+      const btn = event.target.closest("button[data-comment-path]");
+      if (!btn || !sec.contains(btn)) return;
+      if (holdsComment(diffState)) return;
+      const path = btn.dataset.commentPath;
+      const lineNum = Number(btn.dataset.commentLine);
+      const side = btn.dataset.commentSide;
+      if (!path || !Number.isFinite(lineNum) || !side) return;
+      closeComposerInPlace();
+      diffState.composer = { pipeline: pr.id, path, line: lineNum, side, text: "" };
+      const row = btn.closest(".changes-line");
+      if (row) {
+        activeComposerEl = buildComposerEl(path, lineNum, side);
+        row.after(activeComposerEl);
+      }
+    });
+
     for (const file of files) {
       const fileBox = el("div", "changes-file");
       const fileHead = el("header", "changes-file-head");
@@ -1393,130 +1578,31 @@ export function reviewsView({
         el("span", "changes-stats", `+${file.added} -${file.removed}`),
       );
       fileBox.append(fileHead);
-
-      for (const hunk of file.hunks) {
-        const hunkEl = el("div", "changes-hunk-block");
-        const hunkHead = el("div", "changes-hunk");
-        hunkHead.append(el("span", "changes-hunk-header", hunk.header));
-        hunkEl.append(hunkHead);
-        for (const line of hunk.lines) {
-          const isDel = line.kind === "del";
-          const lineNum = isDel ? line.old : line.new;
-          const side = isDel ? "LEFT" : "RIGHT";
-          const row = el("div", `changes-line ${line.kind}`);
-          const oldCell =
-            isDel && line.old !== null
-              ? (() => {
-                  const btn = el("button", "changes-number new", String(line.old));
-                  btn.type = "button";
-                  btn.title = `Add PR comment on ${file.path}:${line.old} (LEFT)`;
-                  btn.addEventListener("click", () => {
-                    if (holdsComment(diffState)) return;
-                    diffState.composer = {
-                      pipeline: pr.id,
-                      path: file.path,
-                      line: line.old,
-                      side: "LEFT",
-                      text: "",
-                    };
-                    ui.detailDigest = null;
-                    render();
-                  });
-                  return btn;
-                })()
-              : el("span", "changes-number", line.old === null ? "" : String(line.old));
-          const newCell =
-            !isDel && line.new !== null
-              ? (() => {
-                  const btn = el("button", "changes-number new", String(line.new));
-                  btn.type = "button";
-                  btn.title = `Add PR comment on ${file.path}:${line.new} (RIGHT)`;
-                  btn.addEventListener("click", () => {
-                    if (holdsComment(diffState)) return;
-                    diffState.composer = {
-                      pipeline: pr.id,
-                      path: file.path,
-                      line: line.new,
-                      side: "RIGHT",
-                      text: "",
-                    };
-                    ui.detailDigest = null;
-                    render();
-                  });
-                  return btn;
-                })()
-              : el("span", "changes-number", line.new === null ? "" : String(line.new));
-          const prefix = line.kind === "add" ? "+" : line.kind === "del" ? "-" : " ";
-          row.append(
-            oldCell,
-            newCell,
-            el("span", "changes-sign", prefix),
-            el("span", "changes-text", line.text),
+      const forceExpanded =
+        view.expandedFiles.has(file.path) ||
+        (diffState.composer?.pipeline === pr.id && diffState.composer?.path === file.path);
+      if (forceExpanded) {
+        appendHunks(fileBox, file, 0, Number.POSITIVE_INFINITY);
+      } else {
+        const fileBudget = remainingBudget > 0 ? Math.min(FILE_LINE_CAP, remainingBudget) : 0;
+        if (fileBudget === 0) {
+          const totalLines = file.hunks.reduce((sum, h) => sum + h.lines.length, 0);
+          const expandBtn = el(
+            "button",
+            "button changes-more",
+            `Show diff (${totalLines} line${totalLines === 1 ? "" : "s"})`,
           );
-          hunkEl.append(row);
-
-          if (
-            diffState.composer &&
-            diffState.composer.pipeline === pr.id &&
-            diffState.composer.path === file.path &&
-            diffState.composer.line === lineNum &&
-            diffState.composer.side === side
-          ) {
-            const comp = el("div", "reviews-pr-diff-composer");
-            const area = el("textarea", "field");
-            area.rows = 2;
-            area.dataset.focusKey = `diff-comment:${pr.id}:${file.path}:${lineNum}:${side}`;
-            area.placeholder = `Comment on ${file.path}:${lineNum} (${side})…`;
-            area.value = diffState.composer.text;
-            area.addEventListener("input", () => {
-              diffState.composer.text = area.value;
-            });
-            area.addEventListener("keydown", (event) => {
-              if (isComposing(event)) return;
-              if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                if (holdsComment(diffState)) return;
-                diffState.composer = null;
-                ui.detailDigest = null;
-                render();
-              }
-            });
-            queueMicrotask(() => focusUnlessTyping(area));
-            const compActs = el("div", "plan-gate-actions");
-            const cancelBtn = el("button", "button", "Cancel");
-            cancelBtn.type = "button";
-            cancelBtn.addEventListener("click", () => {
-              diffState.composer = null;
-              ui.detailDigest = null;
-              render();
-            });
-            const addBtn = el("button", "button primary", "Add Comment");
-            addBtn.type = "button";
-            addBtn.addEventListener("click", () => {
-              const body = diffState.composer.text.trim();
-              if (!body) return;
-              // Saved with the commit it was written on, which places it when posted.
-              const commit = shownCommit(view.detail);
-              const next = [
-                ...diffState.draftComments,
-                {
-                  path: file.path,
-                  line: lineNum,
-                  side,
-                  body,
-                  ...(commit ? { commit } : {}),
-                },
-              ];
-              diffState.composer = null;
-              void persistPrDraftComments(pr.number, next);
-            });
-            compActs.append(cancelBtn, addBtn);
-            comp.append(area, compActs);
-            hunkEl.append(comp);
-          }
+          expandBtn.type = "button";
+          expandBtn.addEventListener("click", () => {
+            view.expandedFiles.add(file.path);
+            expandBtn.remove();
+            appendHunks(fileBox, file, 0, Number.POSITIVE_INFINITY);
+          });
+          fileBox.append(expandBtn);
+        } else {
+          const drawn = appendHunks(fileBox, file, 0, fileBudget);
+          remainingBudget = Math.max(0, remainingBudget - drawn);
         }
-        fileBox.append(hunkEl);
       }
       sec.append(fileBox);
     }
