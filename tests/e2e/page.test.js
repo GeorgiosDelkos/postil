@@ -1614,6 +1614,32 @@ test("a section chosen in Settings' list stays marked where the body stops short
   await nav.locator('[aria-current="true"]', { hasText: "Appearance" }).waitFor();
 });
 
+// The slow runner's case: the settings asked for as the dialog opens come back changed just
+// after the click, and the redraw replaces the body before its scroll has moved.
+test("a section chosen in Settings' list is scrolled to though the dialog is drawn again at once", async (t) => {
+  const { page } = await openProject(t, "plain");
+  let release;
+  const chosen = new Promise((done) => (release = done));
+  await page.route("**/api/settings", async (route) => {
+    const response = await route.fetch();
+    const view = await response.json();
+    await chosen;
+    await route.fulfill({ response, json: { ...view, file: `${view.file}.moved` } });
+  });
+  await page.locator("#open-settings").click();
+  const nav = page.locator("#settings .settings-nav");
+  await nav.getByRole("button", { name: "Autopilot" }).click();
+  release();
+  await page.locator("#settings .settings-file", { hasText: ".moved" }).waitFor();
+  await page.waitForFunction(
+    () => document.querySelector("#settings .settings-body").scrollTop > 0,
+  );
+  await nav.locator('[aria-current="true"]', { hasText: "Autopilot" }).waitFor();
+  await page.locator("#settings .settings-body").hover();
+  await page.mouse.wheel(0, -4000);
+  await nav.locator('[aria-current="true"]', { hasText: "Appearance" }).waitFor();
+});
+
 test("Settings lists the models the agent reports and saves one per slot", async (t) => {
   const { page, api } = await openProject(t, "plain");
   await page.locator("#open-settings").click();

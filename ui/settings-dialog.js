@@ -252,7 +252,15 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     const next = panel();
     if (dialogEl.contains(agentMenu.element)) dialogEl.firstElementChild.replaceWith(next);
     else dialogEl.replaceChildren(next, agentMenu.element);
-    dialogEl.querySelector(".settings-body").scrollTop = scrolled;
+    const body = dialogEl.querySelector(".settings-body");
+    // A section chosen in the list is where the body is, or is scrolling to, and replacing
+    // the body ended that scroll: the new one is put at the section, not where the old was.
+    const chosen = ui.chosen && body.querySelector(`[data-section="${ui.section}"]`);
+    body.scrollTop = chosen ? chosen.offsetTop - body.offsetTop : scrolled;
+    // A scroll the body before this one had not yet been followed for is followed here: its
+    // own frame finds that body gone, and setting the same position again is no scroll.
+    // Not while the dialog is closed: nothing is laid out then, and nothing can be measured.
+    if (body.clientHeight > 0) followScroll(body, dialogEl.querySelector(".settings-nav"));
     restoreDialogFocus(dialogEl, focused, selection);
   }
 
@@ -296,7 +304,9 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         if (scrollRaf) return;
         scrollRaf = requestAnimationFrame(() => {
           scrollRaf = 0;
-          followScroll(body, nav);
+          // Drawn again since the scroll: the new body was followed as it was drawn, and
+          // this one, out of the page, measures as if every section were at its top.
+          if (body.isConnected) followScroll(body, nav);
         });
       },
       { passive: true },

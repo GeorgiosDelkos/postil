@@ -519,6 +519,11 @@ class FakeNode {
     }
     return null;
   }
+
+  // Nothing is laid out here, so no section is measured: the list follows none.
+  querySelectorAll() {
+    return [];
+  }
 }
 
 // Runs `run(view, asked)` with the fake DOM and `fetch` answering every request with `view`,
