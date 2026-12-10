@@ -990,12 +990,17 @@ async function noteChange(send) {
   return { ok: true, taken: applyNotes({ ok: true, body: notes, number }) };
 }
 
-// Draws again everything that shows the notes, after `state.notes` changed.
+// Draws again everything that shows the notes, after `state.notes` changed. The file list
+// shows their counts alone, and is drawn again only when one changed: a run's updates read the
+// notes again and again (`followRun`), each of which would rank the filter's matches anew, and
+// a rebuild moves the tree's tab stop back to the open file.
 function redrawNotes() {
+  const counts = state.noteCountByPath;
   indexNotes();
   tray.render();
-  files.render();
+  if (!sameCounts(counts, state.noteCountByPath)) files.render();
   code.redecorate();
+  changes.notesChanged();
   drawViews();
 }
 
@@ -1094,13 +1099,7 @@ async function editNote(note, body) {
     showToast(outcome.text);
     return false;
   }
-  if (!outcome.taken) return true;
-  // Not the file list: a new text changes no count, and a rebuild would move the tree's tab
-  // stop back to the open file.
-  indexNotes();
-  tray.render();
-  code.redecorate();
-  drawViews();
+  if (outcome.taken) redrawNotes();
   return true;
 }
 
@@ -1783,6 +1782,7 @@ async function refresh() {
   }
   const countsChanged = !sameCounts(prevCounts, state.noteCountByPath);
   tray.render();
+  changes.notesChanged();
   // The Runs view lists each thread's notes, with their text and state.
   drawViews();
   if (filesChanged || countsChanged) files.render();

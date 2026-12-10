@@ -106,7 +106,17 @@ export function codeView({
   // "superseded" (a newer open overtook this one), "failed" (the read got no answer, which a
   // toast says), or, with `onlyFound`, "missing" (the file cannot be read, and the open file
   // stays, where `openFile` would show the reason instead).
-  async function openFileFor(path, { onlyFound }) {
+  async function openFileFor(path, options) {
+    const composer = state.composer;
+    const outcome = await readAndShow(path, options);
+    // An empty composer the open let go of closed without `closeComposer`: what waits for the
+    // composer to close (a refresh it held back, app.js) is told all the same, or the notes
+    // and the file list would stay as they were until the window next took the focus.
+    if (composer && state.composer !== composer) onComposerClosed();
+    return outcome;
+  }
+
+  async function readAndShow(path, { onlyFound }) {
     if (state.composer?.text.trim()) {
       state.composer.node.querySelector("textarea").focus();
       return "held";

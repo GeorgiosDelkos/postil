@@ -13,6 +13,7 @@
 
 import { el, isComposing, scrollSmoothly } from "./dom.js";
 import { findingMemories, findingMemoryLink } from "./memory-tab.js";
+import { onLines } from "./note-place.js";
 import {
   findingsByLine,
   hunkRisk,
@@ -63,7 +64,8 @@ export function changesView({
   // What is shown: `{ from, to, run, rawTitle }`, or null while the view is closed.
   let shown = null;
   let request = 0;
-  // The diff once read: `{ files, cutShort, sinceNow }`.
+  // The diff once read: `{ files, cutShort, sinceNow }`, and `paths`, its files' paths, once
+  // `notesKey` asked for them.
   let read = null;
   // "walkthrough" or "files", and whether steps rated `eyes` come first.
   let order = "files";
@@ -316,8 +318,22 @@ export function changesView({
     }
     const typing = inlineComposer?.node.contains(document.activeElement) ?? false;
     viewEl.replaceChildren(...parts);
+    drawnNotes = notesKey();
     placeComposer(typing);
     markCurrent();
+  }
+
+  // The line notes on the diff's files, as text: what the cards beside its lines are drawn from.
+  let drawnNotes = null;
+  function notesKey() {
+    read.paths ??= new Set(read.files.map((file) => file.path));
+    return JSON.stringify(notes().filter((note) => onLines(note) && read.paths.has(note.path)));
+  }
+
+  // The notes changed (app.js, `redrawNotes`): the view is drawn again when those on its files
+  // did, or a note deleted, resolved or edited in its dialog would keep its card as it was.
+  function notesChanged() {
+    if (shown && read && notesKey() !== drawnNotes) draw();
   }
 
   // A note being written stays under its line through a redraw (a file ticked Viewed, the
@@ -1104,6 +1120,7 @@ export function changesView({
   return {
     show,
     showRawDiff,
+    notesChanged,
     close,
     hasDraft,
     holdDraft,

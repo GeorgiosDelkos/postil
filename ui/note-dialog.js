@@ -117,6 +117,10 @@ export function noteDialog(
   });
 
   function open(id) {
+    // A card still drawn of a note deleted since (a node's dialog lists its notes as they were)
+    // opens nothing: shown, the dialog would hold the last note drawn in it, whose buttons act
+    // on that note.
+    if (!find(id)) return;
     shownId = id;
     drawn = null;
     draw();

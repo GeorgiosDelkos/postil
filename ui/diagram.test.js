@@ -522,6 +522,15 @@ test("an outer node whose first line an inner one wins has its chip where it fir
   assert.equal(marks.get(3).nodeId, "D1.1");
   assert.equal(marks.get(3).chip?.label, "Server", "on line 4, the first it shows");
   assert.equal(marks.get(4).chip, null);
+
+  // Without the inner node, line 4 is the same node's with no chip: the row's key must tell
+  // the two apart, or the row keeps what it drew and the chip never shows (code-view.js,
+  // `decorateRow`).
+  const server = node("D1.1", { label: "Server", anchors: [cite(2, 10)] });
+  const before = fileMarks({ diagrams: [diagram([server])] }, "src/a.rs", 12);
+  assert.equal(before.get(3).chip, null);
+  assert.notEqual(before.get(3).key, marks.get(3).key, "a chip changes the row's key");
+  assert.equal(before.get(4).key, marks.get(4).key, "a row drawn the same keeps its key");
 });
 
 test("of equal ranges, the node of the diagram deeper under the top shows", () => {
