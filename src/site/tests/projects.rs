@@ -440,6 +440,23 @@ fn switching_away_from_a_project_with_a_gate_waiting_keeps_it_in_the_background(
         assert!(Instant::now() < deadline, "the plan never reached its gate");
         std::thread::sleep(Duration::from_millis(20));
     }
+    // What the window read of the project is cached for it: a file, and the notes.
+    get_json(&site, "postil://localhost/api/file?path=a.txt");
+    get_json(&site, "postil://localhost/api/notes");
+    let caches = site
+        .open_project(|project| {
+            (
+                Arc::clone(&project.file_cache),
+                Arc::clone(&project.notes_cache),
+            )
+        })
+        .unwrap();
+    let cached = || {
+        let files = caches.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let notes = caches.1.lock().unwrap_or_else(PoisonError::into_inner);
+        (files.entries.len(), files.total_bytes > 0, notes.is_some())
+    };
+    assert_eq!(cached(), (1, true, true));
 
     let other = TempRepo::new("switch-gate-other");
     other.write("a.txt", "a\n");
@@ -454,6 +471,9 @@ fn switching_away_from_a_project_with_a_gate_waiting_keeps_it_in_the_background(
         .map(|project| Arc::clone(&project.runner));
     let kept = kept.expect("the project with a gate waiting is kept");
     assert!(kept.has_active_pipeline());
+    // No window shows the project now, so it holds no reply for one: up to 32 MB a project
+    // of highlighted files would otherwise stay for as long as it is kept.
+    assert_eq!(cached(), (0, false, false));
     site.shutdown();
 }
 

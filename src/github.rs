@@ -8,7 +8,7 @@ use std::io::{self, Read, Write as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -79,10 +79,15 @@ pub(crate) fn create(
 /// The last line of `text` that is a pull request's URL: `https://` and `/pull/`. Only such a
 /// line is kept, since the page opens it in the browser.
 fn pull_request_url(text: &str) -> Option<String> {
+    last_url_line(text, "/pull/")
+}
+
+/// The last line of `text` that is a web address (`https://`) with `part` in it.
+fn last_url_line(text: &str, part: &str) -> Option<String> {
     text.lines()
         .rev()
         .map(str::trim)
-        .find(|line| line.starts_with("https://") && line.contains("/pull/"))
+        .find(|line| line.starts_with("https://") && line.contains(part))
         .map(str::to_owned)
 }
 
@@ -451,13 +456,13 @@ pub(crate) fn create_issue(
     search_path: &OsStr,
     new: &NewIssue<'_>,
 ) -> Result<GhIssue> {
-    let labels: Vec<String> = new
-        .labels
-        .iter()
-        .map(|label| label.trim())
-        .filter(|label| !label.is_empty())
-        .map(csv_field)
-        .collect();
+    let named = || {
+        new.labels
+            .iter()
+            .map(|label| label.trim())
+            .filter(|label| !label.is_empty())
+    };
+    let labels: Vec<String> = named().map(csv_field).collect();
     let mut args: Vec<&str> = vec!["issue", "create", "--title", new.title, "--body-file", "-"];
     for label in &labels {
         args.push("--label");
@@ -488,12 +493,7 @@ pub(crate) fn create_issue(
         title: new.title.to_owned(),
         body: new.body.to_owned(),
         url,
-        labels: new
-            .labels
-            .iter()
-            .map(|l| l.trim().to_owned())
-            .filter(|l| !l.is_empty())
-            .collect(),
+        labels: named().map(str::to_owned).collect(),
         assignees: Vec::new(),
         author: String::new(),
         created_at: String::new(),
@@ -503,11 +503,7 @@ pub(crate) fn create_issue(
 
 /// The last line of `text` that is an issue's URL: `https://` and `/issues/`.
 fn issue_url(text: &str) -> Option<String> {
-    text.lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| line.starts_with("https://") && line.contains("/issues/"))
-        .map(str::to_owned)
+    last_url_line(text, "/issues/")
 }
 
 /// Extracts the trailing numeric issue ID from a GitHub issue URL.
@@ -1961,13 +1957,7 @@ fn parse_checks(rollup: Option<&Value>) -> Vec<GhCheck> {
     };
     let mut out = Vec::with_capacity(items.len());
     for entry in items {
-        let get_str = |key: &str| {
-            entry
-                .get(key)
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned()
-        };
+        let get_str = |key: &str| text(entry, key);
         let name = {
             let n = get_str("name");
             if n.is_empty() { get_str("context") } else { n }
@@ -2122,9 +2112,7 @@ fn run_keeping(
     // Without a thread to feed or drain it, gh would post an empty body or be taken for one
     // that timed out: it is stopped before it does anything, and that is the error.
     let stop = |child: &mut std::process::Child, error: io::Error| {
-        agents::kill_group(child.id());
-        drop(child.kill());
-        drop(child.wait());
+        end(child);
         failed(format!("could not start a thread to talk to it: {error}"))
     };
     if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
@@ -2140,24 +2128,20 @@ fn run_keeping(
     let deadline = Instant::now() + GH_TIMEOUT;
     let pipes = read_pipe(child.stdout.take(), keep)
         .and_then(|out| Ok((out, read_pipe(child.stderr.take(), Keep::Head)?)));
-    let (stdout_rx, stderr_rx) = match pipes {
+    let (stdout, stderr) = match pipes {
         Ok(pipes) => pipes,
         Err(error) => return Err(stop(&mut child, error)),
     };
-    let stdout = recv_before(&stdout_rx, deadline);
-    let stderr = stdout
-        .as_ref()
-        .and_then(|_| recv_before(&stderr_rx, deadline));
-    let (Some((stdout, cut)), Some((stderr, _))) = (stdout, stderr) else {
-        agents::kill_group(child.id());
-        drop(child.kill());
-        drop(child.wait());
+    if !wait_pipes(&mut child, [&stdout, &stderr], deadline) {
+        end(&mut child);
         return Err(failed(format!(
             "timed out after {} s",
             GH_TIMEOUT.as_secs()
         )));
-    };
+    }
     let status = wait_gh_until(&mut child, deadline, &failed)?;
+    let (stdout, cut) = stdout.text();
+    let (stderr, _) = stderr.text();
     // A failure says why first, though it printed too much as well (a diff cut off by a 502):
     // its words, then what it printed. Output that long is no message, and is left out of one;
     // what is shown of either is its end, where the reason is, at most a few KiB.
@@ -2181,6 +2165,13 @@ fn run_keeping(
     Ok(stdout)
 }
 
+/// Ends `gh` and whatever it started (its process group), and waits for it to be gone.
+fn end(child: &mut std::process::Child) {
+    agents::kill_group(child.id());
+    drop(child.kill());
+    drop(child.wait());
+}
+
 fn wait_gh_until(
     child: &mut std::process::Child,
     deadline: Instant,
@@ -2191,9 +2182,7 @@ fn wait_gh_until(
             Ok(Some(status)) => return Ok(status),
             Ok(None) => {
                 let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-                    agents::kill_group(child.id());
-                    drop(child.kill());
-                    drop(child.wait());
+                    end(child);
                     return Err(failed(format!(
                         "timed out after {} s",
                         GH_TIMEOUT.as_secs()
@@ -2202,9 +2191,7 @@ fn wait_gh_until(
                 std::thread::sleep(left.min(Duration::from_millis(10)));
             }
             Err(error) => {
-                agents::kill_group(child.id());
-                drop(child.kill());
-                drop(child.wait());
+                end(child);
                 return Err(failed(error.to_string()));
             }
         }
@@ -2223,68 +2210,144 @@ fn message_end(text: &str) -> std::borrow::Cow<'_, str> {
     format!("…{}", &text[start..]).into()
 }
 
-/// Reads `pipe` to its end on a thread of its own and sends [`MAX_GH_OUTPUT`] bytes of it, the
-/// first or the last as `keep` says, and whether there were more. The rest is read and dropped
-/// so `gh` is never stuck writing.
+/// How long a pipe of `gh`'s is still read once `gh` has exited. All it wrote is in the pipe
+/// by then, so its reader ends at once, unless another process holds the pipe's other end: one
+/// `gh` started and left running, or one Postil started on another thread between making the
+/// pipe and marking it close-on-exec (macOS has no `pipe2`). Waiting out [`GH_TIMEOUT`] for
+/// that process would turn a call that succeeded into one that timed out.
+const PIPE_GRACE: Duration = Duration::from_secs(1);
+
+/// How often [`wait_pipes`] looks whether `gh` has exited while its pipes are still open.
+const EXIT_POLL: Duration = Duration::from_millis(50);
+
+/// What has been read of a pipe so far, within [`MAX_GH_OUTPUT`].
+#[derive(Debug, Default)]
+struct Held {
+    /// The bytes kept.
+    bytes: Vec<u8>,
+    /// Whether there were more than are kept.
+    more: bool,
+}
+
+impl Held {
+    /// Takes in the next `chunk` read, keeping `max` bytes: the first, or the last as `keep`
+    /// says. Of the last, up to twice that is held before the front is let go, so each byte is
+    /// moved at most once.
+    fn push(&mut self, chunk: &[u8], keep: Keep, max: usize) {
+        match keep {
+            Keep::Head => {
+                let room = max.saturating_sub(self.bytes.len()).min(chunk.len());
+                self.bytes.extend_from_slice(&chunk[..room]);
+                self.more |= room < chunk.len();
+            }
+            Keep::Tail => {
+                self.bytes.extend_from_slice(chunk);
+                if self.bytes.len() > max.saturating_mul(2) {
+                    self.bytes.drain(..self.bytes.len() - max);
+                    self.more = true;
+                }
+            }
+        }
+    }
+
+    /// The at most `max` bytes kept, and whether there were more.
+    fn take(&mut self, max: usize) -> (Vec<u8>, bool) {
+        let mut bytes = std::mem::take(&mut self.bytes);
+        if bytes.len() > max {
+            bytes.drain(..bytes.len() - max);
+            self.more = true;
+        }
+        (bytes, self.more)
+    }
+}
+
+/// A pipe of `gh`'s being read on a thread of its own ([`read_pipe`]).
+#[derive(Debug)]
+struct PipeReader {
+    /// What the thread has read so far.
+    held: Arc<Mutex<Held>>,
+    /// Hung up on when the pipe ended: nothing is ever sent.
+    ended: mpsc::Receiver<()>,
+}
+
+impl PipeReader {
+    /// What was read, as text, and whether there was more than [`MAX_GH_OUTPUT`].
+    fn text(&self) -> (String, bool) {
+        let (bytes, more) = lock(&self.held).take(max_output());
+        (String::from_utf8_lossy(&bytes).into_owned(), more)
+    }
+}
+
+/// [`MAX_GH_OUTPUT`] as a length.
+fn max_output() -> usize {
+    usize::try_from(MAX_GH_OUTPUT).unwrap_or(usize::MAX)
+}
+
+/// Locks `mutex`, taking the value as it is if a thread panicked holding it.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Reads `pipe` to its end on a thread of its own, keeping [`MAX_GH_OUTPUT`] bytes of it, the
+/// first or the last as `keep` says. The rest is read and dropped so `gh` is never stuck
+/// writing.
 ///
 /// # Errors
 ///
 /// When the thread cannot be started.
-fn read_pipe(
-    pipe: Option<impl Read + Send + 'static>,
-    keep: Keep,
-) -> io::Result<mpsc::Receiver<(String, bool)>> {
-    let (tx, rx) = mpsc::sync_channel(1);
+fn read_pipe(pipe: Option<impl Read + Send + 'static>, keep: Keep) -> io::Result<PipeReader> {
+    let held = Arc::new(Mutex::new(Held::default()));
+    let (tx, ended) = mpsc::channel();
     if let Some(mut pipe) = pipe {
+        let held = Arc::clone(&held);
         std::thread::Builder::new()
             .name("gh-output".to_owned())
             .spawn(move || {
-                let (bytes, more) = match keep {
-                    Keep::Head => {
-                        let mut bytes = Vec::new();
-                        drop((&mut pipe).take(MAX_GH_OUTPUT).read_to_end(&mut bytes));
-                        let rest = io::copy(&mut pipe, &mut io::sink());
-                        (bytes, rest.is_ok_and(|rest| rest > 0))
-                    }
-                    Keep::Tail => read_tail(
-                        &mut pipe,
-                        usize::try_from(MAX_GH_OUTPUT).unwrap_or(usize::MAX),
-                    ),
-                };
-                drop(tx.send((String::from_utf8_lossy(&bytes).into_owned(), more)));
+                read_into(&mut pipe, &held, keep, max_output());
+                drop(tx);
             })?;
     }
-    Ok(rx)
+    Ok(PipeReader { held, ended })
 }
 
-/// The last `max` bytes of `pipe`, read to its end, and whether there were more. Up to twice
-/// that is held before the front is let go, so each byte is moved at most once.
-fn read_tail(pipe: &mut impl Read, max: usize) -> (Vec<u8>, bool) {
-    let mut bytes = Vec::new();
+/// Reads `pipe` to its end into `held`, which keeps `max` bytes of it as `keep` says. An
+/// interrupted read is asked again; any other error ends the output there.
+fn read_into(pipe: &mut impl Read, held: &Mutex<Held>, keep: Keep, max: usize) {
     let mut chunk = vec![0; 64 * 1024];
-    let mut more = false;
     loop {
         match pipe.read(&mut chunk) {
             Ok(0) => break,
-            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+            Ok(n) => lock(held).push(&chunk[..n], keep, max),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(_) => break,
         }
-        if bytes.len() > max.saturating_mul(2) {
-            bytes.drain(..bytes.len() - max);
-            more = true;
-        }
     }
-    if bytes.len() > max {
-        bytes.drain(..bytes.len() - max);
-        more = true;
-    }
-    (bytes, more)
 }
 
-fn recv_before<T>(rx: &mpsc::Receiver<T>, deadline: Instant) -> Option<T> {
-    let left = deadline.saturating_duration_since(Instant::now());
-    rx.recv_timeout(left).ok()
+/// Waits for `gh`'s pipes to end, and says whether they did before `deadline`. Once `gh` has
+/// exited, a pipe still open gets [`PIPE_GRACE`] and is then taken as ended with what was read
+/// of it: its reader thread stays until whoever holds the pipe lets go.
+fn wait_pipes(child: &mut std::process::Child, pipes: [&PipeReader; 2], deadline: Instant) -> bool {
+    let mut limit = deadline;
+    let mut exited = false;
+    for pipe in pipes {
+        loop {
+            let left = limit.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return exited;
+            }
+            match pipe.ended.recv_timeout(left.min(EXIT_POLL)) {
+                Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if !exited && matches!(child.try_wait(), Ok(Some(_))) {
+                        exited = true;
+                        limit = deadline.min(Instant::now() + PIPE_GRACE);
+                    }
+                }
+            }
+        }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -3172,6 +3235,12 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
                 Ok(bytes.len())
             }
         }
+        /// The last `max` bytes of `pipe`, read to its end, and whether there were more.
+        fn read_tail(pipe: &mut impl Read, max: usize) -> (Vec<u8>, bool) {
+            let held = Mutex::default();
+            read_into(pipe, &held, Keep::Tail, max);
+            lock(&held).take(max)
+        }
         let (short, more) = read_tail(&mut &b"abc"[..], 10);
         assert_eq!((short.as_slice(), more), (&b"abc"[..], false));
         let (exact, more) = read_tail(&mut &b"0123456789"[..], 10);
@@ -3195,6 +3264,30 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
             Ok(b"cd".to_vec()),
         ]);
         assert_eq!(read_tail(&mut reads, 10), (b"ab".to_vec(), false));
+    }
+
+    #[test]
+    fn a_pipe_held_open_after_gh_exits_does_not_turn_its_answer_into_a_timeout() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // A `gh` that leaves a process running with its standard output and error: the pipes
+        // do not end when it exits, as when another process inherited them.
+        let dir = crate::testing::TempDir::new("gh-held-pipe");
+        let program = dir.path().join("gh");
+        std::fs::write(&program, "#!/bin/sh\nsleep 20 &\necho said\nexit \"$1\"\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let started = Instant::now();
+        let said = run(&program, dir.path(), search(), &["0", "x"], None).unwrap();
+        assert_eq!(said, "said\n");
+        let error = run(&program, dir.path(), search(), &["3", "x"], None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("said"), "{error}");
+        assert!(
+            started.elapsed() < GH_TIMEOUT / 2,
+            "answered after the grace, not the timeout: {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

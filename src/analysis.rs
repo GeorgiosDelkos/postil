@@ -19,19 +19,15 @@
 //!
 //! # The file
 //!
-//! The analysis lives in `<git dir>/postil/analysis.json`, version 5. Version 4 is version 5
-//! without `lastDiagram`, each diagram's `lastNode` and a Deeper diagram's `of`: the highest
-//! ids in the file stand for the first two, and a diagram of a path reads as of none. Version
-//! 3 stored `"data"` for what is now `user_flow` (read as [`DiagramKind::UserFlow`]); version
-//! 2 is version 3 without `checked`, the commit the Architecture was last compared with
-//! ([`check`]), which reads as none; version 1 is version 2 without each diagram's `dropped`,
-//! which reads as nothing dropped. Reading it never writes it:
+//! The analysis lives in `<git dir>/postil/analysis.json`, version 6. A file of any other
+//! version reads as no analysis, and the next run writes over it: the analysis is drawn again,
+//! not migrated. Reading it never writes it:
 //! [`current`] places every verified reference where its code is now (`place`) on each read,
 //! whatever state the file stores for it, as notes are placed: a reference whose code is
 //! gone reads as outdated, and found again once the code is back. An unverified reference is
 //! left as it is.
 //!
-//! The file refuses unknown fields, a newer version, and ids or edges that break the rules
+//! A file of this version refuses unknown fields, and ids or edges that break the rules
 //! below, naming the file, and [`save`] never writes over a file that [`load`] refuses, so a
 //! hand edit gone wrong is reported rather than lost. A writer takes [`lock`] (`analysis.lock`
 //! beside the file) before it reads what it changes, and holds it until [`save`] has renamed
@@ -89,12 +85,10 @@ pub(crate) use prompt::{
     AnalysisJob, AnalysisKind, AnalysisRun, AnalyzeRequest, Plan, Planned, UpdateRequest, plan,
 };
 
-/// The format version this build writes. It reads every version from 1 on; a newer one is
-/// refused, not rewritten. Version 2 added each diagram's `dropped`, version 3 `checked`,
-/// version 4 renamed the `data` diagram kind to `user_flow`, and version 5 added the highest
-/// ids given, `lastDiagram` and each diagram's `lastNode`, so a deleted one's is not given
-/// again, and `of`, the path of a Deeper diagram no node covered.
-const VERSION: u32 = 5;
+/// The format version this build writes, and the only one it reads: a file of another reads
+/// as absent ([`load`]). Version 6 drops a node's citations past the cap instead of storing
+/// them unverified, and counts them (`Dropped::anchors`).
+const VERSION: u32 = 6;
 
 /// Reads the analysis and places every found code reference where its code is now, or
 /// returns `None` when there is no analysis file. Does not write.
@@ -126,128 +120,46 @@ pub(crate) fn at(repo: &Repo, commit: &str) -> Result<Option<Analysis>> {
     let Some(mut analysis) = load(&repo.analysis_file())? else {
         return Ok(None);
     };
-    place_at(&mut analysis, repo, commit, &files);
+    place_at(&mut analysis, repo, commit, &files, |_, _| true);
     Ok(Some(analysis))
 }
 
-/// Places every verified reference of `analysis` where its code is in commit `commit`, whose
-/// files are `files` ([`Repo::files_at`]), as [`at`] does: batching all cited files in one
-/// `git cat-file --batch` call.
-fn place_at(analysis: &mut Analysis, repo: &Repo, commit: &str, files: &HashSet<String>) {
+/// Places the verified references of `analysis` that are `in_scope` (by their diagram's kind
+/// and their path) where their code is in commit `commit`, whose files are `files`
+/// ([`Repo::files_at`]), as [`at`] does: the cited files are read in one `git cat-file --batch`
+/// call. A reference out of scope is left as stored.
+fn place_at(
+    analysis: &mut Analysis,
+    repo: &Repo,
+    commit: &str,
+    files: &HashSet<String>,
+    in_scope: impl Fn(DiagramKind, &str) -> bool,
+) {
     // Every folder above a file of the commit. A folder with no file in it is not in git.
     let folders = folders_above(files.iter().map(String::as_str));
-    let mut wanted_set: HashSet<String> = HashSet::new();
-    for anchor in analysis.anchors_mut() {
-        if matches!(
-            anchor.detail,
-            RefDetail::Verified {
-                target: Target::Lines { .. },
-                ..
-            }
-        ) && files.contains(&anchor.path)
-        {
-            wanted_set.insert(anchor.path.clone());
-        }
-    }
-    let wanted: Vec<&str> = wanted_set.iter().map(String::as_str).collect();
+    let wanted: HashSet<&str> = analysis
+        .diagrams
+        .iter()
+        .flat_map(|diagram| {
+            let kind = diagram.kind;
+            diagram.anchors().map(move |anchor| (kind, anchor))
+        })
+        .filter(|(kind, anchor)| {
+            anchor.cites_lines() && files.contains(&anchor.path) && in_scope(*kind, &anchor.path)
+        })
+        .map(|(_, anchor)| anchor.path.as_str())
+        .collect();
+    let wanted: Vec<&str> = wanted.into_iter().collect();
     let mut blobs = repo.read_many_at(commit, &wanted);
     place_with(
         analysis,
+        &in_scope,
         |path| blobs.remove(path),
         |path, kind| match kind {
             PathKind::File => files.contains(path),
             PathKind::Folder => folders.contains(path),
         },
     );
-}
-
-/// Places verified references of Architecture diagrams only (optionally restricted to paths in
-/// `only_paths`), batching cited files in one `git cat-file --batch` call.
-fn place_architecture_at(
-    analysis: &mut Analysis,
-    repo: &Repo,
-    commit: &str,
-    files: &HashSet<String>,
-    only_paths: Option<&HashSet<String>>,
-) {
-    let folders = folders_above(files.iter().map(String::as_str));
-    let mut wanted_set: HashSet<String> = HashSet::new();
-    for diagram in &analysis.diagrams {
-        if diagram.kind != DiagramKind::Architecture {
-            continue;
-        }
-        let anchors = diagram
-            .nodes
-            .iter()
-            .flat_map(|node| &node.anchors)
-            .chain(diagram.edges.iter().filter_map(|edge| edge.anchor.as_ref()));
-        for anchor in anchors {
-            if only_paths.is_some_and(|set| !set.contains(anchor.path.as_str())) {
-                continue;
-            }
-            if matches!(
-                anchor.detail,
-                RefDetail::Verified {
-                    target: Target::Lines { .. },
-                    ..
-                }
-            ) && files.contains(&anchor.path)
-            {
-                wanted_set.insert(anchor.path.clone());
-            }
-        }
-    }
-    let wanted: Vec<&str> = wanted_set.iter().map(String::as_str).collect();
-    let mut blobs = if wanted.is_empty() {
-        HashMap::new()
-    } else {
-        repo.read_many_at(commit, &wanted)
-    };
-    let split: HashMap<&str, Vec<&str>> = blobs
-        .iter()
-        .map(|(path, text)| (path.as_str(), text.lines().collect()))
-        .collect();
-    for diagram in &mut analysis.diagrams {
-        if diagram.kind != DiagramKind::Architecture {
-            continue;
-        }
-        let anchors = diagram
-            .nodes
-            .iter_mut()
-            .flat_map(|node| node.anchors.iter_mut())
-            .chain(
-                diagram
-                    .edges
-                    .iter_mut()
-                    .filter_map(|edge| edge.anchor.as_mut()),
-            );
-        for anchor in anchors {
-            if only_paths.is_some_and(|set| !set.contains(anchor.path.as_str())) {
-                continue;
-            }
-            let RefDetail::Verified { target, placed } = &mut anchor.detail else {
-                continue;
-            };
-            let found = match target {
-                Target::Lines { lines, snippet } => split
-                    .get(anchor.path.as_str())
-                    .and_then(|file| locate_lines(file, snippet, *lines))
-                    .is_some_and(|now| {
-                        *lines = now;
-                        true
-                    }),
-                Target::Path(PathKind::File) => files.contains(&anchor.path),
-                Target::Path(PathKind::Folder) => folders.contains(anchor.path.as_str()),
-            };
-            *placed = if found {
-                VerifiedState::Found
-            } else {
-                VerifiedState::Outdated
-            };
-        }
-    }
-    drop(split);
-    blobs.clear();
 }
 
 /// Every folder above one of `paths`, each as the path from the root to it.
@@ -257,14 +169,14 @@ fn folders_above<'a>(paths: impl Iterator<Item = &'a str>) -> HashSet<&'a str> {
         .collect()
 }
 
-/// Reads the analysis file as it is, with no reference placed, or `None` when there is none.
+/// Reads the analysis file as it is, with no reference placed, or `None` when there is none,
+/// or one of another version than [`VERSION`].
 ///
 /// # Errors
 ///
 /// [`Error::ReadRecord`] when the file exists but cannot be read; [`Error::ParseRecord`]
 /// when it is not JSON of the format's shape (an unknown field included);
-/// [`Error::InvalidRecord`] for another version, or ids and edges that break the module's
-/// invariants.
+/// [`Error::InvalidRecord`] for ids and edges that break the module's invariants.
 pub(crate) fn load(file: &Path) -> Result<Option<Analysis>> {
     let json = match fs::read_to_string(file) {
         Ok(json) => json,
@@ -288,37 +200,19 @@ pub(crate) fn load(file: &Path) -> Result<Option<Analysis>> {
         problem,
     };
 
-    // Parse directly in the common case; only inspect `version_of` on error so a newer format
-    // still gets the version mismatch diagnostic instead of failing on its first new field.
-    let stored: AnalysisFile = match serde_json::from_str(&json) {
-        Ok(stored) => stored,
-        Err(error) => {
-            if let Ok(version) = version_of(json.as_bytes())
-                && !(1..=VERSION).contains(&version)
-            {
-                return Err(invalid(format!(
-                    "version {version}, but this build of Postil reads versions 1 to {VERSION}"
-                )));
-            }
-            return Err(parse_error(error));
+    let stored = match serde_json::from_str::<AnalysisFile>(&json) {
+        Ok(stored) if stored.version == VERSION => stored,
+        Ok(_) => return Ok(None),
+        // Another version's shape is not this one's: its version is asked alone.
+        Err(_) if version_of(json.as_bytes()).is_ok_and(|version| version != VERSION) => {
+            return Ok(None);
         }
+        Err(error) => return Err(parse_error(error)),
     };
-    if !(1..=VERSION).contains(&stored.version) {
-        return Err(invalid(format!(
-            "version {}, but this build of Postil reads versions 1 to {VERSION}",
-            stored.version
-        )));
-    }
     check_graph(&stored.diagrams).map_err(invalid)?;
-    let highest = stored
-        .diagrams
-        .iter()
-        .map(|diagram| diagram.id.0)
-        .max()
-        .unwrap_or(0);
     Ok(Some(Analysis {
         checked: stored.checked,
-        last_diagram: stored.last_diagram.max(highest),
+        last_diagram: stored.last_diagram,
         diagrams: stored.diagrams,
     }))
 }
@@ -394,8 +288,8 @@ pub(crate) fn save(file: &Path, analysis: &Analysis) -> Result<()> {
         path: file.to_owned(),
         problem,
     })?;
-    // Read for its errors only: a file this build cannot read holds diagrams the engineer
-    // may want back, so it is never written over.
+    // Read for its errors only: a file of this version that this build cannot read holds
+    // diagrams the engineer may want back, so it is never written over.
     load(file)?;
     let stored = StoredAnalysis {
         version: VERSION,
@@ -415,7 +309,7 @@ pub(crate) fn save(file: &Path, analysis: &Analysis) -> Result<()> {
 /// path is a folder or a file. A path that is not written as git writes paths, that names
 /// nothing, or a folder cited with lines, is unverified with no reason; a file that cannot be
 /// read is unverified with the reason, which names no path on disk. Reads a cited file once
-/// per `read`, however many citations name it.
+/// per `read`, however many citations name it, while the files read fit in [`MAX_HELD`].
 fn check_in(cited: Cited, repo: &Repo, read: &mut ReadFiles) -> CodeRef {
     let path = cited.path.clone();
     // `kind` fails only for a path that is not written as git writes it.
@@ -427,12 +321,21 @@ fn check_in(cited: Cited, repo: &Repo, read: &mut ReadFiles) -> CodeRef {
         (PathKind::File, None) => CodeRef::found(path, Target::Path(PathKind::File)),
         (PathKind::Folder, Some(_)) => CodeRef::unverified(path, None),
         (PathKind::File, Some(_)) => {
-            let cached = read.files.entry(path.clone()).or_insert_with(|| {
-                repo.read(&path)
+            if !read.files.contains_key(&path) {
+                let file = repo
+                    .read(&path)
                     .map(CachedFileLines::new)
-                    .map_err(|error| unreadable(&error))
-            });
-            match cached {
+                    .map_err(|error| unreadable(&error));
+                let bytes = file.as_ref().map_or(0, |file| file.text.len());
+                // Past the limit the files kept go: one cited again is read again.
+                if read.held + bytes > MAX_HELD {
+                    read.files.clear();
+                    read.held = 0;
+                }
+                read.held += bytes;
+                read.files.insert(path.clone(), file);
+            }
+            match &read.files[&path] {
                 Ok(cached) => {
                     let left = MAX_QUOTED.saturating_sub(read.quoted);
                     let checked = check_cached(cited, cached, left);
@@ -518,14 +421,22 @@ fn line_hash(line: &str) -> u64 {
 #[derive(Default)]
 struct ReadFiles {
     files: HashMap<String, std::result::Result<CachedFileLines, String>>,
+    /// The bytes of the texts in `files`, against [`MAX_HELD`].
+    held: usize,
     /// The bytes of the snippets found so far, against [`MAX_QUOTED`].
     quoted: usize,
 }
+
+/// The most bytes of file text [`ReadFiles`] keeps at once: 64 MiB, three files of the largest
+/// size read. A reply may cite tens of thousands of files of up to 20 MB each, and keeping every
+/// one until the reply is checked would hold them all in memory.
+const MAX_HELD: usize = 64 << 20;
 
 impl fmt::Debug for ReadFiles {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ReadFiles")
             .field("files", &self.files.len())
+            .field("held", &self.held)
             .field("quoted", &self.quoted)
             .finish()
     }
@@ -673,30 +584,31 @@ fn unreadable(error: &Error) -> String {
 fn place(analysis: &mut Analysis, repo: &Repo) {
     place_with(
         analysis,
+        |_, _| true,
         |path| repo.read(path).ok(),
         |path, kind| repo.kind(path).ok().flatten() == Some(kind),
     );
 }
 
-/// [`place`] against any version of the files: `read(path)` gives a cited file's text, or
-/// `None` when it cannot be read, and is called once per path; `is(path, kind)` says whether
-/// the path is a file or folder of that kind there.
+/// [`place`] against any version of the files, for the references `in_scope` (by their
+/// diagram's kind and their path): `read(path)` gives a cited file's text, or `None` when it
+/// cannot be read, and is called once per path; `is(path, kind)` says whether the path is a file
+/// or folder of that kind there.
 fn place_with(
     analysis: &mut Analysis,
+    in_scope: impl Fn(DiagramKind, &str) -> bool,
     mut read: impl FnMut(&str) -> Option<String>,
     is: impl Fn(&str, PathKind) -> bool,
 ) {
     let mut texts: HashMap<String, Option<String>> = HashMap::new();
-    for anchor in analysis.anchors_mut() {
-        let RefDetail::Verified {
-            target: Target::Lines { .. },
-            ..
-        } = anchor.detail
-        else {
-            continue;
-        };
-        if !texts.contains_key(&anchor.path) {
-            texts.insert(anchor.path.clone(), read(&anchor.path));
+    for diagram in &analysis.diagrams {
+        for anchor in diagram.anchors() {
+            if anchor.cites_lines()
+                && in_scope(diagram.kind, &anchor.path)
+                && !texts.contains_key(&anchor.path)
+            {
+                texts.insert(anchor.path.clone(), read(&anchor.path));
+            }
         }
     }
     let split: HashMap<&str, Vec<&str>> = texts
@@ -704,28 +616,34 @@ fn place_with(
         .filter_map(|(path, text)| Some((path.as_str(), text.as_deref()?.lines().collect())))
         .collect();
 
-    for anchor in analysis.anchors_mut() {
-        let RefDetail::Verified { target, placed } = &mut anchor.detail else {
-            continue;
-        };
-        let found = match target {
-            Target::Lines { lines, snippet } => {
-                let file = split.get(anchor.path.as_str());
-                match file.and_then(|file| locate_lines(file, snippet, *lines)) {
-                    Some(now) => {
-                        *lines = now;
-                        true
-                    }
-                    None => false,
-                }
+    for diagram in &mut analysis.diagrams {
+        let kind = diagram.kind;
+        for anchor in diagram.anchors_mut() {
+            if !in_scope(kind, &anchor.path) {
+                continue;
             }
-            Target::Path(kind) => is(&anchor.path, *kind),
-        };
-        *placed = if found {
-            VerifiedState::Found
-        } else {
-            VerifiedState::Outdated
-        };
+            let RefDetail::Verified { target, placed } = &mut anchor.detail else {
+                continue;
+            };
+            let found = match target {
+                Target::Lines { lines, snippet } => {
+                    let file = split.get(anchor.path.as_str());
+                    match file.and_then(|file| locate_lines(file, snippet, *lines)) {
+                        Some(now) => {
+                            *lines = now;
+                            true
+                        }
+                        None => false,
+                    }
+                }
+                Target::Path(kind) => is(&anchor.path, *kind),
+            };
+            *placed = if found {
+                VerifiedState::Found
+            } else {
+                VerifiedState::Outdated
+            };
+        }
     }
 }
 
@@ -923,25 +841,29 @@ fn unmapped(repo: &Repo, analysis: &Analysis) -> Result<BTreeMap<DiagramId, Unma
         .collect())
 }
 
-/// The files of `HEAD` ([`head_files`]) that no verified reference of the analysis covers and
-/// that were added since the run of a top-level Architecture diagram in scope (every diagram
-/// for `None`): what an update asks to place. A diagram whose run has no thread in the record (an
-/// analysis written by hand) adds nothing: every file would read as new. Sorted.
+/// The files of `HEAD` that no verified reference of the analysis covers and that were added
+/// since the run of a top-level Architecture diagram in scope (every diagram for `None`): what
+/// an update asks to place. A run reads a worktree at `HEAD`, so a file not committed yet is one
+/// it could neither see nor cite, and asking it to place one would only fail. A diagram whose
+/// run has no thread in the record (an analysis written by hand) adds nothing: every file would
+/// read as new. None for a repository with no commit yet. Sorted.
 ///
 /// # Errors
 ///
-/// As [`thread::all`] and [`head_files`].
+/// As [`thread::all`], [`Repo::head`] and [`Repo::files_at`].
 fn off_the_map(repo: &Repo, analysis: &Analysis, scope: Option<DiagramId>) -> Result<Vec<String>> {
-    let Some(known) = known_files(repo, analysis, scope)? else {
+    let seen = seen_by(repo, analysis, scope)?;
+    if seen.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(head) = CommitId::of_head(repo)? else {
         return Ok(Vec::new());
     };
-    Ok(uncovered(analysis, head_files(repo)?)
-        .into_iter()
-        .filter(|file| !known.contains(file))
-        .collect())
+    let files = repo.files_at(head.as_str())?;
+    Ok(new_files(analysis, &seen, &files, &[]))
 }
 
-/// [`off_the_map`] for the files of a commit, `files` ([`Repo::files_at`]), not the file list,
+/// [`off_the_map`] for the files of a commit, `files` ([`Repo::files_at`]), not those of `HEAD`,
 /// and every diagram: what a forced update asks to place ([`check`]). With the paths `added`
 /// since `checked` that no reference covers, even when no diagram's run is in the record, so
 /// a move that adds such a file always has a file to place. Sorted, as git sorts paths.
@@ -955,37 +877,31 @@ fn off_the_map_at(
     files: &HashSet<String>,
     added: &[String],
 ) -> Result<Vec<String>> {
+    let seen = seen_by(repo, analysis, None)?;
+    Ok(new_files(analysis, &seen, files, added))
+}
+
+/// `added`, and those of `files` that no verified reference of `analysis` covers and that some
+/// run of `seen` did not see: a file is new when a diagram's run did not see it, and known when
+/// all did. With no run in `seen`, `added` alone. Sorted.
+fn new_files(
+    analysis: &Analysis,
+    seen: &[Seen],
+    files: &HashSet<String>,
+    added: &[String],
+) -> Vec<String> {
     let mut new: BTreeSet<&str> = added.iter().map(String::as_str).collect();
-    if let Some(known) = known_files(repo, analysis, None)? {
+    if !seen.is_empty() {
         let cited = cited_paths(analysis);
+        let known = |file: &String| seen.iter().all(|seen| seen.files.contains(file));
         new.extend(
             files
                 .iter()
-                .filter(|file| !known.contains(*file) && !covered(&cited, file))
+                .filter(|file| !known(file) && !covered(&cited, file))
                 .map(String::as_str),
         );
     }
-    Ok(new.into_iter().map(str::to_owned).collect())
-}
-
-/// The files every run of a top-level Architecture diagram in scope saw ([`seen_by`]), or
-/// `None` when no such diagram's run is in the record. A file is new when some diagram's run
-/// did not see it: known are the files all saw.
-fn known_files(
-    repo: &Repo,
-    analysis: &Analysis,
-    scope: Option<DiagramId>,
-) -> Result<Option<HashSet<String>>> {
-    let mut seen = seen_by(repo, analysis, scope)?
-        .into_iter()
-        .map(|seen| seen.files);
-    Ok(seen.next().map(|first| {
-        let mut known = (*first).clone();
-        for files in seen {
-            known.retain(|file| files.contains(file));
-        }
-        known
-    }))
+    new.into_iter().map(str::to_owned).collect()
 }
 
 /// The files a top-level Architecture diagram's run saw: those of the commit its thread
@@ -1048,31 +964,12 @@ fn uncovered(analysis: &Analysis, files: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-/// The files of `HEAD`, sorted: what an update's run can see. A run reads a worktree at
-/// `HEAD`, so a file not committed yet is one it could neither see nor cite, and asking it to
-/// place one would only fail. None for a repository with no commit yet.
-///
-/// # Errors
-///
-/// As [`Repo::head`] and [`Repo::files_at`].
-fn head_files(repo: &Repo) -> Result<Vec<String>> {
-    let Some(head) = CommitId::of_head(repo)? else {
-        return Ok(Vec::new());
-    };
-    let mut files: Vec<String> = repo.files_at(head.as_str())?.iter().cloned().collect();
-    files.sort_unstable();
-    Ok(files)
-}
-
 /// The paths the verified references of `analysis` cite, in every diagram.
 fn cited_paths(analysis: &Analysis) -> HashSet<&str> {
     analysis
         .diagrams
         .iter()
-        .flat_map(|diagram| {
-            let nodes = diagram.nodes.iter().flat_map(|node| &node.anchors);
-            nodes.chain(diagram.edges.iter().filter_map(|edge| edge.anchor.as_ref()))
-        })
+        .flat_map(Diagram::anchors)
         .filter(|anchor| matches!(anchor.detail, RefDetail::Verified { .. }))
         .map(|anchor| anchor.path.as_str())
         .collect()
@@ -1112,8 +1009,8 @@ fn check_group(
 /// version (`AnalysisFile`).
 #[derive(Serialize)]
 pub(crate) struct Analysis {
-    /// The commit the Architecture was last compared with ([`check`]); `None` in a file of
-    /// version 1 or 2, and before the first analysis run stored. Not sent to the page.
+    /// The commit the Architecture was last compared with ([`check`]); `None` before a run
+    /// stored an Architecture. Not sent to the page.
     #[serde(skip)]
     checked: Option<CommitId>,
     /// The highest diagram id given, deleted ones included: ids go on from it. Not sent to
@@ -1121,23 +1018,6 @@ pub(crate) struct Analysis {
     #[serde(skip)]
     last_diagram: u32,
     diagrams: Vec<Diagram>,
-}
-
-impl Analysis {
-    /// Every code reference, of the nodes and of the edges.
-    fn anchors_mut(&mut self) -> impl Iterator<Item = &mut CodeRef> {
-        self.diagrams.iter_mut().flat_map(|diagram| {
-            let nodes = diagram
-                .nodes
-                .iter_mut()
-                .flat_map(|node| node.anchors.iter_mut());
-            let edges = diagram
-                .edges
-                .iter_mut()
-                .filter_map(|edge| edge.anchor.as_mut());
-            nodes.chain(edges)
-        })
-    }
 }
 
 /// The analysis as `GET /api/analysis` returns it ([`view`]): the diagrams, and the files not
@@ -1173,11 +1053,10 @@ impl fmt::Debug for Unmapped {
 #[serde(deny_unknown_fields)]
 struct AnalysisFile {
     version: u32,
-    /// Absent in every file of version 1 and 2.
+    /// Absent until a run stores an Architecture.
     #[serde(default)]
     checked: Option<CommitId>,
-    /// Absent before version 5: the highest id in the file then stands for it.
-    #[serde(default, rename = "lastDiagram")]
+    #[serde(rename = "lastDiagram")]
     last_diagram: u32,
     diagrams: Vec<Diagram>,
 }
@@ -1205,8 +1084,7 @@ struct Diagram {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     parent: Option<NodeId>,
     /// The path a Deeper analysis drew this diagram of, when no node covered it, so it is at
-    /// the top level: a Deeper of the same path again replaces it. Absent otherwise, and
-    /// before version 5.
+    /// the top level: a Deeper of the same path again replaces it. Absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     of: Option<String>,
     /// The analysis run that made it.
@@ -1214,13 +1092,12 @@ struct Diagram {
     /// In a flow, in step order.
     nodes: Vec<Node>,
     edges: Vec<Edge>,
-    /// What the runs that made the diagram left out of it. Absent when nothing was, and in
-    /// every file of version 1.
+    /// What the runs that made the diagram left out of it. Absent when nothing was.
     #[serde(default, skip_serializing_if = "Dropped::is_empty")]
     dropped: Dropped,
     /// The highest node number an update gave or found, deleted nodes included: an update's
-    /// new nodes go on from it. Absent until an update, and before version 5: the highest
-    /// node number in the diagram then stands for it.
+    /// new nodes go on from it. Absent until an update: the highest node number in the
+    /// diagram then stands for it.
     #[serde(default, rename = "lastNode", skip_serializing_if = "is_zero")]
     last_node: u32,
 }
@@ -1232,6 +1109,22 @@ impl Diagram {
     /// top level too, but it maps only that path.
     fn maps_files(&self) -> bool {
         self.kind == DiagramKind::Architecture && self.parent.is_none() && self.of.is_none()
+    }
+
+    /// Every code reference of the diagram, of its nodes and of its edges.
+    fn anchors(&self) -> impl Iterator<Item = &CodeRef> {
+        let nodes = self.nodes.iter().flat_map(|node| &node.anchors);
+        nodes.chain(self.edges.iter().filter_map(|edge| edge.anchor.as_ref()))
+    }
+
+    /// [`Self::anchors`], to change them.
+    fn anchors_mut(&mut self) -> impl Iterator<Item = &mut CodeRef> {
+        let nodes = self.nodes.iter_mut().flat_map(|node| &mut node.anchors);
+        nodes.chain(
+            self.edges
+                .iter_mut()
+                .filter_map(|edge| edge.anchor.as_mut()),
+        )
     }
 }
 
@@ -1258,6 +1151,8 @@ struct Dropped {
     groups: usize,
     /// Labels, summaries, details and titles cut to their limits.
     shortened: usize,
+    /// A node's citations past the 20 it keeps.
+    anchors: usize,
     /// Whether the reply was over 2 MiB, and only its end was read.
     reply_cut: bool,
 }
@@ -1273,6 +1168,7 @@ impl Dropped {
         self.edges += other.edges;
         self.groups += other.groups;
         self.shortened += other.shortened;
+        self.anchors += other.anchors;
         self.reply_cut |= other.reply_cut;
     }
 }
@@ -1282,8 +1178,8 @@ impl Dropped {
 #[serde(rename_all = "lowercase")]
 enum DiagramKind {
     Architecture,
-    /// The end-to-end user journey through the application; versions 1 to 3 stored `"data"`.
-    #[serde(rename = "user_flow", alias = "data")]
+    /// The end-to-end user journey through the application.
+    #[serde(rename = "user_flow")]
     UserFlow,
     /// One behavior traced through the code on demand.
     Flow,
@@ -1361,6 +1257,17 @@ impl CodeRef {
             path,
             detail: RefDetail::Unverified { reason },
         }
+    }
+
+    /// Whether this is a verified reference to lines, which placing reads its file for.
+    fn cites_lines(&self) -> bool {
+        matches!(
+            self.detail,
+            RefDetail::Verified {
+                target: Target::Lines { .. },
+                ..
+            }
+        )
     }
 }
 

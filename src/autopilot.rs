@@ -21,11 +21,8 @@ use crate::settings::{AutopilotSettings, NotificationLevel};
 /// several), so no two entries of one process share an id.
 static ENTRY_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// The history file's version. 2 added [`AutopilotOutcome::DroppedPending`]: a build that
-/// knows only version 1 would fail to read an entry with it, and start over with its
-/// `Launched` entries lost, launching them again. Version 1 files are read as they are, being
-/// of the same shape. 3 added [`AutopilotOutcome::DeferredUnknownUser`], which version 2
-/// cannot read.
+/// The history file's version, the only one read: a file of an older one reads as no history
+/// and is replaced, and a newer one is left alone.
 const HISTORY_VERSION: u32 = 3;
 
 /// The most CI fixes Autopilot launches for one pull request. A fix pushes, and a push that
@@ -991,19 +988,7 @@ fn cap_history(entries: &mut Vec<AutopilotEntry>) {
 }
 
 fn load_history(file: &Path) -> (Vec<AutopilotEntry>, bool) {
-    // Older versions hold only entries this one reads. A file that does not parse as its own
-    // version reads as newer than an older one: it is nothing, to be written over, as before.
-    let mut stored = load_versioned::<HistoryFile>(file, HISTORY_VERSION);
-    for older in (1..HISTORY_VERSION).rev() {
-        if !matches!(stored, Stored::Nothing) {
-            break;
-        }
-        stored = match load_versioned::<HistoryFile>(file, older) {
-            Stored::Newer => Stored::Nothing,
-            older => older,
-        };
-    }
-    match stored {
+    match load_versioned::<HistoryFile>(file, HISTORY_VERSION) {
         Stored::Current(mut stored) => {
             cap_history(&mut stored.entries);
             (stored.entries, false)
@@ -1368,35 +1353,23 @@ mod tests {
         let reread = AutopilotManager::new(Some(file.clone()));
         assert_eq!(reread.view(true, 0).entries.len(), MAX_HISTORY_ENTRIES);
 
-        // A version 2 file is read as it is too.
+        // A file of an older version is no history, written over by the next save.
+        let entry = serde_json::to_string(&reread.view(true, 0).entries[0]).unwrap();
+        let older = HISTORY_VERSION - 1;
         std::fs::write(
             &file,
-            format!(
-                "{{\"version\": 2, \"entries\": [{}]}}",
-                serde_json::to_string(&reread.view(true, 0).entries[0]).unwrap()
-            ),
+            format!("{{\"version\": {older}, \"entries\": [{entry}]}}"),
         )
         .unwrap();
-        assert_eq!(
-            AutopilotManager::new(Some(file.clone()))
-                .view(true, 0)
-                .entries
-                .len(),
-            1
-        );
-
-        // A version 1 file is read as it is, and written back as the current version.
-        let entry = serde_json::to_string(&reread.view(true, 0).entries[0]).unwrap();
-        std::fs::write(&file, format!("{{\"version\": 1, \"entries\": [{entry}]}}")).unwrap();
-        let migrated = AutopilotManager::new(Some(file.clone()));
-        assert_eq!(migrated.view(true, 0).entries.len(), 1);
-        launched(&migrated, &pr, AutopilotOutcome::DroppedPending);
+        let replaced = AutopilotManager::new(Some(file.clone()));
+        assert_eq!(replaced.view(true, 0).entries.len(), 0);
+        launched(&replaced, &pr, AutopilotOutcome::DroppedPending);
         let written: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(written["version"], HISTORY_VERSION);
-        assert_eq!(written["entries"].as_array().unwrap().len(), 2);
+        assert_eq!(written["entries"].as_array().unwrap().len(), 1);
 
-        // A version 2 file that does not parse is no history, written over by the next save:
+        // A file of this version that does not parse is no history, written over by the next save:
         // not one from a newer Postil, which would be left alone for good.
         std::fs::write(
             &file,

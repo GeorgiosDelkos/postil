@@ -69,8 +69,7 @@ impl Target {
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum TargetKind {
-    /// The default for a note: absent before `review.json` version 4, where every note is on
-    /// lines; the page leaves it out too.
+    /// The default for a new note: the page leaves the field out of a note on lines.
     #[default]
     Lines,
     File,

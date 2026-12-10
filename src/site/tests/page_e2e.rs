@@ -5,7 +5,8 @@
 //! streams.
 //!
 //! The app serves the page on the `postil://` scheme and tells it a run changed by calling
-//! `window.postil.runChanged()` (`shell.rs`). A browser driven by Playwright can do neither,
+//! `window.postil.runChanged()`, and that the Hub did by calling `window.postil.hubChanged()`
+//! (`shell.rs`). A browser driven by Playwright can do neither,
 //! so this bridge stands in for the window:
 //! - `POST /new` opens a new project, a fresh repository holding `src/a.rs`, `src/b.rs` and
 //!   `src/c.rs`, and answers `{"base": "/sN/"}`, `N` counting from 0, so that every test
@@ -34,9 +35,11 @@
 //!   otherwise; the site has finished its first check when the reply comes.
 //! - `/sN/<path>` is that site's [`Site::respond`] for `postil://localhost/<path>`. Every URL
 //!   the page uses is relative, so the page works under the prefix.
-//! - `GET /sN/events` is a stream of server-sent events, one per nudge of the site's
-//!   [`Notify`]; the tests' init script calls `runChanged` on each. The app coalesces nudges
-//!   into at most one pending call, so the page here draws at least as often as in the app.
+//! - `GET /sN/events` is a stream of server-sent events, one per nudge of the site's two
+//!   [`Notify`]s: `run` for a run's change, on which the tests' init script calls
+//!   `runChanged`, and `hub` for the Hub's, on which it calls `hubChanged`. The app coalesces
+//!   nudges into at most one pending call of each, so the page here draws at least as often
+//!   as in the app.
 //!
 //! One thread owns the sites and answers every request, one at a time, as
 //! `spawn_site_worker` does in the app; a thread per connection reads its request.
@@ -270,15 +273,17 @@ fn bridged(number: usize, start: Start) -> Bridged {
         repo.write("src/c.rs", "sea\n");
     }
     let listeners = Listeners::default();
-    let notify: Notify = {
+    let nudge = |event: &'static [u8]| -> Notify {
         let listeners = Arc::clone(&listeners);
         Arc::new(move || {
             // A list of streams holds no invariant a panic could break.
             let mut listeners = listeners.lock().unwrap_or_else(PoisonError::into_inner);
             // A page that closed drops out on its first failed write.
-            listeners.retain_mut(|stream| stream.write_all(b"data: run\n\n").is_ok());
+            listeners.retain_mut(|stream| stream.write_all(event).is_ok());
         })
     };
+    let notify = nudge(b"data: run\n\n");
+    let hub_notify = nudge(b"data: hub\n\n");
     let site = match start {
         Start::FakeAgent { scenario, .. } => agent_site(&repo, &scenario, notify),
         // An empty search path, so agents installed on the developer's or runner's PATH
@@ -334,9 +339,11 @@ fn bridged(number: usize, start: Start) -> Bridged {
     Bridged {
         // A stub quota source: a live one would read the developer's real credentials and
         // call the providers with them from a test.
-        site: site.with_quota_poller(QuotaPoller::new(|_, _| {
-            QuotaReport::unavailable("e2e stub")
-        })),
+        site: site
+            .with_hub_notify(hub_notify)
+            .with_quota_poller(QuotaPoller::new(|_, _| {
+                QuotaReport::unavailable("e2e stub")
+            })),
         listeners,
         _repo: repo,
     }

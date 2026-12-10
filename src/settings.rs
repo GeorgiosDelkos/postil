@@ -4,20 +4,14 @@
 //! The file is the engineer's own choices, so it is never replaced behind their back. A file
 //! that cannot be read, does not parse, or breaks a rule below (a hand edit gone wrong) leaves
 //! the defaults in effect and blocks saving: the dialog says why and offers Reset, which
-//! writes the defaults over it on purpose. A file from a newer Postil is treated the same way,
-//! so running an older build cannot drop the newer build's settings. A missing file is the
+//! writes the defaults over it on purpose. A file of another format version is treated the same
+//! way, so running an older build cannot drop a newer build's settings. A missing file is the
 //! defaults, and the first save creates it.
 //!
-//! Format version 2 names the agent notes are sent to, and each reviewer, as a slot: an agent's
-//! name and the model it runs (`{"name": "Claude", "model": "opus"}`, `null` for the agent's
-//! own default). A version 1 file, where they are plain names, is still read: each name becomes
-//! a slot with no model, and the next save writes the current version. Version 3 adds the
-//! Analyzer, a slot like the others, which draws the map (docs/review-assist.md, "An analysis
-//! run"); a version 2 file has none, and analyses go to the agent notes are sent to. Version 4
-//! adds `agentMemory`, whether agents get team memory (docs/review-assist.md, "Milestone 9:
-//! team memory"); an older file has it off. Version 5 adds capability tiers and the lane and
-//! Hub settings, and version 6 the proactive Hub and Autopilot settings (`autopilot`); an older
-//! file gets their defaults.
+//! The agent notes are sent to, the analyzer, each reviewer and each entry of a capability tier
+//! is a slot: an agent's name and the model it runs (`{"name": "Claude", "model": "opus"}`,
+//! `null` for the agent's own default). With no analyzer, analyses go to the agent notes are
+//! sent to (docs/review-assist.md, "An analysis run").
 //!
 //! The rules, checked when a [`RawSettings`] becomes a [`Settings`] (`TryFrom`), the only way
 //! to make one:
@@ -41,29 +35,13 @@ use std::ops::RangeInclusive;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::agents::{self, AgentChoice, BUILT_IN};
 use crate::error::{Error, Result};
 use crate::files::{save_json, version_of};
 
-/// The format version this build writes. It also reads [`V5`], [`V4`], [`V3`], [`V2`] and [`V1`].
+/// The format version this build reads and writes.
 const VERSION: u32 = 6;
-
-/// The format before proactive Hub & Autopilot settings: read as it is, with defaults.
-const V5: u32 = 5;
-
-/// The format before capability tiers and lane/hub settings: read as it is, with defaults.
-const V4: u32 = 4;
-
-/// The format before team memory: read as it is, with it off.
-const V3: u32 = 3;
-
-/// The format before the analyzer: read as it is, with no analyzer.
-const V2: u32 = 2;
-
-/// The format before slots: the agent and the reviewers as plain names ([`upgrade_v1`]).
-const V1: u32 = 1;
 
 /// The code font sizes offered, in CSS px. 11 is the smallest Geist Mono size that stays
 /// legible on a non-Retina display; 20 fits about 100 columns in the code pane of a 1440 px
@@ -412,7 +390,7 @@ impl Settings {
     /// [`Error::BadRequest`] when it is not enabled or `model` breaks the model-id rule.
     pub(crate) fn choice(&self, name: &str, model: Option<String>) -> Result<AgentChoice> {
         check_model_id(name, model.as_deref()).map_err(Error::BadRequest)?;
-        if !self.0.enabled_agents.iter().any(|enabled| enabled == name) {
+        if !self.is_enabled(name) {
             return Err(Error::BadRequest(format!(
                 "turn {name} on in Settings before sending to it"
             )));
@@ -737,142 +715,16 @@ fn parse(file: &Path, json: &str) -> std::result::Result<Settings, String> {
                 "{shown} was written by a newer Postil (format version {version})"
             ));
         }
-        Some(version) if ![VERSION, V5, V4, V3, V2, V1].contains(&version) => {
+        Some(version) if version != VERSION => {
             return Err(format!("{shown} has an unknown format version {version}"));
         }
         _ => {}
     }
     let unreadable =
         |error: serde_json::Error| format!("{shown} is not valid settings JSON: {error}");
-    let mut stored: SettingsFile<RawSettings> = if version == Some(V1) {
-        let mut value: Value = serde_json::from_str(json).map_err(unreadable)?;
-        upgrade_v1(&mut value);
-        serde_json::from_value(value).map_err(unreadable)?
-    } else {
-        // Read from the text, not through a `Value`, so serde's message names the line.
-        serde_json::from_str(json).map_err(unreadable)?
-    };
-    stored.settings.rename_custom_clashes();
-    stored.settings.upgrade_legacy_agent_names();
+    let stored: SettingsFile<RawSettings> = serde_json::from_str(json).map_err(unreadable)?;
     Settings::try_from(stored.settings)
         .map_err(|problem| format!("{shown} breaks a rule: {problem}"))
-}
-
-impl RawSettings {
-    /// Every slot that names an agent: the agent notes are sent to, the analyzer, the
-    /// reviewers and each capability tier's, so a rename reaches all of them.
-    fn slots_mut(&mut self) -> impl Iterator<Item = &mut AgentSlot> {
-        self.agent
-            .iter_mut()
-            .chain(self.analyzer.iter_mut())
-            .chain(self.reviewers.iter_mut())
-            .chain(self.model_tiers.fast.iter_mut())
-            .chain(self.model_tiers.standard.iter_mut())
-            .chain(self.model_tiers.frontier.iter_mut())
-    }
-
-    /// Renames a custom agent whose name a built-in agent added since has taken (`"Antigravity"`,
-    /// built in from 2026-11-26), with every slot and enabled entry that names it: the file was
-    /// written when the name was the custom agent's, and refused as it is, it would lock every
-    /// setting until a reset. The new name is `"<name> (custom)"`, numbered if that is taken.
-    fn rename_custom_clashes(&mut self) {
-        let taken = |name: &str, settings: &Self| {
-            BUILT_IN
-                .iter()
-                .any(|agent| agent.name.eq_ignore_ascii_case(name))
-                || settings
-                    .custom_agents
-                    .iter()
-                    .any(|agent| agent.name.eq_ignore_ascii_case(name))
-        };
-        for index in 0..self.custom_agents.len() {
-            let old = self.custom_agents[index].name.clone();
-            if !BUILT_IN
-                .iter()
-                .any(|agent| agent.name.eq_ignore_ascii_case(&old))
-            {
-                continue;
-            }
-            // Short enough: a built-in's name is (`renamed_clashes_fit_a_name`).
-            let base = &old;
-            let mut n = 1;
-            let new = loop {
-                let name = if n == 1 {
-                    format!("{base} (custom)")
-                } else {
-                    format!("{base} (custom {n})")
-                };
-                if !taken(&name, self) {
-                    break name;
-                }
-                n += 1;
-            };
-            for name in &mut self.enabled_agents {
-                if name.eq_ignore_ascii_case(&old) {
-                    name.clone_from(&new);
-                }
-            }
-            for slot in self.slots_mut() {
-                if slot.name.eq_ignore_ascii_case(&old) {
-                    slot.name.clone_from(&new);
-                }
-            }
-            self.custom_agents[index].name = new;
-        }
-    }
-
-    /// Renames the built-in `"Gemini"` slot name (used before the `agy` catalog entry took its
-    /// own name `"Antigravity"`) when no custom agent claims `"Gemini"`.
-    fn upgrade_legacy_agent_names(&mut self) {
-        let custom_clash = self
-            .custom_agents
-            .iter()
-            .any(|agent| agent.name.eq_ignore_ascii_case("Gemini"));
-        if custom_clash {
-            return;
-        }
-        // A file that lists both names lists one agent twice once renamed: kept once. Any other
-        // name listed twice is left for `TryFrom` to refuse, as the dialog does.
-        let renamed = self.enabled_agents.iter().any(|name| name == "Gemini");
-        let mut upgraded = Vec::with_capacity(self.enabled_agents.len());
-        for name in self.enabled_agents.drain(..) {
-            let mapped = if name == "Gemini" {
-                "Antigravity".to_owned()
-            } else {
-                name
-            };
-            if !(renamed && mapped == "Antigravity" && upgraded.contains(&mapped)) {
-                upgraded.push(mapped);
-            }
-        }
-        self.enabled_agents = upgraded;
-        for slot in self.slots_mut() {
-            if slot.name == "Gemini" {
-                "Antigravity".clone_into(&mut slot.name);
-            }
-        }
-    }
-}
-
-/// Rewrites a version 1 file, as parsed, into version 2's shape, which the current version reads:
-/// the agent and each reviewer, plain names there, become slots with no model. Anything else is
-/// left as it is, so a value of another type still fails the parse that follows, with serde's
-/// message.
-fn upgrade_v1(file: &mut Value) {
-    let slot = |value: &mut Value| {
-        if let Value::String(name) = value {
-            *value = serde_json::json!({ "name": name, "model": null });
-        }
-    };
-    let Some(settings) = file.get_mut("settings") else {
-        return;
-    };
-    if let Some(agent) = settings.get_mut("agent") {
-        slot(agent);
-    }
-    if let Some(Value::Array(reviewers)) = settings.get_mut("reviewers") {
-        reviewers.iter_mut().for_each(slot);
-    }
 }
 
 /// Writes `settings` to `file`, if the file is still at `revision`: the one the change
@@ -1026,164 +878,5 @@ mod tests {
 }
 "#;
         assert_eq!(fs::read_to_string(&file).unwrap(), expected);
-    }
-
-    #[test]
-    fn renamed_clashes_fit_a_name() {
-        for agent in BUILT_IN {
-            let longest = format!("{} (custom 999)", agent.name);
-            assert!(longest.chars().count() <= MAX_NAME, "{longest}");
-        }
-    }
-
-    #[test]
-    fn a_custom_agent_named_as_a_later_built_in_is_renamed_with_what_names_it() {
-        let dir = crate::testing::TempDir::new("settings-custom-clash");
-        let file = dir.path().join("settings.json");
-        // A custom agent called "Antigravity", from before it was built in: renamed, with what
-        // names it, and the built-in "Gemini" beside it becomes the built-in "Antigravity".
-        fs::write(
-            &file,
-            r#"{
-                "version": 2,
-                "settings": {
-                    "customAgents": [{ "name": "Antigravity", "command": "agy acp" }],
-                    "enabledAgents": ["Antigravity", "Gemini"],
-                    "agent": { "name": "Antigravity", "model": null },
-                    "reviewers": [{ "name": "Gemini", "model": null }]
-                }
-            }"#,
-        )
-        .unwrap();
-        let clash = load(&file);
-        assert!(clash.problem.is_none(), "{clash:?}");
-        assert!(clash.settings.is_enabled("Antigravity (custom)"));
-        assert!(clash.settings.is_enabled("Antigravity"));
-        assert_eq!(
-            clash.settings.default_agent().unwrap().name,
-            "Antigravity (custom)"
-        );
-        assert_eq!(
-            clash.settings.reviewer_choices().unwrap()[0].name,
-            "Antigravity"
-        );
-
-        // That name taken by another custom agent: the next number.
-        fs::write(
-            &file,
-            r#"{
-                "version": 2,
-                "settings": {
-                    "customAgents": [
-                        { "name": "Antigravity", "command": "agy acp" },
-                        { "name": "Antigravity (custom)", "command": "other --acp" }
-                    ],
-                    "enabledAgents": ["Antigravity", "Antigravity (custom)"],
-                    "agent": { "name": "Antigravity", "model": null }
-                }
-            }"#,
-        )
-        .unwrap();
-        let taken = load(&file);
-        assert!(taken.problem.is_none(), "{taken:?}");
-        assert_eq!(
-            taken.settings.default_agent().unwrap().name,
-            "Antigravity (custom 2)"
-        );
-        assert!(taken.settings.is_enabled("Antigravity (custom)"));
-    }
-
-    #[test]
-    fn legacy_gemini_slots_in_settings_file_upgrade_to_antigravity_unless_custom() {
-        let dir = crate::testing::TempDir::new("settings-legacy-gemini");
-        let file = dir.path().join("settings.json");
-        fs::write(
-            &file,
-            r#"{
-                "version": 2,
-                "settings": {
-                    "enabledAgents": ["Claude", "Gemini"],
-                    "agent": { "name": "Gemini", "model": "gemini-4-neon" },
-                    "reviewers": [{ "name": "Gemini", "model": null }]
-                }
-            }"#,
-        )
-        .unwrap();
-        let loaded = load(&file);
-        assert!(loaded.problem.is_none(), "{loaded:?}");
-        assert!(loaded.settings.is_enabled("Antigravity"));
-        assert!(!loaded.settings.is_enabled("Gemini"));
-        assert_eq!(loaded.settings.default_agent().unwrap().name, "Antigravity");
-        assert_eq!(
-            loaded.settings.reviewer_choices().unwrap()[0].name,
-            "Antigravity"
-        );
-
-        // The analyzer slot, new in version 4, is renamed too: left as "Gemini" it would name
-        // an agent that is no longer enabled, and the file would fail to load.
-        fs::write(
-            &file,
-            r#"{
-                "version": 4,
-                "settings": {
-                    "enabledAgents": ["Claude", "Gemini"],
-                    "agent": { "name": "Claude", "model": null },
-                    "analyzer": { "name": "Gemini", "model": "gemini-4-carbon" }
-                }
-            }"#,
-        )
-        .unwrap();
-        let analyzer = load(&file);
-        assert!(analyzer.problem.is_none(), "{analyzer:?}");
-        assert_eq!(analyzer.settings.analyzer().unwrap().name, "Antigravity");
-
-        // A user-defined custom agent named "Gemini" keeps its own name untouched.
-        fs::write(
-            &file,
-            r#"{
-                "version": 2,
-                "settings": {
-                    "customAgents": [{ "name": "Gemini", "command": "my-gemini --acp" }],
-                    "enabledAgents": ["Gemini"],
-                    "agent": { "name": "Gemini", "model": null }
-                }
-            }"#,
-        )
-        .unwrap();
-        let custom = load(&file);
-        assert!(custom.problem.is_none(), "{custom:?}");
-        assert!(custom.settings.is_enabled("Gemini"));
-        assert_eq!(custom.settings.default_agent().unwrap().name, "Gemini");
-
-        // Both names: one agent, once renamed. Another name listed twice is refused, as the
-        // dialog refuses it.
-        for (enabled, problem) in [
-            (r#"["Gemini", "Antigravity", "Claude"]"#, None),
-            (
-                r#"["Claude", "Claude"]"#,
-                Some(r#""Claude" is enabled twice"#),
-            ),
-            (
-                r#"["Antigravity", "Antigravity"]"#,
-                Some(r#""Antigravity" is enabled twice"#),
-            ),
-        ] {
-            let text = format!(
-                r#"{{"version": 2, "settings": {{"enabledAgents": {enabled},
-                    "agent": {{ "name": "Claude", "model": null }}}}}}"#
-            );
-            fs::write(&file, text).unwrap();
-            let loaded = load(&file);
-            match problem {
-                None => {
-                    assert!(loaded.problem.is_none(), "{enabled}: {loaded:?}");
-                    assert!(loaded.settings.is_enabled("Antigravity"));
-                }
-                Some(problem) => {
-                    let said = loaded.problem.unwrap_or_default();
-                    assert!(said.contains(problem), "{enabled}: {said}");
-                }
-            }
-        }
     }
 }

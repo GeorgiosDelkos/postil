@@ -380,13 +380,9 @@ fn a_thread_cannot_be_ended_while_its_pull_request_is_being_opened() {
 }
 
 #[test]
-fn a_pull_request_github_has_already_is_recorded_from_a_version_2_record() {
-    let (repo, site, nudges, gh, _bare) = published("pull-exists");
+fn a_pull_request_github_has_already_is_recorded() {
+    let (_repo, site, nudges, gh, _bare) = published("pull-exists");
     sent(&site, &nudges, "one");
-    let file = repo.root.join(".git/postil/threads.json");
-    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    record["version"] = 2.into();
-    fs::write(&file, record.to_string()).unwrap();
     fs::write(gh.join("exists"), "").unwrap();
 
     assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
@@ -684,7 +680,7 @@ fn a_merge_that_would_clean_up_commits_its_pull_request_lacks_is_refused_until_t
         new_tip,
         "the branch keeps the commit"
     );
-    // A record with no push in it (from before pushes were recorded) is refused the same.
+    // A record with no push in it (a pull request attached with no head) is refused the same.
     let file = repo.root.join(".git/postil/threads.json");
     let mut threads: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();

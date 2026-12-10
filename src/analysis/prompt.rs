@@ -64,7 +64,6 @@ pub(crate) struct AnalysisRun {
     pub(crate) nodes: Vec<NodeId>,
     /// For an update, whether only the Architecture diagrams were asked about: a forced update
     /// ([`plan_architecture_update`]), whose reply may not touch a Flow or User Flow diagram.
-    /// Missing (false) in a log written before it, where every update was the engineer's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) architecture_only: bool,
 }

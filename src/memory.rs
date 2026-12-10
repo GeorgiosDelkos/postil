@@ -198,6 +198,9 @@ const UNREAD_LIMIT: Duration = Duration::from_secs(30);
 /// The most save endings kept unread. Arbitrary: far above the saves a page waits for at once.
 const REMEMBERED_CAP: usize = 64;
 
+/// The most recalls kept, and the most reads (module docs, "The memory server").
+const ANSWERS_CAP: usize = 256;
+
 /// The failure a page still waiting for a save or refresh reads when its ending is gone.
 const LOST_ENDING: &str = "Postil no longer knows how this ended: open Team memory to see \
                            what it holds before trying again.";
@@ -454,38 +457,43 @@ impl Memory {
     /// check is [`State::Missing`] at once.
     pub(crate) fn status(&self) -> Status {
         let backend = self.detect_backend();
-        let (path_to_check, state, setup) = {
+        let (state, setup) = self.state_now();
+        Status {
+            state,
+            setup,
+            backend,
+        }
+    }
+
+    /// The state alone, as [`Memory::status`] gives it and starting a check as it does, without
+    /// reading the configuration file for its backend.
+    pub(crate) fn state(&self) -> Option<State> {
+        self.state_now().0
+    }
+
+    /// The state and the last set up, as [`Memory::status`] gives them, without reading the
+    /// configuration file for its backend: what the callers that only ask whether hippius-mem
+    /// is Ready need.
+    fn state_now(&self) -> (Option<State>, Option<Setup>) {
+        let (state, setup) = {
             let mut inner = self.lock();
             if inner.job == 0 {
                 // A thread that cannot start leaves the job number at 0, so the next call tries
                 // again; meanwhile the state is unknown, which the page shows as a check.
                 drop(self.start(&mut inner, Job::Check));
             }
-            let path = inner
-                .state
-                .as_ref()
-                .and_then(State::path)
-                .map(Path::to_owned);
-            (path, inner.state.clone(), inner.setup.clone())
+            (inner.state.clone(), inner.setup.clone())
         };
-        if let Some(path) = path_to_check
-            && !agents::is_executable(&path)
+        if let Some(path) = state.as_ref().and_then(State::path)
+            && !agents::is_executable(path)
         {
             let mut inner = self.lock();
-            if inner.state.as_ref().and_then(State::path) == Some(path.as_path()) {
+            if inner.state.as_ref().and_then(State::path) == Some(path) {
                 inner.state = Some(State::Missing);
             }
-            return Status {
-                state: inner.state.clone(),
-                setup: inner.setup.clone(),
-                backend,
-            };
+            return (inner.state.clone(), inner.setup.clone());
         }
-        Status {
-            state,
-            setup,
-            backend,
-        }
+        (state, setup)
     }
 
     /// Starts a new check: finds the program and runs `doctor`. The state is unknown until it
@@ -888,7 +896,7 @@ impl Memory {
     /// Whether the state is Ready now, as [`Memory::status`] reads it. Never waits for a
     /// check; starts the first one when none ran.
     pub(crate) fn is_ready(&self) -> bool {
-        matches!(self.status().state, Some(State::Ready { .. }))
+        matches!(self.state_now().0, Some(State::Ready { .. }))
     }
 
     /// What a run's agent gets of team memory when `wanted` is on: hippius-mem's server while
@@ -925,9 +933,9 @@ impl Memory {
     /// doctor's limit, and not at all while a set up runs, whose `quickstart` may take minutes
     /// ([`SETUP_TIMEOUT`]) and drops the check's result. `None` when it is still unknown.
     fn checked_state(&self) -> Option<State> {
-        let status = self.status();
-        if status.state.is_some() {
-            return status.state;
+        let state = self.state_now().0;
+        if state.is_some() {
+            return state;
         }
         let deadline = Instant::now() + self.doctor_timeout;
         let mut inner = self.lock();
@@ -947,7 +955,7 @@ impl Memory {
         }
         drop(inner);
         // Read again: a program removed while doctor ran is Missing now.
-        self.status().state
+        self.state_now().0
     }
 
     /// Nothing for the run, with `why` as its notice unless a run was told already.
@@ -1182,7 +1190,7 @@ impl Memory {
         let state = if req.wait_for_check {
             self.checked_state()
         } else {
-            self.status().state
+            self.state_now().0
         };
         let Some(State::Ready { path }) = state else {
             return Err(format!("{PROGRAM} is not ready"));
@@ -2187,42 +2195,30 @@ impl Calls {
     }
 
     fn insert_recall(&mut self, key: String, answer: Answer<Recall>) {
-        if !self.recalls.contains_key(&key) {
-            while self.recalls.len() >= 256 {
-                let Some(oldest) = self.recalls_order.pop_front() else {
-                    break;
-                };
-                self.recalls.remove(&oldest);
-            }
-            self.recalls_order.push_back(key.clone());
-        }
-        self.recalls.insert(key, answer);
+        insert_capped(
+            &mut self.recalls,
+            &mut self.recalls_order,
+            ANSWERS_CAP,
+            (key, answer),
+        );
     }
 
     fn insert_detail(&mut self, key: MemoryId, answer: Answer<Detail>) {
-        if !self.details.contains_key(&key) {
-            while self.details.len() >= 256 {
-                let Some(oldest) = self.details_order.pop_front() else {
-                    break;
-                };
-                self.details.remove(&oldest);
-            }
-            self.details_order.push_back(key.clone());
-        }
-        self.details.insert(key, answer);
+        insert_capped(
+            &mut self.details,
+            &mut self.details_order,
+            ANSWERS_CAP,
+            (key, answer),
+        );
     }
 
     fn insert_remembered(&mut self, key: RememberJob, answer: Answer<Remembered>) {
-        if !self.remembered.contains_key(&key) {
-            while self.remembered.len() >= REMEMBERED_CAP {
-                let Some(oldest) = self.remembered_order.pop_front() else {
-                    break;
-                };
-                self.remembered.remove(&oldest);
-            }
-            self.remembered_order.push_back(key.clone());
-        }
-        self.remembered.insert(key, (Instant::now(), answer));
+        insert_capped(
+            &mut self.remembered,
+            &mut self.remembered_order,
+            REMEMBERED_CAP,
+            (key, (Instant::now(), answer)),
+        );
     }
 
     /// Forgets what made the server unusable, and the answers kept: a new check. Starts a new
@@ -2457,6 +2453,26 @@ struct RememberArguments<'a> {
     repo: &'a str,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     force: bool,
+}
+
+/// Keeps `value` under `key` in `map`, whose keys `order` lists oldest first. A new key past
+/// `cap` entries drops the oldest first; a key already kept keeps its place.
+fn insert_capped<K: Hash + Eq + Clone, V>(
+    map: &mut HashMap<K, V>,
+    order: &mut VecDeque<K>,
+    cap: usize,
+    (key, value): (K, V),
+) {
+    if !map.contains_key(&key) {
+        while map.len() >= cap {
+            let Some(oldest) = order.pop_front() else {
+                break;
+            };
+            map.remove(&oldest);
+        }
+        order.push_back(key.clone());
+    }
+    map.insert(key, value);
 }
 
 /// The answer kept in `answers` under `key`: a found one stays, a failure is read once.

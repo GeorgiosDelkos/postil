@@ -170,7 +170,7 @@ impl std::fmt::Debug for ClaudeTokenRefresh {
 pub(super) fn probe_claude() -> QuotaReport {
     let mut creds = match read_claude_credentials() {
         Ok(Some(mut creds)) => {
-            take_up_unsaved_sign_in_unlocked(unsaved_sign_in(), &mut creds, |creds| {
+            take_up_unsaved_sign_in(unsaved_sign_in(), &mut creds, |creds| {
                 persist_claude_credentials(creds).is_ok()
             });
             creds
@@ -613,15 +613,13 @@ fn stored_token(
     }
 }
 
-/// Takes the refreshed sign-in in `unsaved` in place of `creds`, read from the store, when the
-/// store still holds the refresh token that refresh replaced, and tries to save it again;
-/// `save` says whether it was saved. A store holding anything else (a new login, or Claude
-/// Code's own refresh) is newer, and the unsaved sign-in is let go. Returns whether `creds`
-/// were replaced.
-/// Applies any matching unsaved sign-in to `creds` and persists it without holding `mutex`
-/// across the potentially blocking Keychain subprocess. Clears stale unsaved entries when the
-/// credential store already holds a newer token.
-fn take_up_unsaved_sign_in_unlocked(
+/// Takes the refreshed sign-in kept in `mutex` in place of `creds`, read from the store, when
+/// the store still holds the refresh token that refresh replaced, and tries to save it again;
+/// `save` says whether it was saved, and a sign-in that was not stays kept. A store holding
+/// anything else (a new login, or Claude Code's own refresh) is newer, and the unsaved sign-in
+/// is let go. Returns whether `creds` were replaced. `mutex` is not held while `save` runs: it
+/// may wait on a Keychain subprocess.
+fn take_up_unsaved_sign_in(
     mutex: &Mutex<Option<(String, ClaudeCredentials)>>,
     creds: &mut ClaudeCredentials,
     save: impl FnOnce(&ClaudeCredentials) -> bool,
@@ -652,25 +650,6 @@ fn take_up_unsaved_sign_in_unlocked(
         }) {
             *unsaved = None;
         }
-    }
-    true
-}
-
-#[cfg(test)]
-fn take_up_unsaved_sign_in(
-    unsaved: &mut Option<(String, ClaudeCredentials)>,
-    creds: &mut ClaudeCredentials,
-    save: impl FnOnce(&ClaudeCredentials) -> bool,
-) -> bool {
-    let Some((replaced, refreshed)) = unsaved.take() else {
-        return false;
-    };
-    if creds.refresh_token.as_deref() != Some(replaced.as_str()) {
-        return false;
-    }
-    *creds = refreshed;
-    if !save(creds) {
-        *unsaved = Some((replaced, creds.clone()));
     }
     true
 }
@@ -929,6 +908,7 @@ fn parse_claude_quota(body: &str, plan: Option<String>) -> QuotaReport {
         retry_after: None,
     }
 }
+
 /// `security`'s exit status when the Keychain has no such item (`errSecItemNotFound`).
 #[cfg(target_os = "macos")]
 const KEYCHAIN_ITEM_NOT_FOUND: i32 = 44;
@@ -1061,6 +1041,19 @@ fn write_keychain_secret(
 mod tests {
     use super::*;
 
+    /// [`take_up_unsaved_sign_in`] on the unsaved sign-in in `slot`, which holds what is kept
+    /// after it.
+    fn take_up(
+        slot: &mut Option<(String, ClaudeCredentials)>,
+        creds: &mut ClaudeCredentials,
+        save: impl FnOnce(&ClaudeCredentials) -> bool,
+    ) -> bool {
+        let kept = Mutex::new(slot.take());
+        let taken = take_up_unsaved_sign_in(&kept, creds, save);
+        *slot = kept.into_inner().expect("no holder of the lock panicked");
+        taken
+    }
+
     #[test]
     fn parses_claude_usage_payload_with_model_windows_and_extra_usage() {
         let body = r#"{
@@ -1161,15 +1154,13 @@ mod tests {
 
         // Nothing kept: the stored sign-in is used, and no save is tried.
         let mut held = creds("rt-spent", "at-old");
-        assert!(!take_up_unsaved_sign_in(&mut None, &mut held, |_| panic!(
-            "saved"
-        )));
+        assert!(!take_up(&mut None, &mut held, |_| panic!("saved")));
         assert_eq!(held.access_token, "at-old");
 
         // The store still holds the spent token: the kept sign-in replaces it and is saved.
         let mut slot = unsaved();
         let mut held = creds("rt-spent", "at-old");
-        assert!(take_up_unsaved_sign_in(&mut slot, &mut held, |c| {
+        assert!(take_up(&mut slot, &mut held, |c| {
             c.access_token == "at-rotated"
         }));
         assert_eq!(held.access_token, "at-rotated");
@@ -1178,7 +1169,7 @@ mod tests {
         // Saving fails again: it is kept for the next probe.
         let mut slot = unsaved();
         let mut held = creds("rt-spent", "at-old");
-        assert!(take_up_unsaved_sign_in(&mut slot, &mut held, |_| false));
+        assert!(take_up(&mut slot, &mut held, |_| false));
         assert_eq!(held.access_token, "at-rotated");
         assert_eq!(
             slot.map(|(replaced, _)| replaced).as_deref(),
@@ -1188,9 +1179,7 @@ mod tests {
         // The store holds another sign-in (a new login): that is newer, and the kept one goes.
         let mut slot = unsaved();
         let mut held = creds("rt-login", "at-login");
-        assert!(!take_up_unsaved_sign_in(&mut slot, &mut held, |_| panic!(
-            "saved"
-        )));
+        assert!(!take_up(&mut slot, &mut held, |_| panic!("saved")));
         assert_eq!(held.access_token, "at-login");
         assert!(slot.is_none());
     }
@@ -1222,7 +1211,7 @@ mod tests {
         // So the next probe, reading rt0 from the store, takes up rt2.
         let mut slot = Some(("rt0".to_owned(), creds("rt2")));
         let mut held = creds("rt0");
-        assert!(take_up_unsaved_sign_in(&mut slot, &mut held, |_| true));
+        assert!(take_up(&mut slot, &mut held, |_| true));
         assert_eq!(held.access_token, "at-rt2");
     }
 

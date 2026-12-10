@@ -334,31 +334,6 @@ fn apply_on_an_evicted_thread_takes_the_engineer_s_commit_on_its_branch() {
 }
 
 #[test]
-fn a_record_of_version_1_is_read_and_written_back_as_the_current_version() {
-    let (repo, site, nudges, _first) = written("room-version");
-    let file = repo.root.join(".git/postil/threads.json");
-    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    record["version"] = 1.into();
-    record["threads"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("lastRun")
-        .expect("version 2 writes it");
-    fs::write(&file, record.to_string()).unwrap();
-
-    assert_eq!(follow(&site, "R1").0, StatusCode::OK);
-    let run = wait_for_run(&site, &nudges, "R2");
-
-    assert_eq!(run["status"], "ended", "{run}");
-    let record: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(record["version"], 6);
-    assert!(
-        record["threads"][0]["lastRun"].as_u64().unwrap() > 0,
-        "{record}"
-    );
-}
-
-#[test]
 fn a_thread_marked_evicted_whose_worktree_is_still_there_takes_it_back() {
     let (repo, site, nudges, worktree) = written("room-evict-cut-short");
     // An eviction cut short after the thread was marked, before its worktree was freed.
@@ -380,6 +355,30 @@ fn a_thread_marked_evicted_whose_worktree_is_still_there_takes_it_back() {
     // Taken back as open, the agent this window kept goes on: no thread so far retold.
     let prompt = run["prompt"].as_str().unwrap();
     assert!(!prompt.contains("R1 was asked"), "{prompt}");
+}
+
+/// An eviction marks the thread evicted, then checks and moves its worktree, all under the
+/// thread's lock. A follow-up that comes in between is refused for the lock, and must leave
+/// the record as the eviction wrote it: marked open there, the thread would be left open with
+/// no worktree once the eviction moved it.
+#[test]
+fn a_follow_up_refused_during_an_eviction_leaves_the_thread_marked_evicted() {
+    let (repo, site, _nudges, worktree) = written("room-evict-under-way");
+    // The eviction, in another window: it holds R1's lock, and has marked the thread.
+    let lock = repo.root.join(".git/postil/threads/R1.lock");
+    let held = fs::File::create(&lock).unwrap();
+    crate::testing::lock_when_free(&held);
+    let file = repo.root.join(".git/postil/threads.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    record["threads"][0]["state"] = "evicted".into();
+    fs::write(&file, record.to_string()).unwrap();
+
+    let (status, body) = follow(&site, "R1");
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let record: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(record["threads"][0]["state"], "evicted", "{record}");
+    assert!(worktree.is_dir());
+    drop(held);
 }
 
 #[test]
@@ -409,7 +408,7 @@ fn opening_a_project_frees_a_clean_worktree_no_thread_names_and_keeps_one_with_w
     fs::write(second.join("mine.txt"), "mine\n").unwrap();
     // Both threads taken out of the record by hand.
     let record = repo.root.join(".git/postil/threads.json");
-    fs::write(&record, r#"{"version": 2, "threads": []}"#).unwrap();
+    fs::write(&record, r#"{"version": 6, "threads": []}"#).unwrap();
     drop(site);
     // The first in a folder of another id, as one made before a toolchain update changed the
     // hash that names it: swept all the same.
@@ -464,7 +463,7 @@ fn a_sweep_keeps_a_thread_a_linked_worktree_of_the_repository_records() {
     let linked_record = repo.root.join(".git/worktrees/linked/postil/threads.json");
     fs::create_dir_all(linked_record.parent().unwrap()).unwrap();
     fs::write(&linked_record, threads).unwrap();
-    fs::write(&record, r#"{"version": 2, "threads": []}"#).unwrap();
+    fs::write(&record, r#"{"version": 6, "threads": []}"#).unwrap();
     // `<home>/worktrees/<repo>-<id>/r1`, home and the repository on one volume.
     let home = first.ancestors().nth(3).unwrap();
     let opened = crate::repo::Repo::open(&repo.root).unwrap();
@@ -472,7 +471,7 @@ fn a_sweep_keeps_a_thread_a_linked_worktree_of_the_repository_records() {
     crate::thread::sweep(&opened, home).unwrap();
     assert!(first.is_dir(), "the linked worktree's thread is kept");
 
-    fs::write(&linked_record, r#"{"version": 2, "threads": []}"#).unwrap();
+    fs::write(&linked_record, r#"{"version": 6, "threads": []}"#).unwrap();
     crate::thread::sweep(&opened, home).unwrap();
     assert!(!first.exists(), "named by no working tree, it is freed");
 }

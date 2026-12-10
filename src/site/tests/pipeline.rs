@@ -670,6 +670,42 @@ fn a_writable_pr_from_a_fork_is_refused_and_one_here_pushes_to_its_own_branch() 
     );
 }
 
+/// GitHub named no base branch for the pull request, so its pipeline holds none: nothing can
+/// tell the branch pushed to from the one it merges into, and a push says so.
+#[test]
+fn a_push_for_a_pr_pipeline_that_holds_no_base_branch_is_refused() {
+    let repo = TempRepo::new("lane-writable-no-base");
+    repo.write("a.txt", "a\n");
+    let gh = fake_gh(&repo);
+    let (site, nudges) = site_with(&repo, "pipeline", std::slice::from_ref(&gh));
+    let head = git_out(&repo.root, &["rev-parse", "HEAD"]);
+    fs::write(gh.join("head"), &head).unwrap();
+    fs::write(gh.join("branch"), "feature/fix").unwrap();
+    let id = start(
+        &site,
+        &serde_json::json!({
+            "lane": "easy",
+            "kind": "pullRequest",
+            "number": 12,
+            "title": "Make a say b",
+            "url": "https://github.com/org/repo/pull/12",
+            "writablePr": true,
+            "headBranch": "feature/fix",
+            "headOid": head,
+        }),
+    );
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    assert_eq!(done["baseBranch"], serde_json::Value::Null, "{done}");
+
+    let body = serde_json::json!({ "thread": id }).to_string();
+    let (status, reply) = post(&site, "postil://localhost/api/thread/pr/push", &body);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    assert!(
+        reply.contains("its pipeline does not say which branch PR #12 merges into"),
+        "{reply}"
+    );
+}
+
 #[test]
 fn a_writable_pr_with_no_head_branch_is_refused_before_gh_is_asked() {
     let repo = TempRepo::new("lane-writable-no-branch");

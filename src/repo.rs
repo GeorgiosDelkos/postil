@@ -46,6 +46,52 @@ const PAGE_DIFF: [&str; 13] = [
     "--dst-prefix=b/",
 ];
 
+/// The bounds of a diff read for the page ([`Repo::diff`], [`Repo::working_diff`]), in bytes.
+#[derive(Debug, Clone, Copy)]
+struct DiffLimits {
+    /// The most patch text a reply carries: over it, files lose their hunks until it fits.
+    total: u64,
+    /// The largest diff of one file that keeps its hunks in a diff over `total`.
+    file: u64,
+}
+
+impl DiffLimits {
+    /// The page's: [`MAX_READ`] in all, the limit a file opened has, and 1 MB a file, some
+    /// twenty thousand changed lines, which nobody reads in the changes view.
+    const PAGE: Self = Self {
+        total: MAX_READ,
+        file: 1_000_000,
+    };
+}
+
+/// A diff as the page reads it (`ui/patch.js`), in the format [`PAGE_DIFF`] fixes and within
+/// the page's bounds. Every changed file is in `patch` with its header lines (`diff --git`
+/// to `+++`, or `Binary files ... differ`); the files in `too_large` have no hunks after
+/// them.
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PageDiff {
+    /// The unified diff. Bytes that are not UTF-8 (a change to a Latin-1 file, say) show as
+    /// replacement characters, not made to fail the whole diff.
+    pub(crate) patch: String,
+    /// The files whose hunks were left out, in the patch's order: empty unless the whole
+    /// diff is over the bound.
+    pub(crate) too_large: Vec<TooLarge>,
+}
+
+/// A file of a [`PageDiff`] whose diff is too large to show, with the line counts its hunks
+/// had: the page cannot count lines it was not sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct TooLarge {
+    /// Which file: its place among the patch's `diff --git` headers, from 0. Not its path,
+    /// which the page reads from the header as for every other file, quoting and all.
+    pub(crate) file: usize,
+    /// The lines its diff added.
+    pub(crate) added: u64,
+    /// The lines its diff removed.
+    pub(crate) removed: u64,
+}
+
 /// The branch a new linked worktree checks out ([`Repo::add_worktree`]).
 // `Copy`: a small value of two borrows, passed by value (clippy's `needless_pass_by_value`).
 #[derive(Debug, Clone, Copy)]
@@ -105,77 +151,121 @@ struct MemoryNameCache {
     host: Option<String>,
 }
 
-/// In-flight coalescer for concurrent [`Repo::files`] calls.
+/// One run of a listing, which the callers that ask for it meanwhile wait for
+/// ([`Shared::get`]).
 #[derive(Debug)]
-struct InFlightFiles {
-    done: Mutex<Option<std::result::Result<Arc<[String]>, String>>>,
+struct Flight<T> {
+    /// What the run gave, once it ended: a failure as its message, since an [`Error`] cannot
+    /// be copied for each waiter.
+    done: Mutex<Option<std::result::Result<T, String>>>,
     ready: Condvar,
 }
 
-/// Ensures an in-flight [`Repo::files`] leader clears the slot and wakes waiters even on unwind.
-struct FilesFlightGuard<'a> {
-    slot: &'a Mutex<Option<Arc<InFlightFiles>>>,
-    leader: Arc<InFlightFiles>,
-    completed: bool,
+/// A slow listing whose concurrent callers share one run of it, so overlapping requests cost
+/// one set of `git` processes.
+#[derive(Debug)]
+struct Shared<T>(Mutex<Option<Arc<Flight<T>>>>);
+
+/// The run under way of a [`Shared`] listing, held by the caller that makes it. Dropped, it
+/// ends the run for its waiters, on an unwind too: none waits for ever.
+struct Leader<'a, T> {
+    shared: &'a Shared<T>,
+    flight: Arc<Flight<T>>,
 }
 
-impl Drop for FilesFlightGuard<'_> {
-    fn drop(&mut self) {
-        if !self.completed {
-            *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = None;
-            let mut done = self
-                .leader
-                .done
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if done.is_none() {
-                *done = Some(Err("files listing aborted".to_owned()));
+impl<T: Clone> Shared<T> {
+    /// No run under way.
+    fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    /// What `list` gives: run here when no run is under way, else what the run under way
+    /// gives, waited for. A waiter's failure is an [`Error::Git`] with the run's message.
+    fn get(&self, list: impl FnOnce() -> Result<T>) -> Result<T> {
+        let leader = {
+            let mut running = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(flight) = running.as_ref() {
+                let flight = Arc::clone(flight);
+                drop(running);
+                return flight.wait();
             }
-            self.leader.ready.notify_all();
+            let flight = Arc::new(Flight {
+                done: Mutex::new(None),
+                ready: Condvar::new(),
+            });
+            *running = Some(Arc::clone(&flight));
+            Leader {
+                shared: self,
+                flight,
+            }
+        };
+        let result = list();
+        leader.end(|| match &result {
+            Ok(listed) => Ok(listed.clone()),
+            Err(error) => Err(error.to_string()),
+        });
+        result
+    }
+}
+
+impl<T: Clone> Flight<T> {
+    /// Waits for the run to end, and returns a copy of what it gave.
+    fn wait(&self) -> Result<T> {
+        let mut done = self.done.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            match done.as_ref() {
+                Some(Ok(listed)) => return Ok(listed.clone()),
+                Some(Err(stderr)) => {
+                    return Err(Error::Git {
+                        command: "ls-files".to_owned(),
+                        stderr: stderr.clone(),
+                    });
+                }
+                None => {
+                    done = self
+                        .ready
+                        .wait(done)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+            }
         }
     }
 }
 
-type FilesAndStatusesPair = (Vec<String>, HashMap<String, String>);
-type FilesAndStatusesDone = std::result::Result<Arc<FilesAndStatusesPair>, String>;
-
-/// In-flight coalescer for concurrent [`Repo::files_and_statuses`] calls.
-#[derive(Debug)]
-struct InFlightFilesAndStatuses {
-    done: Mutex<Option<FilesAndStatusesDone>>,
-    ready: Condvar,
-}
-
-/// Ensures an in-flight [`Repo::files_and_statuses`] leader clears the slot and wakes waiters
-/// even on unwind.
-struct FilesAndStatusesFlightGuard<'a> {
-    slot: &'a Mutex<Option<Arc<InFlightFilesAndStatuses>>>,
-    leader: Arc<InFlightFilesAndStatuses>,
-    completed: bool,
-}
-
-impl Drop for FilesAndStatusesFlightGuard<'_> {
-    fn drop(&mut self) {
-        if !self.completed {
-            let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
-            if slot
-                .as_ref()
-                .is_some_and(|cur| Arc::ptr_eq(cur, &self.leader))
-            {
-                *slot = None;
-            }
+impl<T> Leader<'_, T> {
+    /// Ends the run: the next caller starts one of its own, and the callers that waited for
+    /// this one get `outcome`, which is made only when there are any (a copy of a large
+    /// repository's file list is not free). Does nothing for a run that ended already.
+    fn end(&self, outcome: impl FnOnce() -> std::result::Result<T, String>) {
+        let waited_for = {
+            let mut running = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+            // No waiter joins from here on, so the count below is final. A later run in the
+            // slot is another caller's: this is called again when the leader is dropped.
+            drop(running.take_if(|flight| Arc::ptr_eq(flight, &self.flight)));
+            Arc::strong_count(&self.flight) > 1
+        };
+        if waited_for {
             let mut done = self
-                .leader
+                .flight
                 .done
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             if done.is_none() {
-                *done = Some(Err("files and statuses listing aborted".to_owned()));
+                *done = Some(outcome());
             }
-            self.leader.ready.notify_all();
+            self.flight.ready.notify_all();
         }
     }
 }
+
+impl<T> Drop for Leader<'_, T> {
+    fn drop(&mut self) {
+        self.end(|| Err("the listing was cut short".to_owned()));
+    }
+}
+
+/// What [`Repo::files_and_statuses`] gives: the files, and each changed one's status code.
+type FilesAndStatuses = (Vec<String>, HashMap<String, String>);
 
 /// A git working tree on disk.
 #[derive(Debug)]
@@ -192,10 +282,10 @@ pub(crate) struct Repo {
     memory_name_cache: Mutex<Option<MemoryNameCache>>,
     /// Coalesces concurrent [`Repo::files`] calls (e.g. `GET /api/repo`, `GET /api/analysis`,
     /// and `Definitions` on open/focus) into a single pair of `git ls-files` spawns.
-    files_in_flight: Mutex<Option<Arc<InFlightFiles>>>,
+    files_in_flight: Shared<Vec<String>>,
     /// Coalesces concurrent [`Repo::files_and_statuses`] calls (`GET /api/repo`) into a single
     /// `ls-files` + `git status` pair.
-    files_and_statuses_in_flight: Mutex<Option<Arc<InFlightFilesAndStatuses>>>,
+    files_and_statuses_in_flight: Shared<FilesAndStatuses>,
     /// Bounded LRU cache of immutable commit tree file sets returned by [`Repo::files_at`].
     files_at_cache: Mutex<Vec<(String, Arc<HashSet<String>>)>>,
     /// The git directory every worktree of this repository shares (`git rev-parse
@@ -308,8 +398,8 @@ impl Repo {
             git_dir,
             snapshotting: Mutex::new(()),
             memory_name_cache: Mutex::new(None),
-            files_in_flight: Mutex::new(None),
-            files_and_statuses_in_flight: Mutex::new(None),
+            files_in_flight: Shared::new(),
+            files_and_statuses_in_flight: Shared::new(),
             files_at_cache: Mutex::new(Vec::new()),
             common_dir: std::sync::OnceLock::new(),
             canonical_git_dir: std::sync::OnceLock::new(),
@@ -485,61 +575,7 @@ impl Repo {
     ///
     /// Concurrent callers share a single in-flight pair of `git ls-files` calls.
     pub(crate) fn files(&self) -> Result<Vec<String>> {
-        let leader = {
-            let mut slot = self
-                .files_in_flight
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if let Some(existing) = slot.as_ref() {
-                let existing = Arc::clone(existing);
-                drop(slot);
-                let mut done = existing.done.lock().unwrap_or_else(PoisonError::into_inner);
-                while done.is_none() {
-                    done = existing
-                        .ready
-                        .wait(done)
-                        .unwrap_or_else(PoisonError::into_inner);
-                }
-                return match done.as_ref().expect("in-flight files completed") {
-                    Ok(files) => Ok(files.to_vec()),
-                    Err(stderr) => Err(Error::Git {
-                        command: "ls-files".to_owned(),
-                        stderr: stderr.clone(),
-                    }),
-                };
-            }
-            let flight = Arc::new(InFlightFiles {
-                done: Mutex::new(None),
-                ready: Condvar::new(),
-            });
-            *slot = Some(Arc::clone(&flight));
-            flight
-        };
-
-        let mut guard = FilesFlightGuard {
-            slot: &self.files_in_flight,
-            leader: Arc::clone(&leader),
-            completed: false,
-        };
-
-        let result = self.files_uncached();
-        {
-            let mut slot = self
-                .files_in_flight
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            *slot = None;
-        }
-        {
-            let mut done = leader.done.lock().unwrap_or_else(PoisonError::into_inner);
-            *done = Some(match &result {
-                Ok(files) => Ok(Arc::from(files.as_slice())),
-                Err(error) => Err(error.to_string()),
-            });
-            leader.ready.notify_all();
-        }
-        guard.completed = true;
-        result
+        self.files_in_flight.get(|| self.files_uncached())
     }
 
     fn files_uncached(&self) -> Result<Vec<String>> {
@@ -573,72 +609,12 @@ impl Repo {
     /// (`ls-files --stage -t` + `status --porcelain=v1 -z --untracked-files=all
     /// --ignore-submodules=all`), coalescing concurrent callers so overlapping `GET /api/repo`
     /// refreshes share one pair of subprocesses.
-    pub(crate) fn files_and_statuses(
-        &self,
-    ) -> Result<(Vec<String>, std::collections::HashMap<String, String>)> {
-        let leader = {
-            let mut slot = self
-                .files_and_statuses_in_flight
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if let Some(existing) = slot.as_ref() {
-                let existing = Arc::clone(existing);
-                drop(slot);
-                let mut done = existing.done.lock().unwrap_or_else(PoisonError::into_inner);
-                while done.is_none() {
-                    done = existing
-                        .ready
-                        .wait(done)
-                        .unwrap_or_else(PoisonError::into_inner);
-                }
-                return match done
-                    .as_ref()
-                    .expect("in-flight files_and_statuses completed")
-                {
-                    Ok(pair) => Ok((pair.0.clone(), pair.1.clone())),
-                    Err(stderr) => Err(Error::Git {
-                        command: "ls-files".to_owned(),
-                        stderr: stderr.clone(),
-                    }),
-                };
-            }
-            let flight = Arc::new(InFlightFilesAndStatuses {
-                done: Mutex::new(None),
-                ready: Condvar::new(),
-            });
-            *slot = Some(Arc::clone(&flight));
-            flight
-        };
-
-        let mut guard = FilesAndStatusesFlightGuard {
-            slot: &self.files_and_statuses_in_flight,
-            leader: Arc::clone(&leader),
-            completed: false,
-        };
-
-        let result = self.files_and_statuses_uncached();
-        {
-            let mut slot = self
-                .files_and_statuses_in_flight
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            *slot = None;
-        }
-        {
-            let mut done = leader.done.lock().unwrap_or_else(PoisonError::into_inner);
-            *done = Some(match &result {
-                Ok(pair) => Ok(Arc::new(pair.clone())),
-                Err(error) => Err(error.to_string()),
-            });
-            leader.ready.notify_all();
-        }
-        guard.completed = true;
-        result
+    pub(crate) fn files_and_statuses(&self) -> Result<FilesAndStatuses> {
+        self.files_and_statuses_in_flight
+            .get(|| self.files_and_statuses_uncached())
     }
 
-    fn files_and_statuses_uncached(
-        &self,
-    ) -> Result<(Vec<String>, std::collections::HashMap<String, String>)> {
+    fn files_and_statuses_uncached(&self) -> Result<FilesAndStatuses> {
         let tracked_args = ["ls-files", "-z", "--stage", "-t"];
         let status_args = [
             "--no-optional-locks",
@@ -658,31 +634,22 @@ impl Repo {
         });
         let tracked = tracked?;
         let Ok(raw) = status_raw else {
-            return Ok((self.files()?, std::collections::HashMap::new()));
+            return Ok((self.files()?, HashMap::new()));
         };
         let mut files = parse_tracked_files(&self.root, &tracked, &tracked_args)?;
-        let mut map = std::collections::HashMap::new();
+        let mut map = HashMap::new();
         for (xy, path, _) in status_entries(&raw) {
             if path.is_empty() {
                 continue;
             }
             if xy == "??" {
-                if !path.ends_with('/') {
-                    files.push(path.to_owned());
-                    map.insert(path.to_owned(), "?".to_owned());
+                // git lists an untracked repository as its directory, with a trailing slash.
+                if path.ends_with('/') {
+                    continue;
                 }
-                continue;
+                files.push(path.to_owned());
             }
-            let code = if xy.contains('D') {
-                "D"
-            } else if xy.contains('A') {
-                "A"
-            } else if xy.contains('R') {
-                "R"
-            } else {
-                "M"
-            };
-            map.insert(path.to_owned(), code.to_owned());
+            map.insert(path.to_owned(), status_code(xy).to_owned());
         }
         files.sort_unstable();
         files.dedup();
@@ -887,22 +854,19 @@ impl Repo {
         }
     }
 
-    /// The changes from snapshot `before` to snapshot `after` ([`Repo::snapshot`]), in the
-    /// format [`PAGE_DIFF`] fixes.
+    /// The changes from snapshot `before` to snapshot `after` ([`Repo::snapshot`]), as the
+    /// page reads them ([`PageDiff`]).
     ///
     /// # Errors
     ///
     /// [`Error::BadRequest`] when an id is not a hexadecimal object id (they come from run
     /// logs, which a hand edit can change), and the git errors, such as a snapshot that
     /// `git gc` pruned.
-    pub(crate) fn diff(&self, before: &str, after: &str) -> Result<String> {
+    pub(crate) fn diff(&self, before: &str, after: &str) -> Result<PageDiff> {
         check_object_id("snapshot", before)?;
         check_object_id("snapshot", after)?;
-        git(
-            &self.root,
-            // `--`: a file named like an id (a short one, from a hand-edited log) is no path.
-            &[PAGE_DIFF.as_slice(), &[before, after, "--"]].concat(),
-        )
+        // `--`: a file named like an id (a short one, from a hand-edited log) is no path.
+        page_diff(&self.root, &[before, after, "--"], DiffLimits::PAGE)
     }
 
     /// The commit `HEAD` names, or `None` in a repository with no commit yet.
@@ -914,16 +878,8 @@ impl Repo {
         if let Some(id) = self.head_from_files() {
             return Ok(Some(id));
         }
-        match git(
-            &self.root,
-            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
-        ) {
-            Ok(id) => Ok(Some(id.trim_end().to_owned())),
-            // With `--quiet`, a name that resolves to nothing exits 1 and prints nothing: an
-            // unborn `HEAD`. Any other failure prints why.
-            Err(Error::Git { stderr, .. }) if stderr.trim().is_empty() => Ok(None),
-            Err(error) => Err(error),
-        }
+        // An unborn `HEAD` names nothing.
+        self.ref_commit("HEAD")
     }
 
     /// Fast path for [`Self::head`]: resolves a loose ref or detached commit OID directly from
@@ -1282,12 +1238,14 @@ impl Repo {
         })
     }
 
-    /// The commit the full ref name `name` resolves to, or `None` when it names nothing.
+    /// The commit the full ref name `name` (or `HEAD`) resolves to, or `None` when it names
+    /// nothing.
     fn ref_commit(&self, name: &str) -> Result<Option<String>> {
         let name = format!("{name}^{{commit}}");
         match git(&self.root, &["rev-parse", "--verify", "--quiet", &name]) {
             Ok(id) => Ok(Some(id.trim_end().to_owned())),
-            // As in `head`: with `--quiet`, a name that resolves to nothing prints nothing.
+            // With `--quiet`, a name that resolves to nothing exits 1 and prints nothing. Any
+            // other failure prints why.
             Err(Error::Git { stderr, .. }) if stderr.trim().is_empty() => Ok(None),
             Err(error) => Err(error),
         }
@@ -1464,8 +1422,8 @@ impl Repo {
                 let now = git(&self.root, &["rev-parse", "--verify", "--quiet", &name]);
                 match now {
                     Ok(now) if now.trim_end() != expected => Ok(()),
-                    // Deleted meanwhile: as asked. As in `head`, nothing on stderr is a name
-                    // that resolves to nothing.
+                    // Deleted meanwhile: as asked. As in `ref_commit`, nothing on stderr is a
+                    // name that resolves to nothing.
                     Err(Error::Git { stderr, .. }) if stderr.trim().is_empty() => Ok(()),
                     _ => Err(error),
                 }
@@ -1810,8 +1768,8 @@ impl Repo {
 
     /// Per-file git status codes (`"M"`, `"A"`, `"D"`, `"R"`, `"?"`) for the working tree.
     #[cfg(test)]
-    pub(crate) fn file_statuses(&self) -> std::collections::HashMap<String, String> {
-        let mut map = std::collections::HashMap::new();
+    pub(crate) fn file_statuses(&self) -> HashMap<String, String> {
+        let mut map = HashMap::new();
         let Ok(raw) = git(
             &self.root,
             &[
@@ -1830,57 +1788,31 @@ impl Repo {
             if path.is_empty() {
                 continue;
             }
-            let code = if xy == "??" {
-                "?"
-            } else if xy.contains('D') {
-                "D"
-            } else if xy.contains('A') {
-                "A"
-            } else if xy.contains('R') {
-                "R"
-            } else {
-                "M"
-            };
-            map.insert(path.to_owned(), code.to_owned());
+            map.insert(path.to_owned(), status_code(xy).to_owned());
         }
         map
     }
 
-    /// Unified diff of all uncommitted changes in the working tree against `HEAD` (or the index
-    /// when the repository has no commits yet), in the format [`PAGE_DIFF`] fixes, at most
-    /// [`MAX_READ`] bytes of it, the limit a file opened in the page has. Untracked files are
-    /// not in it.
+    /// All uncommitted changes in the working tree against `HEAD` (or the index when the
+    /// repository has no commits yet), as the page reads them ([`PageDiff`]). Untracked files
+    /// are not in it.
     ///
     /// # Errors
     ///
-    /// The git error, and [`Error::BadRequest`] for a diff over the limit: a generated file
-    /// rewritten would otherwise send the page a reply it cannot draw.
-    pub(crate) fn working_diff(&self) -> Result<String> {
+    /// The git errors.
+    pub(crate) fn working_diff(&self) -> Result<PageDiff> {
+        self.working_diff_within(DiffLimits::PAGE)
+    }
+
+    /// [`Repo::working_diff`] within `limits`, which the tests make small.
+    fn working_diff_within(&self, limits: DiffLimits) -> Result<PageDiff> {
         // `--`: a file named `HEAD` (or `head`, the file system ignoring case) is no revision.
         let against: &[&str] = if self.head()?.is_some() {
             &["HEAD", "--"]
         } else {
             &["--"]
         };
-        let args = [PAGE_DIFF.as_slice(), against].concat();
-        // Read up to the limit only: a diff of a large rewritten file is not held whole.
-        let Some(read) = git_capped(&self.root, &args)? else {
-            return Err(Error::BadRequest(format!(
-                "the working tree's diff is over the {} MB limit: open the changed files one \
-                 by one",
-                MAX_READ / 1_000_000
-            )));
-        };
-        let bytes = read.map_err(|source| Error::Git {
-            command: args.join(" "),
-            stderr: format!("its output could not be read: {source}"),
-        })?;
-        // A change to a file not in UTF-8 (Latin-1, say) is shown with a replacement
-        // character, as `run_git` reads git's output, not made to fail the whole diff.
-        Ok(match String::from_utf8(bytes) {
-            Ok(diff) => diff,
-            Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
-        })
+        page_diff(&self.root, against, limits)
     }
 
     /// The ignored folders of the working tree that are on disk, such as `target`,
@@ -2004,41 +1936,6 @@ impl Repo {
             }
             Err(source) => Err(Error::Read { path, source }),
         }
-    }
-
-    /// Reads one file as commit `commit` holds it, as text: `git show <commit>:<file>`, the
-    /// blob as git stores it, with no textconv driver and no smudge filter. `commit` may also
-    /// be a tree, as the snapshots of runs from before threads are. `file` is written as for
-    /// [`Repo::read`]; a folder's path shows git's listing of it, so a caller that needs a
-    /// file checks the path against [`Repo::files_at`] first.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::BadRequest`] when `commit` is not a hexadecimal object id;
-    /// [`Error::OutsideRepository`] as for [`Repo::read`]; the git error when the commit or
-    /// the file in it does not exist; [`Error::FileTooLarge`] above [`MAX_READ`] bytes, and
-    /// [`Error::Read`] when the blob is not UTF-8 text.
-    #[cfg(test)]
-    pub(crate) fn read_at(&self, commit: &str, file: &str) -> Result<String> {
-        check_object_id("commit", commit)?;
-        let path = self.inside(file)?;
-        let object = format!("{commit}:{file}");
-        let args = ["show", "--no-color", "--no-textconv", object.as_str()];
-        let Some(read) = git_capped(&self.root, &args)? else {
-            // The blob's size is not read: one past the limit is the floor, as for `read`.
-            return Err(Error::FileTooLarge {
-                path,
-                bytes: MAX_READ + 1,
-            });
-        };
-        let bytes = read.map_err(|source| Error::Read {
-            path: path.clone(),
-            source,
-        })?;
-        String::from_utf8(bytes).map_err(|error| Error::Read {
-            path,
-            source: io::Error::new(io::ErrorKind::InvalidData, error.utf8_error()),
-        })
     }
 
     /// Reads multiple files as commit `commit` holds them in a single `git cat-file --batch`
@@ -2380,12 +2277,14 @@ fn read_stderr(mut stderr: std::process::ChildStderr) -> String {
     String::from_utf8_lossy(&text).into_owned()
 }
 
-/// Runs git with `args` in `dir`, reading at most [`MAX_READ`] bytes of its output: `None`
-/// when it wrote more (git is then stopped), else the bytes it wrote, or the error reading them.
-/// git's own errors are [`Error::Git`].
-fn git_capped(dir: &Path, args: &[&str]) -> Result<Option<io::Result<Vec<u8>>>> {
+/// Runs `git diff` in the page's format ([`PAGE_DIFF`]) on `revisions` in `dir`, and reads it
+/// within `limits` ([`PageDiff`]). One git process whatever the size: its output is read to
+/// the end and what is over the bounds let go as it passes ([`DiffFilter`]), so nothing is
+/// held but what the reply carries, and no file is diffed twice.
+fn page_diff(dir: &Path, revisions: &[&str], limits: DiffLimits) -> Result<PageDiff> {
+    let args = [PAGE_DIFF.as_slice(), revisions].concat();
     let mut child = git_command(dir, Search::Here)
-        .args(args)
+        .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -2393,28 +2292,222 @@ fn git_capped(dir: &Path, args: &[&str]) -> Result<Option<io::Result<Vec<u8>>>> 
         .map_err(Error::SpawnGit)?;
     let stdout = child.stdout.take().expect("stdout is piped above");
     let stderr = child.stderr.take().expect("stderr is piped above");
-    let (read, bytes, stderr) = std::thread::scope(|scope| {
+    let mut filter = DiffFilter::new(limits);
+    let (read, stderr) = std::thread::scope(|scope| {
         let message = scope.spawn(move || read_stderr(stderr));
-        // At most one byte past the limit is read, as `Repo::read` reads a file. The pipe is
-        // closed once read (`take` owns it): git, over the limit or after a failed read, ends
-        // at its next write (`SIGPIPE`) rather than block on a pipe nobody reads, and the
-        // stderr thread, which waits for it to end, ends with it. Its exit status then says
-        // nothing.
-        let mut bytes = Vec::new();
-        let read = stdout.take(MAX_READ + 1).read_to_end(&mut bytes);
-        (read, bytes, message.join().unwrap_or_default())
+        // The pipe is closed once read (`read` owns it): after a failed read git ends at its
+        // next write (`SIGPIPE`), and the stderr thread, which waits for it to end, with it.
+        let read = filter.read(io::BufReader::with_capacity(DIFF_CHUNK, stdout));
+        (read, message.join().unwrap_or_default())
     });
     let status = child.wait().map_err(Error::SpawnGit)?;
-    if bytes.len() as u64 > MAX_READ {
-        return Ok(None);
-    }
-    if read.is_ok() && !status.success() {
+    let command = args.join(" ");
+    if let Err(source) = read {
         return Err(Error::Git {
-            command: args.join(" "),
-            stderr,
+            command,
+            stderr: format!("its output could not be read: {source}"),
         });
     }
-    Ok(Some(read.map(|_| bytes)))
+    if !status.success() {
+        return Err(Error::Git { command, stderr });
+    }
+    Ok(filter.finish())
+}
+
+/// The most of one line of a diff read at a time, in bytes: a longer line (a minified file's)
+/// passes in pieces, so a line of any length is not held to be let go.
+const DIFF_CHUNK: usize = 64 * 1024;
+
+/// Reads `git diff`'s output into a [`PageDiff`] within its [`DiffLimits`].
+///
+/// While the whole diff fits `total`, everything is kept. From the moment it does not, a
+/// file keeps its hunks only when its own diff is within `file` and the patch stays within
+/// `total` with it; the files already read are held to the same bound then
+/// ([`DiffFilter::drop_large`]). A file that loses its hunks keeps its header lines, which
+/// are small and say what the page needs of it (its path, new or deleted, binary), and its
+/// lines are counted as they pass. The headers are kept whatever they add up to, as a
+/// listing of the files is not bounded either.
+struct DiffFilter {
+    limits: DiffLimits,
+    /// The patch kept so far.
+    patch: Vec<u8>,
+    /// The `diff --git` headers read so far.
+    files: usize,
+    /// The file being read, once the first header came.
+    current: Option<DiffFile>,
+    /// The files read whole, each where its text ends in `patch`, one after the other:
+    /// filled only until the diff goes over `total`, which is when they are looked at again.
+    whole: Vec<DiffFile>,
+    /// Whether the diff went over `total`.
+    over: bool,
+    too_large: Vec<TooLarge>,
+}
+
+/// A file of the diff a [`DiffFilter`] reads.
+#[derive(Debug, Clone, Copy)]
+struct DiffFile {
+    /// Its place among the files, from 0.
+    index: usize,
+    /// Where its text starts in the patch.
+    start: usize,
+    /// Where its first hunk starts in the patch: `None` before one came. A binary file, or
+    /// one whose mode alone changed, has none.
+    hunks: Option<usize>,
+    /// Where its text ends in the patch, once read whole.
+    end: usize,
+    /// Whether its hunks were dropped, and the rest of them is passed over.
+    cut: bool,
+    added: u64,
+    removed: u64,
+}
+
+impl DiffFile {
+    /// This file as one too large to show.
+    fn too_large(&self) -> TooLarge {
+        TooLarge {
+            file: self.index,
+            added: self.added,
+            removed: self.removed,
+        }
+    }
+}
+
+impl DiffFilter {
+    fn new(limits: DiffLimits) -> Self {
+        Self {
+            limits,
+            patch: Vec::new(),
+            files: 0,
+            current: None,
+            whole: Vec::new(),
+            over: false,
+            too_large: Vec::new(),
+        }
+    }
+
+    /// Reads `output` to its end, a line or [`DIFF_CHUNK`] bytes of one at a time.
+    fn read(&mut self, mut output: impl io::BufRead) -> io::Result<()> {
+        let mut piece = Vec::new();
+        // Whether the piece starts a line: not when it is the rest of a long one.
+        let mut starts_line = true;
+        loop {
+            piece.clear();
+            let mut limited = (&mut output).take(DIFF_CHUNK as u64);
+            if io::BufRead::read_until(&mut limited, b'\n', &mut piece)? == 0 {
+                return Ok(());
+            }
+            self.take(&piece, starts_line);
+            starts_line = piece.ends_with(b"\n");
+        }
+    }
+
+    /// Takes the next piece of the diff: a line, or part of one longer than [`DIFF_CHUNK`].
+    fn take(&mut self, piece: &[u8], starts_line: bool) {
+        // No line of a hunk starts so: each starts with a space, `+`, `-` or `\`.
+        if starts_line && piece.starts_with(b"diff --git ") {
+            self.end_file();
+            self.current = Some(DiffFile {
+                index: self.files,
+                start: self.patch.len(),
+                hunks: None,
+                end: 0,
+                cut: false,
+                added: 0,
+                removed: 0,
+            });
+            self.files += 1;
+        }
+        let Some(mut file) = self.current else {
+            self.patch.extend_from_slice(piece);
+            return;
+        };
+        if starts_line {
+            match (file.hunks, piece.first()) {
+                (None, _) if piece.starts_with(b"@@") => file.hunks = Some(self.patch.len()),
+                // Past the first hunk header only: `--- a/x` and `+++ b/x` come before it.
+                (Some(_), Some(b'+')) => file.added += 1,
+                (Some(_), Some(b'-')) => file.removed += 1,
+                _ => {}
+            }
+        }
+        if !file.cut {
+            self.patch.extend_from_slice(piece);
+            self.bound(&mut file);
+        }
+        self.current = Some(file);
+    }
+
+    /// Holds the patch to the limits after a piece of `file`, the one being read, was added:
+    /// drops its hunks when the diff is over `total` and the file is what does not fit.
+    fn bound(&mut self, file: &mut DiffFile) {
+        // The header lines are kept whatever the size.
+        let Some(mut hunks) = file.hunks else { return };
+        if !self.over && self.patch.len() as u64 > self.limits.total {
+            self.over = true;
+            let dropped = self.drop_large();
+            file.start -= dropped;
+            hunks -= dropped;
+            file.hunks = Some(hunks);
+        }
+        if self.over
+            && (self.patch.len() as u64 > self.limits.total
+                || (self.patch.len() - file.start) as u64 > self.limits.file)
+        {
+            self.patch.truncate(hunks);
+            file.cut = true;
+        }
+    }
+
+    /// The file being read ended: it is too large when its hunks were dropped, and else
+    /// remembered while the whole diff may still fit.
+    fn end_file(&mut self) {
+        let Some(mut file) = self.current.take() else {
+            return;
+        };
+        if file.cut {
+            self.too_large.push(file.too_large());
+        } else if !self.over {
+            file.end = self.patch.len();
+            self.whole.push(file);
+        }
+    }
+
+    /// Drops the hunks of the files read whole whose diff is over the bound of one file,
+    /// closing the patch up over them, and returns the bytes dropped. Called once, when the
+    /// diff first goes over `total`: until then no file was held to that bound.
+    fn drop_large(&mut self) -> usize {
+        // Up to `read` the patch was looked at, and what is kept of it is before `write`.
+        let (mut read, mut write) = (0, 0);
+        for file in std::mem::take(&mut self.whole) {
+            let large = (file.end - file.start) as u64 > self.limits.file;
+            let keep = match file.hunks {
+                Some(hunks) if large => {
+                    self.too_large.push(file.too_large());
+                    hunks
+                }
+                _ => file.end,
+            };
+            self.patch.copy_within(read..keep, write);
+            write += keep - read;
+            read = file.end;
+        }
+        let len = self.patch.len();
+        self.patch.copy_within(read..len, write);
+        self.patch.truncate(write + len - read);
+        read - write
+    }
+
+    /// The diff read, once the output ended.
+    fn finish(mut self) -> PageDiff {
+        self.end_file();
+        PageDiff {
+            patch: match String::from_utf8(self.patch) {
+                Ok(patch) => patch,
+                Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+            },
+            too_large: self.too_large,
+        }
+    }
 }
 
 /// Runs `git` in `dir` and returns what it printed.
@@ -2590,6 +2683,23 @@ fn status_entries(status: &str) -> Vec<(&str, &str, Option<&str>)> {
     entries
 }
 
+/// The page's code for the two status columns `xy` of a `git status --porcelain` entry: `?`
+/// untracked, else `D`, `A` or `R` when either column says deleted, added or renamed, in that
+/// order, else `M`.
+fn status_code(xy: &str) -> &'static str {
+    if xy == "??" {
+        "?"
+    } else if xy.contains('D') {
+        "D"
+    } else if xy.contains('A') {
+        "A"
+    } else if xy.contains('R') {
+        "R"
+    } else {
+        "M"
+    }
+}
+
 /// `git -C <dir>`, set to find the repository at `dir` as `search` says and never to prompt
 /// ([`run_git_with`]), with no arguments yet.
 fn git_command(dir: &Path, search: Search) -> Command {
@@ -2662,6 +2772,72 @@ fn output_of(mut command: Command, args: &[&OsStr], input: Option<&[u8]>) -> Res
 mod tests {
     use super::*;
     use crate::testing::TempDir;
+
+    /// Runs `list` as a [`Shared`] listing's run on a thread of its own, held until a second
+    /// caller waits for it, and returns what the two callers got, the one that ran it first.
+    fn shared_by_two(
+        shared: &Shared<Vec<String>>,
+        list: impl FnOnce() -> Result<Vec<String>> + Send,
+    ) -> (Option<Result<Vec<String>>>, Result<Vec<String>>) {
+        let (started, is_started) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let leader = scope.spawn(move || {
+                shared.get(|| {
+                    started.send(()).unwrap();
+                    released.recv().unwrap();
+                    list()
+                })
+            });
+            is_started.recv().unwrap();
+            let waiter = scope.spawn(|| shared.get(|| Ok(vec!["a run of its own".to_owned()])));
+            // The slot, the leader and the waiter each hold the run.
+            while shared
+                .0
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|flight| Arc::strong_count(flight) < 3)
+            {
+                std::thread::yield_now();
+            }
+            release.send(()).unwrap();
+            (leader.join().ok(), waiter.join().unwrap())
+        })
+    }
+
+    #[test]
+    fn callers_at_once_share_one_run_of_a_listing_and_the_next_caller_starts_another() {
+        let shared = Shared::new();
+        let listed = || Ok(vec!["a.rs".to_owned()]);
+        let (led, waited) = shared_by_two(&shared, listed);
+        assert_eq!(led.unwrap().unwrap(), ["a.rs"]);
+        assert_eq!(waited.unwrap(), ["a.rs"]);
+        // The run ended: nothing of it is kept for the next caller.
+        assert!(shared.0.lock().unwrap().is_none());
+        assert_eq!(
+            shared.get(|| Ok(vec!["b.rs".to_owned()])).unwrap(),
+            ["b.rs"]
+        );
+
+        // A failed run fails its waiter with the same words.
+        let failed = || Err(Error::BadRequest("no listing".to_owned()));
+        let (led, waited) = shared_by_two(&shared, failed);
+        assert!(matches!(led, Some(Err(Error::BadRequest(_)))));
+        assert!(matches!(waited, Err(Error::Git { stderr, .. }) if stderr.contains("no listing")));
+    }
+
+    #[test]
+    fn a_listing_whose_run_panics_fails_its_waiter_and_frees_the_next_caller() {
+        let shared = Shared::new();
+        let (led, waited) = shared_by_two(&shared, || panic!("the listing panics"));
+        assert!(led.is_none());
+        assert!(matches!(waited, Err(Error::Git { stderr, .. }) if stderr.contains("cut short")));
+        assert_eq!(
+            shared.get(|| Ok(vec!["b.rs".to_owned()])).unwrap(),
+            ["b.rs"]
+        );
+    }
 
     #[test]
     fn a_folder_named_like_an_option_is_still_asked_about_as_a_path() {
@@ -2825,24 +3001,29 @@ mod tests {
     }
 
     #[test]
-    fn working_diff_is_against_head_or_the_index_and_refuses_a_diff_over_the_limit() {
+    fn working_diff_is_against_head_or_the_index() {
         let dir = TempDir::new("repo-working-diff");
         git(dir.path(), &["init", "--quiet"]).unwrap();
         let repo = Repo::open(dir.path()).unwrap();
+        let working_diff = || {
+            let diff = repo.working_diff().unwrap();
+            assert_eq!(diff.too_large, []);
+            diff.patch
+        };
         fs::write(dir.path().join("a.txt"), "one\n").unwrap();
         git(dir.path(), &["add", "a.txt"]).unwrap();
         // No commit yet: against the index, which already has a.txt.
-        assert_eq!(repo.working_diff().unwrap(), "");
+        assert_eq!(working_diff(), "");
         fs::write(dir.path().join("a.txt"), "two\n").unwrap();
-        let unborn = repo.working_diff().unwrap();
+        let unborn = working_diff();
         assert!(unborn.contains("-one\n+two\n"), "{unborn}");
 
         repo.commit_all("first").unwrap();
-        assert_eq!(repo.working_diff().unwrap(), "");
+        assert_eq!(working_diff(), "");
         // Staged and unstaged changes alike are against HEAD.
         fs::write(dir.path().join("a.txt"), "three\n").unwrap();
         git(dir.path(), &["add", "a.txt"]).unwrap();
-        let staged = repo.working_diff().unwrap();
+        let staged = working_diff();
         assert!(staged.contains("-two\n+three\n"), "{staged}");
         // The format is the page's whatever the config: a rename is a removal and an addition,
         // under `a/` and `b/`.
@@ -2850,23 +3031,211 @@ mod tests {
         git(dir.path(), &["config", "diff.mnemonicPrefix", "true"]).unwrap();
         git(dir.path(), &["config", "diff.renames", "true"]).unwrap();
         git(dir.path(), &["mv", "a.txt", "b.txt"]).unwrap();
-        let moved = repo.working_diff().unwrap();
+        let moved = working_diff();
         assert!(!moved.contains("rename from"), "{moved}");
         // A file named like the revision is no revision.
         fs::write(dir.path().join("head"), "a file\n").unwrap();
-        assert_eq!(repo.working_diff().unwrap(), moved);
+        assert_eq!(working_diff(), moved);
         fs::remove_file(dir.path().join("head")).unwrap();
         assert!(moved.contains("--- a/a.txt\n+++ /dev/null\n"), "{moved}");
         assert!(moved.contains("--- /dev/null\n+++ b/b.txt\n"), "{moved}");
+    }
 
-        let line = format!("{}\n", "x".repeat(99));
-        let lines = usize::try_from(MAX_READ).unwrap() / line.len() + 1;
-        fs::write(dir.path().join("large.txt"), line.repeat(lines)).unwrap();
-        git(dir.path(), &["add", "large.txt"]).unwrap();
-        let error = repo.working_diff().unwrap_err();
+    /// A repository whose working tree changes `small.txt` (one line), `large.txt` (400
+    /// lines of 100 bytes added, 2 removed), `tiny.txt` (one line), a binary file, and renames
+    /// `old.txt` to `new.txt`: the diffs the bounded reader's tests read.
+    fn repo_with_a_large_change(name: &str) -> (TempDir, Repo) {
+        let dir = TempDir::new(name);
+        git(dir.path(), &["init", "--quiet"]).unwrap();
+        let repo = Repo::open(dir.path()).unwrap();
+        let write = |file: &str, text: &[u8]| fs::write(dir.path().join(file), text).unwrap();
+        write("large.txt", b"first\nsecond\n");
+        write("small.txt", b"one\n");
+        write("tiny.txt", b"one\n");
+        write("old.txt", b"moved\n");
+        write("image.bin", b"\0\x01\x02");
+        repo.commit_all("first").unwrap();
+        write(
+            "large.txt",
+            format!("{}\n", "x".repeat(99)).repeat(400).as_bytes(),
+        );
+        write("small.txt", b"two\n");
+        write("tiny.txt", b"two\n");
+        write("image.bin", b"\0\x03\x04");
+        git(dir.path(), &["mv", "old.txt", "new.txt"]).unwrap();
+        (dir, repo)
+    }
+
+    /// The paths of `patch`'s `diff --git` headers that have at least one hunk after them.
+    fn files_with_hunks(patch: &str) -> Vec<&str> {
+        patch
+            .split("diff --git a/")
+            .skip(1)
+            .filter(|file| file.contains("\n@@ "))
+            .filter_map(|file| file.split(' ').next())
+            .collect()
+    }
+
+    #[test]
+    fn a_diff_within_the_total_is_whole_whatever_one_file_takes() {
+        let (_dir, repo) = repo_with_a_large_change("repo-diff-fits");
+        // The large file's diff is some 40 kB: over the bound of one file, within the total.
+        let limits = DiffLimits {
+            total: 1_000_000,
+            file: 1_000,
+        };
+        let diff = repo.working_diff_within(limits).unwrap();
+        assert_eq!(diff.too_large, []);
+        assert_eq!(diff.patch.matches("\n+xxx").count(), 400);
+        assert_eq!(
+            files_with_hunks(&diff.patch),
+            ["large.txt", "new.txt", "old.txt", "small.txt", "tiny.txt"]
+        );
+        // A binary file has its header and no hunk, and a rename is a removal and an addition.
         assert!(
-            matches!(&error, Error::BadRequest(message) if message.contains("over the 20 MB limit")),
-            "{error:?}"
+            diff.patch
+                .contains("Binary files a/image.bin and b/image.bin differ\n"),
+            "{}",
+            diff.patch
+        );
+        assert!(diff.patch.contains("--- a/old.txt\n+++ /dev/null\n"));
+        assert!(diff.patch.contains("--- /dev/null\n+++ b/new.txt\n"));
+        // The run's diff is read the same way.
+        let before = repo.head().unwrap().unwrap();
+        let after = repo.snapshot().unwrap();
+        assert_eq!(repo.diff(&before, &after).unwrap(), diff);
+    }
+
+    #[test]
+    fn a_diff_over_the_total_drops_the_hunks_of_the_file_over_its_bound() {
+        let (_dir, repo) = repo_with_a_large_change("repo-diff-one-large");
+        // The total is passed in the large file, the second of the six; the others fit.
+        let limits = DiffLimits {
+            total: 20_000,
+            file: 5_000,
+        };
+        let diff = repo.working_diff_within(limits).unwrap();
+        assert_eq!(
+            diff.too_large,
+            [TooLarge {
+                file: 1,
+                added: 400,
+                removed: 2
+            }]
+        );
+        assert!(diff.patch.len() < 5_000, "{}", diff.patch.len());
+        // Every file is still listed, the large one with its header lines alone.
+        assert_eq!(diff.patch.matches("diff --git ").count(), 6);
+        assert!(
+            diff.patch
+                .contains("--- a/large.txt\n+++ b/large.txt\ndiff --git a/new.txt b/new.txt\n"),
+            "{}",
+            diff.patch
+        );
+        assert_eq!(
+            files_with_hunks(&diff.patch),
+            ["new.txt", "old.txt", "small.txt", "tiny.txt"]
+        );
+        assert!(
+            diff.patch
+                .contains("Binary files a/image.bin and b/image.bin differ\n")
+        );
+        assert!(diff.patch.contains("-one\n+two\n"), "{}", diff.patch);
+        // As the page reads it (`ui/patch.js`, `parsePatch`).
+        assert_eq!(
+            serde_json::to_value(&diff).unwrap()["tooLarge"],
+            serde_json::json!([{ "file": 1, "added": 400, "removed": 2 }])
+        );
+    }
+
+    /// The total is passed after the large file was read whole: its hunks are dropped then,
+    /// and the files after it are placed right in the patch closed up over them.
+    #[test]
+    fn a_file_read_before_the_total_was_passed_is_held_to_its_bound_too() {
+        let (dir, repo) = repo_with_a_large_change("repo-diff-large-first");
+        let line = format!("{}\n", "y".repeat(99));
+        fs::write(dir.path().join("small.txt"), line.repeat(30)).unwrap();
+        fs::write(dir.path().join("tiny.txt"), line.repeat(30)).unwrap();
+        // The large file (some 40 kB) fits the total alone, not with the two after it
+        // (some 3 kB each), which fit once it is dropped.
+        let limits = DiffLimits {
+            total: 43_000,
+            file: 5_000,
+        };
+        let diff = repo.working_diff_within(limits).unwrap();
+        assert_eq!(
+            diff.too_large,
+            [TooLarge {
+                file: 1,
+                added: 400,
+                removed: 2
+            }]
+        );
+        assert_eq!(
+            files_with_hunks(&diff.patch),
+            ["new.txt", "old.txt", "small.txt", "tiny.txt"]
+        );
+        assert_eq!(diff.patch.matches("\n+yyy").count(), 60);
+        assert!(!diff.patch.contains("xxx"), "{}", diff.patch);
+    }
+
+    #[test]
+    fn a_diff_over_the_total_in_small_files_keeps_those_that_fit_and_lists_the_rest() {
+        let (dir, repo) = repo_with_a_large_change("repo-diff-total");
+        fs::write(dir.path().join("large.txt"), "third\n").unwrap();
+        // No file is over its bound, and the total is passed at the end of `old.txt`: the
+        // files before it keep their hunks, and it and those after it their counts alone.
+        let whole = repo.working_diff().unwrap().patch;
+        let limits = DiffLimits {
+            total: whole.find("diff --git a/small.txt").unwrap() as u64 - 1,
+            file: 5_000,
+        };
+        let diff = repo.working_diff_within(limits).unwrap();
+        assert_eq!(files_with_hunks(&diff.patch), ["large.txt", "new.txt"]);
+        let counts = |file, added, removed| TooLarge {
+            file,
+            added,
+            removed,
+        };
+        assert_eq!(
+            diff.too_large,
+            [counts(3, 0, 1), counts(4, 1, 1), counts(5, 1, 1)]
+        );
+        assert_eq!(diff.patch.matches("diff --git ").count(), 6);
+        assert!(diff.patch.contains("deleted file mode"), "{}", diff.patch);
+    }
+
+    /// A line longer than the reader's piece passes in pieces: its start alone is looked at,
+    /// so text that reads like a header inside it is no header, and it counts once.
+    #[test]
+    fn a_line_longer_than_a_piece_is_one_line() {
+        let long = format!("{}diff --git a/x b/x\n", "z".repeat(DIFF_CHUNK - "+".len()));
+        let output = format!(
+            "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+{long}"
+        );
+        let read = |limits| {
+            let mut filter = DiffFilter::new(limits);
+            filter.read(output.as_bytes()).unwrap();
+            filter.finish()
+        };
+        let whole = read(DiffLimits::PAGE);
+        assert_eq!(whole.patch, output);
+        assert_eq!(whole.too_large, []);
+        let cut = read(DiffLimits {
+            total: 100,
+            file: 100,
+        });
+        assert_eq!(
+            cut.patch,
+            "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n"
+        );
+        assert_eq!(
+            cut.too_large,
+            [TooLarge {
+                file: 0,
+                added: 1,
+                removed: 1
+            }]
         );
     }
 
@@ -2885,7 +3254,7 @@ mod tests {
         }
         repo.commit_all("first").unwrap();
         fs::write(dir.path().join("latin.txt"), b"th\xe9\n").unwrap();
-        let diff = repo.working_diff().unwrap();
+        let diff = repo.working_diff().unwrap().patch;
         assert!(diff.contains("+th\u{fffd}\n"), "{diff}");
 
         // Each changed file has git warn that its line endings will change.
@@ -2897,7 +3266,12 @@ mod tests {
         let root = dir.path().to_owned();
         std::thread::spawn(move || {
             let repo = Repo::open(&root).unwrap();
-            drop(done.send(repo.working_diff().map(|diff| diff.matches("+two").count())));
+            drop(
+                done.send(
+                    repo.working_diff()
+                        .map(|diff| diff.patch.matches("+two").count()),
+                ),
+            );
         });
         let counted = finished
             .recv_timeout(std::time::Duration::from_secs(60))
@@ -2976,41 +3350,6 @@ mod tests {
         fs::remove_file(&lock).unwrap();
         repo.snapshot().unwrap();
         assert_eq!(repo.index_copies(), copies, "not copied again");
-    }
-
-    #[test]
-    fn read_at_reads_the_blob_and_refuses_what_is_not_text_within_the_limit() {
-        let dir = TempDir::new("repo-read-at");
-        git(dir.path(), &["init", "--quiet"]).unwrap();
-        let repo = Repo::open(dir.path()).unwrap();
-        fs::write(dir.path().join("a.txt"), "then\n").unwrap();
-        fs::write(dir.path().join("binary"), [0xff, 0xfe]).unwrap();
-        let too_large = usize::try_from(MAX_READ + 1).expect("20 MB fits in usize");
-        fs::write(dir.path().join("large"), vec![b'x'; too_large]).unwrap();
-        // Exactly the limit is read whole.
-        fs::write(dir.path().join("full"), vec![b'x'; too_large - 1]).unwrap();
-        let tree = repo.snapshot().unwrap();
-        fs::write(dir.path().join("a.txt"), "now\n").unwrap();
-
-        assert_eq!(repo.read_at(&tree, "a.txt").unwrap(), "then\n");
-        let binary = repo.read_at(&tree, "binary").unwrap_err();
-        let not_text = matches!(
-            &binary,
-            Error::Read { source, .. } if source.kind() == io::ErrorKind::InvalidData
-        );
-        assert!(not_text, "{binary:?}");
-        let large = repo.read_at(&tree, "large").unwrap_err();
-        assert!(matches!(large, Error::FileTooLarge { .. }), "{large:?}");
-        assert_eq!(repo.read_at(&tree, "full").unwrap().len() as u64, MAX_READ);
-        let missing = repo.read_at(&tree, "gone.txt").unwrap_err();
-        assert!(matches!(missing, Error::Git { .. }), "{missing:?}");
-        let outside = repo.read_at(&tree, "../a.txt").unwrap_err();
-        assert!(
-            matches!(outside, Error::OutsideRepository { .. }),
-            "{outside:?}"
-        );
-        let named = repo.read_at("HEAD", "a.txt").unwrap_err();
-        assert!(matches!(named, Error::BadRequest(_)), "{named:?}");
     }
 
     #[test]

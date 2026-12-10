@@ -11,8 +11,8 @@
 //! order the reply lists them, which is a flow's step order. Whatever cannot be kept is counted
 //! on its diagram ([`Dropped`]), never left out silently: a node with no key or a key used
 //! twice, one past [`MAX_NODES`], an edge to or from no node or from a node to itself, a group
-//! that names no node or loops (the node is kept, with no group), and text past its limit (cut,
-//! ending in "…").
+//! that names no node or loops (the node is kept, with no group), a node's citation past
+//! [`MAX_ANCHORS`], and text past its limit (cut, ending in "…").
 //!
 //! What replaces what: Analyze replaces the top-level diagrams of the kinds it drew; a deeper
 //! analysis the diagram under the same node, or, of a path no node covers, the top-level one an
@@ -55,8 +55,10 @@ const MAX_NODES: usize = 200;
 /// out every edge, and an update joins each to the diagram's own, one by one.
 const MAX_EDGES: usize = 4 * MAX_NODES;
 
-/// The most citations a node or edge has checked; any past them are kept unverified, unread.
-/// Arbitrary: a node's dialog lists them, and each one checked may read a file.
+/// The most citations a node keeps; any past them are dropped unread, and counted
+/// ([`Dropped::anchors`]). Arbitrary: a node's dialog lists them, and each one checked may read
+/// a file. Kept unverified, each would store more than the reply spent on it: a reply of empty
+/// citations grew the file to fifty times its own size.
 const MAX_ANCHORS: usize = 20;
 
 /// The most diagrams one reply gives that are kept. Arbitrary: an analysis draws one
@@ -224,7 +226,8 @@ struct CheckedDiagram {
     nodes: Vec<CheckedNode>,
     edges: Vec<CheckedEdge>,
     deleted: Vec<String>,
-    /// What was cut so far: nodes past [`MAX_NODES`], text past its limit.
+    /// What was cut so far: nodes past [`MAX_NODES`], citations past [`MAX_ANCHORS`], text
+    /// past its limit.
     dropped: Dropped,
 }
 
@@ -332,33 +335,25 @@ fn checked_diagram(raw: RawDiagram, files: &mut CitedFiles<'_>, reply_cut: bool)
         .nodes
         .into_iter()
         .take(MAX_NODES)
-        .map(|node| CheckedNode {
-            key: node.key.filter(|key| !key.is_empty()),
-            id: node.id.filter(|id| !id.is_empty()),
-            group: node.group,
-            body: NodeBody {
-                kind: node_kind(node.kind.as_deref()),
-                label: shorten(node.label.unwrap_or_default(), MAX_LABEL, &mut dropped),
-                summary: shorten(node.summary.unwrap_or_default(), MAX_SUMMARY, &mut dropped),
-                detail: shorten(node.detail.unwrap_or_default(), MAX_DETAIL, &mut dropped),
-                anchors: node
-                    .anchors
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, cite)| {
-                        if index < MAX_ANCHORS {
-                            checked_cite(cite, files)
-                        } else {
-                            CodeRef::unverified(
-                                cite.path,
-                                Some(format!(
-                                    "not checked: a node's first {MAX_ANCHORS} citations are"
-                                )),
-                            )
-                        }
-                    })
-                    .collect(),
-            },
+        .map(|node| {
+            dropped.anchors += node.anchors.len().saturating_sub(MAX_ANCHORS);
+            CheckedNode {
+                key: node.key.filter(|key| !key.is_empty()),
+                id: node.id.filter(|id| !id.is_empty()),
+                group: node.group,
+                body: NodeBody {
+                    kind: node_kind(node.kind.as_deref()),
+                    label: shorten(node.label.unwrap_or_default(), MAX_LABEL, &mut dropped),
+                    summary: shorten(node.summary.unwrap_or_default(), MAX_SUMMARY, &mut dropped),
+                    detail: shorten(node.detail.unwrap_or_default(), MAX_DETAIL, &mut dropped),
+                    anchors: node
+                        .anchors
+                        .into_iter()
+                        .take(MAX_ANCHORS)
+                        .map(|cite| checked_cite(cite, files))
+                        .collect(),
+                },
+            }
         })
         .collect();
     dropped.edges += raw.edges.len().saturating_sub(MAX_EDGES);
@@ -903,7 +898,7 @@ fn join(
     edges: Vec<CheckedEdge>,
     dropped: &mut Dropped,
 ) -> bool {
-    let mut node_index: HashMap<NodeId, usize> = diagram
+    let node_index: HashMap<NodeId, usize> = diagram
         .nodes
         .iter()
         .enumerate()
@@ -935,32 +930,35 @@ fn join(
     for edge in edges {
         let from = resolve(&edge.from, &node_index);
         let to = resolve(&edge.to, &node_index);
-        match (from, to) {
-            // An edge the diagram has already (the same ends and label) is not drawn twice:
-            // an update can give back the edges out of a node whose replacement it dropped.
-            (Some(from), Some(to))
-                if from != to && !seen_edges.contains(&(from, to, edge.label.clone())) =>
-            {
-                // As a first reply's edges are (`MAX_EDGES`): updates do not grow a diagram
-                // past it, each reply adding its own.
-                if diagram.edges.len() >= MAX_EDGES {
-                    dropped.edges += 1;
-                    continue;
-                }
-                seen_edges.insert((from, to, edge.label.clone()));
-                diagram.edges.push(Edge {
-                    from,
-                    to,
-                    label: edge.label,
-                    anchor: edge.anchor,
-                });
-                added = true;
-            }
-            (Some(from), Some(to)) if from != to => {}
-            _ => dropped.edges += 1,
+        let (Some(from), Some(to)) = (from, to) else {
+            dropped.edges += 1;
+            continue;
+        };
+        if from == to {
+            dropped.edges += 1;
+            continue;
         }
+        // An edge the diagram has already (the same ends and label) is not drawn twice: an
+        // update can give back the edges out of a node whose replacement it dropped.
+        let key = (from, to, edge.label);
+        if seen_edges.contains(&key) {
+            continue;
+        }
+        // As a first reply's edges are (`MAX_EDGES`): updates do not grow a diagram past it,
+        // each reply adding its own.
+        if diagram.edges.len() >= MAX_EDGES {
+            dropped.edges += 1;
+            continue;
+        }
+        diagram.edges.push(Edge {
+            from,
+            to,
+            label: key.2.clone(),
+            anchor: edge.anchor,
+        });
+        seen_edges.insert(key);
+        added = true;
     }
-    node_index.clear();
     added
 }
 

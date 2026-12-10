@@ -31,11 +31,11 @@ use crate::repo::Repo;
 use crate::run::Notify;
 
 const HUB_VERSION: u32 = 1;
-/// 2: each pull request's settled checks, and lists of up to 100. 3: lists of up to 101 (one
-/// past [`github::LIST_LIMIT`], to tell a whole list from a cut one), and checks that settle
-/// before they fail. A cache from before is let go, so the first sync after it, as any first
-/// sync, makes no events: diffed against the old one, the items past its end would open anew,
-/// and checks settled under the old rules would fail or recover anew.
+/// The version of a repository's cache, and the only one read: lists of up to 101 (one past
+/// [`github::LIST_LIMIT`], to tell a whole list from a cut one), and checks that settle before
+/// they fail. A cache of another version is let go, so the first sync after it, as any first
+/// sync, makes no events: diffed against one of another shape, items would open anew, and
+/// checks would fail or recover anew.
 const CACHE_VERSION: u32 = 3;
 
 /// Priority tier assigned to a Hub item.
@@ -413,6 +413,23 @@ impl RepoSyncState {
         self.next_retry_at > now && self.next_retry_at - now <= MAX_BACKOFF_SECS
     }
 
+    /// A sync landed at `ts`: synced then, with no error and no backoff.
+    fn landed(&mut self, ts: u64) {
+        self.last_synced = Some(ts);
+        self.error = None;
+        self.consecutive_errors = 0;
+        self.next_retry_at = 0;
+    }
+
+    /// A sync failed with `error`: shown, and the next try waits 2, 4, 8, then 15 minutes.
+    fn failed(&mut self, error: String) {
+        self.error = Some(error);
+        self.consecutive_errors = self.consecutive_errors.saturating_add(1);
+        let shift = self.consecutive_errors.saturating_sub(1).min(3);
+        let backoff_secs = (120u64 << shift).min(MAX_BACKOFF_SECS);
+        self.next_retry_at = now_secs().saturating_add(backoff_secs);
+    }
+
     /// Whether the events `ETag` may stand in for a full fetch: a full fetch landed within
     /// [`FULL_REFRESH_SECS`], and no pull request waits on something the events feed does not
     /// report (checks still running, mergeability GitHub has not computed yet). A draft marked
@@ -478,8 +495,8 @@ fn awaits_only_approval(item: &HubItem) -> bool {
 struct Inner {
     repos: Vec<MonitoredRepo>,
     by_path: HashMap<String, RepoSyncState>,
-    /// Cached opened [`Repo`] handles keyed by monitored path so repeated `/api/hub` and
-    /// `/api/inbox` calls do not re-spawn `git rev-parse` and `git remote get-url origin`.
+    /// Cached opened [`Repo`] handles keyed by monitored path so repeated `/api/hub` calls
+    /// do not re-spawn `git rev-parse` and `git remote get-url origin`.
     repo_cache: HashMap<String, Arc<Repo>>,
     sync_generation: u64,
     newer_file: bool,
@@ -577,6 +594,12 @@ enum Kept {
 }
 
 impl HubManager {
+    /// Tells the page of every change through `notify` from now on. For the clones made
+    /// after: one made before keeps the notifier it had.
+    pub(crate) fn set_notify(&mut self, notify: Notify) {
+        self.notify = notify;
+    }
+
     /// Creates a new Hub manager backed by `<config dir>/hub.json` when `file` is `Some`.
     pub(crate) fn new(
         file: Option<PathBuf>,
@@ -903,7 +926,7 @@ impl HubManager {
 
     /// Returns a cached [`Repo`] handle for `path` when the directory still exists, opening and
     /// caching it on first access. Avoids spawning `git rev-parse` and `git remote get-url` on
-    /// every `/api/hub` or `/api/inbox` request.
+    /// every `/api/hub` request.
     pub(crate) fn cached_repo(&self, path: &str) -> Option<Arc<Repo>> {
         let folder = Path::new(path);
         if !folder.is_dir() {
@@ -940,19 +963,6 @@ impl HubManager {
             Some(repo) => Ok(repo),
             None => Ok(Arc::new(Repo::open(Path::new(path))?)),
         }
-    }
-
-    /// Returns cached [`Repo`] handles for all existing monitored repositories without cloning or
-    /// sorting Hub items.
-    pub(crate) fn monitored_repos(&self) -> Vec<Arc<Repo>> {
-        let paths: Vec<String> = {
-            let inner = lock(&self.inner);
-            inner.repos.iter().map(|r| r.path.clone()).collect()
-        };
-        paths
-            .iter()
-            .filter_map(|path| self.cached_repo(path))
-            .collect()
     }
 
     /// Adds a local git repository path to the monitored list (idempotent; marks it selected).
@@ -1141,7 +1151,6 @@ impl HubManager {
                     // the queue through each sync, and the workers would run one at a time.
                     let next = || lock(&worker_queue).pop_front();
                     while let Some((path, generation)) = next() {
-                        let _slot = manager.sync_slots.take();
                         manager.run_sync(&path, generation, use_memory, force);
                     }
                 });
@@ -1592,7 +1601,36 @@ impl HubManager {
         }
     }
 
+    /// Syncs `path` under one of the sync slots, then tells the pages and hands the events it
+    /// raised to the listener. The slot is given back first: the listener may launch Autopilot's
+    /// pipelines, waiting for `gh` and for the launches before it, and is no sync to count.
     fn run_sync(&self, path: &str, generation: u64, use_memory: bool, force: bool) {
+        let synced = {
+            let _slot = self.sync_slots.take();
+            self.sync_once(path, generation, use_memory, force)
+        };
+        let Some((emitted_events, items)) = synced else {
+            return;
+        };
+        // Before the listener, which may take long: the page shows the sync's end at once.
+        (self.notify)();
+        if !emitted_events.is_empty()
+            && let Some(listener) = lock(&self.on_events).clone()
+        {
+            listener(&emitted_events, &items);
+        }
+    }
+
+    /// Fetches `path`'s items and stores them as its snapshot, cached on disk, with the events
+    /// the change raised. Returns those events and the items they are of; `None` when the sync
+    /// is no longer the repository's (it was removed meanwhile), and nothing was stored.
+    fn sync_once(
+        &self,
+        path: &str,
+        generation: u64,
+        use_memory: bool,
+        force: bool,
+    ) -> Option<(Vec<HubEvent>, Vec<HubItem>)> {
         let result = self.fetch_repo_items(path, use_memory, force);
         // Before the events are saved: a repository the other window removed meanwhile has its
         // events dropped first, not written back.
@@ -1606,21 +1644,22 @@ impl HubManager {
                 .iter()
                 .find(|r| r.path == path)
                 .is_none_or(|r| r.selected);
-            let Some(state) = inner.by_path.get_mut(path) else {
-                return;
-            };
+            let state = inner.by_path.get_mut(path)?;
             if state.generation != generation {
-                return;
+                return None;
             }
             state.syncing = false;
             match result {
                 Ok(SyncFetch::Unchanged) => {
                     // Issues created during this sync are in `items` already, and nothing
                     // replaces `items` here: they stay pending until a full fetch lists them.
-                    state.last_synced = Some(now_secs());
-                    state.error = None;
-                    state.consecutive_errors = 0;
-                    state.next_retry_at = 0;
+                    state.landed(now_secs());
+                    // Selected, and GitHub says nothing changed since the snapshot: it is
+                    // watched again from here. Left unwatched, the next full fetch would
+                    // raise no events for what changed after this sync, while selected.
+                    if selected {
+                        state.unwatched = false;
+                    }
                     (None, Vec::new(), Vec::new(), None)
                 }
                 Ok(SyncFetch::Updated { mut items, etag }) => {
@@ -1635,11 +1674,8 @@ impl HubManager {
                     let watched = !std::mem::replace(&mut state.unwatched, !selected) && selected;
                     let had_synced = state.has_synced_once && watched;
                     state.has_synced_once = true;
-                    state.last_synced = Some(ts);
+                    state.landed(ts);
                     state.last_full_fetch = Some(ts);
-                    state.error = None;
-                    state.consecutive_errors = 0;
-                    state.next_retry_at = 0;
                     if etag.is_some() {
                         state.events_etag.clone_from(&etag);
                     }
@@ -1661,11 +1697,7 @@ impl HubManager {
                     (Some((ts, saved_etag)), emitted, items, events_snapshot)
                 }
                 Err(error) => {
-                    state.error = Some(error);
-                    state.consecutive_errors = state.consecutive_errors.saturating_add(1);
-                    let shift = state.consecutive_errors.saturating_sub(1).min(3);
-                    let backoff_secs = (120u64 << shift).min(MAX_BACKOFF_SECS);
-                    state.next_retry_at = now_secs().saturating_add(backoff_secs);
+                    state.failed(error);
                     (None, Vec::new(), Vec::new(), None)
                 }
             }
@@ -1681,12 +1713,7 @@ impl HubManager {
             save_repo_cache(&repo, ts, &items_snapshot, etag);
         }
         drop(writing);
-        if !emitted_events.is_empty()
-            && let Some(listener) = lock(&self.on_events).clone()
-        {
-            listener(&emitted_events, &items_snapshot);
-        }
-        (self.notify)();
+        Some((emitted_events, items_snapshot))
     }
 
     fn fetch_repo_items(
@@ -2189,13 +2216,24 @@ fn load_repo_cache(repo: &Repo) -> Option<RepoCacheFile> {
 /// Writes the repository's Hub cache, unless a newer Postil wrote it: that one's snapshot,
 /// and the events its next sync would raise, are its own (as `hub.json`'s are).
 fn save_repo_cache(repo: &Repo, synced_at: u64, items: &[HubItem], events_etag: Option<String>) {
+    /// [`RepoCacheFile`] as it is written, borrowing the items rather than copying every one
+    /// (their bodies and checks) for each write.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Borrowed<'a> {
+        version: u32,
+        synced_at: u64,
+        items: &'a [HubItem],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        events_etag: Option<String>,
+    }
     if crate::files::is_newer_version(&cache_path(repo), CACHE_VERSION) {
         return;
     }
-    let file = RepoCacheFile {
+    let file = Borrowed {
         version: CACHE_VERSION,
         synced_at,
-        items: items.to_vec(),
+        items,
         events_etag,
     };
     drop(save_json_relaxed(&cache_path(repo), &file));
@@ -3571,6 +3609,44 @@ exit "$(cat "$dir/$key.code" 2>/dev/null || echo 0)"
             .unwrap();
         assert_eq!(events.len(), 1, "{events:?}");
         assert_eq!(events[0].number, 4);
+    }
+
+    /// Unselected and selected again, a repository whose next sync finds GitHub unchanged (a
+    /// 304) is watched from then on: what changes after that sync is news.
+    #[test]
+    fn a_repository_selected_again_is_watched_once_a_sync_finds_nothing_changed() {
+        let fake = Fake::new("hub-reselected-304");
+        fake.answer("api", "HTTP/2.0 200 OK\nEtag: W/\"1\"\n\n[]", "", 0);
+        fake.answer("issues", &issues(&[1]), "", 0);
+        fake.answer("prs", "[]", "", 0);
+        fake.hub.add_repo(Path::new(&fake.repo), false).unwrap();
+        synced(&fake);
+        // A full fetch that leaves an etag to ask with.
+        assert_eq!(fake.sync(true).events_etag.as_deref(), Some("W/\"1\""));
+        fake.hub.set_selected(&fake.repo, false);
+        fake.hub.set_selected(&fake.repo, true);
+
+        fake.answer("api", "HTTP/2.0 304 Not Modified\n\n", "gh: HTTP 304\n", 1);
+        let lists = || {
+            fake.calls()
+                .iter()
+                .filter(|call| call.starts_with("issue list"))
+                .count()
+        };
+        let before = lists();
+        fake.sync(false);
+        assert_eq!(lists(), before, "the 304 skipped the lists");
+        assert!(fake.events.try_recv().is_err());
+
+        fake.answer("api", "HTTP/2.0 200 OK\nEtag: W/\"2\"\n\n[]", "", 0);
+        fake.answer("issues", &issues(&[1, 2]), "", 0);
+        fake.sync(false);
+        let events = fake
+            .events
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].number, 2);
     }
 
     /// Selecting a repository that is selected already, alone or with every other, leaves it

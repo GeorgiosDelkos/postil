@@ -696,7 +696,13 @@ impl<'a> Indexer<'a> {
                 if closed() {
                     return None;
                 }
-                let syms = self.symbols(file_path, *stamp, *grammar);
+                let syms = parse_symbols(
+                    &mut self.context,
+                    &mut self.read_buf,
+                    file_path,
+                    *stamp,
+                    *grammar,
+                );
                 out.push((path.clone(), *stamp, syms));
             }
             return Some(out);
@@ -748,20 +754,11 @@ impl<'a> Indexer<'a> {
         }
         Some(batches.into_iter().flatten().collect())
     }
-
-    /// The definitions in the file at `full`; none for one over [`MAX_HIGHLIGHTED`] bytes or
-    /// not UTF-8. `None` when it cannot be read.
-    fn symbols(
-        &mut self,
-        full: &std::path::Path,
-        stamp: Stamp,
-        grammar: TagsGrammar,
-    ) -> Option<Vec<FileSymbol>> {
-        parse_symbols(&mut self.context, &mut self.read_buf, full, stamp, grammar)
-    }
 }
 
-/// Parses definitions in `full` using the caller's reusable `context` and `read_buf`.
+/// The definitions in the file at `full`, parsed with the caller's reusable `context` and
+/// `read_buf`; none for one over [`MAX_HIGHLIGHTED`] bytes or not UTF-8. `None` when it cannot
+/// be read.
 fn parse_symbols(
     context: &mut TagsContext,
     read_buf: &mut Vec<u8>,

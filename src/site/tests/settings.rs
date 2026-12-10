@@ -261,7 +261,7 @@ fn a_settings_file_that_cannot_be_used_is_kept_until_it_is_reset() {
     fs::create_dir_all(repo.config()).unwrap();
     let unusable = [
         (
-            "{ \"version\": 1, \"settings\": { \"theme\": ",
+            "{ \"version\": 6, \"settings\": { \"theme\": ",
             "is not valid settings JSON",
         ),
         (
@@ -269,7 +269,7 @@ fn a_settings_file_that_cannot_be_used_is_kept_until_it_is_reset() {
             "written by a newer Postil (format version 7)",
         ),
         (
-            "{\"version\": 1, \"settings\": {\"agent\": 7}}",
+            "{\"version\": 6, \"settings\": {\"agent\": 7}}",
             "is not valid settings JSON: invalid type: integer `7`, expected struct AgentSlot",
         ),
         (
@@ -277,7 +277,11 @@ fn a_settings_file_that_cannot_be_used_is_kept_until_it_is_reset() {
             "unknown format version 0",
         ),
         (
-            "{\"version\": 1, \"settings\": {\"tabWidth\": 5}}",
+            "{\"version\": 5, \"settings\": {}}",
+            "unknown format version 5",
+        ),
+        (
+            "{\"version\": 6, \"settings\": {\"tabWidth\": 5}}",
             "breaks a rule: the tab width must be 2, 4 or 8, not 5",
         ),
     ];
@@ -361,7 +365,7 @@ fn a_save_from_before_another_change_is_refused_and_the_other_change_kept() {
     // A window reads the settings; then a hand edit (or another window) changes them.
     let site = repo.empty_site();
     let stale = get_json(&site, SETTINGS)["revision"].clone();
-    let edited = "{\"version\": 1, \"settings\": {\"theme\": \"light\"}}";
+    let edited = "{\"version\": 6, \"settings\": {\"theme\": \"light\"}}";
     fs::write(&file, edited).unwrap();
 
     let body = format!(
@@ -394,7 +398,7 @@ fn a_settings_file_written_by_hand_may_name_only_what_it_changes() {
     fs::create_dir_all(repo.config()).unwrap();
     fs::write(
         repo.config().join("settings.json"),
-        "{\"version\": 1, \"settings\": {\"theme\": \"light\"}}",
+        "{\"version\": 6, \"settings\": {\"theme\": \"light\"}}",
     )
     .unwrap();
     let view = get_json(&repo.empty_site(), SETTINGS);
@@ -512,103 +516,6 @@ fn agents_are_found_on_the_search_path_and_custom_ones_by_their_command() {
         custom_settings(),
         "nor reset"
     );
-}
-
-#[test]
-fn a_version_1_file_is_read_as_slots_without_models_and_saved_as_the_current_version() {
-    let repo = TempRepo::new("settings-v1");
-    let file = repo.config().join("settings.json");
-    fs::create_dir_all(repo.config()).unwrap();
-    let v1 = serde_json::json!({
-        "version": 1,
-        "settings": {
-            "customAgents": [{ "name": "Local", "command": "local-agent --acp" }],
-            "enabledAgents": ["Grok", "Local"],
-            "agent": "Local",
-            "reviewers": ["Grok", "Local"],
-        },
-    });
-    fs::write(&file, v1.to_string()).unwrap();
-    let site = repo.empty_site();
-
-    let view = get_json(&site, SETTINGS);
-    assert_eq!(view["problem"], serde_json::Value::Null, "{view}");
-    assert_eq!(
-        view["settings"]["agent"],
-        serde_json::json!({ "name": "Local", "model": null })
-    );
-    assert_eq!(
-        view["settings"]["reviewers"],
-        serde_json::json!([
-            { "name": "Grok", "model": null },
-            { "name": "Local", "model": null },
-        ])
-    );
-    assert_eq!(
-        fs::read_to_string(&file).unwrap(),
-        v1.to_string(),
-        "reading writes nothing"
-    );
-
-    let mut changed = view["settings"].clone();
-    changed["reviewers"][0]["model"] = "grok-4.7".into();
-    let (status, reply) = save(&site, &changed.to_string());
-    assert_eq!(status, StatusCode::OK, "{reply}");
-    let stored: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(stored["version"], 6);
-    assert_eq!(stored["settings"]["analyzer"], serde_json::Value::Null);
-    assert_eq!(stored["settings"]["agent"], view["settings"]["agent"]);
-    assert_eq!(stored["settings"]["reviewers"][0]["model"], "grok-4.7");
-}
-
-#[test]
-fn a_version_2_settings_file_still_reads() {
-    let repo = TempRepo::new("settings-v2");
-    let file = repo.config().join("settings.json");
-    fs::create_dir_all(repo.config()).unwrap();
-    let v2 = serde_json::json!({
-        "version": 2,
-        "settings": {
-            "enabledAgents": ["Grok"],
-            "agent": { "name": "Grok", "model": "grok-4.7" },
-            "reviewers": [],
-        },
-    });
-    fs::write(&file, v2.to_string()).unwrap();
-    let site = repo.empty_site();
-
-    let view = get_json(&site, SETTINGS);
-    assert_eq!(view["problem"], serde_json::Value::Null, "{view}");
-    assert_eq!(view["settings"]["analyzer"], serde_json::Value::Null);
-    assert_eq!(view["settings"]["agent"]["model"], "grok-4.7");
-    let analyzer = crate::settings::load(&file).settings.analyzer().unwrap();
-    assert_eq!(
-        (analyzer.name.as_str(), analyzer.model.as_deref()),
-        ("Grok", Some("grok-4.7")),
-        "with no analyzer, analyses go to the agent notes are sent to, on its model"
-    );
-}
-
-#[test]
-fn a_version_3_settings_file_still_reads_with_team_memory_off() {
-    let repo = TempRepo::new("settings-v3");
-    let file = repo.config().join("settings.json");
-    fs::create_dir_all(repo.config()).unwrap();
-    let v3 = serde_json::json!({
-        "version": 3,
-        "settings": {
-            "enabledAgents": ["Grok"],
-            "agent": { "name": "Grok", "model": null },
-            "analyzer": { "name": "Grok", "model": "grok-4.7-fast" },
-        },
-    });
-    fs::write(&file, v3.to_string()).unwrap();
-
-    let view = get_json(&repo.empty_site(), SETTINGS);
-    assert_eq!(view["problem"], serde_json::Value::Null, "{view}");
-    assert_eq!(view["settings"]["analyzer"]["model"], "grok-4.7-fast");
-    assert_eq!(view["settings"]["agentMemory"], false);
 }
 
 #[test]
@@ -945,7 +852,7 @@ fn a_linked_settings_file_keeps_its_link_and_its_mode() {
     let repo = TempRepo::new("settings-linked");
     let real = repo.root.join(".git/dotfiles/settings.json");
     fs::create_dir_all(real.parent().unwrap()).unwrap();
-    fs::write(&real, "{\"version\": 1, \"settings\": {}}\n").unwrap();
+    fs::write(&real, "{\"version\": 6, \"settings\": {}}\n").unwrap();
     fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
     // Relative, as `ln -s` in a dotfiles setup often makes it: resolved from the link's
     // directory, not from the process's.
@@ -1046,7 +953,7 @@ fn a_hand_edited_layout_with_a_width_out_of_range_reads_as_the_defaults() {
     fs::create_dir_all(repo.config()).unwrap();
     fs::write(
         repo.config().join("layout.json"),
-        r#"{"version": 1, "sidebar": 10, "tray": 460}"#,
+        r#"{"version": 2, "sidebar": 10, "tray": 460, "map": 400}"#,
     )
     .unwrap();
 

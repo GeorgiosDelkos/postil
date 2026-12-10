@@ -597,62 +597,6 @@ fn an_evicted_ask_s_follow_up_after_a_restart_makes_a_read_only_worktree_again()
 }
 
 #[test]
-fn a_version_4_review_reads_every_note_as_a_change() {
-    let repo = TempRepo::new("ask-review-4");
-    repo.write("a.txt", "a\n");
-    let site = repo.site();
-    let file = site.repo().unwrap().review_file();
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
-    fs::write(
-        &file,
-        r#"{"version": 4, "notes": [{"id": "N1", "path": "a.txt", "target": "file",
-            "body": "b", "anchor": "found", "state": {"kind": "open"}}]}"#,
-    )
-    .unwrap();
-
-    assert_eq!(get_json(&site, NOTES)["notes"][0]["intent"], "change");
-}
-
-#[test]
-fn a_version_3_record_reads_every_thread_as_work() {
-    let repo = TempRepo::new("ask-threads-3");
-    let site = repo.site();
-    let file = repo.root.join(".git/postil/threads.json");
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
-    let record = serde_json::json!({
-        "version": 3,
-        "threads": [{
-            "id": "R1", "path": "/nowhere/r1", "branch": "postil/r1", "fork": "f0",
-            "base": "trunk", "tip": "f0", "lastRun": 1, "state": "discarded",
-        }],
-    });
-    fs::write(&file, record.to_string()).unwrap();
-
-    let read = get_json(&site, "postil://localhost/api/thread?id=R1");
-    assert_eq!(read["mode"], "work", "{read}");
-}
-
-#[test]
-fn a_version_6_log_reads_as_a_run_that_may_change_files() {
-    let repo = TempRepo::new("ask-log-6");
-    let runs = repo.root.join(".git/postil/runs");
-    fs::create_dir_all(&runs).unwrap();
-    let header = concat!(
-        r#"{"version":6,"id":"R1","agent":"Fake","notes":["N1"],"prompt":"p","#,
-        r#""startedAt":1}"#
-    );
-    fs::write(
-        runs.join("R1.jsonl"),
-        format!("{header}\n{{\"kind\":\"ended\",\"reason\":\"end_turn\"}}\n"),
-    )
-    .unwrap();
-
-    let run = get_json(&repo.site(), RUN);
-    assert_eq!(run["readOnly"], false, "{run}");
-    assert_eq!(run["problem"], serde_json::Value::Null, "{run}");
-}
-
-#[test]
 fn the_uncommitted_changes_say_whether_the_asked_file_is_among_them() {
     let repo = TempRepo::new("ask-uncommitted");
     repo.write("a.txt", "a\n");

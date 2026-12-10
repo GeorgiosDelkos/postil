@@ -16,10 +16,9 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::files::{Stored, is_newer_version, save_json_relaxed};
+use crate::files::{Stored, is_newer_version, load_versioned, save_json_relaxed};
 
-/// The format version this build reads and writes. Version 2 added the map's width; a version 1
-/// file still reads, with the map at its default width.
+/// The format version this build reads and writes.
 const VERSION: u32 = 2;
 
 /// The file list's width in CSS px. Usage and Settings live on the 48 px activity bar beside
@@ -37,9 +36,8 @@ pub(crate) const TRAY: RangeInclusive<u32> = 280..=720;
 /// window. Kept in step with `MAP_MIN` in `ui/panes.js`.
 pub(crate) const MAP: RangeInclusive<u32> = 320..=960;
 
-/// The map's width before it is resized, and the width a version 1 file, which has none,
-/// reads with: at 1440 px it leaves the code pane about 440 px beside the default file list
-/// and tray. Arbitrary within that.
+/// The map's width before it is resized: at 1440 px it leaves the code pane about 440 px
+/// beside the default file list and tray. Arbitrary within that.
 const DEFAULT_MAP: u32 = 400;
 
 /// The pane widths, each within its range: made only from a [`RawLayout`] that passes the
@@ -110,44 +108,14 @@ struct LayoutFile {
     map: u32,
 }
 
-/// A version 1 file: the widths before the map.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LayoutFileV1 {
-    version: u32,
-    sidebar: u32,
-    tray: u32,
-}
-
-/// One of the versions [`load`] reads in a single pass.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum AnyLayoutFile {
-    V2(LayoutFile),
-    V1(LayoutFileV1),
-}
-
 /// The layout in `file`, or the default when there is none this build can use (module docs).
 pub(crate) fn load(file: &Path) -> Layout {
-    let raw = match crate::files::load_versioned_range::<AnyLayoutFile>(file, 1, VERSION) {
-        Stored::Current(AnyLayoutFile::V2(LayoutFile {
-            version,
-            sidebar,
-            tray,
-            map,
-        })) if version == VERSION => RawLayout { sidebar, tray, map },
-        Stored::Current(AnyLayoutFile::V1(LayoutFileV1 {
-            version: 1,
-            sidebar,
-            tray,
-        })) => RawLayout {
-            sidebar,
-            tray,
-            map: DEFAULT_MAP,
-        },
-        Stored::Current(_) | Stored::Newer | Stored::Nothing => return Layout::default(),
-    };
-    Layout::try_from(raw).unwrap_or_default()
+    match load_versioned::<LayoutFile>(file, VERSION) {
+        Stored::Current(LayoutFile {
+            sidebar, tray, map, ..
+        }) => Layout::try_from(RawLayout { sidebar, tray, map }).unwrap_or_default(),
+        Stored::Newer | Stored::Nothing => Layout::default(),
+    }
 }
 
 /// Saves `layout` to `file`, unless a newer build wrote the file (module docs).
@@ -257,9 +225,7 @@ mod tests {
             r#"{"version": 2, "sidebar": 10, "tray": 320, "map": 400}"#,
             r#"{"version": 2, "sidebar": 248, "tray": 320, "map": 100}"#,
             r#"{"version": 2, "sidebar": 248, "tray": 320}"#,
-            r#"{"version": 1, "sidebar": 10, "tray": 320}"#,
-            r#"{"version": 1, "sidebar": 248, "tray": 320, "map": 500}"#,
-            r#"{"version": 0, "sidebar": 248, "tray": 320}"#,
+            r#"{"version": 1, "sidebar": 300, "tray": 440, "map": 500}"#,
             r#"{"version": 2, "sidebar": 248, "tray": 320, "map": 400, "x": 1}"#,
         ] {
             fs::write(&file, contents).unwrap();
@@ -268,21 +234,6 @@ mod tests {
         let layout = layout(200, 320, 400).unwrap();
         save(&file, &layout).unwrap();
         assert_eq!(load(&file), layout);
-    }
-
-    #[test]
-    fn a_version_1_layout_keeps_its_widths() {
-        let dir = TempDir::new("layout-v1");
-        let file = dir.path().join("layout.json");
-        fs::write(&file, r#"{"version": 1, "sidebar": 300, "tray": 440}"#).unwrap();
-
-        let read = load(&file);
-
-        assert_eq!(read, layout(300, 440, 400).unwrap());
-        save(&file, &read).unwrap();
-        let expected =
-            "{\n  \"version\": 2,\n  \"sidebar\": 300,\n  \"tray\": 440,\n  \"map\": 400\n}\n";
-        assert_eq!(fs::read_to_string(&file).unwrap(), expected);
     }
 
     #[test]

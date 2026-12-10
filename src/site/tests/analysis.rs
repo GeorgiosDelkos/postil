@@ -7,7 +7,7 @@ const ANALYSIS: &str = "postil://localhost/api/analysis";
 
 /// An analysis written by hand, as an agent or a script may write one: a node with a line, a
 /// file and an unverified reference, a node on a folder, and an edge on lines of another file.
-const BY_HAND: &str = r#"{"version": 1, "diagrams": [{
+const BY_HAND: &str = r#"{"version": 6, "lastDiagram": 0, "diagrams": [{
     "id": "D1", "kind": "architecture", "title": "Top", "run": "R1",
     "nodes": [
         {"id": "D1.1", "kind": "component", "label": "A", "summary": "s", "detail": "d",
@@ -149,7 +149,7 @@ fn a_reference_stored_as_outdated_reads_found_while_its_code_is_there() {
 /// has `anchor` and whose diagram has `edges`.
 fn with(anchor: &str, edges: &str) -> String {
     format!(
-        r#"{{"version": 1, "diagrams": [{{"id": "D1", "kind": "flow", "title": "t", "run": "R1",
+        r#"{{"version": 6, "lastDiagram": 0, "diagrams": [{{"id": "D1", "kind": "flow", "title": "t", "run": "R1",
         "nodes": [
           {{"id": "D1.1", "kind": "component", "label": "l", "summary": "s", "detail": "d",
             "anchors": [{anchor}]}},
@@ -166,7 +166,7 @@ const EMPTY: &str =
 /// A whole diagram whose nodes are `nodes`, in an analysis of version 1.
 fn nodes(nodes: &str) -> String {
     format!(
-        r#"{{"version": 1, "diagrams": [{{"id": "D1", "kind": "data", "title": "t", "run": "R1",
+        r#"{{"version": 6, "lastDiagram": 0, "diagrams": [{{"id": "D1", "kind": "user_flow", "title": "t", "run": "R1",
         "nodes": [{nodes}], "edges": []}}]}}"#
     )
 }
@@ -187,19 +187,19 @@ fn broken_shapes() -> Vec<(String, &'static str)> {
         ("{ not json".to_owned(), "cannot parse"),
         (r#"{"diagrams": []}"#.to_owned(), "missing field `version`"),
         (
-            r#"{"version": 0, "diagrams": []}"#.to_owned(),
-            "version 0, but this build of Postil reads versions 1 to 5",
+            r#"{"version": 6, "diagrams": []}"#.to_owned(),
+            "missing field `lastDiagram`",
         ),
         (
-            r#"{"version": 3, "checked": "abc", "diagrams": []}"#.to_owned(),
+            r#"{"version": 6, "lastDiagram": 0, "checked": "abc", "diagrams": []}"#.to_owned(),
             "commit id \"abc\": expected 4 to 64 lowercase hexadecimal digits",
         ),
         (
-            r#"{"version": 3, "checked": "HEAD", "diagrams": []}"#.to_owned(),
+            r#"{"version": 6, "lastDiagram": 0, "checked": "HEAD", "diagrams": []}"#.to_owned(),
             "commit id \"HEAD\"",
         ),
         (
-            r#"{"version": 3, "checked": "ABCDEF1", "diagrams": []}"#.to_owned(),
+            r#"{"version": 6, "lastDiagram": 0, "checked": "ABCDEF1", "diagrams": []}"#.to_owned(),
             "commit id \"ABCDEF1\"",
         ),
         (
@@ -286,7 +286,7 @@ fn broken_graphs() -> Vec<(String, &'static str)> {
         |from: &str, to: &str| format!(r#"{{"from": "{from}", "to": "{to}", "label": "l"}}"#);
     vec![
         (
-            format!(r#"{{"version": 1, "diagrams": [{EMPTY}, {EMPTY}]}}"#),
+            format!(r#"{{"version": 6, "lastDiagram": 0, "diagrams": [{EMPTY}, {EMPTY}]}}"#),
             "diagram id D1 is used twice",
         ),
         (nodes(&node("D2.1", "null")), "node D2.1 is in diagram D1"),
@@ -356,7 +356,10 @@ fn parented(diagrams: &[(&str, Option<&str>)]) -> String {
             )
         })
         .collect();
-    format!(r#"{{"version": 2, "diagrams": [{}]}}"#, diagrams.join(", "))
+    format!(
+        r#"{{"version": 6, "lastDiagram": 0, "diagrams": [{}]}}"#,
+        diagrams.join(", ")
+    )
 }
 
 #[test]
@@ -399,9 +402,10 @@ fn an_unreadable_analysis_is_reported_and_kept() {
     assert!(file.is_dir());
 }
 
+/// A file of another version is no analysis to the page, and the next save writes over it.
 #[test]
-fn a_newer_analysis_is_refused() {
-    let repo = TempRepo::new("analysis-newer");
+fn an_analysis_of_another_version_is_absent() {
+    let repo = TempRepo::new("analysis-other-version");
     let site = repo.site();
     let file = site.repo().unwrap().analysis_file();
     fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -409,19 +413,18 @@ fn a_newer_analysis_is_refused() {
     fs::write(&good, with("", "")).unwrap();
     let analysis = crate::analysis::load(&good).unwrap().unwrap();
     let _lock = crate::analysis::lock(&file).unwrap();
-    // A version 6 would add a field: the version is the reason given, not the field.
-    let newer = r#"{"version": 6, "later": "abc1234", "diagrams": []}"#;
-    fs::write(&file, newer).unwrap();
+    for other in [
+        r#"{"version": 7, "later": "abc1234", "diagrams": []}"#,
+        r#"{"version": 5, "lastDiagram": 0, "diagrams": []}"#,
+    ] {
+        fs::write(&file, other).unwrap();
+        let (status, reply) = get(&site, ANALYSIS);
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(reply, "null", "{other}");
+    }
 
-    let (status, reply) = get(&site, ANALYSIS);
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(
-        reply.contains("version 6, but this build of Postil reads versions 1 to 5"),
-        "{reply}"
-    );
-    let error = crate::analysis::save(&file, &analysis).unwrap_err();
-    assert!(error.to_string().contains("version 6"), "{error}");
-    assert_eq!(fs::read_to_string(&file).unwrap(), newer);
+    crate::analysis::save(&file, &analysis).unwrap();
+    assert!(crate::analysis::load(&file).unwrap().is_some());
 }
 
 const START_OVER: &str = "postil://localhost/api/analysis/start-over";
@@ -432,8 +435,8 @@ fn start_over_moves_an_unreadable_analysis_to_the_trash() {
     let site = repo.site();
     let file = site.repo().unwrap().analysis_file();
     fs::create_dir_all(file.parent().unwrap()).unwrap();
-    let newer = r#"{"version": 6, "later": "abc1234", "diagrams": []}"#;
-    fs::write(&file, newer).unwrap();
+    let broken = "{ not json";
+    fs::write(&file, broken).unwrap();
     assert_eq!(get(&site, ANALYSIS).0, StatusCode::INTERNAL_SERVER_ERROR);
 
     let (status, reply) = post(&site, START_OVER, "");
@@ -448,7 +451,7 @@ fn start_over_moves_an_unreadable_analysis_to_the_trash() {
             .components()
             .any(|part| part.as_os_str() == ".Trashes");
     assert!(in_trash, "{} is in no Trash", trashed.display());
-    assert_eq!(fs::read_to_string(&trashed).unwrap(), newer);
+    assert_eq!(fs::read_to_string(&trashed).unwrap(), broken);
     fs::remove_file(&trashed).unwrap();
     assert!(!file.exists());
     assert_eq!(get_json(&site, ANALYSIS), serde_json::Value::Null);
@@ -649,7 +652,8 @@ fn analyze_stores_checked_diagrams() {
     assert_eq!(
         top["dropped"],
         serde_json::json!({
-            "nodes": 1, "edges": 2, "groups": 1, "shortened": 1, "replyCut": false,
+            "nodes": 1, "edges": 2, "groups": 1, "shortened": 1, "anchors": 0,
+            "replyCut": false,
         })
     );
     let data = diagram(&analysis, "D2");
@@ -970,7 +974,7 @@ fn update_replaces_only_outdated_nodes() {
         top["dropped"],
         serde_json::json!({
             "nodes": 1 + 2, "edges": 2 + 1, "groups": 1 + 1, "shortened": 1 + 1,
-            "replyCut": false,
+            "anchors": 0, "replyCut": false,
         })
     );
     assert_eq!(top["nodes"][0]["anchors"][0]["state"], "found");
@@ -1109,10 +1113,10 @@ fn deeper_on_a_folder_finds_its_parent() {
         )
     };
     let analysis = format!(
-        r#"{{"version": 2, "diagrams": [
+        r#"{{"version": 6, "lastDiagram": 0, "diagrams": [
           {{"id": "D1", "kind": "architecture", "title": "Top", "run": "R90",
             "nodes": [{}, {}, {}], "edges": []}},
-          {{"id": "D2", "kind": "data", "title": "Types", "run": "R90",
+          {{"id": "D2", "kind": "user_flow", "title": "Types", "run": "R90",
             "nodes": [{}], "edges": []}}]}}"#,
         node("D1.1", &folder("src")),
         node("D1.2", &folder("src/sub")),
@@ -1405,7 +1409,7 @@ fn an_analysis_that_stored_nothing_goes_with_the_next_delete_of_a_note() {
 /// An analysis for [`an_analysis_is_placed_at_a_commit`]: a node on lines, a whole file and a
 /// folder; a node citing the folder as a file and as lines, which a commit's listing of the
 /// folder (`git show <commit>:src/sub`, whose third line is `x.rs`) must not stand in for.
-const AT_COMMIT: &str = r#"{"version": 2, "diagrams": [{
+const AT_COMMIT: &str = r#"{"version": 6, "lastDiagram": 0, "diagrams": [{
     "id": "D1", "kind": "architecture", "title": "Top", "run": "R1",
     "nodes": [
         {"id": "D1.1", "kind": "component", "label": "A", "summary": "s", "detail": "d",
@@ -1994,7 +1998,7 @@ fn an_outdated_edge_starts_an_update_of_the_node_it_leaves() {
     let (site, nudges) = run_site(&repo, "analysis");
     // Written by hand at HEAD: the nodes cite whole files, the edge a line of src/a.rs.
     let analysis = format!(
-        r#"{{"version": 3, "checked": "{}", "diagrams": [{{
+        r#"{{"version": 6, "lastDiagram": 0, "checked": "{}", "diagrams": [{{
             "id": "D1", "kind": "architecture", "title": "Top", "run": "R90",
             "nodes": [
                 {{"id": "D1.1", "kind": "component", "label": "A", "summary": "s",
@@ -2047,49 +2051,18 @@ fn an_outdated_edge_starts_an_update_of_the_node_it_leaves() {
 }
 
 #[test]
-fn a_version_2_analysis_is_compared_from_its_run_s_fork_or_else_from_head() {
-    let (repo, site, nudges) = analyzed_site("forced-version-2");
-    // As a build before `checked` left it.
+fn an_analysis_with_no_checked_is_compared_from_head() {
+    let (repo, site, _nudges) = analyzed_site("forced-no-checked");
+    // Written by hand: an Architecture, and no `checked`.
     let file = site.repo().unwrap().analysis_file();
-    let mut old: serde_json::Value = serde_json::from_str(&stored(&repo).unwrap()).unwrap();
-    old["version"] = 2.into();
-    old.as_object_mut().unwrap().remove("checked");
-    // Newer than the Architecture, from runs no thread recorded: a flow, and an Architecture
-    // diagram under a node. Neither is the one compared from.
-    let top = old["diagrams"][0].clone();
-    let parent = top["nodes"][0]["id"].clone();
-    for (id, kind, run, parent) in [
-        ("D90", "flow", "R95", serde_json::Value::Null),
-        ("D91", "architecture", "R96", parent),
-    ] {
-        let copy = top.to_string().replace("\"D1.", &format!("\"{id}."));
-        let mut copy: serde_json::Value = serde_json::from_str(&copy).unwrap();
-        copy["id"] = id.into();
-        copy["kind"] = kind.into();
-        copy["run"] = run.into();
-        copy["parent"] = parent;
-        old["diagrams"].as_array_mut().unwrap().push(copy);
-    }
-    fs::write(&file, old.to_string()).unwrap();
-    repo.write("src/a.rs", "fn a() {\n    two();\n}\n");
-    repo.commit();
-
-    // From the fork of the Architecture's run: the commit broke Page.
-    let id = updated(&check(&site), &head(&repo));
-    analyzed(&site, &nudges, &id);
-    assert_eq!(checked(&repo), head(&repo));
-
-    // Written by hand, with no run in the record: from HEAD, with no run.
-    let by_hand = BY_HAND
-        .replace("\"version\": 1", "\"version\": 2")
-        .replace("\"run\": \"R1\"", "\"run\": \"R90\"");
-    fs::write(&file, &by_hand).unwrap();
+    fs::write(&file, BY_HAND).unwrap();
     repo.write("src/a.rs", "fn a() {\n    three();\n}\n");
     repo.commit();
     assert_eq!(check(&site), serde_json::json!({ "state": "untouched" }));
     assert_eq!(checked(&repo), head(&repo));
-    assert_eq!(run_ids(&site), serde_json::json!([id, "R1"]));
+    assert_eq!(run_ids(&site), serde_json::json!(["R1"]));
 }
+
 #[test]
 fn checked_is_set_by_the_run_that_stores_the_first_architecture() {
     let repo = analyzed_repo("forced-flow-first");

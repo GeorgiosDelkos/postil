@@ -59,16 +59,6 @@ fn keep_unreadable(file: &Path, bytes: &[u8]) {
 
 /// Reads `file` as a `T` when its `version` is `version`, the one this build writes.
 pub(crate) fn load_versioned<T: DeserializeOwned>(file: &Path, version: u32) -> Stored<T> {
-    load_versioned_range(file, version, version)
-}
-
-/// Reads `file` as a `T` when its `version` is in `min_version..=max_version`, returning
-/// [`Stored::Newer`] above `max_version` and reading the file once.
-pub(crate) fn load_versioned_range<T: DeserializeOwned>(
-    file: &Path,
-    min_version: u32,
-    max_version: u32,
-) -> Stored<T> {
     let Ok(bytes) = fs::read(file) else {
         return Stored::Nothing;
     };
@@ -83,15 +73,13 @@ pub(crate) fn load_versioned_range<T: DeserializeOwned>(
             Stored::Nothing
         }
     };
-    if let Some(stored) = peek_leading_version(&bytes)
-        && (min_version..=max_version).contains(&stored)
-    {
+    if peek_leading_version(&bytes) == Some(version) {
         return parse(&bytes);
     }
     match version_of(&bytes) {
-        Ok(stored) if stored > max_version => Stored::Newer,
-        Ok(stored) if stored >= min_version => parse(&bytes),
-        // An older version is replaced as intended: what it held is migrated or let go.
+        Ok(stored) if stored > version => Stored::Newer,
+        Ok(stored) if stored == version => parse(&bytes),
+        // An older version reads as absent and is replaced: what it held is let go.
         Ok(_) => Stored::Nothing,
         Err(_) => {
             keep_unreadable(file, &bytes);

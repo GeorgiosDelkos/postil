@@ -147,7 +147,6 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
         &[Method::POST],
         "POST {\"path\": \"...\", \"line\": 1}",
     ),
-    ("/api/inbox", &[Method::GET], "GET"),
     (
         "/api/hub/events/read",
         &[Method::POST],

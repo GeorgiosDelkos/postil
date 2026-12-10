@@ -456,7 +456,7 @@ impl Agent {
             prompt,
         };
         self.process
-            .send_prompt(&request(id, "session/prompt", &params))
+            .send_prompt(request(id, "session/prompt", &params))
     }
 
     /// Asks the agent to stop the turn, and answers every open request `cancelled` (a
@@ -480,10 +480,9 @@ impl Agent {
         let params = CancelParams {
             session_id: &self.session,
         };
-        self.process
-            .send(&notification("session/cancel", &params))?;
+        self.process.send(notification("session/cancel", &params))?;
         for open in open.values() {
-            self.process.send(&cancelled(open))?;
+            self.process.send(cancelled(open))?;
         }
         Ok(open.into_keys().collect())
     }
@@ -521,7 +520,7 @@ impl Agent {
             outcome: PermissionOutcome::Selected { option_id },
         };
         self.process
-            .send_reply(&response(&id, Outcome::Result(result)))
+            .send_reply(response(&id, Outcome::Result(result)))
     }
 
     /// Answers the question numbered `number` with `reply`: the form's values, or a skip.
@@ -549,7 +548,7 @@ impl Agent {
                 .id
         };
         self.process
-            .send_reply(&response(&id, Outcome::Result(reply)))
+            .send_reply(response(&id, Outcome::Result(reply)))
     }
 }
 
@@ -830,7 +829,7 @@ impl Process {
         // `exited` takes the stderr lock.
         let registered = self.state().register(sender);
         let id = registered.ok_or_else(|| self.exited())?;
-        self.send_line(&request(id, method, params), Line::Request)?;
+        self.send_line(request(id, method, params), Line::Request)?;
         match receiver.recv_timeout(timeout) {
             Ok(Ok(result)) => read(result.as_deref()).map_err(|error| {
                 Error::AgentProtocol(format!("unreadable reply to {method}: {error}"))
@@ -853,33 +852,28 @@ impl Process {
     }
 
     /// Queues a cancel, or a reply that answers a request `cancelled`, for the writer thread.
-    fn send(&self, line: &str) -> Result<()> {
+    fn send(&self, line: String) -> Result<()> {
         self.send_line(line, Line::Unanswered)
     }
 
     /// Queues a reply to a request the agent waits on for the writer thread.
-    fn send_reply(&self, line: &str) -> Result<()> {
+    fn send_reply(&self, line: String) -> Result<()> {
         self.send_line(line, Line::Reply)
     }
 
     /// Queues a turn's prompt: unlike any other message, it leaves an answer that names no
     /// request attributable to the turn ([`State::last_written`]).
-    fn send_prompt(&self, line: &str) -> Result<()> {
+    fn send_prompt(&self, line: String) -> Result<()> {
         self.send_line(line, Line::Prompt)
     }
 
-    fn send_line(&self, line: &str, kind: Line) -> Result<()> {
+    fn send_line(&self, line: String, kind: Line) -> Result<()> {
         if self.state().gone {
             return Err(self.exited());
         }
-        self.queue(Outgoing {
-            line: line.to_owned(),
-            kind,
-        })
-    }
-
-    fn queue(&self, outgoing: Outgoing) -> Result<()> {
-        self.outbox.send(outgoing).map_err(|_| self.exited())
+        self.outbox
+            .send(Outgoing { line, kind })
+            .map_err(|_| self.exited())
     }
 
     fn exited(&self) -> Error {

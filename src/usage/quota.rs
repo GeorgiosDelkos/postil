@@ -1442,7 +1442,6 @@ fn run_timed_as(
     timeout: Duration,
     keep_stderr: bool,
 ) -> Result<Output, String> {
-    use std::io::Read;
     let program = cmd.get_program().to_string_lossy().into_owned();
     let mut child = cmd
         .process_group(0)
@@ -1478,37 +1477,33 @@ fn run_timed_as(
             });
             drop(stdout_tx.send(result.map(|()| stdout)));
         });
-    let stderr_pipe = child.stderr.take();
     let (stderr_tx, stderr_rx) = mpsc::sync_channel(1);
-    let stderr_reader = match stdout_reader {
-        Ok(stdout_handle) => {
-            // Read beside stdout so neither pipe fills while the other is read; bytes past the
-            // cap are drained and dropped.
-            let stderr_handle = if let Some(mut err) = stderr_pipe {
-                Some(std::thread::spawn(move || {
-                    let mut kept = Vec::new();
-                    drop(
-                        (&mut err)
-                            .take(MAX_KEPT_STDERR_BYTES)
-                            .read_to_end(&mut kept),
-                    );
-                    drop(std::io::copy(&mut err, &mut std::io::sink()));
-                    drop(stderr_tx.send(kept));
-                }))
-            } else {
-                drop(stderr_tx.send(Vec::new()));
-                None
-            };
-            Ok((stdout_handle, stderr_handle))
-        }
-        Err(error) => Err(error),
+    // Read beside stdout so neither pipe fills while the other is read; bytes past the cap are
+    // drained and dropped. Started with `Builder`, as the stdout reader is: `thread::spawn`
+    // panics when the process is out of threads, and a release build aborts on a panic.
+    let stderr_reader = if let Some(mut err) = child.stderr.take() {
+        std::thread::Builder::new()
+            .name("quota-stderr".to_owned())
+            .spawn(move || {
+                let mut kept = Vec::new();
+                drop(
+                    (&mut err)
+                        .take(MAX_KEPT_STDERR_BYTES)
+                        .read_to_end(&mut kept),
+                );
+                drop(std::io::copy(&mut err, &mut std::io::sink()));
+                drop(stderr_tx.send(kept));
+            })
+            .map(Some)
+    } else {
+        drop(stderr_tx.send(Vec::new()));
+        Ok(None)
     };
-    let (stdout_handle, stderr_handle) = match stderr_reader {
-        Ok(handles) => handles,
-        Err(error) => {
-            agents::kill_group(pid);
-            drop(child.kill());
-            drop(child.wait());
+    let (stdout_handle, stderr_handle) = match (stdout_reader, stderr_reader) {
+        (Ok(stdout_handle), Ok(stderr_handle)) => (stdout_handle, stderr_handle),
+        // A reader that did start is detached: it ends when the kill closes its pipe.
+        (Err(error), _) | (_, Err(error)) => {
+            kill_and_reap(&mut child, pid);
             return Err(format!(
                 "cannot start a thread to wait for {program}: {error}"
             ));

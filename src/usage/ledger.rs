@@ -346,33 +346,46 @@ pub(crate) struct ReadChunk {
     pub(crate) ino: u64,
 }
 
-/// Reads valid v1 records from `file` starting at byte `offset`. When `expected_id` is `Some`,
-/// verifies that the open file descriptor still has the same `(dev, ino)` and `len >= offset`;
-/// returns `Ok(None)` if the file was replaced or truncated so the caller can re-read from 0.
-/// Never advances `parsed_offset` past an unterminated trailing line.
+/// Reads every valid v1 record of `file`. Never advances `parsed_offset` past an
+/// unterminated trailing line.
 ///
 /// # Errors
 ///
-/// Returns the I/O error if the file exists but cannot be opened or read.
-pub(crate) fn read_chunk(
+/// Returns the I/O error if the file cannot be opened or read.
+pub(crate) fn read_all(file: &Path) -> io::Result<ReadChunk> {
+    let opened = fs::File::open(file)?;
+    let meta = opened.metadata()?;
+    read_from(opened, &meta, 0)
+}
+
+/// Reads the valid v1 records of `file` from byte `offset` on, when the open file descriptor
+/// still has the `(dev, ino)` of `expected_id` and `len >= offset`; `Ok(None)` if the file
+/// was replaced or truncated, so the caller can read it whole ([`read_all`]). Never advances
+/// `parsed_offset` past an unterminated trailing line.
+///
+/// # Errors
+///
+/// Returns the I/O error if the file cannot be opened or read.
+pub(crate) fn read_tail(
     file: &Path,
     offset: u64,
-    expected_id: Option<(u64, u64)>,
+    expected_id: (u64, u64),
 ) -> io::Result<Option<ReadChunk>> {
+    use std::os::unix::fs::MetadataExt;
+
+    let opened = fs::File::open(file)?;
+    let meta = opened.metadata()?;
+    if (meta.dev(), meta.ino()) != expected_id || meta.len() < offset {
+        return Ok(None);
+    }
+    read_from(opened, &meta, offset).map(Some)
+}
+
+/// The records of `opened`, whose metadata is `meta`, from byte `offset` on.
+fn read_from(mut opened: fs::File, meta: &fs::Metadata, offset: u64) -> io::Result<ReadChunk> {
     use std::io::{Read, Seek, SeekFrom};
     use std::os::unix::fs::MetadataExt;
 
-    let mut opened = fs::File::open(file)?;
-    let meta = opened.metadata()?;
-    let dev = meta.dev();
-    let ino = meta.ino();
-    let modified = meta.modified().ok();
-    let len = meta.len();
-    if let Some((exp_dev, exp_ino)) = expected_id
-        && (dev != exp_dev || ino != exp_ino || len < offset)
-    {
-        return Ok(None);
-    }
     if offset > 0 {
         opened.seek(SeekFrom::Start(offset))?;
     }
@@ -384,15 +397,14 @@ pub(crate) fn read_chunk(
         .iter()
         .rposition(|&b| b == b'\n')
         .map_or(0, |pos| pos + 1);
-    let parsed_offset = offset.saturating_add(complete_len as u64);
-    Ok(Some(ReadChunk {
+    Ok(ReadChunk {
         records: parse_records(&bytes[..complete_len]),
-        parsed_offset,
-        len,
-        modified,
-        dev,
-        ino,
-    }))
+        parsed_offset: offset.saturating_add(complete_len as u64),
+        len: meta.len(),
+        modified: meta.modified().ok(),
+        dev: meta.dev(),
+        ino: meta.ino(),
+    })
 }
 
 fn parse_records(bytes: &[u8]) -> Vec<LedgerRecord> {
@@ -402,16 +414,6 @@ fn parse_records(bytes: &[u8]) -> Vec<LedgerRecord> {
         .filter_map(|line| serde_json::from_slice::<LedgerRecord>(line).ok())
         .filter(|record| record.version == RECORD_VERSION)
         .collect()
-}
-
-/// Maps legacy built-in agent names in `usage.jsonl` to their current catalog name when no
-/// custom agent claims the legacy name.
-pub(crate) fn canonical_agent_name(name: &str, remap_legacy_gemini: bool) -> &str {
-    if remap_legacy_gemini && name == "Gemini" {
-        "Antigravity"
-    } else {
-        name
-    }
 }
 
 /// Whether a record or CLI session at `session_repo` belongs inside `project_root`. Compares
@@ -447,7 +449,6 @@ pub(crate) fn aggregate<'a>(
     repo: Option<&str>,
     range: Range,
     now: u64,
-    remap_legacy_gemini: bool,
 ) -> (Totals, BTreeMap<String, AgentActivity>) {
     let cutoff = range.cutoff(now);
     let mut summary = Totals::default();
@@ -466,7 +467,7 @@ pub(crate) fn aggregate<'a>(
     let mut session_runs: HashSet<(&str, &str, &str)> = HashSet::new();
     let mut model_runs: HashSet<(&str, &str, &str, &str)> = HashSet::new();
     for record in kept {
-        let agent_name = canonical_agent_name(&record.agent, remap_legacy_gemini);
+        let agent_name = record.agent.as_str();
         // Include `record.repo` for per-repository Postil run IDs (`R1`, `R2`, ...) so they
         // never collide under `Scope::All`, while leaving globally unique `cli:` session IDs
         // unscoped so subagents in worktrees/subdirectories deduplicate against their parent.
@@ -577,7 +578,7 @@ mod tests {
             slice.secondary_model = true;
         }
         let records: Vec<LedgerRecord> = slices.into_iter().chain([main]).collect();
-        let (summary, agents) = aggregate(records.iter(), None, Range::All, 2000, false);
+        let (summary, agents) = aggregate(records.iter(), None, Range::All, 2000);
         assert_eq!(summary.runs, 1);
         assert_eq!(summary.tool_calls, 10, "every record's 2 calls");
         assert_eq!(summary.duration_secs, 30, "the session's time once");
@@ -696,7 +697,7 @@ mod tests {
             .iter()
             .map(|&at| sample("R", "/a", "Claude", None, at))
             .collect();
-        let runs = |range| aggregate(&records, None, range, now, true).0.runs;
+        let runs = |range| aggregate(&records, None, range, now).0.runs;
         let parsed = |value| Range::parse(value).expect("a known range");
         assert_eq!(runs(parsed("24h")), 1);
         assert_eq!(runs(parsed("7d")), 3);
@@ -729,7 +730,7 @@ mod tests {
         })
         .collect();
 
-        let (summary, _) = aggregate(&records, None, Range::All, 2000, true);
+        let (summary, _) = aggregate(&records, None, Range::All, 2000);
         assert_eq!((summary.runs, summary.ended, summary.failed), (6, 2, 3));
         // Only the zero cost is valid: it still makes the total known, unlike no cost at all.
         let CostTotal::Same(total) = &summary.cost else {
@@ -795,7 +796,7 @@ mod tests {
             ),
         ];
 
-        let (summary, agents) = aggregate(&records, Some("/proj-a"), Range::SevenDays, now, true);
+        let (summary, agents) = aggregate(&records, Some("/proj-a"), Range::SevenDays, now);
         assert_eq!(summary.runs, 3);
         assert_eq!(summary.total_tokens, 990);
         assert_eq!(summary.cached_write_tokens, 5);
@@ -811,36 +812,23 @@ mod tests {
         assert_eq!(claude.models[1].model, "opus");
         assert_eq!(claude.models[1].totals.runs, 1);
 
-        let (all_day, day_agents) = aggregate(&records, None, Range::Day, now, true);
+        let (all_day, day_agents) = aggregate(&records, None, Range::Day, now);
         assert_eq!(all_day.runs, 3);
         assert!(day_agents.contains_key("Claude"));
         assert!(day_agents.contains_key("Codex"));
 
-        let (all_time, _) = aggregate(&records, None, Range::All, now, true);
+        let (all_time, _) = aggregate(&records, None, Range::All, now);
         assert_eq!(all_time.runs, 5);
 
-        // Subdirectory sessions match the project root, while sibling prefixes and legacy
-        // "Gemini" agent records normalize cleanly (unless a custom "Gemini" agent exists).
-        let sub_and_legacy = [
-            sample(
-                "R6",
-                "/proj-a/crates/core",
-                "Gemini",
-                Some("neon"),
-                now - 10,
-            ),
-            sample("R7", "/proj-ab", "Gemini", None, now - 10),
+        // A session in a subdirectory matches the project root; a sibling whose name starts
+        // with the root's does not.
+        let sub_and_sibling = [
+            sample("R6", "/proj-a/crates/core", "Grok", Some("neon"), now - 10),
+            sample("R7", "/proj-ab", "Grok", None, now - 10),
         ];
-        let (sub_sum, sub_agents) =
-            aggregate(&sub_and_legacy, Some("/proj-a"), Range::Day, now, true);
+        let (sub_sum, sub_agents) = aggregate(&sub_and_sibling, Some("/proj-a"), Range::Day, now);
         assert_eq!(sub_sum.runs, 1);
-        assert!(sub_agents.contains_key("Antigravity"));
-        assert!(!sub_agents.contains_key("Gemini"));
-
-        let (_, custom_gemini) =
-            aggregate(&sub_and_legacy, Some("/proj-a"), Range::Day, now, false);
-        assert!(custom_gemini.contains_key("Gemini"));
-        assert!(!custom_gemini.contains_key("Antigravity"));
+        assert_eq!(sub_agents["Grok"].totals.runs, 1);
     }
 
     #[test]
@@ -851,7 +839,7 @@ mod tests {
             with_usage(sample("R1", "/a", "Claude", None, 1000), 1, 1, Some(0.5)),
             euros,
         ];
-        let (summary, _) = aggregate(&records, None, Range::All, 2000, true);
+        let (summary, _) = aggregate(&records, None, Range::All, 2000);
         assert!(matches!(summary.cost, CostTotal::Mixed));
         assert_eq!(
             serde_json::to_value(&summary).unwrap()["cost"],
@@ -865,7 +853,7 @@ mod tests {
         sub_a.secondary_model = true;
         let mut sub_b = sample("cli:S2", "/a", "Claude", Some("sonnet"), 1910);
         sub_b.secondary_model = true;
-        let (sub_summary, sub_agents) = aggregate([&sub_a, &sub_b], None, Range::Day, 2000, false);
+        let (sub_summary, sub_agents) = aggregate([&sub_a, &sub_b], None, Range::Day, 2000);
         assert_eq!(
             sub_summary.runs, 1,
             "subagent-only session inside window counts once across its subagents"

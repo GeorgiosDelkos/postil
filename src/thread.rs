@@ -54,11 +54,9 @@ use crate::error::{Error, Record, Result, error_chain};
 use crate::files::{save_json, version_of};
 use crate::repo::{Checkout, Repo};
 
-/// The format version of `threads.json`. Version 2 added `lastRun` and the evicted state,
-/// version 3 `pullRequest`, version 4 `mode`, version 5 `isDraft` and `lastPushed` on a pull
-/// request, and version 6 its `targetRef`, the head branch a push to an existing pull request
-/// goes to. Every older version is still read, version 1 as threads with no time of a last
-/// run, and versions 1 to 3 as threads that work.
+/// The format version of `threads.json`, and the only one read: a record of another version
+/// is refused and left as it is, never read as no threads, since the sweep would then free
+/// the worktrees its threads use.
 const THREADS_VERSION: u32 = 6;
 
 /// The longest slug a branch name takes from a note, in characters. Arbitrary: long enough to
@@ -83,9 +81,8 @@ pub(crate) struct Thread {
     /// The last commit Postil made or found on the branch, before or after a run; `fork`
     /// until then. Ending the thread checks the worktree is at it, or past it.
     pub(crate) tip: String,
-    /// When the thread's latest run started, in milliseconds since the Unix epoch; 0 in a
-    /// record of version 1. Eviction takes the thread whose latest run is oldest first.
-    #[serde(default)]
+    /// When the thread's latest run started, in milliseconds since the Unix epoch. Eviction
+    /// takes the thread whose latest run is oldest first.
     pub(crate) last_run: u64,
     pub(crate) state: State,
     /// What the worktree was not given ([`make`]), each with the reason.
@@ -95,19 +92,17 @@ pub(crate) struct Thread {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pull_request: Option<PullRequest>,
     /// Whether its runs may change files, set before the thread is added to the record and
-    /// never changed. Absent before version 4, where every thread works.
-    #[serde(default)]
+    /// never changed.
     pub(crate) mode: Mode,
 }
 
 /// Whether a thread's runs may change files (docs/review-assist.md, "Where read-only agents
 /// run").
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Mode {
     /// Its runs work on notes: they edit, and their changes are applied or opened as a pull
     /// request.
-    #[default]
     Work,
     /// Its runs only read, as an ask's do: every tool call but a read is refused, edits made
     /// without asking are undone, and there is nothing to apply, review or open as a pull
@@ -379,8 +374,7 @@ pub(crate) fn all(repo: &Repo) -> Result<Vec<Thread>> {
     Ok(read(&threads_file(repo))?.threads)
 }
 
-/// The thread `id` of `repo`, or `None` when the record has none (a run from before threads
-/// had worktrees).
+/// The thread `id` of `repo`, or `None` when the record has none (a thread forgotten).
 ///
 /// # Errors
 ///
@@ -1053,31 +1047,26 @@ fn read(file: &Path) -> Result<Threads> {
         }
         Err(error) => return Err(problem(error.to_string())),
     };
-    // Parse directly in the common case; only inspect `version_of` on error so a newer format
-    // still gets the version mismatch diagnostic instead of failing on its first new field.
-    let mut threads: Threads = match serde_json::from_slice(&json) {
+    // Parse directly in the common case; only inspect `version_of` on error so a record of
+    // another version gets the version diagnostic instead of failing on its first unknown or
+    // missing field.
+    let other_version = |version: u32| {
+        problem(format!(
+            "version {version}, and this Postil reads version {THREADS_VERSION}"
+        ))
+    };
+    let threads: Threads = match serde_json::from_slice(&json) {
         Ok(threads) => threads,
         Err(error) => {
-            if let Ok(version) = version_of(&json)
-                && !(1..=THREADS_VERSION).contains(&version)
-            {
-                return Err(problem(format!(
-                    "version {version}, and this Postil reads versions 1 to {THREADS_VERSION}"
-                )));
-            }
-            return Err(problem(error.to_string()));
+            return Err(match version_of(&json) {
+                Ok(version) if version != THREADS_VERSION => other_version(version),
+                _ => problem(error.to_string()),
+            });
         }
     };
-    if !(1..=THREADS_VERSION).contains(&threads.version) {
-        return Err(problem(format!(
-            "version {}, and this Postil reads versions 1 to {THREADS_VERSION}",
-            threads.version
-        )));
+    if threads.version != THREADS_VERSION {
+        return Err(other_version(threads.version));
     }
-    // Version 1 has no `lastRun`, which reads as 0, and no thread evicted; neither 1 nor 2
-    // has a pull request, and none before 4 a `mode`, which reads as `Work`. Each is
-    // written back as the current version at the next change.
-    threads.version = THREADS_VERSION;
     Ok(threads)
 }
 
@@ -1436,19 +1425,13 @@ mod tests {
             }
         };
         // A version this Postil reads: the parse error, not the version.
-        let known = problem(r#"{"version":1,"threads":"none"}"#);
+        let known = problem(r#"{"version":6,"threads":"none"}"#);
         assert!(known.contains("invalid type"), "{known}");
-        // A newer one whose new fields fail the parse: the version.
+        // Another one, whether or not the rest parses: the version.
         let newer = problem(r#"{"version":99,"threads":"none"}"#);
-        assert!(
-            newer.starts_with("version 99, and this Postil reads"),
-            "{newer}"
-        );
-        let zero = problem(r#"{"version":0,"threads":[]}"#);
-        assert!(
-            zero.starts_with("version 0, and this Postil reads"),
-            "{zero}"
-        );
+        assert_eq!(newer, "version 99, and this Postil reads version 6");
+        let older = problem(r#"{"version":5,"threads":[]}"#);
+        assert_eq!(older, "version 5, and this Postil reads version 6");
         // No file: no threads.
         fs::remove_file(&file).unwrap();
         assert_eq!(read(&file).unwrap().threads.len(), 0);

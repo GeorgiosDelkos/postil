@@ -91,17 +91,8 @@ pub(super) enum InThread<'a> {
     Open(&'a str),
 }
 
-/// The run log's format version, in its header line. Version 2 added a reviewer's run
-/// (`review` in the header, the `findings` entry); version 3 a follow-up (`followUp` in the
-/// header); version 4 the `snapshot` entry; version 5 an execute call's `command` and `exit`
-/// on the `tool` and `toolUpdate` entries; version 6 the `report` entry; version 7 `readOnly`
-/// in the header and the `undone` entry; version 8 an analysis run (`analysis` in the header,
-/// the `noAnalysis` entry); version 9 a memory draft (`remember` in the header); version 10 a
-/// finding's team memory (`memory` on a finding of the `findings` entry). Every older version
-/// reads: a log before version 4 has no snapshots, one before version 5 no commands or exit
-/// codes, one before version 6 no report, one before version 7 is a run that may change files,
-/// one before version 8 is no analysis, one before version 9 no memory draft, and one before
-/// version 10 no finding names a memory.
+/// The run log's format version, in its header line, and the only one read: a log of another
+/// version is not read, as one that does not parse is not ([`parse_header`]).
 const LOG_VERSION: u32 = 10;
 
 /// One run and its log.
@@ -278,30 +269,27 @@ pub(super) struct Header {
     /// Seconds since the Unix epoch.
     started_at: u64,
     /// Set when the run is a reviewer's (`review.rs`): which run it reviews, and its place in
-    /// the chain. Absent for a run of notes, and in every log written before reviews.
+    /// the chain. Absent for a run of notes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) review: Option<Stage>,
-    /// Set when the run is a follow-up: the run it follows and the engineer's words. Absent
-    /// in every log written before follow-ups. Never set together with `review`
-    /// ([`Origin`]).
+    /// Set when the run is a follow-up: the run it follows and the engineer's words. Never
+    /// set together with `review` ([`Origin`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) follow_up: Option<FollowUp>,
     /// Set when the run's thread only reads (`thread::Mode::Read`): an ask, or a follow-up of
     /// one. Such a run takes no snapshot and reads no report, and every tool call it asks for
-    /// but a read is refused. Absent, as false, in every log written before version 7.
+    /// but a read is refused. Written only when true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) read_only: bool,
     /// Set when the run is an analysis (`analysis.rs`): what it was asked, which says what its
     /// reply may change. Such a run carries no notes, is read-only, and is not listed with the
-    /// runs of notes. Absent in every log written before version 8. Never set together with
-    /// `review` or `follow_up` ([`Origin`]).
+    /// runs of notes. Never set together with `review` or `follow_up` ([`Origin`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) analysis: Option<AnalysisRun>,
     /// Set when the run drafts a team memory (`Runner::draft`): the thread's latest turn it
     /// drafts after. Such a run is read-only, whatever its thread's mode, and is not listed with
-    /// the runs of notes; its reply ends with the draft ([`RunView::draft`]). Absent in every log
-    /// written before version 9. Never set together with `review`, `follow_up` or `analysis`
-    /// ([`Origin`]).
+    /// the runs of notes; its reply ends with the draft ([`RunView::draft`]). Never set together
+    /// with `review`, `follow_up` or `analysis` ([`Origin`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) remember: Option<Remember>,
 }
@@ -379,10 +367,10 @@ pub(crate) enum Entry {
         status: ToolCallStatus,
         places: Vec<Place>,
         output: Vec<Output>,
-        /// An execute call's command line ([`command_of`]). Version 5 on.
+        /// An execute call's command line ([`command_of`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         command: Option<String>,
-        /// A finished execute call's exit code ([`exit_of`]). Version 5 on.
+        /// A finished execute call's exit code ([`exit_of`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         exit: Option<i64>,
     },
@@ -475,13 +463,14 @@ pub(crate) enum Point {
 }
 
 /// What runs changed, as `GET /api/run/changes` gives it: the snapshots compared, and the
-/// diff between them as `git diff` prints it. `after` is `None` when the files as they are
-/// now stood in for it.
+/// diff between them as the page reads it (`patch` and `tooLarge` beside them). `after` is
+/// `None` when the files as they are now stood in for it.
 #[derive(Debug, Serialize)]
 pub(crate) struct Changes {
     pub(super) before: String,
     pub(super) after: Option<String>,
-    pub(super) patch: String,
+    #[serde(flatten)]
+    pub(super) diff: crate::repo::PageDiff,
 }
 
 /// A file a tool call touches: relative to the repository root when it is inside it.
@@ -1348,11 +1337,8 @@ impl RunState {
     /// finished tool calls, each call's last report, in the order the calls were made, and
     /// the author's report when it gave one.
     pub(super) fn work(&self) -> Work {
-        let calls = self.tool_calls();
-        let diffs = calls
-            .into_iter()
-            .filter(|call| call.2)
-            .flat_map(|call| call.1)
+        let diffs = self
+            .completed_outputs()
             .filter_map(|output| match output {
                 Output::Diff {
                     path,
@@ -1382,25 +1368,27 @@ impl RunState {
     /// Whether any completed tool call produced a diff, without cloning diff bodies or building
     /// the full reply.
     pub(super) fn has_completed_diffs(&self) -> bool {
-        self.tool_calls()
-            .into_iter()
-            .filter(|call| call.2)
-            .flat_map(|call| call.1)
+        self.completed_outputs()
             .any(|output| matches!(output, Output::Diff { .. }))
     }
 
     /// The file paths of diffs from completed tool calls, in call order, without cloning diff
     /// bodies or building the reply.
     pub(super) fn edited_paths(&self) -> Vec<String> {
-        self.tool_calls()
-            .into_iter()
-            .filter(|call| call.2)
-            .flat_map(|call| call.1)
+        self.completed_outputs()
             .filter_map(|output| match output {
                 Output::Diff { path, .. } => Some(path.clone()),
                 Output::Text { .. } => None,
             })
             .collect()
+    }
+
+    /// What the completed tool calls last showed, in the order the calls were made.
+    fn completed_outputs(&self) -> impl Iterator<Item = &Output> {
+        self.tool_calls()
+            .into_iter()
+            .filter(|call| call.2)
+            .flat_map(|call| call.1)
     }
 
     fn tool_calls(&self) -> Vec<(&str, &[Output], bool)> {
@@ -1499,6 +1487,10 @@ impl RunState {
     fn finish(&mut self, end: Status) {
         self.end = Some(end);
         self.log = None;
+        // Only a live run's writes use these, and a thread's latest run is kept after it
+        // ended: an output held back can be a megabyte.
+        self.outputs = HashMap::new();
+        self.write_buf = Vec::new();
         // Another window may start a run in the thread now, or end it.
         self.lock = None;
     }
@@ -1748,9 +1740,9 @@ pub(super) fn run_number(id: &str) -> Option<u64> {
 fn parse_header(first: &[u8]) -> std::result::Result<Header, String> {
     let version = version_of(first)
         .map_err(|error| format!("its first line is not a run header ({error})"))?;
-    if !(1..=LOG_VERSION).contains(&version) {
+    if version != LOG_VERSION {
         return Err(format!(
-            "it is version {version}, and this build of Postil reads versions 1 to {LOG_VERSION}"
+            "it is version {version}, and this build of Postil reads version {LOG_VERSION}"
         ));
     }
     let header: Header = serde_json::from_slice(first)
@@ -1805,9 +1797,9 @@ fn highest_run(dir: &Path) -> io::Result<u64> {
 
 /// The highest run number ever given, kept as text in `runs/active.lock`, the file every new
 /// run locks: logs are deleted with their notes, so the highest log left can be lower. 0 when
-/// the file is new or holds no number (a build before this one left it empty, or a crash tore
-/// the write). A crash can also leave an older, lower number. Either way the highest log left
-/// then decides, and a deleted run above it can get its number again.
+/// the file is new or holds no number (a crash tore the write). A crash can also leave an
+/// older, lower number. Either way the highest log left then decides, and a deleted run above
+/// it can get its number again.
 fn last_run(active: &mut File) -> io::Result<u64> {
     // Read as bytes: damage that is not UTF-8 is no number too, not an error that would stop
     // every run before `record_last_run` repairs the file.
@@ -2620,10 +2612,10 @@ mod tests {
         drop(fs::remove_dir_all(dir.parent().unwrap()));
     }
 
-    /// Version 10 adds a finding's memory: a log of 8 or 9 reads with none, a finding without
-    /// one is written as before, one with it reads back, and version 11 is refused.
+    /// A finding's memory is written only when it names one, and reads back; a log of
+    /// another version, older or newer, is refused.
     #[test]
-    fn a_finding_s_memory_is_written_from_version_10_and_older_logs_read_without() {
+    fn a_finding_s_memory_is_written_when_it_has_one_and_a_log_of_another_version_is_refused() {
         let dir = std::env::temp_dir()
             .join(format!("postil-run-memory-{}", std::process::id()))
             .join("runs");
@@ -2671,24 +2663,16 @@ mod tests {
         };
         assert_eq!(read(&file), [Some("mem_01A".to_owned()), None]);
 
-        let older = |version: u32| {
-            let line = concat!(
-                r#"{"kind":"findings","findings":[{"id":"F1","note":null,"path":null,"#,
-                r#""line":null,"text":"x","fix":null}],"problem":null}"#,
-            );
-            let head = head.replace(r#""version":10"#, &format!(r#""version":{version}"#));
+        for version in [9, 11] {
+            let other = head.replace(r#""version":10"#, &format!(r#""version":{version}"#));
+            assert_ne!(other, head);
             let file = dir.join(format!("V{version}.jsonl"));
-            fs::write(&file, format!("{head}\n{line}\n")).unwrap();
-            file
-        };
-        for version in [8, 9] {
-            assert_eq!(read(&older(version)), [None], "version {version}");
+            fs::write(&file, format!("{other}\n")).unwrap();
+            let problem = Run::read(&file).unwrap_err();
+            let wanted =
+                format!("it is version {version}, and this build of Postil reads version 10");
+            assert!(problem.contains(&wanted), "{problem}");
         }
-        let problem = Run::read(&older(11)).unwrap_err();
-        assert!(
-            problem.contains("it is version 11, and this build of Postil reads versions 1 to 10"),
-            "{problem}"
-        );
         drop(fs::remove_dir_all(dir.parent().unwrap()));
     }
 

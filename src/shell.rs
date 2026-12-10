@@ -16,7 +16,7 @@ use std::process;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, SendError, Sender};
+use std::sync::mpsc::{self, Receiver, SendError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -125,6 +125,9 @@ enum AppEvent {
     Menu(crate::menu::Command),
     /// A run changed (`run.rs`); the page fetches what it has not seen.
     RunChanged,
+    /// The Hub changed (`hub.rs`): a sync ended, an event was raised or read, Autopilot
+    /// launched or was paused. The page reads the Hub again, or its badge.
+    HubChanged,
     /// The benchmark's file is on screen.
     BenchPainted,
     /// The benchmark finished; the payload is its JSON report.
@@ -175,22 +178,11 @@ impl AppEvent {
 fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>> {
     let started = Instant::now();
     let mut event_loop: EventLoop<AppEvent> = EventLoopBuilder::with_user_event().build();
-    let run_proxy = event_loop.create_proxy();
-    // Set from a nudge until the page is told: an agent streams its reply in many small
-    // parts, and the page fetches everything new at once, so one call covers them all.
-    let nudged = Arc::new(AtomicBool::new(false));
-    let unnudge = Arc::clone(&nudged);
-    let notify: Notify = Arc::new(move || {
-        // A nudge is skipped only when the swap reads `true`: a call is pending, and the
-        // event loop clears the flag before it calls the page, whose fetch then sees what was
-        // recorded before this swap. SeqCst puts the swap and that store in one order, so a
-        // swap that read `true` came before the store, and the fetch after it.
-        if !nudged.swap(true, Ordering::SeqCst) {
-            // Fails only once the event loop is gone, when no page is left to tell.
-            drop(run_proxy.send_event(AppEvent::RunChanged));
-        }
-    });
-    let (site, settings) = start_site(dir, bench, notify)?;
+    // The Hub's changes are told apart from the runs': a page with the Hub hidden reads only
+    // its badge for them, and not at all for a run's every chunk.
+    let (run_changed, run_nudged) = nudger(event_loop.create_proxy(), || AppEvent::RunChanged);
+    let (hub_changed, hub_nudged) = nudger(event_loop.create_proxy(), || AppEvent::HubChanged);
+    let (site, settings) = start_site(dir, bench, run_changed, hub_changed)?;
     // tao unwraps the main screen when it makes the window: without one it would panic. Asked
     // only now, so a folder or a file that cannot be opened is named first, and before the
     // site's worker starts, so nothing runs for a window that will not open.
@@ -264,7 +256,8 @@ fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>>
         },
         window: &window,
         jobs: &jobs,
-        unnudge: &unnudge,
+        run_nudged: &run_nudged,
+        hub_nudged: &hub_nudged,
         dictation,
         started,
         quit_by: None,
@@ -291,14 +284,48 @@ fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>>
     Ok(report)
 }
 
+/// A notifier that sends `event` to the event loop, which tells the page ([`tell_page`]), and
+/// the flag it sets from a nudge until the page is told: an agent streams its reply in many
+/// small parts, and the page fetches everything new at once, so one call covers them all.
+fn nudger(proxy: EventLoopProxy<AppEvent>, event: fn() -> AppEvent) -> (Notify, Arc<AtomicBool>) {
+    let pending = Arc::new(AtomicBool::new(false));
+    let nudged = Arc::clone(&pending);
+    let notify: Notify = Arc::new(move || {
+        // A nudge is skipped only when the swap reads `true`: a call is pending, and the
+        // event loop clears the flag before it calls the page, whose fetch then sees what was
+        // recorded before this swap. SeqCst puts the swap and that store in one order, so a
+        // swap that read `true` came before the store, and the fetch after it.
+        if !nudged.swap(true, Ordering::SeqCst) {
+            // Fails only once the event loop is gone, when no page is left to tell.
+            drop(proxy.send_event(event()));
+        }
+    });
+    (notify, pending)
+}
+
+/// Calls `window.postil.<hook>()`, the page's hook for a nudge, and clears the nudge's
+/// `pending` flag ([`nudger`]).
+fn tell_page(page: &Page<'_>, pending: &AtomicBool, hook: &str) {
+    // Cleared before the page is told, so a change during its fetch nudges again.
+    pending.store(false, Ordering::SeqCst);
+    // A page that has not loaded yet fetches everything when it starts. Fails only when the
+    // webview is being torn down.
+    drop(
+        page.webview
+            .evaluate_script(&format!("window.postil?.{hook}?.()")),
+    );
+}
+
 /// What the event loop's handler ([`on_event`]) reads and changes while the window is open.
 #[derive(Debug)]
 struct App<'a> {
     page: Page<'a>,
     window: &'a Window,
     jobs: &'a Sender<Job>,
-    /// Set by the notifier when a run changed, until the page is told (see `serve`).
-    unnudge: &'a AtomicBool,
+    /// Set by the notifier when a run changed, until the page is told (see [`nudger`]).
+    run_nudged: &'a AtomicBool,
+    /// As `run_nudged`, when the Hub changed.
+    hub_nudged: &'a AtomicBool,
     /// On-device dictation controller, owned strictly on the main thread.
     dictation: Dictation,
     /// When `serve` started, for the benchmark's launch-to-paint time.
@@ -381,15 +408,10 @@ fn on_event(app: &mut App<'_>, event: Event<'_, AppEvent>, control_flow: &mut Co
             ask_page(&app.page, command.id(), unanswered);
         }
         Event::UserEvent(AppEvent::RunChanged) => {
-            // Cleared before the page is told, so a change during its fetch nudges again.
-            app.unnudge.store(false, Ordering::SeqCst);
-            // A page that has not loaded yet fetches the run when it starts. Fails only
-            // when the webview is being torn down.
-            drop(
-                app.page
-                    .webview
-                    .evaluate_script("window.postil?.runChanged?.()"),
-            );
+            tell_page(&app.page, app.run_nudged, "runChanged");
+        }
+        Event::UserEvent(AppEvent::HubChanged) => {
+            tell_page(&app.page, app.hub_nudged, "hubChanged");
         }
         Event::UserEvent(AppEvent::DictationStart(options)) => app.dictation.start(options),
         Event::UserEvent(AppEvent::DictationStop) => app.dictation.stop(),
@@ -458,26 +480,6 @@ impl fmt::Debug for Job {
     }
 }
 
-/// Starts the threads that answer the page's requests and returns the way to send them jobs.
-/// A dispatcher thread owns `site` and hands each request to one of four page workers; on
-/// [`Job::Close`] it stops taking requests, waits for the workers, shuts the site down
-/// ([`Site::shutdown`]), then calls `closed`.
-///
-/// wry calls the URL scheme handler on the main thread, and answering there would stop the
-/// window (input, redraws, Stop) for as long as git, a file read or highlighting takes, so
-/// the handler only queues the request. Four workers rather than one, so a slow request (a
-/// big file's highlighting, a commit) does not hold the others; rather than one per request,
-/// so a burst of fetches does not start a burst of threads. Requests can therefore be
-/// answered out of order: `Site` guards its state with locks (its project is behind an
-/// `RwLock`, a settings save under `settings_lock`), and the page sends saves of one kind one
-/// at a time (`ui/dom.js`, `latestOnly`). The queue is unbounded: its sender is the page's
-/// fetches, a handful at a time, and a bounded queue that filled up would block the main
-/// thread.
-///
-/// An answer may come from any thread (wry's `RequestAsyncResponder` exists for that), but
-/// WebKit delivers it on the main thread's run loop and waits for that. So the main thread
-/// must never wait for this one while its run loop is stopped: the site is closed by a job
-/// while the event loop still runs, and the event loop exits once `closed` tells it.
 /// Routes that call `gh` over the network or run heavy git/worktree/search operations, sent to
 /// their own worker pool so they never head-of-line block fast local reads or interactive
 /// control actions (`/api/file`, `/api/notes`, `/api/run/cancel`, `/api/run/permission`, ...).
@@ -521,24 +523,29 @@ fn is_slow_route(request: &Request<Vec<u8>>) -> bool {
 /// being shut down cleanly within [`QUIT_WAIT`].
 const WORKER_DRAIN_WAIT: Duration = Duration::from_secs(2);
 
-type WorkerPool = (
-    Sender<(Request<Vec<u8>>, Answer)>,
-    Vec<thread::JoinHandle<()>>,
-    Arc<(std::sync::Mutex<usize>, std::sync::Condvar)>,
-);
+/// A request queued for a pool of page workers, with the way to answer it.
+type Queued = (Request<Vec<u8>>, Answer);
 
-fn spawn_worker_pool(site: &Arc<Site>, prefix: &str, count: usize) -> Result<WorkerPool> {
-    let (tx, rx) = mpsc::channel::<(Request<Vec<u8>>, Answer)>();
+/// Starts `count` page workers named after `prefix`, which answer the requests sent to the
+/// returned sender until it is dropped and the queue is empty. The returned receiver is never
+/// sent anything: each worker holds its sender until its thread ends, a panic included, so it
+/// disconnects once every worker is done ([`wait_for_workers`]).
+fn spawn_worker_pool(
+    site: &Arc<Site>,
+    prefix: &str,
+    count: usize,
+) -> Result<(Sender<Queued>, Receiver<()>)> {
+    let (tx, rx) = mpsc::channel::<Queued>();
     let rx = Arc::new(std::sync::Mutex::new(rx));
-    let done = Arc::new((std::sync::Mutex::new(0usize), std::sync::Condvar::new()));
-    let mut workers = Vec::with_capacity(count);
+    let (working, done) = mpsc::channel::<()>();
     for index in 0..count {
         let site = Arc::clone(site);
         let rx = Arc::clone(&rx);
-        let done = Arc::clone(&done);
-        let handle = thread::Builder::new()
+        let working = working.clone();
+        thread::Builder::new()
             .name(format!("{prefix}-{index}"))
             .spawn(move || {
+                let _working = working;
                 loop {
                     let next = rx
                         .lock()
@@ -549,56 +556,52 @@ fn spawn_worker_pool(site: &Arc<Site>, prefix: &str, count: usize) -> Result<Wor
                     };
                     answer(site.respond(&request));
                 }
-                let mut finished = done
-                    .0
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                *finished += 1;
-                done.1.notify_all();
             })
             .map_err(Error::SpawnWorker)?;
-        workers.push(handle);
     }
-    Ok((tx, workers, done))
+    Ok((tx, done))
 }
 
-fn drain_pool_until(
-    workers: &mut Vec<thread::JoinHandle<()>>,
-    done: &(std::sync::Mutex<usize>, std::sync::Condvar),
-    expected: usize,
-    deadline: Instant,
-) {
-    let mut count = done
-        .0
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    while *count < expected {
-        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-            break;
-        };
-        let (guard, _) = done
-            .1
-            .wait_timeout(count, left)
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        count = guard;
-    }
-    let all_done = *count >= expected;
-    drop(count);
-    if all_done {
-        for worker in workers.drain(..) {
-            drop(worker.join());
-        }
-    }
+/// Waits until `deadline` for the workers of a pool whose sender was dropped to answer what was
+/// queued and end: `done` is their pool's receiver ([`spawn_worker_pool`]).
+fn wait_for_workers(done: &Receiver<()>, deadline: Instant) {
+    let left = deadline.saturating_duration_since(Instant::now());
+    // Nothing is sent: this returns when the last worker drops its sender, or at the deadline.
+    let ended = done.recv_timeout(left);
+    debug_assert!(
+        ended.is_err(),
+        "a page worker sent on the channel it only holds"
+    );
 }
 
+/// Starts the threads that answer the page's requests and returns the way to send them jobs.
+/// A dispatcher thread owns `site` and hands each request to one of two pools of four page
+/// workers, the slow routes to their own ([`is_slow_route`]); on [`Job::Close`] it stops taking
+/// requests, waits for the workers ([`WORKER_DRAIN_WAIT`]), shuts the site down
+/// ([`Site::shutdown`]), then calls `closed`.
+///
+/// wry calls the URL scheme handler on the main thread, and answering there would stop the
+/// window (input, redraws, Stop) for as long as git, a file read or highlighting takes, so
+/// the handler only queues the request. Four workers a pool rather than one, so a slow request (a
+/// big file's highlighting, a commit) does not hold the others; rather than one per request,
+/// so a burst of fetches does not start a burst of threads. Requests can therefore be
+/// answered out of order: `Site` guards its state with locks (its project is behind an
+/// `RwLock`, a settings save under `settings_lock`), and the page sends saves of one kind one
+/// at a time (`ui/dom.js`, `latestOnly`). The queue is unbounded: its sender is the page's
+/// fetches, a handful at a time, and a bounded queue that filled up would block the main
+/// thread.
+///
+/// An answer may come from any thread (wry's `RequestAsyncResponder` exists for that), but
+/// WebKit delivers it on the main thread's run loop and waits for that. So the main thread
+/// must never wait for this one while its run loop is stopped: the site is closed by a job
+/// while the event loop still runs, and the event loop exits once `closed` tells it.
 fn spawn_site_worker(site: Site, closed: impl Fn() + Send + 'static) -> Result<Sender<Job>> {
     const FAST_WORKERS: usize = 4;
     const SLOW_WORKERS: usize = 4;
     let site = Arc::new(site);
     site.start_background_services();
-    let (fast_tx, fast_workers, fast_done) = spawn_worker_pool(&site, "page-worker", FAST_WORKERS)?;
-    let (slow_tx, slow_workers, slow_done) =
-        spawn_worker_pool(&site, "page-io-worker", SLOW_WORKERS)?;
+    let (fast_tx, fast_done) = spawn_worker_pool(&site, "page-worker", FAST_WORKERS)?;
+    let (slow_tx, slow_done) = spawn_worker_pool(&site, "page-io-worker", SLOW_WORKERS)?;
 
     let (sender, jobs) = mpsc::channel::<Job>();
     thread::Builder::new()
@@ -607,8 +610,6 @@ fn spawn_site_worker(site: Site, closed: impl Fn() + Send + 'static) -> Result<S
             let mut site = Some(site);
             let mut fast_tx = Some(fast_tx);
             let mut slow_tx = Some(slow_tx);
-            let mut fast_workers = fast_workers;
-            let mut slow_workers = slow_workers;
             for job in jobs {
                 match job {
                     Job::Answer(request, answer) => {
@@ -630,8 +631,8 @@ fn spawn_site_worker(site: Site, closed: impl Fn() + Send + 'static) -> Result<S
                         // prevent `site.shutdown()` from terminating live agents and
                         // `hippius-mem` well within `QUIT_WAIT`.
                         let deadline = Instant::now() + WORKER_DRAIN_WAIT;
-                        drain_pool_until(&mut fast_workers, &fast_done, FAST_WORKERS, deadline);
-                        drain_pool_until(&mut slow_workers, &slow_done, SLOW_WORKERS, deadline);
+                        wait_for_workers(&fast_done, deadline);
+                        wait_for_workers(&slow_done, deadline);
                         // Closed here, not by the drop: a background service may hold the
                         // site a moment longer, past the app's exit.
                         if let Some(site) = site.take() {
