@@ -722,10 +722,10 @@ impl Runner {
         Ok(prompt)
     }
 
-    /// Whether a prompt of notes has the line about team memory: when `memory` is on and
-    /// hippius-mem is Ready now. Never waits for a check ([`Memory::is_ready`]).
+    /// Whether a prompt of notes has the line about team memory: when `memory` is on (or auto)
+    /// and hippius-mem is Ready now. Never waits for a check ([`Memory::is_ready`]).
     fn prompt_memory(&self, memory: TeamMemory) -> TeamMemory {
-        if memory == TeamMemory::On && self.memory.is_ready() {
+        if memory.enabled() && self.memory.is_ready() {
             TeamMemory::On
         } else {
             TeamMemory::Off
@@ -3201,7 +3201,8 @@ impl Runner {
             }
         }
         if let Some(snapshots) = pending.review_recall.take()
-            && pending.memory == TeamMemory::On
+            && (pending.memory == TeamMemory::On
+                || (pending.memory == TeamMemory::Auto && self.memory.is_ready()))
         {
             self.recall_for_review(pending, &snapshots);
         }
@@ -3843,10 +3844,7 @@ fn auto_answer(held: &Held, event: &Event, read_only: bool) -> Option<Entry> {
     let (Event::Permission(request), Held::Ready { agent, .. }) = (event, held) else {
         return None;
     };
-    let reads = matches!(
-        request.tool_call.kind,
-        Some(ToolKind::Read | ToolKind::Search | ToolKind::Fetch | ToolKind::Think)
-    );
+    let reads = is_read_only_tool_call(request.tool_call.kind, request.tool_call.title.as_deref());
     // Once, else always. With neither offered the request waits for the engineer.
     let kinds = if read_only && !reads {
         [PermissionKind::RejectOnce, PermissionKind::RejectAlways]
@@ -3859,6 +3857,45 @@ fn auto_answer(held: &Held, event: &Event, read_only: bool) -> Option<Entry> {
         request: request.number,
         option: Some(option),
     })
+}
+
+/// Whether an ACP tool permission request is read-only and safe to allow during read-only runs
+/// (proposing reviewers, memory drafts, read threads). ACP adapters classify MCP tools as
+/// [`ToolKind::Other`], so read-only `hippius-mem` tools are allowlisted by name while mutating
+/// memory tools and all other `Other` tools remain rejected.
+fn is_read_only_tool_call(kind: Option<ToolKind>, title: Option<&str>) -> bool {
+    if matches!(
+        kind,
+        Some(ToolKind::Read | ToolKind::Search | ToolKind::Fetch | ToolKind::Think)
+    ) {
+        return true;
+    }
+    if !matches!(kind, None | Some(ToolKind::Other)) {
+        return false;
+    }
+    let Some(title) = title.map(str::trim) else {
+        return false;
+    };
+    let lower = title.to_ascii_lowercase();
+    let suffix = lower
+        .strip_prefix("mcp__")
+        .or_else(|| lower.strip_prefix("mcp:"))
+        .or_else(|| lower.strip_prefix("mcp/"))
+        .unwrap_or(&lower);
+    let rest = suffix
+        .strip_prefix("hippius-mem")
+        .or_else(|| suffix.strip_prefix("hippius_mem"));
+    let mem_tool = rest.and_then(|after| {
+        after
+            .strip_prefix("__")
+            .or_else(|| after.strip_prefix(':'))
+            .or_else(|| after.strip_prefix('/'))
+            .or_else(|| after.strip_prefix('.'))
+    });
+    matches!(
+        mem_tool,
+        Some("recall" | "get" | "brief" | "history" | "taste")
+    )
 }
 
 /// Moves `chain` to its next stage, given the findings of the stage that ended. Returns
@@ -4415,5 +4452,60 @@ mod tests {
             "{shown}"
         );
         assert!(!shown.contains("secret"), "{shown}");
+    }
+
+    #[test]
+    fn is_read_only_tool_call_allows_read_only_hippius_mem_and_rejects_writes() {
+        assert!(is_read_only_tool_call(Some(ToolKind::Read), None));
+        assert!(is_read_only_tool_call(
+            Some(ToolKind::Other),
+            Some("hippius-mem__recall")
+        ));
+        assert!(is_read_only_tool_call(
+            Some(ToolKind::Other),
+            Some("mcp__hippius-mem__get")
+        ));
+        assert!(is_read_only_tool_call(None, Some("hippius_mem__brief")));
+        assert!(is_read_only_tool_call(
+            Some(ToolKind::Other),
+            Some("hippius-mem__history")
+        ));
+        assert!(is_read_only_tool_call(
+            Some(ToolKind::Other),
+            Some("hippius-mem__taste")
+        ));
+        assert!(is_read_only_tool_call(
+            Some(ToolKind::Other),
+            Some("hippius-mem:recall")
+        ));
+        assert!(is_read_only_tool_call(
+            Some(ToolKind::Other),
+            Some("mcp:hippius-mem/get")
+        ));
+        assert!(is_read_only_tool_call(
+            Some(ToolKind::Other),
+            Some("Hippius-Mem.History")
+        ));
+        // Mutating hippius-mem tools and non-memory Other/Edit/Execute tools stay rejected.
+        for rejected in [
+            "hippius-mem__remember",
+            "hippius-mem__edit",
+            "hippius-mem__forget",
+            "hippius-mem__link",
+            "hippius-mem__reconcile",
+            "hippius-mem__redact",
+            "hippius-mem__refresh",
+            "use_tool",
+            "bash",
+        ] {
+            assert!(
+                !is_read_only_tool_call(Some(ToolKind::Other), Some(rejected)),
+                "must stay rejected: {rejected}"
+            );
+        }
+        assert!(!is_read_only_tool_call(
+            Some(ToolKind::Edit),
+            Some("hippius-mem__recall")
+        ));
     }
 }

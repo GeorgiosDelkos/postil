@@ -1561,8 +1561,9 @@ impl Runner {
                 .is_none_or(|read_at| head_oid.as_deref() == Some(read_at))
         });
 
-        // Enrich with hippius-mem recalls only when team memory is explicitly enabled.
-        let memories = if team_memory == TeamMemory::On {
+        // Enrich with hippius-mem recalls when team memory is enabled (or auto and ready).
+        let use_memory = team_memory.resolve(self.memory.is_ready());
+        let memories = if use_memory {
             if !request.memories.is_empty() {
                 request.memories
             } else if self.memory.is_ready() {
@@ -1628,7 +1629,7 @@ impl Runner {
             head_oid,
             pr_diff,
             human_gate,
-            use_memory: team_memory == TeamMemory::On,
+            use_memory,
             status: PipelineStatus::Running,
             current_stage: 0,
             stages,
