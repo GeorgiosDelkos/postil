@@ -382,8 +382,11 @@ export function diagramView({
   // The diagram to draw: the one chosen while it is still there, whose kind the switcher then
   // shows, else the first at the top of the chosen kind, else none: that kind's empty card,
   // which offers to make one.
-  // A change map draws Architecture diagrams only (diagram.js, `touched`).
+  // A change map draws Architecture diagrams only (diagram.js, `touched`). While one is still
+  // read, or could not be, there is none to choose among, and the diagram chosen stays chosen
+  // for when it is: the code's stripes ask for the open diagram meanwhile (`openDiagramId`).
   function current() {
+    if (view.change && !view.change.analysis) return null;
     const allowed = (diagram) => !view.change || diagram.kind === "architecture";
     const chosen = diagrams().find((diagram) => diagram.id === view.diagramId && allowed(diagram));
     if (chosen) {
@@ -755,7 +758,7 @@ export function diagramView({
     over.type = "button";
     over.title = "Moves the analysis file to the Trash, where you can get it back";
     over.disabled = Boolean(liveRun());
-    over.addEventListener("click", startOver);
+    over.addEventListener("click", () => startOver().catch((error) => onError(String(error))));
     card.append(over);
     return card;
   }

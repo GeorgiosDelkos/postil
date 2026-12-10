@@ -187,8 +187,8 @@ function foldMore(base, entries) {
           status: entry.status,
           places: entry.places,
           output: entry.output,
-          // An execute call's command line and exit code, when the agent reports them; logs
-          // before version 5 have neither (src/run/log.rs).
+          // An execute call's command line and exit code, when the agent reports them
+          // (src/run/log.rs).
           command: entry.command ?? null,
           exit: entry.exit ?? null,
           endedAt: ended(known === undefined ? null : items[known].endedAt, entry.status, at),
@@ -294,9 +294,10 @@ export function openQuestion(items) {
   return items.findLast((item) => item.type === "question" && item.answer === undefined) ?? null;
 }
 
-// The open permission request, if any: the one the keys answer.
+// The open permission request, if any: the one the keys answer. The oldest when an agent has
+// several open at once, the one the Run tab lists first.
 export function openPermission(items) {
-  return items.findLast((item) => item.type === "permission" && item.answer === undefined) ?? null;
+  return items.find((item) => item.type === "permission" && item.answer === undefined) ?? null;
 }
 
 // Whether the agent has not yet reported a tool call finished.
@@ -372,6 +373,12 @@ export function toolRow(tool, live) {
   return { verb, target, state, running };
 }
 
+// The mark a compact list shows for a tool call's row (`toolRow`): under way, failed, or done.
+export function toolMark(row) {
+  if (row.running) return "…";
+  return row.state === "failed" ? "×" : "✓";
+}
+
 // What a turn's checks show (docs/review-assist.md, "Evidence on the run"): each command the
 // author's report (src/report.rs) says it ran, against the execute calls the log holds, then
 // every other command the turn ran. Pure: `report` is the turn's report or null, `items` its
@@ -387,7 +394,7 @@ export function toolRow(tool, live) {
 // - `passed`: it passed, and no such edit ended after it.
 // - `not-seen`: no call ran the command the author names.
 // A claim is matched by the last execute call whose command equals it once trimmed and with
-// its spaces collapsed, and without a command kept (a log before version 5), by its title
+// its spaces collapsed, and without a command kept (the agent gave none), by its title
 // alone or in backticks. Nothing looser: a claim shown as seen must have been run as said.
 export function evidence(report, items) {
   const calls = items.filter((item) => item.type === "tool");
@@ -466,27 +473,29 @@ export function worstEvidence(rows) {
   return WORST_FIRST.find((state) => claimed.includes(state)) ?? null;
 }
 
-// Lines added and removed by a tool call's diffs, or `null` when it has none. Cached per
-// `output` array so streaming frames do not re-scan every finished edit tool in the turn.
-const computedDiffStats = new WeakMap();
+// Lines added and removed by the diffs among `output`, a tool call's output or any list of
+// parts, or `null` when it has none. Each diff part is counted once: a run's entries keep their
+// objects from fetch to fetch, so streaming frames do not count every finished edit again,
+// whatever list the parts come in (status.js, `fileStats`, makes a new one per call).
+const countedDiffs = new WeakMap();
 export function diffStats(output) {
-  if (computedDiffStats.has(output)) return computedDiffStats.get(output);
-  const diffs = output.filter((part) => part.type === "diff");
-  if (diffs.length === 0) {
-    computedDiffStats.set(output, null);
-    return null;
-  }
-  let added = 0;
-  let removed = 0;
-  for (const diff of diffs) {
-    for (const line of partLines(diff)) {
-      if (line.kind === "add") added += 1;
-      else if (line.kind === "del") removed += 1;
+  let stats = null;
+  for (const part of output) {
+    if (part.type !== "diff") continue;
+    let counted = countedDiffs.get(part);
+    if (!counted) {
+      counted = { added: 0, removed: 0 };
+      for (const line of partLines(part)) {
+        if (line.kind === "add") counted.added += 1;
+        else if (line.kind === "del") counted.removed += 1;
+      }
+      countedDiffs.set(part, counted);
     }
+    stats ??= { added: 0, removed: 0 };
+    stats.added += counted.added;
+    stats.removed += counted.removed;
   }
-  const result = { added, removed };
-  computedDiffStats.set(output, result);
-  return result;
+  return stats;
 }
 
 // A diff part's lines, computed once per part: a run's entries keep their objects from fetch
@@ -629,7 +638,7 @@ export function isLive(run) {
 }
 
 // Whether the run took a snapshot before it started, so its changes can be shown: a run
-// logged before snapshots has no changes view.
+// that only reads, or whose snapshot failed, has no changes view.
 export function hasBeforeSnapshot(run) {
   return Boolean(
     run?.entries?.some((entry) => entry.kind === "snapshot" && entry.point === "before"),
@@ -946,10 +955,13 @@ function parseDetailsBlock(lines, startIndex, open) {
 // *italic* (or _italic_), and `<br>` line breaks. Code is taken first, so stars/tildes inside
 // it stay text; an unclosed mark stays text too. Only `https://` links are matched (matching
 // Postil's macOS WKWebView navigation handler), with support for balanced parentheses in URLs.
+// The URL takes one character or one parenthesized group at a time: a run of characters under
+// the outer repeat (`(?:[^\s()]+|...)+`) backtracks without end on a link not yet closed, which
+// every streamed reply holds for a moment, and froze the page for a URL of 40 characters.
 export function inline(text) {
   const parts = [];
   const pattern =
-    /(`+)([\s\S]+?)\1|(!)?\[([^\]\n]*)\]\((https:\/\/(?:[^\s()]+|\([^\s()]*\))+)\)|\*\*([\s\S]+?)\*\*|~~([\s\S]+?)~~|(?<![\w*])[*_]([^*_\s][^*_]*?)[*_](?![\w*])|<br\s*\/?>/gi;
+    /(`+)([\s\S]+?)\1|(!)?\[([^\]\n]*)\]\((https:\/\/(?:[^\s()]|\([^\s()]*\))+)\)|\*\*([\s\S]+?)\*\*|~~([\s\S]+?)~~|(?<![\w*])[*_]([^*_\s][^*_]*?)[*_](?![\w*])|<br\s*\/?>/gi;
   let at = 0;
   for (const match of text.matchAll(pattern)) {
     if (match.index > at) parts.push({ type: "text", text: text.slice(at, match.index) });

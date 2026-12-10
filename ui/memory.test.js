@@ -521,6 +521,41 @@ test("Refresh pulls, asks again while pending, then drops the kept answer and re
   );
 });
 
+test("a tab hidden while Refresh runs stops saying so, and recalls anew when shown", () =>
+  withPage(
+    (url) =>
+      url === "api/memory/refresh" ? { state: "pending" } : { state: "ready", pointers: [] },
+    async (asked) => {
+      const headerEl = new FakeElement("div");
+      const tab = memoryTab({
+        panelEl: new FakeElement("div"),
+        headerEl,
+        currentFile: () => ({ path: "a.rs", node: null }),
+        openMemory: () => {},
+        openSettings: () => {},
+      });
+      tab.show();
+      await settle();
+      const [button] = headerEl.find("memory-refresh");
+      const [status] = headerEl.find("memory-status");
+      button.click();
+      await settle();
+      assert.equal(status.textContent, "Refreshing…");
+
+      tab.hide();
+      assert.equal(status.textContent, "");
+      assert.equal(button.disabled, false);
+      // The pull was not followed to its end: the answer kept from before it is not trusted.
+      tab.show();
+      await settle();
+      assert.deepEqual(asked, [
+        "GET api/memory/recall?path=a.rs",
+        "POST api/memory/refresh",
+        "GET api/memory/recall?path=a.rs",
+      ]);
+    },
+  ));
+
 test("a recall of guesses only says nothing is recorded, with the guesses dimmed below", () =>
   withPage(
     () => ({ state: "ready", pointers: [weak] }),

@@ -102,7 +102,6 @@ export function codeView({
     // The changes view and the send step's prompt cover the code pane: the file opened takes
     // their place, unless a note being written in the changes view holds it.
     if (beforeOpen() === false) return "held";
-    const hadComposer = state.composer !== null;
     const seq = ++openSeq;
     state.composer = null;
     state.wanted = path;
@@ -112,9 +111,10 @@ export function codeView({
     } catch (error) {
       if (seq !== openSeq) return "superseded";
       // A read that never got an answer: the open file stays as it was, and the empty
-      // composer that was let go of is drawn away.
+      // composer that was let go of is drawn away. Drawn even when this open let go of none:
+      // an open this one overtook may have, and returned without drawing.
       if (state.wanted === path) state.wanted = state.file?.path ?? null;
-      if (hadComposer) renderCode({ force: true });
+      renderCode({ force: true });
       showToast(`Cannot open ${path}: ${error?.message ?? error}`);
       return "failed";
     }
@@ -127,9 +127,9 @@ export function codeView({
     }
     if (onlyFound && !reply.ok) {
       state.wanted = state.file?.path ?? null;
-      // The file stays; an empty composer closed above must go from it too, or its node
-      // would stay drawn with no state behind its Save and Discard.
-      if (hadComposer) renderCode({ force: true });
+      // The file stays; an empty composer closed above, or by an open this one overtook, must
+      // go from it too, or its node would stay drawn with no state behind its Save and Discard.
+      renderCode({ force: true });
       return "missing";
     }
     showFile(path, reply, { keepView: false });
@@ -216,6 +216,14 @@ export function codeView({
     codeEl.addEventListener(type, release, { passive: true });
   }
 
+  // Brings the file at `path` into the pane: opens it, or, when it is the open file already,
+  // clears what covers it (the changes view, the send step's prompt), as opening does. Resolves
+  // to whether the pane shows it.
+  async function bringFile(path) {
+    if (state.file?.path !== path) return openFile(path);
+    return beforeOpen() !== false;
+  }
+
   let anchorSeq = 0;
 
   // Opens the file of the map's code reference `anchor` (diagram.js), with its lines a third
@@ -224,7 +232,7 @@ export function codeView({
   async function showAnchor(anchor) {
     const seq = ++anchorSeq;
     const lines = anchor.target === "lines" ? anchor.lines : null;
-    if (state.file?.path !== anchor.path && !(await openFile(anchor.path))) return;
+    if (!(await bringFile(anchor.path))) return;
     if (seq !== anchorSeq) return;
     mapped = lines && { path: anchor.path, start: lines.start - 1, end: lines.end - 1 };
     held = lines && lines.start - 1;
@@ -237,7 +245,7 @@ export function codeView({
   // Opens a line or file note's file, at the note's lines or at the top. A folder note has no
   // file: the file list shows it (file-list.js, `showFolder`).
   async function showNote(note) {
-    if (state.file?.path !== note.path && !(await openFile(note.path))) return;
+    if (!(await bringFile(note.path))) return;
     // The note's lines, not the map's node, are what the pane shows now; a pane already there
     // does not scroll, so the map is told here.
     held = null;
@@ -1303,6 +1311,7 @@ export function codeView({
     openFile,
     showFile,
     restoreHeader,
+    bringFile,
     showNote,
     showAnchor,
     showLine,

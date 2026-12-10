@@ -421,7 +421,9 @@ function parseSequence(lines) {
       );
       continue;
     }
-    const note = line.match(/^Note\s+(left of|right of|over)\s+([A-Za-z0-9_.,\s-]+)\s*:\s*(.*)$/i);
+    // The names' class holds the blanks before the colon: a `\s*` after it had a long run of
+    // blanks with no colon read once from each of its blanks, which grows as its square.
+    const note = line.match(/^Note\s+(left of|right of|over)\s+([A-Za-z0-9_.,\s-]+):\s*(.*)$/i);
     if (note) {
       const targets = note[2]
         .split(",")
@@ -485,11 +487,17 @@ export function renderMermaidSvg(parsed, dagre = null) {
   return renderFlowchartSvg(parsed, dagre);
 }
 
+// The length of the longest of `lines`. Not `Math.max(...lengths)`: a label of a hundred
+// thousand lines would be as many arguments, more than a call takes.
+function longest(lines) {
+  return lines.reduce((most, line) => Math.max(most, line.length), 0);
+}
+
 function measureNode(node) {
   if (node.shape === "dot") return { width: 18, height: 18 };
   if (node.shape === "endDot") return { width: 22, height: 22 };
   const lines = node.label.split("\n");
-  const maxChars = Math.max(4, ...lines.map((l) => l.length));
+  const maxChars = Math.max(4, longest(lines));
   let width = Math.max(76, Math.min(240, Math.ceil(maxChars * 7.4 + 28)));
   let height = Math.max(34, lines.length * 16 + 18);
   if (node.shape === "diamond") {
@@ -538,7 +546,7 @@ function layoutFlowchart(parsed, dagre) {
       }
       parsed.edges.forEach((edge, i) => {
         const labelLines = edge.label ? edge.label.split("\n") : [];
-        const lw = edge.label ? Math.max(...labelLines.map((l) => l.length)) * 6.6 + 16 : 0;
+        const lw = edge.label ? longest(labelLines) * 6.6 + 16 : 0;
         const lh = edge.label ? labelLines.length * 14 + 8 : 0;
         g.setEdge(edge.from, edge.to, { width: lw, height: lh, labelpos: "c" }, `e${i}`);
       });
@@ -751,7 +759,7 @@ function renderFlowchartSvg(parsed, dagre) {
       const lx = r.labelX ?? mid.x;
       const ly = r.labelY ?? mid.y;
       const lines = r.edge.label.split("\n");
-      const tw = Math.max(...lines.map((l) => l.length)) * 6.6 + 12;
+      const tw = longest(lines) * 6.6 + 12;
       const th = lines.length * 14 + 6;
       const lg = svgEl("g", { class: "md-mermaid-edge-label" });
       lg.append(
@@ -844,7 +852,7 @@ function renderSequenceSvg(parsed) {
 
   // Measure participant boxes and spacing
   const widths = participants.map((p) => {
-    const maxLine = Math.max(4, ...p.label.split("\n").map((l) => l.length));
+    const maxLine = Math.max(4, longest(p.label.split("\n")));
     return Math.max(88, Math.min(180, Math.ceil(maxLine * 7.4 + 24)));
   });
   const gap = 46;
@@ -987,7 +995,7 @@ function renderSequenceSvg(parsed) {
       const minX = Math.min(...xs);
       const maxX = Math.max(...xs);
       const lines = ev.text.split("\n");
-      const nw = Math.max(maxX - minX + 40, Math.max(...lines.map((l) => l.length)) * 6.8 + 20);
+      const nw = Math.max(maxX - minX + 40, longest(lines) * 6.8 + 20);
       let nx = (minX + maxX) / 2 - nw / 2;
       if (ev.place === "left of") nx = minX - nw - 12;
       else if (ev.place === "right of") nx = maxX + 12;

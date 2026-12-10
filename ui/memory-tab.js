@@ -163,6 +163,10 @@ export function memoryTab({ panelEl, headerEl, currentFile, openMemory, openSett
         stopRefresh = null;
         refreshing = false;
         refresh.disabled = false;
+        // Nothing follows the pull any more, though the process ends it all the same: the
+        // header stops saying it runs, and what was kept, which may be older than it, goes.
+        status.textContent = "";
+        kept.clear();
       }
     },
     fileOpened: recall,

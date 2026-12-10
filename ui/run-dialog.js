@@ -552,7 +552,7 @@ export function runDialog({
     const start = el("span", "run-actions-group");
     const end = el("span", "run-actions-group run-actions-end");
     const parts = [bar];
-    // A run logged before snapshots has no changes view.
+    // A run with no snapshot (it only reads, or taking one failed) has no changes view.
     if (view.entries.some((entry) => entry.kind === "snapshot")) {
       const button = el("button", "button run-detail-changes", "Changes");
       button.type = "button";
@@ -759,7 +759,7 @@ export function runDialog({
   // A turn's Checks (docs/review-assist.md, "Evidence on the run"): each check its report
   // claims, with what the log shows, then every other command it ran, each row opening the
   // step that ran it. Each turn has its own (owner, 2026-11-25). Null for a turn that logged
-  // neither a report nor a command, as every run did before reports.
+  // neither a report nor a command.
   // `labelled`: the section names its turn, as one of several.
   function checksSection(turn, labelled = false) {
     const report = reportOf(turn);
@@ -1163,8 +1163,8 @@ export function runDialog({
   return { open: openDetail, draw: drawDetail, closeIfGone, holdDraft, busyThread };
 }
 
-// Whether the thread that starts at run `root` only reads: its header says so (run log
-// version 7) before its record (`store.thread`) is read.
+// Whether the thread that starts at run `root` only reads: its header says so before its
+// record (`store.thread`) is read.
 function readsOnly(root, record) {
   return Boolean(root.readOnly) || record?.mode === "read";
 }

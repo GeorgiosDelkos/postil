@@ -77,7 +77,7 @@ export function movedSinceReview(detail) {
 // server left out of its body for want of room (`leftOut`, the indexes it reports,
 // src/github.rs `PrReviewOutcome`): posted nowhere, so kept as drafts.
 export function draftsLeftOut(sent = [], first = 0, leftOut = []) {
-  return sent.filter((_, index) => (leftOut ?? []).includes(first + index));
+  return sent.filter((_, index) => leftOut.includes(first + index));
 }
 
 // The commit whose diff the diff section shows (`detail` from `GET api/pr/diff`): the one its
@@ -162,7 +162,7 @@ export function filterReviews({
       fullPlace(note),
       note.body,
       status.label,
-      note.intent ?? "change",
+      note.intent,
     ]
       .filter(Boolean)
       .join(" ")
@@ -211,18 +211,19 @@ export function filterReviews({
   };
 }
 
-// Digest for Reviews note-detail rendering: tracks streaming `run.total` while reading so
-// live replies and diff stats stay current, but suppresses churn while editing a note.
-export function noteDetailDigest({ note, card, run, isEditing, saving }) {
+// What the Reviews note detail was drawn from, as one string: it is drawn again only when this
+// changes. `shown` is what the detail shows of the note's run (reviews-view.js, `runShown`), not
+// how many entries the run has: an agent streams many a second, and a detail built again on each
+// would drop a click whose press and release land on two nodes, and disarm the two-click Delete
+// before its second click. Nothing of the run is counted while the note is edited.
+export function noteDetailDigest({ note, card, run, shown = null, isEditing, saving }) {
   return JSON.stringify([
     "note",
     note,
     card,
     run?.id ?? null,
     run?.status ?? null,
-    run?.permission?.id ?? null,
-    run?.question?.id ?? null,
-    isEditing ? null : (run?.total ?? 0),
+    isEditing ? null : shown,
     Boolean(isEditing),
     isEditing ? Boolean(saving) : false,
   ]);

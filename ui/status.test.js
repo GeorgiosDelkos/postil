@@ -466,6 +466,48 @@ test("the run dialog keeps its key while the agent streams its reply and thought
   assert.equal(replyText(streaming("R1", "ended", start)), "Done");
 });
 
+test("a turn's part of the key is kept per view of the run, and a newer view has its own", () => {
+  const edit = tool("t1", "edit", "a.rs", [], "in_progress");
+  const first = streaming("R1", "running", [said("On it"), edit]);
+  const before = streaming("R0", "ended", [said("Done")]);
+  const drawn = threadKey([before, first]);
+  assert.equal(threadKey([before, first]), drawn, "the same views, drawn again");
+  assert.equal(JSON.parse(drawn).length, 2, "one part per turn");
+  // The store makes a new view with each fetch (run-store.js); the one before it is not changed.
+  const grown = { ...first, entries: [...first.entries, { ...edit, status: "completed" }] };
+  assert.notEqual(threadKey([before, grown]), drawn, "more entries");
+  assert.notEqual(threadKey([before, { ...first, status: "waiting" }]), drawn, "another status");
+  assert.notEqual(threadKey([before, { ...first, problem: "undone" }]), drawn, "a problem");
+  assert.equal(threadKey([before, { ...first }]), drawn, "a view that shows the same");
+  assert.equal(threadKey([before, first]), drawn, "the first view still reads as it did");
+});
+
+test("a review reads a stage's log anew when the log grows", () => {
+  const stage = (id, reviewer, status, entries) => ({
+    ...streaming(id, status, entries, { review: { of: "R1", reviewer, reviewers: 2 } }),
+  });
+  const finding = { id: "F1", note: "N1", path: "a.rs", line: 1, text: "short", fix: null };
+  const start = [said("Reading")];
+  const proposer = stage("R2", 1, "running", start);
+  assert.deepEqual(reviewOf("R1", [proposer]).findings, []);
+  // A log that grows is a new list beginning with the old one's entries.
+  const found = [...start, { kind: "findings", findings: [finding], problem: null }];
+  const waiting = reviewOf("R1", [stage("R2", 1, "ended", found)]);
+  assert.deepEqual(
+    waiting.findings.map((item) => [item.id, item.verdict.word]),
+    [["F1", "waiting"]],
+  );
+  assert.deepEqual(reviewOf("R1", [proposer]).findings, [], "the older view reads as it did");
+  const stops = [...start, { kind: "findings", findings: [finding], problem: "it stops here" }];
+  const stopped = reviewOf("R1", [stage("R2", 1, "ended", stops)]);
+  assert.equal(stopped.findings[0].verdict.word, "not judged");
+  assert.deepEqual(stopped.problems, ["R2: it stops here"]);
+  const refused = reviewOf("R1", [stage("R2", 1, "ended", [...found, ended("refusal")])]);
+  assert.equal(refused.findings[0].verdict.word, "not judged", "a stage that did not end its turn");
+  // Asked twice of one log, as each draw does.
+  assert.deepEqual(reviewOf("R1", [stage("R2", 1, "ended", found)]), waiting);
+});
+
 test("an undone edit redraws the run dialog with its notice", () => {
   // The server sets the run's problem from the `undone` entry (src/run/log.rs, `apply`), live
   // and after a restart; the dialog shows it under the reply.
@@ -554,7 +596,7 @@ test("the report block the server read is left out of the reply, and only it", (
 test("the reply keeps its json block when the run has no report", () => {
   const text = `Here is the config:\n\n${fenced('{"port": 80}')}`;
   const ran = (entries) => streaming("R1", "ended", [said(text), ...entries]);
-  assert.equal(replyShown(ran([])), text, "a run from before reports");
+  assert.equal(replyShown(ran([])), text, "a run with no report entry");
   assert.equal(replyShown(ran([reportEntry(null, "no steps and no checks")])), text);
   const block = fenced('{"port": 80}');
   const found = reportEntry({ steps: [], checks: [], cut: 0, block });
@@ -563,7 +605,7 @@ test("the reply keeps its json block when the run has no report", () => {
 
 test("the run dialog says when the report is missing or partly left out", () => {
   const ran = (entries) => streaming("R1", "ended", entries);
-  assert.equal(reportNotice(ran([])), null, "a run from before reports");
+  assert.equal(reportNotice(ran([])), null, "a run with no report entry");
   assert.equal(
     reportNotice(ran([reportEntry(null, "the reply has no ```json block")])),
     "No report from the agent: the reply has no ```json block",
@@ -597,7 +639,7 @@ test("a command that arrives after its call started redraws the run's Checks", (
 
 test("a follow-up went to a fresh agent only when its prompt told the thread first", () => {
   const turn = (prompt) => ({ prompt, followUp: { of: "R1", text: "and more" } });
-  assert.equal(freshAgent(turn("and more")), false, "a log from before the reminder");
+  assert.equal(freshAgent(turn("and more")), false, "the words alone");
   assert.equal(freshAgent(turn("and more\n\nWhen you finish, end your reply…")), false);
   assert.equal(
     freshAgent(turn("You are continuing work another coding agent did…\n\nand more")),

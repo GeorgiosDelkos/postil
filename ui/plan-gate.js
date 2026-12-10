@@ -5,7 +5,6 @@
 
 export function planGateView() {
   let pipelines = [];
-  let activeId = null;
   // The text of the last list read, so a read that brings the same list tells no one: a run's
   // every change asks again, many times a second while an agent streams.
   let lastText = null;
@@ -29,8 +28,6 @@ export function planGateView() {
       const list = JSON.parse(text);
       lastText = text;
       pipelines = Array.isArray(list) ? list : [];
-      const active = current();
-      if (active) activeId = active.id;
       notifyChange();
     } catch {
       // As a failed read.
@@ -53,22 +50,12 @@ export function planGateView() {
     return reading;
   }
 
-  function current() {
-    if (pipelines.length === 0) return null;
-    return pipelines.find((p) => p.id === activeId) ?? pipelines[0];
-  }
-
   return {
     sync,
-    current,
     pipelines: () => pipelines,
     onChange(listener) {
       changeListeners.add(listener);
       return () => changeListeners.delete(listener);
-    },
-    select(id) {
-      activeId = id;
-      notifyChange();
     },
   };
 }

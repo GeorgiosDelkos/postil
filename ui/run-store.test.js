@@ -68,6 +68,32 @@ test("a later reply updates the run and keeps its notes and prompt, which it lea
   });
 });
 
+test("the run the latest replaced, once ended, is kept and not read again", async (t) => {
+  const r1 = { id: "R1", notes: ["N1"], prompt: "p", status: "ended", total: 1, entries: ["a"] };
+  const r2 = { id: "R2", notes: ["N2"], prompt: "q", status: "running", total: 1, entries: ["b"] };
+  let latest = r1;
+  const asked = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    asked.push(url);
+    if (url === "api/runs") return new Response(JSON.stringify({ runs: [latest.id, "R1"] }));
+    return new Response(JSON.stringify(latest));
+  });
+  const store = runStore({
+    render() {},
+    onChange() {},
+    onLoaded() {},
+    onError: (text) => assert.fail(text),
+  });
+  await store.sync();
+  const first = store.run();
+  latest = r2;
+  await store.sync();
+  assert.equal(store.run().id, "R2");
+  // The same view, so what was folded from its entries is kept too (run.js, `foldRun`).
+  assert.equal(store.byId("R1"), first);
+  assert.ok(!asked.includes("api/run?id=R1"), "an ended run's whole log is not read again");
+});
+
 test("a memory draft's thread is busy while the draft runs, and free once it ended", async (t) => {
   const r1 = { id: "R1", notes: ["N1"], prompt: "p", status: "ended", total: 0, entries: [] };
   let draft = { id: "R2", status: "running", total: 0, entries: [], remember: { of: "R1" } };

@@ -53,7 +53,7 @@ import {
   sentIn,
 } from "./run.js";
 import { settingsDialog } from "./settings-dialog.js";
-import { codeMetrics, formatSlot } from "./settings.js";
+import { codeMetrics, formatSlot, settingsEffects } from "./settings.js";
 import { reportOf, reviewOf } from "./status.js";
 import { buildTree } from "./tree.js";
 import { usageBar } from "./usage-bar.js";
@@ -148,14 +148,14 @@ const files = fileList({
         if (!res.ok) throw new Error(await res.text());
         const data = await res.json();
         if (mySeq !== seq) return;
-        if (!data.diff?.trim()) {
+        if (!data.patch.trim()) {
           showToast("No uncommitted working-tree diff against HEAD.");
           return;
         }
         if (guardDraft("viewing working tree changes")) return;
         tray.closeSend();
         showCode();
-        changes.showRawDiff("Working tree changes", data.diff);
+        changes.showRawDiff("Working tree changes", data);
       } catch (error) {
         if (mySeq === seq) showToast(String(error?.message ?? error));
       }
@@ -198,6 +198,7 @@ const code = codeView({
     tray.render();
     files.render();
     drawViews();
+    if (refreshOwed) refresh().catch((error) => showToast(String(error)));
   },
   // The ask's card shows its run, as a note sent alone does.
   onAsked: () => runs.sync(),
@@ -496,7 +497,7 @@ const welcome = welcomeScreen({
       try {
         pending = JSON.parse(sessionStorage.getItem(key));
       } catch {
-        // Written by an older page: kept, and checked against the project as it opens.
+        // Not JSON: kept, and checked against the project as it opens.
       }
       if (pending?.repoPath === path) sessionStorage.removeItem(key);
     }
@@ -520,7 +521,7 @@ async function startLaneInCurrentRepo(payload) {
   hideHub();
   hideReviews();
   await Promise.all([runs.sync(), pipelineGate.sync()]);
-  pipelineGate.select(started.id);
+  drawViews();
   showRuns();
   runsMain.selectPipeline(started.id);
   showToast(`Started ${started.lane} lane for #${started.number}`);
@@ -530,7 +531,7 @@ async function focusPipelineInCurrentRepo(pipelineId, runId) {
   hideHub();
   hideReviews();
   await Promise.all([runs.sync(), pipelineGate.sync()]);
-  pipelineGate.select(pipelineId);
+  drawViews();
   showRuns();
   runsMain.selectPipeline(pipelineId);
   if (runId) runs.openRun(runId);
@@ -776,7 +777,6 @@ function drawViews() {
   reviewsMain.render();
   updateRunsBadge();
   updateReviewsBadge();
-  void hub.syncBadge();
 }
 
 inbox = inboxView({
@@ -792,6 +792,33 @@ inbox = inboxView({
 
 runs.onRender(drawViews);
 pipelineGate.onChange(drawViews);
+// The Hub draws each item's pipeline, and no Hub change comes with one of this project's
+// approved or retried outside it.
+pipelineGate.onChange(() => {
+  if (hub.isShown()) hub.changed();
+});
+
+// Presses the rail's button of `view` ("hub", "runs" or "reviews"), the one view that shows
+// over the workspace, and no other.
+function pressRail(view) {
+  for (const name of ["hub", "files", "runs", "reviews", "map"]) {
+    $(`toggle-${name}`).setAttribute("aria-pressed", String(name === view));
+  }
+}
+
+// Whether the workspace (the files, the code, the map and the tray) is in view: none of the
+// Hub, Runs and Reviews covers it.
+function inWorkspace() {
+  return !hub.isShown() && !runsMain.isShown() && !reviewsMain.isShown();
+}
+
+// After one of the Hub, Runs and Reviews hid: with the workspace back in view, the rail
+// presses Code again, and Map while the map is open.
+function pressWorkspace() {
+  if (!state.projectOpen || !inWorkspace()) return;
+  $("toggle-files").setAttribute("aria-pressed", "true");
+  $("toggle-map").setAttribute("aria-pressed", String(mapMode.open));
+}
 
 function showHub() {
   leaveFocus();
@@ -799,22 +826,14 @@ function showHub() {
   runsMain.hide();
   reviewsMain.hide();
   hub.show();
-  $("toggle-hub").setAttribute("aria-pressed", "true");
-  $("toggle-files").setAttribute("aria-pressed", "false");
-  $("toggle-runs").setAttribute("aria-pressed", "false");
-  $("toggle-reviews").setAttribute("aria-pressed", "false");
-  $("toggle-map").setAttribute("aria-pressed", "false");
+  pressRail("hub");
 }
 
 function hideHub() {
   hubPickPending = false;
   hub.hide();
   $("toggle-hub").setAttribute("aria-pressed", "false");
-  if (state.projectOpen && !runsMain.isShown() && !reviewsMain.isShown()) {
-    $("toggle-files").setAttribute("aria-pressed", "true");
-    const inCode = !hub.isShown() && !runsMain.isShown() && !reviewsMain.isShown();
-    $("toggle-map").setAttribute("aria-pressed", String(mapMode.open && inCode));
-  }
+  pressWorkspace();
 }
 
 function showRuns() {
@@ -828,22 +847,14 @@ function showRuns() {
   hub.hide();
   reviewsMain.hide();
   runsMain.show();
-  $("toggle-hub").setAttribute("aria-pressed", "false");
-  $("toggle-files").setAttribute("aria-pressed", "false");
-  $("toggle-runs").setAttribute("aria-pressed", "true");
-  $("toggle-reviews").setAttribute("aria-pressed", "false");
-  $("toggle-map").setAttribute("aria-pressed", "false");
+  pressRail("runs");
 }
 
 function hideRuns() {
   if (!runsMain.isShown()) return;
   runsMain.hide();
   $("toggle-runs").setAttribute("aria-pressed", "false");
-  if (state.projectOpen && !hub.isShown() && !reviewsMain.isShown()) {
-    $("toggle-files").setAttribute("aria-pressed", "true");
-    const inCode = !hub.isShown() && !runsMain.isShown() && !reviewsMain.isShown();
-    $("toggle-map").setAttribute("aria-pressed", String(mapMode.open && inCode));
-  }
+  pressWorkspace();
 }
 
 function showReviews() {
@@ -857,22 +868,14 @@ function showReviews() {
   hub.hide();
   runsMain.hide();
   reviewsMain.show();
-  $("toggle-hub").setAttribute("aria-pressed", "false");
-  $("toggle-files").setAttribute("aria-pressed", "false");
-  $("toggle-runs").setAttribute("aria-pressed", "false");
-  $("toggle-reviews").setAttribute("aria-pressed", "true");
-  $("toggle-map").setAttribute("aria-pressed", "false");
+  pressRail("reviews");
 }
 
 function hideReviews() {
   if (!reviewsMain.isShown()) return;
   reviewsMain.hide();
   $("toggle-reviews").setAttribute("aria-pressed", "false");
-  if (state.projectOpen && !hub.isShown() && !runsMain.isShown()) {
-    $("toggle-files").setAttribute("aria-pressed", "true");
-    const inCode = !hub.isShown() && !runsMain.isShown() && !reviewsMain.isShown();
-    $("toggle-map").setAttribute("aria-pressed", String(mapMode.open && inCode));
-  }
+  pressWorkspace();
 }
 
 async function openWorkspaceFromHub({ openMap = false, targetView = null } = {}) {
@@ -1218,8 +1221,6 @@ const codeFindClose = $("code-find-close");
 let codeFindMatches = [];
 let codeFindIndex = 0;
 
-// `keep`: the file was read again (a refresh), and the engineer is still where they were: the
-// find goes on from the match at or after the line last shown, not from the first.
 // Each line of a file read, as find in file compares it: its text, lowercased. Made once per
 // read of the file, not on every key typed in the find box.
 const searchable = new WeakMap();
@@ -1232,6 +1233,8 @@ function searchableLines(lines) {
   return texts;
 }
 
+// `keep`: the file was read again (a refresh), and the engineer is still where they were: the
+// find goes on from the match at or after the line last shown, not from the first.
 function computeCodeFindMatches({ keep = false } = {}) {
   const raw = codeFindInput?.value ?? "";
   const was = keep ? codeFindMatches[codeFindIndex] : undefined;
@@ -1518,12 +1521,7 @@ let voiceTranscript = "";
 let voiceHandled = false;
 
 function currentVoiceContext() {
-  const projectOpen =
-    state.projectOpen &&
-    !welcome.isShown() &&
-    !hub.isShown() &&
-    !runsMain.isShown() &&
-    !reviewsMain.isShown();
+  const projectOpen = state.projectOpen && !welcome.isShown() && inWorkspace();
   const dialogOpen = Boolean(document.querySelector("dialog[open]"));
   const latestRun = projectOpen ? runs.run() : null;
   const canSend = projectOpen && state.notes.some((note) => isOpen(note) && !isAsk(note));
@@ -1787,33 +1785,21 @@ function guardDraft(action, { views = true } = {}) {
   // A flow's question in the map's box: the box must be in view to be asked or cleared. It
   // takes the focus last: `welcome.hide` gives it to the code, which would blur the box.
   if (map.hasDraft()) {
-    closeDialogs();
-    hideHub();
-    hideRuns();
-    hideReviews();
-    welcome.hide({ keepQuestion: true });
+    uncoverWorkspace();
     showMap();
     map.holdDraft(action);
     return true;
   }
   // A note being written in the changes view: the view must be in view to save or discard it.
   if (changes.hasDraft()) {
-    closeDialogs();
-    hideHub();
-    hideRuns();
-    hideReviews();
-    welcome.hide({ keepQuestion: true });
+    uncoverWorkspace();
     showCode();
     changes.holdDraft(action);
     return true;
   }
   if (!state.composer?.text.trim()) return false;
-  // The note must be in view to be saved or discarded: a dialog over it would make it inert.
-  closeDialogs();
-  hideHub();
-  hideRuns();
-  hideReviews();
-  welcome.hide({ keepQuestion: true });
+  // The note must be in view to be saved or discarded.
+  uncoverWorkspace();
   const label = state.composer.node.querySelector(".composer-label");
   const draft =
     state.composer.intent === "ask" ? "Ask or discard this question" : "Save or discard this note";
@@ -1828,6 +1814,16 @@ function closeDialogs() {
   for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
 }
 
+// Brings the workspace into view for a draft in it: no dialog, view or welcome screen over it.
+// The welcome screen's question stands: the draft is why it waits.
+function uncoverWorkspace() {
+  closeDialogs();
+  hideHub();
+  hideRuns();
+  hideReviews();
+  welcome.hide({ keepQuestion: true });
+}
+
 function quit() {
   if (!guardDraft("quitting")) window.ipc.postMessage("quit");
 }
@@ -1837,8 +1833,11 @@ function quit() {
 // read again on return and drawn once, so the notes never show on the old text. Not while
 // the composer is open: reading the file again would move its lines under the text. The
 // analysis is read again either way, and then compared with HEAD, which may start the forced
-// update (`map.check`).
+// update (`map.check`). A refresh the composer held back is made once it closes
+// (`refreshOwed`): a run that ended meanwhile would otherwise leave its notes as they were
+// until the window next took the focus.
 let refreshes = 0;
+let refreshOwed = false;
 async function refresh() {
   // A project being opened replaces this page: what a refresh drew would be thrown away,
   // and its requests would already reach the new project.
@@ -1856,12 +1855,14 @@ async function refresh() {
   // Another window may have analyzed the repository, or the code under a node moved. With the
   // composer open the file is not read again, but the map is.
   if (state.composer) {
+    refreshOwed = true;
     map
       .load()
       .then(() => map.check())
       .catch((error) => showToast(String(error)));
     return;
   }
+  refreshOwed = false;
   const path = state.wanted;
   // A later refresh may answer first, as a run's edits come one after another: only the
   // latest refresh draws, or an older file would be painted over a newer one.
@@ -1880,8 +1881,17 @@ async function refresh() {
     .applyAnalysis(analysis)
     .then(() => map.check())
     .catch((error) => showToast(String(error)));
-  // The engineer moved on while the replies were in flight: their action wins.
-  if (state.composer || state.wanted !== path || generation !== refreshes) return;
+  // A later refresh draws what it read.
+  if (generation !== refreshes) return;
+  // A note begun while the replies were in flight: the refresh waits for it, as one asked for
+  // with the composer open does.
+  if (state.composer) {
+    refreshOwed = true;
+    return;
+  }
+  // Another file asked for meanwhile wins the pane: this one's text is dropped. The file list
+  // and the notes are drawn all the same, or they would stay as they were until the next focus.
+  const moved = state.wanted !== path;
 
   const prevFiles = state.repo?.files ?? null;
   const prevStatus = state.repo?.fileStatus ?? {};
@@ -1893,12 +1903,15 @@ async function refresh() {
     : false;
   if (repo) showRepo(repo);
   applyNotes(notes);
-  if (file) {
+  if (file && !moved) {
     code.showFile(path, file, { keepView: true });
     // Read again, the file may have moved its lines: matches found in the old text would
     // jump to the wrong lines, or past the end.
     if (codeFindBar && !codeFindBar.hidden) computeCodeFindMatches({ keep: true });
-  } else indexNotes();
+  } else {
+    indexNotes();
+    code.redecorate();
+  }
   const countsChanged = !sameCounts(prevCounts, state.noteCountByPath);
   tray.render();
   // The Runs view lists each thread's notes, with their text and state.
@@ -2036,9 +2049,10 @@ window.postil = {
   runChanged: () => {
     void runs.sync();
     void pipelineGate.sync();
-    hub.refresh();
-    void hub.syncBadge();
   },
+  // The Hub changed (src/hub.rs): a sync ended, an event was raised or read, Autopilot launched
+  // or was paused. Not told by `runChanged`, which comes with a run's every chunk.
+  hubChanged: () => hub.changed(),
   dictation: {
     start(options) {
       const payload = options ? JSON.stringify(options) : "";
@@ -2073,15 +2087,7 @@ window.postil = {
 // The pill shows only in focus mode, by CSS: no code path can leave it behind. Every way out
 // goes through `leaveFocus`.
 function toggleFocus() {
-  if (
-    welcome.isShown() ||
-    hub.isShown() ||
-    runsMain.isShown() ||
-    reviewsMain.isShown() ||
-    !state.projectOpen
-  ) {
-    return;
-  }
+  if (welcome.isShown() || !inWorkspace() || !state.projectOpen) return;
   if (inFocus()) {
     leaveFocus();
     return;
@@ -2135,22 +2141,32 @@ function showFiles() {
   setFilesOpen(true, { animate: false });
 }
 
-function toggleFiles() {
-  if (welcome.isShown()) return;
+// What the rail's Code and Map buttons do while the workspace is not in view: nothing on the
+// welcome screen, else they bring the workspace back, with the map (`openMap`) or the file
+// list; with no project open, the welcome screen. Returns whether that was the case, and so
+// the button's click is done.
+function backToWorkspace(openMap) {
+  if (welcome.isShown()) return true;
   if (hub.isShown()) {
-    void openWorkspaceFromHub({ openMap: false });
-    return;
+    void openWorkspaceFromHub({ openMap });
+    return true;
   }
   if (runsMain.isShown() || reviewsMain.isShown()) {
     hideRuns();
     hideReviews();
-    setFilesOpen(true);
-    return;
+    if (openMap) setMapOpen(true);
+    else setFilesOpen(true);
+    return true;
   }
   if (!state.projectOpen) {
     welcome.show();
-    return;
+    return true;
   }
+  return false;
+}
+
+function toggleFiles() {
+  if (backToWorkspace(false)) return;
   const hidden = inFocus();
   leaveFocus();
   if (hidden) setFilesOpen(true);
@@ -2165,21 +2181,7 @@ $("toggle-files").addEventListener("click", toggleFiles);
 // switches between the two, and the sidebar's Map button closes it. Focus mode hides the map,
 // so it gives way, and an open map shows again rather than closing unseen.
 function toggleMap() {
-  if (welcome.isShown()) return;
-  if (hub.isShown()) {
-    void openWorkspaceFromHub({ openMap: true });
-    return;
-  }
-  if (runsMain.isShown() || reviewsMain.isShown()) {
-    hideRuns();
-    hideReviews();
-    setMapOpen(true);
-    return;
-  }
-  if (!state.projectOpen) {
-    welcome.show();
-    return;
-  }
+  if (backToWorkspace(true)) return;
   const hidden = inFocus();
   // Out of focus mode onto the map, which is what was asked for, in a narrow window too.
   if (hidden) mapMode.shows = "map";
@@ -2203,21 +2205,7 @@ function setMapOpen(open) {
 }
 
 $("toggle-map").addEventListener("click", () => {
-  if (welcome.isShown()) return;
-  if (hub.isShown()) {
-    void openWorkspaceFromHub({ openMap: true });
-    return;
-  }
-  if (runsMain.isShown() || reviewsMain.isShown()) {
-    hideRuns();
-    hideReviews();
-    setMapOpen(true);
-    return;
-  }
-  if (!state.projectOpen) {
-    welcome.show();
-    return;
-  }
+  if (backToWorkspace(true)) return;
   leaveFocus();
   setMapOpen(!mapMode.open);
 });
@@ -2229,8 +2217,7 @@ function drawMapMode(narrow = layout.isNarrow()) {
   const shown = open && (!narrow || mapMode.shows === "map");
   $("map").hidden = !shown;
   $("code-pane").classList.toggle("map-full", open && narrow && mapMode.shows === "map");
-  const inCode = !hub.isShown() && !runsMain.isShown() && !reviewsMain.isShown();
-  $("toggle-map").setAttribute("aria-pressed", String(mapMode.open && inCode));
+  $("toggle-map").setAttribute("aria-pressed", String(mapMode.open && inWorkspace()));
   map.setShown(shown);
   syncCodeToMap();
 }
@@ -2280,7 +2267,7 @@ async function writeOnAnchor(anchor, intent) {
     return;
   }
   showCode();
-  if (state.file?.path !== anchor.path && !(await code.openFile(anchor.path))) return;
+  if (!(await code.bringFile(anchor.path))) return;
   const range = { start: anchor.lines.start - 1, end: anchor.lines.end - 1 };
   code.openComposer(range, { intent });
 }
@@ -2306,6 +2293,9 @@ function goToFile() {
 let appliedTheme = null;
 
 function applySettings(settings) {
+  // A saved theme or font size changes neither the agents nor the workflow: only a change of
+  // those redraws the send bar and the Hub's stages and checks the analysis again.
+  const effects = settingsEffects(state.settings, settings);
   state.settings = settings;
   const metrics = codeMetrics(settings.codeFontSize);
   const root = document.documentElement.style;
@@ -2319,10 +2309,14 @@ function applySettings(settings) {
   }
   appliedTheme = settings.theme;
   liveQuotas.setSettings(settings);
-  tray.renderSendBar();
-  hub.invalidateStages();
+  if (effects.workflow) {
+    tray.renderSendBar();
+    hub.invalidateStages();
+  }
   // Another Analyzer may start the forced update a missing one held back.
-  if (state.projectOpen) void map.check().catch((error) => showToast(String(error)));
+  if (effects.analyzer && state.projectOpen) {
+    void map.check().catch((error) => showToast(String(error)));
+  }
 }
 
 const liveQuotas = usageBar({
@@ -2430,7 +2424,7 @@ async function start() {
       const pending = JSON.parse(pendingViewRaw);
       if (pending?.repoPath === repo.root) pendingView = pending.view;
     } catch {
-      // Written by an older page: dropped, as the repository it was for is unknown.
+      // Not JSON: dropped, as the repository it was for is unknown.
     }
   }
   if (pendingView) {

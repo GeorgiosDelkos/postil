@@ -17,6 +17,29 @@ export function codeMetrics(fontSize) {
   return { fontSize, lineHeight: Math.round((fontSize * 22) / 13) };
 }
 
+// What a change of the settings in effect asks of the page beyond its own look, from the
+// settings applied before (`before`, null at the start, when everything is asked) and the new
+// ones. `analyzer`: whether the agent that analyzes the repository may have changed, so the
+// analysis is worth checking again. `workflow`: whether anything but the window's look (theme,
+// font size, tab width) and the start-up choice changed, which the send bar and the Hub draw.
+export function settingsEffects(before, after) {
+  if (!before) return { analyzer: true, workflow: true };
+  const differs = (keys) => keys.some((key) => !sameJson(before[key], after[key]));
+  const look = ["theme", "codeFontSize", "tabWidth", "reopenLastProject"];
+  return {
+    analyzer: differs(["agent", "analyzer", "enabledAgents", "customAgents"]),
+    workflow: differs(
+      [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(
+        (key) => !look.includes(key),
+      ),
+    ),
+  };
+}
+
+function sameJson(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 // The agent notes are sent to, the analyzer and each reviewer are slots, `{ name, model }`: an
 // agent and the model it runs, `model` null for the agent's own default (src/settings.rs,
 // AgentSlot). The analyzer is null when analyses go to the agent notes are sent to.

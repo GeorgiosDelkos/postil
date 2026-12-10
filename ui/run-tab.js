@@ -2,6 +2,7 @@
 // lists the runs, one small card each, newest first; a card opens the run's dialog
 // (run-dialog.js). What needs an answer now shows above the runs.
 
+import { permissionCard } from "./dialog-parts.js";
 import { agentLogoIcon, el, statusIcon } from "./dom.js";
 import {
   CHECK_MARKS,
@@ -10,9 +11,7 @@ import {
   foldRun,
   iconKind,
   isLive,
-  keyFor,
   openQuestion,
-  permissionKeys,
   statusLine,
   statusWord,
   stopKey,
@@ -72,7 +71,11 @@ export function runTab({ store, dialog, panelEl, headerEl, statusEl }) {
       for (const item of items) {
         if (item.type !== "permission" || item.answer !== undefined) continue;
         const key = `permission:${live.id}:${item.request}`;
-        wanted.push([key, item.title, () => permissionView(live, item)]);
+        wanted.push([
+          key,
+          item.title,
+          () => permissionCard(live, item, store.answer, `Permission needed · ${live.id}`),
+        ]);
       }
     }
     // Reviewers' runs show inside the run they review, and follow-ups inside the run they follow,
@@ -286,29 +289,6 @@ export function runTab({ store, dialog, panelEl, headerEl, statusEl }) {
       if (word.data !== text) word.data = text;
     };
     return { button, label };
-  }
-
-  // Run `run`'s permission request `request`, with a button per option.
-  function permissionView(run, request) {
-    const card = el("div", "permission open");
-    card.append(
-      el("div", "permission-label", `Permission needed · ${run.id}`),
-      el("div", "permission-title", request.title),
-    );
-    const keys = permissionKeys(request.options);
-    const buttons = el("div", "permission-actions");
-    for (const option of request.options) {
-      const primary = option.kind === "allow_once";
-      const button = el("button", primary ? "button primary" : "button");
-      button.type = "button";
-      button.append(option.name);
-      const key = keyFor(keys, option.id);
-      if (key) button.append(el("kbd", "", key));
-      button.addEventListener("click", () => store.answer(run.id, request.request, option.id));
-      buttons.append(button);
-    }
-    card.append(buttons);
-    return card;
   }
 
   return { render, stop };

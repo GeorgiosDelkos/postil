@@ -68,6 +68,60 @@ test("a patch reads as files with their status, counts and numbered lines", () =
   assert.deepEqual(parsePatch(""), []);
 });
 
+test("a file too large to show has its header's path and status, the server's counts, no hunks", () => {
+  // As src/repo.rs sends a diff over its bound: the large files' header lines alone.
+  const cut = [
+    "diff --git a/small.txt b/small.txt",
+    "--- a/small.txt",
+    "+++ b/small.txt",
+    "@@ -1 +1 @@",
+    "-one",
+    "+two",
+    "diff --git a/big file.json b/big file.json",
+    "new file mode 100644",
+    "--- /dev/null",
+    "+++ b/big file.json",
+    "diff --git a/gone.txt b/gone.txt",
+    "deleted file mode 100644",
+    "--- a/gone.txt",
+    "+++ /dev/null",
+    "",
+  ].join("\n");
+  const tooLarge = [
+    { file: 1, added: 90000, removed: 0 },
+    { file: 2, added: 0, removed: 70000 },
+    // Past the patch's files: nothing to mark.
+    { file: 7, added: 1, removed: 1 },
+  ];
+  const files = parsePatch(cut, tooLarge);
+  assert.deepEqual(
+    files.map((file) => [file.path, file.status, file.tooLarge, file.added, file.removed]),
+    [
+      ["small.txt", "modified", false, 1, 1],
+      ["big file.json", "added", true, 90000, 0],
+      ["gone.txt", "deleted", true, 0, 70000],
+    ],
+  );
+  assert.deepEqual(
+    files.map((file) => file.hunks.length),
+    [1, 0, 0],
+  );
+  // A file with no hunks is one entry of the walkthrough, and holds no line for a note.
+  const { rest } = walkthrough(files, []);
+  assert.deepEqual(
+    rest.map(({ file, hunk }) => [file.path, hunk === null]),
+    [
+      ["small.txt", false],
+      ["big file.json", true],
+      ["gone.txt", true],
+    ],
+  );
+  assert.equal(
+    parsePatch(cut).some((file) => file.tooLarge),
+    false,
+  );
+});
+
 test("quoted paths are read back, and a second hunk numbers its lines from its header", () => {
   const quoted = [
     'diff --git "a/tab\\there.txt" "b/tab\\there.txt"',

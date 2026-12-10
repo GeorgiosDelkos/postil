@@ -385,14 +385,15 @@ export function diagramCounts(diagram) {
 
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
-// `dropped` (src/analysis.rs, `Dropped`) in words: "Left out 2 nodes and 1 edge; 3 texts
-// shortened; the reply was cut", or null when it is absent or all zero.
+// `dropped` (src/analysis.rs, `Dropped`) in words: "Left out 2 nodes, 1 edge and 4 citations;
+// 3 texts shortened; the reply was cut", or null when it is absent or all zero.
 export function droppedText(dropped) {
   if (!dropped) return null;
   const left = [
     dropped.nodes && plural(dropped.nodes, "node"),
     dropped.edges && plural(dropped.edges, "edge"),
     dropped.groups && plural(dropped.groups, "group"),
+    dropped.anchors && plural(dropped.anchors, "citation"),
   ].filter(Boolean);
   const parts = [];
   if (left.length) parts.push(`Left out ${left.join(", ").replace(/, ([^,]*)$/, " and $1")}`);

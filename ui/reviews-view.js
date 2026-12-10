@@ -5,7 +5,7 @@
 // Builds its 2-pane shell and search input once so live run updates never drop focus,
 // caret position, inline note edits, PR review drafts, or scroll offsets.
 
-import { fillMarkdown } from "./dialog-parts.js";
+import { fillMarkdown, filterPill, searchBox } from "./dialog-parts.js";
 import {
   actOnSecondClick,
   agentLogoIcon,
@@ -23,6 +23,7 @@ import { laneLabel } from "./hub.js";
 import { fullPlace } from "./note-place.js";
 import { listDivider, loadListLayout, saveListLayout } from "./panes.js";
 import { parsePatch } from "./patch.js";
+import { findingPlace } from "./runs-overview.js";
 import {
   REVIEWS_PANE_DEFAULTS,
   collectPrPipelines,
@@ -46,6 +47,7 @@ import {
   isResolved,
   statusLine,
   statusWord,
+  toolMark,
   waitsToSend,
 } from "./run.js";
 import {
@@ -65,6 +67,8 @@ const CATEGORIES = [
   { id: "agent", label: "Agent Reviews" },
   { id: "prs", label: "PR Reviews" },
 ];
+
+const findingsWord = (count) => (count === 1 ? "1 finding" : `${count} findings`);
 
 const NOTE_FILTERS = [
   { id: "all", label: "All statuses" },
@@ -148,10 +152,7 @@ export function reviewsView({
     const catTabs = el("div", "runs-filter-tabs");
     const catButtons = new Map();
     for (const item of CATEGORIES) {
-      const btn = el("button", "runs-filter-btn");
-      btn.type = "button";
-      // A space between, so the name reads "Live 1/3", not "Live1/3".
-      btn.append(el("span", "", item.label), " ", el("span", "runs-filter-count"));
+      const btn = filterPill(item.label);
       btn.addEventListener("click", () => {
         ui.category = item.id;
         syncFilterControls();
@@ -165,10 +166,7 @@ export function reviewsView({
     const noteStatusTabs = el("div", "runs-filter-tabs reviews-sub-tabs");
     const noteFilterButtons = new Map();
     for (const item of NOTE_FILTERS) {
-      const btn = el("button", "runs-filter-btn");
-      btn.type = "button";
-      // A space between, so the name reads "Live 1/3", not "Live1/3".
-      btn.append(el("span", "", item.label), " ", el("span", "runs-filter-count"));
+      const btn = filterPill(item.label);
       btn.addEventListener("click", () => {
         ui.noteFilter = item.id;
         syncFilterControls();
@@ -179,27 +177,14 @@ export function reviewsView({
       noteStatusTabs.append(btn);
     }
 
-    const searchInput = el("input", "field runs-search");
-    searchInput.type = "search";
-    searchInput.placeholder = "Filter by file, note, finding, PR…";
-    searchInput.setAttribute("aria-label", "Filter reviews");
-    searchInput.addEventListener("input", () => {
-      ui.query = searchInput.value;
-      ui.listDigest = null;
-      render();
-    });
-    searchInput.addEventListener("keydown", (event) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (searchInput.value) {
-        searchInput.value = "";
-        ui.query = "";
+    const searchInput = searchBox({
+      placeholder: "Filter by file, note, finding, PR…",
+      label: "Filter reviews",
+      onQuery: (query) => {
+        ui.query = query;
         ui.listDigest = null;
         render();
-      } else {
-        searchInput.blur();
-      }
+      },
     });
 
     filterBar.append(catTabs, noteStatusTabs, searchInput);
@@ -509,10 +494,7 @@ export function reviewsView({
       el("span", `hub-lane-chip lane-${pr.lane}`, laneLabel(pr.lane)),
     );
     const right = el("span", "runs-card-right");
-    const findingsCount = pr.findings?.length ?? 0;
-    right.append(
-      el("span", "meta", findingsCount === 1 ? "1 finding" : `${findingsCount} findings`),
-    );
+    right.append(el("span", "meta", findingsWord(pr.findings?.length ?? 0)));
     if (pr.prReviewSubmitted) {
       right.append(el("span", "run-entry-status tone-done", "Submitted"));
     }
@@ -542,11 +524,7 @@ export function reviewsView({
       el(
         "span",
         `run-entry-status tone-${item.findingsCount > 0 ? "attention" : "done"}`,
-        item.findingsCount === 0
-          ? "Clean"
-          : item.findingsCount === 1
-            ? "1 finding"
-            : `${item.findingsCount} findings`,
+        item.findingsCount === 0 ? "Clean" : findingsWord(item.findingsCount),
       ),
     );
     top.append(left, right);
@@ -637,19 +615,55 @@ export function reviewsView({
     }
   }
 
+  // What a note's detail shows of its run `run`, as plain data, or null without one: what the
+  // agent said of the note, an ask's answer, the changes on the note's target, and its last
+  // steps. The detail is drawn again when this changes, not on every entry the run logs
+  // (reviews-overview.js, `noteDetailDigest`). Kept for the run's entries and the note it was
+  // read from in the state it had, as every draw of the view asks for it.
+  let lastRunShown = null;
+  // Writes an ask's answer, as it is now, into the note detail drawn last; null when that
+  // detail shows none.
+  let streamReply = null;
+  function runShown(note, run) {
+    if (!run) return null;
+    const last = lastRunShown;
+    if (last?.note === note && last.entries === run.entries && last.status === run.status) {
+      return last.shown;
+    }
+    const said = agentSaid(run, note.id);
+    const shown = {
+      said,
+      reply: !said && isAsk(note) ? replyShown(run).trim() : "",
+      stats: fileStats(note, run),
+      filesChanged: changedFiles(note, run),
+      history: noteHistory(note, run).slice(-10),
+      snapshot: hasBeforeSnapshot(run),
+    };
+    lastRunShown = { note, entries: run.entries, status: run.status, shown };
+    return shown;
+  }
+
   function renderNoteDetail(note, card) {
     const { detailHeader, detailBody } = ui.dom;
     const run = tray.runFor(note);
     const isEditing = ui.editing?.noteId === note.id;
+    const shown = isEditing ? null : runShown(note, run);
     const sig = noteDetailDigest({
       note,
       card,
       run,
+      // An ask's answer is written in place as it streams (`streamReply`): whether it shows
+      // is what the detail is built from, not its text.
+      shown: shown && { ...shown, reply: shown.reply !== "" },
       isEditing,
       saving: isEditing ? ui.editing.saving : false,
     });
-    if (sig === ui.detailDigest) return;
+    if (sig === ui.detailDigest) {
+      if (shown) streamReply?.(shown.reply);
+      return;
+    }
     ui.detailDigest = sig;
+    streamReply = null;
 
     // Header
     const titleGroup = el("div", "runs-detail-title-group");
@@ -868,23 +882,20 @@ export function reviewsView({
       runHead.append(runInfo, runBtns);
       runSec.append(runHead);
 
-      const said = agentSaid(run, note.id);
+      // Read again when the note is edited: `shown` is left out of the redraw check then.
+      const { said, reply, stats, filesChanged, history } = shown ?? runShown(note, run);
       if (said) {
         runSec.append(el("div", "runs-followup-prompt", said));
-      } else if (isAsk(note)) {
-        const reply = replyShown(run);
-        if (reply?.trim()) {
-          const prose = el("div", "run-message");
-          fillMarkdown(prose, reply);
-          runSec.append(prose);
-        }
+      } else if (reply) {
+        const prose = el("div", "run-message");
+        fillMarkdown(prose, reply);
+        runSec.append(prose);
+        streamReply = (now) => fillMarkdown(prose, now);
       }
 
-      const stats = fileStats(note, run);
       if (stats) {
         runSec.append(el("div", "meta", `Changes on target: +${stats.added} −${stats.removed}`));
       }
-      const filesChanged = changedFiles(note, run);
       if (filesChanged.length > 0) {
         const list = el("div", "runs-notes-row");
         for (const f of filesChanged) {
@@ -897,18 +908,13 @@ export function reviewsView({
         runSec.append(list);
       }
 
-      const history = noteHistory(note, run);
       if (history.length > 0) {
         const list = el("div", "runs-tool-list");
-        for (const step of history.slice(-10)) {
+        for (const step of history) {
           const row = el("div", "runs-check-row");
           if (step.kind === "tool") {
             row.append(
-              el(
-                "span",
-                `tool-state ${step.state}`,
-                step.running ? "…" : step.state === "failed" ? "×" : "✓",
-              ),
+              el("span", `tool-state ${step.state}`, toolMark(step)),
               el("span", "runs-tool-verb", step.verb),
               el("span", "runs-tool-target", step.target),
             );
@@ -946,11 +952,7 @@ export function reviewsView({
       el(
         "span",
         `run-entry-status tone-${item.findingsCount > 0 ? "attention" : "done"}`,
-        item.findingsCount === 0
-          ? "Clean"
-          : item.findingsCount === 1
-            ? "1 finding"
-            : `${item.findingsCount} findings`,
+        item.findingsCount === 0 ? "Clean" : findingsWord(item.findingsCount),
       ),
     );
 
@@ -970,7 +972,15 @@ export function reviewsView({
     const againBtn = el("button", "button primary", "Review again");
     againBtn.type = "button";
     againBtn.disabled = busy || reviewers().length === 0;
-    againBtn.addEventListener("click", () => void runs.startReview(root.id));
+    // Off once clicked, so a second click asks for no second review; drawn again once it is
+    // asked, failed or not.
+    againBtn.addEventListener("click", () => {
+      againBtn.disabled = true;
+      void runs.startReview(root.id).finally(() => {
+        ui.detailDigest = null;
+        render();
+      });
+    });
     actions.append(againBtn);
 
     detailHeader.replaceChildren(titleGroup, actions);
@@ -1013,8 +1023,7 @@ export function reviewsView({
       for (const f of findings) {
         const card = el("div", "runs-finding-card");
         const head = el("div", "runs-finding-head");
-        const where = f.path ? `${f.path}${f.line ? `:${f.line}` : ""}` : "General";
-        head.append(el("span", "run-id", f.id), el("span", "runs-finding-where", where));
+        head.append(el("span", "run-id", f.id), el("span", "runs-finding-where", findingPlace(f)));
         if (f.verdict?.word) {
           head.append(el("span", "runs-followup-badge", f.verdict.word));
         }

@@ -16,6 +16,10 @@ export const MAX_LIVE = 3;
 // How long a thread whose read failed waits before it is read again, in ms.
 const THREAD_RETRY_MS = 5000;
 
+// Whether a run's view can change no more: only an ended or failed run is final; a run another
+// window is running reads from its log as unfinished.
+const isFinal = (view) => view.status === "ended" || view.status === "failed";
+
 // `render()` is called after anything the store holds changed; `onChange(run, previous,
 // { liveEnded })` after every fetch that changed the latest run, `liveEnded` whether a live run
 // other than the latest ended in it (an analysis, or a run that frees one of the 3 places);
@@ -141,7 +145,7 @@ export function runStore({ render, onChange, onLoaded, onError }) {
     }
   }
   // Threads by their first run's id (`api/thread`): the worktree, branch and state, or null
-  // for a run from before threads had worktrees. Read once each, like older runs, and read
+  // for a run whose thread was forgotten. Read once each, like older runs, and read
   // again after a thread ends here or the page refreshes.
   const threads = new Map();
 
@@ -266,6 +270,13 @@ export function runStore({ render, onChange, onLoaded, onError }) {
         // followed: an analysis is never the latest run (src/run.rs, `Runner::analyze`).
         if (next === null && previous === null && !listStale && liveThreads.size === 0) continue;
         run = next;
+        // The run the latest replaced, once over, never changes: kept as it was read, with
+        // what was folded from its entries, where the next draw of its thread would otherwise
+        // read its whole log again. One still live is followed (`followLive`).
+        if (previous && previous.id !== run?.id && isFinal(previous)) {
+          rememberOther(previous.id, previous);
+          asked.add(previous.id);
+        }
         if (listStale || previous?.id !== run?.id || previous?.status !== run?.status) {
           await fetchIds();
         }
@@ -339,12 +350,11 @@ export function runStore({ render, onChange, onLoaded, onError }) {
   }
 
   // Drops the older runs that may still change, and reads the list again: the page's
-  // refresh, when another window may have moved on. Only an ended or failed run is final; a
-  // run another window is running reads from its log as unfinished. A read on its way was
-  // asked before the refresh: it is dropped, and the run read again.
+  // refresh, when another window may have moved on (`isFinal`). A read on its way was asked
+  // before the refresh: it is dropped, and the run read again.
   function forget() {
     for (const [id, view] of others) {
-      if (view.status === "ended" || view.status === "failed") continue;
+      if (isFinal(view)) continue;
       others.delete(id);
       unask(id);
     }
@@ -484,8 +494,10 @@ export function runStore({ render, onChange, onLoaded, onError }) {
     return post("api/run/cancel", { run: id }).catch((error) => onError(error.message));
   }
 
-  // A run started that never becomes the latest (a memory draft, src/run.rs `Runner::draft`):
-  // the list is read again at once, so its thread shows busy before the run sends a nudge.
+  // A run this page started that never becomes the latest, so that no read of the latest finds
+  // it: a memory draft (src/run.rs `Runner::draft`) or an analysis (`POST api/analysis`). The
+  // list is read again at once, so the run is followed, and its thread shows busy, before it
+  // sends a nudge.
   function started() {
     listStale = true;
     return sync();
@@ -496,13 +508,6 @@ export function runStore({ render, onChange, onLoaded, onError }) {
     const live = [...liveViews.values()];
     if (isLive(run)) live.push(run);
     return live.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
-  }
-
-  // Follows a run this page started outside the Run tab, an analysis (`POST api/analysis`):
-  // it is in no list the store has read yet, so the list is read again.
-  function track() {
-    listStale = true;
-    return sync();
   }
 
   // Starts `reviewers` (`{ name, model }` slots, in order) on run `of`, or the settings'
@@ -533,7 +538,7 @@ export function runStore({ render, onChange, onLoaded, onError }) {
     answer,
     stop,
     liveRuns,
-    track,
+    track: started,
     // The thread live run `id` works in, by its first run's id; undefined for a run not live.
     liveThread: (id) => liveThreads.get(id),
     // Whether a run of the thread that starts at run `root` is under way in this window.

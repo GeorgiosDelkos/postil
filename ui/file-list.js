@@ -95,6 +95,9 @@ export function fileList({
 
   function triggerRepoSearch() {
     clearTimeout(searchTimer);
+    // Numbered before the empty box returns: a search still in flight must not bring its
+    // matches back once the box was cleared.
+    const seq = ++searchSeq;
     const q = filterEl.value.trim();
     if (!q) {
       searchResults = [];
@@ -106,7 +109,6 @@ export function fileList({
     searchBusy = true;
     searchError = null;
     renderFiles();
-    const seq = ++searchSeq;
     searchTimer = setTimeout(async () => {
       try {
         const res = await fetch(`api/search?q=${encodeURIComponent(q)}`);

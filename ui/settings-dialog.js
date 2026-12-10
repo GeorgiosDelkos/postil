@@ -111,6 +111,9 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     // The Autopilot label being typed, until its change saves it; null when none is. Kept
     // here so a redraw meanwhile (a model report, a poll) does not drop it.
     implLabelDraft: null,
+    // The settings last given to `apply`, as JSON: the page follows a reply that differs from
+    // them, not from the ones on screen, which a save shows before its reply.
+    applied: null,
     pollTimer: null,
   };
 
@@ -135,7 +138,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   function show(view, sent = ui.saves) {
     const ahead = (ui.pending > 0 || sent !== ui.saves) && ui.view !== null;
     const scanning = view.agents === null;
-    const prevSettingsJson = ui.view ? JSON.stringify(ui.view.settings) : null;
+    const settingsJson = JSON.stringify(view.settings);
     const prevMemoryJson = ui.view ? JSON.stringify(ui.view.memory) : null;
     const next = {
       ...view,
@@ -144,11 +147,14 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       agents: scanning ? (ui.view?.agents ?? null) : view.agents,
     };
     const unchanged = scanning === ui.scanning && JSON.stringify(next) === JSON.stringify(ui.view);
-    const settingsChanged = !ahead && JSON.stringify(view.settings) !== prevSettingsJson;
+    const settingsChanged = !ahead && settingsJson !== ui.applied;
     const memoryChanged = JSON.stringify(next.memory) !== prevMemoryJson;
     ui.view = next;
     ui.scanning = scanning;
-    if (settingsChanged) apply(view.settings);
+    if (settingsChanged) {
+      ui.applied = settingsJson;
+      apply(view.settings);
+    }
     if (memoryChanged) onMemoryChanged?.(next.memory);
     if (dialogEl.open && !view.problem) models.request(ui.view.settings);
     clearTimeout(ui.pollTimer);
@@ -395,7 +401,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   }
 
   // Controls are off while the file cannot be saved over: a change would only be refused.
-  const locked = () => Boolean(ui.view.problem);
+  const locked = () => Boolean(ui.view?.problem);
 
   function appearance() {
     const settings = ui.view.settings;
@@ -1174,7 +1180,9 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   }
 
   dialogEl.addEventListener("close", () => {
-    clearTimeout(ui.pollTimer);
+    // A check or set up of hippius-mem is followed to its end with the dialog closed too
+    // (`show`): the page shows its state, and a set up started here turns team memory on.
+    if (!ui.view?.memory.pending) clearTimeout(ui.pollTimer);
     const pending = pendingImplLabelSave(ui.implLabelDraft, ui.view, locked());
     ui.implLabelDraft = null;
     if (pending) void save(pending);

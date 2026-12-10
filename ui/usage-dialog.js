@@ -6,6 +6,7 @@
 
 import { agentLogoIcon, asCloseButton, el } from "./dom.js";
 import { controlButton, segmented } from "./settings-controls.js";
+import { noteParagraph } from "./usage-bar.js";
 import {
   formatCost,
   formatCredits,
@@ -24,19 +25,6 @@ import {
 } from "./usage.js";
 
 const POLL_MS = 1000;
-
-function noteParagraph(text, isError = false) {
-  const node = el("p", `usage-note${isError ? " is-error" : ""}`);
-  const parts = String(text).split(/(`[^`]+`)/g);
-  for (const part of parts) {
-    if (part.length >= 2 && part.startsWith("`") && part.endsWith("`")) {
-      node.append(el("code", "", part.slice(1, -1)));
-    } else if (part) {
-      node.append(document.createTextNode(part));
-    }
-  }
-  return node;
-}
 
 export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
   const ui = {

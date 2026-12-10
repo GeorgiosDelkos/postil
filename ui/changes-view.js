@@ -148,7 +148,7 @@ export function changesView({
       onError(reply.problem);
       return;
     }
-    read = { files: parsePatch(reply.patch), sinceNow: reply.after === null };
+    read = { files: parsePatch(reply.patch, reply.tooLarge), sinceNow: reply.after === null };
     focusOn(match);
   }
 
@@ -192,9 +192,9 @@ export function changesView({
     });
   }
 
-  // Whether `focus` wants one of `entries` (`{ file, hunk }`): they are then drawn whole.
-  // Whether `entries` are drawn whole: they hold the hunk a change-map click scrolls to, or
-  // the line a note is being written on, which a redraw must not fold away with its draft.
+  // Whether `entries` (`{ file, hunk }`) are drawn whole: they hold the hunk a change-map click
+  // scrolls to, or the line a note is being written on, which a redraw must not fold away with
+  // its draft.
   function holdsFocus(entries) {
     const draft = inlineComposer;
     return entries.some(
@@ -633,9 +633,11 @@ export function changesView({
   }
 
   function noHunks(file) {
-    const text = file.binary
-      ? "A binary file: its change is not shown."
-      : "No line changed: only the file's mode or its existence.";
+    const text = file.tooLarge
+      ? "Too large to show."
+      : file.binary
+        ? "A binary file: its change is not shown."
+        : "No line changed: only the file's mode or its existence.";
     return el("div", "changes-notice changes-no-hunks", text);
   }
 
@@ -1081,8 +1083,9 @@ export function changesView({
     return { path: number.dataset.path, line: Number(number.dataset.line) };
   }
 
-  // Opens a raw unified diff (such as `GET api/working-diff`) directly in Changes view.
-  function showRawDiff(title, diffText) {
+  // Opens a diff that is not a run's (the reply of `GET api/working-diff`: `{ patch, tooLarge }`,
+  // as `parsePatch` takes them) directly in Changes view.
+  function showRawDiff(title, { patch, tooLarge }) {
     if (holdDraft("showing other changes")) return;
     closeInlineComposer();
     request += 1;
@@ -1095,7 +1098,7 @@ export function changesView({
     cachedGuide = null;
     order = "files";
     current = 0;
-    const files = parsePatch(diffText ?? "");
+    const files = parsePatch(patch, tooLarge);
     read = { files, sinceNow: null };
     viewEl.hidden = false;
     draw();

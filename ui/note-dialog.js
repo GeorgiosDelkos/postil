@@ -321,7 +321,7 @@ export function noteDialog(
     const button = el("button", "button note-dialog-edit", "Edit");
     button.type = "button";
     button.addEventListener("click", () => startEditing(note));
-    // The team memory remembered from it (src/notes.rs, review.json version 6).
+    // The team memory remembered from it (src/notes.rs).
     if (isMemoryId(note.memory)) {
       const chip = el("button", "button remembered-chip", "Remembered");
       chip.type = "button";
