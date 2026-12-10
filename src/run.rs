@@ -3448,7 +3448,8 @@ fn auto_answer(held: &Held, event: &Event, read_only: bool) -> Option<Entry> {
     let (Event::Permission(request), Held::Ready { agent, .. }) = (event, held) else {
         return None;
     };
-    let reads = is_read_only_tool_call(request.tool_call.kind, request.tool_call.title.as_deref());
+    let call = &request.tool_call;
+    let reads = is_read_only_tool_call(call.kind, call.title.as_deref(), call.raw_input.as_ref());
     // Once, else always. With neither offered the request waits for the engineer.
     let kinds = if read_only && !reads {
         [PermissionKind::RejectOnce, PermissionKind::RejectAlways]
@@ -3466,8 +3467,15 @@ fn auto_answer(held: &Held, event: &Event, read_only: bool) -> Option<Entry> {
 /// Whether an ACP tool permission request is read-only and safe to allow during read-only runs
 /// (proposing reviewers, memory drafts, read threads). ACP adapters classify MCP tools as
 /// [`ToolKind::Other`], so read-only `hippius-mem` tools are allowlisted by name while mutating
-/// memory tools and all other `Other` tools remain rejected.
-fn is_read_only_tool_call(kind: Option<ToolKind>, title: Option<&str>) -> bool {
+/// memory tools and all other `Other` tools remain rejected. `taste` reads and writes by its
+/// `action`, which the name does not say: it is allowed only when `input`, the call's own
+/// arguments, names an action that reads. A call that does not show its arguments is not known
+/// to be one, and is rejected.
+fn is_read_only_tool_call(
+    kind: Option<ToolKind>,
+    title: Option<&str>,
+    input: Option<&Value>,
+) -> bool {
     if matches!(
         kind,
         Some(ToolKind::Read | ToolKind::Search | ToolKind::Fetch | ToolKind::Think)
@@ -3496,10 +3504,16 @@ fn is_read_only_tool_call(kind: Option<ToolKind>, title: Option<&str>) -> bool {
             .or_else(|| after.strip_prefix('/'))
             .or_else(|| after.strip_prefix('.'))
     });
-    matches!(
-        mem_tool,
-        Some("recall" | "get" | "brief" | "history" | "taste")
-    )
+    match mem_tool {
+        Some("recall" | "get" | "brief" | "history") => true,
+        // `append`, `remove`, `set`, `accept` and the rest change the team's taste, or this
+        // machine's, at once.
+        Some("taste") => input
+            .and_then(|input| input.get("action"))
+            .and_then(Value::as_str)
+            .is_some_and(|action| matches!(action, "list" | "get" | "consolidate" | "proposals")),
+        _ => false,
+    }
 }
 
 /// Moves `chain` to its next stage, given the findings of the stage that ended. Returns
@@ -3877,36 +3891,19 @@ mod tests {
 
     #[test]
     fn is_read_only_tool_call_allows_read_only_hippius_mem_and_rejects_writes() {
-        assert!(is_read_only_tool_call(Some(ToolKind::Read), None));
-        assert!(is_read_only_tool_call(
-            Some(ToolKind::Other),
-            Some("hippius-mem__recall")
-        ));
-        assert!(is_read_only_tool_call(
-            Some(ToolKind::Other),
-            Some("mcp__hippius-mem__get")
-        ));
-        assert!(is_read_only_tool_call(None, Some("hippius_mem__brief")));
-        assert!(is_read_only_tool_call(
-            Some(ToolKind::Other),
-            Some("hippius-mem__history")
-        ));
-        assert!(is_read_only_tool_call(
-            Some(ToolKind::Other),
-            Some("hippius-mem__taste")
-        ));
-        assert!(is_read_only_tool_call(
-            Some(ToolKind::Other),
-            Some("hippius-mem:recall")
-        ));
-        assert!(is_read_only_tool_call(
-            Some(ToolKind::Other),
-            Some("mcp:hippius-mem/get")
-        ));
-        assert!(is_read_only_tool_call(
-            Some(ToolKind::Other),
-            Some("Hippius-Mem.History")
-        ));
+        let reads = |kind, title| is_read_only_tool_call(kind, title, None);
+        assert!(reads(Some(ToolKind::Read), None));
+        for allowed in [
+            "hippius-mem__recall",
+            "mcp__hippius-mem__get",
+            "hippius-mem__history",
+            "hippius-mem:recall",
+            "mcp:hippius-mem/get",
+            "Hippius-Mem.History",
+        ] {
+            assert!(reads(Some(ToolKind::Other), Some(allowed)), "{allowed}");
+        }
+        assert!(reads(None, Some("hippius_mem__brief")));
         // Mutating hippius-mem tools and non-memory Other/Edit/Execute tools stay rejected.
         for rejected in [
             "hippius-mem__remember",
@@ -3920,13 +3917,42 @@ mod tests {
             "bash",
         ] {
             assert!(
-                !is_read_only_tool_call(Some(ToolKind::Other), Some(rejected)),
+                !reads(Some(ToolKind::Other), Some(rejected)),
                 "must stay rejected: {rejected}"
             );
         }
-        assert!(!is_read_only_tool_call(
-            Some(ToolKind::Edit),
-            Some("hippius-mem__recall")
+        assert!(!reads(Some(ToolKind::Edit), Some("hippius-mem__recall")));
+    }
+
+    /// One tool reads and writes taste: a run that may only read is let through for the
+    /// actions that read, and never for one that writes or does not say.
+    #[test]
+    fn a_read_only_run_reads_taste_and_never_writes_it() {
+        let taste = |input: Option<Value>| {
+            is_read_only_tool_call(
+                Some(ToolKind::Other),
+                Some("mcp__hippius-mem__taste"),
+                input.as_ref(),
+            )
+        };
+        for action in ["list", "get", "consolidate", "proposals"] {
+            assert!(
+                taste(Some(serde_json::json!({ "action": action }))),
+                "{action}"
+            );
+        }
+        for action in ["append", "remove", "set", "accept", "deny", "adopt", "GET"] {
+            let input = serde_json::json!({ "action": action, "topic": "rust", "rule": "r" });
+            assert!(!taste(Some(input)), "must stay rejected: {action}");
+        }
+        assert!(!taste(None), "no arguments shown");
+        assert!(!taste(Some(serde_json::json!({ "topic": "rust" }))));
+        assert!(!taste(Some(serde_json::json!({ "action": 1 }))));
+        // The arguments of a tool that only reads are not asked.
+        assert!(is_read_only_tool_call(
+            Some(ToolKind::Other),
+            Some("hippius-mem__recall"),
+            Some(&serde_json::json!({ "action": "append" })),
         ));
     }
 }
