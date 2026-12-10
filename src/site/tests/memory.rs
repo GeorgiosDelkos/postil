@@ -1761,6 +1761,37 @@ fn the_setting_off_gives_none_and_no_prompt_line() {
 }
 
 #[test]
+fn an_unset_team_memory_setting_automatically_attaches_hippius_mem_when_ready() {
+    let repo = TempRepo::new("memory-agents-auto");
+    repo.write("a.txt", "a\nb\n");
+    let (site, nudges, agents) = memory_runs(&repo, "echo-session", TeamMemory::Off);
+    // Save agents without `agentMemory` (`None` -> `TeamMemory::Auto`).
+    let unset = serde_json::json!({
+        "customAgents": [{ "name": "Fake", "command": fake_agent("echo-session") }],
+        "enabledAgents": ["Fake"],
+        "agent": { "name": "Fake" },
+        "reviewers": [{ "name": "Fake" }],
+    });
+    let (status, body) = save(&site, &unset.to_string());
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let view = get_json(&site, SETTINGS);
+    assert_eq!(view["settings"]["agentMemory"], true, "{view}");
+
+    post_note(&site, "a.txt", 1, 1, "auto attach");
+    let run = sent(&site, &nudges, "N1");
+    assert_eq!(servers_of(&run), serde_json::json!([agents.server()]));
+    assert!(said(&run, "got ").contains(notes::TEAM_MEMORY), "{run}");
+    assert_eq!(run["memoryNotice"], serde_json::Value::Null, "{run}");
+
+    // Explicitly turning `agentMemory` off opts back out.
+    set_memory_agent(&site, "echo-session", TeamMemory::Off);
+    post_note(&site, "a.txt", 2, 2, "explicit opt out");
+    let run2 = sent(&site, &nudges, "N2");
+    assert_eq!(servers_of(&run2), serde_json::json!([]));
+}
+
+#[test]
 fn a_refused_server_list_is_retried_without() {
     let repo = TempRepo::new("memory-agents-refused");
     repo.write("a.txt", "a\n");

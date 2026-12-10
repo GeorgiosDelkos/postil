@@ -722,10 +722,10 @@ impl Runner {
         Ok(prompt)
     }
 
-    /// Whether a prompt of notes has the line about team memory: when `memory` is on and
-    /// hippius-mem is Ready now. Never waits for a check ([`Memory::is_ready`]).
+    /// Whether a prompt of notes has the line about team memory: when `memory` is on (or auto)
+    /// and hippius-mem is Ready now. Never waits for a check ([`Memory::is_ready`]).
     fn prompt_memory(&self, memory: TeamMemory) -> TeamMemory {
-        if memory == TeamMemory::On && self.memory.is_ready() {
+        if memory.enabled() && self.memory.is_ready() {
             TeamMemory::On
         } else {
             TeamMemory::Off
@@ -3201,7 +3201,8 @@ impl Runner {
             }
         }
         if let Some(snapshots) = pending.review_recall.take()
-            && pending.memory == TeamMemory::On
+            && (pending.memory == TeamMemory::On
+                || (pending.memory == TeamMemory::Auto && self.memory.is_ready()))
         {
             self.recall_for_review(pending, &snapshots);
         }
@@ -3875,10 +3876,22 @@ fn is_read_only_tool_call(kind: Option<ToolKind>, title: Option<&str>) -> bool {
     let Some(title) = title.map(str::trim) else {
         return false;
     };
-    let suffix = title.strip_prefix("mcp__").unwrap_or(title);
-    let mem_tool = suffix
-        .strip_prefix("hippius-mem__")
-        .or_else(|| suffix.strip_prefix("hippius_mem__"));
+    let lower = title.to_ascii_lowercase();
+    let suffix = lower
+        .strip_prefix("mcp__")
+        .or_else(|| lower.strip_prefix("mcp:"))
+        .or_else(|| lower.strip_prefix("mcp/"))
+        .unwrap_or(&lower);
+    let rest = suffix
+        .strip_prefix("hippius-mem")
+        .or_else(|| suffix.strip_prefix("hippius_mem"));
+    let mem_tool = rest.and_then(|after| {
+        after
+            .strip_prefix("__")
+            .or_else(|| after.strip_prefix(':'))
+            .or_else(|| after.strip_prefix('/'))
+            .or_else(|| after.strip_prefix('.'))
+    });
     matches!(
         mem_tool,
         Some("recall" | "get" | "brief" | "history" | "taste")
@@ -4460,6 +4473,18 @@ mod tests {
         assert!(is_read_only_tool_call(
             Some(ToolKind::Other),
             Some("hippius-mem__taste")
+        ));
+        assert!(is_read_only_tool_call(
+            Some(ToolKind::Other),
+            Some("hippius-mem:recall")
+        ));
+        assert!(is_read_only_tool_call(
+            Some(ToolKind::Other),
+            Some("mcp:hippius-mem/get")
+        ));
+        assert!(is_read_only_tool_call(
+            Some(ToolKind::Other),
+            Some("Hippius-Mem.History")
         ));
         // Mutating hippius-mem tools and non-memory Other/Edit/Execute tools stay rejected.
         for rejected in [
