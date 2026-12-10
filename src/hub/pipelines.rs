@@ -357,9 +357,12 @@ pub(crate) fn attach_pipelines_with_repos(
 ) {
     let mut by_path: HashMap<String, Sources<'_>> = HashMap::new();
     for item in items.iter_mut() {
-        let sources: &Sources<'_> = by_path
-            .entry(item.repo_path.clone())
-            .or_insert_with(|| Sources::of(&item.repo_path, live_by_repo, &resolve_repo));
+        // Looked up first: `entry` would copy the path for every item, not once a repository.
+        if !by_path.contains_key(&item.repo_path) {
+            let sources = Sources::of(&item.repo_path, live_by_repo, &resolve_repo);
+            by_path.insert(item.repo_path.clone(), sources);
+        }
+        let sources = &by_path[&item.repo_path];
         let Some(best) = sources.best((item.kind, item.number)) else {
             item.pipeline = None;
             continue;
