@@ -94,6 +94,9 @@ impl Site {
             return;
         }
         let mut room = self.launch_room(ap);
+        // How many plans wait is on the page too: a plan can join the queue with nothing
+        // recorded, when its deferral repeats one another window wrote.
+        let waited = self.autopilot.pending_len();
         let mut changed = false;
 
         for event in events {
@@ -156,7 +159,7 @@ impl Site {
             }
         }
         self.wake_for_pending();
-        if changed {
+        if changed || self.autopilot.pending_len() != waited {
             (self.signals.hub)();
         }
     }
@@ -204,6 +207,7 @@ impl Site {
         if pending.is_empty() {
             return false;
         }
+        let waited = pending.len();
         let mut room = self.launch_room(ap);
         let mut changed = false;
         for entry in pending {
@@ -259,7 +263,7 @@ impl Site {
                 changed = true;
             }
         }
-        if changed {
+        if changed || self.autopilot.pending_len() != waited {
             (self.signals.hub)();
         }
         self.autopilot.has_pending()
@@ -379,8 +383,8 @@ impl Site {
         let repo_root = std::fs::canonicalize(&item.repo_path)
             .unwrap_or_else(|_| PathBuf::from(&item.repo_path));
         let defer = |detail: String| {
-            self.autopilot.enqueue_pending(item.clone(), plan.clone());
-            record_outcome(AutopilotOutcome::DeferredConcurrency, detail, None)
+            let dropped = self.autopilot.enqueue_pending(item.clone(), plan.clone());
+            record_outcome(AutopilotOutcome::DeferredConcurrency, detail, None) || dropped
         };
         if room.active_repos.contains(&repo_root) || room.active >= room.max {
             return defer(format!(
@@ -389,10 +393,9 @@ impl Site {
             ));
         }
         if let Some((outcome, detail)) = self.autopilot_quota_block(item, plan, settings) {
-            if outcome == AutopilotOutcome::DeferredQuota {
-                self.autopilot.enqueue_pending(item.clone(), plan.clone());
-            }
-            return record_outcome(outcome, detail, None);
+            let dropped = outcome == AutopilotOutcome::DeferredQuota
+                && self.autopilot.enqueue_pending(item.clone(), plan.clone());
+            return record_outcome(outcome, detail, None) || dropped;
         }
         let runner = match self.runner_for_repo(Path::new(&item.repo_path)) {
             Ok(runner) => runner,

@@ -211,6 +211,11 @@ pub(super) fn probe_claude() -> QuotaReport {
                 return preserve_retry_after(report, retry_after);
             }
             Err(outcome @ RefreshOutcome::Transient(_)) => {
+                // A token past its expiry is refused for certain: the call is not made, which
+                // a sign-in too large to refresh would otherwise repeat at every probe.
+                if is_token_past_expiry(creds.expires_at_ms, now) {
+                    return outcome.into_report();
+                }
                 // Fall through and try the current token anyway; if it also fails with 401,
                 // surface the transient refresh error rather than falsely claiming reauth.
                 return claude_usage_report(&creds).unwrap_or_else(|| outcome.into_report());

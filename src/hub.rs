@@ -386,6 +386,8 @@ struct RepoSyncState {
     /// already syncing asked for one. Taken when a fetch starts, and set again by a sync that
     /// fails, whose fetch never landed.
     full_fetch_wanted: bool,
+    /// The fetch under way took `full_fetch_wanted`: a sync that fails owes it still.
+    full_fetch_taken: bool,
     /// The repository was not selected at some point since its snapshot was taken: what
     /// changed meanwhile is not news, so its next sync while selected raises no events.
     unwatched: bool,
@@ -1644,6 +1646,7 @@ impl HubManager {
                 return None;
             }
             state.syncing = false;
+            let taken = std::mem::take(&mut state.full_fetch_taken);
             match result {
                 Ok(SyncFetch::Unchanged) => {
                     // Issues created during this sync are in `items` already, and nothing
@@ -1695,8 +1698,9 @@ impl HubManager {
                     state.failed(error);
                     // A full fetch asked for (`full_fetch_wanted`, taken as this one began)
                     // did not land: it is owed still, or the retry could trust an unchanged
-                    // events feed and keep what the fetch was asked to replace.
-                    state.full_fetch_wanted = true;
+                    // events feed and keep what the fetch was asked to replace. One not asked
+                    // for is not owed: the retry may take the shortcut as this sync could.
+                    state.full_fetch_wanted |= taken;
                     (None, Vec::new(), Vec::new(), None)
                 }
             }
@@ -1729,10 +1733,10 @@ impl HubManager {
         };
         let (prev_by_key, prev_etag, shortcut) = {
             let mut inner = lock(&self.inner);
-            let wanted = inner
-                .by_path
-                .get_mut(path)
-                .is_some_and(|s| std::mem::take(&mut s.full_fetch_wanted));
+            let wanted = inner.by_path.get_mut(path).is_some_and(|s| {
+                s.full_fetch_taken = std::mem::take(&mut s.full_fetch_wanted);
+                s.full_fetch_taken
+            });
             let state = inner.by_path.get(path);
             let prev_map = state.map_or_default(|s| {
                 s.items

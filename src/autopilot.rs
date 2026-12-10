@@ -455,7 +455,9 @@ impl AutopilotManager {
     /// is resumed if it was queued while paused. A plan for an item already waiting takes its
     /// place: an older revision would be dropped as stale when retried, and a pull request
     /// pushed to again and again would otherwise push every other plan out of the queue.
-    pub(crate) fn enqueue_pending(&self, item: HubItem, plan: AutopilotPlan) {
+    ///
+    /// Returns whether a plan pushed out to make room was recorded, which changes the history.
+    pub(crate) fn enqueue_pending(&self, item: HubItem, plan: AutopilotPlan) -> bool {
         let mut state = lock(&self.state);
         let waiting = state.pending.iter_mut().find(|p| {
             p.plan.rule == plan.rule
@@ -465,13 +467,13 @@ impl AutopilotManager {
         });
         if let Some(waiting) = waiting {
             *waiting = PendingAutopilot { item, plan };
-            return;
+            return false;
         }
         let dropped = (state.pending.len() >= MAX_PENDING_ENTRIES).then(|| state.pending.remove(0));
         state.pending.push(PendingAutopilot { item, plan });
         drop(state);
         // Recorded, so the history does not end on a deferral that will never launch.
-        if let Some(dropped) = dropped {
+        dropped.is_some_and(|dropped| {
             self.record(
                 &dropped.item,
                 AutopilotRecord {
@@ -482,8 +484,13 @@ impl AutopilotManager {
                     ),
                     pipeline_id: None,
                 },
-            );
-        }
+            )
+        })
+    }
+
+    /// How many deferred plans wait in the queue.
+    pub(crate) fn pending_len(&self) -> usize {
+        lock(&self.state).pending.len()
     }
 
     /// Whether any deferred plan waits in the queue.

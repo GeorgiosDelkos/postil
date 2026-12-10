@@ -111,8 +111,9 @@ export function codeView({
     const outcome = await readAndShow(path, options);
     // An empty composer the open let go of closed without `closeComposer`: what waits for the
     // composer to close (a refresh it held back, app.js) is told all the same, or the notes
-    // and the file list would stay as they were until the window next took the focus.
-    if (composer && state.composer !== composer) onComposerClosed();
+    // and the file list would stay as they were until the window next took the focus. Not
+    // when a note was begun meanwhile: that composer says so when it closes.
+    if (composer && !state.composer) onComposerClosed();
     return outcome;
   }
 
