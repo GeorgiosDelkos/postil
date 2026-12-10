@@ -1698,7 +1698,8 @@ thread with an in-memory `(modified, len)` stamp cache (a Grok session's on its 
 and `signals.json` too, which change apart from its usage; a transcript whose read failed
 partway, or a session file that is there but could not be read, is counted but not cached),
 skipping sessions started inside
-`~/.postil` so Postil runs are never counted twice. A Claude transcript of 1 MiB or more keeps
+`~/.postil` so Postil runs are never counted twice. A Claude, Codex or Antigravity transcript of
+1 MiB or more keeps
 the state of its read at the end of its last whole line, with its device and inode, and a
 later scan reads on from there when it has grown (a session's transcript is only appended
 to); one replaced or cut shorter is read again whole. A line of 2 MiB or more (a tool call
@@ -1738,7 +1739,12 @@ spent reads it once more, since Claude Code may have rotated it while Postil's r
 A write-back that fails keeps the refreshed sign-in in memory, and each later probe tries the
 write again, for as long as the store still holds the token it replaced; a temporary file left
 by a failed write to the credentials file is removed. A credentials file that is a symbolic link
-stays one: the file it points at gets the new tokens. The endpoint (Anthropic's
+stays one: the file it points at gets the new tokens. The Keychain item is written with
+`security -i`, which reads its command from stdin (never the arguments) and runs one past
+4095 bytes cut there, writing a part of the secret: so a sign-in that long (one holding many
+MCP servers' tokens, say) is never written, and one within 256 bytes of it is not refreshed
+either, since the rotated token could not be saved; the probe says to run `claude`, which
+refreshes it. The endpoint (Anthropic's
 `api/oauth/usage`) is the one Claude Code calls and is not documented, so Anthropic may change
 it; a probe that fails shows why and leaves the rest of the dialog working. A probe that fails
 (a Keychain that is locked or was denied, a call that went unanswered or answered an error) keeps

@@ -18,7 +18,7 @@ use super::{
     run_timed_keeping_stderr, title_case,
 };
 use crate::sync::lock;
-use crate::usage::{now_secs, parse_rfc3339_secs};
+use crate::usage::{hex_nibble, now_secs, parse_rfc3339_secs};
 
 /// Claude Code's public OAuth 2.0 client id and token refresh endpoint.
 const CLAUDE_OAUTH_CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
@@ -206,57 +206,45 @@ pub(super) fn probe_claude() -> QuotaReport {
                 }
                 // Within the proactive skew window the current access token may still work;
                 // if it fails, preserve at least the refresh backoff.
-                return match fetch_claude_usage_checked(&creds.access_token) {
-                    Ok((200, body)) => {
-                        clear_claude_backoffs();
-                        parse_claude_quota(&body, creds.plan)
-                    }
-                    Ok((401, _)) => QuotaReport::rate_limited(message, retry_after),
-                    Ok((status, _)) => {
-                        preserve_retry_after(claude_usage_status_error(status), retry_after)
-                    }
-                    Err(err) => preserve_retry_after(*err, retry_after),
-                };
+                let report = claude_usage_report(&creds)
+                    .unwrap_or_else(|| QuotaReport::rate_limited(message, retry_after));
+                return preserve_retry_after(report, retry_after);
             }
             Err(outcome @ RefreshOutcome::Transient(_)) => {
                 // Fall through and try the current token anyway; if it also fails with 401,
                 // surface the transient refresh error rather than falsely claiming reauth.
-                return match fetch_claude_usage_checked(&creds.access_token) {
-                    Ok((200, body)) => {
-                        clear_claude_backoffs();
-                        parse_claude_quota(&body, creds.plan)
-                    }
-                    Ok((401, _)) => outcome.into_report(),
-                    Ok((status, _)) => claude_usage_status_error(status),
-                    Err(err) => *err,
-                };
+                return claude_usage_report(&creds).unwrap_or_else(|| outcome.into_report());
             }
         }
     }
 
-    match fetch_claude_usage_checked(&creds.access_token) {
+    if let Some(report) = claude_usage_report(&creds) {
+        return report;
+    }
+    // Refused: a token not refreshed just now may only have expired early.
+    if refreshed || creds.refresh_token.is_none() {
+        return RefreshOutcome::ReauthRequired.into_report();
+    }
+    match try_refresh_claude_credentials(&mut creds) {
+        Ok(()) => claude_usage_report(&creds)
+            .unwrap_or_else(|| RefreshOutcome::ReauthRequired.into_report()),
+        Err(outcome) => outcome.into_report(),
+    }
+}
+
+/// What the usage endpoint says of the account `creds` sign in to, or why it could not be
+/// asked; `None` when it refuses their access token (HTTP 401). An answer ends the cooldowns
+/// its earlier refusals began.
+fn claude_usage_report(creds: &ClaudeCredentials) -> Option<QuotaReport> {
+    Some(match fetch_claude_usage_checked(&creds.access_token) {
         Ok((200, body)) => {
             clear_claude_backoffs();
-            parse_claude_quota(&body, creds.plan)
+            parse_claude_quota(&body, creds.plan.clone())
         }
-        Ok((401, _)) if !refreshed && creds.refresh_token.is_some() => {
-            match try_refresh_claude_credentials(&mut creds) {
-                Ok(()) => match fetch_claude_usage_checked(&creds.access_token) {
-                    Ok((200, body)) => {
-                        clear_claude_backoffs();
-                        parse_claude_quota(&body, creds.plan)
-                    }
-                    Ok((401, _)) => RefreshOutcome::ReauthRequired.into_report(),
-                    Ok((status, _)) => claude_usage_status_error(status),
-                    Err(err) => *err,
-                },
-                Err(outcome) => outcome.into_report(),
-            }
-        }
-        Ok((401, _)) => RefreshOutcome::ReauthRequired.into_report(),
+        Ok((401, _)) => return None,
         Ok((status, _)) => claude_usage_status_error(status),
         Err(err) => *err,
-    }
+    })
 }
 
 fn preserve_retry_after(mut report: QuotaReport, min_retry_after: Duration) -> QuotaReport {
@@ -431,6 +419,9 @@ fn refresh_claude_credentials(creds: &mut ClaudeCredentials) -> Result<(), Refre
     let Some(refresh_token) = creds.refresh_token.as_deref() else {
         return Err(RefreshOutcome::ReauthRequired);
     };
+    if let Some(why) = unsavable_after_refresh(creds) {
+        return Err(RefreshOutcome::Transient(why));
+    }
     if let Some(remaining) = lock(claude_refresh_backoff()).remaining(refresh_token, Instant::now())
     {
         return Err(RefreshOutcome::RateLimited {
@@ -824,15 +815,6 @@ fn decode_hex_utf8(hex: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-fn hex_nibble(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
-}
-
 fn parse_claude_quota(body: &str, plan: Option<String>) -> QuotaReport {
     let Ok(json) = serde_json::from_str::<Value>(body) else {
         return QuotaReport::error("unreadable reply from Claude usage endpoint");
@@ -980,17 +962,70 @@ fn parse_keychain_account(output: &str) -> Option<String> {
     None
 }
 
-/// Updates a generic password secret in macOS Keychain via `security -i` over stdin so the
-/// token payload never appears in process arguments.
-#[cfg(target_os = "macos")]
-fn write_keychain_secret(service: &str, account: Option<&str>, secret: &str) -> Result<(), String> {
+/// The longest command `security -i` takes whole, in bytes without its newline. It reads each
+/// line into a buffer of 4096 bytes and runs a longer one cut there, as two commands, and it
+/// takes a quote the cut left open as closed: the first would write the secret cut short over
+/// the item (measured with `help` on macOS 27.2, 2026-12-10: 4095 bytes ran whole, 4096 did not).
+const MAX_SECURITY_COMMAND_BYTES: usize = 4095;
+
+/// How much longer a refreshed sign-in may be than the one it replaces and still be known to
+/// fit [`MAX_SECURITY_COMMAND_BYTES`] before the refresh is made. Arbitrary: the tokens and the
+/// expiry time are replaced by others of about their length.
+const REFRESH_GROWTH_BYTES: usize = 256;
+
+/// The `security -i` command, without its newline, that writes `secret` to the generic password
+/// item of `service`, under `account` or else the user's name.
+///
+/// # Errors
+///
+/// Says so when the command is longer than [`MAX_SECURITY_COMMAND_BYTES`]: `security` would
+/// write a part of the secret.
+fn keychain_write_command(
+    service: &str,
+    account: Option<&str>,
+    secret: &str,
+) -> Result<String, String> {
     let fallback_user = std::env::var("USER").unwrap_or_default();
     let acct = account.unwrap_or(fallback_user.as_str());
     let mut cmd = format!("add-generic-password -U -s {}", curl_quote(service));
     if !acct.is_empty() {
         cmd.push_str(&format!(" -a {}", curl_quote(acct)));
     }
-    cmd.push_str(&format!(" -w {}\n", curl_quote(secret)));
+    cmd.push_str(&format!(" -w {}", curl_quote(secret)));
+    if cmd.len() > MAX_SECURITY_COMMAND_BYTES {
+        return Err(format!(
+            "the sign-in is too long for `security -i` to write whole ({} bytes of at most \
+             {MAX_SECURITY_COMMAND_BYTES})",
+            cmd.len()
+        ));
+    }
+    Ok(cmd)
+}
+
+/// Why `creds`, once refreshed, could not be written back to the Keychain item they were read
+/// from, when that is known before the refresh: `None` when they fit, or come from elsewhere.
+/// Asked before the refresh token is spent, since a rotated token that cannot be saved signs
+/// Claude Code out.
+fn unsavable_after_refresh(creds: &ClaudeCredentials) -> Option<String> {
+    let ClaudeCredentialSource::Keychain { service, account } = &creds.source else {
+        return None;
+    };
+    let serialized = serde_json::to_string(&creds.raw_json).ok()?;
+    let fits = keychain_write_command(service, account.as_deref(), &serialized)
+        .is_ok_and(|cmd| cmd.len() + REFRESH_GROWTH_BYTES <= MAX_SECURITY_COMMAND_BYTES);
+    (!fits).then(|| {
+        "Claude's sign-in is too large for Postil to save after a refresh — run `claude` in a \
+         terminal to refresh it"
+            .to_owned()
+    })
+}
+
+/// Updates a generic password secret in macOS Keychain via `security -i` over stdin so the
+/// token payload never appears in process arguments.
+#[cfg(target_os = "macos")]
+fn write_keychain_secret(service: &str, account: Option<&str>, secret: &str) -> Result<(), String> {
+    let mut cmd = keychain_write_command(service, account, secret)?;
+    cmd.push('\n');
     let output = run_timed_keeping_stderr(
         Command::new("/usr/bin/security").arg("-i"),
         Some(cmd.as_bytes()),
@@ -1582,6 +1617,52 @@ mod tests {
         .unwrap();
         assert_eq!(loud.stdout, b"done\n");
         assert_eq!(loud.stderr.len(), 16 * 1024);
+    }
+
+    /// `security -i` runs a command past 4095 bytes cut there, which would write a part of the
+    /// secret over the item: such a sign-in is not written, and one that could not be written
+    /// back is not refreshed, since its rotated token would be lost.
+    #[test]
+    fn a_sign_in_too_long_for_security_is_neither_written_cut_short_nor_refreshed() {
+        let raw = |len: usize| Value::String("x".repeat(len));
+        let command = |len: usize| keychain_write_command("svc", Some("me"), &raw(len).to_string());
+        let room = MAX_SECURITY_COMMAND_BYTES - command(0).unwrap().len();
+        let longest = command(room).unwrap();
+        assert_eq!(longest.len(), MAX_SECURITY_COMMAND_BYTES);
+        assert!(
+            longest.starts_with(r#"add-generic-password -U -s "svc" -a "me" -w "\"x"#),
+            "{}",
+            &longest[..60]
+        );
+        let refused = command(room + 1).unwrap_err();
+        assert!(refused.contains("4096 bytes of at most 4095"), "{refused}");
+
+        let creds = |len: usize, source: ClaudeCredentialSource| ClaudeCredentials {
+            access_token: "at".to_owned(),
+            refresh_token: Some("rt".to_owned()),
+            expires_at_ms: Some(0),
+            plan: None,
+            raw_json: raw(len),
+            source,
+        };
+        let keychain = || ClaudeCredentialSource::Keychain {
+            service: "svc",
+            account: Some("me".to_owned()),
+        };
+        let fits = room - REFRESH_GROWTH_BYTES;
+        assert_eq!(unsavable_after_refresh(&creds(fits, keychain())), None);
+        assert!(unsavable_after_refresh(&creds(fits + 1, keychain())).is_some());
+        // A file takes any length.
+        let file = ClaudeCredentialSource::File(PathBuf::from("/nowhere"));
+        assert_eq!(unsavable_after_refresh(&creds(room + 1, file)), None);
+
+        // Refused before the request is made: the refresh token is not spent.
+        let mut held = creds(room + 1, keychain());
+        let Err(RefreshOutcome::Transient(why)) = refresh_claude_credentials(&mut held) else {
+            panic!("a sign-in that cannot be saved was refreshed");
+        };
+        assert!(why.contains("too large"), "{why}");
+        assert_eq!(held.access_token, "at");
     }
 
     #[test]
