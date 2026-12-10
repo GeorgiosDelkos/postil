@@ -211,13 +211,14 @@ impl Server {
                 // A reply to an earlier request, which ran out of time, or a second reply.
                 Ok(_) => {}
                 Err(RecvTimeoutError::Timeout) => return Err(CallError::TimedOut),
-                Err(RecvTimeoutError::Disconnected) if !sent => {
-                    let CallError::Exited { stderr } = self.exited() else {
-                        unreachable!("`exited` makes an exit")
-                    };
-                    return Err(CallError::NotSent { stderr });
+                Err(RecvTimeoutError::Disconnected) => {
+                    let stderr = self.last_words();
+                    return Err(if sent {
+                        CallError::Exited { stderr }
+                    } else {
+                        CallError::NotSent { stderr }
+                    });
                 }
-                Err(RecvTimeoutError::Disconnected) => return Err(self.exited()),
             }
         }
     }
@@ -240,11 +241,11 @@ impl Server {
             .is_ok()
     }
 
-    fn exited(&self) -> CallError {
-        let tail = lock(&self.stderr);
-        CallError::Exited {
-            stderr: String::from_utf8_lossy(&tail).trim().to_owned(),
-        }
+    /// The end of what the server printed on standard error, which says why it exited.
+    fn last_words(&self) -> String {
+        String::from_utf8_lossy(&lock(&self.stderr))
+            .trim()
+            .to_owned()
     }
 }
 

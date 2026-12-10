@@ -307,7 +307,7 @@ impl Settings {
         let slot = self.0.agent.as_ref().ok_or_else(|| {
             Error::BadRequest("choose the agent notes are sent to in Settings".to_owned())
         })?;
-        self.choice(&slot.name, slot.model.clone())
+        self.slot_choice(slot)
     }
 
     /// The agent called `name`, with its command: a one-off choice in the send picker, or the
@@ -335,7 +335,7 @@ impl Settings {
     /// [`Error::BadRequest`] when neither is chosen.
     pub(crate) fn analyzer(&self) -> Result<AgentChoice> {
         match &self.0.analyzer {
-            Some(slot) => self.choice(&slot.name, slot.model.clone()),
+            Some(slot) => self.slot_choice(slot),
             None => self.default_agent(),
         }
     }
@@ -347,27 +347,26 @@ impl Settings {
     /// None in practice: every reviewer is an enabled agent (`check_choices`). The `Result`
     /// is [`Settings::choice`]'s.
     pub(crate) fn reviewer_choices(&self) -> Result<Vec<AgentChoice>> {
-        self.0
-            .reviewers
-            .iter()
-            .map(|slot| self.choice(&slot.name, slot.model.clone()))
-            .collect()
+        self.slot_choices(&self.0.reviewers)
     }
 
     /// `slots`, in order, each with its command: reviewers the engineer picked for one review.
     ///
     /// # Errors
     ///
-    /// As [`Settings::choice`]: a slot names an agent that is not enabled. Also
-    /// [`Error::BadRequest`] for a model id the settings would refuse to save (`check_model`).
+    /// As [`Settings::choice`]: a slot names an agent that is not enabled, or a model id the
+    /// settings would refuse to save.
     pub(crate) fn slot_choices(&self, slots: &[AgentSlot]) -> Result<Vec<AgentChoice>> {
-        slots
-            .iter()
-            .map(|slot| {
-                check_model(slot).map_err(Error::BadRequest)?;
-                self.choice(&slot.name, slot.model.clone())
-            })
-            .collect()
+        slots.iter().map(|slot| self.slot_choice(slot)).collect()
+    }
+
+    /// The agent `slot` names, running the slot's model, with its command.
+    ///
+    /// # Errors
+    ///
+    /// As [`Settings::choice`].
+    fn slot_choice(&self, slot: &AgentSlot) -> Result<AgentChoice> {
+        self.choice(&slot.name, slot.model.clone())
     }
 
     /// Whether `tier` has at least one configured `(Agent, Model)` entry.
@@ -390,10 +389,7 @@ impl Settings {
     ///
     /// As [`Settings::choice`].
     pub(crate) fn tier_choices(&self, tier: CapabilityTier) -> Result<Vec<AgentChoice>> {
-        self.tier_slots(tier)
-            .iter()
-            .map(|slot| self.choice(&slot.name, slot.model.clone()))
-            .collect()
+        self.slot_choices(self.tier_slots(tier))
     }
 
     /// Execution lane and Hub triage preferences.
@@ -531,50 +527,41 @@ impl RawSettings {
                 return Err(format!("{name:?} is enabled twice"));
             }
         }
-        let enabled = |slot: &AgentSlot| self.enabled_agents.contains(&slot.name);
         if let Some(agent) = &self.agent {
-            if !enabled(agent) {
-                return Err(format!(
-                    "notes cannot go to {:?}: it is not an enabled agent",
-                    agent.name
-                ));
-            }
-            check_model(agent)?;
+            self.check_slot(agent, |name| format!("notes cannot go to {name:?}"))?;
         }
         if let Some(analyzer) = &self.analyzer {
-            if !enabled(analyzer) {
-                return Err(format!(
-                    "{:?} cannot analyze: it is not an enabled agent",
-                    analyzer.name
-                ));
-            }
-            check_model(analyzer)?;
+            self.check_slot(analyzer, |name| format!("{name:?} cannot analyze"))?;
         }
         for reviewer in &self.reviewers {
-            if !enabled(reviewer) {
-                return Err(format!(
-                    "{:?} cannot review: it is not an enabled agent",
-                    reviewer.name
-                ));
-            }
-            check_model(reviewer)?;
+            self.check_slot(reviewer, |name| format!("{name:?} cannot review"))?;
         }
-        for (tier_name, slots) in [
+        for (tier, slots) in [
             ("fast", &self.model_tiers.fast),
             ("standard", &self.model_tiers.standard),
             ("frontier", &self.model_tiers.frontier),
         ] {
             for slot in slots {
-                if !enabled(slot) {
-                    return Err(format!(
-                        "{:?} cannot be assigned to the {tier_name} tier: it is not an enabled agent",
-                        slot.name
-                    ));
-                }
-                check_model(slot)?;
+                self.check_slot(slot, |name| {
+                    format!("{name:?} cannot be assigned to the {tier} tier")
+                })?;
             }
         }
         Ok(())
+    }
+
+    /// Checks one slot: its agent is enabled, and its model id keeps the rule. `cannot` says
+    /// what an agent of that name that is not enabled cannot do.
+    fn check_slot(
+        &self,
+        slot: &AgentSlot,
+        cannot: impl FnOnce(&str) -> String,
+    ) -> std::result::Result<(), String> {
+        if !self.enabled_agents.contains(&slot.name) {
+            let cannot = cannot(&slot.name);
+            return Err(format!("{cannot}: it is not an enabled agent"));
+        }
+        check_model(slot)
     }
 }
 
