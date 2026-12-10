@@ -383,7 +383,8 @@ struct RepoSyncState {
     last_full_fetch: Option<u64>,
     /// The next sync fetches in full, not trusting an unchanged events feed: a change Postil
     /// made itself (Mark ready) is not in the feed, and a Sync all that found this repository
-    /// already syncing asked for one. Taken when a fetch starts.
+    /// already syncing asked for one. Taken when a fetch starts, and set again by a sync that
+    /// fails, whose fetch never landed.
     full_fetch_wanted: bool,
     /// The repository was not selected at some point since its snapshot was taken: what
     /// changed meanwhile is not news, so its next sync while selected raises no events.
@@ -1658,8 +1659,8 @@ impl HubManager {
                 }
                 Ok(SyncFetch::Updated { mut items, etag }) => {
                     merge_created(&mut state.pending_created, &mut items, now_secs());
-                    // An excerpt stored while this sync fetched was not in the items it
-                    // started from: keep it for a pull request at the same head.
+                    // What the items held as this sync lands, an excerpt stored while it
+                    // fetched included: kept for a pull request at the same head.
                     carry_sync_state(&state.items, &mut items, use_memory);
                     let ts = now_secs();
                     let prev_items = std::mem::replace(&mut state.items, items.clone());
@@ -1692,6 +1693,10 @@ impl HubManager {
                 }
                 Err(error) => {
                     state.failed(error);
+                    // A full fetch asked for (`full_fetch_wanted`, taken as this one began)
+                    // did not land: it is owed still, or the retry could trust an unchanged
+                    // events feed and keep what the fetch was asked to replace.
+                    state.full_fetch_wanted = true;
                     (None, Vec::new(), Vec::new(), None)
                 }
             }
@@ -1777,14 +1782,9 @@ impl HubManager {
                 &components,
             ));
         }
+        // A pull request's CI excerpt is given back as the items land (`carry_sync_state`).
         for pr in prs {
-            let prev = prev_by_key.get(&(WorkKind::PullRequest, pr.number));
-            let cached_ci_excerpt = prev
-                .filter(|p| p.head_oid.as_deref() == Some(pr.head_oid.as_str()))
-                .and_then(|p| p.ci_failure_excerpt.clone());
-            let mut evaluated = evaluate_pr(path, &repo_name, pr, Vec::new(), &components);
-            evaluated.ci_failure_excerpt = cached_ci_excerpt;
-            items.push(evaluated);
+            items.push(evaluate_pr(path, &repo_name, pr, Vec::new(), &components));
         }
 
         let recall_jobs = collect_recall_jobs(

@@ -1421,8 +1421,9 @@ engineer turns on one by one.
   nor opened by it. A repository with exactly 100 has a whole list, and an item that leaves it
   is closed. An issue created here and not listed yet does not count toward a list's length.
   A failed sync keeps the last snapshot, says why, and waits 2, 4, 8, then 15 minutes before
-  the next try. A clock moved back counts the repository as due rather than stalling it. A
-  repository removed after it was picked for a sync is not synced.
+  the next try, which fetches in full: the fetch that failed may have been one asked for (Mark
+  ready, Sync all), still owed. A clock moved back counts the repository as due rather than
+  stalling it. A repository removed after it was picked for a sync is not synced.
 - **Issues created from the Hub** raise no event, as the engineer made them, so no Autopilot
   rule takes them up. One shows at once, and is kept in the list until a full fetch lists it,
   or for 5 minutes: a sync already under way, or GitHub's list lagging behind, would drop it
