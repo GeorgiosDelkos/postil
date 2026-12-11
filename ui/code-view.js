@@ -5,7 +5,15 @@ import { definitionsDialog } from "./definitions-dialog.js";
 import { NO_DEFINITION, jumpHistory, nameAt } from "./definitions.js";
 import { askWarning } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
-import { $, el, isComposing, scrollSmoothly, showToast } from "./dom.js";
+import {
+  $,
+  appendTokens,
+  copyText as copyToClipboard,
+  el,
+  isComposing,
+  scrollSmoothly,
+  showToast,
+} from "./dom.js";
 import { lineText, onLines } from "./note-place.js";
 import { shouldReveal } from "./tree.js";
 
@@ -426,11 +434,7 @@ export function codeView({
     add.setAttribute("aria-label", `Add a note on line ${index + 1}`);
     row.append(add, el("span", "n", String(index + 1)));
 
-    const code = el("span", "c");
-    for (const [className, text] of state.file.lines[index]) {
-      code.append(className ? el("span", className, text) : text);
-    }
-    row.append(code);
+    row.append(appendTokens(el("span", "c"), state.file.lines[index]));
 
     decorateRow(row, index);
     return row;
@@ -824,23 +828,9 @@ export function codeView({
     return true;
   }
 
-  // The Clipboard API needs a secure context, which a custom URL scheme may not count as; the
-  // older copy command works from any page with a selection, so it is the fallback.
+  // Copies `text` and gives the code its focus back when the fallback's selection took it.
   async function copyText(text) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return;
-    } catch {
-      // Fall through to the copy command below.
-    }
-    const area = el("textarea");
-    area.value = text;
-    area.className = "copy-buffer";
-    document.body.append(area);
-    area.select();
-    document.execCommand("copy");
-    area.remove();
-    codeEl.focus();
+    if ((await copyToClipboard(text)) === "command") codeEl.focus();
   }
 
   // ---- Context menu -----------------------------------------------------------------------

@@ -1,6 +1,7 @@
 // The form that answers an agent's question, shared by the note and run dialogs and the Runs
 // view. ui/question.js has the rules that read the question's fields and build the answer.
 
+import { markdownView } from "./markdown-view.js";
 import { attachDictation } from "./dictation.js";
 import { el, isComposing } from "./dom.js";
 import { questionContent, questionFields } from "./question.js";
@@ -30,7 +31,7 @@ function questionForm(question, agent, answer) {
   const form = el("form", "question");
   form.append(
     el("div", "question-label", `${agent} has a question`),
-    el("div", "question-message", question.message),
+    markdownView(question.message, "question-message"),
   );
   fields.forEach((field, index) => form.append(fieldView(field, index, values)));
   const actions = el("div", "question-actions");

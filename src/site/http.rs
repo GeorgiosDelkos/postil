@@ -41,6 +41,8 @@ pub(super) const PAGE: &[(&str, &str, &[u8])] = &[
     page_file!("/wizard.js", "text/javascript"),
     page_file!("/wizard-dialog.js", "text/javascript"),
     page_file!("/run.js", "text/javascript"),
+    page_file!("/markdown.js", "text/javascript"),
+    page_file!("/markdown-view.js", "text/javascript"),
     page_file!("/patch.js", "text/javascript"),
     page_file!("/changes-view.js", "text/javascript"),
     page_file!("/run-panel.js", "text/javascript"),

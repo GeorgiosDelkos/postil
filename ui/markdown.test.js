@@ -1,0 +1,602 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { fillInlineMarkdown, fillMarkdown, setFileLinks } from "./markdown-view.js";
+import {
+  fileIndex,
+  fileTarget,
+  inline,
+  markdownBlocks,
+  stableMarkdownBoundary,
+} from "./markdown.js";
+
+const text = (value) => ({ type: "text", text: value });
+const paragraph = (...parts) => ({ type: "paragraph", inline: parts });
+const types = (blocks) => blocks.map((block) => block.type);
+// What `parts` say with their marks taken away.
+const plainText = (parts) =>
+  parts.map((part) => (part.type === "br" ? " " : (part.text ?? plainText(part.parts)))).join("");
+
+test("markdown blocks: paragraphs, lists, headings and fenced code", () => {
+  const blocks = markdownBlocks(
+    "## Done\n\n- **N3**: `divide` returns *Option*.\n- N4 too\n\n1. first\n2. second\n\n" +
+      "Text\n  wraps.  \n\n```rust\nlet x = a * b; // **not bold**\n```",
+  );
+  assert.deepEqual(types(blocks), ["heading", "list", "list", "paragraph", "code"]);
+  assert.deepEqual(blocks[1].items[0], {
+    task: null,
+    blocks: [
+      paragraph(
+        { type: "strong", parts: [text("N3")] },
+        text(": "),
+        { type: "code", text: "divide" },
+        text(" returns "),
+        { type: "em", parts: [text("Option")] },
+        text("."),
+      ),
+    ],
+  });
+  assert.equal(blocks[1].ordered, false);
+  assert.equal(blocks[1].loose, false);
+  assert.equal(blocks[2].ordered, true);
+  assert.equal(blocks[2].start, 1);
+  assert.equal(blocks[2].items.length, 2);
+  assert.deepEqual(blocks[3].inline, [text("Text\nwraps.")], "a line's own indent is dropped");
+  assert.equal(blocks[4].text, "let x = a * b; // **not bold**", "code is never parsed");
+});
+
+test("a numbered step keeps its code and its bullets, and the numbers carry on", () => {
+  const blocks = markdownBlocks(
+    "1. Run it:\n   ```sh\n   cargo test\n   ```\n   - fast\n   - quiet\n2. Read\nthe output\n" +
+      "3. Done\n\nThen:\n\n4. Ship",
+  );
+  assert.deepEqual(types(blocks), ["list", "paragraph", "list"]);
+  const [first, second, third] = blocks[0].items;
+  assert.deepEqual(types(first.blocks), ["paragraph", "code", "list"]);
+  assert.equal(first.blocks[1].text, "cargo test", "the item's indent is not the code's");
+  assert.equal(first.blocks[2].ordered, false);
+  assert.equal(first.blocks[2].items.length, 2);
+  assert.deepEqual(second.blocks, [paragraph(text("Read\nthe output"))], "a line carried on");
+  assert.deepEqual(third.blocks, [paragraph(text("Done"))]);
+  assert.equal(blocks[2].start, 4, "a list split by a paragraph starts where it says");
+});
+
+test("lists: nesting by any indent, loose items, tasks, and what is no list", () => {
+  const nested = markdownBlocks("- top\n  - nested\n    - deeper\n- next")[0];
+  assert.equal(nested.items.length, 2);
+  assert.equal(nested.items[0].blocks[1].items[0].blocks[1].items.length, 1);
+
+  const loose = markdownBlocks("1. one\n\n   more of one\n\n2. two")[0];
+  assert.equal(loose.loose, true);
+  assert.deepEqual(types(loose.items[0].blocks), ["paragraph", "paragraph"]);
+
+  const tasks = markdownBlocks("- [ ] open\n- [x] done\n- plain")[0];
+  assert.deepEqual(
+    tasks.items.map((item) => item.task),
+    [false, true, null],
+  );
+  assert.deepEqual(tasks.items[1].blocks, [paragraph(text("done"))]);
+
+  assert.deepEqual(types(markdownBlocks("It was\n1986. A good year.")), ["paragraph"]);
+  assert.deepEqual(types(markdownBlocks("Steps:\n1. first")), ["paragraph", "list"]);
+  assert.deepEqual(types(markdownBlocks("* * *\n- - -\n***")), ["hr", "hr", "hr"]);
+  assert.deepEqual(types(markdownBlocks("- a\n\n1. b")), ["list", "list"]);
+});
+
+test("inline marks: code first, and unclosed or in-word marks stay text", () => {
+  assert.deepEqual(inline("`a **b**` **c**"), [
+    { type: "code", text: "a **b**" },
+    text(" "),
+    { type: "strong", parts: [text("c")] },
+  ]);
+  const plain = "2 * 3 and 2*3*4 and snake_case_name and __init__ and **open";
+  assert.deepEqual(inline(plain), [text(plain)]);
+  assert.deepEqual(
+    inline("a my_var_ b"),
+    [text("a my_var_ b")],
+    "a mark that starts inside a word is text",
+  );
+  assert.deepEqual(inline("<b>not html</b>"), [text("<b>not html</b>")]);
+  assert.deepEqual(inline("`` a`b `` and ```"), [{ type: "code", text: "a`b" }, text(" and ```")]);
+});
+
+test("inline marks nest: code and links in bold, bold in italic", () => {
+  assert.deepEqual(inline("**`run.js`: [docs](https://example.com)**"), [
+    {
+      type: "strong",
+      parts: [
+        { type: "code", text: "run.js" },
+        text(": "),
+        { type: "link", href: "https://example.com", parts: [text("docs")] },
+      ],
+    },
+  ]);
+  assert.deepEqual(inline("*a **b** c* and ***both*** and ~~no `x`~~"), [
+    { type: "em", parts: [text("a "), { type: "strong", parts: [text("b")] }, text(" c")] },
+    text(" and "),
+    { type: "strong", parts: [{ type: "em", parts: [text("both")] }] },
+    text(" and "),
+    { type: "del", parts: [text("no "), { type: "code", text: "x" }] },
+  ]);
+  assert.deepEqual(inline("这是**粗体**文字"), [
+    text("这是"),
+    { type: "strong", parts: [text("粗体")] },
+    text("文字"),
+  ]);
+});
+
+test("links: only https addresses are followed, and the rest show their label", () => {
+  assert.deepEqual(
+    inline(
+      "See [wiki](https://en.wikipedia.org/wiki/Rust_(lang)), ![shot](https://example.com/a.png), [http](http://example.com), [`f.rs:3`](src/f.rs#L3) and [bad](javascript:alert(1))",
+    ),
+    [
+      text("See "),
+      { type: "link", href: "https://en.wikipedia.org/wiki/Rust_(lang)", parts: [text("wiki")] },
+      text(", "),
+      { type: "link", href: "https://example.com/a.png", parts: [text("shot")] },
+      text(", "),
+      { type: "ref", href: "http://example.com", parts: [text("http")] },
+      text(", "),
+      { type: "ref", href: "src/f.rs#L3", parts: [{ type: "code", text: "f.rs:3" }] },
+      text(" and "),
+      { type: "ref", href: "javascript:alert(1)", parts: [text("bad")] },
+    ],
+  );
+  const bare = (href) => ({ type: "link", href, parts: [text(href)] });
+  assert.deepEqual(
+    inline("Read https://example.com/a_(b). Or <https://example.com/c>, (https://d.io)"),
+    [
+      text("Read "),
+      bare("https://example.com/a_(b)"),
+      text(". Or "),
+      bare("https://example.com/c"),
+      text(", ("),
+      bare("https://d.io"),
+      text(")"),
+    ],
+  );
+  assert.deepEqual(inline("xhttps://a.io [not a link] [nor](this one)"), [
+    text("xhttps://a.io [not a link] [nor](this one)"),
+  ]);
+});
+
+test("escapes, entities, breaks and comments", () => {
+  assert.deepEqual(inline("\\*not\\* \\`code\\` C:\\dir"), [text("*not* `code` C:\\dir")]);
+  assert.deepEqual(inline("a &amp; b &lt;T&gt; &#8594; &#x2014; &bogus; &"), [
+    text("a & b <T> → — &bogus; &"),
+  ]);
+  assert.deepEqual(inline("one<br>two<BR />three"), [
+    text("one"),
+    { type: "br" },
+    text("two"),
+    { type: "br" },
+    text("three"),
+  ]);
+  assert.deepEqual(inline("seen <!-- hidden --> too <!-- open"), [text("seen  too ")]);
+  assert.deepEqual(
+    markdownBlocks("<!-- a template's\n\n# hidden heading\n-->\nShown\n\n<!-- one --> also"),
+    [paragraph(text("Shown")), paragraph(text("also"))],
+  );
+  assert.deepEqual(markdownBlocks("Shown\n\n<!-- still streaming\n\nnot shown"), [
+    paragraph(text("Shown")),
+  ]);
+  assert.equal(plainText(inline("**`a`** [b](https://c.d)<br>e")), "a b e");
+});
+
+test("a link or a mark not yet closed, as a reply streams it, is read in no time", () => {
+  // The URL's pattern once backtracked without end on this: 26 characters took 200 ms, and
+  // each two more four times as long.
+  const open = `see [docs](https://example.com/${"a".repeat(200)} and more`;
+  const before = performance.now();
+  assert.equal(plainText(inline(open)), open);
+  const href = `https://example.com/${"a".repeat(200)}_(x)`;
+  assert.deepEqual(inline(`[docs](${href})`), [{ type: "link", href, parts: [text("docs")] }]);
+  // Marks nothing closes are each looked for once, not once for every one of them.
+  for (const mark of ["*a ", "**a ", "~~a ", "[a](https://b ", "[a ", "[a [b] ", "_a "]) {
+    const long = mark.repeat(20000);
+    assert.equal(plainText(inline(long)), long);
+  }
+  markdownBlocks("> ".repeat(5000) + "deep");
+  markdownBlocks(Array.from({ length: 400 }, (_, depth) => `${" ".repeat(depth)}- x`).join("\n"));
+  assert.ok(performance.now() - before < 2000, "unclosed marks must not hang the page");
+});
+
+test("markdown blocks: heading levels, code lang, blockquotes, and rules", () => {
+  const blocks = markdownBlocks(
+    "## Why it matters ##\n\n> quoted note\n> line two\nand three\n\n---\n\n```sh title=x\necho hi\n```",
+  );
+  assert.deepEqual(types(blocks), ["heading", "quote", "hr", "code"]);
+  assert.equal(blocks[0].level, 2);
+  assert.deepEqual(blocks[0].inline, [text("Why it matters")]);
+  assert.deepEqual(blocks[1].blocks, [paragraph(text("quoted note\nline two\nand three"))]);
+  assert.equal(blocks[3].lang, "sh");
+  assert.deepEqual(types(markdownBlocks("#hashtag and ```inline```")), ["paragraph"]);
+});
+
+test("a quote holds blocks of its own", () => {
+  const [quote] = markdownBlocks("> Before:\n>\n> - one\n> - two\n>\n> ```js\n> a > b\n> ```");
+  assert.deepEqual(types(quote.blocks), ["paragraph", "list", "code"]);
+  assert.equal(quote.blocks[2].text, "a > b");
+});
+
+test("markdown blocks: GFM tables with alignment, inline code pipes, escapes, and <br>", () => {
+  const blocks = markdownBlocks(
+    "| File | Change | Lines |\n" +
+      "| :--- | :---: | ---: |\n" +
+      "| `a\\|b` | **Added** `x \\| y`<br>line 2 | ~~10~~ 12 |\n" +
+      "| `ui/run.js` | Updated | 42 |",
+  );
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].type, "table");
+  assert.deepEqual(blocks[0].align, ["left", "center", "right"]);
+  assert.equal(blocks[0].header.length, 3);
+  assert.equal(blocks[0].rows.length, 2);
+  assert.deepEqual(blocks[0].rows[0][0], [{ type: "code", text: "a\\|b" }]);
+  assert.deepEqual(blocks[0].rows[0][1], [
+    { type: "strong", parts: [text("Added")] },
+    text(" "),
+    { type: "code", text: "x \\| y" },
+    { type: "br" },
+    text("line 2"),
+  ]);
+  assert.deepEqual(blocks[0].rows[0][2], [{ type: "del", parts: [text("10")] }, text(" 12")]);
+});
+
+test("markdown blocks: GitHub alerts, <details>, and tilde fences", () => {
+  const blocks = markdownBlocks(
+    "> [!WARNING]\n> Watch out for **races**.\n\n" +
+      "<details>\n<summary>Metrics</summary>\n\n| K | V |\n| - | - |\n| a | 1 |\n\n</details>\n\n" +
+      "~~~mermaid\nflowchart LR\n  A --> B\n~~~",
+  );
+  assert.deepEqual(types(blocks), ["quote", "details", "code"]);
+  assert.equal(blocks[0].alert, "warning");
+  assert.deepEqual(types(blocks[0].blocks), ["paragraph"]);
+  assert.equal(blocks[1].open, false);
+  assert.deepEqual(blocks[1].summary, [text("Metrics")]);
+  assert.equal(blocks[1].blocks[0].type, "table");
+  assert.equal(blocks[2].lang, "mermaid");
+  assert.equal(blocks[2].text, "flowchart LR\n  A --> B");
+});
+
+test("markdown blocks: <details> ignores </details> inside fenced code blocks", () => {
+  const blocks = markdownBlocks(
+    "<details>\n<summary>\nHTML sample\n</summary>\n\n```html\n</details>\n```\n\n</details>",
+  );
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].type, "details");
+  assert.deepEqual(blocks[0].summary, [text("HTML sample")]);
+  assert.equal(blocks[0].blocks[0].type, "code");
+  assert.equal(blocks[0].blocks[0].text, "</details>");
+});
+
+test("stableMarkdownBoundary does not split what later text can still change", () => {
+  assert.equal(stableMarkdownBoundary("1. first\n\n2"), 0);
+  assert.equal(stableMarkdownBoundary("1. first\n\n2. second\n"), 0);
+  assert.equal(stableMarkdownBoundary("1. first\n\n2) second\n"), 0);
+  assert.equal(stableMarkdownBoundary("1. first\n\n   more of it\n"), 0, "an item's own text");
+  assert.equal(
+    stableMarkdownBoundary("<details>\n<summary>More</summary>\n\nBody\n\nStill inside\n"),
+    0,
+  );
+  assert.equal(stableMarkdownBoundary("<!-- open\n\nStill a comment\n"), 0);
+  const settled = "Intro\n\nSecond paragraph\n\nPartial";
+  assert.equal(settled.slice(0, stableMarkdownBoundary(settled)), "Intro\n\n");
+});
+
+test("a place in a file as agents write it, and the file of the repository it names", () => {
+  assert.deepEqual(fileTarget("src/a.rs"), { path: "src/a.rs", line: null });
+  for (const written of ["src/a.rs:12", "src/a.rs:12-20", "src/a.rs:12:5", "src/a.rs#L12-L20"]) {
+    assert.deepEqual(fileTarget(written), { path: "src/a.rs", line: 12 }, written);
+  }
+  for (const written of ["https://a.io", "mailto:a@b.io", "#top", "two words.rs", "a.rs:x", ""]) {
+    assert.equal(fileTarget(written), null, written);
+  }
+
+  const named = fileIndex(["ui/a.js", "src/a.js", "ui/dialog-parts.js", "Makefile"], "/repo");
+  assert.equal(named("ui/a.js"), "ui/a.js");
+  assert.equal(named("./ui/a.js"), "ui/a.js");
+  assert.equal(named("/repo/src/a.js"), "src/a.js", "the repository's own folder is taken off");
+  assert.equal(named("dialog-parts.js"), "ui/dialog-parts.js", "the one file that ends so");
+  assert.equal(named("a.js"), null, "two files end so");
+  assert.equal(named("parts.js"), null, "a whole name, not the end of one");
+  assert.equal(named("/etc/passwd"), null);
+  assert.equal(named("../ui/a.js"), null);
+});
+
+// ---- Drawing -------------------------------------------------------------------------------
+
+class FakeNode {
+  constructor(tag, textContent = "") {
+    this.tag = tag;
+    this.textContent = textContent;
+    this.className = "";
+    this.attrs = {};
+    this.style = {};
+    this.childNodes = [];
+    this.parentNode = null;
+  }
+  setAttribute(name, value) {
+    this.attrs[name] = String(value);
+  }
+  // As the DOM's: whether it is under a node of the page (`onPage`), which a node removed,
+  // or replaced as its view was drawn again, no longer is.
+  get isConnected() {
+    let top = this;
+    while (top.parentNode) top = top.parentNode;
+    return top.onPage === true;
+  }
+  addEventListener(type, listener) {
+    (this.listeners ??= {})[type] = listener;
+  }
+  append(...nodes) {
+    for (const n of nodes) {
+      const node = typeof n === "string" ? new FakeNode("#text", n) : n;
+      node.parentNode = this;
+      this.childNodes.push(node);
+    }
+  }
+  replaceChildren(...nodes) {
+    for (const c of this.childNodes) c.parentNode = null;
+    this.childNodes = [];
+    this.append(...nodes);
+  }
+  remove() {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    if (idx >= 0) this.parentNode.childNodes.splice(idx, 1);
+    this.parentNode = null;
+  }
+}
+
+const serialize = (node) =>
+  node.tag === "#text"
+    ? node.textContent
+    : {
+        tag: node.tag,
+        cls: node.className,
+        attrs: node.attrs,
+        href: node.href,
+        text: node.childNodes.length ? undefined : node.textContent,
+        children: node.childNodes.length ? node.childNodes.map(serialize) : undefined,
+      };
+
+// A node as nested tags and text: `ul(li(a strong(b)))`.
+const outline = (node) =>
+  node.tag === "#text"
+    ? node.textContent
+    : `${node.tag}${node.className ? `.${node.className.replaceAll(" ", ".")}` : ""}(${
+        node.childNodes.length ? node.childNodes.map(outline).join("") : node.textContent
+      })`;
+
+function withDocument(run) {
+  const previous = globalThis.document;
+  globalThis.document = { createElement: (tag) => new FakeNode(tag) };
+  try {
+    run();
+  } finally {
+    globalThis.document = previous;
+  }
+}
+
+test("fillMarkdown chunked streaming matches a single full render", () =>
+  withDocument(() => {
+    const whole =
+      "Intro paragraph.\n\n1. First item\n\n   ```sh\n   ls\n   ```\n\n2. Second item\n\n" +
+      "3) Third item\n\n<details>\n<summary>Notes</summary>\n\nLine A\n\nLine B\n</details>\n\n" +
+      "> quoted\n\n<!-- a comment\n\nover a blank line -->\n\n- a\n\n  under a\n\nDone **now**.";
+    const full = new FakeNode("div");
+    fillMarkdown(full, whole);
+    for (const size of [1, 7, 23]) {
+      const streamed = new FakeNode("div");
+      for (let end = size; end < whole.length + size; end += size) {
+        fillMarkdown(streamed, whole.slice(0, end));
+      }
+      assert.deepEqual(serialize(streamed), serialize(full), `in chunks of ${size}`);
+    }
+  }));
+
+test("fillMarkdown draws nested lists, tasks, quotes and code as elements", () =>
+  withDocument(() => {
+    const view = new FakeNode("div");
+    fillMarkdown(
+      view,
+      "# Title\n\n3. **Bold `code`**\n   - [x] done\n\n> [!TIP]\n> Try [it](https://a.io)\n\n" +
+        "```diff\n--- a/f\n-old\n+new\n```\n\n[`f.rs`](src/f.rs)",
+    );
+    assert.deepEqual(view.childNodes.map(outline), [
+      "h2(Title)",
+      "ol(li(strong(Bold code(code))ul(li.md-task.checked(span.md-task-box(✓)div.md-task-body(done)))))",
+      "blockquote.md-quote.md-alert.md-alert-tip(div.md-alert-title(Tip)p(Try a.md-link(it)))",
+      "div.md-code-wrap.md-code-named(div.md-code-bar(span.md-code-lang(diff)button.button.small.md-code-copy(Copy))" +
+        "pre.run-code(--- a/f\nspan.md-diff-del(-old)\nspan.md-diff-add(+new)))",
+      "p(span.md-ref(code(f.rs)))",
+    ]);
+    assert.equal(view.childNodes[1].attrs.start, "3");
+    const link = view.childNodes[2].childNodes[1].childNodes[1];
+    assert.equal(link.href, "https://a.io");
+    assert.equal(view.childNodes[4].childNodes[0].href, undefined, "a path is not followed");
+  }));
+
+test("fillInlineMarkdown draws one line's marks and no blocks", () =>
+  withDocument(() => {
+    const row = new FakeNode("div");
+    fillInlineMarkdown(row, "# use `Option` **here**");
+    assert.equal(outline(row), "div.md-inline(# use code(Option) strong(here))");
+    fillInlineMarkdown(row, "plain");
+    assert.equal(outline(row), "div.md-inline(plain)");
+  }));
+
+test("a file of the repository named in the text is a button that opens it", () =>
+  withDocument(() => {
+    const opened = [];
+    const named = fileIndex(["src/math.rs", "ui/run.js"]);
+    setFileLinks({ resolve: named, open: (path, line) => opened.push([path, line]) });
+    try {
+      const view = new FakeNode("div");
+      fillMarkdown(
+        view,
+        "See [the fix](src/math.rs#L12), `run.js:40`, `gone.rs`, `src` and [docs](docs/x.md).",
+      );
+      assert.equal(
+        outline(view.childNodes[0]),
+        "p(See button.md-file(the fix), button.md-file(code(run.js:40)), code(gone.rs), " +
+          "code(src) and span.md-ref(docs).)",
+      );
+      const [, link, , code] = view.childNodes[0].childNodes;
+      assert.equal(link.title, "Open src/math.rs at line 12");
+      link.listeners.click();
+      code.listeners.click();
+      assert.deepEqual(opened, [
+        ["src/math.rs", 12],
+        ["ui/run.js", 40],
+      ]);
+    } finally {
+      setFileLinks(null);
+    }
+  }));
+
+test("a list drawn again as it streams keeps the code blocks it already held", () =>
+  withDocument(() => {
+    const view = new FakeNode("div");
+    const codeOf = () => view.childNodes[0].childNodes[0].childNodes.at(-1);
+    fillMarkdown(view, "1. Run:\n   ```sh\n   ls\n   ```\n2. Th");
+    const code = codeOf();
+    assert.equal(code.className, "md-code-wrap md-code-named");
+    fillMarkdown(view, "1. Run:\n   ```sh\n   ls\n   ```\n2. Then read");
+    assert.equal(codeOf(), code, "the list is new, its code block is not");
+    fillMarkdown(view, "1. Run:\n   ```sh\n   ls -l\n   ```\n2. Then read");
+    assert.notEqual(codeOf(), code, "other code is another block");
+  }));
+
+test("a code block is colored once it has settled, and at once the next time", async () => {
+  const asked = [];
+  const previous = { fetch: globalThis.fetch, document: globalThis.document };
+  globalThis.document = { createElement: (tag) => new FakeNode(tag) };
+  globalThis.fetch = async (route, { body }) => {
+    asked.push(`${route} ${body}`);
+    return {
+      ok: true,
+      json: async () => ({
+        lines: [
+          [
+            ["k", "fn"],
+            ["", " a"],
+          ],
+        ],
+      }),
+    };
+  };
+  try {
+    const first = new FakeNode("div");
+    const second = new FakeNode("div");
+    first.onPage = true;
+    second.onPage = true;
+    fillMarkdown(first, "```rust\nfn a\n```\n\n```\nplain\n```\n\n```text\nplain\n```");
+    fillMarkdown(second, "```rust\nfn a\n```");
+    const pre = (view) => view.childNodes[0].childNodes[1];
+    assert.equal(outline(pre(first)), "pre.run-code(fn a)", "plain until it settles");
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.deepEqual(asked, ['api/highlight {"language":"rust","text":"fn a"}'], "asked once");
+    assert.equal(outline(pre(first)), "pre.run-code(span.k(fn) a)");
+    assert.equal(outline(pre(second)), "pre.run-code(span.k(fn) a)");
+    // A block drawn and replaced before it settled (a reply still streaming) is not asked for.
+    const streaming = new FakeNode("div");
+    streaming.onPage = true;
+    fillMarkdown(streaming, "```go\nfunc");
+    fillMarkdown(streaming, "```go\nfunc a() {}\n```");
+    fillMarkdown(streaming, "done");
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.equal(asked.length, 1);
+    const again = new FakeNode("div");
+    fillMarkdown(again, "```rust\nfn a\n```");
+    assert.equal(outline(pre(again)), "pre.run-code(span.k(fn) a)", "no wait, no request");
+    assert.equal(asked.length, 1);
+  } finally {
+    globalThis.fetch = previous.fetch;
+    globalThis.document = previous.document;
+  }
+});
+
+test("review of PR #143: indented code, empty items, what follows an item's code", () => {
+  // Four spaces with no paragraph above: code, its own indentation kept.
+  assert.deepEqual(
+    markdownBlocks("Example:\n\n    def f():\n        return 1\n\n    f()\n\nDone"),
+    [
+      paragraph(text("Example:")),
+      { type: "code", lang: "", text: "def f():\n    return 1\n\nf()" },
+      paragraph(text("Done")),
+    ],
+  );
+  assert.deepEqual(markdownBlocks("a line\n    carried on"), [
+    paragraph(text("a line\ncarried on")),
+  ]);
+  assert.deepEqual(types(markdownBlocks("    - an item, indented")), ["list"]);
+
+  // A marker whose text is yet to come is an item, not a line of the one above.
+  const streaming = markdownBlocks("1. one\n2.")[0];
+  assert.equal(streaming.items.length, 2);
+  assert.deepEqual(streaming.items[1].blocks, []);
+  assert.equal(markdownBlocks("- a\n- \n- b")[0].items.length, 3);
+  assert.deepEqual(types(markdownBlocks("It was in\n2024.")), ["paragraph"]);
+  assert.deepEqual(markdownBlocks("- released in\n2024.")[0].items[0].blocks, [
+    paragraph(text("released in\n2024.")),
+  ]);
+
+  // A line after an item's code block is not the item's: the list ends there.
+  const blocks = markdownBlocks("1. Run it:\n   ```sh\n   cargo test\n   ```\nThen read.");
+  assert.deepEqual(types(blocks), ["list", "paragraph"]);
+  assert.equal(blocks[0].loose, false);
+});
+
+test("review of PR #143: an address before many brackets is read in no time", () => {
+  const before = performance.now();
+  const parts = inline(`https://a.io/x_(y)${")".repeat(50000)}`);
+  assert.equal(parts[0].href, "https://a.io/x_(y)");
+  assert.ok(performance.now() - before < 1000);
+});
+
+test("review of PR #143: a link's label holds no button, and other repositories no files", () =>
+  withDocument(() => {
+    setFileLinks({ resolve: fileIndex(["src/math.rs"]), open() {} });
+    try {
+      const view = new FakeNode("div");
+      const text =
+        "[`src/math.rs:12`](src/math.rs#L12) and [`src/math.rs`](https://a.io) and `src/math.rs`";
+      fillMarkdown(view, text);
+      assert.equal(
+        outline(view.childNodes[0]),
+        "p(button.md-file(code(src/math.rs:12)) and a.md-link(code(src/math.rs)) and " +
+          "button.md-file(code(src/math.rs)))",
+      );
+      const hub = new FakeNode("div");
+      fillMarkdown(hub, text, { files: false });
+      assert.equal(
+        outline(hub.childNodes[0]),
+        "p(span.md-ref(code(src/math.rs:12)) and a.md-link(code(src/math.rs)) and code(src/math.rs))",
+      );
+      // The repository's files changed: the same text is drawn again, for the files there are.
+      setFileLinks({ resolve: () => null, open() {} });
+      fillMarkdown(view, text);
+      assert.equal(
+        outline(view.childNodes[0]),
+        "p(span.md-ref(code(src/math.rs:12)) and a.md-link(code(src/math.rs)) and code(src/math.rs))",
+      );
+    } finally {
+      setFileLinks(null);
+    }
+  }));
+
+test("review of PR #143: in a diff, a removed line that starts with dashes is a removed line", () =>
+  withDocument(() => {
+    const view = new FakeNode("div");
+    fillMarkdown(
+      view,
+      "```diff\n--- a/q.sql\n+++ b/q.sql\n@@ -1 +1 @@\n--- old index\n+++ new\n same\n```",
+    );
+    assert.equal(
+      outline(view.childNodes[0].childNodes[1]),
+      "pre.run-code(--- a/q.sql\n+++ b/q.sql\nspan.md-diff-hunk(@@ -1 +1 @@)\n" +
+        "span.md-diff-del(--- old index)\nspan.md-diff-add(+++ new)\n same)",
+    );
+  }));

@@ -12,6 +12,7 @@ import { codeView } from "./code-view.js";
 import { contextMenu } from "./context-menu.js";
 import { diagramView } from "./diagram-view.js";
 import { fileMarks } from "./diagram.js";
+import { fileLinksChanged, setFileLinks } from "./markdown-view.js";
 import {
   getDictationContext,
   isBoxDictating,
@@ -33,6 +34,7 @@ import { fileList } from "./file-list.js";
 import { rank as rankFiles } from "./fuzzy.js";
 import { hubView } from "./hub-view.js";
 import { inboxView } from "./inbox.js";
+import { fileIndex } from "./markdown.js";
 import { memoryDialog, rememberDialog } from "./memory-dialog.js";
 import { memoryTab } from "./memory-tab.js";
 import { noteDialog } from "./note-dialog.js";
@@ -255,6 +257,25 @@ async function openAtLine(path, line) {
     await code.openFile(path);
   }
 }
+
+// The file of the open repository a path in an agent's text names, or null (ui/markdown.js,
+// `fileIndex`): read again whenever the repository's files change (`showRepo`).
+let fileNamed = null;
+
+// A file named in an agent's text, clicked: the workspace comes back from whichever view or
+// dialog showed the text, with the file in the code pane. A draft that leaving would lose (a
+// note or a follow-up being written in a dialog, a note in the changes view) keeps its place
+// instead (`guardDraft`), and then nothing opens. The Runs and Reviews views keep theirs
+// while hidden, as when their own buttons open a file.
+setFileLinks({
+  resolve: (path) => (state.projectOpen ? (fileNamed?.(path) ?? null) : null),
+  open: async (path, line) => {
+    if (guardDraft("opening the file", { views: false })) return;
+    closeDialogs();
+    hideViews();
+    await openAtLine(path, line);
+  },
+});
 
 // Shows what runs `from` to `to` changed in the code pane, scrolled to the first hunk
 // `match(file, hunk)` holds when given (changes-view.js, `show`).
@@ -1842,8 +1863,14 @@ window.addEventListener(
 
 function showRepo(repo) {
   const prevFiles = state.repo?.files ?? null;
+  const prevRoot = state.repo?.root ?? null;
   state.repo = repo;
-  if (!sameStrings(prevFiles, repo.files)) state.tree = buildTree(repo.files);
+  const filesChanged = !sameStrings(prevFiles, repo.files);
+  if (filesChanged) state.tree = buildTree(repo.files);
+  if (filesChanged || prevRoot !== repo.root) {
+    fileNamed = fileIndex(repo.files, repo.root);
+    fileLinksChanged();
+  }
   $("repo-name").textContent = repo.name;
   $("repo-name").title = `${repo.root}\nSwitch project (⇧⌘O)`;
   $("repo-branch").textContent = repo.branch || "detached HEAD";

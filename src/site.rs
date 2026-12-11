@@ -431,6 +431,21 @@ struct OpenEditorBody {
     line: Option<u64>,
 }
 
+/// The body of `POST /api/highlight`: a fenced code block of an agent's reply.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HighlightBody {
+    /// What its fence calls the language (`rust`, `ts`).
+    language: String,
+    text: String,
+}
+
+/// The reply to `POST /api/highlight`.
+#[derive(Debug, Serialize)]
+struct HighlightView<'a> {
+    lines: HighlightedLines<'a>,
+}
+
 /// An entry of the reply to `/api/recent`.
 #[derive(Debug, Serialize)]
 struct RecentProject {
@@ -1367,7 +1382,9 @@ impl Site {
                 self.respond_memory(request)
             }
             path @ ("/api/usage" | "/api/usage/refresh" | "/api/search" | "/api/working-diff"
-            | "/api/open-editor") => self.respond_workspace(path, method, query, body),
+            | "/api/open-editor" | "/api/highlight") => {
+                self.respond_workspace(path, method, query, body)
+            }
             "/api/layout" => match *method {
                 Method::GET => reply(StatusCode::OK, "application/json", self.layout()),
                 Method::PUT => json_or_error(self.save_layout(body)),
@@ -1434,6 +1451,12 @@ impl Site {
                 "POST {\"path\": \"...\", \"line\": 1}",
                 || self.open_in_editor(body),
             ),
+            "/api/highlight" => on(
+                method,
+                &Method::POST,
+                "POST {\"language\": \"rust\", \"text\": \"...\"}",
+                || self.highlight(body),
+            ),
             _ => not_found(),
         }
     }
@@ -1453,6 +1476,14 @@ impl Site {
 
     fn working_diff(&self) -> Result<Vec<u8>> {
         Ok(to_json(&self.repo()?.working_diff()?))
+    }
+
+    /// Colors a fenced code block as the code pane colors a file of its language. It reads
+    /// no file, so it needs no open project; a language with no grammar gives plain lines.
+    fn highlight(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: HighlightBody = parse_body(body, Error::BadRequest)?;
+        let lines = self.highlighter.block(&request.language, &request.text)?;
+        Ok(to_json(&HighlightView { lines }))
     }
 
     fn open_in_editor(&self, body: &[u8]) -> Result<Vec<u8>> {

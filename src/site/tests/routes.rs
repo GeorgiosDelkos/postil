@@ -153,6 +153,11 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
         "POST {\"path\": \"...\", \"line\": 1}",
     ),
     (
+        "/api/highlight",
+        &[Method::POST],
+        "POST {\"language\": \"rust\", \"text\": \"...\"}",
+    ),
+    (
         "/api/hub/events/read",
         &[Method::POST],
         "POST {\"id\": \"...\" | null}",

@@ -378,6 +378,54 @@ fn every_vendor_file_is_served() {
 }
 
 #[test]
+fn a_code_block_is_colored_by_its_language_as_a_file_is() {
+    let repo = TempRepo::new("highlight-block");
+    let site = repo.site();
+    let highlight = |language: &str, text: &str| {
+        let body = serde_json::json!({ "language": language, "text": text }).to_string();
+        post(&site, "postil://localhost/api/highlight", &body)
+    };
+
+    // By the language's name, by an extension of its files, and whatever the case.
+    for language in ["rust", "rs", "Rust"] {
+        let (status, body) = highlight(language, "fn a() {}");
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let reply: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            reply["lines"][0][0],
+            serde_json::json!(["k", "fn"]),
+            "{language}"
+        );
+    }
+    let (status, body) = highlight("rust", "fn a() {}\nlet b = 1;\n");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        reply["lines"][0],
+        serde_json::json!([
+            ["k", "fn"],
+            ["", " "],
+            ["f", "a"],
+            ["p", "()"],
+            ["", " "],
+            ["p", "{}"]
+        ]),
+    );
+    assert_eq!(reply["lines"].as_array().unwrap().len(), 2);
+
+    // A language with no grammar, and what is no language's name: plain lines.
+    for language in ["yaml", "x.rs", ""] {
+        let (status, body) = highlight(language, "a: 1");
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let reply: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(reply["lines"], serde_json::json!([[["", "a: 1"]]]));
+    }
+
+    let (status, body) = post(&site, "postil://localhost/api/highlight", "{\"text\": 1}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+#[test]
 fn open_in_editor_hands_a_file_of_the_repository_to_the_editor_and_nothing_outside_it() {
     use std::os::unix::fs::PermissionsExt as _;
     let repo = TempRepo::new("open-editor");

@@ -6,13 +6,13 @@
 import {
   dialogHeader,
   diffView,
-  fillMarkdown,
   keepPick,
   reviewButton,
   reviewPicker,
   summaryBox,
   tabBar,
 } from "./dialog-parts.js";
+import { fillInlineMarkdown, markdownStream, markdownView } from "./markdown-view.js";
 import { attachDictation } from "./dictation.js";
 import {
   actOnSecondClick,
@@ -745,19 +745,8 @@ export function runDialog({
   function replyPart(turn) {
     let text = replyShown(turn);
     if (!text) return null;
-    const view = el("div", "run-message");
-    fillMarkdown(view, text);
-    let raf = null;
-    streamed.push(() => {
-      const now = replyShown(store.byId(turn.id) ?? turn);
-      if (now === text) return;
-      text = now;
-      if (raf !== null) return;
-      raf = requestAnimationFrame(() => {
-        raf = null;
-        if (view.isConnected) fillMarkdown(view, text);
-      });
-    });
+    const view = markdownView(text);
+    streamed.push(markdownStream(view, text, () => replyShown(store.byId(turn.id) ?? turn)));
     return section(isLive(turn) ? `${turn.agent} is writing` : `${turn.agent}'s reply`, view);
   }
 
@@ -1001,9 +990,8 @@ export function runDialog({
       back,
       el("span", "", [`found by ${finding.from}`, ...where].filter(Boolean).join(" · ")),
     );
-    body.append(nav, section("Finding", el("div", "run-detail-text", finding.text)));
-    if (finding.fix)
-      body.append(section("Proposed fix", el("div", "run-detail-text", finding.fix)));
+    body.append(nav, section("Finding", markdownView(finding.text)));
+    if (finding.fix) body.append(section("Proposed fix", markdownView(finding.fix)));
     if (finding.memory) {
       const link = findingMemoryLink(finding.memory, cited.summary(finding.memory), openMemory);
       body.append(section("Team memory", link));
@@ -1017,7 +1005,7 @@ export function runDialog({
         "no word": "The judging reviewer ended without a line about it.",
       }[finding.verdict.word] ||
       finding.verdict.word;
-    body.append(section("Verdict", el("div", "run-detail-text", verdict)));
+    body.append(section("Verdict", fillInlineMarkdown(el("div", "run-detail-text"), verdict)));
     return [
       detailHeader(null, `${finding.id} · ${finding.verdict.word}`, `review of ${view.id}`),
       body,
@@ -1112,14 +1100,13 @@ export function runDialog({
     body.append(nav);
 
     if (item.type === "thought") {
-      const text = el("div", "run-detail-text", item.text.trim());
-      streamed.push(() => {
-        const now = foldRun((store.byId(view.id) ?? view).entries).items[itemIndex];
-        if (now?.type === "thought") {
-          const next = now.text.trim();
-          if (text.textContent !== next) text.textContent = next;
-        }
-      });
+      const text = markdownView(item.text, "md-soft");
+      streamed.push(
+        markdownStream(text, item.text, () => {
+          const now = foldRun((store.byId(view.id) ?? view).entries).items[itemIndex];
+          return now?.type === "thought" ? now.text : null;
+        }),
+      );
       body.append(text);
       return [detailHeader(null, "Thinking", view.id), body];
     }
@@ -1129,7 +1116,7 @@ export function runDialog({
       return [detailHeader(null, item.title, view.id), body];
     }
     if (item.type === "question") {
-      body.append(el("div", "run-detail-text", item.message));
+      body.append(markdownView(item.message));
       const content = item.answer?.content;
       const answered = content ? Object.entries(content) : [];
       if (answered.length) {

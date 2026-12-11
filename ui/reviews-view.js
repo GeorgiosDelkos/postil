@@ -5,7 +5,13 @@
 // Builds its 2-pane shell and search input once so live run updates never drop focus,
 // caret position, inline note edits, PR review drafts, or scroll offsets.
 
-import { fillMarkdown, filterPill, searchBox } from "./dialog-parts.js";
+import { filterPill, searchBox } from "./dialog-parts.js";
+import {
+  fillInlineMarkdown,
+  fillMarkdown,
+  labeledMarkdown,
+  markdownView,
+} from "./markdown-view.js";
 import {
   actOnSecondClick,
   agentLogoIcon,
@@ -884,7 +890,7 @@ export function reviewsView({
       // Read again when the note is edited: `shown` is left out of the redraw check then.
       const { said, reply, stats, filesChanged, history } = shown ?? runShown(note, run);
       if (said) {
-        runSec.append(el("div", "runs-followup-prompt", said));
+        runSec.append(fillInlineMarkdown(el("div", "runs-followup-prompt"), said));
       } else if (reply) {
         const prose = el("div", "run-message");
         fillMarkdown(prose, reply);
@@ -1063,9 +1069,10 @@ export function reviewsView({
           });
           head.append(noteBtn);
         }
-        card.append(head, el("div", "runs-finding-text", f.text));
-        if (f.fix) card.append(el("div", "hub-insp-hint", `Suggested fix: ${f.fix}`));
-        if (f.verdict?.text) card.append(el("div", "hub-insp-hint", `Judge: ${f.verdict.text}`));
+        card.append(head, markdownView(f.text, "md-small"));
+        if (f.fix) card.append(labeledMarkdown("Suggested fix", f.fix, "md-small md-soft"));
+        if (f.verdict?.text)
+          card.append(fillInlineMarkdown(el("div", "hub-insp-hint"), `Judge: ${f.verdict.text}`));
         list.append(card);
       }
       findSec.append(list);
@@ -1778,7 +1785,8 @@ export function reviewsView({
           });
           info.append(area, doneBtn);
         } else {
-          info.append(el("div", "hub-insp-hint", currentText));
+          // The comment as GitHub will draw it once it is posted.
+          info.append(markdownView(currentText, "md-small"));
         }
         row.append(cb, info);
         if (draft.editingFinding !== f.id) {

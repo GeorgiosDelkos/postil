@@ -8,7 +8,8 @@
 // Builds the 2-pane shell and search input once so typing, scrolling, and background sync polls
 // never drop focus, caret position, or scroll offsets.
 
-import { checkRow, fillMarkdown } from "./dialog-parts.js";
+import { checkRow } from "./dialog-parts.js";
+import { fillMarkdown } from "./markdown-view.js";
 import {
   actOnSecondClick,
   agentLogoIcon,
@@ -1766,7 +1767,8 @@ export function hubView({
       descHead.append(el("div", "hub-subhead", "Description"));
       if (item.author) descHead.append(el("span", "hub-desc-meta", `@${item.author}`));
       const descBody = el("div", "hub-insp-desc hub-prose");
-      fillMarkdown(descBody, item.body.trim().slice(0, 12000));
+      // An issue of any repository the Hub follows: its paths are not the open project's.
+      fillMarkdown(descBody, item.body.trim().slice(0, 12000), { files: false });
       desc.append(descHead, descBody);
       frag.append(desc);
     }
