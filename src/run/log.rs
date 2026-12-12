@@ -297,10 +297,14 @@ pub(super) struct Header {
     /// with `review`, `follow_up` or `analysis` ([`Origin`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) remember: Option<Remember>,
+    /// Set when the run is a Planning Mode turn or judge critique (`plans.rs`): the plan id.
+    /// Such a run is read-only and is not listed with the runs of notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) plan: Option<String>,
 }
 
-/// What a new run is: a send of notes, a reviewer's stage, a follow-up, an analysis, or a
-/// memory draft. One value, so a header never holds two of them.
+/// What a new run is: a send of notes, a reviewer's stage, a follow-up, an analysis, a
+/// memory draft, or a planning session turn. One value, so a header never holds two of them.
 #[derive(Debug)]
 pub(super) enum Origin {
     Notes,
@@ -308,6 +312,7 @@ pub(super) enum Origin {
     FollowUp(FollowUp),
     Analysis(AnalysisRun),
     Remember(Remember),
+    Plan(String),
 }
 
 /// A memory draft's link to its thread: `of` is the thread's latest turn when the draft was
@@ -579,6 +584,50 @@ pub(crate) struct RunView {
     draft: Option<DraftView>,
 }
 
+/// Lightweight summary of one run for `GET /api/runs`'s `index` array, so the sidebar tree can
+/// show every thread's follow-ups and peer-review status without fetching full run logs.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "flat JSON wire flags read directly by ui/work-tree.js"
+)]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RunIndexEntry {
+    pub(crate) id: String,
+    pub(crate) agent: String,
+    /// First non-empty line of the prompt (or follow-up text), capped for display.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) title: Option<String>,
+    pub(crate) notes: Vec<String>,
+    pub(crate) started_at: u64,
+    pub(crate) status: Status,
+    /// Stop reason of the last `Ended` entry, when the run ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) end_reason: Option<StopReason>,
+    /// For a reviewer's run, which run it reviews and its place in the chain.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) review: Option<Stage>,
+    /// For a follow-up, the id of the run it follows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) follow_up_of: Option<String>,
+    pub(crate) read_only: bool,
+    pub(crate) analysis: bool,
+    pub(crate) remember: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) plan: bool,
+    /// Findings logged by this run (non-zero for proposing review stages).
+    pub(crate) findings_count: usize,
+    /// True when this review stage stopped the review chain before the judge.
+    pub(crate) review_stopped: bool,
+    /// True when a findings entry recorded a parse problem.
+    pub(crate) has_problems: bool,
+    /// True when a live run has an unanswered permission request or question.
+    pub(crate) needs_attention: bool,
+    /// Why the run log could not be read, or its terminal problem.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) problem: Option<String>,
+}
+
 impl Run {
     /// Creates the log for a new run in `dir`, with the next free id, takes the lock of the
     /// run's thread, `thread`, and writes the header, which `opening` gives. `runs/active.lock`
@@ -664,13 +713,15 @@ impl Run {
                 path: file.clone(),
                 source,
             })?;
-        let (mut review, mut follow_up, mut analysis, mut remember) = (None, None, None, None);
+        let (mut review, mut follow_up, mut analysis, mut remember, mut plan) =
+            (None, None, None, None, None);
         match origin {
             Origin::Notes => {}
             Origin::Review(stage) => review = Some(stage),
             Origin::FollowUp(followed) => follow_up = Some(followed),
             Origin::Analysis(asked) => analysis = Some(asked),
             Origin::Remember(drafted) => remember = Some(drafted),
+            Origin::Plan(plan_id) => plan = Some(plan_id),
         }
         let header = Header {
             version: LOG_VERSION,
@@ -684,6 +735,7 @@ impl Run {
             read_only,
             analysis,
             remember,
+            plan,
         };
         if let Err(source) = log.write_all(&json_line(&header)) {
             // A log without its header would be skipped as unreadable on every restart.
@@ -735,7 +787,7 @@ impl Run {
                 continue;
             }
             match Self::read_if(&file, |header| {
-                header.analysis.is_none() && header.remember.is_none()
+                header.analysis.is_none() && header.remember.is_none() && header.plan.is_none()
             }) {
                 Ok(Some(run)) => {
                     // Said whatever the run says of its own log: the engineer would not know
@@ -1027,6 +1079,8 @@ impl Run {
             RunOrigin::Analysis
         } else if state.header.remember.is_some() {
             RunOrigin::Remember
+        } else if state.header.plan.is_some() {
+            RunOrigin::Plan
         } else {
             RunOrigin::Notes
         };
@@ -1092,6 +1146,158 @@ impl Run {
             remember: state.header.remember.clone(),
             draft: draft_of(&state),
         }
+    }
+
+    /// Lightweight summary of this run for `GET /api/runs`'s `index`.
+    pub(super) fn summary(&self) -> RunIndexEntry {
+        let state = self.state();
+        summary_from_state(&state)
+    }
+}
+
+/// First non-empty trimmed line of `text`, capped to `max_chars` characters, or `None` if blank.
+fn first_line(text: &str, max_chars: usize) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let mut out = String::new();
+    for ch in line.chars().take(max_chars) {
+        out.push(ch);
+    }
+    Some(out)
+}
+
+/// Title of a run from its header: follow-up text for follow-ups, else the prompt's first line.
+fn summary_title(header: &Header) -> Option<String> {
+    if let Some(follow) = &header.follow_up {
+        return first_line(&follow.text, 160);
+    }
+    first_line(&header.prompt, 160)
+}
+
+/// Accumulates lightweight summary fields from run entries for both in-memory and on-disk reads.
+#[derive(Default)]
+struct SummaryAcc {
+    end_reason: Option<StopReason>,
+    findings_count: usize,
+    review_stopped: bool,
+    has_problems: bool,
+}
+
+impl SummaryAcc {
+    fn observe(&mut self, entry: &Entry) {
+        match entry {
+            Entry::Ended { reason } => {
+                self.end_reason = Some(*reason);
+                if *reason != StopReason::EndTurn {
+                    self.review_stopped = true;
+                }
+            }
+            Entry::Findings { findings, problem } => {
+                self.findings_count += findings.len();
+                if let Some(problem) = problem {
+                    self.has_problems = true;
+                    if problem.contains("stops here") {
+                        self.review_stopped = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn into_entry(self, header: Header, status: Status, problem: Option<String>) -> RunIndexEntry {
+        RunIndexEntry {
+            title: summary_title(&header),
+            id: header.id,
+            agent: header.agent,
+            notes: header.notes,
+            started_at: header.started_at,
+            status,
+            end_reason: self.end_reason,
+            review: header.review,
+            follow_up_of: header.follow_up.map(|f| f.of),
+            read_only: header.read_only,
+            analysis: header.analysis.is_some(),
+            remember: header.remember.is_some(),
+            plan: header.plan.is_some(),
+            findings_count: self.findings_count,
+            review_stopped: self.review_stopped,
+            has_problems: self.has_problems,
+            needs_attention: status == Status::Waiting,
+            problem,
+        }
+    }
+}
+
+/// Builds a [`RunIndexEntry`] from an in-memory [`RunState`].
+fn summary_from_state(state: &RunState) -> RunIndexEntry {
+    let mut acc = SummaryAcc::default();
+    for entry in &state.entries {
+        acc.observe(entry);
+    }
+    acc.into_entry(state.header.clone(), state.status(), state.problem.clone())
+}
+
+/// Prefix check for bulky streaming entry kinds that do not affect a disk run's summary.
+fn is_skippable_summary_line(line: &[u8]) -> bool {
+    line.starts_with(b"{\"kind\":\"message\"")
+        || line.starts_with(b"{\"kind\":\"thought\"")
+        || line.starts_with(b"{\"kind\":\"tool\"")
+        || line.starts_with(b"{\"kind\":\"toolUpdate\"")
+        || line.starts_with(b"{\"kind\":\"plan\"")
+        || line.starts_with(b"{\"kind\":\"snapshot\"")
+}
+
+/// Reads a lightweight [`RunIndexEntry`] from a run log on disk without retaining all entries.
+pub(super) fn read_summary(file: &Path) -> std::result::Result<RunIndexEntry, String> {
+    let (header, mut reader) = open_log(file)?;
+    let mut state = RunState::new(header, None, None);
+    let mut acc = SummaryAcc::default();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = reader
+            .read_until(b'\n', &mut line)
+            .map_err(|error| format!("it cannot be read ({error})"))?;
+        if read == 0 {
+            break;
+        }
+        while matches!(line.last(), Some(b'\n' | b'\r')) {
+            line.pop();
+        }
+        if line.is_empty() || is_skippable_summary_line(&line) {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<Entry>(&String::from_utf8_lossy(&line)) else {
+            continue;
+        };
+        acc.observe(&entry);
+        state.apply(&entry);
+    }
+    let status = state.status();
+    Ok(acc.into_entry(state.header, status, state.problem))
+}
+
+/// Fallback summary when a run log file exists on disk but its header cannot be parsed.
+pub(super) fn unreadable_summary(id: String, problem: String) -> RunIndexEntry {
+    RunIndexEntry {
+        id,
+        agent: String::new(),
+        title: None,
+        notes: Vec::new(),
+        started_at: 0,
+        status: Status::Unfinished,
+        end_reason: None,
+        review: None,
+        follow_up_of: None,
+        read_only: false,
+        analysis: false,
+        remember: false,
+        plan: false,
+        findings_count: 0,
+        review_stopped: false,
+        has_problems: false,
+        needs_attention: false,
+        problem: Some(problem),
     }
 }
 
@@ -1327,6 +1533,30 @@ impl RunState {
             .map(|message| message.trim())
             .collect::<Vec<_>>()
             .join("\n\n")
+    }
+
+    /// Latest human-readable tool/thought activity for live Planning Mode status display.
+    pub(super) fn latest_activity(&self) -> Option<String> {
+        self.entries.iter().rev().find_map(|entry| match entry {
+            Entry::Tool { title, .. } if !title.trim().is_empty() => Some(title.clone()),
+            Entry::Thought { .. } => Some("Thinking…".to_owned()),
+            _ => None,
+        })
+    }
+
+    /// Failure, read-only undo, or non-`EndTurn` cancellation message recorded on this run.
+    pub(super) fn failure_reason(&self) -> Option<String> {
+        self.failure().or_else(|| {
+            self.entries.iter().rev().find_map(|entry| match entry {
+                Entry::Ended {
+                    reason: StopReason::Cancelled,
+                } => Some("Stopped".to_owned()),
+                Entry::Ended { reason } if *reason != StopReason::EndTurn => {
+                    Some(format!("Stopped ({reason:?})"))
+                }
+                _ => None,
+            })
+        })
     }
 
     /// The run's work as a reviewer reads it: its prompt, its reply, the diffs of its
@@ -1752,16 +1982,20 @@ fn parse_header(first: &[u8]) -> std::result::Result<Header, String> {
         header.follow_up.is_some(),
         header.analysis.is_some(),
         header.remember.is_some(),
+        header.plan.is_some(),
     ];
     if origins.into_iter().filter(|set| *set).count() > 1 {
         return Err(
-            "its header is more than one of a review, a follow-up, an analysis and a \
-                    memory draft"
+            "its header is more than one of a review, a follow-up, an analysis, a memory \
+                    draft, and a plan"
                 .to_owned(),
         );
     }
     if header.analysis.is_some() && !header.read_only {
         return Err("its header is an analysis that may change files".to_owned());
+    }
+    if header.plan.is_some() && !header.read_only {
+        return Err("its header is a planning turn that may change files".to_owned());
     }
     if let Some(remember) = &header.remember {
         if !header.read_only {

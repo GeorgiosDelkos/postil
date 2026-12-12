@@ -13,8 +13,9 @@ use std::fmt;
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 #[cfg(test)]
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -65,13 +66,18 @@ const RATE_LIMIT_MAX_BACKOFF: Duration = Duration::from_mins(15);
 /// when cold, short enough that the dialog does not show "Loading" for long.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Hard limit on automatic `grok update` self-heal when an older Grok CLI lacks quota support.
+const GROK_UPDATE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Cooldown between automatic `grok update` attempts so a broken network or still-unsupported
+/// CLI never triggers repeated update loops.
+const GROK_UPDATE_COOLDOWN: Duration = Duration::from_hours(6);
+
 /// How long an in-flight `Loading` entry stays fresh before a later poll replaces its probe.
-/// Three [`PROBE_TIMEOUT`]s (the Keychain read, the OAuth refresh and the usage fetch) plus 4 s
-/// of margin. A Claude probe whose token needs a refresh can run longer than this (the
-/// sign-in read again under the refresh lock, its write-back, a usage call before and after),
-/// so a later poll may start a second probe beside it; the refresh lock in
-/// `try_refresh_claude_credentials` keeps the two from spending one refresh token twice.
-const LOADING_TIMEOUT: Duration = Duration::from_secs(3 * PROBE_TIMEOUT.as_secs() + 4);
+/// Covers Claude's Keychain + OAuth refresh + usage fetch, as well as a one-time `grok update`
+/// self-heal followed by a re-probe.
+const LOADING_TIMEOUT: Duration =
+    Duration::from_secs(GROK_UPDATE_TIMEOUT.as_secs() + PROBE_TIMEOUT.as_secs() + 10);
 
 /// State of a live quota probe for one agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -1080,7 +1086,16 @@ fn antigravity_window_labels(
     }
 }
 
+fn grok_update_gate() -> &'static Mutex<Option<Instant>> {
+    static LAST_ATTEMPT: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+    LAST_ATTEMPT.get_or_init(|| Mutex::new(None))
+}
+
 fn probe_grok(search_path: &OsStr) -> QuotaReport {
+    probe_grok_with_gate(search_path, grok_update_gate())
+}
+
+fn probe_grok_with_gate(search_path: &OsStr, update_gate: &Mutex<Option<Instant>>) -> QuotaReport {
     let Some(program) = agents::find_program("grok", search_path) else {
         return QuotaReport::unavailable("Grok CLI not found on PATH");
     };
@@ -1088,9 +1103,228 @@ fn probe_grok(search_path: &OsStr) -> QuotaReport {
     if let Err(error) = fs::create_dir_all(&cwd) {
         return QuotaReport::error(format!("cannot make the folder {}: {error}", cwd.display()));
     }
-    let mut child = match Command::new(&program)
+    let has_api_key = std::env::var_os("XAI_API_KEY").is_some_and(|val| !val.is_empty());
+
+    // Grok 2.x exposes a direct `grok usage --json` subcommand; prefer it before legacy stdio.
+    if let Some(report) = probe_grok_usage_cli(&program, &cwd, search_path, has_api_key) {
+        return report;
+    }
+
+    let first = probe_grok_stdio(&program, &cwd, search_path, has_api_key);
+    if !grok_needs_update(&first) {
+        return first;
+    }
+
+    // Legacy Grok CLI that supports neither `grok usage --json` nor `_x.ai/billing`: attempt an
+    // automatic `grok update` at most once per cooldown, then immediately re-probe.
+    if !try_auto_update_grok(&program, &cwd, search_path, update_gate) {
+        return first;
+    }
+    let refreshed_program = agents::find_program("grok", search_path).unwrap_or(program);
+    if let Some(report) = probe_grok_usage_cli(&refreshed_program, &cwd, search_path, has_api_key) {
+        return report;
+    }
+    probe_grok_stdio(&refreshed_program, &cwd, search_path, has_api_key)
+}
+
+fn grok_needs_update(report: &QuotaReport) -> bool {
+    report.status == QuotaStatus::Unavailable
+        && report
+            .message
+            .as_deref()
+            .is_some_and(|msg| msg.contains("grok update"))
+}
+
+/// Runs `grok update` once per [`GROK_UPDATE_COOLDOWN`] under `update_gate` (and a cross-process
+/// lock file so multiple Postil windows never overwrite the CLI binary simultaneously). Releases
+/// `update_gate` before spawning the subprocess so concurrent probes are never blocked for 60s.
+fn try_auto_update_grok(
+    program: &Path,
+    cwd: &Path,
+    search_path: &OsStr,
+    update_gate: &Mutex<Option<Instant>>,
+) -> bool {
+    {
+        let mut last = lock(update_gate);
+        if last.is_some_and(|when| when.elapsed() < GROK_UPDATE_COOLDOWN) {
+            return false;
+        }
+        *last = Some(Instant::now());
+    }
+    let _file_lock = crate::files::lock(&cwd.join("grok-update.lock")).ok();
+    let output = run_timed(
+        Command::new(program)
+            .arg("update")
+            .current_dir(cwd)
+            .env("PATH", search_path),
+        None,
+        GROK_UPDATE_TIMEOUT,
+    );
+    matches!(output, Ok(out) if out.status.success())
+}
+
+/// Probes Grok 2.x's `grok usage --json` subcommand. Returns `None` when the CLI does not
+/// recognize `usage --json` or does not emit a usage JSON object, so callers fall back to legacy
+/// `grok agent stdio`. Parses JSON stdout even on non-zero exit (e.g., signed-out Grok 2.x) so
+/// auth failures never trigger a spurious `grok update`.
+fn probe_grok_usage_cli(
+    program: &Path,
+    cwd: &Path,
+    search_path: &OsStr,
+    has_api_key: bool,
+) -> Option<QuotaReport> {
+    let output = run_timed(
+        Command::new(program)
+            .args(["usage", "--json"])
+            .current_dir(cwd)
+            .env("PATH", search_path),
+        None,
+        PROBE_TIMEOUT,
+    )
+    .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed: Value = serde_json::from_str(trimmed).ok()?;
+    parse_grok_usage_cli(&parsed, has_api_key)
+}
+
+/// Parses the JSON object returned by `grok usage --json` (Grok 2.x). Returns `None` for
+/// non-matching JSON (such as JSON-RPC lines from older shims).
+fn parse_grok_usage_cli(value: &Value, has_api_key: bool) -> Option<QuotaReport> {
+    let obj = value.as_object()?;
+    if obj.contains_key("jsonrpc") {
+        return None;
+    }
+    let status = obj.get("status").and_then(Value::as_str);
+    let used = ["usedPercent", "used_percent"]
+        .into_iter()
+        .find_map(|key| obj.get(key).and_then(Value::as_f64));
+    if status.is_none() && used.is_none() && !obj.contains_key("plan") {
+        return None;
+    }
+
+    if let Some(st) = status
+        && !st.eq_ignore_ascii_case("ok")
+        && used.is_none()
+    {
+        let explicit_message = ["message", "error", "detail", "reason"]
+            .into_iter()
+            .filter_map(|key| obj.get(key).and_then(Value::as_str))
+            .map(str::trim)
+            .find(|s| !s.is_empty());
+        let is_unauth = st.eq_ignore_ascii_case("unavailable")
+            || st.eq_ignore_ascii_case("unauthenticated")
+            || explicit_message.is_some_and(says_signed_out);
+        let message = explicit_message.unwrap_or(if is_unauth {
+            "Not signed in — run `grok login` in a terminal"
+        } else {
+            "Grok CLI reported a quota error"
+        });
+        return Some(if is_unauth {
+            QuotaReport::unavailable(bounded_provider_text(message))
+        } else {
+            QuotaReport::error(bounded_provider_text(message))
+        });
+    }
+
+    let plan = obj
+        .get("plan")
+        .and_then(Value::as_str)
+        .map(|s| s.replace(['\r', '\n'], " "))
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| title_case(&bounded_provider_text(s)));
+
+    let mut windows = Vec::new();
+    if let Some(used) = used {
+        let (label, short_label) = grok_period_labels(obj.get("period").and_then(Value::as_str));
+        let resets_at = ["resetsAt", "resets_at"]
+            .into_iter()
+            .find_map(|key| obj.get(key).and_then(Value::as_str))
+            .and_then(parse_rfc3339_secs);
+        windows.push(QuotaWindow {
+            label: label.to_owned(),
+            short_label: Some(short_label.to_owned()),
+            model: None,
+            used_percent: clamp_percent(used),
+            resets_at,
+            detail: None,
+        });
+    }
+
+    let credits = ["payAsYouGo", "pay_as_you_go"]
+        .into_iter()
+        .find_map(|key| obj.get(key).and_then(Value::as_object))
+        .and_then(parse_grok_pay_as_you_go);
+
+    if windows.is_empty() && credits.is_none() {
+        let message = if plan.is_none() && has_api_key {
+            "API key mode — no subscription quota window"
+        } else {
+            "Grok reported no active quota windows"
+        };
+        return Some(QuotaReport {
+            plan,
+            ..QuotaReport::unavailable(message)
+        });
+    }
+    Some(QuotaReport::ok(plan, windows, credits))
+}
+
+fn parse_grok_pay_as_you_go(payg: &serde_json::Map<String, Value>) -> Option<CreditInfo> {
+    let mode = payg.get("mode").and_then(Value::as_str).unwrap_or("");
+    let cents = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|k| payg.get(*k).and_then(Value::as_f64))
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(|c| c / 100.0)
+    };
+    let used = cents(&["usedCents", "used_cents"]);
+    if mode.eq_ignore_ascii_case("unlimited") {
+        return Some(CreditInfo {
+            label: "Pay-as-you-go".to_owned(),
+            used,
+            limit: None,
+            remaining: None,
+            currency: Some("USD".to_owned()),
+            unlimited: true,
+        });
+    }
+    if let Some(limit) = cents(&["limitCents", "limit_cents"]).filter(|&cap| cap > 0.0) {
+        let spent = used.unwrap_or(0.0);
+        return Some(CreditInfo {
+            label: "Pay-as-you-go".to_owned(),
+            used: Some(spent),
+            limit: Some(limit),
+            remaining: Some((limit - spent).max(0.0)),
+            currency: Some("USD".to_owned()),
+            unlimited: false,
+        });
+    }
+    let remaining = cents(&["remainingCents", "remaining_cents"]).filter(|&bal| bal > 0.0)?;
+    Some(CreditInfo {
+        label: "Pay-as-you-go".to_owned(),
+        used,
+        limit: None,
+        remaining: Some(remaining),
+        currency: Some("USD".to_owned()),
+        unlimited: false,
+    })
+}
+
+fn probe_grok_stdio(
+    program: &Path,
+    cwd: &Path,
+    search_path: &OsStr,
+    has_api_key: bool,
+) -> QuotaReport {
+    let mut child = match Command::new(program)
         .args(["agent", "stdio"])
-        .current_dir(&cwd)
+        .current_dir(cwd)
         .env("PATH", search_path)
         .process_group(0)
         .stdin(Stdio::piped())
@@ -1119,7 +1353,6 @@ fn probe_grok(search_path: &OsStr) -> QuotaReport {
     );
     drop(child::end(&mut child));
 
-    let has_api_key = std::env::var_os("XAI_API_KEY").is_some_and(|val| !val.is_empty());
     match result {
         Ok(billing) => parse_grok_quota(billing.as_ref(), has_api_key),
         Err(message) => QuotaReport::error(message),
@@ -1258,10 +1491,13 @@ fn parse_grok_quota(billing: Option<&Value>, has_api_key: bool) -> QuotaReport {
 }
 
 fn grok_period_labels(period_type: Option<&str>) -> (&'static str, &'static str) {
-    match period_type {
-        Some("USAGE_PERIOD_TYPE_DAILY") => ("Daily window", "1d"),
-        Some("USAGE_PERIOD_TYPE_WEEKLY") => ("Weekly window", "wk"),
-        Some("USAGE_PERIOD_TYPE_MONTHLY") => ("Monthly window", "mo"),
+    match period_type
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("usage_period_type_daily" | "daily" | "1d" | "day") => ("Daily window", "1d"),
+        Some("usage_period_type_weekly" | "weekly" | "week" | "wk") => ("Weekly window", "wk"),
+        Some("usage_period_type_monthly" | "monthly" | "month" | "mo") => ("Monthly window", "mo"),
         _ => ("Usage window", "lim"),
     }
 }
@@ -2558,6 +2794,84 @@ mod tests {
             fast.message.as_deref(),
             Some("Grok did not return billing data")
         );
+    }
+
+    #[test]
+    fn probe_grok_parses_v2_usage_json_and_auto_updates_when_outdated() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // 1. Grok 2.x `grok usage --json` succeeds directly.
+        let dir = crate::testing::TempDir::new("grok-v2-usage");
+        let script = dir.path().join("grok");
+        fs::write(
+            &script,
+            concat!(
+                "#!/bin/sh\n",
+                "if [ \"$1\" = \"usage\" ] && [ \"$2\" = \"--json\" ]; then\n",
+                "  printf '{\"status\":\"ok\",\"plan\":\"Ultra\",\"period\":\"weekly\",",
+                "\"usedPercent\":17.4,\"resetsAt\":\"2026-12-11T10:10:25Z\",",
+                "\"payAsYouGo\":{\"mode\":\"unlimited\",\"usedCents\":0}}\\n'\n",
+                "  exit 0\n",
+                "fi\n",
+                "exit 2\n",
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let gate = Mutex::new(None);
+        let report = probe_grok_with_gate(dir.path().as_os_str(), &gate);
+        assert_eq!(report.status, QuotaStatus::Ok, "{report:?}");
+        assert_eq!(report.plan.as_deref(), Some("Ultra"));
+        assert_eq!(report.windows.len(), 1);
+        assert_eq!(report.windows[0].label, "Weekly window");
+        assert_eq!(report.windows[0].short_label.as_deref(), Some("wk"));
+        assert!((report.windows[0].used_percent - 17.4).abs() < 1e-6);
+        assert!(report.credits.as_ref().is_some_and(|c| c.unlimited));
+
+        // 2. Outdated CLI returns METHOD_NOT_FOUND -> runs `grok update` -> re-probes -> succeeds.
+        let dir2 = crate::testing::TempDir::new("grok-auto-update");
+        let marker = dir2.path().join("updated");
+        let script2 = dir2.path().join("grok");
+        fs::write(
+            &script2,
+            format!(
+                concat!(
+                    "#!/bin/sh\n",
+                    "if [ \"$1\" = \"update\" ]; then\n",
+                    "  /usr/bin/touch {marker}\n",
+                    "  exit 0\n",
+                    "fi\n",
+                    "if [ -f {marker} ] && [ \"$1\" = \"usage\" ] && [ \"$2\" = \"--json\" ]; then\n",
+                    "  printf '{{\"status\":\"ok\",\"plan\":\"Ultra\",\"period\":\"weekly\",",
+                    "\"usedPercent\":22.0}}\\n'\n",
+                    "  exit 0\n",
+                    "fi\n",
+                    "if [ \"$1\" = \"agent\" ] && [ \"$2\" = \"stdio\" ]; then\n",
+                    "  while IFS= read -r line; do\n",
+                    "    case \"$line\" in\n",
+                    "      *'\"method\":\"initialize\"'*)\n",
+                    "        printf '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{}}}}\\n' ;;\n",
+                    "      *'\"method\":\"_x.ai/billing\"'*)\n",
+                    "        printf '{{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{{\"code\":-32601,",
+                    "\"message\":\"Method not found\"}}}}\\n' ;;\n",
+                    "    esac\n",
+                    "  done\n",
+                    "  exit 0\n",
+                    "fi\n",
+                    "exit 2\n",
+                ),
+                marker = marker.display(),
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script2, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let gate2 = Mutex::new(None);
+        let updated = probe_grok_with_gate(dir2.path().as_os_str(), &gate2);
+        assert!(marker.exists(), "grok update was invoked automatically");
+        assert_eq!(updated.status, QuotaStatus::Ok, "{updated:?}");
+        assert!((updated.windows[0].used_percent - 22.0).abs() < 1e-6);
     }
 
     #[test]

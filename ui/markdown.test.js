@@ -96,7 +96,10 @@ test("inline marks: code first, and unclosed or in-word marks stay text", () => 
     [text("a my_var_ b")],
     "a mark that starts inside a word is text",
   );
-  assert.deepEqual(inline("<b>not html</b>"), [text("<b>not html</b>")]);
+  assert.deepEqual(inline("<b>bold</b> and <script>alert(1)</script>"), [
+    { type: "strong", parts: [text("bold")] },
+    text(" and <script>alert(1)</script>"),
+  ]);
   assert.deepEqual(inline("`` a`b `` and ```"), [{ type: "code", text: "a`b" }, text(" and ```")]);
 });
 
@@ -246,17 +249,20 @@ test("markdown blocks: GFM tables with alignment, inline code pipes, escapes, an
 test("markdown blocks: GitHub alerts, <details>, and tilde fences", () => {
   const blocks = markdownBlocks(
     "> [!WARNING]\n> Watch out for **races**.\n\n" +
+      "> [!INFO]\n> Extra context here.\n\n" +
       "<details>\n<summary>Metrics</summary>\n\n| K | V |\n| - | - |\n| a | 1 |\n\n</details>\n\n" +
       "~~~mermaid\nflowchart LR\n  A --> B\n~~~",
   );
-  assert.deepEqual(types(blocks), ["quote", "details", "code"]);
+  assert.deepEqual(types(blocks), ["quote", "quote", "details", "code"]);
   assert.equal(blocks[0].alert, "warning");
   assert.deepEqual(types(blocks[0].blocks), ["paragraph"]);
-  assert.equal(blocks[1].open, false);
-  assert.deepEqual(blocks[1].summary, [text("Metrics")]);
-  assert.equal(blocks[1].blocks[0].type, "table");
-  assert.equal(blocks[2].lang, "mermaid");
-  assert.equal(blocks[2].text, "flowchart LR\n  A --> B");
+  assert.equal(blocks[1].alert, "info");
+  assert.deepEqual(types(blocks[1].blocks), ["paragraph"]);
+  assert.equal(blocks[2].open, false);
+  assert.deepEqual(blocks[2].summary, [text("Metrics")]);
+  assert.equal(blocks[2].blocks[0].type, "table");
+  assert.equal(blocks[3].lang, "mermaid");
+  assert.equal(blocks[3].text, "flowchart LR\n  A --> B");
 });
 
 test("markdown blocks: <details> ignores </details> inside fenced code blocks", () => {
@@ -600,3 +606,89 @@ test("review of PR #143: in a diff, a removed line that starts with dashes is a 
         "span.md-diff-del(--- old index)\nspan.md-diff-add(+++ new)\n same)",
     );
   }));
+
+test("safe HTML inline & block elements parse cleanly while dangerous tags and generics stay text", () => {
+  assert.deepEqual(
+    inline(
+      'Press <kbd>⌘K</kbd>, see <a href="https://example.com">docs</a>, <code>src/a.rs</code>, ' +
+        "<em>hi</em>, <mark>note</mark>, H<sub>2</sub>O, x<sup>2</sup>, " +
+        '<img src="https://example.com/a.png" alt="diagram" />, ' +
+        'Vec<String>, <a href="javascript:alert(1)">bad</a>',
+    ),
+    [
+      text("Press "),
+      { type: "kbd", parts: [text("⌘K")] },
+      text(", see "),
+      { type: "link", href: "https://example.com", parts: [text("docs")] },
+      text(", "),
+      { type: "code", text: "src/a.rs" },
+      text(", "),
+      { type: "em", parts: [text("hi")] },
+      text(", "),
+      { type: "mark", parts: [text("note")] },
+      text(", H"),
+      { type: "sub", parts: [text("2")] },
+      text("O, x"),
+      { type: "sup", parts: [text("2")] },
+      text(", "),
+      { type: "link", href: "https://example.com/a.png", parts: [text("diagram")] },
+      text(", Vec<String>, "),
+      { type: "ref", href: "javascript:alert(1)", parts: [text("bad")] },
+    ],
+  );
+
+  const blocks = markdownBlocks(
+    "<h2>Overview</h2>\n" +
+      '<p align="center"><strong>Centered</strong> text</p>\n' +
+      "<hr/>\n" +
+      '<pre><code class="language-rust">let x = &lt;u8&gt;;</code></pre>\n' +
+      "<ul><li>first</li><li>second</li></ul>\n" +
+      '<table><tr><th>K</th><th align="right">V</th></tr><tr><td>a</td><td>1</td></tr></table>\n' +
+      "<blockquote><p>Quoted</p></blockquote>",
+  );
+  assert.deepEqual(types(blocks), ["heading", "paragraph", "hr", "code", "list", "table", "quote"]);
+  assert.equal(blocks[0].level, 2);
+  assert.equal(blocks[3].lang, "rust");
+  assert.equal(blocks[3].text, "let x = <u8>;");
+  assert.equal(blocks[4].items.length, 2);
+  assert.deepEqual(blocks[5].align, [null, "right"]);
+  assert.equal(blocks[5].rows.length, 1);
+});
+
+test("inline caps deep HTML recursion, avoids nested links, and boundary respects HTML blocks", () => {
+  // Deeply nested inline HTML must not overflow the call stack.
+  const deep = "<b>".repeat(200) + "leaf" + "</b>".repeat(200);
+  const deepParts = inline(deep);
+  assert.ok(deepParts.length > 0);
+
+  // Empty <a> and URLs inside <a> labels must not produce nested link nodes.
+  const emptyA = inline('<a href="https://example.com"></a>');
+  assert.deepEqual(emptyA, [
+    {
+      type: "link",
+      href: "https://example.com",
+      parts: [{ type: "text", text: "https://example.com" }],
+    },
+  ]);
+  const nestedUrl = inline('<a href="https://a.com">see https://b.com</a>');
+  assert.equal(nestedUrl.length, 1);
+  assert.equal(nestedUrl[0].type, "link");
+  assert.ok(nestedUrl[0].parts.every((p) => p.type !== "link"));
+
+  // Multi-line HTML container with a blank line must not yield a streaming boundary inside it.
+  const midHtml = "<blockquote>\n<p>One</p>\n\n<p>Two</p>\n</blockquote>\n\nAfter\n";
+  const boundary = stableMarkdownBoundary(midHtml);
+  assert.ok(boundary >= midHtml.indexOf("</blockquote>"), `boundary was ${boundary}`);
+
+  // Sibling HTML blocks on one line parse in sequence without looping or dropping trailing tags.
+  const sameLine = markdownBlocks(
+    "<h3>Details</h3><table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td><b>2</b></td></tr></table><script>window.__xss=1</script>",
+  );
+  assert.deepEqual(types(sameLine), ["heading", "table", "paragraph"]);
+  assert.equal(sameLine[0].level, 3);
+  assert.equal(sameLine[1].rows.length, 1);
+
+  const manyHeadings = markdownBlocks("<h3>x</h3>".repeat(15));
+  assert.equal(manyHeadings.length, 15);
+  assert.ok(manyHeadings.every((b) => b.type === "heading" && b.level === 3));
+});

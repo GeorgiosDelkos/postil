@@ -110,6 +110,7 @@ pub(crate) enum RunOrigin {
     Review,
     Analysis,
     Remember,
+    Plan,
 }
 
 /// One finished run recorded in `usage.jsonl`.

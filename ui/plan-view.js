@@ -1,0 +1,1688 @@
+// Hub Planning Mode: left sidebar (#plan-sidebar) for repo-grouped planning sessions, center
+// editorial Plan Document (Preview / Edit, Judge Critique, optional Sub-Issues), and
+// collapsible right-hand Planner Thread & Handoff workbench.
+
+import { dialogHeader } from "./dialog-parts.js";
+import { attachDictation } from "./dictation.js";
+import {
+  actOnSecondClick,
+  agentLogoIcon,
+  el,
+  isComposing,
+  keepFocus,
+  postilCheckbox,
+  uiIcon,
+  webUrl,
+} from "./dom.js";
+import { formatAge, laneLabel, parseIssueLabels } from "./hub.js";
+import { fillMarkdown, markdownView } from "./markdown-view.js";
+import {
+  PLAN_QUICK_ACTIONS,
+  PLAN_STATUS_TABS,
+  countPlansByStatus,
+  filterPlans,
+  formatStepsForEditor,
+  groupPlansByRepo,
+  hasActivePlanRun,
+  isPlanReadyToPublish,
+  parseLinesList,
+  parseStepsList,
+  planDocumentToMarkdown,
+  planStatusLabel,
+  planStatusTone,
+  primaryPublishedIssue,
+  selectedUnpublishedSubIssues,
+} from "./plan-helpers.js";
+import { modelReports, modelSelect, picker, selectBox } from "./settings-controls.js";
+
+const PLAN_POLL_MS = 1200;
+const PLAN_THREAD_OPEN_KEY = "postil.planThreadOpen";
+const LAUNCH_LANES = ["easy", "middle", "hard"];
+
+function readThreadOpen() {
+  try {
+    return localStorage.getItem(PLAN_THREAD_OPEN_KEY) !== "false";
+  } catch {
+    return true;
+  }
+}
+
+function saveThreadOpen(open) {
+  try {
+    localStorage.setItem(PLAN_THREAD_OPEN_KEY, String(open));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+async function fetchJson(url, options) {
+  const response = await fetch(url, options);
+  const text = await response.text();
+  if (!response.ok) {
+    let message = text;
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed?.error) message = parsed.error;
+    } catch {
+      // Plain text error body.
+    }
+    throw new Error(message || `Request failed (${response.status})`);
+  }
+  return text ? JSON.parse(text) : null;
+}
+
+export function planView({
+  viewEl,
+  sidebarEl,
+  createDialogEl,
+  getSettingsView,
+  getMonitoredRepos,
+  onActiveChange,
+  onOpenHubIssue,
+  onLaunchLane,
+  onError,
+  onNotice,
+}) {
+  const ui = {
+    shown: false,
+    dirtyWhenHidden: false,
+    loaded: false,
+    plans: [],
+    ghAvailable: true,
+    selectedId: null,
+    statusFilter: "all",
+    query: "",
+    editorMode: "preview",
+    threadOpen: readThreadOpen(),
+    launchLane: "middle",
+    promptDrafts: new Map(),
+    editDrafts: new Map(),
+    subTitleDrafts: new Map(),
+    selectedProposals: new Map(),
+    savingEdit: new Set(),
+    publishing: new Set(),
+    launching: new Set(),
+    startingTurn: new Set(),
+    openingIssues: new Set(),
+    pollTimer: null,
+    refreshing: false,
+    refreshAgain: false,
+    loadPromise: null,
+    loadEpoch: 0,
+    lastJson: null,
+    mainDigest: null,
+    liveRefs: null,
+    dom: null,
+  };
+
+  const models = modelReports({
+    onChange: () => {
+      if (ui.shown) render();
+    },
+    onError: () => {},
+  });
+
+  function currentPlan() {
+    if (!ui.plans.length) return null;
+    if (ui.selectedId) {
+      const found = ui.plans.find((p) => p.id === ui.selectedId);
+      if (found) return found;
+    }
+    ui.selectedId = ui.plans[0].id;
+    return ui.plans[0];
+  }
+
+  function syncActiveBadge() {
+    onActiveChange?.(hasActivePlanRun(ui.plans));
+  }
+
+  function syncPoll() {
+    clearTimeout(ui.pollTimer);
+    ui.pollTimer = null;
+    if (!ui.shown) return;
+    if (hasActivePlanRun(ui.plans)) {
+      ui.pollTimer = setTimeout(() => void load({ background: true }), PLAN_POLL_MS);
+    }
+  }
+
+  function setThreadOpen(open) {
+    ui.threadOpen = Boolean(open);
+    saveThreadOpen(ui.threadOpen);
+    if (ui.dom?.threadToggleBtn) {
+      ui.dom.threadToggleBtn.setAttribute("aria-pressed", String(ui.threadOpen));
+      ui.dom.threadToggleBtn.setAttribute(
+        "aria-label",
+        ui.threadOpen ? "Hide planner thread" : "Show planner thread",
+      );
+    }
+    viewEl.classList.toggle("plan-thread-collapsed", !ui.threadOpen);
+  }
+
+  function upsertPlan(plan) {
+    if (!plan?.id) return;
+    ui.loadEpoch += 1;
+    ui.lastJson = null;
+    const idx = ui.plans.findIndex((p) => p.id === plan.id);
+    if (idx >= 0) ui.plans[idx] = plan;
+    else ui.plans.unshift(plan);
+    ui.plans.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    syncActiveBadge();
+    syncPoll();
+  }
+
+  async function load({ background = false } = {}) {
+    if (ui.refreshing) {
+      ui.refreshAgain = true;
+      return ui.loadPromise;
+    }
+    ui.refreshing = true;
+    const epochAtStart = ui.loadEpoch;
+    const promise = (async () => {
+      try {
+        const response = await fetch("api/plans");
+        const text = await response.text();
+        if (!response.ok) throw new Error(text || `Failed to load plans (${response.status})`);
+        // Discard stale poll response if a local mutation happened while this GET was in flight.
+        if (ui.loadEpoch !== epochAtStart) {
+          syncPoll();
+          return;
+        }
+        if (background && text === ui.lastJson) {
+          syncPoll();
+          return;
+        }
+        ui.lastJson = text;
+        const data = JSON.parse(text);
+        ui.plans = Array.isArray(data?.plans) ? data.plans : [];
+        ui.ghAvailable = data?.ghAvailable !== false;
+        ui.loaded = true;
+        if (ui.selectedId && !ui.plans.some((p) => p.id === ui.selectedId)) {
+          ui.selectedId = ui.plans[0]?.id ?? null;
+        }
+        syncActiveBadge();
+        if (ui.shown) {
+          const settingsView = getSettingsView?.();
+          if (settingsView?.settings) models.request(settingsView.settings);
+          render();
+        }
+        syncPoll();
+      } catch (error) {
+        if (!background) onError?.(String(error?.message ?? error));
+      } finally {
+        ui.refreshing = false;
+        ui.loadPromise = null;
+        if (ui.refreshAgain) {
+          ui.refreshAgain = false;
+          void load({ background: true });
+        }
+      }
+    })();
+    ui.loadPromise = promise;
+    return promise;
+  }
+
+  function ensureShell() {
+    if (ui.dom) return;
+
+    // ---- Left Sidebar (#plan-sidebar) ----
+    const sideTop = el("div", "plan-side-controls");
+
+    const searchInput = el("input", "field plan-search");
+    searchInput.type = "search";
+    searchInput.placeholder = "Filter plans…";
+    searchInput.setAttribute("aria-label", "Filter planning sessions");
+    searchInput.addEventListener("input", () => {
+      ui.query = searchInput.value;
+      renderSidebar();
+    });
+
+    const statusTabs = el("div", "plan-status-tabs");
+    statusTabs.setAttribute("role", "radiogroup");
+    statusTabs.setAttribute("aria-label", "Filter plans by status");
+    const statusButtons = new Map();
+    const statusCounts = new Map();
+    for (const [id, label] of PLAN_STATUS_TABS) {
+      const btn = el("button", "plan-status-tab");
+      btn.type = "button";
+      btn.setAttribute("role", "radio");
+      btn.setAttribute("aria-checked", String(ui.statusFilter === id));
+      const countEl = el("span", "plan-status-count", "0");
+      btn.append(el("span", "", label), countEl);
+      btn.addEventListener("click", () => {
+        ui.statusFilter = id;
+        for (const [key, b] of statusButtons) {
+          b.setAttribute("aria-checked", String(key === id));
+        }
+        renderSidebar();
+      });
+      statusButtons.set(id, btn);
+      statusCounts.set(id, countEl);
+      statusTabs.append(btn);
+    }
+
+    sideTop.append(searchInput, statusTabs);
+    const sideList = el("div", "plan-side-list");
+
+    const sideFoot = el("div", "hub-side-foot");
+    const footBar = el("div", "hub-side-foot-bar");
+    const newBtn = el("button", "button hub-icon-btn hub-add-repo plan-new-btn");
+    newBtn.type = "button";
+    newBtn.append(uiIcon("plus"), el("span", "", "New Plan"));
+    newBtn.addEventListener("click", () => openCreateDialog());
+    footBar.append(newBtn);
+    sideFoot.append(footBar);
+
+    sidebarEl.replaceChildren(sideTop, sideList, sideFoot);
+
+    // ---- Main Canvas (#plan-view) ----
+    const shell = el("div", "hub-shell plan-shell");
+    const mainPane = el("section", "pane hub-main plan-main");
+
+    const topBar = el("header", "hub-head hub-top-bar");
+    topBar.dataset.drag = "";
+    const topRow = el("div", "hub-head-row");
+    const topLeft = el("div", "hub-top-left");
+    const topCrumb = el("span", "hub-top-crumb");
+    const topStatus = el("span", "plan-top-status");
+    topLeft.append(el("h1", "hub-title", "Plan"), topCrumb, topStatus);
+
+    const topControls = el("div", "hub-queue-controls");
+    const modeTabs = el("div", "plan-mode-tabs");
+    modeTabs.setAttribute("role", "tablist");
+    modeTabs.setAttribute("aria-label", "Plan view mode");
+    const previewTab = el("button", "plan-mode-tab", "Preview");
+    previewTab.type = "button";
+    previewTab.setAttribute("role", "tab");
+    const editTab = el("button", "plan-mode-tab", "Edit");
+    editTab.type = "button";
+    editTab.setAttribute("role", "tab");
+    previewTab.addEventListener("click", () => {
+      ui.editorMode = "preview";
+      renderMain();
+    });
+    editTab.addEventListener("click", () => {
+      ui.editorMode = "edit";
+      renderMain();
+    });
+    modeTabs.append(previewTab, editTab);
+
+    const judgeBtn = el("button", "button hub-icon-btn plan-judge-btn");
+    judgeBtn.type = "button";
+    judgeBtn.append(uiIcon("sparkles"), el("span", "", "Judge Plan"));
+    judgeBtn.addEventListener("click", () => {
+      const plan = currentPlan();
+      if (plan) void triggerJudge(plan);
+    });
+
+    const topNewBtn = el("button", "button primary hub-icon-btn");
+    topNewBtn.type = "button";
+    topNewBtn.append(uiIcon("plus"), el("span", "", "New Plan"));
+    topNewBtn.addEventListener("click", () => openCreateDialog());
+
+    const threadToggleBtn = el("button", "icon-button pane-toggle-btn");
+    threadToggleBtn.id = "plan-toggle-thread";
+    threadToggleBtn.type = "button";
+    threadToggleBtn.title = "Toggle planner thread (⌥⌘B)";
+    threadToggleBtn.append(uiIcon("panelRight"));
+    threadToggleBtn.addEventListener("click", () => setThreadOpen(!ui.threadOpen));
+
+    topControls.append(modeTabs, judgeBtn, topNewBtn, threadToggleBtn);
+    topRow.append(topLeft, topControls);
+    topBar.append(topRow);
+
+    const stage = el("div", "plan-stage");
+    mainPane.append(topBar, stage);
+    shell.append(mainPane);
+    viewEl.replaceChildren(shell);
+
+    ui.dom = {
+      sideList,
+      statusButtons,
+      statusCounts,
+      searchInput,
+      topCrumb,
+      topStatus,
+      modeTabs,
+      previewTab,
+      editTab,
+      judgeBtn,
+      threadToggleBtn,
+      stage,
+    };
+    setThreadOpen(ui.threadOpen);
+  }
+
+  function renderSidebar() {
+    ensureShell();
+    const { sideList, statusCounts } = ui.dom;
+    const counts = countPlansByStatus(ui.plans);
+    for (const [id, node] of statusCounts) {
+      node.textContent = String(counts[id] ?? 0);
+    }
+
+    const filtered = filterPlans(ui.plans, {
+      status: ui.statusFilter,
+      query: ui.query,
+    });
+    if (!filtered.length) {
+      const empty = el(
+        "div",
+        "hub-side-empty",
+        ui.plans.length === 0
+          ? "No plans yet. Click New Plan or open an issue to start planning."
+          : "No plans match the current filter.",
+      );
+      sideList.replaceChildren(empty);
+      return;
+    }
+
+    const groups = groupPlansByRepo(filtered);
+    const frag = document.createDocumentFragment();
+    for (const group of groups) {
+      const section = el("div", "plan-repo-group");
+      const head = el("div", "plan-repo-head");
+      head.append(
+        el("span", "plan-repo-name", group.repoName),
+        el("span", "plan-repo-count", String(group.plans.length)),
+      );
+      section.append(head);
+
+      const list = el("div", "plan-repo-items");
+      for (const plan of group.plans) {
+        const selected = plan.id === ui.selectedId;
+        const row = el(
+          "button",
+          `hub-tree-item hub-card plan-list-item${selected ? " selected" : ""}`,
+        );
+        row.type = "button";
+        row.dataset.planId = plan.id;
+        row.addEventListener("click", () => {
+          ui.selectedId = plan.id;
+          ui.editorMode = "preview";
+          render();
+        });
+
+        const top = el("div", "plan-item-top");
+        const idChip = el("span", "plan-item-id", plan.id);
+        const badge = el(
+          "span",
+          `plan-status-pill ${planStatusTone(plan.status)}`,
+          planStatusLabel(plan.status),
+        );
+        top.append(idChip);
+        if (plan.sourceIssue) {
+          top.append(el("span", "plan-item-issue", `#${plan.sourceIssue.number}`));
+        }
+        top.append(badge);
+
+        const titleEl = el("div", "hub-card-title", plan.title);
+        const meta = el("div", "plan-item-meta");
+        const subCount = plan.subIssues?.length ?? 0;
+        const bits = [formatAge(plan.updatedAt)];
+        if (plan.document?.steps?.length) bits.push(`${plan.document.steps.length} steps`);
+        if (subCount > 0) bits.push(`${subCount} sub-issues`);
+        meta.textContent = bits.join(" · ");
+
+        row.append(top, titleEl, meta);
+        list.append(row);
+      }
+      section.append(list);
+      frag.append(section);
+    }
+    sideList.replaceChildren(frag);
+  }
+
+  function editDraftFor(plan) {
+    let draft = ui.editDrafts.get(plan.id);
+    if (!draft) {
+      const doc = plan.document ?? {
+        summary: "",
+        approach: "",
+        steps: [],
+        invariants: [],
+        risks: [],
+        tests: [],
+      };
+      draft = {
+        title: plan.title,
+        goal: plan.goal ?? "",
+        labels: (plan.labels ?? []).join(", "),
+        summary: doc.summary ?? "",
+        approach: doc.approach ?? "",
+        steps: formatStepsForEditor(doc.steps),
+        invariants: (doc.invariants ?? []).join("\n"),
+        risks: (doc.risks ?? []).join("\n"),
+        tests: (doc.tests ?? []).join("\n"),
+      };
+      ui.editDrafts.set(plan.id, draft);
+    }
+    return draft;
+  }
+
+  function proposalSetFor(plan) {
+    let set = ui.selectedProposals.get(plan.id);
+    if (!set) {
+      set = new Set(plan.acceptedProposals ?? []);
+      ui.selectedProposals.set(plan.id, set);
+    }
+    return set;
+  }
+
+  async function saveEditDraft(plan) {
+    const draft = editDraftFor(plan);
+    const title = draft.title.trim();
+    if (!title) {
+      onError?.("Plan title cannot be empty.");
+      return;
+    }
+    ui.savingEdit.add(plan.id);
+    renderMain();
+    try {
+      const summary = draft.summary.trim();
+      const approach = draft.approach.trim();
+      const steps = parseStepsList(draft.steps);
+      const invariants = parseLinesList(draft.invariants);
+      const risks = parseLinesList(draft.risks);
+      const tests = parseLinesList(draft.tests);
+      const hasDoc = Boolean(
+        summary || approach || steps.length || invariants.length || risks.length || tests.length,
+      );
+      const updated = await fetchJson("api/plans/update", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: plan.id,
+          title,
+          goal: draft.goal.trim(),
+          labels: parseIssueLabels(draft.labels),
+          document: hasDoc
+            ? {
+                summary: summary || title,
+                approach,
+                steps,
+                invariants,
+                risks,
+                tests,
+              }
+            : null,
+        }),
+      });
+      ui.editDrafts.delete(plan.id);
+      upsertPlan(updated);
+      if (ui.selectedId === plan.id) ui.editorMode = "preview";
+      onNotice?.("Plan saved.");
+      render();
+    } catch (error) {
+      onError?.(String(error?.message ?? error));
+    } finally {
+      ui.savingEdit.delete(plan.id);
+      renderMain();
+    }
+  }
+
+  async function updatePlanPatch(planId, patch) {
+    try {
+      const updated = await fetchJson("api/plans/update", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: planId, ...patch }),
+      });
+      upsertPlan(updated);
+      render();
+      return updated;
+    } catch (error) {
+      onError?.(String(error?.message ?? error));
+      return null;
+    }
+  }
+
+  async function sendTurn(plan, promptText, { split = false } = {}) {
+    const text = String(promptText ?? "").trim();
+    if (!text || ui.startingTurn.has(plan.id) || plan.activeRunId) return;
+    ui.startingTurn.add(plan.id);
+    renderMain();
+    try {
+      const updated = await fetchJson("api/plans/turn", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: plan.id,
+          prompt: text,
+          agent: plan.agent ?? null,
+          model: plan.model ?? null,
+          split,
+        }),
+      });
+      ui.promptDrafts.set(plan.id, "");
+      ui.editDrafts.delete(plan.id);
+      upsertPlan(updated);
+      render();
+    } catch (error) {
+      onError?.(String(error?.message ?? error));
+    } finally {
+      ui.startingTurn.delete(plan.id);
+      renderMain();
+    }
+  }
+
+  async function triggerJudge(plan) {
+    if (!plan.document) {
+      onError?.("Draft a plan before requesting a Plan Judge critique.");
+      return;
+    }
+    if (plan.activeRunId || ui.startingTurn.has(plan.id)) return;
+    ui.startingTurn.add(plan.id);
+    renderMain();
+    try {
+      const updated = await fetchJson("api/plans/judge", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: plan.id }),
+      });
+      ui.selectedProposals.delete(plan.id);
+      upsertPlan(updated);
+      render();
+    } catch (error) {
+      onError?.(String(error?.message ?? error));
+    } finally {
+      ui.startingTurn.delete(plan.id);
+      renderMain();
+    }
+  }
+
+  async function stopRun(plan) {
+    try {
+      const updated = await fetchJson("api/plans/stop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: plan.id }),
+      });
+      upsertPlan(updated);
+      render();
+    } catch (error) {
+      onError?.(String(error?.message ?? error));
+    }
+  }
+
+  async function deletePlan(plan) {
+    try {
+      await fetchJson(`api/plans?id=${encodeURIComponent(plan.id)}`, { method: "DELETE" });
+      ui.loadEpoch += 1;
+      ui.lastJson = null;
+      ui.plans = ui.plans.filter((p) => p.id !== plan.id);
+      ui.editDrafts.delete(plan.id);
+      ui.promptDrafts.delete(plan.id);
+      ui.selectedProposals.delete(plan.id);
+      if (ui.selectedId === plan.id) {
+        ui.selectedId = ui.plans[0]?.id ?? null;
+      }
+      syncActiveBadge();
+      syncPoll();
+      render();
+      onNotice?.(`Deleted ${plan.id}.`);
+    } catch (error) {
+      onError?.(String(error?.message ?? error));
+    }
+  }
+
+  async function publishPlan(
+    plan,
+    { publishSubIssues = false, createNew = false, launch = false } = {},
+  ) {
+    if (ui.publishing.has(plan.id) || ui.launching.has(plan.id) || plan.activeRunId) return;
+    ui.publishing.add(plan.id);
+    renderMain();
+    try {
+      const reply = await fetchJson("api/plans/publish", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: plan.id,
+          publishSubIssues,
+          createNew,
+        }),
+      });
+      const updated = reply?.plan ?? plan;
+      upsertPlan(updated);
+      const count = reply?.issues?.length ?? 0;
+      if (reply?.mode === "comment") {
+        onNotice?.(`Posted plan to Issue #${reply.issues[0].number}.`);
+      } else if (reply?.mode === "split") {
+        onNotice?.(`Published parent + ${Math.max(0, count - 1)} linked sub-issues.`);
+      } else if (reply?.issues?.[0]) {
+        onNotice?.(`Published Issue #${reply.issues[0].number}.`);
+      }
+      render();
+      if (launch) {
+        const target = primaryPublishedIssue(updated);
+        if (target) {
+          await launchIssueLane(updated, target);
+        }
+      }
+    } catch (error) {
+      onError?.(String(error?.message ?? error));
+    } finally {
+      ui.publishing.delete(plan.id);
+      renderMain();
+    }
+  }
+
+  async function launchIssueLane(plan, issue) {
+    if (!onLaunchLane || ui.launching.has(plan.id)) return;
+    ui.launching.add(plan.id);
+    renderMain();
+    try {
+      await onLaunchLane({
+        repoPath: plan.repoPath,
+        lane: ui.launchLane,
+        kind: "issue",
+        number: issue.number,
+        title: issue.title || plan.title,
+        body: planDocumentToMarkdown(plan) || plan.goal || "",
+        url: issue.url || "",
+        labels: plan.labels ?? [],
+        approvedPlan: plan.document ?? null,
+      });
+    } catch (error) {
+      onError?.(String(error?.message ?? error));
+    } finally {
+      ui.launching.delete(plan.id);
+      renderMain();
+    }
+  }
+
+  function renderSubIssuesSection(plan) {
+    const subs = plan.subIssues ?? [];
+    const section = el("section", "plan-card plan-subissues-card");
+    const head = el("div", "plan-card-head");
+    const titleWrap = el("div", "plan-card-title-wrap");
+    titleWrap.append(
+      el("h3", "hub-subhead", "Sub-Issues Breakdown"),
+      el("span", "hub-roster-count", String(subs.length)),
+    );
+    const headActions = el("div", "plan-card-actions");
+
+    const addBtn = el("button", "button", "+ Add Sub-Issue");
+    addBtn.type = "button";
+    addBtn.disabled = Boolean(plan.activeRunId);
+    addBtn.addEventListener("click", () => {
+      const latestSubs = ui.plans.find((p) => p.id === plan.id)?.subIssues ?? subs;
+      const maxNum = latestSubs.reduce((max, s) => {
+        const m = /^S(\d+)$/.exec(s.id ?? "");
+        return m ? Math.max(max, Number(m[1])) : max;
+      }, 0);
+      const nextNum = maxNum + 1;
+      const next = [
+        ...latestSubs,
+        {
+          id: `S${nextNum}`,
+          title: `Sub-task ${nextNum}`,
+          summary: "",
+          steps: [],
+          labels: [...(plan.labels ?? [])],
+          dependsOn: [],
+          included: true,
+        },
+      ];
+      void updatePlanPatch(plan.id, { subIssues: next });
+    });
+
+    const regenBtn = el("button", "button", "Ask Planner to Split");
+    regenBtn.type = "button";
+    regenBtn.disabled = Boolean(plan.activeRunId) || ui.startingTurn.has(plan.id);
+    regenBtn.addEventListener("click", () => {
+      void sendTurn(plan, PLAN_QUICK_ACTIONS[2].prompt, { split: true });
+    });
+    headActions.append(addBtn, regenBtn);
+    head.append(titleWrap, headActions);
+    section.append(head);
+
+    if (!subs.length) {
+      section.append(
+        el(
+          "p",
+          "hub-insp-hint",
+          "Default handoff creates 1 focused issue. Split into sub-issues whenever a feature spans multiple PRs.",
+        ),
+      );
+      return section;
+    }
+
+    const list = el("div", "plan-subissue-list");
+    for (const sub of subs) {
+      const row = el("div", `plan-subissue-row${sub.included === false ? " is-excluded" : ""}`);
+      const cb = postilCheckbox({
+        checked: sub.included !== false,
+        disabled: Boolean(sub.issueNumber) || Boolean(plan.activeRunId),
+        ariaLabel: `Include sub-issue ${sub.title}`,
+        onChange: (checked) => {
+          const latestSubs = ui.plans.find((p) => p.id === plan.id)?.subIssues ?? subs;
+          const next = latestSubs.map((s) => (s.id === sub.id ? { ...s, included: checked } : s));
+          void updatePlanPatch(plan.id, { subIssues: next });
+        },
+      });
+      const body = el("div", "plan-subissue-body");
+      const titleLine = el("div", "plan-subissue-title-line");
+      titleLine.append(el("span", "plan-subissue-id", sub.id));
+      const draftKey = `${plan.id}:${sub.id}`;
+      const titleInput = el("input", "field plan-subissue-title-input");
+      titleInput.type = "text";
+      titleInput.value = ui.subTitleDrafts.get(draftKey) ?? sub.title;
+      titleInput.disabled = Boolean(sub.issueNumber);
+      titleInput.dataset.focusKey = `plan-sub-title:${plan.id}:${sub.id}`;
+      titleInput.addEventListener("input", () => {
+        ui.subTitleDrafts.set(draftKey, titleInput.value);
+      });
+      titleInput.addEventListener("change", () => {
+        const trimmed = titleInput.value.trim();
+        ui.subTitleDrafts.delete(draftKey);
+        if (!trimmed || trimmed === sub.title) return;
+        const latestSubs = ui.plans.find((p) => p.id === plan.id)?.subIssues ?? subs;
+        const next = latestSubs.map((s) => (s.id === sub.id ? { ...s, title: trimmed } : s));
+        void updatePlanPatch(plan.id, { subIssues: next });
+      });
+      titleLine.append(titleInput);
+
+      if (sub.issueNumber && webUrl(sub.issueUrl)) {
+        const link = el("a", "plan-issue-link", `#${sub.issueNumber} ↗`);
+        link.href = webUrl(sub.issueUrl);
+        link.rel = "noopener noreferrer";
+        titleLine.append(link);
+      } else {
+        const delBtn = el("button", "icon-button plan-subissue-del");
+        delBtn.type = "button";
+        delBtn.title = "Remove sub-issue";
+        delBtn.setAttribute("aria-label", `Remove ${sub.title}`);
+        delBtn.textContent = "×";
+        delBtn.addEventListener("click", () => {
+          ui.subTitleDrafts.delete(draftKey);
+          const latestSubs = ui.plans.find((p) => p.id === plan.id)?.subIssues ?? subs;
+          const next = latestSubs.filter((s) => s.id !== sub.id);
+          void updatePlanPatch(plan.id, { subIssues: next });
+        });
+        titleLine.append(delBtn);
+      }
+
+      body.append(titleLine);
+      if (sub.summary) {
+        body.append(el("p", "plan-subissue-summary", sub.summary));
+      }
+      if (sub.dependsOn?.length) {
+        body.append(el("div", "plan-subissue-deps", `Depends on: ${sub.dependsOn.join(", ")}`));
+      }
+      row.append(cb, body);
+      list.append(row);
+    }
+    section.append(list);
+    return section;
+  }
+
+  function renderJudgeSection(plan) {
+    const judge = plan.judge;
+    if (!judge) return null;
+    const section = el("section", "plan-card plan-judge-card");
+    const head = el("div", "plan-card-head");
+    const titleWrap = el("div", "plan-card-title-wrap");
+    const verdictTone = judge.verdict === "approve" ? "tone-added" : "tone-attention";
+    titleWrap.append(
+      el("h3", "hub-subhead", "Plan Judge Critique"),
+      el("span", `plan-status-pill ${verdictTone}`, judge.verdict.toUpperCase()),
+    );
+    head.append(titleWrap);
+
+    const selected = proposalSetFor(plan);
+    if (judge.proposals?.length) {
+      const applyBtn = el("button", "button primary", "Apply Selected to Plan");
+      applyBtn.type = "button";
+      applyBtn.disabled =
+        Boolean(plan.activeRunId) || ui.startingTurn.has(plan.id) || selected.size === 0;
+      applyBtn.addEventListener("click", () => {
+        const chosen = judge.proposals.filter((p) => selected.has(p.id));
+        if (!chosen.length) return;
+        const lines = chosen.map((p) => `- ${p.id} (${p.priority}): ${p.title} — ${p.detail}`);
+        const prompt = `Incorporate these selected Plan Judge proposals into the Plan Document:\n\n${lines.join("\n")}`;
+        void sendTurn(plan, prompt);
+      });
+      head.append(applyBtn);
+    }
+    section.append(head);
+
+    if (judge.critique) {
+      section.append(markdownView(judge.critique, "hub-prose md-small"));
+    }
+
+    if (judge.proposals?.length) {
+      const list = el("div", "proposal-list");
+      for (const prop of judge.proposals) {
+        const row = el("label", "proposal-item");
+        const cb = postilCheckbox({
+          checked: selected.has(prop.id),
+          disabled: Boolean(plan.activeRunId),
+          ariaLabel: `Select proposal ${prop.id}: ${prop.title}`,
+          onChange: (checked) => {
+            if (checked) selected.add(prop.id);
+            else selected.delete(prop.id);
+            void updatePlanPatch(plan.id, { acceptedProposals: [...selected] });
+          },
+        });
+        const text = el("div", "proposal-text");
+        text.append(
+          el("div", "proposal-title", `${prop.id} · ${prop.title} (${prop.priority})`),
+          markdownView(prop.detail, "md-small md-soft"),
+        );
+        row.append(cb, text);
+        list.append(row);
+      }
+      section.append(list);
+    }
+    return section;
+  }
+
+  function renderPublishedSection(plan) {
+    const issues = plan.publishedIssues ?? [];
+    if (!issues.length) return null;
+    const section = el("section", "plan-card plan-published-card");
+    const head = el("div", "plan-card-head");
+    head.append(el("h3", "hub-subhead", "Published GitHub Issues"));
+    section.append(head);
+
+    const list = el("div", "plan-published-list");
+    for (const issue of issues) {
+      const row = el("div", "plan-published-row");
+      const meta = el("div", "plan-published-meta");
+      meta.append(
+        el("span", "plan-published-num", `#${issue.number}`),
+        el("span", "plan-published-title", issue.title),
+      );
+      if (issue.role) {
+        meta.append(el("span", "plan-status-pill tone-muted", issue.role));
+      }
+      const actions = el("div", "plan-published-actions");
+      if (onOpenHubIssue) {
+        const hubBtn = el("button", "button", "Open in Hub");
+        hubBtn.type = "button";
+        hubBtn.addEventListener("click", () => onOpenHubIssue(plan.repoPath, issue.number));
+        actions.append(hubBtn);
+      }
+      if (webUrl(issue.url)) {
+        const link = el("a", "button", "GitHub ↗");
+        link.href = webUrl(issue.url);
+        link.rel = "noopener noreferrer";
+        actions.append(link);
+      }
+      row.append(meta, actions);
+      list.append(row);
+    }
+    section.append(list);
+    return section;
+  }
+
+  function renderDocumentPane(plan) {
+    const col = el("div", "plan-doc-col");
+    const inner = el("div", "plan-doc-inner");
+
+    // Header row: editable title + metadata + delete
+    const docHead = el("div", "plan-doc-head");
+    const titleWrap = el("div", "plan-doc-title-wrap");
+    const titleEl = el("h2", "hub-insp-title plan-doc-title", plan.title);
+    titleWrap.append(titleEl);
+    const metaRow = el("div", "plan-doc-meta-row");
+    metaRow.append(el("span", "hub-repo-pill", plan.repoName));
+    if (plan.sourceIssue) {
+      if (webUrl(plan.sourceIssue.url)) {
+        const srcLink = el("a", "plan-issue-link", `Source Issue #${plan.sourceIssue.number} ↗`);
+        srcLink.href = webUrl(plan.sourceIssue.url);
+        srcLink.rel = "noopener noreferrer";
+        metaRow.append(srcLink);
+      } else {
+        metaRow.append(el("span", "plan-item-issue", `Source #${plan.sourceIssue.number}`));
+      }
+    }
+    for (const label of plan.labels ?? []) {
+      metaRow.append(el("span", "hub-label-chip", label));
+    }
+    titleWrap.append(metaRow);
+
+    const headRight = el("div", "plan-doc-head-actions");
+    const delBtn = el("button", "button plan-delete-btn", "Delete");
+    delBtn.type = "button";
+    delBtn.disabled = Boolean(plan.activeRunId);
+    actOnSecondClick(delBtn, {
+      arm: () => {
+        delBtn.textContent = "Confirm Delete";
+      },
+      disarm: () => {
+        delBtn.textContent = "Delete";
+      },
+      act: () => void deletePlan(plan),
+    });
+    headRight.append(delBtn);
+    docHead.append(titleWrap, headRight);
+    inner.append(docHead);
+
+    if (plan.lastError) {
+      const errBanner = el("div", "hub-banner tone-removed plan-error-banner");
+      errBanner.append(el("span", "", plan.lastError));
+      const lastUserTurn = [...(plan.turns ?? [])].reverse().find((t) => t.role === "user");
+      if (lastUserTurn?.prompt && !plan.activeRunId) {
+        const retryBtn = el("button", "button", "Retry");
+        retryBtn.type = "button";
+        retryBtn.disabled = ui.startingTurn.has(plan.id);
+        retryBtn.addEventListener("click", () => void sendTurn(plan, lastUserTurn.prompt));
+        errBanner.append(retryBtn);
+      }
+      inner.append(errBanner);
+    }
+
+    if (ui.editorMode === "edit") {
+      const draft = editDraftFor(plan);
+      const form = el("section", "plan-card plan-edit-card");
+      const addField = (labelText, key, multiline = false, rows = 3, placeholder = "") => {
+        const wrap = el("label", "plan-edit-field");
+        wrap.append(el("span", "hub-subhead", labelText));
+        const input = el(multiline ? "textarea" : "input", "field");
+        if (!multiline) input.type = "text";
+        else input.rows = rows;
+        input.value = draft[key];
+        input.placeholder = placeholder;
+        input.dataset.focusKey = `plan-edit:${plan.id}:${key}`;
+        input.addEventListener("input", () => {
+          draft[key] = input.value;
+        });
+        wrap.append(input);
+        return wrap;
+      };
+
+      form.append(
+        addField("Title", "title", false, 1, "Short, clear issue/plan title"),
+        addField("Labels (comma-separated)", "labels", false, 1, "enhancement, ui"),
+        addField("Goal / Context", "goal", true, 2, "Problem statement or goal"),
+        addField("Summary", "summary", true, 2, "Executive summary of the plan"),
+        addField("Approach", "approach", true, 4, "Architectural approach & key design decisions"),
+        addField(
+          "Implementation Steps (one per line, optional `path — change`)",
+          "steps",
+          true,
+          5,
+          "src/plans.rs — Add PlanManager persistence",
+        ),
+        addField("Invariants (one per line)", "invariants", true, 3, "Must remain read-only"),
+        addField("Risks & Mitigations (one per line)", "risks", true, 3, "Edge cases to guard"),
+        addField("Verification & Tests (one per line)", "tests", true, 3, "cargo test --locked"),
+      );
+
+      const foot = el("div", "plan-edit-actions");
+      const cancelBtn = el("button", "button", "Cancel");
+      cancelBtn.type = "button";
+      cancelBtn.addEventListener("click", () => {
+        ui.editDrafts.delete(plan.id);
+        ui.editorMode = "preview";
+        renderMain();
+      });
+      const isSaving = ui.savingEdit.has(plan.id);
+      const saveBtn = el("button", "button primary", isSaving ? "Saving…" : "Save Changes");
+      saveBtn.type = "button";
+      saveBtn.disabled = isSaving;
+      saveBtn.addEventListener("click", () => void saveEditDraft(plan));
+      foot.append(cancelBtn, saveBtn);
+      form.append(foot);
+      inner.append(form);
+    } else {
+      const docCard = el("section", "plan-card plan-preview-card");
+      if (plan.document) {
+        docCard.append(markdownView(planDocumentToMarkdown(plan), "hub-prose"));
+      } else {
+        const empty = el("div", "plan-doc-empty");
+        empty.append(
+          el("h3", "plan-doc-empty-title", "Ready to plan"),
+          el(
+            "p",
+            "hub-insp-hint",
+            plan.goal
+              ? `Goal: ${plan.goal}`
+              : "Use the Planner Thread on the right to explore the repository read-only and draft a structured plan, or switch to Edit to write one directly.",
+          ),
+        );
+        const startRow = el("div", "plan-doc-empty-actions");
+        const draftBtn = el("button", "button primary", "Draft Architecture Plan");
+        draftBtn.type = "button";
+        draftBtn.disabled = Boolean(plan.activeRunId) || ui.startingTurn.has(plan.id);
+        draftBtn.addEventListener("click", () => {
+          void sendTurn(plan, PLAN_QUICK_ACTIONS[0].prompt);
+        });
+        const clarifyBtn = el("button", "button", "Ask Clarifying Questions");
+        clarifyBtn.type = "button";
+        clarifyBtn.disabled = Boolean(plan.activeRunId) || ui.startingTurn.has(plan.id);
+        clarifyBtn.addEventListener("click", () => {
+          void sendTurn(plan, PLAN_QUICK_ACTIONS[1].prompt);
+        });
+        const manualBtn = el("button", "button", "Write Manually");
+        manualBtn.type = "button";
+        manualBtn.addEventListener("click", () => {
+          ui.editorMode = "edit";
+          renderMain();
+        });
+        startRow.append(draftBtn, clarifyBtn, manualBtn);
+        empty.append(startRow);
+        docCard.append(empty);
+      }
+      inner.append(docCard);
+    }
+
+    const judgeEl = renderJudgeSection(plan);
+    if (judgeEl) inner.append(judgeEl);
+
+    inner.append(renderSubIssuesSection(plan));
+
+    const publishedEl = renderPublishedSection(plan);
+    if (publishedEl) inner.append(publishedEl);
+
+    col.append(inner);
+    return col;
+  }
+
+  function renderThreadRail(plan) {
+    const rail = el("aside", "plan-thread-rail");
+    rail.setAttribute("aria-label", "Planner Thread & Handoff");
+
+    // Header + paired Agent & Model pickers (fixed identical peer styling)
+    const head = el("div", "plan-thread-head");
+    head.append(el("div", "hub-subhead", "Planner Thread"));
+    const settingsView = getSettingsView?.();
+    const enabledAgents = settingsView?.settings?.enabledAgents ?? [];
+    const defaultAgent = settingsView?.settings?.defaultAgent ?? enabledAgents[0] ?? "";
+    const chosenAgent = plan.agent || defaultAgent;
+    if (enabledAgents.length || chosenAgent) {
+      const choices = enabledAgents.includes(chosenAgent)
+        ? enabledAgents
+        : [chosenAgent, ...enabledAgents].filter(Boolean);
+      const controlsRow = el("div", "hub-wb-stage-controls plan-agent-controls");
+      const agentSelect = selectBox(
+        `plan-agent-${plan.id}`,
+        "Planner agent",
+        choices.map((name) => [name, name]),
+        chosenAgent,
+        (nextAgent) => {
+          void updatePlanPatch(plan.id, { agent: nextAgent, model: null });
+        },
+      );
+      const agentCell = el("span", "slot-agent");
+      const logo = agentLogoIcon(chosenAgent);
+      if (logo) agentCell.append(logo);
+      agentCell.append(picker(agentSelect));
+
+      const modelCell = modelSelect(
+        `plan-model-${plan.id}`,
+        { name: chosenAgent, model: plan.model ?? null },
+        models.models[chosenAgent],
+        (nextModel) => {
+          void updatePlanPatch(plan.id, { model: nextModel ?? null });
+        },
+      );
+      controlsRow.append(agentCell, modelCell);
+      head.append(controlsRow);
+    }
+    rail.append(head);
+
+    // Scrollable conversation body
+    const turnsBody = el("div", "plan-thread-body");
+    if (!plan.turns?.length && !plan.activeRunId) {
+      turnsBody.append(
+        el(
+          "div",
+          "plan-thread-empty",
+          "Ask the Planner to inspect files, compare approaches, clarify edge cases, or split large features into sub-issues.",
+        ),
+      );
+    } else {
+      for (const turn of plan.turns ?? []) {
+        const bubble = el("article", `plan-turn role-${turn.role}`);
+        const turnHead = el("div", "plan-turn-head");
+        const roleName =
+          turn.role === "user"
+            ? "You"
+            : turn.role === "judge"
+              ? `Plan Judge${turn.agent ? ` · ${turn.agent}` : ""}`
+              : `Planner${turn.agent ? ` · ${turn.agent}` : ""}`;
+        turnHead.append(
+          el("span", "plan-turn-role", roleName),
+          el("span", "plan-turn-age", formatAge(turn.createdAt)),
+        );
+        bubble.append(turnHead);
+        if (turn.role === "user") {
+          bubble.append(markdownView(turn.prompt, "md-small"));
+        } else {
+          if (turn.reply) bubble.append(markdownView(turn.reply, "hub-prose md-small"));
+          if (turn.error) bubble.append(el("div", "plan-turn-error", turn.error));
+        }
+        turnsBody.append(bubble);
+      }
+    }
+
+    ui.liveRefs = null;
+    if (plan.activeRunId) {
+      const liveCard = el("article", "plan-turn role-planner is-live");
+      const liveHead = el("div", "plan-turn-head");
+      const roleLabel = plan.activeRole === "judge" ? "Plan Judge" : "Planner";
+      const statusWrap = el("span", "plan-live-status");
+      const activityEl = el(
+        "span",
+        "",
+        `${roleLabel} · ${plan.live?.activity || "Working read-only…"}`,
+      );
+      statusWrap.append(el("span", "hub-run-spinner"), activityEl);
+      const stopBtn = el("button", "button plan-stop-btn", "Stop");
+      stopBtn.type = "button";
+      stopBtn.addEventListener("click", () => void stopRun(plan));
+      liveHead.append(statusWrap, stopBtn);
+      liveCard.append(liveHead);
+      const replyEl = el("div", "hub-prose md-small");
+      if (plan.live?.reply) {
+        fillMarkdown(replyEl, plan.live.reply);
+      } else {
+        replyEl.hidden = true;
+      }
+      liveCard.append(replyEl);
+      turnsBody.append(liveCard);
+      ui.liveRefs = { planId: plan.id, roleLabel, activityEl, replyEl };
+    }
+    rail.append(turnsBody);
+
+    // Quick-action prompt chips + composer
+    const starting = ui.startingTurn.has(plan.id);
+    const composerWrap = el("div", "plan-composer");
+    const chips = el("div", "plan-quick-chips");
+    for (const action of PLAN_QUICK_ACTIONS) {
+      const chip = el("button", "plan-quick-chip", action.label);
+      chip.type = "button";
+      chip.disabled = Boolean(plan.activeRunId) || starting;
+      chip.addEventListener("click", () => {
+        void sendTurn(plan, action.prompt, { split: action.split });
+      });
+      chips.append(chip);
+    }
+
+    const inputRow = el("div", "plan-composer-row");
+    const input = el("textarea", "field plan-composer-input");
+    input.rows = 3;
+    input.placeholder = "Guide the planner, answer questions, or refine the spec… (⌘↵)";
+    input.value = ui.promptDrafts.get(plan.id) ?? "";
+    input.disabled = Boolean(plan.activeRunId) || starting;
+    input.dataset.focusKey = `plan-prompt:${plan.id}`;
+    input.addEventListener("input", () => {
+      ui.promptDrafts.set(plan.id, input.value);
+    });
+    input.addEventListener("keydown", (event) => {
+      if (isComposing(event)) return;
+      if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+        event.preventDefault();
+        void sendTurn(plan, input.value);
+      }
+    });
+    const dictation = attachDictation(input, { onError });
+    const sendBtn = el("button", "button primary plan-send-btn", starting ? "…" : "Send");
+    sendBtn.type = "button";
+    sendBtn.disabled = Boolean(plan.activeRunId) || starting;
+    sendBtn.addEventListener("click", () => void sendTurn(plan, input.value));
+
+    const composerTools = el("div", "plan-composer-tools");
+    composerTools.append(dictation.button, sendBtn);
+    inputRow.append(input, composerTools);
+    composerWrap.append(chips, inputRow);
+    rail.append(composerWrap);
+
+    // Pinned Handoff Footer (Publish Issue / Sub-Issues / Comment + Launch Lane → PR)
+    const foot = el("footer", "plan-handoff-foot");
+    const laneRow = el("div", "plan-lane-row");
+    laneRow.append(el("span", "plan-lane-caption", "Launch Lane"));
+    const laneTabs = el("div", "plan-lane-tabs");
+    laneTabs.setAttribute("role", "radiogroup");
+    laneTabs.setAttribute("aria-label", "Implementation lane");
+    for (const lane of LAUNCH_LANES) {
+      const btn = el("button", "plan-lane-tab", laneLabel(lane));
+      btn.type = "button";
+      btn.setAttribute("role", "radio");
+      btn.setAttribute("aria-checked", String(ui.launchLane === lane));
+      btn.addEventListener("click", () => {
+        ui.launchLane = lane;
+        renderMain();
+      });
+      laneTabs.append(btn);
+    }
+    laneRow.append(laneTabs);
+
+    const actions = el("div", "plan-handoff-actions");
+    const selectedSubs = selectedUnpublishedSubIssues(plan);
+    const hasSplit = selectedSubs.length > 0;
+    const ready = isPlanReadyToPublish(plan);
+    const isPublishing = ui.publishing.has(plan.id);
+    const isLaunching = ui.launching.has(plan.id);
+    const busy = isPublishing || isLaunching || Boolean(plan.activeRunId);
+    const existingTarget = primaryPublishedIssue(plan);
+    const notReadyHint =
+      "Complete the plan (summary and approach or steps) before publishing or launching";
+
+    const publishLabel =
+      plan.sourceIssue && !hasSplit
+        ? `Post Plan to #${plan.sourceIssue.number}`
+        : hasSplit
+          ? `Publish ${selectedSubs.length + 1} Issues`
+          : "Publish Issue";
+    const publishBtn = el(
+      "button",
+      "button plan-handoff-btn",
+      isPublishing ? "Publishing…" : publishLabel,
+    );
+    publishBtn.type = "button";
+    publishBtn.disabled = busy || !ready || !ui.ghAvailable;
+    publishBtn.title = !ready
+      ? notReadyHint
+      : !ui.ghAvailable
+        ? "Install and authenticate GitHub CLI (gh) to publish issues"
+        : publishLabel;
+    publishBtn.addEventListener("click", () => {
+      void publishPlan(plan, { publishSubIssues: hasSplit, launch: false });
+    });
+
+    const primaryLabel = existingTarget
+      ? `Launch ${laneLabel(ui.launchLane)} Lane →`
+      : "Publish & Launch →";
+    const launchBtn = el(
+      "button",
+      "button primary plan-handoff-btn",
+      isLaunching ? "Launching…" : primaryLabel,
+    );
+    launchBtn.type = "button";
+    launchBtn.disabled = busy || !ready || (!existingTarget && !ui.ghAvailable);
+    launchBtn.title = !ready
+      ? notReadyHint
+      : !existingTarget && !ui.ghAvailable
+        ? "Install and authenticate GitHub CLI (gh) to publish and launch"
+        : primaryLabel;
+    launchBtn.addEventListener("click", () => {
+      if (existingTarget) {
+        void launchIssueLane(plan, existingTarget);
+      } else {
+        void publishPlan(plan, { publishSubIssues: hasSplit, launch: true });
+      }
+    });
+
+    actions.append(publishBtn, launchBtn);
+    if (!ready && !plan.activeRunId) {
+      foot.append(
+        el(
+          "div",
+          "plan-handoff-hint",
+          "Draft or write a complete plan before publishing or launching into a PR lane.",
+        ),
+      );
+    }
+    foot.append(laneRow, actions);
+    rail.append(foot);
+
+    return rail;
+  }
+
+  function renderMain() {
+    ensureShell();
+    const { topCrumb, topStatus, modeTabs, previewTab, editTab, judgeBtn, stage } = ui.dom;
+    const plan = currentPlan();
+
+    if (!plan) {
+      ui.mainDigest = null;
+      ui.liveRefs = null;
+      topCrumb.hidden = true;
+      topStatus.hidden = true;
+      modeTabs.hidden = true;
+      judgeBtn.hidden = true;
+      const emptyStage = el("div", "hub-empty-stage");
+      const card = el("div", "hub-empty-card");
+      card.append(
+        el("h2", "hub-empty-title", "Planning Mode"),
+        el(
+          "p",
+          "hub-empty-copy",
+          "Explore any repository read-only with an AI architect, iterate on a structured plan, optionally run a 2nd-model Plan Judge critique, and publish straight into GitHub issues and PR lanes.",
+        ),
+      );
+      const startBtn = el("button", "button primary", "Start a New Plan");
+      startBtn.type = "button";
+      startBtn.addEventListener("click", () => openCreateDialog());
+      card.append(startBtn);
+      emptyStage.append(card);
+      stage.replaceChildren(emptyStage);
+      return;
+    }
+
+    topCrumb.hidden = false;
+    topCrumb.replaceChildren(
+      el("span", "hub-crumb-sep", "/"),
+      el("span", "hub-crumb-repo", plan.repoName),
+      el("span", "hub-crumb-num", plan.id),
+    );
+    topStatus.hidden = false;
+    topStatus.className = `plan-status-pill ${planStatusTone(plan.status)}`;
+    topStatus.textContent = planStatusLabel(plan.status);
+
+    modeTabs.hidden = false;
+    previewTab.setAttribute("aria-selected", String(ui.editorMode === "preview"));
+    editTab.setAttribute("aria-selected", String(ui.editorMode === "edit"));
+
+    judgeBtn.hidden = false;
+    judgeBtn.disabled = !isPlanReadyToPublish(plan) || ui.startingTurn.has(plan.id);
+
+    // Structural digest excludes streaming `plan.live.reply`/`activity` so 1.2s polls update
+    // live prose in-place without tearing down dictation, scroll positions, or open menus.
+    const { live: _live, ...structuralPlan } = plan;
+    const chosenAgent = plan.agent ?? null;
+    const mainDigest = JSON.stringify([
+      structuralPlan,
+      ui.editorMode,
+      ui.launchLane,
+      ui.ghAvailable,
+      ui.savingEdit.has(plan.id),
+      ui.publishing.has(plan.id),
+      ui.launching.has(plan.id),
+      ui.startingTurn.has(plan.id),
+      [...(ui.selectedProposals.get(plan.id) ?? [])],
+      chosenAgent ? (models.models[chosenAgent]?.length ?? 0) : 0,
+    ]);
+    if (mainDigest === ui.mainDigest && ui.liveRefs?.planId === plan.id) {
+      ui.liveRefs.activityEl.textContent = `${ui.liveRefs.roleLabel} · ${plan.live?.activity || "Working read-only…"}`;
+      const nextReply = plan.live?.reply ?? "";
+      if (nextReply) {
+        ui.liveRefs.replyEl.hidden = false;
+        fillMarkdown(ui.liveRefs.replyEl, nextReply);
+      } else {
+        ui.liveRefs.replyEl.hidden = true;
+      }
+      return;
+    }
+    if (mainDigest === ui.mainDigest && !plan.activeRunId) {
+      return;
+    }
+    ui.mainDigest = mainDigest;
+
+    const prevDocScroll = stage.querySelector(".plan-doc-col")?.scrollTop ?? 0;
+    const prevThreadScroll = stage.querySelector(".plan-thread-body")?.scrollTop ?? 0;
+    keepFocus(stage, () => {
+      const grid = el("div", "plan-workspace-grid");
+      grid.append(renderDocumentPane(plan), renderThreadRail(plan));
+      stage.replaceChildren(grid);
+    });
+    const nextDocCol = stage.querySelector(".plan-doc-col");
+    const nextThreadBody = stage.querySelector(".plan-thread-body");
+    if (nextDocCol) nextDocCol.scrollTop = prevDocScroll;
+    if (nextThreadBody) nextThreadBody.scrollTop = prevThreadScroll;
+  }
+
+  function render() {
+    if (!ui.shown) return;
+    currentPlan();
+    renderSidebar();
+    renderMain();
+  }
+
+  function openCreateDialog({ repoPath = null, title = "", goal = "", labels = [] } = {}) {
+    if (!createDialogEl) return;
+    const repos = (getMonitoredRepos?.() ?? []).filter((r) => r.exists !== false);
+    if (!repos.length) {
+      onError?.("Add at least one monitored repository in Hub Issues before starting a plan.");
+      return;
+    }
+    const initialRepo = (repoPath && repos.find((r) => r.path === repoPath)?.path) || repos[0].path;
+
+    let submitting = false;
+    const close = () => {
+      if (!submitting && createDialogEl.open) createDialogEl.close();
+    };
+
+    const header = dialogHeader({
+      title: "New Planning Session",
+      titleId: "plan-create-dialog-title",
+      where: "",
+      onClose: close,
+    });
+
+    const form = el("form", "hub-issue-form");
+    form.noValidate = true;
+
+    const repoWrap = el("label", "hub-issue-field");
+    const repoSelect = el("select", "select hub-issue-select");
+    for (const repo of repos) {
+      const opt = el("option", "", repo.branch ? `${repo.name} (${repo.branch})` : repo.name);
+      opt.value = repo.path;
+      if (repo.path === initialRepo) opt.selected = true;
+      repoSelect.append(opt);
+    }
+    repoWrap.append(el("span", "hub-issue-label", "Repository"), repoSelect);
+
+    const titleWrap = el("label", "hub-issue-field");
+    const titleInput = el("input", "field hub-issue-input");
+    titleInput.type = "text";
+    titleInput.autocomplete = "off";
+    titleInput.placeholder = "Short summary of what you want to plan…";
+    titleInput.value = title;
+    titleWrap.append(el("span", "hub-issue-label", "Plan Title"), titleInput);
+
+    const goalWrap = el("label", "hub-issue-field");
+    const goalInput = el("textarea", "field hub-issue-textarea");
+    goalInput.rows = 6;
+    goalInput.placeholder =
+      "Describe what you want to build, constraints, or questions for the Planner (Markdown supported)…";
+    goalInput.value = goal;
+    goalWrap.append(el("span", "hub-issue-label", "Goal & Constraints"), goalInput);
+
+    const labelsWrap = el("label", "hub-issue-field");
+    const labelsInput = el("input", "field hub-issue-input");
+    labelsInput.type = "text";
+    labelsInput.autocomplete = "off";
+    labelsInput.placeholder = "enhancement, architecture (optional, comma-separated)";
+    labelsInput.value = labels.join(", ");
+    labelsWrap.append(el("span", "hub-issue-label", "Labels"), labelsInput);
+
+    const autoStartRow = el("label", "plan-auto-start-row");
+    let autoStart = true;
+    const autoCb = postilCheckbox({
+      checked: true,
+      ariaLabel: "Start Planner immediately",
+      onChange: (checked) => {
+        autoStart = checked;
+      },
+    });
+    autoStartRow.append(
+      autoCb,
+      el("span", "", "Start read-only Planner immediately to explore repo & draft plan"),
+    );
+
+    const errorEl = el("div", "hub-issue-error");
+    errorEl.setAttribute("role", "alert");
+    errorEl.hidden = true;
+
+    const footer = el("footer", "hub-issue-foot");
+    const hint = el("span", "hub-issue-shortcut", "⌘↵ to create");
+    const actions = el("div", "hub-issue-actions");
+    const cancelBtn = el("button", "button", "Cancel");
+    cancelBtn.type = "button";
+    cancelBtn.addEventListener("click", close);
+    const submitBtn = el("button", "button primary hub-icon-btn");
+    submitBtn.type = "submit";
+    const submitLabel = el("span", "", "Create Plan");
+    submitBtn.append(uiIcon("plus"), submitLabel);
+    actions.append(cancelBtn, submitBtn);
+    footer.append(hint, actions);
+
+    const setBusy = (busy) => {
+      submitting = busy;
+      repoSelect.disabled = busy;
+      titleInput.disabled = busy;
+      goalInput.disabled = busy;
+      labelsInput.disabled = busy;
+      autoCb.disabled = busy;
+      cancelBtn.disabled = busy;
+      submitBtn.disabled = busy;
+      submitLabel.textContent = busy ? "Creating…" : "Create Plan";
+    };
+
+    const submit = async () => {
+      if (submitting) return;
+      const chosenPath = repoSelect.value;
+      const chosenRepo = repos.find((r) => r.path === chosenPath);
+      const planTitle = titleInput.value.trim();
+      const planGoal = goalInput.value.trim();
+      if (!planTitle) {
+        errorEl.textContent = "Please enter a plan title.";
+        errorEl.hidden = false;
+        titleInput.focus();
+        return;
+      }
+      errorEl.hidden = true;
+      setBusy(true);
+      try {
+        const created = await fetchJson("api/plans", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            repoPath: chosenPath,
+            repoName: chosenRepo?.name ?? "",
+            title: planTitle,
+            goal: planGoal,
+            labels: parseIssueLabels(labelsInput.value),
+          }),
+        });
+        submitting = false;
+        createDialogEl.close();
+        upsertPlan(created);
+        ui.selectedId = created.id;
+        ui.editorMode = "preview";
+        render();
+        if (autoStart) {
+          const initialPrompt = planGoal
+            ? `${planGoal}\n\n${PLAN_QUICK_ACTIONS[0].prompt}`
+            : PLAN_QUICK_ACTIONS[0].prompt;
+          void sendTurn(created, initialPrompt);
+        }
+      } catch (error) {
+        errorEl.textContent = String(error?.message ?? error);
+        errorEl.hidden = false;
+        setBusy(false);
+      }
+    };
+
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void submit();
+    });
+    form.addEventListener("keydown", (event) => {
+      if (isComposing(event)) return;
+      if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+        event.preventDefault();
+        void submit();
+      }
+    });
+
+    form.append(repoWrap, titleWrap, goalWrap, labelsWrap, autoStartRow, errorEl, footer);
+    createDialogEl.replaceChildren(header, form);
+    createDialogEl.onclick = (event) => {
+      if (event.target === createDialogEl) close();
+    };
+    createDialogEl.oncancel = (event) => {
+      if (submitting) event.preventDefault();
+    };
+    createDialogEl.showModal();
+    titleInput.focus();
+  }
+
+  async function openForIssue(item) {
+    if (!item?.repoPath) return;
+    const issueKey = `${item.repoPath}#${item.number}`;
+    if (ui.openingIssues.has(issueKey)) return;
+    ui.openingIssues.add(issueKey);
+    try {
+      if (!ui.loaded) {
+        await load({ background: true });
+      }
+      const existing = ui.plans.find(
+        (p) => p.repoPath === item.repoPath && p.sourceIssue?.number === item.number,
+      );
+      if (existing) {
+        ui.selectedId = existing.id;
+        ui.editorMode = "preview";
+        render();
+        return;
+      }
+      const created = await fetchJson("api/plans", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          repoPath: item.repoPath,
+          repoName: item.repoName ?? "",
+          title: item.title || `Issue #${item.number}`,
+          goal: item.body || "",
+          labels: item.labels ?? [],
+          sourceIssue: {
+            number: item.number,
+            title: item.title || `Issue #${item.number}`,
+            url: item.url || "",
+            role: "source",
+          },
+        }),
+      });
+      upsertPlan(created);
+      ui.selectedId = created.id;
+      ui.editorMode = "preview";
+      render();
+    } catch (error) {
+      onError?.(String(error?.message ?? error));
+    } finally {
+      ui.openingIssues.delete(issueKey);
+    }
+  }
+
+  return {
+    show() {
+      ui.shown = true;
+      document.body.classList.add("plan-mode");
+      viewEl.hidden = false;
+      sidebarEl.hidden = false;
+      render();
+      if (!ui.loaded || ui.dirtyWhenHidden) {
+        ui.dirtyWhenHidden = false;
+        void load({ background: ui.loaded });
+      } else {
+        const settingsView = getSettingsView?.();
+        if (settingsView?.settings) models.request(settingsView.settings);
+        syncPoll();
+      }
+    },
+    hide() {
+      ui.shown = false;
+      clearTimeout(ui.pollTimer);
+      ui.pollTimer = null;
+      document.body.classList.remove("plan-mode");
+      viewEl.hidden = true;
+      sidebarEl.hidden = true;
+    },
+    isShown: () => ui.shown,
+    toggleThread() {
+      setThreadOpen(!ui.threadOpen);
+    },
+    openCreateDialog,
+    openForIssue,
+    findForIssue(repoPath, number) {
+      return (
+        ui.plans.find((p) => p.repoPath === repoPath && p.sourceIssue?.number === number) ?? null
+      );
+    },
+    changed() {
+      if (ui.shown || hasActivePlanRun(ui.plans)) {
+        void load({ background: true });
+      } else {
+        ui.dirtyWhenHidden = true;
+      }
+    },
+    loadBackground() {
+      if (!ui.loaded) void load({ background: true });
+    },
+  };
+}

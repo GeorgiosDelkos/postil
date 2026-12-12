@@ -1,22 +1,25 @@
-// The rail's inbox: this project's runs and pipelines in three groups, as Herdr's sidebar lists
-// its agents. Needs you holds what waits on the engineer (a Plan Gate, a permission, a
-// question), Working what is under way, and Done the latest of the rest. A row opens its run or
-// pipeline in Runs. In Code the file list has the rail, and a line at its foot sums the inbox.
+// The left rail's Work Tree: this project's main work items (pipelines and threads) in three
+// urgency groups (Needs you, Working, Done), each with nested sub-work (Plan & Gate, Run /
+// Turns / Audit, Peer Review + reviewer stages, PR Review & Submit), plus a compact Open Notes
+// entry at the top when unsent margin notes exist. Clicking any root or sub-node opens it
+// inline in the unified Work view.
 
-import { el, keepFocus } from "./dom.js";
+import { actOnSecondClick, el, keepFocus, statusIcon, uiIcon } from "./dom.js";
 import { statusLine } from "./run.js";
 import { isPipelineActive, pipelineStatusLabel } from "./runs-overview.js";
+import {
+  DONE_SHOWN,
+  ancestorsOf,
+  flattenVisibleTree,
+  isNodeExpanded,
+  stepTreeKey,
+  workSummary,
+} from "./work-tree.js";
 
-// How many finished runs and pipelines Done lists; the rest are in Runs.
-export const DONE_SHOWN = 6;
+export { DONE_SHOWN };
 
 /**
- * Sorts `pipelines` and `threads` (runs-overview.js, `collectRunThreads`) into the inbox's
- * three groups. Returns `{ needsYou, working, done }`, each a list of
- * `{ kind: "pipeline" | "run", id, title, sub, tone }`, in the order given. `done` holds the
- * newest `DONE_SHOWN` of both kinds, or all of them with `everything` (in Runs, where the
- * inbox is the list); `doneCount` is how many there were. A run that could not be read is
- * listed under Done with why.
+ * Legacy flat grouping helper kept for unit tests and compatibility.
  */
 export function groupInbox({ pipelines = [], threads = [], everything = false }) {
   const needsYou = [];
@@ -61,19 +64,16 @@ export function groupInbox({ pipelines = [], threads = [], everything = false })
     else if (thread.live) working.push({ ...item, tone: "live" });
     else done.push({ ...item, tone: "done" });
   }
-  // A pipeline's id is its first run's, and run ids count up, so the higher one started later.
   done.sort((a, b) => runNumber(b.id) - runNumber(a.id));
   const shown = everything ? done : done.slice(0, DONE_SHOWN);
   return { needsYou, working, done: shown, doneCount: done.length };
 }
 
-// The number in a run id (`R12` is 12); 0 for any other id, which then keeps its place.
 function runNumber(id) {
   const number = Number(/^R(\d+)$/.exec(id)?.[1]);
   return Number.isFinite(number) ? number : 0;
 }
 
-// A run's title: the first line of what it was asked, else its notes, else its id.
 export function runTitle(root) {
   const line = root.prompt?.trim().split("\n")[0]?.trim();
   if (line) return line;
@@ -81,7 +81,6 @@ export function runTitle(root) {
   return root.id;
 }
 
-// The line at the rail's foot in Code: what needs the engineer and what is under way.
 export function inboxSummary({ needsYou, working }) {
   const parts = [];
   if (needsYou.length) parts.push(`${needsYou.length} need${needsYou.length === 1 ? "s" : ""} you`);
@@ -89,70 +88,318 @@ export function inboxSummary({ needsYou, working }) {
   return parts.join(" · ");
 }
 
+function digestNode(node, expandedMap, forcedOpen) {
+  const expanded = isNodeExpanded(node, expandedMap, forcedOpen);
+  return [
+    node.key,
+    node.label,
+    node.sub,
+    node.badge,
+    node.tone,
+    node.icon,
+    Boolean(node.disabled),
+    expanded,
+    expanded
+      ? node.children.map((c) => digestNode(c, expandedMap, forcedOpen))
+      : node.children.length,
+  ];
+}
+
 /**
- * Draws the inbox in `listEl` and its summary in `summaryEl`. `data()` gives
- * `{ pipelines, threads, selected, everything }`: `selected` the `{ kind, id }` Runs shows,
- * `everything` true while Runs shows, which filters what is given. `open({ kind, id })` opens
- * one in Runs; `showInbox()` shows the inbox in place of the file list. Returns `{ render }`.
+ * Renders the hierarchical Work Tree in `listEl` and its summary strip in `summaryEl`.
+ * `data()` returns `{ tree, selectedKey, everything }`. `open(node)` opens the clicked node
+ * in the unified Work view; `showInbox()` shows the Work Tree in place of the file list.
  */
-export function inboxView({ listEl, summaryEl, data, open, showInbox }) {
+export function inboxView({
+  listEl,
+  summaryEl,
+  data,
+  open,
+  showInbox,
+  onDeleteItem = null,
+  onClearDone = null,
+}) {
   let lastDigest = null;
-  // The summary hides once the inbox shows, so the focus moves to the inbox's first row.
+  let lastTree = null;
+  let lastSelectedKey = null;
+  // User expand/collapse overrides keyed by `node.key` (`Map<string, boolean>`).
+  const expandedMap = new Map();
+
   summaryEl.addEventListener("click", () => {
     showInbox();
-    (listEl.querySelector(".inbox-row") ?? listEl).focus();
+    (listEl.querySelector(".inbox-row, .inbox-sub-row") ?? listEl).focus();
   });
 
-  function row(item, selected) {
-    const isSelected = selected?.kind === item.kind && selected?.id === item.id;
-    const btn = el("button", `inbox-row tone-${item.tone}${isSelected ? " selected" : ""}`);
-    if (isSelected) btn.setAttribute("aria-current", "true");
+  // Standard macOS outline keyboard navigation across visible tree rows.
+  listEl.addEventListener("keydown", (event) => {
+    if (!lastTree) return;
+    if (!["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft"].includes(event.key)) return;
+    const active = document.activeElement?.closest?.("[data-tree-key]");
+    const currentKey = active?.dataset.treeKey ?? lastSelectedKey;
+    const visible = flattenVisibleTree(lastTree, expandedMap, lastSelectedKey);
+    const step = stepTreeKey(visible, currentKey, event.key);
+    if (!step) return;
+    event.preventDefault();
+    if (step.toggleKey) {
+      expandedMap.set(step.toggleKey, step.expand);
+      render();
+      const target = listEl.querySelector(`[data-tree-key="${CSS.escape(step.toggleKey)}"]`);
+      target?.focus();
+    } else if (step.selectKey) {
+      const targetNode = visible.find((v) => v.node.key === step.selectKey)?.node;
+      if (targetNode && !targetNode.disabled) open(targetNode);
+      const target = listEl.querySelector(`[data-tree-key="${CSS.escape(step.selectKey)}"]`);
+      target?.focus();
+    }
+  });
+
+  function toggleExpand(node, expanded) {
+    const next = !expanded;
+    expandedMap.set(node.key, next);
+    // If collapsing an ancestor of the currently selected child, select the ancestor so the
+    // user's collapse takes effect immediately instead of being overridden by forcedOpen.
+    if (!next && lastTree && lastSelectedKey && lastSelectedKey !== node.key) {
+      const trail = ancestorsOf(lastTree, lastSelectedKey);
+      if (trail.some((a) => a.key === node.key)) {
+        open(node);
+      }
+    }
+    render();
+  }
+
+  function buildDisclosure(node, expanded) {
+    if (!node.children?.length) {
+      return el("span", "inbox-disclosure-spacer");
+    }
+    const btn = el("button", `inbox-disclosure${expanded ? " expanded" : ""}`, "▸");
     btn.type = "button";
-    btn.dataset.kind = item.kind;
-    btn.dataset.id = item.id;
-    // Drawn again (on opening it, or as its run moves on), it keeps the focus it had.
-    btn.dataset.focusKey = `inbox:${item.kind}:${item.id}`;
-    btn.title = item.title;
-    const initial = Array.from(item.title)[0] ?? "";
-    const mark = el("span", "inbox-mark", item.kind === "pipeline" ? "PR" : initial);
-    if (item.kind === "pipeline" && item.sub.startsWith("Issue")) mark.textContent = "#";
-    const text = el("span", "inbox-text");
-    text.append(el("span", "inbox-title", item.title), el("span", "inbox-sub", item.sub));
-    btn.append(mark, text);
-    if (item.tone !== "done") btn.append(el("span", `inbox-dot tone-${item.tone}`));
-    btn.addEventListener("click", () => open({ kind: item.kind, id: item.id }));
+    btn.tabIndex = -1;
+    btn.setAttribute("aria-label", expanded ? `Collapse ${node.label}` : `Expand ${node.label}`);
+    btn.setAttribute("aria-expanded", String(expanded));
+    btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      toggleExpand(node, expanded);
+    });
     return btn;
   }
 
-  function group(name, items, selected, tone, count = items.length) {
+  function buildRootRow(node, selectedKey, expanded, { deletable = false } = {}) {
+    const isSelected = selectedKey === node.key;
+    const wrap = el("div", `inbox-item-row tone-${node.tone}${isSelected ? " selected" : ""}`);
+    const disclosure = buildDisclosure(node, expanded);
+
+    const btn = el("button", `inbox-row tone-${node.tone}${isSelected ? " selected" : ""}`);
+    if (isSelected) btn.setAttribute("aria-current", "true");
+    btn.type = "button";
+    btn.dataset.treeKey = node.key;
+    btn.dataset.kind = node.kind;
+    const itemId = node.meta?.pipelineId ?? node.meta?.threadId ?? node.key;
+    btn.dataset.id = itemId;
+    btn.dataset.focusKey = `inbox:${node.key}`;
+    btn.title = node.label;
+
+    const mark = el("span", "inbox-mark", node.mark || "·");
+    const text = el("span", "inbox-text");
+    text.append(el("span", "inbox-title", node.label), el("span", "inbox-sub", node.sub));
+    btn.append(mark, text);
+    if (node.badge) {
+      btn.append(el("span", `inbox-sub-badge tone-${node.tone}`, node.badge));
+    } else if (node.tone === "attention" || node.tone === "live") {
+      btn.append(el("span", `inbox-dot tone-${node.tone}`));
+    }
+    btn.addEventListener("click", () => {
+      if (node.children?.length && !expanded) {
+        expandedMap.set(node.key, true);
+      }
+      open(node);
+    });
+
+    wrap.append(disclosure, btn);
+    if (
+      deletable &&
+      onDeleteItem &&
+      (node.kind === "pipeline" || node.kind === "thread") &&
+      itemId
+    ) {
+      const del = el("button", "inbox-row-delete");
+      del.type = "button";
+      del.title = `Delete ${node.label}`;
+      del.setAttribute("aria-label", `Delete ${node.label}`);
+      del.dataset.deleteId = itemId;
+      del.dataset.focusKey = `inbox-del:${itemId}`;
+      del.append(uiIcon("trash"));
+      const resetDel = () => {
+        del.classList.remove("armed");
+        del.replaceChildren(uiIcon("trash"));
+        del.setAttribute("aria-label", `Delete ${node.label}`);
+      };
+      actOnSecondClick(del, {
+        area: wrap,
+        arm: () => {
+          del.classList.add("armed");
+          del.textContent = "Delete?";
+          del.setAttribute("aria-label", `Confirm delete ${node.label}`);
+        },
+        disarm: resetDel,
+        act: () => {
+          resetDel();
+          void onDeleteItem(itemId, node.label);
+        },
+      });
+      wrap.append(del);
+    }
+    return wrap;
+  }
+
+  function buildSubRow(node, selectedKey, expanded) {
+    const isSelected = selectedKey === node.key;
+    const wrap = el(
+      "div",
+      `inbox-sub-wrap depth-${node.depth}${isSelected ? " selected" : ""}${node.disabled ? " disabled" : ""}`,
+    );
+    const disclosure = buildDisclosure(node, expanded);
+
+    const btn = el("button", `inbox-sub-row tone-${node.tone}${isSelected ? " selected" : ""}`);
+    if (isSelected) btn.setAttribute("aria-current", "true");
+    btn.type = "button";
+    btn.disabled = Boolean(node.disabled);
+    btn.dataset.treeKey = node.key;
+    btn.dataset.kind = node.kind;
+    btn.dataset.focusKey = `inbox:${node.key}`;
+    btn.title = node.sub ? `${node.label} · ${node.sub}` : node.label;
+
+    btn.append(statusIcon(node.icon), el("span", "inbox-sub-label", node.label));
+    if (node.badge) {
+      btn.append(el("span", `inbox-sub-badge tone-${node.tone}`, node.badge));
+    }
+    btn.addEventListener("click", () => {
+      if (node.disabled) return;
+      open(node);
+    });
+
+    wrap.append(disclosure, btn);
+    return wrap;
+  }
+
+  function buildNodeSubtree(node, selectedKey, forcedOpen, opts = {}) {
+    const expanded = isNodeExpanded(node, expandedMap, forcedOpen);
+    const branch = el("div", `inbox-node depth-${node.depth}`);
+    branch.append(
+      node.depth === 0
+        ? buildRootRow(node, selectedKey, expanded, opts)
+        : buildSubRow(node, selectedKey, expanded),
+    );
+    if (expanded && node.children?.length) {
+      const childWrap = el("div", `inbox-children depth-${node.depth + 1}`);
+      for (const child of node.children) {
+        childWrap.append(buildNodeSubtree(child, selectedKey, forcedOpen));
+      }
+      branch.append(childWrap);
+    }
+    return branch;
+  }
+
+  function group(
+    name,
+    nodes,
+    selectedKey,
+    forcedOpen,
+    tone,
+    count = nodes.length,
+    { clearDone = false, deletable = false } = {},
+  ) {
     const head = el("div", `inbox-group${tone ? ` tone-${tone}` : ""}`);
-    head.append(el("span", "", name), el("span", "", String(count)));
-    return [head, ...items.map((item) => row(item, selected))];
+    const rail = el("span", "inbox-group-rail");
+    if (clearDone && onClearDone && count > 0) {
+      const clearBtn = el("button", "inbox-group-clear", "Clear");
+      clearBtn.type = "button";
+      clearBtn.title = "Clear safe done work items and reclaim disk space";
+      clearBtn.setAttribute("aria-label", "Clear done work items");
+      clearBtn.dataset.focusKey = "inbox-clear-done";
+      const resetClear = () => {
+        clearBtn.classList.remove("armed");
+        clearBtn.textContent = "Clear";
+      };
+      actOnSecondClick(clearBtn, {
+        area: head,
+        arm: () => {
+          clearBtn.classList.add("armed");
+          clearBtn.textContent = "Confirm?";
+        },
+        disarm: resetClear,
+        act: () => {
+          resetClear();
+          void onClearDone();
+        },
+      });
+      rail.append(clearBtn);
+    }
+    rail.append(el("span", "inbox-group-count", String(count)));
+    head.append(el("span", "", name), rail);
+    return [
+      head,
+      ...nodes.map((node) => buildNodeSubtree(node, selectedKey, forcedOpen, { deletable })),
+    ];
   }
 
   function render() {
     const given = data();
-    const groups = groupInbox(given);
-    const { selected = null, everything = false } = given;
-    const digest = JSON.stringify([groups, selected, everything]);
+    const { tree, selectedKey = null, everything = false } = given;
+    if (!tree) return;
+    lastTree = tree;
+    lastSelectedKey = selectedKey;
+
+    // Ancestors of the selected node stay visible when the selection changes to a nested node.
+    const forcedOpen = new Set();
+    if (selectedKey) {
+      const trail = ancestorsOf(tree, selectedKey);
+      for (let i = 0; i < trail.length - 1; i += 1) {
+        forcedOpen.add(trail[i].key);
+      }
+    }
+
+    const digest = JSON.stringify([
+      selectedKey,
+      everything,
+      tree.doneCount,
+      tree.openNotes ? digestNode(tree.openNotes, expandedMap, forcedOpen) : null,
+      tree.needsYou.map((n) => digestNode(n, expandedMap, forcedOpen)),
+      tree.working.map((n) => digestNode(n, expandedMap, forcedOpen)),
+      tree.done.map((n) => digestNode(n, expandedMap, forcedOpen)),
+    ]);
     if (digest === lastDigest) return;
     lastDigest = digest;
-    const { needsYou, working, done, doneCount } = groups;
+
     const nodes = [];
-    if (needsYou.length) nodes.push(...group("Needs you", needsYou, selected, "attention"));
-    if (working.length) nodes.push(...group("Working", working, selected));
-    if (done.length) nodes.push(...group("Done", done, selected, null, doneCount));
+    if (tree.openNotes) {
+      nodes.push(buildNodeSubtree(tree.openNotes, selectedKey, forcedOpen));
+    }
+    if (tree.needsYou.length) {
+      nodes.push(...group("Needs you", tree.needsYou, selectedKey, forcedOpen, "attention"));
+    }
+    if (tree.working.length) {
+      nodes.push(...group("Working", tree.working, selectedKey, forcedOpen));
+    }
+    if (tree.done.length) {
+      nodes.push(
+        ...group("Done", tree.done, selectedKey, forcedOpen, null, tree.doneCount, {
+          clearDone: true,
+          deletable: true,
+        }),
+      );
+    }
     if (!nodes.length) {
       const text = everything
         ? "Nothing matches this filter."
-        : "No runs yet. Write a note and send it to an agent.";
+        : "No work yet. Write a note in Code or start a lane from the Hub.";
       nodes.push(el("div", "inbox-empty", text));
     }
     keepFocus(listEl, () => listEl.replaceChildren(...nodes));
-    const summary = inboxSummary(groups);
+
+    const summary = workSummary(tree);
     summaryEl.hidden = !summary;
     summaryEl.textContent = summary;
-    summaryEl.classList.toggle("tone-attention", needsYou.length > 0);
+    summaryEl.classList.toggle("tone-attention", tree.needsYou.length > 0);
   }
 
   render();

@@ -29,10 +29,14 @@ import {
   keepClicksAcrossRedraws,
   loadIcons,
   showToast,
+  uiIcon,
 } from "./dom.js";
 import { fileList } from "./file-list.js";
 import { rank as rankFiles } from "./fuzzy.js";
+import { memoryBackendSummary } from "./hub.js";
 import { hubView } from "./hub-view.js";
+import { planView } from "./plan-view.js";
+import { stateMark } from "./settings-controls.js";
 import { inboxView } from "./inbox.js";
 import { fileIndex } from "./markdown.js";
 import { memoryDialog, rememberDialog } from "./memory-dialog.js";
@@ -42,7 +46,6 @@ import { fullPlace, lineText, noteMarks } from "./note-place.js";
 import { notesTray } from "./notes-tray.js";
 import { pathNoteDialog } from "./path-note-dialog.js";
 import { planGateView } from "./plan-gate.js";
-import { reviewsView } from "./reviews-view.js";
 import { runPanel } from "./run-panel.js";
 import { runsView } from "./runs-view.js";
 import {
@@ -313,7 +316,7 @@ const tray = notesTray({
   restoreHeader: () => code.restoreHeader(),
   onTab: (tab) => (tab === "memory" ? memory.show() : memory.hide()),
   onAgentStatus: () => {
-    if (hub.isShown() || runsMain.isShown() || reviewsMain.isShown()) {
+    if (hub.isShown() || plan.isShown() || runsMain.isShown()) {
       showRuns();
       return;
     }
@@ -462,7 +465,11 @@ const pathNote = pathNoteDialog($("path-note-dialog"), {
     const response = await fetch(`api/run/uncommitted${query}`);
     return response.ok ? await response.json() : null;
   },
-  openSend: () => state.projectOpen && tray.openSend(),
+  openSend: () => {
+    if (!state.projectOpen) return;
+    setTrayOpen(true, { animate: false });
+    tray.openSend();
+  },
 });
 
 // Whether the map shows (View > Map, Cmd-Shift-M), for this window's session, and which of
@@ -470,7 +477,31 @@ const pathNote = pathNoteDialog($("path-note-dialog"), {
 const mapMode = { open: false, shows: "map" };
 
 // Whether the file list drawer shows beside the activity bar (View > Files, Cmd-B).
+const MODE_STORAGE_KEY = "postil.appMode";
+const HUB_SUBVIEW_STORAGE_KEY = "postil.hubSubView";
+const READER_TRAY_STORAGE_KEY = "postil.readerTrayOpen";
+
+function readStorage(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+}
+
 let filesOpen = true;
+let trayOpen = readStorage(READER_TRAY_STORAGE_KEY) !== "false";
+const savedHubSub = readStorage(HUB_SUBVIEW_STORAGE_KEY);
+let lastHubView = savedHubSub === "work" || savedHubSub === "plan" ? savedHubSub : "issues";
+let hubUnreadCount = 0;
 
 const layout = dividers({ onNarrow: drawMapMode });
 
@@ -515,8 +546,37 @@ const welcome = welcomeScreen({
     return files.flushPendingSave();
   },
   onBeforeShow: () => {
-    hideViews();
+    hideViews({ persist: false });
     liveQuotas.closePopover();
+  },
+  onChooseReader: ({ firstRecent }) => {
+    if (state.projectOpen) {
+      welcome.hide();
+      hideViews({ persist: false });
+      pressWorkspace({ persist: true });
+      return;
+    }
+    const target = firstRecent ?? hub.preferredRepoPath();
+    if (target) {
+      sessionStorage.setItem(PENDING_VIEW_KEY, JSON.stringify({ repoPath: target, view: "code" }));
+      void welcome.requestProject("api/open", target);
+    } else {
+      welcome.chooseFolder();
+    }
+  },
+  onChooseHub: () => {
+    showHub();
+  },
+  loadQuote: async ({ fresh = false } = {}) => {
+    const res = await fetch(fresh ? "api/welcome/quote?fresh=1" : "api/welcome/quote");
+    return res.ok ? res.json() : null;
+  },
+  hubSummary: () => {
+    const { attentionCount, liveCount } = runsMain.badgeState();
+    const waiting = hubUnreadCount + attentionCount;
+    if (waiting > 0) return `${waiting} needing attention`;
+    if (liveCount > 0) return `${liveCount} live`;
+    return "Issues & Work";
   },
   // What the Hub asked to do once `path` opens waits on the run question; dropped with it.
   onQuestionDropped: (path) => {
@@ -547,7 +607,6 @@ async function startLaneInCurrentRepo(payload) {
   if (!response.ok) throw new Error(await response.text());
   const started = await response.json();
   hideHub();
-  hideReviews();
   await Promise.all([runs.sync(), pipelineGate.sync()]);
   drawViews();
   showRuns();
@@ -557,36 +616,129 @@ async function startLaneInCurrentRepo(payload) {
 
 async function focusPipelineInCurrentRepo(pipelineId, runId) {
   hideHub();
-  hideReviews();
   await Promise.all([runs.sync(), pipelineGate.sync()]);
   drawViews();
   showRuns();
-  runsMain.selectPipeline(pipelineId);
-  if (runId) runs.openRun(runId);
+  if (runId) runsMain.selectRun(runId);
+  else runsMain.selectPipeline(pipelineId);
 }
 
 const hubBadgeEl = $("hub-badge-count");
+const modeHubBadgeEl = $("mode-hub-badge");
+const modeHubDotEl = $("mode-hub-dot");
+const planBadgeDotEl = $("plan-badge-dot");
+let planActiveRun = false;
+
+function syncHubModeBadge() {
+  const { liveCount, attentionCount, openNotesCount } = runsMain.badgeState();
+  const hasWork = state.projectOpen && (liveCount > 0 || attentionCount > 0 || openNotesCount > 0);
+  if (modeHubBadgeEl) {
+    if (hubUnreadCount > 0) {
+      modeHubBadgeEl.hidden = false;
+      modeHubBadgeEl.textContent = hubUnreadCount > 99 ? "99+" : String(hubUnreadCount);
+    } else {
+      modeHubBadgeEl.hidden = true;
+      modeHubBadgeEl.textContent = "";
+    }
+  }
+  if (modeHubDotEl) {
+    const showDot = hubUnreadCount <= 0 && (hasWork || planActiveRun);
+    modeHubDotEl.hidden = !showDot;
+    modeHubDotEl.classList.toggle("attention", attentionCount > 0);
+    modeHubDotEl.classList.toggle(
+      "live",
+      attentionCount === 0 && (liveCount > 0 || openNotesCount > 0 || planActiveRun),
+    );
+  }
+}
+
 function updateHubBadge(unreadCount) {
-  if (!hubBadgeEl) return;
   const n = Number(unreadCount) || 0;
-  if (n <= 0) {
-    hubBadgeEl.hidden = true;
-    hubBadgeEl.textContent = "";
+  hubUnreadCount = n;
+  if (hubBadgeEl) {
+    if (n <= 0) {
+      hubBadgeEl.hidden = true;
+      hubBadgeEl.textContent = "";
+    } else {
+      hubBadgeEl.hidden = false;
+      hubBadgeEl.textContent = n > 99 ? "99+" : String(n);
+    }
+  }
+  syncHubModeBadge();
+}
+
+async function launchLaneForRepo(payload) {
+  const { repoPath, ...lanePayload } = payload;
+  if (welcome.refuseWhileOpening()) return;
+  if (state.projectOpen && state.repo?.root === repoPath) {
+    await startLaneInCurrentRepo(lanePayload);
     return;
   }
-  hubBadgeEl.hidden = false;
-  hubBadgeEl.textContent = n > 99 ? "99+" : String(n);
+  if (guardDraft("opening another project")) return;
+  welcome.dropQuestion();
+  sessionStorage.setItem(PENDING_LANE_KEY, JSON.stringify({ repoPath, lanePayload }));
+  hideHub({ persist: false });
+  hidePlan({ persist: false });
+  const outcome = await welcome.requestProject("api/open", repoPath);
+  if (outcome !== true && outcome !== "conflict") {
+    sessionStorage.removeItem(PENDING_LANE_KEY);
+  }
 }
+
+const plan = planView({
+  viewEl: $("plan-view"),
+  sidebarEl: $("plan-sidebar"),
+  createDialogEl: $("plan-create-dialog"),
+  getSettingsView: () => settings.view(),
+  getMonitoredRepos: () => {
+    const monitored = hub.monitoredRepos();
+    if (monitored.length) return monitored;
+    if (state.projectOpen && state.repo?.root) {
+      return [{ path: state.repo.root, name: state.repo.name, exists: true }];
+    }
+    return [];
+  },
+  onActiveChange: (active) => {
+    planActiveRun = Boolean(active);
+    if (planBadgeDotEl) {
+      planBadgeDotEl.hidden = !planActiveRun;
+      planBadgeDotEl.classList.toggle("live", planActiveRun);
+    }
+    syncHubModeBadge();
+  },
+  onOpenHubIssue: (repoPath, number) => {
+    hub.selectIssue(repoPath, number);
+    showHub();
+  },
+  onLaunchLane: launchLaneForRepo,
+  onError: (msg) => showToast(msg),
+  onNotice: (msg) => showToast(msg),
+});
 
 const hub = hubView({
   hubEl: $("hub"),
+  sidebarEl: $("hub-sidebar"),
   issueDialogEl: $("hub-issue-dialog"),
   onUnreadChange: updateHubBadge,
   getSettingsView: () => settings.view(),
+  setAutopilotEnabled: (enabled) => settings.setAutopilotEnabled(enabled),
   openSettings: () => settings.open(),
+  onPlanIssue: (item) => {
+    showPlan();
+    void plan.openForIssue(item);
+  },
+  findPlanForIssue: (repoPath, number) => plan.findForIssue(repoPath, number),
   openRepo: (path) => {
     if (welcome.refuseWhileOpening()) return;
+    if (state.projectOpen && state.repo?.root === path) {
+      hideHub();
+      hidePlan();
+      hideRuns();
+      setFilesOpen(true);
+      return;
+    }
     hideHub();
+    hidePlan();
     void welcome.requestProject("api/open", path);
   },
   // Refused while a project opens, even for the open one: the server may have opened the
@@ -611,22 +763,7 @@ const hub = hubView({
     hubPickPending = true;
     window.ipc?.postMessage("choose-folder");
   },
-  launchLane: async (payload) => {
-    const { repoPath, ...lanePayload } = payload;
-    if (welcome.refuseWhileOpening()) return;
-    if (state.projectOpen && state.repo?.root === repoPath) {
-      await startLaneInCurrentRepo(lanePayload);
-      return;
-    }
-    if (guardDraft("opening another project")) return;
-    welcome.dropQuestion();
-    sessionStorage.setItem(PENDING_LANE_KEY, JSON.stringify({ repoPath, lanePayload }));
-    hideHub();
-    const outcome = await welcome.requestProject("api/open", repoPath);
-    if (outcome !== true && outcome !== "conflict") {
-      sessionStorage.removeItem(PENDING_LANE_KEY);
-    }
-  },
+  launchLane: launchLaneForRepo,
   onError: showToast,
 });
 
@@ -639,19 +776,102 @@ window.addEventListener("focus", () => {
   }, 400);
 });
 
-// The rail's inbox (inbox.js), made once the Runs view it reads from is.
+// The rail's Work Tree (inbox.js), made once the Work view it reads from is.
 let inbox = null;
+
+async function saveNoteForFinding(finding) {
+  const fix = finding.fix ? `\n\nSuggested fix: ${finding.fix}` : "";
+  const noteBody = `${finding.text}${fix}`;
+  const prevIds = new Set(state.notes.map((n) => n.id));
+  const newestId = () => state.notes.findLast((n) => !prevIds.has(n.id))?.id ?? null;
+
+  // The finding's line as the file reads now, if it can be read: a note on it, or else on
+  // the whole file (or the repo root when the finding names no file).
+  let snippet = null;
+  if (finding.path && finding.line && finding.line >= 1) {
+    try {
+      const res = await fetch(`api/file?path=${encodeURIComponent(finding.path)}`);
+      if (res.ok) {
+        const tokens = (await res.json()).lines?.[finding.line - 1];
+        if (tokens !== undefined) snippet = lineText(tokens);
+      }
+    } catch {
+      // A note on the file below.
+    }
+  }
+  if (snippet !== null) {
+    try {
+      const save = await noteChange(() =>
+        fetch("api/notes", {
+          method: "POST",
+          body: JSON.stringify({
+            path: finding.path,
+            lines: { start: finding.line, end: finding.line },
+            snippet,
+            body: noteBody,
+          }),
+        }),
+      );
+      if (!save.ok) return { err: save.text || "The note was not saved.", id: null };
+      if (save.taken) redrawNotes();
+    } catch (error) {
+      return { err: `The note may not have been saved: ${error?.message ?? error}`, id: null };
+    }
+    return { err: null, id: newestId(), place: `${finding.path}:${finding.line}` };
+  }
+  const targetPath = finding.path || ".";
+  const targetKind = finding.path ? "file" : "folder";
+  const prefix = finding.path && finding.line ? `Line ${finding.line}: ` : "";
+  const err = await addPathNote(targetPath, targetKind, `${prefix}${noteBody}`);
+  return { err, id: err ? null : newestId(), place: targetPath };
+}
+
+async function createNoteFromFinding(finding) {
+  const { err, place } = await saveNoteForFinding(finding);
+  if (!err) showToast(`Created note on ${place}`);
+  return err;
+}
+
+async function fixFindingsWithNewRun(findings) {
+  if (!findings?.length) return "No findings selected.";
+  if (!state.projectOpen) return "Open the project to send findings for a fix.";
+  if (runs.full()) return "All run slots are busy right now. Wait for a run to finish.";
+  const createdIds = [];
+  for (const finding of findings) {
+    const { err, id } = await saveNoteForFinding(finding);
+    if (err) return err;
+    if (id) createdIds.push(id);
+  }
+  if (createdIds.length === 0) return "Could not create notes for the selected findings.";
+  try {
+    await runs.post("api/run", { notes: createdIds });
+  } catch (error) {
+    return String(error?.message ?? error);
+  }
+  showToast(
+    createdIds.length === 1
+      ? "Started fix run for 1 finding."
+      : `Started fix run for ${createdIds.length} findings.`,
+  );
+  return null;
+}
 
 const runsMain = runsView({
   viewEl: $("runs-view"),
+  state,
   runs,
+  tray,
   pipelineGate,
   noteOf: (id) => state.notes.find((note) => note.id === id) ?? null,
-  openNote: (id) => noteDetail.open(id),
+  openNoteInCode: (note) => {
+    hideRuns();
+    showNoteInCode(note);
+  },
   openFile: (path, line = null) => {
     hideRuns();
     return openAtLine(path, line);
   },
+  openMemory: (id) => memoryDetail.open(id),
   reviewers: reviewerNames,
   reviewerChoices,
   showChanges: (from, to) => {
@@ -664,10 +884,26 @@ const runsMain = runsView({
     showMap();
     map.showChangeMap(from, to);
   },
-  openPrReview: (pipeline) => {
+  editNote,
+  resolveNote: (note) => changeNote("resolve", note),
+  reopenNote: (note) => changeNote("reopen", note),
+  deleteNote,
+  rememberNote,
+  makeNoteFromAsk: makeNote,
+  createNoteFromFinding,
+  fixFindingsWithNewRun,
+  sendNoteAlone: (note, { review }) => {
+    if (review || !state.settings?.agent?.name) hideRuns();
+    return tray.sendAlone(note, { review });
+  },
+  openSendInWorkspace: () => {
     hideRuns();
-    showReviews();
-    reviewsMain.selectPr(pipeline.id);
+    setTrayOpen(true, { animate: false });
+    tray.openSend();
+  },
+  onPrSubmitted: (message) => {
+    showToast(message);
+    void pipelineGate.sync();
   },
   openHub: () => showHub(),
   openWorkspace: () => hideRuns(),
@@ -676,184 +912,128 @@ const runsMain = runsView({
   onListChange: () => inbox?.render(),
 });
 
-const reviewsMain = reviewsView({
-  viewEl: $("reviews-view"),
-  state,
-  runs,
-  tray,
-  pipelineGate,
-  openNoteInCode: (note) => {
-    hideReviews();
-    showNoteInCode(note);
-  },
-  openFileAtLine: (path, line) => {
-    hideReviews();
-    return openAtLine(path, line);
-  },
-  openRunInRuns: (runId) => {
-    runsMain.selectRun(runId);
-    showRuns();
-  },
-  openPipelineInRuns: (pipelineId) => {
-    runsMain.selectPipeline(pipelineId);
-    showRuns();
-  },
-  showChanges: (from, to) => {
-    hideReviews();
-    showChangesAt(from, to, null);
-  },
-  openMemory: (id) => memoryDetail.open(id),
-  editNote,
-  resolveNote: (note) => changeNote("resolve", note),
-  reopenNote: (note) => changeNote("reopen", note),
-  deleteNote,
-  rememberNote,
-  makeNoteFromAsk: makeNote,
-  createNoteFromFinding: async (finding) => {
-    const fix = finding.fix ? `\n\nSuggested fix: ${finding.fix}` : "";
-    const noteBody = `${finding.text}${fix}`;
-    // The finding's line as the file reads now, if it can be read: a note on it, or else on
-    // the whole file.
-    let snippet = null;
-    if (finding.line && finding.line >= 1) {
-      try {
-        const res = await fetch(`api/file?path=${encodeURIComponent(finding.path)}`);
-        if (res.ok) {
-          const tokens = (await res.json()).lines?.[finding.line - 1];
-          if (tokens !== undefined) snippet = lineText(tokens);
-        }
-      } catch {
-        // A note on the file below.
-      }
-    }
-    if (snippet !== null) {
-      // A save refused, or one whose reply was lost, is said: a note on the file instead could
-      // hide why, or be a second note beside one the server kept.
-      try {
-        const save = await noteChange(() =>
-          fetch("api/notes", {
-            method: "POST",
-            body: JSON.stringify({
-              path: finding.path,
-              lines: { start: finding.line, end: finding.line },
-              snippet,
-              body: noteBody,
-            }),
-          }),
-        );
-        if (!save.ok) return save.text || "The note was not saved.";
-        if (save.taken) redrawNotes();
-      } catch (error) {
-        return `The note may not have been saved: ${error?.message ?? error}`;
-      }
-      showToast(`Created note on ${finding.path}:${finding.line}`);
-      return null;
-    }
-    const prefix = finding.line ? `Line ${finding.line}: ` : "";
-    const err = await addPathNote(finding.path, "file", `${prefix}${noteBody}`);
-    if (!err) showToast(`Created note on ${finding.path}`);
-    return err;
-  },
-  sendNoteAlone: (note, { review }) => {
-    if (review || !state.settings?.agent?.name) hideReviews();
-    return tray.sendAlone(note, { review });
-  },
-  openSendInWorkspace: () => {
-    hideReviews();
-    tray.openSend();
-  },
-  reviewers: reviewerNames,
-  openWorkspace: () => hideReviews(),
-  onPrSubmitted: (message) => {
-    showToast(message);
-    void pipelineGate.sync();
-  },
-  onError: showToast,
-});
-
 function updateRunsBadge() {
   const dot = $("runs-badge-dot");
-  if (!dot) return;
-  const { liveCount, attentionCount } = runsMain.badgeState();
-  const visible = state.projectOpen && (liveCount > 0 || attentionCount > 0);
-  dot.hidden = !visible;
-  dot.classList.toggle("attention", attentionCount > 0);
-  dot.classList.toggle("live", attentionCount === 0 && liveCount > 0);
+  const { liveCount, attentionCount, openNotesCount } = runsMain.badgeState();
+  const visible = state.projectOpen && (liveCount > 0 || attentionCount > 0 || openNotesCount > 0);
+  if (dot) {
+    dot.hidden = !visible;
+    dot.classList.toggle("attention", attentionCount > 0);
+    dot.classList.toggle("live", attentionCount === 0 && (liveCount > 0 || openNotesCount > 0));
+  }
+  syncHubModeBadge();
 }
 
-function updateReviewsBadge() {
-  const dot = $("reviews-badge-dot");
-  if (!dot) return;
-  const { openNotesCount, pendingPrCount } = reviewsMain.badgeState();
-  const visible = state.projectOpen && (openNotesCount > 0 || pendingPrCount > 0);
-  dot.hidden = !visible;
-  dot.classList.toggle("attention", pendingPrCount > 0);
-  dot.classList.toggle("live", pendingPrCount === 0 && openNotesCount > 0);
-}
-
-// Draws again the Runs and Reviews views and the badges, after the runs, the pipelines or the
+// Draws again the Work view, the rail's Work Tree, and its badge after runs, pipelines or
 // notes changed.
 function drawViews() {
   runsMain.render({ notifyInbox: false });
   inbox?.render();
-  reviewsMain.render();
   updateRunsBadge();
-  updateReviewsBadge();
 }
 
 inbox = inboxView({
   listEl: $("inbox"),
   summaryEl: $("inbox-summary"),
-  data: () => (state.projectOpen ? runsMain.inboxData() : { pipelines: [], threads: [] }),
-  open(item) {
+  data: () =>
+    state.projectOpen
+      ? runsMain.inboxData()
+      : { tree: { openNotes: null, needsYou: [], working: [], done: [], doneCount: 0 } },
+  open(node) {
     showRuns();
-    runsMain.select(item);
+    runsMain.selectNode(node);
   },
+  onDeleteItem: (id, label) => runsMain.deleteWorkItem(id, label),
+  onClearDone: () => runsMain.clearDoneWork(),
   showInbox: () => setFilesOpen(false),
 });
 
 runs.onRender(drawViews);
 pipelineGate.onChange(drawViews);
 
-// Presses the rail's button of `view` ("hub", "runs" or "reviews"), the one view that shows
-// over the workspace, and no other.
-function pressRail(view) {
-  for (const name of ["hub", "files", "runs", "reviews", "map"]) {
-    $(`toggle-${name}`).setAttribute("aria-pressed", String(name === view));
+function syncModeNav(mode) {
+  const isHub = mode === "hub";
+  document.body.classList.toggle("mode-hub", isHub);
+  document.body.classList.toggle("mode-reader", !isHub);
+  $("mode-hub")?.setAttribute("aria-pressed", String(isHub));
+  $("mode-reader")?.setAttribute("aria-pressed", String(!isHub));
+  const subHub = $("subnav-hub");
+  const subReader = $("subnav-reader");
+  if (subHub) subHub.hidden = !isHub;
+  if (subReader) subReader.hidden = isHub;
+}
+
+function saveMode(mode, subView = null) {
+  writeStorage(MODE_STORAGE_KEY, mode);
+  if (subView) {
+    lastHubView = subView;
+    writeStorage(HUB_SUBVIEW_STORAGE_KEY, subView);
   }
 }
 
-// Whether the workspace (the files, the code, the map and the tray) is in view: none of the
-// Hub, Runs and Reviews covers it.
-function inWorkspace() {
-  return !hub.isShown() && !runsMain.isShown() && !reviewsMain.isShown();
+// Presses the rail's button of `view` ("hub", "plan", or "runs"), the one view that shows over
+// the workspace, and no other.
+function pressRail(view) {
+  for (const name of ["hub", "plan", "files", "runs", "map"]) {
+    $(`toggle-${name}`)?.setAttribute("aria-pressed", String(name === view));
+  }
 }
 
-// After one of the Hub, Runs and Reviews hid: with the workspace back in view, the rail
-// presses Code again, and Map while the map is open.
-function pressWorkspace() {
-  if (!state.projectOpen || !inWorkspace()) return;
+// Whether the workspace (the files, the code, the map and the tray) is in view: none of Hub,
+// Plan, or Work covers it.
+function inWorkspace() {
+  return !hub.isShown() && !plan.isShown() && !runsMain.isShown();
+}
+
+// After Hub or Work hid: with the workspace back in view, the rail presses Reader + Code again,
+// and Map while the map is open.
+function pressWorkspace({ persist = true } = {}) {
+  if (!inWorkspace()) return;
+  syncModeNav("reader");
+  if (persist) saveMode("reader");
+  if (!state.projectOpen) return;
   $("toggle-files").setAttribute("aria-pressed", "true");
   $("toggle-map").setAttribute("aria-pressed", String(mapMode.open));
 }
 
-function showHub() {
+function showHub({ persist = true } = {}) {
   leaveFocus();
   welcome.hide();
+  plan.hide();
   runsMain.hide();
-  reviewsMain.hide();
   hub.show();
+  syncModeNav("hub");
   pressRail("hub");
+  if (persist) saveMode("hub", "issues");
 }
 
-function hideHub() {
+function hideHub({ persist = true } = {}) {
   hubPickPending = false;
   hub.hide();
   $("toggle-hub").setAttribute("aria-pressed", "false");
-  pressWorkspace();
+  pressWorkspace({ persist });
 }
 
-function showRuns() {
+function showPlan({ persist = true } = {}) {
+  leaveFocus();
+  welcome.hide();
+  hubPickPending = false;
+  hub.hide();
+  runsMain.hide();
+  plan.show();
+  syncModeNav("hub");
+  pressRail("plan");
+  if (persist) saveMode("hub", "plan");
+}
+
+function hidePlan({ persist = true } = {}) {
+  if (!plan.isShown()) return;
+  plan.hide();
+  $("toggle-plan")?.setAttribute("aria-pressed", "false");
+  pressWorkspace({ persist });
+}
+
+function showRuns({ persist = true } = {}) {
   if (!state.projectOpen) {
     void openWorkspaceFromHub({ targetView: "runs" });
     return;
@@ -862,44 +1042,25 @@ function showRuns() {
   welcome.hide();
   hubPickPending = false;
   hub.hide();
-  reviewsMain.hide();
+  plan.hide();
   runsMain.show();
+  syncModeNav("hub");
   pressRail("runs");
+  if (persist) saveMode("hub", "work");
 }
 
-function hideRuns() {
+function hideRuns({ persist = true } = {}) {
   if (!runsMain.isShown()) return;
   runsMain.hide();
   $("toggle-runs").setAttribute("aria-pressed", "false");
-  pressWorkspace();
+  pressWorkspace({ persist });
 }
 
-function showReviews() {
-  if (!state.projectOpen) {
-    void openWorkspaceFromHub({ targetView: "reviews" });
-    return;
-  }
-  leaveFocus();
-  welcome.hide();
-  hubPickPending = false;
-  hub.hide();
-  runsMain.hide();
-  reviewsMain.show();
-  pressRail("reviews");
-}
-
-function hideReviews() {
-  if (!reviewsMain.isShown()) return;
-  reviewsMain.hide();
-  $("toggle-reviews").setAttribute("aria-pressed", "false");
-  pressWorkspace();
-}
-
-// Hides the three views that cover the workspace, whichever is shown.
-function hideViews() {
-  hideHub();
-  hideRuns();
-  hideReviews();
+// Hides the full-canvas views that cover the workspace, whichever is shown.
+function hideViews({ persist = true } = {}) {
+  hideHub({ persist });
+  hidePlan({ persist });
+  hideRuns({ persist });
 }
 
 async function openWorkspaceFromHub({ openMap = false, targetView = null } = {}) {
@@ -907,14 +1068,13 @@ async function openWorkspaceFromHub({ openMap = false, targetView = null } = {})
   // from a server that may have opened the next project by then.
   if (welcome.refuseWhileOpening()) return;
   if (state.projectOpen) {
-    hideHub();
     if (targetView === "runs") {
       showRuns();
-    } else if (targetView === "reviews") {
-      showReviews();
     } else {
-      hideRuns();
-      hideReviews();
+      hideHub({ persist: false });
+      hidePlan({ persist: false });
+      hideRuns({ persist: false });
+      pressWorkspace({ persist: true });
       if (openMap) setMapOpen(true);
       else setFilesOpen(true);
     }
@@ -924,45 +1084,49 @@ async function openWorkspaceFromHub({ openMap = false, targetView = null } = {})
   if (repoPath) {
     if (guardDraft("opening another project")) return;
     welcome.dropQuestion();
-    const pending = targetView ?? (openMap ? "map" : null);
-    if (pending)
-      sessionStorage.setItem(PENDING_VIEW_KEY, JSON.stringify({ repoPath, view: pending }));
-    else sessionStorage.removeItem(PENDING_VIEW_KEY);
-    hideHub();
+    const pending = targetView ?? (openMap ? "map" : "code");
+    sessionStorage.setItem(PENDING_VIEW_KEY, JSON.stringify({ repoPath, view: pending }));
+    hideHub({ persist: false });
+    hidePlan({ persist: false });
     const outcome = await welcome.requestProject("api/open", repoPath);
     if (outcome !== true && outcome !== "conflict") {
       sessionStorage.removeItem(PENDING_VIEW_KEY);
     }
   } else {
-    hideHub();
+    hideHub({ persist: false });
+    hidePlan({ persist: false });
     welcome.show();
   }
 }
 
-$("toggle-hub").addEventListener("click", () => {
-  if (hub.isShown()) {
+$("mode-hub")?.addEventListener("click", () => {
+  if (hub.isShown() || plan.isShown() || runsMain.isShown()) return;
+  if (lastHubView === "work" && state.projectOpen) showRuns();
+  else if (lastHubView === "plan") showPlan();
+  else showHub();
+});
+
+$("mode-reader")?.addEventListener("click", () => {
+  if (hub.isShown() || plan.isShown()) {
     void openWorkspaceFromHub({ openMap: false });
-  } else {
-    showHub();
+  } else if (runsMain.isShown()) {
+    hideRuns();
+  } else if (!state.projectOpen) {
+    welcome.show();
   }
+});
+
+$("toggle-hub").addEventListener("click", () => {
+  if (!hub.isShown()) showHub();
+});
+
+$("toggle-plan")?.addEventListener("click", () => {
+  if (!plan.isShown()) showPlan();
 });
 
 $("toggle-runs").addEventListener("click", () => {
   if (welcome.isShown()) return;
-  if (runsMain.isShown()) {
-    hideRuns();
-  } else {
-    showRuns();
-  }
-});
-
-$("toggle-reviews").addEventListener("click", () => {
-  if (welcome.isShown()) return;
-  if (reviewsMain.isShown()) {
-    hideReviews();
-  } else {
-    showReviews();
-  }
+  if (!runsMain.isShown()) showRuns();
 });
 
 // ---- Notes --------------------------------------------------------------------------------
@@ -1260,9 +1424,9 @@ window.addEventListener("keydown", (event) => {
     showRuns();
     return;
   }
-  if (event.metaKey && event.key === "4" && !welcome.isShown()) {
+  if (event.metaKey && event.key === "4") {
     event.preventDefault();
-    showReviews();
+    showPlan();
     return;
   }
   if (event.metaKey && event.shiftKey && event.key.toLowerCase() === "f" && state.projectOpen) {
@@ -1277,22 +1441,34 @@ window.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && state.projectOpen) welcome.hide();
     return;
   }
+  if (event.metaKey && event.altKey && event.code === "KeyB") {
+    event.preventDefault();
+    if (hub.isShown()) {
+      hub.toggleWorkbench();
+    } else if (plan.isShown()) {
+      plan.toggleThread();
+    } else if (inWorkspace() && state.projectOpen) {
+      leaveFocus();
+      setTrayOpen(!trayOpen);
+    }
+    return;
+  }
   if (hub.isShown()) {
     // Escape in the filter box clears what is typed there, or lets go of the box
-    // (hub-view.js), as in Runs and Reviews.
+    // (hub-view.js), as in Work.
     const typing = event.target.matches("input, textarea");
     if (event.key === "Escape" && !typing && state.projectOpen) hideHub();
+    return;
+  }
+  if (plan.isShown()) {
+    const typing = event.target.matches("input, textarea");
+    if (event.key === "Escape" && !typing && state.projectOpen) hidePlan();
     return;
   }
   if (runsMain.isShown()) {
     const typing = event.target.matches("input, textarea");
     if (!typing && runs.keydown(event)) return;
     if (event.key === "Escape" && !typing && state.projectOpen) hideRuns();
-    return;
-  }
-  if (reviewsMain.isShown()) {
-    const typing = event.target.matches("input, textarea");
-    if (event.key === "Escape" && !typing && state.projectOpen) hideReviews();
     return;
   }
 
@@ -1315,7 +1491,10 @@ window.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && event.metaKey && event.shiftKey) {
     event.preventDefault();
     if (state.send) tray.sendNotes();
-    else if (state.projectOpen) tray.openSend();
+    else if (state.projectOpen) {
+      setTrayOpen(true, { animate: false });
+      tray.openSend();
+    }
     return;
   }
 
@@ -1659,21 +1838,10 @@ function guardDraft(action, { views = true } = {}) {
   if (views && runsMain.hasDraft()) {
     closeDialogs();
     hideHub();
-    hideReviews();
     welcome.hide({ keepQuestion: true });
     showRuns();
     runsMain.revealDraft();
-    showToast(`Send or clear your draft in Runs before ${action}.`);
-    return true;
-  }
-  if (views && reviewsMain.hasDraft()) {
-    closeDialogs();
-    hideHub();
-    hideRuns();
-    welcome.hide({ keepQuestion: true });
-    showReviews();
-    reviewsMain.revealDraft();
-    showToast(`Save or discard your draft in Reviews before ${action}.`);
+    showToast(`Save or clear your draft in Work before ${action}.`);
     return true;
   }
   // A flow's question in the map's box: the box must be in view to be asked or cleared. It
@@ -1921,7 +2089,7 @@ window.postil = {
       hubPickPending = false;
       welcome.chooseFolder();
     } else if (command === "switch-project") {
-      hideViews();
+      hideViews({ persist: false });
       welcome.show();
     } else if (command === "go-to-file") goToFile();
     else if (command === "settings") {
@@ -1944,7 +2112,10 @@ window.postil = {
   },
   // The Hub changed (src/hub.rs): a sync ended, an event was raised or read, Autopilot launched
   // or was paused. Not told by `runChanged`, which comes with a run's every chunk.
-  hubChanged: () => hub.changed(),
+  hubChanged: () => {
+    hub.changed();
+    plan.changed();
+  },
   dictation: {
     start(options) {
       const payload = options ? JSON.stringify(options) : "";
@@ -2018,6 +2189,31 @@ function inFocus() {
 
 // ---- Files drawer -------------------------------------------------------------------------
 
+function setTrayOpen(open, { animate = true, persist = true } = {}) {
+  const prev = trayOpen;
+  trayOpen = open;
+  if (!open) tray.closeSend();
+  const apply = () => {
+    document.body.classList.toggle("tray-collapsed", !open);
+    const btn = $("toggle-tray");
+    if (btn) {
+      btn.setAttribute("aria-pressed", String(open));
+      btn.setAttribute("aria-label", open ? "Hide review sidebar" : "Show review sidebar");
+    }
+    layout.setTrayOpen(open);
+  };
+  if (animate && prev !== open) movePanes(apply);
+  else apply();
+  if (persist) writeStorage(READER_TRAY_STORAGE_KEY, String(open));
+  if (!open && $("tray").contains(document.activeElement)) codeEl.focus();
+}
+
+$("toggle-tray")?.addEventListener("click", () => {
+  if (!state.projectOpen || !inWorkspace()) return;
+  leaveFocus();
+  setTrayOpen(!trayOpen);
+});
+
 function setFilesOpen(open, { animate = true } = {}) {
   if (filesOpen === open) return;
   filesOpen = open;
@@ -2039,13 +2235,12 @@ function showFiles() {
 // the button's click is done.
 function backToWorkspace(openMap) {
   if (welcome.isShown()) return true;
-  if (hub.isShown()) {
+  if (hub.isShown() || plan.isShown()) {
     void openWorkspaceFromHub({ openMap });
     return true;
   }
-  if (runsMain.isShown() || reviewsMain.isShown()) {
+  if (runsMain.isShown()) {
     hideRuns();
-    hideReviews();
     if (openMap) setMapOpen(true);
     else setFilesOpen(true);
     return true;
@@ -2168,8 +2363,8 @@ async function writeOnAnchor(anchor, intent) {
 function goToFile() {
   if (welcome.isShown() || !state.projectOpen) return;
   if (hub.isShown()) hideHub();
+  if (plan.isShown()) hidePlan();
   if (runsMain.isShown()) hideRuns();
-  if (reviewsMain.isShown()) hideReviews();
   // The filter is in the file list, which focus mode or a collapsed drawer hides.
   showFiles();
   filterEl.focus();
@@ -2201,6 +2396,7 @@ function applySettings(settings) {
   }
   appliedTheme = settings.theme;
   liveQuotas.setSettings(settings);
+  renderRailMemory();
   if (effects.workflow) {
     tray.renderSendBar();
     hub.invalidateStages();
@@ -2218,15 +2414,80 @@ const liveQuotas = usageBar({
   openUsage: () => usage.open(),
 });
 
+const railMemEl = $("rail-mem-pill");
+const RAIL_MEMORY_KEY = "postil.railMemory";
+
+function readCachedRailMemory() {
+  try {
+    const raw = sessionStorage.getItem(RAIL_MEMORY_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function renderRailMemory(memoryView = settings?.view?.()?.memory) {
+  if (!railMemEl) return;
+  if (memoryView?.state) {
+    try {
+      sessionStorage.setItem(RAIL_MEMORY_KEY, JSON.stringify(memoryView));
+    } catch {
+      // Ignore storage quota / privacy errors.
+    }
+  } else if (memoryView && !memoryView.pending) {
+    try {
+      sessionStorage.removeItem(RAIL_MEMORY_KEY);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+  const useCache = !memoryView || memoryView.pending === true;
+  const effective = memoryView?.state
+    ? memoryView
+    : useCache
+      ? (readCachedRailMemory() ?? memoryView)
+      : memoryView;
+  const mem = memoryBackendSummary(effective);
+  const shortDetail =
+    mem.kind === "unchecked"
+      ? mem.detail.startsWith("Checking")
+        ? "Checking…"
+        : "Setup"
+      : mem.kind === "absent"
+        ? "Missing"
+        : mem.kind === "missing"
+          ? "Error"
+          : mem.storage === "s3"
+            ? "S3"
+            : mem.storage === "local"
+              ? "Local"
+              : "Ready";
+  railMemEl.className = `rail-mem-pill ${mem.kind}`;
+  railMemEl.title = `${mem.title}: ${mem.detail}. Configure hippius-mem in Settings`;
+  const storageIcon =
+    mem.storage === "s3" ? uiIcon("cloud", "hub-meta-icon") : uiIcon("database", "hub-meta-icon");
+  railMemEl.replaceChildren(
+    stateMark({ kind: mem.kind, label: `${mem.title}: ${mem.detail}` }),
+    storageIcon,
+    el("span", "rail-mem-title", mem.title),
+    el("span", "rail-mem-state", shortDetail),
+  );
+}
+
 const settings = settingsDialog($("settings"), {
   apply: applySettings,
   openWizard: () => wizard.open(),
   quotaBadge: (name) => liveQuotas.inlineBadge(name),
-  onMemoryChanged: () => hub.renderMemory(),
+  onMemoryChanged: () => {
+    renderRailMemory();
+  },
 });
 const wizard = wizardDialog($("wizard"), {
   apply: applySettings,
-  onSaved: (view) => settings.sync(view),
+  onSaved: (view) => {
+    settings.sync(view);
+    renderRailMemory(view?.memory);
+  },
   openFolder: () => {
     hubPickPending = false;
     welcome.chooseFolder();
@@ -2234,6 +2495,12 @@ const wizard = wizardDialog($("wizard"), {
   canOpenFolder: () => !state.projectOpen,
   openSettings: () => settings.open(),
   quotaBadge: (name) => liveQuotas.inlineBadge(name),
+});
+renderRailMemory();
+railMemEl?.addEventListener("click", () => {
+  liveQuotas.closePopover();
+  wizard.close();
+  settings.open();
 });
 $("open-settings").addEventListener("click", () => {
   liveQuotas.closePopover();
@@ -2264,18 +2531,29 @@ async function start() {
     layout.load().catch(() => {}),
     fetch("api/repo"),
   ]);
+  renderRailMemory(settingsView?.memory);
   if (!response.ok) {
     $("code-empty").textContent = await response.text();
     return;
   }
   const repo = await response.json();
   if (repo === null) {
-    showHub();
     liveQuotas.start();
-    if (settingsView?.firstRun) wizard.open({ firstRun: true, view: settingsView });
+    hub.changed();
+    plan.loadBackground();
+    if (settingsView?.firstRun) {
+      showHub({ persist: false });
+      wizard.open({ firstRun: true, view: settingsView });
+    } else if (navigator.webdriver) {
+      showHub({ persist: false });
+    } else {
+      sessionStorage.setItem("postil.greeted", "1");
+      welcome.show();
+    }
     return;
   }
   state.projectOpen = true;
+  setTrayOpen(trayOpen, { animate: false, persist: false });
   showRepo(repo);
   // Load open folders, notes, analysis, latest run, and pipeline gate in parallel, then render
   // `#files` once.
@@ -2298,8 +2576,9 @@ async function start() {
   }
   files.render();
   tray.render();
-  updateReviewsBadge();
+  updateRunsBadge();
   hub.changed();
+  plan.loadBackground();
   if (analysis) {
     await map.applyAnalysis(analysis).catch((error) => showToast(String(error)));
   }
@@ -2320,9 +2599,28 @@ async function start() {
     }
   }
   if (pendingView) {
-    if (pendingView === "map") setMapOpen(true);
-    else if (pendingView === "runs") showRuns();
-    else if (pendingView === "reviews") showReviews();
+    if (pendingView === "map") {
+      syncModeNav("reader");
+      setMapOpen(true);
+    } else if (pendingView === "runs" || pendingView === "reviews") {
+      showRuns();
+    } else {
+      syncModeNav("reader");
+    }
+  } else if (
+    !settingsView?.firstRun &&
+    !navigator.webdriver &&
+    !sessionStorage.getItem("postil.greeted")
+  ) {
+    sessionStorage.setItem("postil.greeted", "1");
+    syncModeNav("reader");
+    welcome.show();
+  } else if (readStorage(MODE_STORAGE_KEY) === "hub") {
+    if (lastHubView === "work") showRuns({ persist: false });
+    else if (lastHubView === "plan") showPlan({ persist: false });
+    else showHub({ persist: false });
+  } else {
+    syncModeNav("reader");
   }
 
   const pendingRaw = sessionStorage.getItem(PENDING_LANE_KEY);

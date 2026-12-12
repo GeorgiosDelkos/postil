@@ -192,6 +192,10 @@ fn doctor_runs_in_the_open_project_and_again_when_another_opens() {
 
     site.open(Repo::open(&repo.root).unwrap(), LiveRun::Stop)
         .unwrap();
+    assert!(
+        site.memory.status().state.is_some(),
+        "opening a project keeps the last known state visible instead of flashing Checking"
+    );
     site.memory.wait();
     assert_eq!(
         ran_in(),
@@ -201,6 +205,7 @@ fn doctor_runs_in_the_open_project_and_again_when_another_opens() {
 
     site.open(Repo::open(&other.root).unwrap(), LiveRun::Stop)
         .unwrap();
+    assert!(site.memory.status().state.is_some());
     site.memory.wait();
     assert_eq!(ran_in(), root(&other));
 }

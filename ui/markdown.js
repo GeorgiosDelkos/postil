@@ -24,9 +24,14 @@ const QUOTE = /^\s*>[ \t]?(.*)$/;
 // moment in every list that streams; a number alone on its line is an item only when it is
 // short, so a sentence that ends `in\n2024.` stays one.
 const ITEM = /^(\s*)([-*+]|(\d{1,9})[.)])(?:(\s+)(\S.*))?\s*$/;
-const DETAILS_OPEN = /^\s*<details(\s+open)?>\s*$/i;
+const DETAILS_OPEN = /^\s*<details(?:\s+([^>]*))?>\s*$/i;
 const DETAILS_CLOSE = /^\s*<\/details>\s*$/i;
-const ALERT = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i;
+const HTML_HR = /^\s*<hr(?:\s+[^>]*)?\s*\/?>\s*$/i;
+const HTML_HEADING_OPEN = /^\s*<h([1-6])(?:\s+[^>]*)?>/i;
+const HTML_PRE_OPEN = /^\s*<pre(?:\s+[^>]*)?>/i;
+const HTML_BLOCK_OPEN =
+  /^\s*<(blockquote|ul|ol|table|p|div|section|article|header|footer|center|figure|figcaption)(?:\s+([^>]*))?>/i;
+const ALERT = /^\[!(NOTE|INFO|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i;
 const TASK = /^\[([ xX])\]\s+(.*)$/;
 const COMMENT_OPEN = /^\s*<!--/;
 
@@ -94,6 +99,10 @@ function startsBlock(line) {
     QUOTE.test(line) ||
     DETAILS_OPEN.test(line) ||
     DETAILS_CLOSE.test(line) ||
+    HTML_HR.test(line) ||
+    HTML_HEADING_OPEN.test(line) ||
+    HTML_PRE_OPEN.test(line) ||
+    HTML_BLOCK_OPEN.test(line) ||
     COMMENT_OPEN.test(line)
   );
 }
@@ -105,11 +114,12 @@ export function markdownBlocks(text) {
   return blocksOf(text.replace(/\r\n?/g, "\n").split("\n"), 0);
 }
 
-function blocksOf(lines, depth) {
+function blocksOf(inputLines, depth) {
   if (depth > MAX_DEPTH) {
-    const rest = lines.join("\n").trim();
+    const rest = inputLines.join("\n").trim();
     return rest ? [{ type: "paragraph", inline: inline(rest) }] : [];
   }
+  const lines = [...inputLines];
   const blocks = [];
   let paragraph = [];
   const flush = () => {
@@ -143,17 +153,61 @@ function blocksOf(lines, depth) {
       if (after.trim() !== "") paragraph.push(after.trim());
       continue;
     }
-    if (RULE.test(line)) {
+    if (RULE.test(line) || HTML_HR.test(line)) {
       flush();
       blocks.push({ type: "hr" });
       continue;
     }
     const detailsOpen = line.match(DETAILS_OPEN);
     if (detailsOpen) {
-      const parsed = detailsBlock(lines, index, Boolean(detailsOpen[1]), depth);
+      const attrs = parseHtmlAttrs(detailsOpen[1] ?? "");
+      const parsed = detailsBlock(lines, index, Object.hasOwn(attrs, "open"), depth);
       if (parsed) {
         flush();
         blocks.push(parsed.block);
+        index = parsed.endIndex;
+        continue;
+      }
+    }
+    if (HTML_HEADING_OPEN.test(line)) {
+      const parsed = htmlHeadingBlock(lines, index);
+      if (parsed) {
+        flush();
+        blocks.push(parsed.block);
+        if (parsed.trailing?.trim()) {
+          lines.splice(parsed.endIndex + 1, 0, parsed.trailing);
+        }
+        index = parsed.endIndex;
+        continue;
+      }
+    }
+    if (HTML_PRE_OPEN.test(line)) {
+      const parsed = htmlPreBlock(lines, index);
+      if (parsed) {
+        flush();
+        blocks.push(parsed.block);
+        if (parsed.trailing?.trim()) {
+          lines.splice(parsed.endIndex + 1, 0, parsed.trailing);
+        }
+        index = parsed.endIndex;
+        continue;
+      }
+    }
+    const htmlBlockOpen = line.match(HTML_BLOCK_OPEN);
+    if (htmlBlockOpen) {
+      const parsed = htmlContainerBlock(
+        lines,
+        index,
+        htmlBlockOpen[1].toLowerCase(),
+        parseHtmlAttrs(htmlBlockOpen[2] ?? ""),
+        depth,
+      );
+      if (parsed) {
+        flush();
+        blocks.push(...parsed.blocks);
+        if (parsed.trailing?.trim()) {
+          lines.splice(parsed.endIndex + 1, 0, parsed.trailing);
+        }
         index = parsed.endIndex;
         continue;
       }
@@ -361,6 +415,237 @@ function tableCellAlign(cell) {
   return null;
 }
 
+// ---- Safe HTML Block Helpers ----------------------------------------------------------------
+
+function decodeEntities(raw) {
+  return raw.replace(/&(#\d{1,7}|#x[0-9a-f]{1,6}|[a-z]{2,6});/gi, (whole, name) => {
+    const lower = name.toLowerCase();
+    if (lower.startsWith("#")) {
+      const code = lower[1] === "x" ? parseInt(lower.slice(2), 16) : Number(lower.slice(1));
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+    }
+    return Object.hasOwn(ENTITIES, lower) ? ENTITIES[lower] : whole;
+  });
+}
+
+// Parses HTML tag attributes into a lowercase-keyed map. Only safe semantic attributes are read
+// by callers; raw attributes are never attached to DOM elements.
+function parseHtmlAttrs(raw) {
+  const attrs = {};
+  const re = /([a-z][a-z0-9_-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/gi;
+  let m;
+  while ((m = re.exec(raw)) !== null) {
+    const key = m[1].toLowerCase();
+    const val = m[2] ?? m[3] ?? m[4] ?? "";
+    attrs[key] = decodeEntities(val);
+  }
+  return attrs;
+}
+
+// Collects the raw content between an opening `<tag ...>` on `lines[startIndex]` and its
+// balanced `</tag>`, ignoring tags inside fenced code blocks. Returns `{ inner, endIndex }` or
+// null when unclosed.
+function collectHtmlTag(lines, startIndex, tag) {
+  const openRe = new RegExp(`<${tag}(?:\\s+[^>]*)?>`, "gi");
+  const closeRe = new RegExp(`</${tag}\\s*>`, "gi");
+  const firstLine = lines[startIndex];
+  const firstOpen = new RegExp(`^\\s*<${tag}(?:\\s+[^>]*)?>`, "i").exec(firstLine);
+  if (!firstOpen) return null;
+  let depth = 1;
+  let fence = null;
+  const parts = [];
+  let cursorLine = firstLine.slice(firstOpen[0].length);
+  for (let i = startIndex; i < lines.length; i += 1) {
+    const text = i === startIndex ? cursorLine : lines[i];
+    if (i > startIndex) {
+      if (fence) {
+        parts.push(text);
+        if (fence.close.test(text)) fence = null;
+        continue;
+      }
+      const nextFence = fenceOpen(text);
+      if (nextFence) {
+        fence = nextFence;
+        parts.push(text);
+        continue;
+      }
+    }
+    // Scan opens and closes in order on this line.
+    const tokens = [];
+    openRe.lastIndex = 0;
+    closeRe.lastIndex = 0;
+    let m;
+    while ((m = openRe.exec(text)) !== null)
+      tokens.push({ idx: m.index, end: m.index + m[0].length, open: true });
+    while ((m = closeRe.exec(text)) !== null)
+      tokens.push({ idx: m.index, end: m.index + m[0].length, open: false });
+    tokens.sort((a, b) => a.idx - b.idx);
+    for (const tok of tokens) {
+      if (tok.open) {
+        depth += 1;
+      } else {
+        depth -= 1;
+        if (depth === 0) {
+          parts.push(text.slice(0, tok.idx));
+          return { inner: parts.join("\n"), endIndex: i, trailing: text.slice(tok.end) };
+        }
+      }
+    }
+    parts.push(text);
+  }
+  return null;
+}
+
+function htmlHeadingBlock(lines, startIndex) {
+  const m = lines[startIndex].match(HTML_HEADING_OPEN);
+  if (!m) return null;
+  const level = Number(m[1]);
+  const collected = collectHtmlTag(lines, startIndex, `h${level}`);
+  if (!collected) return null;
+  return {
+    endIndex: collected.endIndex,
+    trailing: collected.trailing,
+    block: { type: "heading", level, inline: inline(collected.inner.trim()) },
+  };
+}
+
+function htmlPreBlock(lines, startIndex) {
+  const collected = collectHtmlTag(lines, startIndex, "pre");
+  if (!collected) return null;
+  let raw = collected.inner;
+  let lang = "";
+  const codeMatch = raw.match(/^\s*<code(?:\s+([^>]*))?>([\s\S]*?)<\/code>\s*$/i);
+  if (codeMatch) {
+    const attrs = parseHtmlAttrs(codeMatch[1] ?? "");
+    const cls = attrs.class ?? "";
+    const langMatch = cls.match(/(?:language-|lang-)([a-z0-9_+-]+)/i);
+    if (langMatch) lang = langMatch[1];
+    raw = codeMatch[2];
+  }
+  const text = decodeEntities(raw.replace(/^\n/, "").replace(/\n$/, ""));
+  return {
+    endIndex: collected.endIndex,
+    trailing: collected.trailing,
+    block: { type: "code", lang, text },
+  };
+}
+
+function extractDirectTags(html, tag) {
+  const results = [];
+  const openRe = new RegExp(`<${tag}(?:\\s+([^>]*))?>`, "gi");
+  const closeRe = new RegExp(`</${tag}\\s*>`, "gi");
+  let pos = 0;
+  while (pos < html.length) {
+    openRe.lastIndex = pos;
+    const open = openRe.exec(html);
+    if (!open) break;
+    const start = open.index + open[0].length;
+    let depth = 1;
+    let scan = start;
+    while (scan < html.length && depth > 0) {
+      openRe.lastIndex = scan;
+      closeRe.lastIndex = scan;
+      const nextOpen = openRe.exec(html);
+      const nextClose = closeRe.exec(html);
+      if (!nextClose) {
+        scan = html.length;
+        break;
+      }
+      if (nextOpen && nextOpen.index < nextClose.index) {
+        depth += 1;
+        scan = nextOpen.index + nextOpen[0].length;
+      } else {
+        depth -= 1;
+        if (depth === 0) {
+          results.push({
+            attrs: parseHtmlAttrs(open[1] ?? ""),
+            inner: html.slice(start, nextClose.index),
+          });
+        }
+        scan = nextClose.index + nextClose[0].length;
+      }
+    }
+    pos = scan;
+  }
+  return results;
+}
+
+function htmlListBlock(tag, attrs, inner, depth) {
+  const ordered = tag === "ol";
+  const startNum = Number(attrs.start);
+  const items = extractDirectTags(inner, "li").map((li) => {
+    const rawLines = li.inner.trim().split("\n");
+    return { task: null, blocks: blocksOf(rawLines, depth + 1) };
+  });
+  if (items.length === 0) return null;
+  const block = { type: "list", ordered, loose: false, items };
+  if (ordered) block.start = Number.isFinite(startNum) && startNum > 0 ? startNum : 1;
+  return block;
+}
+
+function htmlTableBlock(inner) {
+  const trList = extractDirectTags(inner, "tr");
+  if (trList.length === 0) return null;
+  const parsedRows = trList
+    .map((tr) => {
+      const cells = [];
+      const re = /<(th|td)(?:\s+([^>]*))?>([\s\S]*?)<\/\1\s*>/gi;
+      let m;
+      while ((m = re.exec(tr.inner)) !== null) {
+        const attrs = parseHtmlAttrs(m[2] ?? "");
+        const align = ["left", "center", "right"].includes(attrs.align?.toLowerCase())
+          ? attrs.align.toLowerCase()
+          : null;
+        cells.push({ isHeader: m[1].toLowerCase() === "th", align, inline: inline(m[3].trim()) });
+      }
+      return cells;
+    })
+    .filter((row) => row.length > 0);
+  if (parsedRows.length === 0) return null;
+  const cols = Math.max(...parsedRows.map((r) => r.length));
+  const first = parsedRows[0];
+  const hasHeader = first.some((c) => c.isHeader);
+  const header = hasHeader
+    ? Array.from({ length: cols }, (_, i) => first[i]?.inline ?? [])
+    : Array.from({ length: cols }, () => []);
+  const bodyRows = (hasHeader ? parsedRows.slice(1) : parsedRows).map((row) =>
+    Array.from({ length: cols }, (_, i) => row[i]?.inline ?? []),
+  );
+  const align = Array.from({ length: cols }, (_, i) => first[i]?.align ?? null);
+  return { type: "table", align, header, rows: bodyRows };
+}
+
+function htmlContainerBlock(lines, startIndex, tag, attrs, depth) {
+  const collected = collectHtmlTag(lines, startIndex, tag);
+  if (!collected) return null;
+  if (tag === "blockquote") {
+    return {
+      endIndex: collected.endIndex,
+      trailing: collected.trailing,
+      blocks: [{ type: "quote", blocks: blocksOf(collected.inner.trim().split("\n"), depth + 1) }],
+    };
+  }
+  if (tag === "ul" || tag === "ol") {
+    const list = htmlListBlock(tag, attrs, collected.inner, depth);
+    return list
+      ? { endIndex: collected.endIndex, trailing: collected.trailing, blocks: [list] }
+      : null;
+  }
+  if (tag === "table") {
+    const table = htmlTableBlock(collected.inner);
+    return table
+      ? { endIndex: collected.endIndex, trailing: collected.trailing, blocks: [table] }
+      : null;
+  }
+  // Container tags (`p`, `div`, `section`, `center`, etc.): unwrap and render inner Markdown/HTML.
+  const innerLines = collected.inner.trim().split("\n");
+  return {
+    endIndex: collected.endIndex,
+    trailing: collected.trailing,
+    blocks: blocksOf(innerLines, depth + 1),
+  };
+}
+
 function detailsBlock(lines, startIndex, open, depth) {
   let nested = 1;
   let endIndex = -1;
@@ -419,12 +704,18 @@ function detailsBlock(lines, startIndex, open, depth) {
 
 // Where a reply still streaming has settled: the end of the last blank line outside fenced
 // code, `<details>` and comments whose next line starts a block of its own. What is before it
-// reads the same whatever comes after, so `fillMarkdown` parses an append-only reply from
-// there on and not from its first character.
+const STREAM_HTML_OPEN =
+  /<(details|pre|blockquote|ul|ol|table|div|section|article|header|footer|aside|main|nav|p|h[1-6])(?:\s+[^>]*)?>/gi;
+const STREAM_HTML_CLOSE =
+  /<\/(details|pre|blockquote|ul|ol|table|div|section|article|header|footer|aside|main|nav|p|h[1-6])\s*>/gi;
+
+// An index into `text` where a block has ended and the next is independent of it: every block
+// before it reads the same whatever comes after, so `fillMarkdown` parses an append-only reply
+// from there on and not from its first character.
 export function stableMarkdownBoundary(text) {
   const lines = text.split("\n");
   let fence = null;
-  let detailsDepth = 0;
+  let htmlDepth = 0;
   let comment = false;
   let offset = 0;
   let boundary = 0;
@@ -440,17 +731,17 @@ export function stableMarkdownBoundary(text) {
         // Open: nothing below settles until it closes.
       } else if (COMMENT_OPEN.test(line)) {
         comment = !line.includes("-->", line.indexOf("<!--") + 4);
-      } else if (DETAILS_OPEN.test(line)) {
-        detailsDepth += 1;
-      } else if (DETAILS_CLOSE.test(line) && detailsDepth > 0) {
-        detailsDepth -= 1;
+      } else {
+        const opens = line.match(STREAM_HTML_OPEN)?.length ?? 0;
+        const closes = line.match(STREAM_HTML_CLOSE)?.length ?? 0;
+        htmlDepth = Math.max(0, htmlDepth + opens - closes);
       }
     }
     const nextOffset = offset + line.length + 1;
     // Only after a blank line whose next line is whole (`i + 2 < lines.length`) and starts
     // an independent block: a list's next item (`"2"` then `". item"`), what is indented
     // under an item, a quote, a table or `</details>` stay with what is above them.
-    const settled = !fence && !comment && detailsDepth === 0;
+    const settled = !fence && !comment && htmlDepth === 0;
     if (settled && line.trim() === "" && i + 2 < lines.length) {
       const next = lines[i + 1];
       const nextTrimmed = next.trim();
@@ -460,7 +751,7 @@ export function stableMarkdownBoundary(text) {
         !/^([-*+]|\d+[.)])\s/.test(nextTrimmed) &&
         !nextTrimmed.startsWith(">") &&
         !nextTrimmed.includes("|") &&
-        !/^<\/details>/i.test(nextTrimmed)
+        !nextTrimmed.startsWith("</")
       ) {
         boundary = nextOffset;
       }
@@ -479,6 +770,106 @@ const PUNCTUATION = /[\p{P}\p{S}]/u;
 const BREAK = /<br\s*\/?>/iy;
 const AUTOLINK = /<(https:\/\/[^\s<>]+)>/iy;
 const BARE_URL = /https:\/\/[^\s<>`]+/iy;
+const SAFE_INLINE_MAP = {
+  b: "strong",
+  strong: "strong",
+  i: "em",
+  em: "em",
+  s: "del",
+  del: "del",
+  strike: "del",
+  u: "u",
+  ins: "ins",
+  mark: "mark",
+  sub: "sub",
+  sup: "sup",
+  kbd: "kbd",
+  span: "span",
+  small: "span",
+};
+const INLINE_HTML_OPEN =
+  /<(a|img|code|b|strong|i|em|s|del|strike|u|ins|mark|sub|sup|kbd|span|small)(?:\s+([^>]*?))?(\/?)>/iy;
+
+// Matches a safe inline HTML tag starting at `index` in `text`. Returns `{ part, next }` or
+// null when unclosed or unsupported (leaving generics like `Vec<T>` or `<script>` as literal
+// escaped text).
+function inlineHtmlAt(text, index, { depth, inLink, unclosed }) {
+  const open = at(INLINE_HTML_OPEN, text, index);
+  if (!open) return null;
+  const tag = open[1].toLowerCase();
+  const attrs = parseHtmlAttrs(open[2] ?? "");
+  const selfClosing = open[3] === "/";
+  const afterOpen = index + open[0].length;
+
+  if (tag === "img") {
+    if (inLink) return null;
+    const src = attrs.src?.trim() ?? "";
+    const alt = attrs.alt?.trim() || "image";
+    if (!isWeb(src)) return null;
+    return {
+      part: { type: "link", href: src, parts: [{ type: "text", text: alt }] },
+      next: afterOpen,
+    };
+  }
+  if (selfClosing) return null;
+  if (tag === "a" && inLink) return null;
+  const unclosedKey = `<${tag}>`;
+  if (unclosed.has(unclosedKey)) return null;
+
+  // Find the matching balanced closing `</tag>`.
+  const openRe = new RegExp(`<${tag}(?:\\s+[^>]*)?>`, "gi");
+  const closeRe = new RegExp(`</${tag}\\s*>`, "gi");
+  let nested = 1;
+  let scan = afterOpen;
+  let closeStart = -1;
+  let closeEnd = -1;
+  while (scan < text.length && nested > 0) {
+    openRe.lastIndex = scan;
+    closeRe.lastIndex = scan;
+    const nextOpen = openRe.exec(text);
+    const nextClose = closeRe.exec(text);
+    if (!nextClose) {
+      unclosed.add(unclosedKey);
+      return null;
+    }
+    if (nextOpen && nextOpen.index < nextClose.index) {
+      nested += 1;
+      scan = nextOpen.index + nextOpen[0].length;
+    } else {
+      nested -= 1;
+      if (nested === 0) {
+        closeStart = nextClose.index;
+        closeEnd = nextClose.index + nextClose[0].length;
+      }
+      scan = nextClose.index + nextClose[0].length;
+    }
+  }
+  if (closeStart === -1) {
+    unclosed.add(unclosedKey);
+    return null;
+  }
+  const inner = text.slice(afterOpen, closeStart);
+
+  if (tag === "code") {
+    return { part: { type: "code", text: decodeEntities(inner) }, next: closeEnd };
+  }
+  if (tag === "a") {
+    const href = attrs.href?.trim() ?? "";
+    const parts = inner
+      ? inline(inner, { depth: depth + 1, inLink: true })
+      : [{ type: "text", text: href }];
+    return {
+      part: { type: isWeb(href) ? "link" : "ref", href, parts },
+      next: closeEnd,
+    };
+  }
+  const mapped = SAFE_INLINE_MAP[tag];
+  if (!mapped) return null;
+  return {
+    part: { type: mapped, parts: inline(inner, { depth: depth + 1, inLink }) },
+    next: closeEnd,
+  };
+}
 // One character or one parenthesized group at a time: a run of characters under the outer
 // repeat backtracks without end on a link not yet closed, which every streamed reply holds
 // for a moment, and froze the page for a URL of 40 characters.
@@ -629,7 +1020,8 @@ function trimUrl(url) {
 // one inside another (**a `name` in bold**). Code is taken first, so marks inside it stay
 // text; an unclosed mark stays text too. Only `https://` addresses become links, which is what
 // the window opens in the browser (src/shell.rs): any other is a `ref`, shown as its label.
-export function inline(text) {
+export function inline(text, { depth = 0, inLink = false } = {}) {
+  if (depth >= MAX_DEPTH) return text ? [{ type: "text", text }] : [];
   const parts = [];
   // Marks no later run closes, so a line of unclosed ones is not searched again for each.
   const unclosed = new Set();
@@ -665,7 +1057,7 @@ export function inline(text) {
         index += run;
       }
     } else if (ch === "<") {
-      const link = at(AUTOLINK, text, index);
+      const link = !inLink ? at(AUTOLINK, text, index) : null;
       if (link) {
         push({ type: "link", href: link[1], parts: [{ type: "text", text: link[1] }] });
         index += link[0].length;
@@ -676,10 +1068,16 @@ export function inline(text) {
         const end = text.indexOf("-->", index + 4);
         index = end === -1 ? text.length : end + 3;
       } else {
-        plain += ch;
-        index += 1;
+        const html = inlineHtmlAt(text, index, { depth, inLink, unclosed });
+        if (html) {
+          push(html.part);
+          index = html.next;
+        } else {
+          plain += ch;
+          index += 1;
+        }
       }
-    } else if (ch === "[" || (ch === "!" && text[index + 1] === "[")) {
+    } else if (!inLink && (ch === "[" || (ch === "!" && text[index + 1] === "["))) {
       const image = ch === "!";
       const open = image ? index + 1 : index;
       const link = open < noLabelBefore ? null : linkAt(text, open);
@@ -690,14 +1088,16 @@ export function inline(text) {
       if (link) {
         const label = image
           ? [{ type: "text", text: link.label || "image" }]
-          : inline(link.label || link.href);
+          : link.label
+            ? inline(link.label, { depth: depth + 1, inLink: true })
+            : [{ type: "text", text: link.href }];
         push({ type: isWeb(link.href) ? "link" : "ref", href: link.href, parts: label });
         index = link.next;
       } else {
         plain += ch;
         index += 1;
       }
-    } else if ((ch === "h" || ch === "H") && !WORD.test(text[index - 1] ?? "")) {
+    } else if (!inLink && (ch === "h" || ch === "H") && !WORD.test(text[index - 1] ?? "")) {
       const url = trimUrl(at(BARE_URL, text, index)?.[0] ?? "");
       if (url.length > "https://".length) {
         push({ type: "link", href: url, parts: [{ type: "text", text: url }] });
@@ -719,7 +1119,7 @@ export function inline(text) {
           unclosed.add(ch + size);
           continue;
         }
-        const inner = inline(text.slice(open + size, close));
+        const inner = inline(text.slice(open + size, close), { depth: depth + 1, inLink });
         const part =
           size === 1
             ? { type: "em", parts: inner }
@@ -737,7 +1137,10 @@ export function inline(text) {
     } else if (ch === "~" && text[index + 1] === "~" && !isSpace(text[index + 2])) {
       const close = unclosed.has("~") ? -1 : text.indexOf("~~", index + 3);
       if (close !== -1 && !isSpace(text[close - 1])) {
-        push({ type: "del", parts: inline(text.slice(index + 2, close)) });
+        push({
+          type: "del",
+          parts: inline(text.slice(index + 2, close), { depth: depth + 1, inLink }),
+        });
         index = close + 2;
       } else {
         if (close === -1) unclosed.add("~");
