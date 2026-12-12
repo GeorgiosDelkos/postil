@@ -1085,6 +1085,7 @@ export function stepTreeKey(visible, currentKey, key) {
     }
     if (current.hasChildren && current.expanded) {
       for (let i = idx + 1; i < visible.length; i += 1) {
+        if (visible[i].node.depth <= current.node.depth) break;
         if (!visible[i].node.disabled) return { selectKey: visible[i].node.key };
       }
     }

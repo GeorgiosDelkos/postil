@@ -698,4 +698,11 @@ test("inline caps deep HTML recursion, avoids nested links, and boundary respect
   assert.equal(selfClosing.length, 1);
   const midFigure = "<figure>\n<p>One</p>\n\n<p>Two</p>\n</figure>\n\nAfter\n";
   assert.ok(stableMarkdownBoundary(midFigure) >= midFigure.indexOf("</figure>"));
+
+  // An earlier unclosed block tag must not suppress a later balanced block of the same tag.
+  const laterBalanced = markdownBlocks('<div>stray\n\n<div align="center">\n\n**ok**\n\n</div>');
+  assert.equal(laterBalanced.length, 2);
+  assert.deepEqual(laterBalanced[1].inline, [
+    { type: "strong", parts: [{ type: "text", text: "ok" }] },
+  ]);
 });

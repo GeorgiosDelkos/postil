@@ -456,6 +456,7 @@ function collectHtmlTag(lines, startIndex, tag, unclosedHtml = null) {
   const firstOpen = new RegExp(`^\\s*<${tag}(?:\\s+[^>]*)?>`, "i").exec(firstLine);
   if (!firstOpen || firstOpen[0].endsWith("/>")) return null;
   let depth = 1;
+  let sawClose = false;
   let fence = null;
   const parts = [];
   let cursorLine = firstLine.slice(firstOpen[0].length);
@@ -484,8 +485,10 @@ function collectHtmlTag(lines, startIndex, tag, unclosedHtml = null) {
         tokens.push({ idx: m.index, end: m.index + m[0].length, open: true });
       }
     }
-    while ((m = closeRe.exec(text)) !== null)
+    while ((m = closeRe.exec(text)) !== null) {
+      sawClose = true;
       tokens.push({ idx: m.index, end: m.index + m[0].length, open: false });
+    }
     tokens.sort((a, b) => a.idx - b.idx);
     for (const tok of tokens) {
       if (tok.open) {
@@ -500,7 +503,7 @@ function collectHtmlTag(lines, startIndex, tag, unclosedHtml = null) {
     }
     parts.push(text);
   }
-  unclosedHtml?.add(key);
+  if (!sawClose) unclosedHtml?.add(key);
   return null;
 }
 

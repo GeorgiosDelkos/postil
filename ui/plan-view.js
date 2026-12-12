@@ -552,6 +552,9 @@ export function planView({
       return updated;
     } catch (error) {
       onError?.(String(error?.message ?? error));
+      // Reconcile native checkboxes/selects back to server state when a PUT fails.
+      ui.mainDigest = null;
+      render();
       return null;
     }
   }
@@ -917,6 +920,7 @@ export function planView({
             }).then((updated) => {
               if (!updated) {
                 ui.selectedProposals.delete(plan.id);
+                ui.mainDigest = null;
                 render();
               } else {
                 ui.selectedProposals.set(plan.id, new Set(updated.acceptedProposals ?? []));
@@ -1314,7 +1318,11 @@ export function planView({
 
     const actions = el("div", "plan-handoff-actions");
     const selectedSubs = selectedUnpublishedSubIssues(plan);
-    const hasSplit = selectedSubs.length > 0;
+    const hasIncluded = (plan.subIssues ?? []).some((s) => s.included !== false);
+    const hasParent = (plan.publishedIssues ?? []).some((i) => i.role === "parent");
+    const needsParent = hasIncluded && !hasParent;
+    const hasSplit = selectedSubs.length > 0 || needsParent;
+    const splitCount = selectedSubs.length + (needsParent ? 1 : 0);
     const ready = isPlanReadyToPublish(plan);
     const isPublishing = ui.publishing.has(plan.id);
     const isLaunching = ui.launching.has(plan.id);
@@ -1327,7 +1335,9 @@ export function planView({
       plan.sourceIssue && !hasSplit
         ? `Post Plan to #${plan.sourceIssue.number}`
         : hasSplit
-          ? `Publish ${selectedSubs.length + 1} Issues`
+          ? selectedSubs.length === 0 && needsParent
+            ? "Publish Tracking Issue"
+            : `Publish ${splitCount} Issue${splitCount === 1 ? "" : "s"}`
           : "Publish Issue";
     const publishBtn = el(
       "button",
@@ -1451,6 +1461,7 @@ export function planView({
       ui.modelsSeq,
       enabledAgents,
       defaultAgent,
+      mdOptsFor(plan).files,
     ]);
     if (mainDigest === ui.mainDigest && ui.liveRefs?.planId === plan.id) {
       ui.liveRefs.activityEl.textContent = `${ui.liveRefs.roleLabel} · ${plan.live?.activity || "Working read-only…"}`;

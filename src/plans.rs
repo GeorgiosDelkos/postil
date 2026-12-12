@@ -504,7 +504,9 @@ impl PlanManager {
     ///
     /// [`Error::BadRequest`] when the session is missing, currently running, or publishing.
     pub(crate) fn delete(&self, id: &str) -> Result<()> {
-        if lock(&self.publishing).contains(id) {
+        // Hold `publishing` across `state` so `reserve_publish` cannot slip in between.
+        let publishing = lock(&self.publishing);
+        if publishing.contains(id) {
             return Err(Error::BadRequest(format!(
                 "planning session {id} is currently publishing to GitHub"
             )));
@@ -520,6 +522,8 @@ impl PlanManager {
         }
         state.plans.remove(pos);
         self.save_locked(&state);
+        drop(state);
+        drop(publishing);
         Ok(())
     }
 
