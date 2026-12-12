@@ -524,7 +524,10 @@ fn is_slow_route(request: &Request<Vec<u8>>) -> bool {
                 | "/api/thread/fix-ci"
                 | "/api/thread/address-comments"
                 | "/api/usage/refresh"
-        ) | (false, "/api/hub" | "/api/search" | "/api/working-diff")
+        ) | (
+            false,
+            "/api/hub" | "/api/search" | "/api/working-diff" | "/api/welcome/quote"
+        )
     )
 }
 

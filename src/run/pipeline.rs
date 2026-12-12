@@ -2406,6 +2406,13 @@ impl Runner {
         Ok(Some((run_ids, freed_bytes)))
     }
 
+    /// Refreshes this runner's in-memory pipeline map from `pipelines.json` on disk.
+    pub(super) fn refresh_pipelines(&self) {
+        let mut map = lock(&self.pipelines);
+        let file = self.repo.pipelines_file();
+        Self::refresh_pipelines_from_disk(&file, &mut map);
+    }
+
     /// Lists finished pipelines eligible for bulk `Clear Done` without mutating state yet,
     /// returning `(candidates, kept_unapplied)`.
     ///

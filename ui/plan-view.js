@@ -77,6 +77,8 @@ export function planView({
   createDialogEl,
   getSettingsView,
   getMonitoredRepos,
+  ensureMonitoredRepos,
+  getCurrentRepoRoot,
   onActiveChange,
   onOpenHubIssue,
   onLaunchLane,
@@ -99,6 +101,7 @@ export function planView({
     editDrafts: new Map(),
     subTitleDrafts: new Map(),
     selectedProposals: new Map(),
+    patchQueues: new Map(),
     savingEdit: new Set(),
     publishing: new Set(),
     launching: new Set(),
@@ -109,6 +112,7 @@ export function planView({
     refreshAgain: false,
     loadPromise: null,
     loadEpoch: 0,
+    modelsSeq: 0,
     lastJson: null,
     mainDigest: null,
     liveRefs: null,
@@ -117,10 +121,16 @@ export function planView({
 
   const models = modelReports({
     onChange: () => {
+      ui.modelsSeq += 1;
       if (ui.shown) render();
     },
     onError: () => {},
   });
+
+  function mdOptsFor(plan) {
+    const root = getCurrentRepoRoot?.();
+    return { files: Boolean(root && plan?.repoPath && plan.repoPath === root) };
+  }
 
   function currentPlan() {
     if (!ui.plans.length) return null;
@@ -432,31 +442,41 @@ export function planView({
     sideList.replaceChildren(frag);
   }
 
+  function initialEditDraft(plan) {
+    const doc = plan.document ?? {
+      summary: "",
+      approach: "",
+      steps: [],
+      invariants: [],
+      risks: [],
+      tests: [],
+    };
+    return {
+      title: plan.title,
+      goal: plan.goal ?? "",
+      labels: (plan.labels ?? []).join(", "),
+      summary: doc.summary ?? "",
+      approach: doc.approach ?? "",
+      steps: formatStepsForEditor(doc.steps),
+      invariants: (doc.invariants ?? []).join("\n"),
+      risks: (doc.risks ?? []).join("\n"),
+      tests: (doc.tests ?? []).join("\n"),
+    };
+  }
+
   function editDraftFor(plan) {
     let draft = ui.editDrafts.get(plan.id);
     if (!draft) {
-      const doc = plan.document ?? {
-        summary: "",
-        approach: "",
-        steps: [],
-        invariants: [],
-        risks: [],
-        tests: [],
-      };
-      draft = {
-        title: plan.title,
-        goal: plan.goal ?? "",
-        labels: (plan.labels ?? []).join(", "),
-        summary: doc.summary ?? "",
-        approach: doc.approach ?? "",
-        steps: formatStepsForEditor(doc.steps),
-        invariants: (doc.invariants ?? []).join("\n"),
-        risks: (doc.risks ?? []).join("\n"),
-        tests: (doc.tests ?? []).join("\n"),
-      };
+      draft = initialEditDraft(plan);
       ui.editDrafts.set(plan.id, draft);
     }
     return draft;
+  }
+
+  function isEditDraftDirty(plan, draft) {
+    if (!plan || !draft) return false;
+    const base = initialEditDraft(plan);
+    return Object.keys(base).some((key) => draft[key] !== base[key]);
   }
 
   function proposalSetFor(plan) {
@@ -534,6 +554,25 @@ export function planView({
       onError?.(String(error?.message ?? error));
       return null;
     }
+  }
+
+  // Serializes read-modify-write PUTs per plan so rapid sub-issue or proposal edits compute
+  // against the latest server state instead of overwriting each other.
+  function queuePlanPatch(planId, buildPatch) {
+    const prev = ui.patchQueues.get(planId) ?? Promise.resolve();
+    const next = prev.then(async () => {
+      const latest = ui.plans.find((p) => p.id === planId);
+      if (!latest) return null;
+      const patch = buildPatch(latest);
+      if (!patch) return latest;
+      return updatePlanPatch(planId, patch);
+    });
+    const settled = next.catch(() => null);
+    ui.patchQueues.set(planId, settled);
+    void settled.finally(() => {
+      if (ui.patchQueues.get(planId) === settled) ui.patchQueues.delete(planId);
+    });
+    return next;
   }
 
   async function sendTurn(plan, promptText, { split = false } = {}) {
@@ -706,25 +745,28 @@ export function planView({
     addBtn.type = "button";
     addBtn.disabled = Boolean(plan.activeRunId);
     addBtn.addEventListener("click", () => {
-      const latestSubs = ui.plans.find((p) => p.id === plan.id)?.subIssues ?? subs;
-      const maxNum = latestSubs.reduce((max, s) => {
-        const m = /^S(\d+)$/.exec(s.id ?? "");
-        return m ? Math.max(max, Number(m[1])) : max;
-      }, 0);
-      const nextNum = maxNum + 1;
-      const next = [
-        ...latestSubs,
-        {
-          id: `S${nextNum}`,
-          title: `Sub-task ${nextNum}`,
-          summary: "",
-          steps: [],
-          labels: [...(plan.labels ?? [])],
-          dependsOn: [],
-          included: true,
-        },
-      ];
-      void updatePlanPatch(plan.id, { subIssues: next });
+      void queuePlanPatch(plan.id, (latest) => {
+        const latestSubs = latest.subIssues ?? [];
+        const maxNum = latestSubs.reduce((max, s) => {
+          const m = /^S(\d+)$/.exec(s.id ?? "");
+          return m ? Math.max(max, Number(m[1])) : max;
+        }, 0);
+        const nextNum = maxNum + 1;
+        return {
+          subIssues: [
+            ...latestSubs,
+            {
+              id: `S${nextNum}`,
+              title: `Sub-task ${nextNum}`,
+              summary: "",
+              steps: [],
+              labels: [...(latest.labels ?? [])],
+              dependsOn: [],
+              included: true,
+            },
+          ],
+        };
+      });
     });
 
     const regenBtn = el("button", "button", "Ask Planner to Split");
@@ -756,9 +798,11 @@ export function planView({
         disabled: Boolean(sub.issueNumber) || Boolean(plan.activeRunId),
         ariaLabel: `Include sub-issue ${sub.title}`,
         onChange: (checked) => {
-          const latestSubs = ui.plans.find((p) => p.id === plan.id)?.subIssues ?? subs;
-          const next = latestSubs.map((s) => (s.id === sub.id ? { ...s, included: checked } : s));
-          void updatePlanPatch(plan.id, { subIssues: next });
+          void queuePlanPatch(plan.id, (latest) => ({
+            subIssues: (latest.subIssues ?? []).map((s) =>
+              s.id === sub.id ? { ...s, included: checked } : s,
+            ),
+          }));
         },
       });
       const body = el("div", "plan-subissue-body");
@@ -777,9 +821,11 @@ export function planView({
         const trimmed = titleInput.value.trim();
         ui.subTitleDrafts.delete(draftKey);
         if (!trimmed || trimmed === sub.title) return;
-        const latestSubs = ui.plans.find((p) => p.id === plan.id)?.subIssues ?? subs;
-        const next = latestSubs.map((s) => (s.id === sub.id ? { ...s, title: trimmed } : s));
-        void updatePlanPatch(plan.id, { subIssues: next });
+        void queuePlanPatch(plan.id, (latest) => ({
+          subIssues: (latest.subIssues ?? []).map((s) =>
+            s.id === sub.id ? { ...s, title: trimmed } : s,
+          ),
+        }));
       });
       titleLine.append(titleInput);
 
@@ -796,9 +842,9 @@ export function planView({
         delBtn.textContent = "×";
         delBtn.addEventListener("click", () => {
           ui.subTitleDrafts.delete(draftKey);
-          const latestSubs = ui.plans.find((p) => p.id === plan.id)?.subIssues ?? subs;
-          const next = latestSubs.filter((s) => s.id !== sub.id);
-          void updatePlanPatch(plan.id, { subIssues: next });
+          void queuePlanPatch(plan.id, (latest) => ({
+            subIssues: (latest.subIssues ?? []).filter((s) => s.id !== sub.id),
+          }));
         });
         titleLine.append(delBtn);
       }
@@ -847,8 +893,9 @@ export function planView({
     }
     section.append(head);
 
+    const mdOpts = mdOptsFor(plan);
     if (judge.critique) {
-      section.append(markdownView(judge.critique, "hub-prose md-small"));
+      section.append(markdownView(judge.critique, "hub-prose md-small", mdOpts));
     }
 
     if (judge.proposals?.length) {
@@ -862,13 +909,25 @@ export function planView({
           onChange: (checked) => {
             if (checked) selected.add(prop.id);
             else selected.delete(prop.id);
-            void updatePlanPatch(plan.id, { acceptedProposals: [...selected] });
+            void queuePlanPatch(plan.id, (latest) => {
+              const next = new Set(latest.acceptedProposals ?? []);
+              if (checked) next.add(prop.id);
+              else next.delete(prop.id);
+              return { acceptedProposals: [...next] };
+            }).then((updated) => {
+              if (!updated) {
+                ui.selectedProposals.delete(plan.id);
+                render();
+              } else {
+                ui.selectedProposals.set(plan.id, new Set(updated.acceptedProposals ?? []));
+              }
+            });
           },
         });
         const text = el("div", "proposal-text");
         text.append(
           el("div", "proposal-title", `${prop.id} · ${prop.title} (${prop.priority})`),
-          markdownView(prop.detail, "md-small md-soft"),
+          markdownView(prop.detail, "md-small md-soft", mdOpts),
         );
         row.append(cb, text);
         list.append(row);
@@ -961,7 +1020,7 @@ export function planView({
     inner.append(docHead);
 
     if (plan.lastError) {
-      const errBanner = el("div", "hub-banner tone-removed plan-error-banner");
+      const errBanner = el("div", "hub-banner tone-error plan-error-banner");
       errBanner.append(el("span", "", plan.lastError));
       const lastUserTurn = [...(plan.turns ?? [])].reverse().find((t) => t.role === "user");
       if (lastUserTurn?.prompt && !plan.activeRunId) {
@@ -1030,7 +1089,7 @@ export function planView({
     } else {
       const docCard = el("section", "plan-card plan-preview-card");
       if (plan.document) {
-        docCard.append(markdownView(planDocumentToMarkdown(plan), "hub-prose"));
+        docCard.append(markdownView(planDocumentToMarkdown(plan), "hub-prose", mdOptsFor(plan)));
       } else {
         const empty = el("div", "plan-doc-empty");
         empty.append(
@@ -1150,9 +1209,11 @@ export function planView({
         );
         bubble.append(turnHead);
         if (turn.role === "user") {
-          bubble.append(markdownView(turn.prompt, "md-small"));
+          bubble.append(markdownView(turn.prompt, "md-small", mdOptsFor(plan)));
         } else {
-          if (turn.reply) bubble.append(markdownView(turn.reply, "hub-prose md-small"));
+          if (turn.reply) {
+            bubble.append(markdownView(turn.reply, "hub-prose md-small", mdOptsFor(plan)));
+          }
           if (turn.error) bubble.append(el("div", "plan-turn-error", turn.error));
         }
         turnsBody.append(bubble);
@@ -1176,9 +1237,9 @@ export function planView({
       stopBtn.addEventListener("click", () => void stopRun(plan));
       liveHead.append(statusWrap, stopBtn);
       liveCard.append(liveHead);
-      const replyEl = el("div", "hub-prose md-small");
+      const replyEl = el("div", "run-message hub-prose md-small");
       if (plan.live?.reply) {
-        fillMarkdown(replyEl, plan.live.reply);
+        fillMarkdown(replyEl, plan.live.reply, mdOptsFor(plan));
       } else {
         replyEl.hidden = true;
       }
@@ -1374,7 +1435,9 @@ export function planView({
     // Structural digest excludes streaming `plan.live.reply`/`activity` so 1.2s polls update
     // live prose in-place without tearing down dictation, scroll positions, or open menus.
     const { live: _live, ...structuralPlan } = plan;
-    const chosenAgent = plan.agent ?? null;
+    const settingsView = getSettingsView?.();
+    const enabledAgents = settingsView?.settings?.enabledAgents ?? [];
+    const defaultAgent = settingsView?.settings?.defaultAgent ?? enabledAgents[0] ?? "";
     const mainDigest = JSON.stringify([
       structuralPlan,
       ui.editorMode,
@@ -1385,14 +1448,16 @@ export function planView({
       ui.launching.has(plan.id),
       ui.startingTurn.has(plan.id),
       [...(ui.selectedProposals.get(plan.id) ?? [])],
-      chosenAgent ? (models.models[chosenAgent]?.length ?? 0) : 0,
+      ui.modelsSeq,
+      enabledAgents,
+      defaultAgent,
     ]);
     if (mainDigest === ui.mainDigest && ui.liveRefs?.planId === plan.id) {
       ui.liveRefs.activityEl.textContent = `${ui.liveRefs.roleLabel} · ${plan.live?.activity || "Working read-only…"}`;
       const nextReply = plan.live?.reply ?? "";
       if (nextReply) {
         ui.liveRefs.replyEl.hidden = false;
-        fillMarkdown(ui.liveRefs.replyEl, nextReply);
+        fillMarkdown(ui.liveRefs.replyEl, nextReply, mdOptsFor(plan));
       } else {
         ui.liveRefs.replyEl.hidden = true;
       }
@@ -1423,8 +1488,9 @@ export function planView({
     renderMain();
   }
 
-  function openCreateDialog({ repoPath = null, title = "", goal = "", labels = [] } = {}) {
+  async function openCreateDialog({ repoPath = null, title = "", goal = "", labels = [] } = {}) {
     if (!createDialogEl) return;
+    await ensureMonitoredRepos?.();
     const repos = (getMonitoredRepos?.() ?? []).filter((r) => r.exists !== false);
     if (!repos.length) {
       onError?.("Add at least one monitored repository in Hub Issues before starting a plan.");
@@ -1599,8 +1665,14 @@ export function planView({
     if (ui.openingIssues.has(issueKey)) return;
     ui.openingIssues.add(issueKey);
     try {
+      for (let attempt = 0; attempt < 2 && !ui.loaded; attempt += 1) {
+        await load({ background: false });
+      }
       if (!ui.loaded) {
-        await load({ background: true });
+        onError?.(
+          "Could not load existing planning sessions. Try again before creating a new plan.",
+        );
+        return;
       }
       const existing = ui.plans.find(
         (p) => p.repoPath === item.repoPath && p.sourceIssue?.number === item.number,
@@ -1683,6 +1755,63 @@ export function planView({
     },
     loadBackground() {
       if (!ui.loaded) void load({ background: true });
+    },
+    invalidateModels() {
+      models.reset();
+      ui.modelsSeq += 1;
+      if (ui.shown) {
+        const settingsView = getSettingsView?.();
+        if (settingsView?.settings) models.request(settingsView.settings);
+        render();
+      }
+    },
+    hasDraft() {
+      for (const [planId, draft] of ui.editDrafts) {
+        const plan = ui.plans.find((p) => p.id === planId);
+        if (isEditDraftDirty(plan, draft)) return true;
+      }
+      for (const [planId, text] of ui.promptDrafts) {
+        if (String(text ?? "").trim() && ui.plans.some((p) => p.id === planId)) return true;
+      }
+      for (const [key, text] of ui.subTitleDrafts) {
+        const [planId, subId] = key.split(":");
+        const sub = ui.plans.find((p) => p.id === planId)?.subIssues?.find((s) => s.id === subId);
+        if (sub && String(text ?? "").trim() !== sub.title) return true;
+      }
+      return false;
+    },
+    revealDraft() {
+      for (const [planId, draft] of ui.editDrafts) {
+        const plan = ui.plans.find((p) => p.id === planId);
+        if (isEditDraftDirty(plan, draft)) {
+          ui.selectedId = planId;
+          ui.editorMode = "edit";
+          render();
+          viewEl.querySelector(".plan-edit-card input, .plan-edit-card textarea")?.focus();
+          return;
+        }
+      }
+      for (const [planId, text] of ui.promptDrafts) {
+        if (String(text ?? "").trim() && ui.plans.some((p) => p.id === planId)) {
+          ui.selectedId = planId;
+          setThreadOpen(true);
+          render();
+          viewEl.querySelector(".plan-composer textarea")?.focus();
+          return;
+        }
+      }
+      for (const [key, text] of ui.subTitleDrafts) {
+        const [planId, subId] = key.split(":");
+        const sub = ui.plans.find((p) => p.id === planId)?.subIssues?.find((s) => s.id === subId);
+        if (sub && String(text ?? "").trim() !== sub.title) {
+          ui.selectedId = planId;
+          render();
+          viewEl
+            .querySelector(`[data-focus-key="${CSS.escape(`plan-sub-title:${planId}:${subId}`)}"]`)
+            ?.focus();
+          return;
+        }
+      }
     },
   };
 }

@@ -6,6 +6,7 @@ use super::*;
 const ROUTES: &[(&str, &[Method], &str)] = &[
     ("/api/repo", &[Method::GET], "GET"),
     ("/api/recent", &[Method::GET], "GET"),
+    ("/api/welcome/quote", &[Method::GET], "GET"),
     ("/api/open", &[Method::POST], "POST {\"path\": ...}"),
     ("/api/init", &[Method::POST], "POST {\"path\": ...}"),
     (
@@ -318,6 +319,7 @@ fn a_path_that_is_no_route_is_not_found_whatever_the_method() {
         "/api/autopilot/nothing",
         "/api/lane/nothing",
         "/api/pr/nothing",
+        "/api/plans/nothing",
         "/api/definitions/nothing",
         "/api/agents/nothing",
     ] {

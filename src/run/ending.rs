@@ -283,9 +283,15 @@ impl Runner {
         let Some(home) = self.home.as_deref() else {
             return;
         };
-        if self
-            .pipeline(&thread.id)
-            .is_some_and(|p| p.status.is_active())
+        // Any pipeline stored in `pipelines.json` (including `Stopped` ones paused by
+        // `stop_all_pipelines` during close) keeps its thread so Retry works after reopen.
+        if self.pipeline(&thread.id).is_some() {
+            return;
+        }
+        if !thread::find(&self.repo, &thread.id)
+            .ok()
+            .flatten()
+            .is_some_and(|stored| matches!(stored.state, State::Open | State::Evicted))
         {
             return;
         }
@@ -621,6 +627,9 @@ impl Runner {
     ///
     /// As [`held_threads`], [`thread::all`], [`thread::remove`], or log removal errors.
     pub(crate) fn clear_done_work(&self) -> Result<WorkCleanupReport> {
+        // Refresh pipelines from disk before snapshotting threads so a pipeline finished in
+        // another window is always paired with its thread record for unapplied/unpushed checks.
+        self.refresh_pipelines();
         let dir = self.repo.runs_dir();
         let (busy_threads, live_runs) = self.busy_and_live_snapshot();
         let held_elsewhere: HashSet<String> = held_threads(&dir)?.into_iter().collect();
@@ -645,7 +654,9 @@ impl Runner {
             if run_ids.iter().any(|r| live_runs.contains(r)) {
                 continue;
             }
-            if thread_map.contains_key(&pid) {
+            let has_thread =
+                thread_map.contains_key(&pid) || thread::find(&self.repo, &pid)?.is_some();
+            if has_thread {
                 let Some((lock_guard, fresh)) = self.lock_and_check_thread(&dir, &pid, false)
                 else {
                     continue;

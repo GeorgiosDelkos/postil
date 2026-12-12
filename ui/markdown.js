@@ -120,6 +120,7 @@ function blocksOf(inputLines, depth) {
     return rest ? [{ type: "paragraph", inline: inline(rest) }] : [];
   }
   const lines = [...inputLines];
+  const unclosedHtml = new Set();
   const blocks = [];
   let paragraph = [];
   const flush = () => {
@@ -170,7 +171,7 @@ function blocksOf(inputLines, depth) {
       }
     }
     if (HTML_HEADING_OPEN.test(line)) {
-      const parsed = htmlHeadingBlock(lines, index);
+      const parsed = htmlHeadingBlock(lines, index, unclosedHtml);
       if (parsed) {
         flush();
         blocks.push(parsed.block);
@@ -182,7 +183,7 @@ function blocksOf(inputLines, depth) {
       }
     }
     if (HTML_PRE_OPEN.test(line)) {
-      const parsed = htmlPreBlock(lines, index);
+      const parsed = htmlPreBlock(lines, index, unclosedHtml);
       if (parsed) {
         flush();
         blocks.push(parsed.block);
@@ -201,6 +202,7 @@ function blocksOf(inputLines, depth) {
         htmlBlockOpen[1].toLowerCase(),
         parseHtmlAttrs(htmlBlockOpen[2] ?? ""),
         depth,
+        unclosedHtml,
       );
       if (parsed) {
         flush();
@@ -445,12 +447,14 @@ function parseHtmlAttrs(raw) {
 // Collects the raw content between an opening `<tag ...>` on `lines[startIndex]` and its
 // balanced `</tag>`, ignoring tags inside fenced code blocks. Returns `{ inner, endIndex }` or
 // null when unclosed.
-function collectHtmlTag(lines, startIndex, tag) {
+function collectHtmlTag(lines, startIndex, tag, unclosedHtml = null) {
+  const key = tag.toLowerCase();
+  if (unclosedHtml?.has(key)) return null;
   const openRe = new RegExp(`<${tag}(?:\\s+[^>]*)?>`, "gi");
   const closeRe = new RegExp(`</${tag}\\s*>`, "gi");
   const firstLine = lines[startIndex];
   const firstOpen = new RegExp(`^\\s*<${tag}(?:\\s+[^>]*)?>`, "i").exec(firstLine);
-  if (!firstOpen) return null;
+  if (!firstOpen || firstOpen[0].endsWith("/>")) return null;
   let depth = 1;
   let fence = null;
   const parts = [];
@@ -475,8 +479,11 @@ function collectHtmlTag(lines, startIndex, tag) {
     openRe.lastIndex = 0;
     closeRe.lastIndex = 0;
     let m;
-    while ((m = openRe.exec(text)) !== null)
-      tokens.push({ idx: m.index, end: m.index + m[0].length, open: true });
+    while ((m = openRe.exec(text)) !== null) {
+      if (!m[0].endsWith("/>")) {
+        tokens.push({ idx: m.index, end: m.index + m[0].length, open: true });
+      }
+    }
     while ((m = closeRe.exec(text)) !== null)
       tokens.push({ idx: m.index, end: m.index + m[0].length, open: false });
     tokens.sort((a, b) => a.idx - b.idx);
@@ -493,14 +500,15 @@ function collectHtmlTag(lines, startIndex, tag) {
     }
     parts.push(text);
   }
+  unclosedHtml?.add(key);
   return null;
 }
 
-function htmlHeadingBlock(lines, startIndex) {
+function htmlHeadingBlock(lines, startIndex, unclosedHtml) {
   const m = lines[startIndex].match(HTML_HEADING_OPEN);
   if (!m) return null;
   const level = Number(m[1]);
-  const collected = collectHtmlTag(lines, startIndex, `h${level}`);
+  const collected = collectHtmlTag(lines, startIndex, `h${level}`, unclosedHtml);
   if (!collected) return null;
   return {
     endIndex: collected.endIndex,
@@ -509,8 +517,8 @@ function htmlHeadingBlock(lines, startIndex) {
   };
 }
 
-function htmlPreBlock(lines, startIndex) {
-  const collected = collectHtmlTag(lines, startIndex, "pre");
+function htmlPreBlock(lines, startIndex, unclosedHtml) {
+  const collected = collectHtmlTag(lines, startIndex, "pre", unclosedHtml);
   if (!collected) return null;
   let raw = collected.inner;
   let lang = "";
@@ -615,8 +623,8 @@ function htmlTableBlock(inner) {
   return { type: "table", align, header, rows: bodyRows };
 }
 
-function htmlContainerBlock(lines, startIndex, tag, attrs, depth) {
-  const collected = collectHtmlTag(lines, startIndex, tag);
+function htmlContainerBlock(lines, startIndex, tag, attrs, depth, unclosedHtml) {
+  const collected = collectHtmlTag(lines, startIndex, tag, unclosedHtml);
   if (!collected) return null;
   if (tag === "blockquote") {
     return {
@@ -705,9 +713,9 @@ function detailsBlock(lines, startIndex, open, depth) {
 // Where a reply still streaming has settled: the end of the last blank line outside fenced
 // code, `<details>` and comments whose next line starts a block of its own. What is before it
 const STREAM_HTML_OPEN =
-  /<(details|pre|blockquote|ul|ol|table|div|section|article|header|footer|aside|main|nav|p|h[1-6])(?:\s+[^>]*)?>/gi;
+  /<(details|pre|blockquote|ul|ol|table|div|section|article|header|footer|aside|main|nav|center|figure|figcaption|p|h[1-6])(?:\s+[^>]*)?>/gi;
 const STREAM_HTML_CLOSE =
-  /<\/(details|pre|blockquote|ul|ol|table|div|section|article|header|footer|aside|main|nav|p|h[1-6])\s*>/gi;
+  /<\/(details|pre|blockquote|ul|ol|table|div|section|article|header|footer|aside|main|nav|center|figure|figcaption|p|h[1-6])\s*>/gi;
 
 // An index into `text` where a block has ended and the next is independent of it: every block
 // before it reads the same whatever comes after, so `fillMarkdown` parses an append-only reply

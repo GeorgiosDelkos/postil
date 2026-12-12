@@ -2206,6 +2206,9 @@ export function hubView({
     monitoredRepos() {
       return ui.data?.repos ?? [];
     },
+    async ensureLoaded() {
+      if (!ui.data) await load({ background: true });
+    },
     selectIssue(repoPath, number) {
       if (!ui.data) {
         ui.pendingSelectIssue = { repoPath, number };
@@ -2223,6 +2226,9 @@ export function hubView({
         if (ui.dom?.searchInput) ui.dom.searchInput.value = "";
         ui.collapsedRepos.delete(repoPath);
         selectItem(found);
+      } else {
+        // Hub data may be stale (e.g. a newly published issue): remember target for next reload.
+        ui.pendingSelectIssue = { repoPath, number };
       }
     },
     // The Hub changed on the server: shown, it is read again, which brings the badge's count

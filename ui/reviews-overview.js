@@ -215,8 +215,8 @@ export function filterReviews({
   };
 }
 
-// What the Reviews note detail was drawn from, as one string: it is drawn again only when this
-// changes. `shown` is what the detail shows of the note's run (reviews-view.js, `runShown`), not
+// What the Work notes panel was drawn from, as one string: it is drawn again only when this
+// changes. `shown` is what the detail shows of the note's run (notes-panel.js, `runShown`), not
 // how many entries the run has: an agent streams many a second, and a detail built again on each
 // would drop a click whose press and release land on two nodes, and disarm the two-click Delete
 // before its second click. Nothing of the run is counted while the note is edited.

@@ -498,12 +498,17 @@ impl PlanManager {
         Ok(updated)
     }
 
-    /// Deletes a planning session unless a turn is currently running on it.
+    /// Deletes a planning session unless a turn is currently running or a publish is in flight.
     ///
     /// # Errors
     ///
-    /// [`Error::BadRequest`] when the session is missing or currently running.
+    /// [`Error::BadRequest`] when the session is missing, currently running, or publishing.
     pub(crate) fn delete(&self, id: &str) -> Result<()> {
+        if lock(&self.publishing).contains(id) {
+            return Err(Error::BadRequest(format!(
+                "planning session {id} is currently publishing to GitHub"
+            )));
+        }
         let mut state = lock(&self.state);
         let Some(pos) = state.plans.iter().position(|p| p.id == id) else {
             return Err(Error::BadRequest(format!("no planning session {id}")));
@@ -672,10 +677,42 @@ impl PlanManager {
         Some(out)
     }
 
-    /// Clears a running flag when a run is stopped or fails to launch.
-    pub(crate) fn clear_active_run(&self, id: &str, error: Option<String>) -> Option<PlanSession> {
+    /// Atomically reads and clears the active run marker for `id` so a concurrent Stop cannot
+    /// race with `bind_active_run_id` and leave an orphan agent running.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] when `id` does not exist.
+    pub(crate) fn take_active_run(&self, id: &str) -> Result<(PlanSession, Option<String>)> {
+        let mut state = lock(&self.state);
+        let plan = state
+            .plans
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| Error::BadRequest(format!("no planning session {id}")))?;
+        let prev = plan.active_run_id.take();
+        plan.active_role = None;
+        plan.last_error = None;
+        plan.status = settled_status(plan);
+        plan.updated_at = now_secs();
+        let out = plan.clone();
+        self.save_locked(&state);
+        Ok((out, prev))
+    }
+
+    /// Clears the active run marker only if it still matches `expected` (e.g., the launch token
+    /// of a failed start), so a slow failure never clobbers a newer turn's active run.
+    pub(crate) fn clear_active_run_if(
+        &self,
+        id: &str,
+        expected: &str,
+        error: Option<String>,
+    ) -> Option<PlanSession> {
         let mut state = lock(&self.state);
         let plan = state.plans.iter_mut().find(|p| p.id == id)?;
+        if plan.active_run_id.as_deref() != Some(expected) {
+            return Some(plan.clone());
+        }
         plan.active_run_id = None;
         plan.active_role = None;
         plan.last_error = error;
@@ -973,6 +1010,34 @@ fn strip_span(reply: &str, span: std::ops::Range<usize>) -> String {
     }
 }
 
+/// Wrapper around [`RawPlanBundle`] whose [`Deserialize`] rejects empty/unrelated JSON objects
+/// (`Category::Data`), so [`crate::review::last_json_block_and_span`] skips example snippets and
+/// keeps scanning backwards for a real structured plan fence.
+struct ValidPlanBundle(RawPlanBundle);
+
+impl<'de> Deserialize<'de> for ValidPlanBundle {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let bundle = RawPlanBundle::deserialize(deserializer)?;
+        let has_summary = bundle
+            .summary
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        let has_subs = bundle
+            .sub_issues
+            .as_ref()
+            .is_some_and(|subs| subs.iter().any(|s| !s.title.trim().is_empty()));
+        if !has_summary && !has_subs {
+            return Err(serde::de::Error::custom(
+                "JSON object has neither summary nor subIssues",
+            ));
+        }
+        Ok(Self(bundle))
+    }
+}
+
 /// Parses an interactive Planner reply: extracts any structured [`PlanDocument`] and optional
 /// `subIssues` from the final JSON fence, while preserving the conversational explanation.
 pub(crate) fn parse_plan_turn_reply(reply: &str) -> ParsedPlanReply {
@@ -982,7 +1047,9 @@ pub(crate) fn parse_plan_turn_reply(reply: &str) -> ParsedPlanReply {
         sub_issues: None,
     };
 
-    if let Ok((bundle, span)) = crate::review::last_json_block_and_span::<RawPlanBundle>(reply) {
+    if let Ok((ValidPlanBundle(bundle), span)) =
+        crate::review::last_json_block_and_span::<ValidPlanBundle>(reply)
+    {
         out.prose = strip_span(reply, span);
         if let Some(summary) = bundle
             .summary
@@ -1541,7 +1608,7 @@ mod tests {
             .is_none()
         );
         assert_eq!(mgr.get(&plan.id).unwrap().status, PlanStatus::Running);
-        mgr.clear_active_run(&plan.id, None);
+        drop(mgr.take_active_run(&plan.id).unwrap());
 
         let updated = mgr
             .update(UpdatePlanPatch {
@@ -1616,5 +1683,66 @@ mod tests {
         assert!(cleared.model.is_none());
         assert!(!cleared.is_ready_to_publish());
         assert_eq!(cleared.status, PlanStatus::Drafting);
+    }
+
+    #[test]
+    fn unrelated_trailing_json_does_not_shadow_plan_or_get_stripped() {
+        let only_example = "Here is an example API response:\n\n```json\n{\"ok\": true}\n```";
+        let parsed = parse_plan_turn_reply(only_example);
+        assert!(parsed.document.is_none());
+        assert!(parsed.sub_issues.is_none());
+        assert!(
+            parsed.prose.contains("\"ok\": true"),
+            "unrelated example JSON must stay in prose"
+        );
+
+        let plan_then_example = "Plan updated.\n\n```json\n{\"summary\":\"Add auth\",\"approach\":\"JWT\"}\n```\n\nExample token:\n\n```json\n{\"sub\":\"123\"}\n```";
+        let parsed2 = parse_plan_turn_reply(plan_then_example);
+        assert_eq!(
+            parsed2.document.as_ref().map(|d| d.summary.as_str()),
+            Some("Add auth")
+        );
+        assert!(parsed2.prose.contains("\"sub\":\"123\""));
+    }
+
+    #[test]
+    fn delete_blocked_during_publish_and_active_run_transitions_are_guarded() {
+        let mgr = PlanManager::new(None);
+        let plan = mgr
+            .create(CreatePlanInput {
+                repo_path: "/tmp/demo".to_owned(),
+                repo_name: "demo".to_owned(),
+                title: "Guarded".to_owned(),
+                goal: String::new(),
+                labels: vec![],
+                source_issue: None,
+                agent: None,
+                model: None,
+            })
+            .unwrap();
+        let guard = mgr.reserve_publish(&plan.id).unwrap();
+        assert!(mgr.delete(&plan.id).is_err());
+        drop(guard);
+
+        let token = mgr.next_launch_token();
+        mgr.begin_run(BeginPlanRun {
+            id: &plan.id,
+            role: PlanTurnRole::Planner,
+            run_id: token.clone(),
+            prompt: "draft",
+            agent: None,
+            model: None,
+        })
+        .unwrap();
+        // Wrong expected token must not clobber active run.
+        let kept = mgr
+            .clear_active_run_if(&plan.id, "pending:wrong", Some("err".to_owned()))
+            .unwrap();
+        assert_eq!(kept.active_run_id.as_deref(), Some(token.as_str()));
+
+        // Atomic take_active_run returns and clears the active run id.
+        let (stopped, prev) = mgr.take_active_run(&plan.id).unwrap();
+        assert_eq!(prev.as_deref(), Some(token.as_str()));
+        assert!(stopped.active_run_id.is_none());
     }
 }

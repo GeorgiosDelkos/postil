@@ -1151,7 +1151,9 @@ fn try_auto_update_grok(
         }
         *last = Some(Instant::now());
     }
-    let _file_lock = crate::files::lock(&cwd.join("grok-update.lock")).ok();
+    let Ok(_file_lock) = crate::files::lock(&cwd.join("grok-update.lock")) else {
+        return false;
+    };
     let output = run_timed(
         Command::new(program)
             .arg("update")

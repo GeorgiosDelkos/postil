@@ -1021,21 +1021,20 @@ impl Runner {
 
     /// Invokes any registered Planning Mode completion callback once a planning run stops being
     /// live. Safe to call multiple times: the callback map entry is removed on first invocation.
-    pub(super) fn finish_plan_run(&self, run: &Run, ended_well: bool) {
-        let (id, reply, err) = {
+    /// Success is derived directly from [`RunState`] so concurrent callers (`start`, `cancel`,
+    /// `close`, `on_event`) can never turn a clean turn completion into a false failure.
+    pub(super) fn finish_plan_run(&self, run: &Run) {
+        let (id, ok, reply, err) = {
             let state = run.state();
             if state.header.plan.is_none() || state.live() {
                 return;
             }
-            (
-                state.header.id.clone(),
-                state.reply(),
-                state.failure_reason(),
-            )
+            let err = state.failure_reason();
+            let ok = state.status() == log::Status::Ended && err.is_none();
+            (state.header.id.clone(), ok, state.reply(), err)
         };
         let cb = lock(&self.plan_callbacks).remove(&id);
         if let Some(cb) = cb {
-            let ok = ended_well && err.is_none();
             cb(id, ok, reply, if ok { None } else { err });
         }
     }
@@ -2053,7 +2052,7 @@ impl Runner {
         drop(replaced);
         drop(evicted);
         if start_failed {
-            self.finish_plan_run(&run, false);
+            self.finish_plan_run(&run);
         }
         (self.notify)();
         Ok(())
@@ -2275,7 +2274,7 @@ impl Runner {
         }
         self.forget_deleted_ask(&run, &thread);
         self.end_analysis_thread(&run, &thread);
-        self.finish_plan_run(&run, false);
+        self.finish_plan_run(&run);
         (self.notify)();
         result
     }
@@ -2758,10 +2757,25 @@ impl Runner {
                     error: "stopped: Postil closed the project while it ran".to_owned(),
                 });
             }
-            self.end_analysis_thread(&run, &thread);
-            self.finish_plan_run(&run, false);
-            if aborted && run.state().header.id == thread.id {
-                self.cleanup_aborted_empty_thread(&thread);
+            self.finish_aborted_run(&run, &thread, aborted);
+        }
+    }
+
+    /// Completes cleanup for a run that ended on close or failed startup: finishes any
+    /// analysis/planning callbacks and removes an empty aborted worktree for standalone threads.
+    fn finish_aborted_run(&self, run: &Run, thread: &Thread, clean_empty: bool) {
+        self.end_analysis_thread(run, thread);
+        self.finish_plan_run(run);
+        if clean_empty {
+            let cleanable = {
+                let state = run.state();
+                !state.live()
+                    && state.header.id == thread.id
+                    && state.header.analysis.is_none()
+                    && state.header.plan.is_none()
+            };
+            if cleanable {
+                self.cleanup_aborted_empty_thread(thread);
             }
         }
     }
@@ -2893,11 +2907,8 @@ impl Runner {
             // be made, a Stop came while it was, its agent did not start) ends a deleted ask's
             // thread as an agent's last event does; one that goes on returns at once.
             cleaner.forget_deleted_ask(&run, &thread);
-            cleaner.end_analysis_thread(&run, &thread);
-            cleaner.finish_plan_run(&run, false);
-            if !run.state().live() && cleaner.slots().closed && run.state().header.id == thread.id {
-                cleaner.cleanup_aborted_empty_thread(&thread);
-            }
+            let closed = cleaner.slots().closed;
+            cleaner.finish_aborted_run(&run, &thread, closed);
         };
         std::thread::Builder::new()
             .name("agent-start".to_owned())
@@ -3583,7 +3594,7 @@ fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: Event) {
     drop(released);
     if ends_turn && let (Some(run), Some(thread)) = (&run, &thread) {
         runner.end_analysis_thread(run, thread);
-        runner.finish_plan_run(run, ended_well && !edited);
+        runner.finish_plan_run(run);
     }
     (runner.notify)();
     if let Some(ended) = next {

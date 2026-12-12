@@ -902,9 +902,10 @@ export function buildWorkTree({
 
   const allRoots = [...pipelineNodes, ...threadNodes];
 
-  // Filter counts computed over unfiltered roots (avoiding double-counting running pipelines
-  // whose active stage run is already in `liveRuns`).
-  const liveRunIds = new Set(liveRuns.map((r) => r.id));
+  // Filter counts computed over unfiltered roots (excluding background plan/analysis/remember
+  // runs and avoiding double-counting running pipelines whose active run is in `workLiveRuns`).
+  const workLiveRuns = liveRuns.filter((r) => !r.plan && !r.analysis && !r.remember);
+  const liveRunIds = new Set(workLiveRuns.map((r) => r.id));
   const extraRunningPipelines = pipelines.filter(
     (p) =>
       p.status === "running" &&
@@ -913,7 +914,7 @@ export function buildWorkTree({
   ).length;
   const counts = {
     all: allRoots.length,
-    live: liveRuns.length + extraRunningPipelines,
+    live: workLiveRuns.length + extraRunningPipelines,
     attention: allRoots.filter((n) => n.meta.needsYou).length,
     pipelines: pipelineNodes.length,
     reviews: allRoots.filter((n) => n.meta.hasReview).length,
@@ -1065,12 +1066,16 @@ export function stepTreeKey(visible, currentKey, key) {
   if (!visible.length) return null;
   const idx = visible.findIndex((entry) => entry.node.key === currentKey);
   if (key === "ArrowDown") {
-    const next = idx < 0 ? 0 : Math.min(visible.length - 1, idx + 1);
-    return { selectKey: visible[next].node.key };
+    for (let i = idx < 0 ? 0 : idx + 1; i < visible.length; i += 1) {
+      if (!visible[i].node.disabled) return { selectKey: visible[i].node.key };
+    }
+    return null;
   }
   if (key === "ArrowUp") {
-    const prev = idx < 0 ? 0 : Math.max(0, idx - 1);
-    return { selectKey: visible[prev].node.key };
+    for (let i = idx < 0 ? visible.length - 1 : idx - 1; i >= 0; i -= 1) {
+      if (!visible[i].node.disabled) return { selectKey: visible[i].node.key };
+    }
+    return null;
   }
   if (idx < 0) return null;
   const current = visible[idx];
@@ -1078,8 +1083,10 @@ export function stepTreeKey(visible, currentKey, key) {
     if (current.hasChildren && !current.expanded) {
       return { toggleKey: current.node.key, expand: true };
     }
-    if (current.hasChildren && current.expanded && idx + 1 < visible.length) {
-      return { selectKey: visible[idx + 1].node.key };
+    if (current.hasChildren && current.expanded) {
+      for (let i = idx + 1; i < visible.length; i += 1) {
+        if (!visible[i].node.disabled) return { selectKey: visible[i].node.key };
+      }
     }
     return null;
   }
@@ -1107,7 +1114,8 @@ export function workSummary(tree) {
 
 // Unified rail badge state for the Work button (`⌘3`).
 export function workBadgeState({ pipelines = [], liveRuns = [], notes = [] }) {
-  const liveRunIds = new Set(liveRuns.map((r) => r.id));
+  const workLiveRuns = liveRuns.filter((r) => !r.plan && !r.analysis && !r.remember);
+  const liveRunIds = new Set(workLiveRuns.map((r) => r.id));
   const extraRunningPipelines = pipelines.filter(
     (p) =>
       p.status === "running" &&
@@ -1120,12 +1128,12 @@ export function workBadgeState({ pipelines = [], liveRuns = [], notes = [] }) {
       p.kind === "pullRequest" && !p.writablePr && p.status === "completed" && !p.prReviewSubmitted,
   ).length;
   let waitingRuns = 0;
-  for (const run of liveRuns) {
+  for (const run of workLiveRuns) {
     if (entryNeedsAttention(run)) waitingRuns += 1;
   }
   const openNotesCount = notes.filter(waitsToSend).length;
   return {
-    liveCount: liveRuns.length + extraRunningPipelines,
+    liveCount: workLiveRuns.length + extraRunningPipelines,
     attentionCount: awaitingGate + pendingPrs + waitingRuns,
     openNotesCount,
   };

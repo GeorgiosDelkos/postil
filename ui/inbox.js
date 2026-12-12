@@ -141,8 +141,13 @@ export function inboxView({
     if (!step) return;
     event.preventDefault();
     if (step.toggleKey) {
-      expandedMap.set(step.toggleKey, step.expand);
-      render();
+      const toggleNode = visible.find((v) => v.node.key === step.toggleKey)?.node;
+      if (toggleNode) {
+        toggleExpand(toggleNode, !step.expand);
+      } else {
+        expandedMap.set(step.toggleKey, step.expand);
+        render();
+      }
       const target = listEl.querySelector(`[data-tree-key="${CSS.escape(step.toggleKey)}"]`);
       target?.focus();
     } else if (step.selectKey) {

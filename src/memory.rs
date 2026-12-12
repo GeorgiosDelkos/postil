@@ -953,7 +953,12 @@ impl Memory {
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
+        let still_checking = inner.setup != Some(Setup::Running)
+            && (inner.state.is_none() || inner.done_job != inner.job);
         drop(inner);
+        if still_checking {
+            return None;
+        }
         // Read again: a program removed while doctor ran is Missing now.
         self.state()
     }

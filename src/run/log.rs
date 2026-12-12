@@ -582,6 +582,9 @@ pub(crate) struct RunView {
     /// For a memory draft that is over, the draft or why there is none ([`draft_of`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     draft: Option<DraftView>,
+    /// Whether the run belongs to a Hub Planning Mode session (`Header::plan.is_some()`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    plan: bool,
 }
 
 /// Lightweight summary of one run for `GET /api/runs`'s `index` array, so the sidebar tree can
@@ -1145,6 +1148,7 @@ impl Run {
             analysis: state.header.analysis.clone(),
             remember: state.header.remember.clone(),
             draft: draft_of(&state),
+            plan: state.header.plan.is_some(),
         }
     }
 
@@ -1735,7 +1739,7 @@ impl RunState {
         })
     }
 
-    fn status(&self) -> Status {
+    pub(super) fn status(&self) -> Status {
         if let Some(end) = self.end {
             return end;
         }

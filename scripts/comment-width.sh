@@ -11,7 +11,7 @@ set -euo pipefail
 if [ "$#" -eq 0 ]; then
   git ls-files -z --cached --others --exclude-standard '*.rs' '*.js' '*.mjs' ':!ui/vendor/**' \
     | while IFS= read -r -d '' f; do
-        [ -f "$f" ] && printf '%s\0' "$f"
+        if [ -f "$f" ]; then printf '%s\0' "$f"; fi
       done \
     | xargs -0 "$0"
   exit

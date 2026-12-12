@@ -294,10 +294,23 @@ describe("tree flattening, breadcrumbs, and keyboard navigation", () => {
 
     const badge = workBadgeState({
       pipelines: [issuePipeline(), prPipeline()],
-      liveRuns: [],
+      liveRuns: [
+        { id: "R90", plan: true, status: "running", entries: [] },
+        { id: "R91", analysis: { kind: "full" }, status: "running", entries: [] },
+      ],
       notes: [{ id: "N1", state: { kind: "open" }, intent: "change" }],
     });
+    assert.equal(badge.liveCount, 0);
     assert.equal(badge.attentionCount, 2);
     assert.equal(badge.openNotesCount, 1);
+
+    // stepTreeKey skips disabled pending stage nodes when stepping vertically.
+    const mixed = [
+      { node: { key: "a", disabled: false }, hasChildren: false, expanded: false },
+      { node: { key: "b", disabled: true }, hasChildren: false, expanded: false },
+      { node: { key: "c", disabled: false }, hasChildren: false, expanded: false },
+    ];
+    assert.deepEqual(stepTreeKey(mixed, "a", "ArrowDown"), { selectKey: "c" });
+    assert.deepEqual(stepTreeKey(mixed, "c", "ArrowUp"), { selectKey: "a" });
   });
 });

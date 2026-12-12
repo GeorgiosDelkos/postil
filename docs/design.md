@@ -105,9 +105,10 @@ Rules for this app:
   a 52 px footer and the same close button. Section labels are one style of small capitals and
   badges one shape. The left column is always the rail, flat on the canvas, at one width in every
   view so switching views moves no edge. From the top: a strip for the window buttons, the
-  project and branch (a click switches project), the views (Hub, Code, Map, Work), then
-  the file list in Code, the synced Repositories & Issues tree in Hub (`#hub-sidebar`), or the
-  Work Tree in Work, and at the foot the agent's state, the quota
+  project and branch (a click switches project), the Hub / Reader mode switcher and sub-views
+  (Hub: Issues, Plan, Work; Reader: Files, Map, Notes), then the file list in Code, the synced
+  Repositories & Issues tree in Hub (`#hub-sidebar`), the Plans list in Plan (`#plan-sidebar`),
+  or the Work Tree in Work, and at the foot the agent's state, the quota
   strip, Usage and Settings. The Work Tree lists this project's pipelines and threads as Needs
   you, Working and Done (`ui/work-tree.js`, `ui/inbox.js`), with nested sub-work (Plan & Gate,
   Run / Turns / Audit, Peer Review + reviewer stages, PR Review & Submit) and a compact Open
@@ -137,8 +138,8 @@ Rules for this app:
   column centers at a readable width (at most 1100 px) and a single pill in the corner carries
   the open notes' count and Send, which leaves focus mode for the send step. Built in
   milestone 5. An open map waits for its end: `Cmd-Shift-M` leaves focus mode onto the map.
-- **Fonts are bundled** (Geist, Geist Mono; SIL Open Font License). Bundling skips the system
-  font scan at startup and makes the app look the same on every machine.
+- **Font is bundled** (Geist; SIL Open Font License), used uniformly across chrome and code so
+  the app skips the system font scan at startup and looks consistent on every machine.
 
 Motion: every animation is short and ends still.
 
@@ -244,7 +245,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/highlight.rs` | tree-sitter highlighting: a file becomes lines of styled tokens. A file over 2 MB, or one that takes over 1.5 s to color (a minified script, whose names the JavaScript grammar resolves in quadratic time), comes back as plain lines. The 1.5 s count the parse: a watchdog sets the highlighter's cancellation flag at the budget, which cuts short the parse and the name resolution between events, and the clock is also read every 256 events. |
 | `src/definitions.rs` | Jump to definition: an index from a name to where it is defined, built from the grammars' tags queries on a thread per open project (`index-definitions`), which parses a pass of eight or more files on up to eight scoped threads. |
 | `ui/index.html`, `ui/app.css`, `ui/app.js` | The page. `app.css` holds the two palettes as CSS variables; `app.js` holds the page's state and wires the views. |
-| `ui/code-view.js`, `ui/file-list.js`, `ui/notes-tray.js`, `ui/context-menu.js`, `ui/welcome.js`, `ui/dividers.js` | One view each: the code pane with its selection, composer, and the map's stripes and chips, the file tree, the tray's notes and the send step, the right-click menu, the welcome screen, the pane dividers. |
+| `ui/code-view.js`, `ui/file-list.js`, `ui/notes-tray.js`, `ui/context-menu.js`, `ui/welcome.js`, `ui/welcome-quotes.js`, `ui/dividers.js` | One view each: the code pane with its selection, composer, and the map's stripes and chips, the file tree, the tray's notes and the send step, the right-click menu, the welcome screen and daily quotes, the pane dividers. |
 | `ui/dom.js`, `ui/dialog-parts.js`, `ui/question-form.js` | Helpers the views share: `el()`, icons, the toast and two-click delete; the parts both dialogs draw; the question form. |
 | `ui/settings.js`, `ui/settings-controls.js`, `ui/settings-dialog.js` | The settings dialog: its rules (tested with `node --test`), shared controls, and drawing. |
 | `ui/wizard.js`, `ui/wizard-dialog.js` | The first-run startup wizard: its rules (tested with `node --test`) and 4-step dialog. |
@@ -263,6 +264,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/run/pull.rs`, `src/github.rs` | A thread's pull request: opening, pushing, readying and merging it, fixing its CI and answering its review comments, through `gh`. |
 | `src/run/pipeline.rs`, `src/lane.rs` | Lane pipelines: the stages of an issue's or a pull request's work, the agents and models each stage gets from the capability tiers, the Plan Gate, and `pipelines.json`. |
 | `src/hub.rs`, `src/hub/events.rs`, `src/autopilot.rs` | The Hub and Autopilot ("The Hub and Autopilot"): monitored repositories, the sync scheduler, events, and the rules that launch pipelines. |
+| `src/plans.rs`, `src/site/plan_routes.rs` | Hub Planning Mode: read-only planning sessions, structured plan/sub-issue parsing, Judge review, GitHub issue publishing, and `/api/plans*` routes. |
 | `src/standards.rs`, `src/skills.rs` | What every prompt that writes or judges code carries: the engineering standards block and the repository's guidance ("The prompt"); the agent's own skills to load, named from the commands the agent lists whose names are
 letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the same name, or from the built-in agent's own profile when it lists none within 150 ms of its session opening. |
 | `src/models.rs` | The models each agent offers, asked of the agent itself. |
@@ -270,6 +272,7 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `src/acp.rs` | The ACP client: starting an agent, opening a session, sending prompts and passing on what it reports, over `wire.rs` and `connection.rs`. |
 | `src/testing.rs` | Test helpers: temporary folders and named pipes. |
 | `ui/hub.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), the left-rail Repositories & Issues tree (`#hub-sidebar`), and the full-width middle inspector with its lane picker. |
+| `ui/plan-helpers.js`, `ui/plan-view.js` | Hub Planning Mode UI: pure Markdown/filtering helpers (tested with `node --test`), the left-rail plans list (`#plan-sidebar`), structured document preview/editor, sub-issue split controls, and collapsible Planner Thread. |
 | `ui/work-tree.js`, `ui/runs-overview.js`, `ui/runs-view.js`, `ui/pr-review-panel.js`, `ui/notes-panel.js`, `ui/plan-gate.js` | The unified Work view: its pure hierarchical Work Tree model (tested with `node --test`), inline stage/turn/peer-review/PR-submit/notes inspectors, and the pipelines store. |
 | `ui/reviews-overview.js` | Pure PR diff comment, staleness pruning, and note-detail digest rules shared by the inline PR Review and Notes panels. |
 | `ui/run-store.js`, `ui/run-tab.js`, `ui/run-dialog.js` | Reading the runs and following the live ones; the tray's Run tab; a run's dialog. |

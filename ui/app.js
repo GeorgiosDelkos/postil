@@ -698,6 +698,8 @@ const plan = planView({
     }
     return [];
   },
+  ensureMonitoredRepos: () => hub.ensureLoaded(),
+  getCurrentRepoRoot: () => (state.projectOpen ? (state.repo?.root ?? null) : null),
   onActiveChange: (active) => {
     planActiveRun = Boolean(active);
     if (planBadgeDotEl) {
@@ -1080,7 +1082,11 @@ async function openWorkspaceFromHub({ openMap = false, targetView = null } = {})
     }
     return;
   }
-  const repoPath = hub.preferredRepoPath();
+  let repoPath = hub.preferredRepoPath();
+  if (!repoPath) {
+    await hub.ensureLoaded();
+    repoPath = hub.preferredRepoPath();
+  }
   if (repoPath) {
     if (guardDraft("opening another project")) return;
     welcome.dropQuestion();
@@ -1835,6 +1841,16 @@ function guardDraft(action, { views = true } = {}) {
   if ([noteDetail, pathNote, runs, remember].some((dialog) => dialog.holdDraft(action))) {
     return true;
   }
+  if (views && plan.hasDraft()) {
+    closeDialogs();
+    hideHub({ persist: false });
+    hideRuns({ persist: false });
+    welcome.hide({ keepQuestion: true });
+    showPlan();
+    plan.revealDraft();
+    showToast(`Save or clear your draft in Plan before ${action}.`);
+    return true;
+  }
   if (views && runsMain.hasDraft()) {
     closeDialogs();
     hideHub();
@@ -2400,6 +2416,7 @@ function applySettings(settings) {
   if (effects.workflow) {
     tray.renderSendBar();
     hub.invalidateStages();
+    plan.invalidateModels();
   }
   // Another Analyzer may start the forced update a missing one held back.
   if (effects.analyzer && state.projectOpen) {

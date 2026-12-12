@@ -102,9 +102,9 @@ export function fillMarkdown(view, text, { files = true } = {}) {
 
 // An element holding `text` as Markdown: what an agent wrote that a view shows whole (a
 // reply, a finding, a question). `className` is added to `run-message`, which styles it.
-export function markdownView(text, className = "") {
+export function markdownView(text, className = "", options = undefined) {
   const view = el("div", className ? `run-message ${className}` : "run-message");
-  fillMarkdown(view, text);
+  fillMarkdown(view, text, options);
   return view;
 }
 

@@ -691,4 +691,11 @@ test("inline caps deep HTML recursion, avoids nested links, and boundary respect
   const manyHeadings = markdownBlocks("<h3>x</h3>".repeat(15));
   assert.equal(manyHeadings.length, 15);
   assert.ok(manyHeadings.every((b) => b.type === "heading" && b.level === 3));
+
+  // Self-closing nested tag does not break outer HTML container balancing, and <figure>
+  // participates in streaming boundaries.
+  const selfClosing = markdownBlocks("<div><div />hello</div>");
+  assert.equal(selfClosing.length, 1);
+  const midFigure = "<figure>\n<p>One</p>\n\n<p>Two</p>\n</figure>\n\nAfter\n";
+  assert.ok(stableMarkdownBoundary(midFigure) >= midFigure.indexOf("</figure>"));
 });

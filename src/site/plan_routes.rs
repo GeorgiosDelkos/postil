@@ -116,6 +116,7 @@ impl Site {
 
     fn hydrate_live(&self, mut plan: PlanSession) -> PlanSession {
         if let (Some(run_id), Some(role)) = (plan.active_run_id.as_deref(), plan.active_role)
+            && !run_id.starts_with("pending:")
             && run_id != "pending"
             && let Some(runner) = self.live_runner_at(Path::new(&plan.repo_path))
             && let Some((reply, activity)) = runner.plan_run_live(run_id)
@@ -297,7 +298,7 @@ impl Site {
             }
             Err(error) => {
                 self.plans
-                    .clear_active_run(&plan.id, Some(error.to_string()));
+                    .clear_active_run_if(&plan.id, &launch_token, Some(error.to_string()));
                 (self.signals.hub)();
                 Err(error)
             }
@@ -394,18 +395,14 @@ impl Site {
 
     fn stop_plan_run(&self, body: &[u8]) -> Result<Vec<u8>> {
         let req: PlanStopRequest = parse_body(body, Error::BadRequest)?;
-        let plan = self
-            .plans
-            .get(&req.id)
-            .ok_or_else(|| Error::BadRequest(format!("no planning session {}", req.id)))?;
-        if let Some(run_id) = plan.active_run_id.as_deref()
+        let (updated, prev_run_id) = self.plans.take_active_run(&req.id)?;
+        if let Some(run_id) = prev_run_id.as_deref()
             && !run_id.starts_with("pending:")
             && run_id != "pending"
-            && let Some(runner) = self.live_runner_at(Path::new(&plan.repo_path))
+            && let Some(runner) = self.live_runner_at(Path::new(&updated.repo_path))
         {
             drop(runner.cancel(run_id));
         }
-        let updated = self.plans.clear_active_run(&plan.id, None).unwrap_or(plan);
         (self.signals.hub)();
         Ok(to_json(&updated))
     }
@@ -440,14 +437,18 @@ impl Site {
 
         if req.publish_sub_issues {
             let has_included = plan.sub_issues.iter().any(|s| s.included);
+            let has_parent = plan
+                .published_issues
+                .iter()
+                .any(|i| i.role.as_deref() == Some("parent"));
             let selected_subs: Vec<PlanSubIssue> = plan
                 .sub_issues
                 .iter()
                 .filter(|s| s.included && s.issue_number.is_none())
                 .cloned()
                 .collect();
-            if !selected_subs.is_empty() {
-                return self.publish_plan_split(&plan, &selected_subs, use_memory);
+            if !selected_subs.is_empty() || (has_included && !has_parent) {
+                return self.publish_plan_split(&plan, &selected_subs, has_parent, use_memory);
             }
             if has_included {
                 return Err(Error::BadRequest(
@@ -493,9 +494,23 @@ impl Site {
         &self,
         plan: &PlanSession,
         selected_subs: &[PlanSubIssue],
+        has_parent: bool,
         use_memory: bool,
     ) -> Result<Vec<u8>> {
-        let mut created_children: Vec<(String, u64, String)> = Vec::new();
+        // Seed with already-published included sub-issues so retries after partial failure still
+        // include every child in the parent tracking issue checklist.
+        let mut all_children: Vec<(String, u64, String)> = plan
+            .sub_issues
+            .iter()
+            .filter_map(|sub| {
+                if !sub.included {
+                    return None;
+                }
+                let number = sub.issue_number?;
+                let url = sub.issue_url.clone().unwrap_or_default();
+                Some((sub.title.clone(), number, url))
+            })
+            .collect();
         let mut sub_links: Vec<(String, u64, String)> = Vec::new();
         let mut published: Vec<LinkedIssue> = Vec::new();
 
@@ -514,7 +529,7 @@ impl Site {
                 },
                 use_memory,
             )?;
-            created_children.push((sub.title.clone(), created.number, created.url.clone()));
+            all_children.push((sub.title.clone(), created.number, created.url.clone()));
             let child_link = LinkedIssue {
                 number: created.number,
                 title: created.title,
@@ -533,25 +548,27 @@ impl Site {
             ));
         }
 
-        let parent_body = format_plan_as_issue_body(plan, &created_children);
-        let parent = self.hub.create_issue(
-            &plan.repo_path,
-            &NewIssue {
-                title: &plan.title,
-                body: &parent_body,
-                labels: &plan.labels,
-            },
-            use_memory,
-        )?;
-        published.insert(
-            0,
-            LinkedIssue {
-                number: parent.number,
-                title: parent.title,
-                url: parent.url,
-                role: Some("parent".to_owned()),
-            },
-        );
+        if !has_parent {
+            let parent_body = format_plan_as_issue_body(plan, &all_children);
+            let parent = self.hub.create_issue(
+                &plan.repo_path,
+                &NewIssue {
+                    title: &plan.title,
+                    body: &parent_body,
+                    labels: &plan.labels,
+                },
+                use_memory,
+            )?;
+            published.insert(
+                0,
+                LinkedIssue {
+                    number: parent.number,
+                    title: parent.title,
+                    url: parent.url,
+                    role: Some("parent".to_owned()),
+                },
+            );
+        }
         let updated = self
             .plans
             .record_published(&plan.id, published.clone(), &sub_links)?;
