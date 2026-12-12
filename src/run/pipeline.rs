@@ -203,7 +203,7 @@ impl PipelineRun {
 
     /// Every run id the pipeline holds: its own (its thread's first run), those of its
     /// history, and its stages'.
-    fn run_ids(&self) -> impl Iterator<Item = &str> {
+    pub(super) fn run_ids(&self) -> impl Iterator<Item = &str> {
         let stages = self.stages.iter().filter_map(|st| st.run_id.as_deref());
         std::iter::once(self.id.as_str())
             .chain(self.history_run_ids.iter().map(String::as_str))
@@ -330,6 +330,10 @@ pub(crate) struct StartPipelineRequest {
     /// The engineer's instructions for the run, if any.
     #[serde(default)]
     pub(crate) extra_instructions: Option<String>,
+    /// Pre-approved plan produced in Hub Planning Mode: attached to the pipeline and skips
+    /// redundant Stage 1/2 planning stages when launching an issue implementation lane.
+    #[serde(default)]
+    pub(crate) approved_plan: Option<PlanDocument>,
     /// Set by the server for a writable PR run whose checks fail, never read from a request:
     /// see [`PipelineRun::ci_context`].
     #[serde(skip)]
@@ -594,6 +598,19 @@ fn pipeline_diff_file(file: &Path, id: &str) -> PathBuf {
         .join(format!("{id}.diff"))
 }
 
+/// Removes externalized `.diff` files for `ids`, returning total bytes reclaimed.
+fn remove_pipeline_diffs(file: &Path, ids: &[&str]) -> u64 {
+    let mut freed = 0u64;
+    for id in ids {
+        let diff_path = pipeline_diff_file(file, id);
+        let bytes = fs::metadata(&diff_path).map_or(0, |m| m.len());
+        if fs::remove_file(&diff_path).is_ok() {
+            freed = freed.saturating_add(bytes);
+        }
+    }
+    freed
+}
+
 /// The diff of `p`, a PR review: the one it holds, made in this process, else the one saved
 /// beside `file`, read when asked for rather than at load, as a long history of reviews would
 /// otherwise be held whole for every project open. `None` for an issue, or a diff not read.
@@ -767,7 +784,14 @@ fn theirs_on_disk(
         .filter_map(|theirs| {
             let mine = map.get(&theirs.id);
             let passed_over = match mine {
-                None => dropped.contains(&theirs.id.as_str()),
+                None => {
+                    dropped.contains(&theirs.id.as_str())
+                        && (theirs.owner_pid == Some(ours)
+                            || (!theirs.status.is_active()
+                                && !theirs
+                                    .owner_pid
+                                    .is_some_and(|pid| other_owner_alive(file, pid))))
+                }
                 Some(mine) => mine.owner_pid == Some(ours),
             };
             if passed_over {
@@ -1143,6 +1167,16 @@ fn stages_to_start(
         request.kind
     };
     let mut resolved = lane::resolve_stages(settings, template_lane, stage_kind)?;
+    if request.approved_plan.is_some() && stage_kind == WorkKind::Issue {
+        let without_plan: Vec<ResolvedStage> = resolved
+            .iter()
+            .filter(|s| !matches!(s.kind, StageKind::Plan | StageKind::PlanJudge))
+            .cloned()
+            .collect();
+        if !without_plan.is_empty() {
+            resolved = without_plan;
+        }
+    }
     if request.stage_overrides.is_empty() {
         return Ok(resolved);
     }
@@ -1363,7 +1397,7 @@ impl Runner {
     /// Hub, which shows each item's pipeline. Called with the pipelines let go, and only for a
     /// pipeline's own change: a run's part is no change of the Hub's
     /// ([`super::Signals::hub`]).
-    fn pipeline_changed(&self) {
+    pub(super) fn pipeline_changed(&self) {
         (self.notify)();
         (self.hub_notify)();
     }
@@ -1590,7 +1624,7 @@ impl Runner {
             status: PipelineStatus::Running,
             current_stage: 0,
             stages,
-            plan: None,
+            plan: request.approved_plan,
             plan_reply: None,
             plan_judge: None,
             accepted_proposals: Vec::new(),
@@ -2290,7 +2324,7 @@ impl Runner {
     }
 
     /// [`held_elsewhere`] when another live Postil process owns `pipeline`.
-    fn refuse_if_held_elsewhere(&self, pipeline: &PipelineRun) -> Result<()> {
+    pub(super) fn refuse_if_held_elsewhere(&self, pipeline: &PipelineRun) -> Result<()> {
         if pipeline
             .owner_pid
             .is_some_and(|pid| other_owner_alive(&self.repo.pipelines_file(), pid))
@@ -2298,6 +2332,171 @@ impl Runner {
             return Err(held_elsewhere(&pipeline.id));
         }
         Ok(())
+    }
+
+    /// Whether `thread` has local commits that have neither been applied nor pushed to its PR.
+    pub(super) fn has_unapplied_or_unpushed(t: &crate::thread::Thread) -> bool {
+        matches!(
+            t.state,
+            crate::thread::State::Open | crate::thread::State::Evicted
+        ) && t.tip != t.fork
+            && t.pull_request
+                .as_ref()
+                .is_none_or(|pr| pr.last_pushed.as_deref() != Some(t.tip.as_str()))
+    }
+
+    /// Merges any pipelines on disk that another window created or updated into `map` (called
+    /// under `pipelines.lock` before deletion checks).
+    fn refresh_pipelines_from_disk(file: &Path, map: &mut HashMap<String, PipelineRun>) {
+        let Stored::Current(stored) = load_versioned::<PipelinesFile>(file, PIPELINES_VERSION)
+        else {
+            return;
+        };
+        let ours = std::process::id();
+        for mut theirs in stored.pipelines {
+            let print = fingerprint(&theirs);
+            theirs.seen = Some(print);
+            let replace = match map.get(&theirs.id) {
+                None => true,
+                Some(mine) => {
+                    mine.owner_pid != Some(ours)
+                        && (mine.seen != Some(print)
+                            || theirs
+                                .owner_pid
+                                .is_some_and(|pid| other_owner_alive(file, pid)))
+                }
+            };
+            if replace {
+                map.insert(theirs.id.clone(), theirs);
+            }
+        }
+    }
+
+    /// Removes a single finished pipeline `id` from memory, `pipelines.json`, and its `.diff`
+    /// file, returning its owned run ids and bytes freed from the `.diff` file.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::PipelineConflict`] if the pipeline is active, held by another live Postil
+    /// window, or `pipelines.json` could not be saved (e.g., newer format version).
+    pub(super) fn remove_finished_pipeline(&self, id: &str) -> Result<Option<(Vec<String>, u64)>> {
+        let mut map = lock(&self.pipelines);
+        let file = self.repo.pipelines_file();
+        let _guard = files::lock(&pipelines_lock_file(&file)).ok();
+        Self::refresh_pipelines_from_disk(&file, &mut map);
+        let Some(pipeline) = map.get(id) else {
+            return Ok(None);
+        };
+        if pipeline.status.is_active() {
+            return Err(Error::PipelineConflict(format!(
+                "pipeline {id} is still active: stop it before deleting"
+            )));
+        }
+        self.refuse_if_held_elsewhere(pipeline)?;
+        let removed = map.remove(id).expect("checked present above");
+        let run_ids: Vec<String> = removed.run_ids().map(str::to_owned).collect();
+        if !save_pipelines_dropping(&file, &mut map, &[id]) {
+            map.insert(removed.id.clone(), removed);
+            return Err(Error::PipelineConflict(format!(
+                "could not save pipelines.json while deleting {id}"
+            )));
+        }
+        let freed_bytes = remove_pipeline_diffs(&file, &[id]);
+        *lock(&self.pipeline_runs_on_disk) = None;
+        Ok(Some((run_ids, freed_bytes)))
+    }
+
+    /// Lists finished pipelines eligible for bulk `Clear Done` without mutating state yet,
+    /// returning `(candidates, kept_unapplied)`.
+    ///
+    /// Never selects active pipelines, pipelines owned by another live Postil window, unsubmitted
+    /// completed PR reviews, or pipelines whose worktree still has unapplied or unpushed commits.
+    pub(super) fn done_pipeline_candidates(
+        &self,
+        threads: &HashMap<String, crate::thread::Thread>,
+        busy_threads: &HashSet<String>,
+        held_elsewhere: &HashSet<String>,
+    ) -> (Vec<(String, Vec<String>)>, usize) {
+        let mut map = lock(&self.pipelines);
+        let file = self.repo.pipelines_file();
+        Self::refresh_pipelines_from_disk(&file, &mut map);
+        let mut candidates = Vec::new();
+        let mut kept_unapplied = 0usize;
+        for pipeline in map.values() {
+            if pipeline.status.is_active()
+                || busy_threads.contains(&pipeline.id)
+                || held_elsewhere.contains(&pipeline.id)
+                || pipeline
+                    .owner_pid
+                    .is_some_and(|pid| other_owner_alive(&file, pid))
+            {
+                continue;
+            }
+            let unposted_review = pipeline.kind == WorkKind::PullRequest
+                && !pipeline.writable_pr
+                && pipeline.status == PipelineStatus::Completed
+                && pipeline.pr_review_submitted.is_none();
+            if unposted_review {
+                continue;
+            }
+            if threads
+                .get(&pipeline.id)
+                .is_some_and(Self::has_unapplied_or_unpushed)
+            {
+                kept_unapplied += 1;
+                continue;
+            }
+            let run_ids = pipeline.run_ids().map(str::to_owned).collect();
+            candidates.push((pipeline.id.clone(), run_ids));
+        }
+        (candidates, kept_unapplied)
+    }
+
+    /// Atomically drops finished pipelines in `ids` from memory, `pipelines.json`, and their
+    /// `.diff` files, returning `(actually_dropped_ids, freed_bytes)`.
+    pub(super) fn drop_pipelines(&self, ids: &[String]) -> (Vec<String>, u64) {
+        if ids.is_empty() {
+            return (Vec::new(), 0);
+        }
+        let mut map = lock(&self.pipelines);
+        let file = self.repo.pipelines_file();
+        let _guard = files::lock(&pipelines_lock_file(&file)).ok();
+        Self::refresh_pipelines_from_disk(&file, &mut map);
+        let mut removed: Vec<PipelineRun> = Vec::new();
+        for id in ids {
+            let Some(pipeline) = map.get(id) else {
+                continue;
+            };
+            let unposted_review = pipeline.kind == WorkKind::PullRequest
+                && !pipeline.writable_pr
+                && pipeline.status == PipelineStatus::Completed
+                && pipeline.pr_review_submitted.is_none();
+            if pipeline.status.is_active()
+                || unposted_review
+                || pipeline
+                    .owner_pid
+                    .is_some_and(|pid| other_owner_alive(&file, pid))
+            {
+                continue;
+            }
+            if let Some(p) = map.remove(id) {
+                removed.push(p);
+            }
+        }
+        if removed.is_empty() {
+            return (Vec::new(), 0);
+        }
+        let dropped_ids: Vec<String> = removed.iter().map(|p| p.id.clone()).collect();
+        let dropped_refs: Vec<&str> = dropped_ids.iter().map(String::as_str).collect();
+        if !save_pipelines_dropping(&file, &mut map, &dropped_refs) {
+            for p in removed {
+                map.insert(p.id.clone(), p);
+            }
+            return (Vec::new(), 0);
+        }
+        let freed_bytes = remove_pipeline_diffs(&file, &dropped_refs);
+        *lock(&self.pipeline_runs_on_disk) = None;
+        (dropped_ids, freed_bytes)
     }
 
     /// The wait [`Runner::discard_pipeline`] runs on its helper thread: polls until thread
@@ -4512,5 +4711,209 @@ mod tests {
             Some("diff --git a/x b/x\n")
         );
         assert!(read_pipelines_summary(&file)[0].pr_diff.is_none());
+    }
+
+    #[test]
+    fn delete_work_item_removes_finished_pipeline_logs_diff_and_refuses_active() {
+        let dir = TempDir::new("work-delete");
+        let runner = runner(&dir);
+        let file = runner.repo.pipelines_file();
+        let runs_dir = runner.repo.runs_dir();
+        fs::create_dir_all(&runs_dir).unwrap();
+
+        let mut done_pipe = sample(
+            "R1",
+            WorkKind::PullRequest,
+            PipelineStatus::Completed,
+            &[StageKind::ReviewPropose],
+        );
+        done_pipe.stages[0].run_id = Some("R2".to_owned());
+        done_pipe.pr_diff = Some(Arc::from("diff --git a/a b/a\n"));
+        done_pipe.pr_review_submitted = Some(PrSubmitted {
+            verdict: crate::github::PrReviewVerdict::Approve,
+            comments_count: 0,
+            submitted_at: 100,
+        });
+
+        let active_pipe = sample(
+            "R3",
+            WorkKind::Issue,
+            PipelineStatus::AwaitingGate,
+            &[StageKind::Plan, StageKind::Implement],
+        );
+
+        {
+            let mut map = lock(&runner.pipelines);
+            map.insert(done_pipe.id.clone(), done_pipe);
+            map.insert(active_pipe.id.clone(), active_pipe);
+            save_pipelines(&file, &mut map);
+        }
+
+        let header = |id: &str| {
+            format!(
+                "{{\"version\":10,\"id\":\"{id}\",\"agent\":\"Fake\",\"notes\":[],\"prompt\":\"work\",\"startedAt\":1}}\n"
+            )
+        };
+        fs::write(runs_dir.join("R1.jsonl"), header("R1")).unwrap();
+        fs::write(runs_dir.join("R2.jsonl"), header("R2")).unwrap();
+        fs::write(runs_dir.join("R3.jsonl"), header("R3")).unwrap();
+        assert!(pipeline_diff_file(&file, "R1").exists());
+
+        // Active pipeline must be refused.
+        assert!(matches!(
+            runner.delete_work_item("R3"),
+            Err(Error::PipelineConflict(_))
+        ));
+        assert!(runner.pipeline("R3").is_some());
+        assert!(runs_dir.join("R3.jsonl").exists());
+
+        // Finished pipeline deletes pipeline entry, stage logs, and diff file.
+        let report = runner.delete_work_item("R1").unwrap();
+        assert_eq!(report.removed_pipelines, 1);
+        assert_eq!(report.removed_runs, 2);
+        assert!(report.freed_bytes > 0);
+        assert!(runner.pipeline("R1").is_none());
+        assert!(!runs_dir.join("R1.jsonl").exists());
+        assert!(!runs_dir.join("R2.jsonl").exists());
+        assert!(!pipeline_diff_file(&file, "R1").exists());
+        // Persisted pipelines.json dropped R1 permanently and kept R3.
+        let reloaded = load_pipelines(&file);
+        assert!(!reloaded.contains_key("R1"));
+        assert!(reloaded.contains_key("R3"));
+    }
+
+    fn seed_test_thread(
+        repo: &Repo,
+        wt_base: &Path,
+        id: &str,
+        state: crate::thread::State,
+        ahead: bool,
+    ) {
+        let fork = "1111111111111111111111111111111111111111";
+        let tip = if ahead {
+            "2222222222222222222222222222222222222222"
+        } else {
+            fork
+        };
+        crate::thread::add(
+            repo,
+            &crate::thread::Thread {
+                id: id.to_owned(),
+                path: wt_base.join(id),
+                branch: format!("postil/{id}-test"),
+                fork: fork.to_owned(),
+                base: None,
+                tip: tip.to_owned(),
+                last_run: 1,
+                state,
+                skipped: Vec::new(),
+                pull_request: None,
+                mode: crate::thread::Mode::Work,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn clear_done_work_sweeps_safe_done_items_and_orphans_while_preserving_active_and_unapplied() {
+        let dir = TempDir::new("work-clear-done");
+        let runner = runner(&dir);
+        let file = runner.repo.pipelines_file();
+        let runs_dir = runner.repo.runs_dir();
+        fs::create_dir_all(&runs_dir).unwrap();
+
+        // R1: unapplied Issue (keep), R2: stopped Issue (clear), R3: unsubmitted PR (keep),
+        // R4: active gate (keep).
+        let seeded = [
+            sample(
+                "R1",
+                WorkKind::Issue,
+                PipelineStatus::Completed,
+                &[StageKind::Implement],
+            ),
+            sample(
+                "R2",
+                WorkKind::Issue,
+                PipelineStatus::Stopped,
+                &[StageKind::Implement],
+            ),
+            sample(
+                "R3",
+                WorkKind::PullRequest,
+                PipelineStatus::Completed,
+                &[StageKind::ReviewPropose],
+            ),
+            sample(
+                "R4",
+                WorkKind::Issue,
+                PipelineStatus::AwaitingGate,
+                &[StageKind::Plan, StageKind::Implement],
+            ),
+        ];
+        {
+            let mut map = lock(&runner.pipelines);
+            for p in seeded {
+                map.insert(p.id.clone(), p);
+            }
+            save_pipelines(&file, &mut map);
+        }
+
+        let wt = dir.path().join("wt");
+        seed_test_thread(&runner.repo, &wt, "R1", crate::thread::State::Open, true);
+        seed_test_thread(
+            &runner.repo,
+            &wt,
+            "R2",
+            crate::thread::State::Discarded,
+            false,
+        );
+        seed_test_thread(
+            &runner.repo,
+            &wt,
+            "R5",
+            crate::thread::State::Applied,
+            false,
+        );
+
+        for (id, extra) in [
+            ("R1", ""),
+            ("R2", ""),
+            ("R3", ""),
+            ("R4", ""),
+            ("R5", ""),
+            ("R6", ",\"readOnly\":true,\"plan\":\"P1\""),
+        ] {
+            let line = format!(
+                "{{\"version\":10,\"id\":\"{id}\",\"agent\":\"Fake\",\"notes\":[],\"prompt\":\"work\",\"startedAt\":1{extra}}}\n"
+            );
+            fs::write(runs_dir.join(format!("{id}.jsonl")), line).unwrap();
+        }
+        // R7: Unreadable/corrupt log must be preserved by clear_done_work.
+        fs::write(runs_dir.join("R7.jsonl"), "not-valid-json\n").unwrap();
+
+        let report = runner.clear_done_work().unwrap();
+        assert_eq!(report.removed_pipelines, 1, "only R2 pipeline cleared");
+        assert_eq!(report.removed_threads, 2, "R2 and R5 threads cleared");
+        assert_eq!(report.removed_runs, 3, "R2, R5, and orphaned R6 cleared");
+        assert_eq!(report.kept_unapplied, 1, "R1 unapplied worktree kept");
+        assert!(report.freed_bytes > 0);
+        assert!(runs_dir.join("R7.jsonl").exists(), "unreadable R7 kept");
+
+        for kept in ["R1", "R3", "R4"] {
+            assert!(runner.pipeline(kept).is_some(), "{kept} pipeline kept");
+            assert!(
+                runs_dir.join(format!("{kept}.jsonl")).exists(),
+                "{kept} log kept"
+            );
+        }
+        assert!(crate::thread::find(&runner.repo, "R1").unwrap().is_some());
+        for gone in ["R2", "R5", "R6"] {
+            assert!(runner.pipeline(gone).is_none(), "{gone} pipeline gone");
+            assert!(
+                !runs_dir.join(format!("{gone}.jsonl")).exists(),
+                "{gone} log gone"
+            );
+            assert!(crate::thread::find(&runner.repo, gone).unwrap().is_none());
+        }
     }
 }

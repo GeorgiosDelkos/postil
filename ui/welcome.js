@@ -5,6 +5,12 @@
 // current one in the Rust process; the page then reloads, which resets everything it drew.
 
 import { $, el, showToast } from "./dom.js";
+import {
+  dailyFallbackQuote,
+  formatToday,
+  greetingForHour,
+  nextFallbackQuote,
+} from "./welcome-quotes.js";
 
 // How long an open waits for what must be saved first (`beforeSwitch`).
 const SAVE_WAIT_MS = 2000;
@@ -25,7 +31,17 @@ export function welcomeScreen({
   beforeSwitch,
   onBeforeShow = () => {},
   onQuestionDropped = () => {},
+  onChooseReader = null,
+  onChooseHub = null,
+  loadQuote = null,
+  hubSummary = null,
 }) {
+  let cachedUserName = null;
+  let currentQuote = dailyFallbackQuote();
+  let currentQuoteLive = false;
+  let quoteLoadedOnce = false;
+  let quoteBusy = false;
+  let recentProjects = [];
   // Checked before the dialog opens too, so a folder is never chosen only to be refused.
   function chooseFolder() {
     if (!guardDraft("opening another project")) window.ipc.postMessage("choose-folder");
@@ -168,6 +184,71 @@ export function welcomeScreen({
     $("welcome-error-actions").replaceChildren(...buttons);
   }
 
+  function renderGreetingAndQuote() {
+    const now = new Date();
+    const eyebrow = $("welcome-eyebrow");
+    if (eyebrow) {
+      eyebrow.textContent = `${greetingForHour(now.getHours(), cachedUserName)} · ${formatToday(now)}`;
+    }
+    const quoteEl = $("welcome-quote-text");
+    if (quoteEl) quoteEl.textContent = `“${currentQuote.quote}”`;
+    const authorEl = $("welcome-quote-author");
+    if (authorEl) authorEl.textContent = `— ${currentQuote.author}`;
+    const badgeEl = $("welcome-quote-badge");
+    if (badgeEl) badgeEl.textContent = currentQuoteLive ? "Live daily quote" : "Quote of the day";
+
+    const readerChip = $("welcome-reader-chip");
+    if (readerChip) {
+      if (state.projectOpen && state.repo?.name) {
+        readerChip.textContent = state.repo.branch
+          ? `${state.repo.name} · ${state.repo.branch}`
+          : state.repo.name;
+      } else {
+        readerChip.textContent = "Open a repository";
+      }
+    }
+    const hubChip = $("welcome-hub-chip");
+    if (hubChip) {
+      const summary = hubSummary?.();
+      hubChip.textContent = summary || "Issues & Work";
+    }
+  }
+
+  async function refreshQuote({ fresh = false } = {}) {
+    if (!loadQuote || quoteBusy) {
+      if (fresh) {
+        currentQuote = nextFallbackQuote(currentQuote.quote);
+        currentQuoteLive = false;
+        renderGreetingAndQuote();
+      }
+      return;
+    }
+    quoteBusy = true;
+    const refreshBtn = $("welcome-quote-refresh");
+    if (refreshBtn) refreshBtn.disabled = true;
+    try {
+      const data = await loadQuote({ fresh });
+      if (data?.userName) cachedUserName = data.userName;
+      if (data?.quote && data?.author) {
+        currentQuote = { quote: data.quote, author: data.author };
+        currentQuoteLive = Boolean(data.live);
+      } else if (fresh) {
+        currentQuote = nextFallbackQuote(currentQuote.quote);
+        currentQuoteLive = false;
+      }
+      quoteLoadedOnce = true;
+    } catch {
+      if (fresh) {
+        currentQuote = nextFallbackQuote(currentQuote.quote);
+        currentQuoteLive = false;
+      }
+    } finally {
+      quoteBusy = false;
+      if (refreshBtn) refreshBtn.disabled = false;
+      renderGreetingAndQuote();
+    }
+  }
+
   function showWelcome() {
     leaveFocus();
     document.body.classList.add("welcome-mode");
@@ -177,8 +258,13 @@ export function welcomeScreen({
     const back = $("welcome-back");
     back.hidden = !state.projectOpen;
     if (state.projectOpen) back.textContent = `Back to ${state.repo.name}`;
-    loadRecent();
-    $("open-folder").focus();
+    renderGreetingAndQuote();
+    if (loadQuote && !quoteLoadedOnce) {
+      void refreshQuote({ fresh: false });
+    }
+    void loadRecentOnce();
+    const primaryFocus = $("welcome-go-hub") ?? $("open-folder");
+    primaryFocus?.focus();
   }
 
   // Leaves the question standing, if one is, unanswered: it is not asked again, and what
@@ -198,14 +284,19 @@ export function welcomeScreen({
   // so a hide while the screen is already hidden (a view shown for a draft to save first, which
   // `keepQuestion` hid it for), nor while an answer is on its way: its outcome decides.
   function hideWelcome({ keepQuestion = false } = {}) {
-    if (!keepQuestion && !welcomeEl.hidden && !state.switching) dropQuestion();
+    const wasShown = !welcomeEl.hidden;
+    if (!keepQuestion && wasShown && !state.switching) dropQuestion();
     document.body.classList.remove("welcome-mode");
     welcomeEl.hidden = true;
     $("welcome-error").hidden = true;
-    codeEl.focus();
+    if (wasShown) codeEl.focus();
   }
 
-  // A path under a home folder as `~/…`, as a Mac's own lists show it.
+  let recentPromise = null;
+  function loadRecentOnce() {
+    recentPromise = loadRecent();
+    return recentPromise;
+  }
   function homeShort(path) {
     return path.replace(/^\/Users\/[^/]+(?=\/|$)/, "~");
   }
@@ -213,6 +304,7 @@ export function welcomeScreen({
   async function loadRecent() {
     const response = await fetch("api/recent");
     const projects = response.ok ? await response.json() : [];
+    recentProjects = projects;
     const recentEl = $("recent");
     if (projects.length === 0) {
       recentEl.replaceChildren(el("div", "recent-empty", "Projects you open appear here."));
@@ -238,6 +330,23 @@ export function welcomeScreen({
 
   $("open-folder").addEventListener("click", chooseFolder);
   $("welcome-back").addEventListener("click", () => hideWelcome());
+  $("welcome-quote-refresh")?.addEventListener("click", () => void refreshQuote({ fresh: true }));
+  $("welcome-go-reader")?.addEventListener("click", async () => {
+    if (onChooseReader) {
+      if (!state.projectOpen && recentPromise) {
+        await recentPromise.catch(() => {});
+      }
+      onChooseReader({
+        firstRecent: recentProjects.find((project) => project.exists)?.path ?? null,
+      });
+    } else {
+      hideWelcome();
+    }
+  });
+  $("welcome-go-hub")?.addEventListener("click", () => {
+    if (onChooseHub) onChooseHub();
+    else hideWelcome();
+  });
   $("repo-name").addEventListener("click", () => {
     onBeforeShow();
     showWelcome();

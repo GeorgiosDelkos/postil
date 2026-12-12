@@ -2,9 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { HUB_DIVIDER_GAP, HUB_PANE_DEFAULTS } from "./hub.js";
+import { HUB_DIVIDER_GAP } from "./hub.js";
 import { GAP } from "./panes.js";
-import { REVIEWS_DIVIDER_WIDTH, REVIEWS_PANE_DEFAULTS } from "./reviews-overview.js";
 
 // app.css as the page loads it, with its comments removed so prose cannot match.
 const css = readFileSync(new URL("app.css", import.meta.url), "utf8").replaceAll(
@@ -111,25 +110,18 @@ function fallback(name) {
 test("the gap the pane maths counts is the one app.css draws", () => {
   assert.equal(rule(":root").match(/--gap: (\d+)px;/)?.[1], String(GAP));
   assert.equal(HUB_DIVIDER_GAP, GAP);
-  assert.equal(REVIEWS_DIVIDER_WIDTH, GAP);
-  for (const shell of [".hub-shell", ".reviews-shell"]) {
-    const columns = rule(shell).match(/grid-template-columns:([^;]*);/)?.[1] ?? "";
-    assert.match(columns, /var\(--gap\)/, `${shell} spaces its panes by --gap`);
-    assert.doesNotMatch(columns, /\b\d+px\s+minmax|\)\s+\d+px\s/, `${shell} has no fixed gap`);
-  }
 });
 
-test("a pane's width before the page sets it is the page's default", () => {
-  // A mismatch draws the pane at one width, then jumps it to the other.
-  assert.equal(fallback("--hub-inspector-width"), HUB_PANE_DEFAULTS.inspector);
-  assert.equal(fallback("--reviews-list-width"), REVIEWS_PANE_DEFAULTS.list);
+test("the hub canvas is a single full-width pane beside the hub sidebar", () => {
+  const columns = rule(".hub-shell").match(/grid-template-columns:([^;]*);/)?.[1] ?? "";
+  assert.equal(columns.trim(), "minmax(0, 1fr)");
 });
 
 test("the rail keeps its column in every view and never drops the body's padding", () => {
-  // The rail holds the views' buttons: a collapsed file list gives its place to the inbox,
-  // and the Hub, Runs and Reviews sit beside it, so no view puts a pane against the window.
+  // The rail holds the views' buttons: a collapsed file list gives its place to the Work Tree,
+  // and Hub and Work sit beside it, so no view puts a pane against the window.
   assert.doesNotMatch(css, /\nbody\.files-collapsed[^{]*\{\n\s*padding/);
-  for (const mode of ["body.hub-mode", "body.runs-mode,\nbody.reviews-mode"]) {
+  for (const mode of ["body.hub-mode", "body.plan-mode", "body.runs-mode"]) {
     assert.match(rule(mode), /grid-template-columns: var\(--sidebar-drawn-width, 248px\)/);
   }
   assert.equal(fallback("--sidebar-drawn-width"), 248);

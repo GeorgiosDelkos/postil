@@ -92,6 +92,30 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
         "POST {\"repo\": ..., \"title\": ..., \"body\": ..., \"labels\": [...]}",
     ),
     (
+        "/api/plans",
+        &[Method::GET, Method::POST, Method::DELETE],
+        "GET, POST, or DELETE ?id=<plan id>",
+    ),
+    (
+        "/api/plans/update",
+        &[Method::PUT],
+        "PUT {\"id\": \"P1\", ...}",
+    ),
+    (
+        "/api/plans/turn",
+        &[Method::POST],
+        "POST {\"id\": \"P1\", \"prompt\": \"...\"}",
+    ),
+    ("/api/plans/judge", &[Method::POST], "POST {\"id\": \"P1\"}"),
+    ("/api/plans/stop", &[Method::POST], "POST {\"id\": \"P1\"}"),
+    (
+        "/api/plans/publish",
+        &[Method::POST],
+        "POST {\"id\": \"P1\"}",
+    ),
+    ("/api/work/delete", &[Method::POST], "POST {\"id\": \"R1\"}"),
+    ("/api/work/clear-done", &[Method::POST], "POST with no body"),
+    (
         "/api/lanes/preview",
         &[Method::GET],
         "GET ?lane=easy|middle|hard&kind=issue|pullRequest",

@@ -3,17 +3,33 @@
 //! their last note. Each takes the thread's lock first and the slots after, and only while the
 //! thread is not busy in this window (module docs of `run.rs`, "Threads and locks").
 
-use std::fs;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::{self, File};
+use std::path::Path;
 use std::sync::Arc;
+
+use serde::Serialize;
 
 use crate::analysis;
 use crate::error::{Error, Result, error_chain};
 use crate::notes;
 use crate::run::log::{
-    Run, held_threads, hold_thread_lock, read_header, remove_thread_lock, run_numbers,
+    Run, held_threads, hold_thread_lock, read_header, remove_thread_lock, run_number, run_numbers,
 };
 use crate::run::{Held, Runner, Slot};
+use crate::sync::lock;
 use crate::thread::{self, Mode, State, Thread};
+
+/// Summary of finished work items and on-disk artifacts removed by a cleanup request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorkCleanupReport {
+    pub(crate) removed_pipelines: usize,
+    pub(crate) removed_threads: usize,
+    pub(crate) removed_runs: usize,
+    pub(crate) freed_bytes: u64,
+    pub(crate) kept_unapplied: usize,
+}
 
 /// How the engineer ends a thread (docs/design.md, "Ending a thread").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,7 +197,11 @@ impl Runner {
             let state = run.state();
             // An analysis carries no notes, and its thread ends with it
             // ([`Runner::end_analysis_thread`]).
-            if thread.mode != Mode::Read || state.live() || state.header.analysis.is_some() {
+            if thread.mode != Mode::Read
+                || state.live()
+                || state.header.analysis.is_some()
+                || state.header.plan.is_some()
+            {
                 return;
             }
             state.header.notes.clone()
@@ -212,7 +232,7 @@ impl Runner {
     pub(super) fn end_analysis_thread(&self, run: &Run, thread: &Thread) {
         {
             let state = run.state();
-            if state.header.analysis.is_none() || state.live() {
+            if (state.header.analysis.is_none() && state.header.plan.is_none()) || state.live() {
                 return;
             }
         }
@@ -252,6 +272,62 @@ impl Runner {
                 ));
                 (self.notify)();
             }
+        }
+    }
+
+    /// Cleans up a worktree and empty `postil/` branch left behind when a thread's first run is
+    /// aborted on close/quit without having committed any changes past its fork (`tip == fork`
+    /// and no PR). Active/`AwaitingGate` pipelines, open Ask threads with existing notes, and
+    /// threads with real commits or an attached PR are left untouched so no work is ever lost.
+    pub(super) fn cleanup_aborted_empty_thread(&self, thread: &Thread) {
+        let Some(home) = self.home.as_deref() else {
+            return;
+        };
+        if self
+            .pipeline(&thread.id)
+            .is_some_and(|p| p.status.is_active())
+        {
+            return;
+        }
+        let dir = self.repo.runs_dir();
+        let cleaned = (|| {
+            let lock_guard = hold_thread_lock(&dir, &thread.id)?;
+            let Some(stored) = thread::find(&self.repo, &thread.id)?
+                .filter(|stored| matches!(stored.state, State::Open | State::Evicted))
+            else {
+                return Ok::<_, Error>(false);
+            };
+            if stored.pull_request.is_some() || stored.tip != stored.fork {
+                return Ok(false);
+            }
+            if stored.mode == Mode::Read
+                && let Ok(header) = read_header(&dir.join(format!("{}.jsonl", stored.id)))
+                && !header.notes.is_empty()
+                && notes::ids(&self.repo)
+                    .is_ok_and(|left| header.notes.iter().any(|n| left.contains(n)))
+            {
+                return Ok(false);
+            }
+            thread::check_place(&self.repo, home, &stored)?;
+            let tip = thread::check(&self.repo, home, &stored)?;
+            if tip != stored.fork {
+                return Ok(false);
+            }
+            if let Some(trashed) = thread::free_checked(&self.repo, home, &stored)? {
+                trashed.delete_later();
+            }
+            if stored.branch.starts_with("postil/") {
+                self.repo.delete_branch_at(&stored.branch, &stored.tip)?;
+            }
+            thread::update(&self.repo, &thread.id, |t| {
+                t.state = State::Discarded;
+            })?;
+            remove_thread_lock(&dir, &thread.id);
+            drop(lock_guard);
+            Ok(true)
+        })();
+        if cleaned.is_ok_and(|done| done) {
+            self.slots().by_thread.remove(&thread.id);
         }
     }
 
@@ -313,17 +389,21 @@ impl Runner {
                 continue;
             };
             // An analysis carries no notes: its log stays while its run is under way, in any
-            // window, and then while a stored diagram names it, as their record.
-            let kept = match &header.analysis {
-                Some(_) => {
-                    running
+            // window, and then while a stored diagram names it, as their record. A planning run
+            // stays while its run is under way in any window.
+            let kept = if header.analysis.is_some() {
+                running
+                    .as_ref()
+                    .is_some_and(|running| running.contains(&header.id))
+                    || named
                         .as_ref()
-                        .is_some_and(|running| running.contains(&header.id))
-                        || named
-                            .as_ref()
-                            .is_none_or(|named| named.contains(&header.id))
-                }
-                None => header.notes.iter().any(|note| left.contains(note)),
+                        .is_none_or(|named| named.contains(&header.id))
+            } else if header.plan.is_some() {
+                running
+                    .as_ref()
+                    .is_none_or(|running| running.contains(&header.id))
+            } else {
+                header.notes.iter().any(|note| left.contains(note))
             };
             if kept {
                 continue;
@@ -335,23 +415,7 @@ impl Runner {
             }
             deleted.push(id);
         }
-        {
-            let mut slots = self.slots();
-            let gone = |run: &Option<Arc<Run>>| {
-                run.as_ref()
-                    .is_some_and(|run| deleted.contains(&run.state().header.id))
-            };
-            if gone(&slots.latest) {
-                // Not the newest log on disk: that one may be another thread's live run, read
-                // without its lock as unfinished.
-                slots.latest = slots.newest_live();
-            }
-            for slot in slots.by_thread.values_mut() {
-                if gone(&slot.run) {
-                    slot.run = None;
-                }
-            }
-        }
+        self.evict_run_caches(&deleted);
         let forgotten = self.forget_threads();
         (self.notify)();
         forgotten
@@ -435,4 +499,453 @@ impl Runner {
         drop(locks);
         first_error.map_or(Ok(()), Err)
     }
+
+    /// Permanently removes one finished work item (`id`, a pipeline root or standalone thread)
+    /// from `pipelines.json`, `threads.json`, `.git/postil/runs/` (`.jsonl` logs and `.diff`),
+    /// and its worktree / `postil/` branch (while safe under [`thread::forget`]).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] when `id` is invalid, a child run id, a referenced analysis run, or
+    /// does not exist; [`Error::TurnRunning`] or [`Error::PipelineConflict`] while the item is
+    /// active or held by another window; [`Error::ThreadChanged`] when its worktree holds
+    /// uncommitted edits; and disk errors.
+    pub(crate) fn delete_work_item(&self, id: &str) -> Result<WorkCleanupReport> {
+        let id = id.trim();
+        if id.is_empty() || run_number(id).is_none() {
+            return Err(Error::BadRequest(format!("invalid work item id {id:?}")));
+        }
+        if let Some(root) = self.thread_of_pipeline_run(id)
+            && root != id
+        {
+            return Err(Error::BadRequest(format!(
+                "{id} is a stage of {root}; delete {root} instead"
+            )));
+        }
+        let dir = self.repo.runs_dir();
+        if let Ok(header) = read_header(&dir.join(format!("{id}.jsonl"))) {
+            if header.follow_up.is_some() || header.review.is_some() || header.remember.is_some() {
+                return Err(Error::BadRequest(format!(
+                    "{id} is a child run; delete its root thread instead"
+                )));
+            }
+            if header.analysis.is_some()
+                && analysis::runs_named(&self.repo).map_or(true, |named| named.contains(&header.id))
+            {
+                return Err(Error::BadRequest(format!(
+                    "{id} is referenced by a stored analysis diagram"
+                )));
+            }
+        }
+        if self.thread_busy(id) {
+            return Err(Error::TurnRunning);
+        }
+        let lock_guard = hold_thread_lock(&dir, id)?;
+        let released = {
+            let mut slots = self.slots();
+            if slots.by_thread.get(id).is_some_and(Slot::busy) {
+                return Err(Error::TurnRunning);
+            }
+            slots
+                .by_thread
+                .remove(id)
+                .map_or(Held::None, |mut slot| slot.release())
+        };
+        drop(released);
+        if self.runs_pipeline_in(id) {
+            return Err(Error::TurnRunning);
+        }
+
+        let existing_thread = thread::find(&self.repo, id)?;
+        let log_exists = dir.join(format!("{id}.jsonl")).exists();
+        if self.pipeline(id).is_none() && existing_thread.is_none() && !log_exists {
+            return Err(Error::BadRequest(format!("there is no work item {id}")));
+        }
+        // Check worktree cleanliness BEFORE mutating pipelines.json so uncommitted edits abort
+        // without leaving partial state.
+        if let Some(stored) = &existing_thread
+            && let Some(home) = self.home.as_deref()
+        {
+            thread::check_place(&self.repo, home, stored)?;
+            thread::check(&self.repo, home, stored)?;
+        }
+
+        let mut target_runs: HashSet<String> = HashSet::from([id.to_owned()]);
+        let mut report = WorkCleanupReport::default();
+        if let Some((pipe_runs, diff_bytes)) = self.remove_finished_pipeline(id)? {
+            report.removed_pipelines = 1;
+            report.freed_bytes = report.freed_bytes.saturating_add(diff_bytes);
+            target_runs.extend(pipe_runs);
+        }
+        if let Some(stored) = existing_thread {
+            if let Some(home) = self.home.as_deref() {
+                if let Some(trashed) = thread::free_checked(&self.repo, home, &stored)? {
+                    trashed.delete_later();
+                }
+                if stored.branch.starts_with("postil/") {
+                    self.repo.delete_branch_at(&stored.branch, &stored.tip)?;
+                }
+            }
+            thread::remove(&self.repo, std::slice::from_ref(&stored.id))?;
+            report.removed_threads = 1;
+        }
+        expand_linked_runs(&dir, &mut target_runs);
+        let live: HashSet<String> = self.live().into_iter().map(|(run, _)| run).collect();
+        target_runs.retain(|run_id| !live.contains(run_id));
+        let (deleted_runs, run_bytes) = remove_run_logs(&dir, &target_runs)?;
+        report.removed_runs = deleted_runs.len();
+        report.freed_bytes = report.freed_bytes.saturating_add(run_bytes);
+        remove_thread_lock(&dir, id);
+        drop(lock_guard);
+
+        self.evict_run_caches(&deleted_runs);
+        if let Some(home) = self.home.as_deref() {
+            thread::empty_trash(&thread::trash_for(self.repo.root(), home));
+        }
+        if report.removed_pipelines > 0 {
+            self.pipeline_changed();
+        } else {
+            (self.notify)();
+        }
+        Ok(report)
+    }
+
+    /// Sweeps all safe Done work items (finished pipelines, ended standalone threads, and
+    /// orphaned finished run logs including completed Plan logs) from state and disk.
+    ///
+    /// Never removes active runs/pipelines, unsubmitted completed PR reviews, threads busy in
+    /// any window, open worktrees with unapplied or unpushed commits, unreadable logs, or
+    /// analysis logs referenced by stored diagrams.
+    ///
+    /// # Errors
+    ///
+    /// As [`held_threads`], [`thread::all`], [`thread::remove`], or log removal errors.
+    pub(crate) fn clear_done_work(&self) -> Result<WorkCleanupReport> {
+        let dir = self.repo.runs_dir();
+        let (busy_threads, live_runs) = self.busy_and_live_snapshot();
+        let held_elsewhere: HashSet<String> = held_threads(&dir)?.into_iter().collect();
+        let thread_map: HashMap<String, Thread> = thread::all(&self.repo)?
+            .into_iter()
+            .map(|t| (t.id.clone(), t))
+            .collect();
+
+        let (candidates, kept_unapplied_pipelines) =
+            self.done_pipeline_candidates(&thread_map, &busy_threads, &held_elsewhere);
+        let mut report = WorkCleanupReport {
+            kept_unapplied: kept_unapplied_pipelines,
+            ..WorkCleanupReport::default()
+        };
+
+        // Hold every acquired thread lock until AFTER drop_pipelines, thread::remove, and
+        // remove_thread_lock finish so no other window can race into a thread being cleaned.
+        let mut held_locks: HashMap<String, File> = HashMap::new();
+        let mut ready_pipelines = Vec::new();
+        let mut pipeline_threads: HashMap<String, Thread> = HashMap::new();
+        for (pid, run_ids) in candidates {
+            if run_ids.iter().any(|r| live_runs.contains(r)) {
+                continue;
+            }
+            if thread_map.contains_key(&pid) {
+                let Some((lock_guard, fresh)) = self.lock_and_check_thread(&dir, &pid, false)
+                else {
+                    continue;
+                };
+                if let Some(stored) = fresh {
+                    pipeline_threads.insert(pid.clone(), stored);
+                }
+                held_locks.insert(pid.clone(), lock_guard);
+            }
+            ready_pipelines.push(pid);
+        }
+        let (dropped_pipes, diff_bytes) = self.drop_pipelines(&ready_pipelines);
+        report.removed_pipelines = dropped_pipes.len();
+        report.freed_bytes = report.freed_bytes.saturating_add(diff_bytes);
+
+        let mut threads_to_forget: Vec<Thread> = dropped_pipes
+            .iter()
+            .filter_map(|pid| pipeline_threads.remove(pid))
+            .collect();
+        let dropped_set: HashSet<&str> = dropped_pipes.iter().map(String::as_str).collect();
+        held_locks.retain(|id, _| dropped_set.contains(id.as_str()));
+
+        let kept_pipeline_runs = self.pipeline_run_ids();
+        for thread in thread_map.values() {
+            if dropped_set.contains(thread.id.as_str())
+                || kept_pipeline_runs.contains(&thread.id)
+                || busy_threads.contains(&thread.id)
+                || held_elsewhere.contains(&thread.id)
+                || live_runs.contains(&thread.id)
+            {
+                continue;
+            }
+            if matches!(thread.state, State::Applied | State::Discarded) {
+                if let Some((lock_guard, Some(fresh))) =
+                    self.lock_and_check_thread(&dir, &thread.id, true)
+                {
+                    held_locks.insert(fresh.id.clone(), lock_guard);
+                    threads_to_forget.push(fresh);
+                }
+            } else if thread.mode == Mode::Work && Self::has_unapplied_or_unpushed(thread) {
+                report.kept_unapplied += 1;
+            }
+        }
+
+        let removed_thread_ids = self.forget_checked_threads(&threads_to_forget);
+        thread::remove(&self.repo, &removed_thread_ids)?;
+        for id in &removed_thread_ids {
+            remove_thread_lock(&dir, id);
+        }
+        drop(held_locks);
+        report.removed_threads = removed_thread_ids.len();
+
+        let orphan_targets = self.collect_sweepable_logs(&dir)?;
+        let (deleted_runs, run_bytes) = remove_run_logs(&dir, &orphan_targets)?;
+        report.removed_runs = deleted_runs.len();
+        report.freed_bytes = report.freed_bytes.saturating_add(run_bytes);
+
+        self.evict_run_caches(&deleted_runs);
+        if let Some(home) = self.home.as_deref() {
+            thread::empty_trash(&thread::trash_for(self.repo.root(), home));
+        }
+        if report.removed_pipelines > 0 {
+            self.pipeline_changed();
+        } else if report.removed_threads > 0 || report.removed_runs > 0 {
+            (self.notify)();
+        }
+        Ok(report)
+    }
+
+    /// Snapshots busy thread ids and live run ids under `self.slots()` before taking any
+    /// pipeline locks (preserving the slots-before-pipelines lock order).
+    fn busy_and_live_snapshot(&self) -> (HashSet<String>, HashSet<String>) {
+        let slots = self.slots();
+        let mut busy_threads = HashSet::new();
+        let mut live_runs = HashSet::new();
+        for (tid, slot) in &slots.by_thread {
+            if slot.busy() {
+                busy_threads.insert(tid.clone());
+            }
+            if let Some(run) = &slot.run {
+                let state = run.state();
+                if state.live() {
+                    live_runs.insert(state.header.id.clone());
+                }
+            }
+        }
+        (busy_threads, live_runs)
+    }
+
+    /// Acquires `id`'s thread lock, verifies the thread is not busy in this window, re-reads its
+    /// fresh record, verifies eligibility and worktree cleanliness, and releases any kept slot.
+    fn lock_and_check_thread(
+        &self,
+        dir: &Path,
+        id: &str,
+        standalone_only: bool,
+    ) -> Option<(File, Option<Thread>)> {
+        let lock_guard = hold_thread_lock(dir, id).ok()?;
+        let released = {
+            let mut slots = self.slots();
+            if slots.by_thread.get(id).is_some_and(Slot::busy) {
+                return None;
+            }
+            slots
+                .by_thread
+                .remove(id)
+                .map_or(Held::None, |mut slot| slot.release())
+        };
+        drop(released);
+        let fresh = thread::find(&self.repo, id).ok()?;
+        if let Some(stored) = &fresh {
+            if standalone_only && !matches!(stored.state, State::Applied | State::Discarded) {
+                return None;
+            }
+            if !standalone_only && Self::has_unapplied_or_unpushed(stored) {
+                return None;
+            }
+            if let Some(home) = self.home.as_deref()
+                && (thread::check_place(&self.repo, home, stored).is_err()
+                    || thread::check(&self.repo, home, stored).is_err())
+            {
+                return None;
+            }
+        }
+        Some((lock_guard, fresh))
+    }
+
+    /// Frees worktrees and deletes `postil/` branches for threads already checked under their
+    /// locks, returning the IDs that succeeded.
+    fn forget_checked_threads(&self, threads: &[Thread]) -> Vec<String> {
+        let mut removed = Vec::new();
+        for stored in threads {
+            let forgotten = self.home.as_deref().is_none_or(|home| {
+                let Ok(trashed) = thread::free_checked(&self.repo, home, stored) else {
+                    return false;
+                };
+                if let Some(trashed) = trashed {
+                    trashed.delete_later();
+                }
+                if stored.branch.starts_with("postil/") {
+                    self.repo
+                        .delete_branch_at(&stored.branch, &stored.tip)
+                        .is_ok()
+                } else {
+                    true
+                }
+            });
+            if forgotten {
+                removed.push(stored.id.clone());
+            }
+        }
+        removed
+    }
+
+    /// Identifies finished run logs on disk that belong to no live run, no remaining pipeline,
+    /// no remaining thread (including follow-ups/reviews), and no stored analysis diagram.
+    ///
+    /// Lists `run_numbers` *before* reading fresh live/held/thread/pipeline sets so a run started
+    /// concurrently after listing is never swept, and skips unreadable headers so corrupt or
+    /// half-written logs are preserved.
+    fn collect_sweepable_logs(&self, dir: &Path) -> Result<HashSet<String>> {
+        let numbers = run_numbers(dir).map_err(|source| Error::ReadRun {
+            path: dir.to_owned(),
+            source,
+        })?;
+        let (_, live_runs) = self.busy_and_live_snapshot();
+        let held_elsewhere: HashSet<String> = held_threads(dir)?.into_iter().collect();
+        let remaining_threads: HashSet<String> =
+            thread::all(&self.repo)?.into_iter().map(|t| t.id).collect();
+        let analysis_named = analysis::runs_named(&self.repo);
+        let keep_all_analysis = analysis_named.is_err();
+
+        let mut keep: HashSet<String> = live_runs;
+        keep.extend(held_elsewhere);
+        keep.extend(self.pipeline_run_ids());
+        keep.extend(remaining_threads);
+        if let Ok(named) = analysis_named {
+            keep.extend(named);
+        }
+
+        // Single pass over headers: build parent -> children adjacency and record candidates.
+        let mut children_by_parent: HashMap<String, Vec<String>> = HashMap::new();
+        let mut readable_ids: Vec<String> = Vec::new();
+        for number in numbers {
+            let id = format!("R{number}");
+            let file = dir.join(format!("{id}.jsonl"));
+            let Ok(header) = read_header(&file) else {
+                // Preserve unreadable or half-written logs (matching `delete_runs_without_notes`).
+                keep.insert(id);
+                continue;
+            };
+            if header.analysis.is_some() && keep_all_analysis {
+                keep.insert(id.clone());
+            }
+            if let Some(parent) = parent_run_of(&header) {
+                children_by_parent
+                    .entry(parent)
+                    .or_default()
+                    .push(id.clone());
+            }
+            readable_ids.push(id);
+        }
+        expand_with_adjacency(&children_by_parent, &mut keep);
+
+        let sweep = readable_ids
+            .into_iter()
+            .filter(|id| !keep.contains(id))
+            .collect();
+        Ok(sweep)
+    }
+
+    /// Evicts deleted run ids from slots, LRU disk cache, summary index cache, and latest cache.
+    fn evict_run_caches(&self, deleted: &[String]) {
+        if deleted.is_empty() {
+            return;
+        }
+        let deleted_set: HashSet<&str> = deleted.iter().map(String::as_str).collect();
+        {
+            let mut slots = self.slots();
+            let gone = |run: &Option<Arc<Run>>| {
+                run.as_ref()
+                    .is_some_and(|r| deleted_set.contains(r.state().header.id.as_str()))
+            };
+            if gone(&slots.latest) {
+                slots.latest = slots.newest_live();
+            }
+            for slot in slots.by_thread.values_mut() {
+                if gone(&slot.run) {
+                    slot.run = None;
+                }
+            }
+        }
+        lock(&self.disk_runs).retain(|entry| !deleted_set.contains(entry.id.as_str()));
+        lock(&self.index_cache).retain(|id, _| !deleted_set.contains(id.as_str()));
+        *lock(&self.latest_on_disk) = None;
+        *lock(&self.pipeline_runs_on_disk) = None;
+    }
+}
+
+/// The direct parent run id of `header` (`follow_up`, `review`, or `remember`), if any.
+fn parent_run_of(header: &crate::run::log::Header) -> Option<String> {
+    header
+        .follow_up
+        .as_ref()
+        .map(|f| f.of.clone())
+        .or_else(|| header.review.as_ref().map(|r| r.of.clone()))
+        .or_else(|| header.remember.as_ref().map(|r| r.of.clone()))
+}
+
+/// Expands `ids` in O(N) via BFS over `children_by_parent`.
+fn expand_with_adjacency(
+    children_by_parent: &HashMap<String, Vec<String>>,
+    ids: &mut HashSet<String>,
+) {
+    let mut queue: VecDeque<String> = ids.iter().cloned().collect();
+    while let Some(cur) = queue.pop_front() {
+        if let Some(children) = children_by_parent.get(&cur) {
+            for child in children {
+                if ids.insert(child.clone()) {
+                    queue.push_back(child.clone());
+                }
+            }
+        }
+    }
+}
+
+/// Expands `ids` to include every follow-up, review stage, or memory-draft descendant in `dir`.
+fn expand_linked_runs(dir: &Path, ids: &mut HashSet<String>) {
+    let Ok(numbers) = run_numbers(dir) else {
+        return;
+    };
+    let mut children_by_parent: HashMap<String, Vec<String>> = HashMap::new();
+    for number in numbers {
+        let id = format!("R{number}");
+        let Ok(header) = read_header(&dir.join(format!("{id}.jsonl"))) else {
+            continue;
+        };
+        if let Some(parent) = parent_run_of(&header) {
+            children_by_parent.entry(parent).or_default().push(id);
+        }
+    }
+    expand_with_adjacency(&children_by_parent, ids);
+}
+
+/// Removes every `R*.jsonl` file in `dir` whose id is in `targets`, returning deleted ids and
+/// total bytes freed. Missing files are skipped cleanly.
+fn remove_run_logs(dir: &Path, targets: &HashSet<String>) -> Result<(Vec<String>, u64)> {
+    let mut deleted = Vec::new();
+    let mut freed_bytes = 0u64;
+    for id in targets {
+        let file = dir.join(format!("{id}.jsonl"));
+        let bytes = fs::metadata(&file).map_or(0, |m| m.len());
+        match fs::remove_file(&file) {
+            Ok(()) => {
+                deleted.push(id.clone());
+                freed_bytes = freed_bytes.saturating_add(bytes);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => return Err(Error::WriteRun { path: file, source }),
+        }
+    }
+    Ok((deleted, freed_bytes))
 }

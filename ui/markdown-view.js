@@ -9,6 +9,7 @@ import { renderMermaidBlock } from "./mermaid.js";
 
 const ALERT_TITLES = {
   note: "Note",
+  info: "Info",
   tip: "Tip",
   important: "Important",
   warning: "Warning",
@@ -32,7 +33,7 @@ const drawnBlocks = new WeakMap();
 // `files: false` is for text of another repository than the open one (an issue in the Hub):
 // a path it names is not made a button, which would open this repository's file of that name.
 export function fillMarkdown(view, text, { files = true } = {}) {
-  const trimmed = text.trim();
+  const trimmed = String(text ?? "").trim();
   const prev = drawnBlocks.get(view);
   // Nodes someone else moved or removed since, or files named that are no longer the
   // repository's: start over.
@@ -495,8 +496,11 @@ function appendInline(node, parts, files) {
         if (part.href) ref.title = part.href;
         node.append(ref);
       }
+    } else if (part.type === "span") {
+      appendInline(node, part.parts, files);
     } else {
-      // `strong`, `em` and `del` are the names of their elements.
+      // Safe inline formatting tags (`strong`, `em`, `del`, `u`, `ins`, `mark`, `sub`, `sup`,
+      // `kbd`): their type is their HTML element name.
       node.append(appendInline(el(part.type), part.parts, files));
     }
   }

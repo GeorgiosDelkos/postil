@@ -172,7 +172,7 @@ own: if a run fails at start, run the agent's command in a terminal once.
 
 | Keys                 | Action                                                                         |
 | -------------------- | ------------------------------------------------------------------------------ |
-| `Cmd-1` / `2` / `3` / `4` | Switch between Agentic Hub, Code Workspace, Runs, and Reviews             |
+| `Cmd-1` / `2` / `3`  | Switch between Agentic Hub, Code Workspace, and Work (runs & reviews)          |
 | `Cmd-O` / `Cmd-Shift-O`   | Open a folder / Switch project                                            |
 | `Cmd-B`              | Toggle the Files sidebar                                                       |
 | `Cmd-P`              | Find a file (supports `file:line`)                                             |

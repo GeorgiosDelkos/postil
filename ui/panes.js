@@ -31,8 +31,10 @@ const clamp = (value, [min, max]) => Math.min(Math.max(value, min), max);
 // Whether a window `width` px wide is too narrow to show the map and the code side by side,
 // each at its least, beside the activity bar, the file list and the tray at theirs: the map
 // then takes the whole code pane, and Cmd-Shift-M switches between it and the code.
-function tooNarrow(limits, width) {
-  return width < RAIL_WIDTH + limits.sidebar[0] + limits.tray[0] + MAP_MIN + CODE_MIN + GAPS;
+function tooNarrow(limits, width, { trayOpen = true } = {}) {
+  const trayMin = trayOpen ? limits.tray[0] : 0;
+  const gaps = trayOpen ? GAPS : 3 * GAP;
+  return width < RAIL_WIDTH + limits.sidebar[0] + trayMin + MAP_MIN + CODE_MIN + gaps;
 }
 
 // The widths to draw for `layout` in a window `width` px wide, and whether the map is too
@@ -41,19 +43,21 @@ function tooNarrow(limits, width) {
 // its minimum. A window too narrow even for that draws the minimums, and the code pane is what
 // shrinks. A narrow window shows one of the map and the code at a time, so the side panes leave
 // room for the code alone, whichever shows: switching moves no pane.
-export function fit(layout, limits, width, { mapOpen = false } = {}) {
-  const narrow = mapOpen && tooNarrow(limits, width);
+export function fit(layout, limits, width, { mapOpen = false, trayOpen = true } = {}) {
+  const narrow = mapOpen && tooNarrow(limits, width, { trayOpen });
   const sideBySide = mapOpen && !narrow;
   let sidebar = clamp(layout.sidebar, limits.sidebar);
   let tray = clamp(layout.tray, limits.tray);
   let map = clamp(layout.map, limits.map);
-  let excess = RAIL_WIDTH + sidebar + tray + (sideBySide ? map : 0) + CODE_MIN + GAPS - width;
+  const trayDrawn = trayOpen ? tray : 0;
+  const gaps = trayOpen ? GAPS : 3 * GAP;
+  let excess = RAIL_WIDTH + sidebar + trayDrawn + (sideBySide ? map : 0) + CODE_MIN + gaps - width;
   const give = (current, min) => {
     const given = Math.max(0, Math.min(excess, current - min));
     excess -= given;
     return current - given;
   };
-  tray = give(tray, limits.tray[0]);
+  if (trayOpen) tray = give(tray, limits.tray[0]);
   if (sideBySide) map = give(map, limits.map[0]);
   sidebar = give(sidebar, limits.sidebar[0]);
   return { sidebar, tray, map, narrow };
@@ -65,12 +69,15 @@ export function fit(layout, limits, width, { mapOpen = false } = {}) {
 // the tray only what the drawn file list and map leave. A moved pane is kept at what is
 // drawn, so the saved width is the one the owner saw, and every key press moves the divider.
 function widest(layout, limits, width, options) {
+  const trayOpen = options.trayOpen ?? true;
   const drawn = fit(layout, limits, width, options);
   const map = options.mapOpen && !drawn.narrow;
-  const room = width - RAIL_WIDTH - CODE_MIN - GAPS;
+  const trayMin = trayOpen ? limits.tray[0] : 0;
+  const gaps = trayOpen ? GAPS : 3 * GAP;
+  const room = width - RAIL_WIDTH - CODE_MIN - gaps;
   return {
-    sidebar: Math.min(limits.sidebar[1], room - limits.tray[0] - (map ? limits.map[0] : 0)),
-    map: Math.min(limits.map[1], room - drawn.sidebar - limits.tray[0]),
+    sidebar: Math.min(limits.sidebar[1], room - trayMin - (map ? limits.map[0] : 0)),
+    map: Math.min(limits.map[1], room - drawn.sidebar - trayMin),
     tray: Math.min(limits.tray[1], room - drawn.sidebar - (map ? drawn.map : 0)),
   };
 }

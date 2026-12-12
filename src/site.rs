@@ -11,6 +11,7 @@
 mod autopilot;
 mod http;
 mod hub_routes;
+mod plan_routes;
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -41,6 +42,7 @@ use crate::layout::{self, Layout, RawLayout};
 use crate::memory::{self, BackendInfo, Memory, MemoryId, RememberRequest, UpgradeS3Request};
 use crate::models::{ModelProber, ModelReport};
 use crate::notes::{self, NewNote, Review};
+use crate::plans::PlanManager;
 use crate::recent;
 use crate::repo::{FileStamp, Repo};
 use crate::run::{Ending, Runner, Signals, StartedUpdate};
@@ -157,6 +159,102 @@ fn evict_when_full<T>(
     pool.remove(&key)
 }
 
+/// Cached live daily quote (or negative offline cooldown) for the Welcome screen.
+struct DailyQuoteCache {
+    day: u64,
+    entry: Option<(String, String)>,
+    failed_at: Option<std::time::Instant>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WelcomeQuoteView {
+    quote: Option<String>,
+    author: Option<String>,
+    live: bool,
+    user_name: Option<String>,
+}
+
+/// One item in `ZenQuotes`' JSON array (`[{"q": "...", "a": "..."}]`).
+#[derive(Deserialize)]
+struct ZenQuoteEntry {
+    q: String,
+    a: String,
+}
+
+/// Parses the first usable quote from a `ZenQuotes` JSON reply, rejecting rate-limit stubs.
+fn parse_zen_quote(bytes: &[u8]) -> Option<(String, String)> {
+    let entries: Vec<ZenQuoteEntry> = serde_json::from_slice(bytes).ok()?;
+    for entry in entries {
+        let quote = entry.q.trim();
+        let author = entry.a.trim();
+        if quote.is_empty()
+            || author.is_empty()
+            || author.eq_ignore_ascii_case("zenquotes.io")
+            || quote.contains("Too many requests")
+        {
+            continue;
+        }
+        return Some((quote.to_owned(), author.to_owned()));
+    }
+    None
+}
+
+/// Resolves the user's first name for the Welcome greeting from `git config --global user.name`
+/// or `$USER`, returning `None` when neither yields a readable name.
+fn resolve_user_first_name() -> Option<String> {
+    if let Ok(output) = std::process::Command::new("git")
+        .args(["config", "--global", "user.name"])
+        .output()
+        && output.status.success()
+    {
+        let full = String::from_utf8_lossy(&output.stdout);
+        if let Some(first) = full.split_whitespace().next()
+            && !first.is_empty()
+        {
+            return Some(first.to_owned());
+        }
+    }
+    let raw = std::env::var("USER").ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut chars = trimmed.chars();
+    let first = chars.next()?;
+    Some(format!("{}{}", first.to_uppercase(), chars.as_str()))
+}
+
+fn fetch_live_quote(fresh: bool) -> Option<(String, String)> {
+    let url = if fresh {
+        "https://zenquotes.io/api/random"
+    } else {
+        "https://zenquotes.io/api/today"
+    };
+    let output = std::process::Command::new("/usr/bin/curl")
+        .args([
+            "--disable",
+            "-sS",
+            "--max-time",
+            "3",
+            "--max-filesize",
+            "65536",
+            url,
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_zen_quote(&output.stdout)
+}
+
+fn current_utc_day() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() / 86_400)
+}
+
 /// Everything the page can ask for.
 ///
 /// Shared across the request worker pool (`spawn_site_worker`), so the open project sits behind
@@ -203,6 +301,10 @@ pub(crate) struct Site {
     /// Cached parsed records of `usage_file`, keyed by `(modified, len)` so repeated usage
     /// polls do not re-read and re-parse `usage.jsonl`.
     ledger_cache: Mutex<Option<LedgerCache>>,
+    /// Cached live daily quote for the Welcome screen (fetched at most once per day).
+    quote_cache: Mutex<Option<DailyQuoteCache>>,
+    /// Cached user first name for the personal Welcome greeting.
+    user_name: std::sync::OnceLock<Option<String>>,
     /// Postil's home folder, `~/.postil`, under which threads' worktrees live (`thread.rs`);
     /// `None` when the home folder is unknown, which refuses every send.
     home: Option<PathBuf>,
@@ -218,6 +320,8 @@ pub(crate) struct Site {
     memory: Memory,
     /// Multi-repo Agentic Developer Hub (`hub.rs`): monitored repos, GitHub sync, priority triage.
     hub: HubManager,
+    /// Persistent Hub Planning Mode sessions (`plans.rs`).
+    plans: Arc<PlanManager>,
     /// Guarded multi-repo Autopilot engine & audit trail (`autopilot.rs`).
     autopilot: AutopilotManager,
     /// Serializes `process_autopilot_events` and `drain_pending_autopilot` across the Hub's
@@ -883,6 +987,7 @@ impl Site {
             memory.clone(),
             Arc::clone(&signals.hub),
         );
+        let plans = Arc::new(PlanManager::new(config.map(|dir| dir.join("plans.json"))));
         let autopilot = AutopilotManager::new(config.map(|dir| dir.join("autopilot-history.json")));
         Self {
             project: RwLock::new(None),
@@ -898,10 +1003,13 @@ impl Site {
             layout_file: config.map(|dir| dir.join("layout.json")),
             usage_file: config.map(|dir| dir.join("usage.jsonl")),
             ledger_cache: Mutex::new(None),
+            quote_cache: Mutex::new(None),
+            user_name: std::sync::OnceLock::new(),
             home: home.map(Path::to_owned),
             models: ModelProber::live(agents.clone()),
             memory,
             hub,
+            plans,
             autopilot,
             autopilot_lock: Mutex::new(()),
             closing: AtomicBool::new(false),
@@ -1327,6 +1435,14 @@ impl Site {
         match uri.path() {
             "/api/repo" => on(method, &Method::GET, "GET", || self.repo_info()),
             "/api/recent" => on(method, &Method::GET, "GET", || Ok(self.recent())),
+            "/api/welcome/quote" => {
+                on(
+                    method,
+                    &Method::GET,
+                    "GET",
+                    || Ok(self.welcome_quote(query)),
+                )
+            }
             "/api/open" => on(method, &Method::POST, "POST {\"path\": ...}", || {
                 self.open_folder(body, Repo::open)
             }),
@@ -1397,6 +1513,9 @@ impl Site {
             }
             path if path == "/api/thread" || path.starts_with("/api/thread/") => {
                 self.respond_thread(path, method, query, body)
+            }
+            path if path == "/api/plans" || path.starts_with("/api/plans/") => {
+                self.respond_plans(path, method, query, body)
             }
             // The Hub's, Autopilot's, a lane's or a pull request's (`hub_routes.rs`), or none.
             path => self.respond_hub_or_lane(path, method, query, body),
@@ -1556,6 +1675,74 @@ impl Site {
             })
             .collect();
         to_json(&projects)
+    }
+
+    /// The reply to `GET /api/welcome/quote`: a cached live quote for the day (or a fresh
+    /// random one with `?fresh=1`) plus the user's first name for the Welcome greeting.
+    fn welcome_quote(&self, query: &str) -> Vec<u8> {
+        const FAILURE_COOLDOWN: std::time::Duration = std::time::Duration::from_mins(10);
+        let user_name = self.user_name.get_or_init(resolve_user_first_name).clone();
+        // Skip outbound network fetches when config is off (unit & E2E test servers).
+        if self.recent_file.is_none() {
+            return to_json(&WelcomeQuoteView {
+                quote: None,
+                author: None,
+                live: false,
+                user_name,
+            });
+        }
+        let fresh = matches!(query_value(query, "fresh").as_deref(), Some("1" | "true"));
+        let today = current_utc_day();
+        if !fresh
+            && let Some(cached) = lock(&self.quote_cache).as_ref()
+            && cached.day == today
+        {
+            if let Some((quote, author)) = &cached.entry {
+                return to_json(&WelcomeQuoteView {
+                    quote: Some(quote.clone()),
+                    author: Some(author.clone()),
+                    live: true,
+                    user_name,
+                });
+            }
+            if cached
+                .failed_at
+                .is_some_and(|at| at.elapsed() < FAILURE_COOLDOWN)
+            {
+                return to_json(&WelcomeQuoteView {
+                    quote: None,
+                    author: None,
+                    live: false,
+                    user_name,
+                });
+            }
+        }
+        if let Some((quote, author)) = fetch_live_quote(fresh) {
+            *lock(&self.quote_cache) = Some(DailyQuoteCache {
+                day: today,
+                entry: Some((quote.clone(), author.clone())),
+                failed_at: None,
+            });
+            return to_json(&WelcomeQuoteView {
+                quote: Some(quote),
+                author: Some(author),
+                live: true,
+                user_name,
+            });
+        }
+        if !fresh {
+            *lock(&self.quote_cache) = Some(DailyQuoteCache {
+                day: today,
+                entry: None,
+                failed_at: Some(std::time::Instant::now()),
+            });
+        }
+        to_json(&WelcomeQuoteView {
+            quote: None,
+            author: None,
+            live: false,
+            user_name,
+        })
     }
 
     /// The reply to `POST /api/open` and `POST /api/init`: makes the folder in the body the
@@ -2213,16 +2400,22 @@ impl Site {
         self.open_project(|project| Arc::clone(&project.runner))
     }
 
-    /// The reply to `GET /api/runs`: every run's id, and the live ones with their threads.
+    /// The reply to `GET /api/runs`: every run's id, the live ones with their threads, and a
+    /// lightweight summary `index` for building the sidebar's Work Tree without fetching full logs.
     fn runs(&self) -> Result<Vec<u8>> {
         let runner = self.runner()?;
-        let ids = runner.ids()?;
+        let index = runner.index()?;
+        let ids: Vec<&str> = index.iter().map(|entry| entry.id.as_str()).collect();
         let live: Vec<_> = runner
             .live()
             .into_iter()
             .map(|(id, thread)| serde_json::json!({ "id": id, "thread": thread }))
             .collect();
-        Ok(to_json(&serde_json::json!({ "runs": ids, "live": live })))
+        Ok(to_json(&serde_json::json!({
+            "runs": ids,
+            "live": live,
+            "index": index,
+        })))
     }
 
     /// The reply to `GET /api/run`: with `?id=R2`, that run, else the latest run, or `null`
@@ -2860,6 +3053,7 @@ impl Site {
         for project in bg {
             project.close();
         }
+        self.plans.clear_all_active_runs();
         // A model probe's agent would otherwise run on until its timeout.
         self.models.close();
         // The memory server, a process of its own, would otherwise outlive the window.

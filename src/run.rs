@@ -103,7 +103,8 @@ use crate::report;
 use crate::review::{self, Diff, Finding, Stage, Work};
 use crate::run::log::{
     Changes, Entry, FollowUp, Header, InThread, MAX_LIVE, Opening, Origin, Point, Remember, Run,
-    RunView, read_header, remove_thread_lock, run_number, run_numbers,
+    RunIndexEntry, RunView, read_header, read_summary, remove_thread_lock, run_number, run_numbers,
+    unreadable_summary,
 };
 use crate::run::prompts::{
     draft_ask, edited_once, fresh_draft, fresh_follow_up, notes_asked, prompt_blocks, thread_files,
@@ -213,12 +214,34 @@ struct CachedDiskRun {
     run: Arc<Run>,
 }
 
+/// A lightweight run summary read from disk, cached by `(modified, len)` for `GET /api/runs`.
+#[derive(Clone)]
+struct CachedSummary {
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+    entry: RunIndexEntry,
+}
+
 /// The runs of the open project, and the agent kept between them.
 ///
 /// A poisoned lock of any mutex here is taken as it is, by choice. A change under these locks
 /// can set several fields (a send sets the slot's agent, run and chain), so a panic midway can
 /// leave them out of step. Treating the lock as poisoned instead would make every later
 /// request that touches the project panic too; a run shown out of step is the smaller harm.
+/// Completion callback invoked once when a Planning Mode read-only run finishes, fails, or stops.
+pub(crate) type PlanFinishCallback =
+    Box<dyn FnOnce(String, bool, String, Option<String>) + Send + 'static>;
+
+/// Parameters for launching a read-only Planning Mode run via [`Runner::start_plan_run`].
+pub(crate) struct PlanRunRequest {
+    pub(crate) agent: AgentChoice,
+    pub(crate) plan_id: String,
+    pub(crate) title: String,
+    pub(crate) prompt: String,
+    pub(crate) memory: TeamMemory,
+    pub(crate) on_done: PlanFinishCallback,
+}
+
 pub(crate) struct Runner {
     repo: Arc<Repo>,
     agents: Scanner,
@@ -237,6 +260,8 @@ pub(crate) struct Runner {
     slots: Mutex<Slots>,
     /// Bounded LRU cache of disk-read runs (`Run::read`), validated by `(modified, len)`.
     disk_runs: Mutex<Vec<CachedDiskRun>>,
+    /// Per-run lightweight summaries cached by `(modified, len)` for `GET /api/runs`'s `index`.
+    index_cache: Mutex<HashMap<String, CachedSummary>>,
     /// The newest log on disk, for [`Runner::view`] before this window has run anything: the
     /// page asks on every change, and a log can be megabytes to read and parse.
     latest_on_disk: Mutex<Option<LatestOnDisk>>,
@@ -258,6 +283,8 @@ pub(crate) struct Runner {
     /// Pull requests a review is being posted to from this window: a second post meanwhile,
     /// from another dialog, would post it twice ([`Runner::submit_pr_review`]).
     submitting_reviews: Mutex<HashSet<u64>>,
+    /// Per-run completion callbacks for Planning Mode turns & judge critiques, keyed by run id.
+    plan_callbacks: Mutex<HashMap<String, PlanFinishCallback>>,
     /// Holds a review's next stage, once, until a test lets it start ([`Runner::hold_next_stage`]):
     /// between a stage's end and the next stage's start is a window no request can otherwise be
     /// timed into.
@@ -423,7 +450,10 @@ impl Slots {
             .filter_map(|slot| slot.run.as_ref())
             .filter(|run| {
                 let state = run.state();
-                state.live() && state.header.analysis.is_none() && state.header.remember.is_none()
+                state.live()
+                    && state.header.analysis.is_none()
+                    && state.header.remember.is_none()
+                    && state.header.plan.is_none()
             })
             .max_by_key(|run| run_number(&run.state().header.id))
             .cloned()
@@ -724,6 +754,7 @@ impl Runner {
             usage_file,
             slots: Mutex::new(Slots::default()),
             disk_runs: Mutex::new(Vec::new()),
+            index_cache: Mutex::new(HashMap::new()),
             latest_on_disk: Mutex::new(None),
             pull_work: Mutex::default(),
             pipelines: Mutex::new(pipelines),
@@ -731,6 +762,7 @@ impl Runner {
             owner: Mutex::new(None),
             starting_pipelines: Mutex::new(HashSet::new()),
             submitting_reviews: Mutex::new(HashSet::new()),
+            plan_callbacks: Mutex::new(HashMap::new()),
             #[cfg(test)]
             next_stage_gate: Mutex::new(None),
             #[cfg(test)]
@@ -904,6 +936,108 @@ impl Runner {
         let (_, _, review) =
             saved.expect("launch succeeded, so Run::create called the content closure");
         Ok(review)
+    }
+
+    /// Launches a strictly read-only Planning Mode turn or Plan Judge critique in a temporary
+    /// worktree for this repository, invoking `on_done` once when the run completes, fails, or is
+    /// cancelled.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoCommit`], [`Error::NoHome`], or errors from launching the agent.
+    pub(crate) fn start_plan_run(self: &Arc<Self>, req: PlanRunRequest) -> Result<String> {
+        let fork = self.repo.head()?.ok_or(Error::NoCommit)?;
+        self.home.as_deref().ok_or(Error::NoHome)?;
+        thread::all(&self.repo)?;
+        let new = NewRun {
+            agent: req.agent,
+            memory: req.memory,
+            origin: Origin::Plan(req.plan_id),
+            conversation: Conversation::Fresh,
+            review: None,
+            review_recall: None,
+            stage_read_only: true,
+            skill_task: None,
+            place: Place::New {
+                fork,
+                title: req.title,
+                mode: Mode::Read,
+            },
+        };
+        let mut run_id = String::new();
+        let mut callback = Some(req.on_done);
+        let launched = self.launch(self.slots(), new, |id| {
+            id.clone_into(&mut run_id);
+            if let Some(cb) = callback.take() {
+                lock(&self.plan_callbacks).insert(id.to_owned(), cb);
+            }
+            Ok(Content {
+                notes: Vec::new(),
+                prompt: Prompt {
+                    text: req.prompt,
+                    files: Vec::new(),
+                },
+            })
+        });
+        if let Err(error) = launched {
+            if !run_id.is_empty() {
+                lock(&self.plan_callbacks).remove(&run_id);
+            }
+            return Err(error);
+        }
+        Ok(run_id)
+    }
+
+    /// Live streaming `(reply, activity)` for an active Planning Mode run, if running here.
+    pub(crate) fn plan_run_live(&self, run_id: &str) -> Option<(String, String)> {
+        let slots = self.slots();
+        let slot = slots.by_thread.values().find(|slot| {
+            slot.run
+                .as_ref()
+                .is_some_and(|r| r.state().header.id == run_id)
+        })?;
+        let run = slot.run.as_ref()?;
+        let state = run.state();
+        if !state.live() {
+            return None;
+        }
+        let reply = state.reply();
+        let activity = state.latest_activity().unwrap_or_else(|| {
+            if slot.making {
+                "Preparing read-only workspace…".to_owned()
+            } else if !state.started {
+                "Starting agent…".to_owned()
+            } else {
+                "Exploring codebase…".to_owned()
+            }
+        });
+        Some((reply, activity))
+    }
+
+    /// The repository this runner works on (reused by Planning Mode to avoid extra `Repo::open`).
+    pub(crate) fn repo(&self) -> &Arc<Repo> {
+        &self.repo
+    }
+
+    /// Invokes any registered Planning Mode completion callback once a planning run stops being
+    /// live. Safe to call multiple times: the callback map entry is removed on first invocation.
+    pub(super) fn finish_plan_run(&self, run: &Run, ended_well: bool) {
+        let (id, reply, err) = {
+            let state = run.state();
+            if state.header.plan.is_none() || state.live() {
+                return;
+            }
+            (
+                state.header.id.clone(),
+                state.reply(),
+                state.failure_reason(),
+            )
+        };
+        let cb = lock(&self.plan_callbacks).remove(&id);
+        if let Some(cb) = cb {
+            let ok = ended_well && err.is_none();
+            cb(id, ok, reply, if ok { None } else { err });
+        }
     }
 
     /// Whether an analysis run of this window is under way, or its worktree is being made.
@@ -1790,6 +1924,10 @@ impl Runner {
     /// [`Error::TurnRunning`] while a run of the thread is under way in this window, as
     /// [`Run::create`]; the error of `content`; and as [`Runner::place`], which fails the run
     /// too.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keeps run creation, thread placement, and agent spawn in one linear transaction"
+    )]
     fn launch(
         self: &Arc<Self>,
         mut slots: MutexGuard<'_, Slots>,
@@ -1821,8 +1959,11 @@ impl Runner {
         let snapshot = place.mode() == Mode::Work
             && !stage_read_only
             && !matches!(&origin, Origin::Review(stage) if !stage.judges())
-            && !matches!(origin, Origin::Remember(_));
-        let listed = !matches!(origin, Origin::Analysis(_) | Origin::Remember(_));
+            && !matches!(origin, Origin::Remember(_) | Origin::Plan(_));
+        let listed = !matches!(
+            origin,
+            Origin::Analysis(_) | Origin::Remember(_) | Origin::Plan(_)
+        );
         let Created { run, prompt, marks } =
             self.create_run(&agent.name, origin, &place, stage_read_only, content)?;
         let (thread, worktree) = match self.place(&run, place, snapshot) {
@@ -1869,10 +2010,11 @@ impl Runner {
         slot.run = Some(Arc::clone(&run));
         slot.thread = thread.clone();
         slot.used = used;
-        let replaced = if reuse && let Held::Ready { agent: kept, .. } = &slot.agent {
+        let (replaced, start_failed) = if reuse && let Held::Ready { agent: kept, .. } = &slot.agent
+        {
             run.set_cost_baseline(prev_session_cost);
             begin(kept, &run, &marks, &prompt, &thread.path);
-            Held::None
+            (Held::None, false)
         } else {
             // The thread's agent kept from its last run, if any, is stopped when this is
             // dropped.
@@ -1889,6 +2031,7 @@ impl Runner {
                 review_recall,
                 skill_task,
             };
+            let mut start_failed = false;
             if let Err(error) = self.start(pending) {
                 // No thread will make the worktree: the thread goes, as one whose worktree
                 // could not be made does, before the failure ends the run and with it the
@@ -1901,13 +2044,17 @@ impl Runner {
                 run.record(Entry::Failed { error: msg.clone() });
                 let run_id = run.state().header.id.clone();
                 self.fail_pipeline_run(&id, &run_id, msg);
+                start_failed = true;
             }
-            replaced
+            (replaced, start_failed)
         };
         drop(slots);
         // Dropping an agent waits for its process to be reaped.
         drop(replaced);
         drop(evicted);
+        if start_failed {
+            self.finish_plan_run(&run, false);
+        }
         (self.notify)();
         Ok(())
     }
@@ -1931,8 +2078,9 @@ impl Runner {
         stage_read_only: bool,
         content: impl FnOnce(&str) -> Result<Content>,
     ) -> Result<Created> {
-        let read_only =
-            stage_read_only || place.mode() == Mode::Read || matches!(origin, Origin::Remember(_));
+        let read_only = stage_read_only
+            || place.mode() == Mode::Read
+            || matches!(origin, Origin::Remember(_) | Origin::Plan(_));
         // A follow-up and a review mark no note sent: the notes went to the run they follow or
         // review. An ask, the run of notes in a thread that only reads, is saved sent in its
         // run already (`notes::save_ask`).
@@ -2127,6 +2275,7 @@ impl Runner {
         }
         self.forget_deleted_ask(&run, &thread);
         self.end_analysis_thread(&run, &thread);
+        self.finish_plan_run(&run, false);
         (self.notify)();
         result
     }
@@ -2438,6 +2587,88 @@ impl Runner {
             .collect())
     }
 
+    /// Lightweight summaries of every run on disk, newest first, for `GET /api/runs`'s `index`.
+    /// Live runs read directly from memory; finished runs on disk are cached by `(modified, len)`
+    /// so repeated syncs only `stat` unchanged logs.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::ReadRun`] when the runs directory cannot be listed.
+    pub(crate) fn index(&self) -> Result<Vec<RunIndexEntry>> {
+        let ids = self.ids()?;
+        let in_memory: HashMap<String, Arc<Run>> = {
+            let slots = self.slots();
+            let mut map = HashMap::new();
+            for slot in slots.by_thread.values() {
+                if let Some(run) = &slot.run {
+                    let id = run.state().header.id.clone();
+                    map.insert(id, Arc::clone(run));
+                }
+            }
+            map
+        };
+        let dir = self.repo.runs_dir();
+        let valid: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let cached_hits: HashMap<String, CachedSummary> = {
+            let mut cache = lock(&self.index_cache);
+            cache.retain(|id, _| valid.contains(id.as_str()));
+            cache.clone()
+        };
+
+        let mut entries = Vec::with_capacity(ids.len());
+        let mut newly_cached = Vec::new();
+        for id in ids {
+            if let Some(run) = in_memory.get(&id) {
+                entries.push(run.summary());
+                continue;
+            }
+            let path = dir.join(format!("{id}.jsonl"));
+            let meta = match fs::metadata(&path) {
+                Ok(meta) => meta,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    entries.push(unreadable_summary(
+                        id,
+                        format!("it cannot be read ({error})"),
+                    ));
+                    continue;
+                }
+            };
+            let len = meta.len();
+            let modified = meta.modified().ok();
+            if let Some(hit) = cached_hits.get(&id)
+                && hit.len == len
+                && hit.modified == modified
+            {
+                entries.push(hit.entry.clone());
+                continue;
+            }
+            let (entry, cacheable) = match read_summary(&path) {
+                Ok(entry) => (entry, true),
+                Err(_) if !path.exists() => continue,
+                Err(problem) => (unreadable_summary(id.clone(), problem), len > 0),
+            };
+            if cacheable {
+                newly_cached.push((
+                    id,
+                    CachedSummary {
+                        modified,
+                        len,
+                        entry: entry.clone(),
+                    },
+                ));
+            }
+            entries.push(entry);
+        }
+        if !newly_cached.is_empty() {
+            let mut cache = lock(&self.index_cache);
+            for (id, summary) in newly_cached {
+                cache.insert(id, summary);
+            }
+        }
+        Ok(entries)
+    }
+
     /// Whether thread `id` is busy in this window ([`Slot::busy`]), or runs a pipeline between
     /// two stages, whose next one starts with no request ([`Runner::runs_pipeline_in`]). The
     /// slots are let go here before the pipelines are asked. Where the two locks are held
@@ -2516,7 +2747,8 @@ impl Runner {
         for (run, thread) in runs {
             // An analysis merging its reply ends the run itself, as a forced Stop leaves it,
             // and ends its thread then.
-            if run.claim_end() {
+            let aborted = run.claim_end();
+            if aborted {
                 // As a forced Stop does: the agent's exit is not reported, so the snapshot
                 // after the run is taken here, or its changes view would stay empty. It runs
                 // `git add` on the request thread, quitting included.
@@ -2527,6 +2759,10 @@ impl Runner {
                 });
             }
             self.end_analysis_thread(&run, &thread);
+            self.finish_plan_run(&run, false);
+            if aborted && run.state().header.id == thread.id {
+                self.cleanup_aborted_empty_thread(&thread);
+            }
         }
     }
 
@@ -2658,6 +2894,10 @@ impl Runner {
             // thread as an agent's last event does; one that goes on returns at once.
             cleaner.forget_deleted_ask(&run, &thread);
             cleaner.end_analysis_thread(&run, &thread);
+            cleaner.finish_plan_run(&run, false);
+            if !run.state().live() && cleaner.slots().closed && run.state().header.id == thread.id {
+                cleaner.cleanup_aborted_empty_thread(&thread);
+            }
         };
         std::thread::Builder::new()
             .name("agent-start".to_owned())
@@ -3235,7 +3475,7 @@ fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: Event) {
         event,
         Event::Exited { .. } | Event::TurnEnded(TurnEnd::Failed(_))
     );
-    let (run, thread, root_path, answer, stage, analyzing, drafting, should_undo) = {
+    let (run, thread, root_path, answer, stage, analyzing, drafting, planning, should_undo) = {
         let mut slots = runner.slots();
         if slots.let_go(id, generation) {
             return;
@@ -3245,16 +3485,17 @@ fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: Event) {
         // clone it when the turn ends and snapshots/undo/cleanup need the full record.
         let root_path = slot.thread.path.clone();
         let thread = ends_turn.then(|| slot.thread.clone());
-        let (review, read_only_thread, analyzing, drafting) =
+        let (review, read_only_thread, analyzing, drafting, planning) =
             slot.run
                 .as_ref()
-                .map_or((None, false, false, false), |run| {
+                .map_or((None, false, false, false, false), |run| {
                     let state = run.state();
                     (
                         state.header.review.clone(),
                         state.header.read_only,
                         state.header.analysis.is_some(),
                         state.header.remember.is_some(),
+                        state.header.plan.is_some(),
                     )
                 });
         // Answered before the request is logged, and logged with it at once: a page that read
@@ -3284,6 +3525,7 @@ fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: Event) {
             stage,
             analyzing,
             drafting,
+            planning,
             should_undo,
         )
     };
@@ -3304,7 +3546,7 @@ fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: Event) {
             ends_agent,
             ended_well,
             analyzing,
-            drafting,
+            drafting || planning,
             stage.as_ref(),
             run.as_ref(),
             undone,
@@ -3341,6 +3583,7 @@ fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: Event) {
     drop(released);
     if ends_turn && let (Some(run), Some(thread)) = (&run, &thread) {
         runner.end_analysis_thread(run, thread);
+        runner.finish_plan_run(run, ended_well && !edited);
     }
     (runner.notify)();
     if let Some(ended) = next {

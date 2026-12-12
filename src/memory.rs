@@ -385,6 +385,8 @@ struct Shared {
 struct Inner {
     /// The number of the latest job, 0 before the first.
     job: u64,
+    /// The latest job number whose result has been stored, 0 before the first completes.
+    done_job: u64,
     state: Option<State>,
     setup: Option<Setup>,
     /// The open project, where the program runs (module docs); `None` with no project.
@@ -412,7 +414,11 @@ impl Inner {
 /// The kinds of setup/check job.
 #[derive(Clone)]
 enum Job {
-    Check,
+    /// Runs `hippius-mem doctor`. When `clear_state` is false (a silent re-check after switching
+    /// projects), the last known state stays visible so switching views never flashes "Checking…".
+    Check {
+        clear_state: bool,
+    },
     Setup,
     UpgradeS3(UpgradeS3Request),
     JoinBundle(String),
@@ -421,7 +427,8 @@ enum Job {
 impl std::fmt::Debug for Job {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Check => f.write_str("Job::Check"),
+            Self::Check { clear_state: true } => f.write_str("Job::Check"),
+            Self::Check { clear_state: false } => f.write_str("Job::Check(quiet)"),
             Self::Setup => f.write_str("Job::Setup"),
             Self::UpgradeS3(req) => f.debug_tuple("Job::UpgradeS3").field(req).finish(),
             Self::JoinBundle(_) => f.write_str("Job::JoinBundle(<redacted>)"),
@@ -481,7 +488,7 @@ impl Memory {
             if inner.job == 0 {
                 // A thread that cannot start leaves the job number at 0, so the next call tries
                 // again; meanwhile the state is unknown, which the page shows as a check.
-                drop(self.start(&mut inner, Job::Check));
+                drop(self.start(&mut inner, Job::Check { clear_state: true }));
             }
             (inner.state.clone(), also(&inner))
         };
@@ -505,7 +512,7 @@ impl Memory {
     /// - [`Error::MemorySetupRunning`] while a set up runs: its own check follows it.
     /// - [`Error::StartMemory`] when the thread cannot start.
     pub(crate) fn check(&self) -> Result<()> {
-        self.start_unless_setting_up(Job::Check)
+        self.start_unless_setting_up(Job::Check { clear_state: true })
     }
 
     /// Starts `job` as the latest one, unless a set up runs (module docs, "Invariants").
@@ -602,16 +609,23 @@ impl Memory {
             handle: Arc::clone(repo),
         };
         let mut inner = self.lock();
+        let same_project = inner
+            .project
+            .as_ref()
+            .is_some_and(|current| current.root == project.root);
         inner.project = Some(project);
+        if same_project {
+            return;
+        }
         inner.calls.switch();
         inner.told_not_given = false;
         self.shared.work.notify_all();
         if inner.job == 0 || inner.setup == Some(Setup::Running) {
             return;
         }
-        // Fails only when the process is out of threads. The last project's state then stays
-        // shown, and Check or Rescan, which report the error, try again.
-        drop(self.start(&mut inner, Job::Check));
+        // Check silently in the new project's root without clearing the known state, so opening
+        // a project when switching from Hub to Code/Work never flashes "Checking…" in the rail.
+        drop(self.start(&mut inner, Job::Check { clear_state: false }));
     }
 
     /// Starts `job` as the latest one, with the state already locked so two first calls start
@@ -622,17 +636,22 @@ impl Memory {
         let memory = self.clone();
         let dir = inner.dir();
         let name = match job {
-            Job::Check => "memory-check",
+            Job::Check { .. } => "memory-check",
             Job::Setup | Job::UpgradeS3(_) | Job::JoinBundle(_) => "memory-setup",
         };
-        let is_check = matches!(job, Job::Check);
+        let check_clear = match job {
+            Job::Check { clear_state } => Some(clear_state),
+            Job::Setup | Job::UpgradeS3(_) | Job::JoinBundle(_) => None,
+        };
         std::thread::Builder::new()
             .name(name.to_owned())
             .spawn(move || memory.run(&job, number, &dir))
             .map_err(Error::StartMemory)?;
         inner.job = number;
-        if is_check {
-            inner.state = None;
+        if let Some(clear_state) = check_clear {
+            if clear_state {
+                inner.state = None;
+            }
             // A start or call begun before this check stores nothing of what it finds, and
             // its server stops (module docs, "The memory server"). One begun during it goes
             // on: the check ends with what it learnt, and a server it would only start again
@@ -657,7 +676,7 @@ impl Memory {
             dir,
         };
         let setup = match (job, &program) {
-            (Job::Check, _) => None,
+            (Job::Check { .. }, _) => None,
             (_, None) => Some(Setup::Failed {
                 error: format!("{PROGRAM} is not installed on PATH"),
             }),
@@ -682,6 +701,7 @@ impl Memory {
                 inner.told_not_given = false;
             }
             inner.state = Some(state);
+            inner.done_job = number;
             // The state the engineer sees is new, so the memory server's is too: what it found
             // unusable is asked again. Here, at the end, and not only when the check starts:
             // a server start that fails during the check would otherwise latch its finding
@@ -695,10 +715,10 @@ impl Memory {
             self.shared.work.notify_all();
         }
         // A project opened while the set up ran was not checked ([`Memory::open_project`]),
-        // and the state above is the old directory's: check the one now open.
+        // and the state above is the old directory's: check the one now open quietly.
         if set_up && inner.job == number && inner.dir() != dir {
             // Fails only when the process is out of threads, as in `open_project`.
-            drop(self.start(&mut inner, Job::Check));
+            drop(self.start(&mut inner, Job::Check { clear_state: false }));
         }
         #[cfg(test)]
         {
@@ -912,15 +932,16 @@ impl Memory {
     /// doctor's limit, and not at all while a set up runs, whose `quickstart` may take minutes
     /// ([`SETUP_TIMEOUT`]) and drops the check's result. `None` when it is still unknown.
     fn checked_state(&self) -> Option<State> {
-        let state = self.state();
-        if state.is_some() {
-            return state;
-        }
+        // Trigger the initial check when `job == 0` before waiting on `changed`.
+        drop(self.state());
         let deadline = Instant::now() + self.doctor_timeout;
         let mut inner = self.lock();
-        // A first check that could not start leaves the job number at 0: nothing would end the
-        // wait, and the state stays unknown.
-        while inner.state.is_none() && inner.job != 0 && inner.setup != Some(Setup::Running) {
+        // Wait for both initial checks (`state.is_none()`) and quiet project-switch checks
+        // (`done_job != job` when `clear_state: false` kept the previous project's state).
+        while (inner.state.is_none() || inner.done_job != inner.job)
+            && inner.job != 0
+            && inner.setup != Some(Setup::Running)
+        {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 break;
@@ -3023,7 +3044,11 @@ impl Memory {
         drop(self.status());
         let mut inner = self.lock();
         loop {
-            if let (Some(state), false) = (&inner.state, inner.setup == Some(Setup::Running)) {
+            if let (Some(state), true, false) = (
+                &inner.state,
+                inner.done_job == inner.job,
+                inner.setup == Some(Setup::Running),
+            ) {
                 return state.clone();
             }
             inner = self

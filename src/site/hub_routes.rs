@@ -28,6 +28,13 @@ struct RetryPipelineBody {
     pipeline: String,
 }
 
+/// The body of `POST /api/work/delete`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DeleteWorkBody {
+    id: String,
+}
+
 /// Persisted manual draft comments for a PR diff (`<git dir>/postil/pr-reviews/PR<n>.json`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -329,6 +336,12 @@ impl Site {
             "/api/lane/retry" => on(method, &Method::POST, "POST {\"pipeline\": \"R1\"}", || {
                 self.retry_lane(body)
             }),
+            "/api/work/delete" => on(method, &Method::POST, "POST {\"id\": \"R1\"}", || {
+                self.delete_work_item(body)
+            }),
+            "/api/work/clear-done" => on(method, &Method::POST, "POST with no body", || {
+                self.clear_done_work()
+            }),
             "/api/pr/submit-review" => on(
                 method,
                 &Method::POST,
@@ -519,7 +532,7 @@ impl Site {
 
     /// The runner of the window's project at `root`, open or in the background pool. Looked
     /// for under `open_lock`, so a switch under way has put the project in one of the two.
-    fn live_runner_at(&self, root: &Path) -> Option<Arc<crate::run::Runner>> {
+    pub(super) fn live_runner_at(&self, root: &Path) -> Option<Arc<crate::run::Runner>> {
         let _opening = lock(&self.open_lock);
         let open = self
             .project
@@ -539,6 +552,17 @@ impl Site {
         let request: SubmitPrReviewRequest = parse_body(body, Error::BadRequest)?;
         let outcome = self.runner()?.submit_pr_review(&request)?;
         Ok(to_json(&outcome))
+    }
+
+    fn delete_work_item(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: DeleteWorkBody = parse_body(body, Error::BadRequest)?;
+        let report = self.runner()?.delete_work_item(&request.id)?;
+        Ok(to_json(&report))
+    }
+
+    fn clear_done_work(&self) -> Result<Vec<u8>> {
+        let report = self.runner()?.clear_done_work()?;
+        Ok(to_json(&report))
     }
 
     /// Replies to `GET /api/pr/diff?number=<n>[&pipeline=<id>]`: the pull request as GitHub

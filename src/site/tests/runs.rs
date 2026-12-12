@@ -2080,7 +2080,7 @@ fn an_unreadable_newest_log_is_skipped_and_named() {
                     r#""followUp":{"of":"R2","text":"x"}"#,
                 ),
             ),
-            "its header is more than one of a review, a follow-up, an analysis and a memory draft",
+            "its header is more than one of a review, a follow-up, an analysis, a memory draft, and a plan",
         ),
         (
             &*header("R3").replace(
@@ -2090,7 +2090,7 @@ fn an_unreadable_newest_log_is_skipped_and_named() {
                     r#""analysis":{"kind":"analyze"}"#,
                 ),
             ),
-            "its header is more than one of a review, a follow-up, an analysis and a memory draft",
+            "its header is more than one of a review, a follow-up, an analysis, a memory draft, and a plan",
         ),
         (
             &*header("R3").replace(
@@ -2100,7 +2100,7 @@ fn an_unreadable_newest_log_is_skipped_and_named() {
                     r#""remember":{"of":"R2"}"#,
                 ),
             ),
-            "its header is more than one of a review, a follow-up, an analysis and a memory draft",
+            "its header is more than one of a review, a follow-up, an analysis, a memory draft, and a plan",
         ),
         (
             &*header("R3").replace(
@@ -3559,4 +3559,66 @@ fn the_newest_log_is_read_again_when_it_grows_or_a_newer_one_comes() {
 
     fs::write(runs.join("R4.jsonl"), format!("{}\n", header("R4"))).unwrap();
     assert_eq!(get_json(&site, RUN)["id"], "R4");
+}
+
+#[test]
+fn the_runs_index_summarizes_threads_follow_ups_reviews_and_unreadable_logs() {
+    let repo = TempRepo::new("runs-index");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "plain");
+    post_note(&site, "a.txt", 1, 1, "first change");
+    send(&site, &["N1"]);
+    wait_for(&site, &nudges, "ended");
+
+    // A follow-up and a 2-stage peer review on R1.
+    let body = serde_json::json!({ "of": "R1", "text": "follow-up check" }).to_string();
+    assert_eq!(
+        post(&site, &format!("{RUN}/follow"), &body).0,
+        StatusCode::OK
+    );
+    wait_for_run(&site, &nudges, "R2");
+
+    set_reviewers(
+        &site,
+        "plain",
+        &[("Reviewer", "reviewer"), ("Judge", "reviewer")],
+    );
+    let body = serde_json::json!({ "of": "R1" }).to_string();
+    assert_eq!(
+        post(&site, &format!("{RUN}/review"), &body).0,
+        StatusCode::OK
+    );
+    wait_for_run(&site, &nudges, "R4");
+
+    // An unreadable log on disk still appears in the index with its problem.
+    let runs_dir = repo.root.join(".git/postil/runs");
+    fs::write(runs_dir.join("R5.jsonl"), "{not-json\n").unwrap();
+
+    let reply = get_json(&site, RUNS);
+    assert_eq!(
+        reply["runs"],
+        serde_json::json!(["R5", "R4", "R3", "R2", "R1"])
+    );
+    let index = reply["index"].as_array().unwrap();
+    assert_eq!(index.len(), 5);
+    assert_eq!(index[0]["id"], "R5");
+    assert!(index[0]["problem"].as_str().is_some());
+
+    assert_eq!(index[1]["id"], "R4");
+    assert_eq!(index[1]["review"]["of"], "R1");
+    assert_eq!(index[1]["review"]["reviewer"], 2);
+    assert_eq!(index[1]["status"], "ended");
+
+    assert_eq!(index[2]["id"], "R3");
+    assert_eq!(index[2]["review"]["of"], "R1");
+    assert_eq!(index[2]["review"]["reviewer"], 1);
+    assert_eq!(index[2]["findingsCount"], 1);
+
+    assert_eq!(index[3]["id"], "R2");
+    assert_eq!(index[3]["followUpOf"], "R1");
+    assert_eq!(index[3]["title"], "follow-up check");
+
+    assert_eq!(index[4]["id"], "R1");
+    assert_eq!(index[4]["status"], "ended");
+    assert_eq!(index[4]["endReason"], "end_turn");
 }

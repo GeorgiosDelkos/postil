@@ -28,6 +28,28 @@ const FRESH_MS = 300_000;
 const ERROR_FRESH_MS = 60_000;
 const AUTO_REFRESH_COOLDOWN_MS = 60_000;
 const MAX_POLLS = 45;
+const USAGE_CACHE_KEY = "postil.usageBarCache";
+
+function readCachedUsage() {
+  try {
+    const raw = sessionStorage.getItem(USAGE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed.fetchedAtMs !== "number" || !parsed.view) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedUsage(view, fetchedAtMs) {
+  if (!view || view.scanning || view.polling) return;
+  try {
+    sessionStorage.setItem(USAGE_CACHE_KEY, JSON.stringify({ view, fetchedAtMs }));
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+}
 
 // A quota's message as a paragraph, its `code` spans drawn as code: the popover's and the
 // Usage dialog's (usage-dialog.js).
@@ -70,10 +92,11 @@ export function creditRow(credits) {
 }
 
 export function usageBar({ stripEl, popoverEl, warnDotEl, openUsage }) {
+  const cached = readCachedUsage();
   const ui = {
-    view: null,
+    view: cached?.view ?? null,
     settings: null,
-    fetchedAtMs: 0,
+    fetchedAtMs: cached?.fetchedAtMs ?? 0,
     lastForceAtMs: 0,
     inFlight: false,
     refreshing: false,
@@ -99,6 +122,7 @@ export function usageBar({ stripEl, popoverEl, warnDotEl, openUsage }) {
     ui.fetchedAtMs = Date.now();
     ui.refreshing = false;
     ui.error = null;
+    writeCachedUsage(merged, ui.fetchedAtMs);
     updateWarnDot(highestQuotaTone(merged.agents));
 
     clearTimeout(ui.pollTimer);
@@ -424,6 +448,12 @@ export function usageBar({ stripEl, popoverEl, warnDotEl, openUsage }) {
   return {
     start() {
       ui.started = true;
+      if (ui.view) {
+        updateWarnDot(highestQuotaTone(ui.view.agents));
+        renderStrip();
+      }
+      // Paint any cached quotas immediately for zero flicker, then validate project-scoped usage
+      // in the background so switching repositories never displays another project's numbers.
       fetchUsage({ force: false, allowStale: true });
     },
     refresh({ force = false, manual = false } = {}) {

@@ -1,0 +1,303 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import {
+  ancestorsOf,
+  buildWorkTree,
+  findTreeNode,
+  flattenVisibleTree,
+  stepTreeKey,
+  workBadgeState,
+  workSummary,
+} from "./work-tree.js";
+
+function issuePipeline(overrides = {}) {
+  return {
+    id: "R10",
+    lane: "hard",
+    kind: "issue",
+    number: 142,
+    title: "Fix race in pool lock",
+    status: "awaitingGate",
+    stages: [
+      {
+        index: 0,
+        kind: "plan",
+        label: "Architect / Planner",
+        agent: "Claude",
+        runId: "R10",
+        status: "completed",
+      },
+      {
+        index: 1,
+        kind: "planJudge",
+        label: "Plan Judge & Proposals",
+        agent: "Codex",
+        runId: "R11",
+        status: "completed",
+      },
+      {
+        index: 2,
+        kind: "implement",
+        label: "Implementer",
+        agent: "Claude",
+        runId: null,
+        status: "pending",
+      },
+      {
+        index: 3,
+        kind: "reviewPropose",
+        label: "Reviewer 1",
+        agent: "Codex",
+        runId: null,
+        status: "pending",
+      },
+      {
+        index: 4,
+        kind: "reviewJudge",
+        label: "Final Judge & Fixer",
+        agent: "Claude",
+        runId: null,
+        status: "pending",
+      },
+    ],
+    findings: [],
+    historyRunIds: [],
+    writablePr: false,
+    ...overrides,
+  };
+}
+
+function prPipeline(overrides = {}) {
+  return {
+    id: "R20",
+    lane: "middle",
+    kind: "pullRequest",
+    number: 143,
+    title: "Agent text is read as Markdown",
+    status: "completed",
+    stages: [
+      {
+        index: 0,
+        kind: "reviewPropose",
+        label: "Primary Reviewer",
+        agent: "Claude",
+        runId: "R20",
+        status: "completed",
+      },
+      {
+        index: 1,
+        kind: "reviewJudge",
+        label: "Synthesis Judge",
+        agent: "Codex",
+        runId: "R21",
+        status: "completed",
+      },
+    ],
+    findings: [{ id: "F1", path: "ui/markdown.js", line: 12, text: "Escape angle brackets" }],
+    historyRunIds: [],
+    writablePr: false,
+    prReviewSubmitted: null,
+    ...overrides,
+  };
+}
+
+describe("buildWorkTree", () => {
+  it("nests Plan Gate, Run, and Review sub-work under an Issue pipeline", () => {
+    const tree = buildWorkTree({
+      pipelines: [issuePipeline()],
+      runIndex: [
+        { id: "R10", agent: "Claude", status: "ended", endReason: "end_turn" },
+        { id: "R11", agent: "Codex", status: "ended", endReason: "end_turn" },
+      ],
+    });
+    assert.equal(tree.needsYou.length, 1);
+    const root = tree.needsYou[0];
+    assert.equal(root.key, "pipeline:R10");
+    assert.equal(root.defaultExpanded, true);
+    assert.deepEqual(
+      root.children.map((c) => c.kind),
+      ["pipeline-plan", "stage", "pipeline-review"],
+    );
+    assert.equal(root.children[0].label, "Plan Gate");
+    assert.equal(root.children[0].tone, "attention");
+    assert.equal(root.children[0].children.length, 2);
+    assert.equal(root.children[2].children.length, 2);
+    // Pipeline-owned runs are not duplicated as standalone threads.
+    assert.equal(tree.allRoots.length, 1);
+  });
+
+  it("places an unsubmitted completed PR review in Needs you with Audit Runs and PR Review & Submit", () => {
+    const pending = prPipeline();
+    const submitted = prPipeline({
+      id: "R30",
+      number: 144,
+      prReviewSubmitted: { verdict: "approve", commentsCount: 1, submittedAt: 100 },
+    });
+    const tree = buildWorkTree({ pipelines: [pending, submitted] });
+    assert.equal(tree.needsYou.length, 1);
+    assert.equal(tree.done.length, 1);
+    const prRoot = tree.needsYou[0];
+    assert.deepEqual(
+      prRoot.children.map((c) => c.kind),
+      ["pipeline-audit", "pr-review"],
+    );
+    assert.equal(prRoot.children[0].badge, "2/2");
+    assert.equal(prRoot.children[1].badge, "1 finding");
+    assert.equal(prRoot.children[1].tone, "attention");
+    assert.equal(tree.done[0].children[1].badge, "Submitted");
+    assert.equal(tree.done[0].defaultExpanded, false);
+  });
+
+  it("keeps single-turn unreviewed threads as leaves and nests follow-ups + peer review as sub-work", () => {
+    const tree = buildWorkTree({
+      runIndex: [
+        { id: "R1", agent: "Claude", title: "Simple note", status: "ended", endReason: "end_turn" },
+        {
+          id: "R2",
+          agent: "Claude",
+          title: "Refactor parser",
+          status: "ended",
+          endReason: "end_turn",
+        },
+        {
+          id: "R3",
+          agent: "Claude",
+          title: "Handle CRLF",
+          followUpOf: "R2",
+          status: "ended",
+          endReason: "end_turn",
+        },
+        {
+          id: "R4",
+          agent: "Codex",
+          review: { of: "R2", reviewer: 1, reviewers: 2 },
+          status: "ended",
+          endReason: "end_turn",
+          findingsCount: 2,
+        },
+        {
+          id: "R5",
+          agent: "Claude",
+          review: { of: "R2", reviewer: 2, reviewers: 2 },
+          status: "running",
+        },
+      ],
+    });
+    // R2 has an active reviewer stage -> Working and auto-expanded.
+    assert.equal(tree.working.length, 1);
+    const r2 = tree.working[0];
+    assert.equal(r2.key, "thread:R2");
+    assert.equal(r2.defaultExpanded, true);
+    assert.deepEqual(
+      r2.children.map((c) => c.kind),
+      ["thread-run", "thread-review"],
+    );
+    assert.equal(r2.children[0].badge, "2 turns");
+    assert.equal(r2.children[0].children.length, 2);
+    assert.equal(r2.children[1].badge, "Reviewing…");
+    assert.equal(r2.children[1].children.length, 2);
+
+    // R1 is a clean leaf with no empty children.
+    assert.equal(tree.done.length, 1);
+    assert.equal(tree.done[0].key, "thread:R1");
+    assert.equal(tree.done[0].children.length, 0);
+  });
+
+  it("adds Open Notes entry when unsent notes exist and supports filters", () => {
+    const tree = buildWorkTree({
+      pipelines: [prPipeline()],
+      runIndex: [
+        { id: "R1", agent: "Claude", title: "Local fix", status: "ended", endReason: "end_turn" },
+      ],
+      notes: [
+        {
+          id: "N1",
+          path: "src/a.rs",
+          body: "Check lock",
+          state: { kind: "open" },
+          intent: "change",
+        },
+        { id: "N2", path: "src/b.rs", body: "Done", state: { kind: "resolved" }, intent: "change" },
+      ],
+      everything: true,
+    });
+    assert.equal(tree.openNotes?.key, "open-notes");
+    assert.equal(tree.openNotes?.badge, "1");
+
+    const reviewsOnly = buildWorkTree({
+      pipelines: [prPipeline()],
+      runIndex: [
+        { id: "R1", agent: "Claude", title: "Local fix", status: "ended", endReason: "end_turn" },
+      ],
+      filter: "reviews",
+      everything: true,
+    });
+    assert.equal(reviewsOnly.needsYou.length, 1);
+    assert.equal(reviewsOnly.done.length, 0);
+  });
+});
+
+describe("tree flattening, breadcrumbs, and keyboard navigation", () => {
+  it("auto-expands ancestors of selected deep node and supports arrow navigation", () => {
+    const tree = buildWorkTree({
+      pipelines: [
+        prPipeline({ prReviewSubmitted: { verdict: "approve", commentsCount: 0, submittedAt: 1 } }),
+      ],
+      everything: true,
+    });
+    // Done PR starts collapsed.
+    const collapsed = flattenVisibleTree(tree, new Map(), null);
+    assert.deepEqual(
+      collapsed.map((v) => v.node.key),
+      ["pipeline:R20"],
+    );
+
+    // Selecting a stage leaf forces ancestors open and builds breadcrumbs.
+    const stageKey = "pipeline:R20:stage:1";
+    const visible = flattenVisibleTree(tree, new Map(), stageKey);
+    assert.deepEqual(
+      visible.map((v) => v.node.key),
+      [
+        "pipeline:R20",
+        "pipeline:R20:audit",
+        "pipeline:R20:stage:0",
+        "pipeline:R20:stage:1",
+        "pipeline:R20:pr-review",
+      ],
+    );
+    assert.deepEqual(
+      ancestorsOf(tree, stageKey).map((n) => n.key),
+      ["pipeline:R20", "pipeline:R20:audit", "pipeline:R20:stage:1"],
+    );
+    assert.equal(findTreeNode(tree, stageKey)?.meta.runId, "R21");
+
+    // ArrowLeft from leaf jumps to parent; ArrowLeft on expanded parent collapses it.
+    assert.deepEqual(stepTreeKey(visible, stageKey, "ArrowLeft"), {
+      selectKey: "pipeline:R20:audit",
+    });
+    assert.deepEqual(stepTreeKey(visible, "pipeline:R20:audit", "ArrowLeft"), {
+      toggleKey: "pipeline:R20:audit",
+      expand: false,
+    });
+    assert.deepEqual(stepTreeKey(collapsed, "pipeline:R20", "ArrowRight"), {
+      toggleKey: "pipeline:R20",
+      expand: true,
+    });
+  });
+
+  it("summarizes rail footer text and unified badge state", () => {
+    const tree = buildWorkTree({
+      pipelines: [issuePipeline(), prPipeline({ id: "R20", status: "running" })],
+    });
+    assert.equal(workSummary(tree), "1 needs you · 1 working");
+
+    const badge = workBadgeState({
+      pipelines: [issuePipeline(), prPipeline()],
+      liveRuns: [],
+      notes: [{ id: "N1", state: { kind: "open" }, intent: "change" }],
+    });
+    assert.equal(badge.attentionCount, 2);
+    assert.equal(badge.openNotesCount, 1);
+  });
+});

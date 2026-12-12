@@ -68,14 +68,19 @@ pub(super) const PAGE: &[(&str, &str, &[u8])] = &[
     page_file!("/memory-dialog.js", "text/javascript"),
     page_file!("/notes-tray.js", "text/javascript"),
     page_file!("/welcome.js", "text/javascript"),
+    page_file!("/welcome-quotes.js", "text/javascript"),
     page_file!("/hub.js", "text/javascript"),
     page_file!("/inbox.js", "text/javascript"),
+    page_file!("/work-tree.js", "text/javascript"),
     page_file!("/hub-view.js", "text/javascript"),
+    page_file!("/plan-helpers.js", "text/javascript"),
+    page_file!("/plan-view.js", "text/javascript"),
     page_file!("/plan-gate.js", "text/javascript"),
     page_file!("/runs-overview.js", "text/javascript"),
     page_file!("/runs-view.js", "text/javascript"),
+    page_file!("/pr-review-panel.js", "text/javascript"),
+    page_file!("/notes-panel.js", "text/javascript"),
     page_file!("/reviews-overview.js", "text/javascript"),
-    page_file!("/reviews-view.js", "text/javascript"),
     page_file!("/diagram.js", "text/javascript"),
     page_file!("/diagram-view.js", "text/javascript"),
     page_file!("/mermaid.js", "text/javascript"),
@@ -85,7 +90,6 @@ pub(super) const PAGE: &[(&str, &str, &[u8])] = &[
     page_file!("/icons.svg", "image/svg+xml"),
     page_file!("/agent-logos.svg", "image/svg+xml"),
     page_file!("/fonts/Geist-Variable.woff2", "font/woff2"),
-    page_file!("/fonts/GeistMono-Variable.woff2", "font/woff2"),
 ];
 
 /// A response to the page.

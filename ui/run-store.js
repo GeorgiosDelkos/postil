@@ -54,8 +54,10 @@ export function runStore({ render, onChange, onLoaded, onError }) {
   // The one retry waiting, or null.
   let retryTimer = null;
   // Every run's id, newest first (`api/runs`), read again when the latest run changes or a
-  // run may have been deleted (`reload`).
+  // run may have been deleted (`reload`). `index` holds lightweight per-run summaries returned
+  // alongside `runs` so the sidebar Work Tree does not fetch full historical logs up front.
   let ids = [];
+  let index = [];
   let listStale = true;
   // Older runs by id (LRU-capped so long sessions do not retain every historical log in RAM);
   // the ids asked for and not answered yet; and why a run could not be read, by id.
@@ -178,6 +180,7 @@ export function runStore({ render, onChange, onLoaded, onError }) {
     }
     const reply = await response.json();
     ids = reply.runs;
+    index = Array.isArray(reply.index) ? reply.index : [];
     const valid = new Set(ids);
     for (const id of others.keys()) {
       if (!valid.has(id)) {
@@ -557,6 +560,19 @@ export function runStore({ render, onChange, onLoaded, onError }) {
     },
     checkPullRequests,
     knownViews,
+    // Lightweight summaries of every run (`GET /api/runs`'s `index`), overlaid with live
+    // status from in-memory views so streaming transitions update the Work Tree immediately.
+    index: () =>
+      index.map((entry) => {
+        const live = run?.id === entry.id ? run : liveViews.get(entry.id);
+        if (!live) return entry;
+        const waiting = live.status === "waiting";
+        return {
+          ...entry,
+          status: live.status,
+          needsAttention: waiting,
+        };
+      }),
     run: () => run,
     ids: () => ids,
     // Why run `id` could not be read, or undefined.

@@ -1197,6 +1197,12 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     sync(view) {
       show(view);
     },
+    // Toggles Autopilot enabled state from the Hub header via the serialized save queue.
+    async setAutopilotEnabled(enabled) {
+      if (!ui.view) await refresh();
+      if (!ui.view || ui.view.problem) return false;
+      return save(updateAutopilot(ui.view.settings, { enabled: Boolean(enabled) }));
+    },
     async open() {
       if (dialogEl.open) return;
       ui.error = null;

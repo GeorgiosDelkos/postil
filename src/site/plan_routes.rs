@@ -1,0 +1,593 @@
+//! HTTP handlers for Hub Planning Mode (`/api/plans*`).
+
+use std::path::Path;
+use std::sync::Arc;
+
+use serde::Deserialize;
+use wry::http::{Method, StatusCode};
+
+use crate::agents::AgentChoice;
+use crate::error::{Error, Result};
+use crate::github::{self, NewIssue};
+use crate::lane::{self, Lane, StageKind, WorkKind};
+use crate::memory::HubRecallRequest;
+use crate::plans::{
+    BeginPlanRun, CreatePlanInput, FinishPlanRun, LinkedIssue, PlanLiveState, PlanSession,
+    PlanSubIssue, PlanTurnRole, UpdatePlanPatch, format_plan_as_issue_body, format_sub_issue_body,
+    planning_judge_prompt, planning_turn_prompt,
+};
+use crate::repo::Repo;
+use crate::run::PlanRunRequest;
+use crate::settings::Settings;
+use crate::site::Site;
+use crate::site::http::{
+    Reply, json_or_error, not_allowed, not_found, on, parse_body, query_value, reply, to_json,
+};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlanTurnRequest {
+    id: String,
+    prompt: String,
+    #[serde(default)]
+    agent: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    split: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlanJudgeRequest {
+    id: String,
+    #[serde(default)]
+    agent: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlanStopRequest {
+    id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlanPublishRequest {
+    id: String,
+    /// When true and checked sub-issues exist, creates linked child issues + a parent tracking
+    /// issue instead of a single issue.
+    #[serde(default)]
+    publish_sub_issues: bool,
+    /// When true on a plan seeded from an existing issue, creates a new GitHub issue rather than
+    /// commenting on the source issue.
+    #[serde(default)]
+    create_new: bool,
+}
+
+/// Bundled parameters for [`Site::launch_plan_run`].
+struct LaunchPlanRun<'a> {
+    plan: PlanSession,
+    runner: &'a Arc<crate::run::Runner>,
+    choice: AgentChoice,
+    role: PlanTurnRole,
+    user_prompt: &'a str,
+    full_prompt: String,
+}
+
+impl Site {
+    pub(super) fn respond_plans(
+        &self,
+        path: &str,
+        method: &Method,
+        query: &str,
+        body: &[u8],
+    ) -> Reply {
+        match path {
+            "/api/plans" => match *method {
+                Method::GET => reply(StatusCode::OK, "application/json", self.list_plans()),
+                Method::POST => json_or_error(self.create_plan(body)),
+                Method::DELETE => json_or_error(self.delete_plan(query)),
+                _ => not_allowed("GET, POST, or DELETE ?id=<plan id>"),
+            },
+            "/api/plans/update" => on(method, &Method::PUT, "PUT {\"id\": \"P1\", ...}", || {
+                self.update_plan(body)
+            }),
+            "/api/plans/turn" => on(
+                method,
+                &Method::POST,
+                "POST {\"id\": \"P1\", \"prompt\": \"...\"}",
+                || self.start_plan_turn(body),
+            ),
+            "/api/plans/judge" => on(method, &Method::POST, "POST {\"id\": \"P1\"}", || {
+                self.start_plan_judge(body)
+            }),
+            "/api/plans/stop" => on(method, &Method::POST, "POST {\"id\": \"P1\"}", || {
+                self.stop_plan_run(body)
+            }),
+            "/api/plans/publish" => on(method, &Method::POST, "POST {\"id\": \"P1\"}", || {
+                self.publish_plan(body)
+            }),
+            _ => not_found(),
+        }
+    }
+
+    fn hydrate_live(&self, mut plan: PlanSession) -> PlanSession {
+        if let (Some(run_id), Some(role)) = (plan.active_run_id.as_deref(), plan.active_role)
+            && run_id != "pending"
+            && let Some(runner) = self.live_runner_at(Path::new(&plan.repo_path))
+            && let Some((reply, activity)) = runner.plan_run_live(run_id)
+        {
+            plan.live = Some(PlanLiveState {
+                run_id: run_id.to_owned(),
+                role,
+                reply,
+                activity,
+            });
+        }
+        plan
+    }
+
+    fn list_plans(&self) -> Vec<u8> {
+        let plans: Vec<PlanSession> = self
+            .plans
+            .list()
+            .into_iter()
+            .map(|p| self.hydrate_live(p))
+            .collect();
+        let gh_available = matches!(
+            self.agents.find_program("gh"),
+            crate::agents::ProgramLookup::Found(_)
+        );
+        to_json(&serde_json::json!({
+            "plans": plans,
+            "ghAvailable": gh_available,
+        }))
+    }
+
+    fn create_plan(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let mut input: CreatePlanInput = parse_body(body, Error::BadRequest)?;
+        let repo = Repo::open(Path::new(input.repo_path.trim()))?;
+        input.repo_path = repo.root().to_string_lossy().into_owned();
+        if input.repo_name.trim().is_empty() {
+            input.repo_name = repo.root().file_name().map_or_else(
+                || input.repo_path.clone(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+        }
+        let created = self.plans.create(input)?;
+        (self.signals.hub)();
+        Ok(to_json(&created))
+    }
+
+    fn update_plan(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let patch: UpdatePlanPatch = parse_body(body, Error::BadRequest)?;
+        let updated = self.plans.update(patch)?;
+        (self.signals.hub)();
+        Ok(to_json(&self.hydrate_live(updated)))
+    }
+
+    fn delete_plan(&self, query: &str) -> Result<Vec<u8>> {
+        let id = query_value(query, "id")
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| Error::BadRequest("expected ?id=<plan id>".to_owned()))?;
+        self.plans.delete(&id)?;
+        (self.signals.hub)();
+        Ok(to_json(&serde_json::json!({ "ok": true, "id": id })))
+    }
+
+    fn resolve_plan_agent(
+        settings: &Settings,
+        requested_agent: Option<&str>,
+        requested_model: Option<&str>,
+        judge_avoid_agent: Option<&str>,
+    ) -> Result<AgentChoice> {
+        let req_agent = requested_agent.map(str::trim).filter(|s| !s.is_empty());
+        let req_model = requested_model
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        if let Some(name) = req_agent {
+            return settings.choice(name, req_model);
+        }
+        // Prefer Hard Lane's Plan / PlanJudge tier resolution so planning gets Frontier models
+        // and judging automatically picks a diverse 2nd model.
+        if let Ok(stages) = lane::resolve_stages(settings, Lane::Hard, WorkKind::Issue) {
+            let target_kind = if judge_avoid_agent.is_some() {
+                StageKind::PlanJudge
+            } else {
+                StageKind::Plan
+            };
+            if let Some(stage) = stages.iter().find(|s| s.kind == target_kind) {
+                let mut choice = stage.choice.clone();
+                if let Some(avoid) = judge_avoid_agent
+                    && choice.name == avoid
+                    && let Some(alt) = stages.iter().find(|s| s.choice.name != avoid)
+                {
+                    choice = alt.choice.clone();
+                }
+                if let Some(m) = req_model {
+                    return settings.choice(&choice.name, Some(m));
+                }
+                return Ok(choice);
+            }
+        }
+        let choice = settings.default_agent()?;
+        if let Some(m) = req_model {
+            return settings.choice(&choice.name, Some(m));
+        }
+        Ok(choice)
+    }
+
+    /// Shared launch sequence for read-only Planner and Plan Judge runs using a unique pre-launch
+    /// token so fast-exiting runs and concurrent Stops never race or wedge the session.
+    fn launch_plan_run(&self, launch: LaunchPlanRun<'_>) -> Result<Vec<u8>> {
+        let LaunchPlanRun {
+            plan,
+            runner,
+            choice,
+            role,
+            user_prompt,
+            full_prompt,
+        } = launch;
+        let settings = self.current_settings();
+        let agent_name = choice.name.clone();
+        let model_name = choice.model.clone();
+        let launch_token = self.plans.next_launch_token();
+
+        self.plans.begin_run(BeginPlanRun {
+            id: &plan.id,
+            role,
+            prompt: user_prompt,
+            run_id: launch_token.clone(),
+            agent: Some(&agent_name),
+            model: model_name.as_deref(),
+        })?;
+
+        let plans_store = Arc::clone(&self.plans);
+        let hub_signal = Arc::clone(&self.signals.hub);
+        let plan_id = plan.id.clone();
+        let cb_token = launch_token.clone();
+        let cb_agent = Some(agent_name);
+        let cb_model = model_name;
+        let run_title = match role {
+            PlanTurnRole::Judge => format!("Judge Plan {}: {}", plan.id, plan.title),
+            PlanTurnRole::Planner | PlanTurnRole::User => {
+                format!("Plan {}: {}", plan.id, plan.title)
+            }
+        };
+        let launched = runner.start_plan_run(PlanRunRequest {
+            agent: choice,
+            plan_id: plan.id.clone(),
+            title: run_title,
+            prompt: full_prompt,
+            memory: settings.team_memory(),
+            on_done: Box::new(move |run_id, ok, reply, err| {
+                if plans_store
+                    .finish_run(FinishPlanRun {
+                        id: &plan_id,
+                        run_id: &run_id,
+                        launch_token: &cb_token,
+                        role,
+                        ok,
+                        reply: &reply,
+                        error: err,
+                        agent: cb_agent,
+                        model: cb_model,
+                    })
+                    .is_some()
+                {
+                    (hub_signal)();
+                }
+            }),
+        });
+        match launched {
+            Ok(run_id) => {
+                let (updated, bound) =
+                    self.plans
+                        .bind_active_run_id(&plan.id, &launch_token, &run_id);
+                if !bound {
+                    // Stop arrived before binding completed: cancel the newly spawned orphan run.
+                    drop(runner.cancel(&run_id));
+                }
+                (self.signals.hub)();
+                Ok(to_json(&self.hydrate_live(updated.unwrap_or(plan))))
+            }
+            Err(error) => {
+                self.plans
+                    .clear_active_run(&plan.id, Some(error.to_string()));
+                (self.signals.hub)();
+                Err(error)
+            }
+        }
+    }
+
+    fn start_plan_turn(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let req: PlanTurnRequest = parse_body(body, Error::BadRequest)?;
+        let prompt_text = req.prompt.trim();
+        if prompt_text.is_empty() {
+            return Err(Error::BadRequest("prompt cannot be empty".to_owned()));
+        }
+        let plan = self
+            .plans
+            .get(&req.id)
+            .ok_or_else(|| Error::BadRequest(format!("no planning session {}", req.id)))?;
+        let settings = self.current_settings();
+        let req_agent = req
+            .agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let same_agent = req_agent.is_none() || req_agent == plan.agent.as_deref();
+        let model_hint = req
+            .model
+            .as_deref()
+            .or_else(|| same_agent.then_some(plan.model.as_deref()).flatten());
+        let choice = Self::resolve_plan_agent(
+            &settings,
+            req_agent.or(plan.agent.as_deref()),
+            model_hint,
+            None,
+        )?;
+        let runner = self.runner_for_repo(Path::new(&plan.repo_path))?;
+
+        let use_memory = settings.team_memory().resolve(self.memory.is_ready());
+        let memories = if use_memory {
+            let query = format!("{} {}", plan.title, prompt_text);
+            self.memory
+                .recall_for_hub_repo(&HubRecallRequest {
+                    repo_dir: Path::new(&plan.repo_path),
+                    repo_name: Some(&plan.repo_name),
+                    query: &query,
+                    limit: 6,
+                    wait_for_check: false,
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let repo_files = runner.repo().files().unwrap_or_default();
+        let full_prompt =
+            planning_turn_prompt(&plan, prompt_text, &memories, &repo_files, req.split);
+        self.launch_plan_run(LaunchPlanRun {
+            plan,
+            runner: &runner,
+            choice,
+            role: PlanTurnRole::Planner,
+            user_prompt: prompt_text,
+            full_prompt,
+        })
+    }
+
+    fn start_plan_judge(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let req: PlanJudgeRequest = parse_body(body, Error::BadRequest)?;
+        let plan = self
+            .plans
+            .get(&req.id)
+            .ok_or_else(|| Error::BadRequest(format!("no planning session {}", req.id)))?;
+        if plan.document.is_none() {
+            return Err(Error::BadRequest(
+                "draft a plan document before requesting a Plan Judge critique".to_owned(),
+            ));
+        }
+        let settings = self.current_settings();
+        let choice = Self::resolve_plan_agent(
+            &settings,
+            req.agent.as_deref(),
+            req.model.as_deref(),
+            plan.agent.as_deref(),
+        )?;
+        let runner = self.runner_for_repo(Path::new(&plan.repo_path))?;
+        let repo_files = runner.repo().files().unwrap_or_default();
+        let judge_prompt = planning_judge_prompt(&plan, &repo_files)?;
+        self.launch_plan_run(LaunchPlanRun {
+            plan,
+            runner: &runner,
+            choice,
+            role: PlanTurnRole::Judge,
+            user_prompt: "",
+            full_prompt: judge_prompt,
+        })
+    }
+
+    fn stop_plan_run(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let req: PlanStopRequest = parse_body(body, Error::BadRequest)?;
+        let plan = self
+            .plans
+            .get(&req.id)
+            .ok_or_else(|| Error::BadRequest(format!("no planning session {}", req.id)))?;
+        if let Some(run_id) = plan.active_run_id.as_deref()
+            && !run_id.starts_with("pending:")
+            && run_id != "pending"
+            && let Some(runner) = self.live_runner_at(Path::new(&plan.repo_path))
+        {
+            drop(runner.cancel(run_id));
+        }
+        let updated = self.plans.clear_active_run(&plan.id, None).unwrap_or(plan);
+        (self.signals.hub)();
+        Ok(to_json(&updated))
+    }
+
+    fn publish_plan(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let req: PlanPublishRequest = parse_body(body, Error::BadRequest)?;
+        let _publish_guard = self.plans.reserve_publish(&req.id)?;
+        let plan = self
+            .plans
+            .get(&req.id)
+            .ok_or_else(|| Error::BadRequest(format!("no planning session {}", req.id)))?;
+        if plan.active_run_id.is_some() {
+            return Err(Error::BadRequest(
+                "wait for the active planning run to finish before publishing".to_owned(),
+            ));
+        }
+        if !plan.is_ready_to_publish() {
+            return Err(Error::BadRequest(
+                "complete the plan (summary and approach or steps) before publishing or launching"
+                    .to_owned(),
+            ));
+        }
+        let settings = self.current_settings();
+        let use_memory = settings.team_memory().resolve(self.memory.is_ready());
+
+        if let Some(src) = &plan.source_issue
+            && !req.create_new
+            && !req.publish_sub_issues
+        {
+            return self.publish_plan_comment(&plan, src);
+        }
+
+        if req.publish_sub_issues {
+            let has_included = plan.sub_issues.iter().any(|s| s.included);
+            let selected_subs: Vec<PlanSubIssue> = plan
+                .sub_issues
+                .iter()
+                .filter(|s| s.included && s.issue_number.is_none())
+                .cloned()
+                .collect();
+            if !selected_subs.is_empty() {
+                return self.publish_plan_split(&plan, &selected_subs, use_memory);
+            }
+            if has_included {
+                return Err(Error::BadRequest(
+                    "all included sub-issues have already been published".to_owned(),
+                ));
+            }
+        }
+        self.publish_plan_single(&plan, use_memory)
+    }
+
+    fn publish_plan_comment(&self, plan: &PlanSession, src: &LinkedIssue) -> Result<Vec<u8>> {
+        let (gh, search_path) = self.gh()?;
+        let comment_body = format!(
+            "<!-- postil-plan:{} -->\n# Implementation Plan\n\n{}",
+            plan.id,
+            format_plan_as_issue_body(plan, &[])
+        );
+        github::comment_issue(
+            &gh,
+            Path::new(&plan.repo_path),
+            &search_path,
+            src.number,
+            &comment_body,
+        )?;
+        let linked = LinkedIssue {
+            number: src.number,
+            title: src.title.clone(),
+            url: src.url.clone(),
+            role: Some("commented".to_owned()),
+        };
+        let updated = self
+            .plans
+            .record_published(&plan.id, vec![linked.clone()], &[])?;
+        (self.signals.hub)();
+        Ok(to_json(&serde_json::json!({
+            "plan": updated,
+            "issues": [linked],
+            "mode": "comment",
+        })))
+    }
+
+    fn publish_plan_split(
+        &self,
+        plan: &PlanSession,
+        selected_subs: &[PlanSubIssue],
+        use_memory: bool,
+    ) -> Result<Vec<u8>> {
+        let mut created_children: Vec<(String, u64, String)> = Vec::new();
+        let mut sub_links: Vec<(String, u64, String)> = Vec::new();
+        let mut published: Vec<LinkedIssue> = Vec::new();
+
+        for sub in selected_subs {
+            let child_body = format_sub_issue_body(None, &plan.title, sub);
+            let mut child_labels = sub.labels.clone();
+            if child_labels.is_empty() {
+                child_labels.clone_from(&plan.labels);
+            }
+            let created = self.hub.create_issue(
+                &plan.repo_path,
+                &NewIssue {
+                    title: &sub.title,
+                    body: &child_body,
+                    labels: &child_labels,
+                },
+                use_memory,
+            )?;
+            created_children.push((sub.title.clone(), created.number, created.url.clone()));
+            let child_link = LinkedIssue {
+                number: created.number,
+                title: created.title,
+                url: created.url.clone(),
+                role: Some("sub-issue".to_owned()),
+            };
+            let child_url = created.url.clone();
+            sub_links.push((sub.id.clone(), created.number, created.url));
+            published.push(child_link.clone());
+            // Persist each created child link immediately so a partial failure mid-loop never
+            // recreates duplicate GitHub issues on retry.
+            drop(self.plans.record_published(
+                &plan.id,
+                vec![child_link],
+                &[(sub.id.clone(), created.number, child_url)],
+            ));
+        }
+
+        let parent_body = format_plan_as_issue_body(plan, &created_children);
+        let parent = self.hub.create_issue(
+            &plan.repo_path,
+            &NewIssue {
+                title: &plan.title,
+                body: &parent_body,
+                labels: &plan.labels,
+            },
+            use_memory,
+        )?;
+        published.insert(
+            0,
+            LinkedIssue {
+                number: parent.number,
+                title: parent.title,
+                url: parent.url,
+                role: Some("parent".to_owned()),
+            },
+        );
+        let updated = self
+            .plans
+            .record_published(&plan.id, published.clone(), &sub_links)?;
+        (self.signals.hub)();
+        Ok(to_json(&serde_json::json!({
+            "plan": updated,
+            "issues": published,
+            "mode": "split",
+        })))
+    }
+
+    fn publish_plan_single(&self, plan: &PlanSession, use_memory: bool) -> Result<Vec<u8>> {
+        let issue_body = format_plan_as_issue_body(plan, &[]);
+        let created = self.hub.create_issue(
+            &plan.repo_path,
+            &NewIssue {
+                title: &plan.title,
+                body: &issue_body,
+                labels: &plan.labels,
+            },
+            use_memory,
+        )?;
+        let link = LinkedIssue {
+            number: created.number,
+            title: created.title,
+            url: created.url,
+            role: Some("issue".to_owned()),
+        };
+        let updated = self
+            .plans
+            .record_published(&plan.id, vec![link.clone()], &[])?;
+        (self.signals.hub)();
+        Ok(to_json(&serde_json::json!({
+            "plan": updated,
+            "issues": [link],
+            "mode": "issue",
+        })))
+    }
+}
