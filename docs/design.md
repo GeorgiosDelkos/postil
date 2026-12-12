@@ -105,12 +105,17 @@ Rules for this app:
   a 52 px footer and the same close button. Section labels are one style of small capitals and
   badges one shape. The left column is always the rail, flat on the canvas, at one width in every
   view so switching views moves no edge. From the top: a strip for the window buttons, the
-  project and branch (a click switches project), the views (Hub, Code, Map, Runs, Reviews), then
-  the file list in Code or the inbox elsewhere, and at the foot the agent's state, the quota
-  strip, Usage and Settings. The inbox lists this project's runs and pipelines as Needs you,
-  Working and Done (`ui/inbox.js`); a row opens it in Runs. In Code, `Cmd-B` (or Code again)
-  shows the inbox in place of the file list, and a line under the list sums it. The Hub's
-  inspector opens at the tray's width and its launch bar is drawn as the send bar.
+  project and branch (a click switches project), the Hub / Reader mode switcher and sub-views
+  (Hub: Issues, Plan, Work; Reader: Files, Map, Notes), then the file list in Code, the synced
+  Repositories & Issues tree in Hub (`#hub-sidebar`), the Plans list in Plan (`#plan-sidebar`),
+  or the Work Tree in Work, and at the foot the agent's state, the quota
+  strip, Usage and Settings. The Work Tree lists this project's pipelines and threads as Needs
+  you, Working and Done (`ui/work-tree.js`, `ui/inbox.js`), with nested sub-work (Plan & Gate,
+  Run / Turns / Audit, Peer Review + reviewer stages, PR Review & Submit) and a compact Open
+  Notes entry when unsent notes exist; any node opens inline in Work. In Code, `Cmd-B` (or Code
+  again) shows the Work Tree in place of the file list, and a line under the list sums it. The
+  Hub's middle canvas shows the selected issue or pull request in full width, and its launch bar
+  is drawn as the send bar.
 - **Resizable panes.** The file list (180 to 480 px) and the tray (280 to 720 px) are sized by
   dragging the divider in the gap beside them, or with the arrow keys on a focused divider;
   a double-click resets one. The rail does not fold: it holds the views, so at 180 px it still
@@ -133,8 +138,8 @@ Rules for this app:
   column centers at a readable width (at most 1100 px) and a single pill in the corner carries
   the open notes' count and Send, which leaves focus mode for the send step. Built in
   milestone 5. An open map waits for its end: `Cmd-Shift-M` leaves focus mode onto the map.
-- **Fonts are bundled** (Geist, Geist Mono; SIL Open Font License). Bundling skips the system
-  font scan at startup and makes the app look the same on every machine.
+- **Font is bundled** (Geist; SIL Open Font License), used uniformly across chrome and code so
+  the app skips the system font scan at startup and looks consistent on every machine.
 
 Motion: every animation is short and ends still.
 
@@ -240,12 +245,12 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/highlight.rs` | tree-sitter highlighting: a file becomes lines of styled tokens. A file over 2 MB, or one that takes over 1.5 s to color (a minified script, whose names the JavaScript grammar resolves in quadratic time), comes back as plain lines. The 1.5 s count the parse: a watchdog sets the highlighter's cancellation flag at the budget, which cuts short the parse and the name resolution between events, and the clock is also read every 256 events. |
 | `src/definitions.rs` | Jump to definition: an index from a name to where it is defined, built from the grammars' tags queries on a thread per open project (`index-definitions`), which parses a pass of eight or more files on up to eight scoped threads. |
 | `ui/index.html`, `ui/app.css`, `ui/app.js` | The page. `app.css` holds the two palettes as CSS variables; `app.js` holds the page's state and wires the views. |
-| `ui/code-view.js`, `ui/file-list.js`, `ui/notes-tray.js`, `ui/context-menu.js`, `ui/welcome.js`, `ui/dividers.js` | One view each: the code pane with its selection, composer, and the map's stripes and chips, the file tree, the tray's notes and the send step, the right-click menu, the welcome screen, the pane dividers. |
+| `ui/code-view.js`, `ui/file-list.js`, `ui/notes-tray.js`, `ui/context-menu.js`, `ui/welcome.js`, `ui/welcome-quotes.js`, `ui/dividers.js` | One view each: the code pane with its selection, composer, and the map's stripes and chips, the file tree, the tray's notes and the send step, the right-click menu, the welcome screen and daily quotes, the pane dividers. |
 | `ui/dom.js`, `ui/dialog-parts.js`, `ui/question-form.js` | Helpers the views share: `el()`, icons, the toast and two-click delete; the parts both dialogs draw; the question form. |
 | `ui/settings.js`, `ui/settings-controls.js`, `ui/settings-dialog.js` | The settings dialog: its rules (tested with `node --test`), shared controls, and drawing. |
 | `ui/wizard.js`, `ui/wizard-dialog.js` | The first-run startup wizard: its rules (tested with `node --test`) and 4-step dialog. |
 | `ui/run.js`, `ui/run-panel.js` | The send step's and the run panel's rules (tested with `node --test`), and the run panel: `run-store.js` reads the runs, `run-tab.js` and `run-dialog.js` draw them. |
-| `ui/markdown.js`, `ui/markdown-view.js` | The Markdown an agent, a teammate or GitHub wrote. `markdown.js` reads it into blocks (tested with `node --test`): headings, nested lists and tasks, fenced code, tables, quotes and alerts, `<details>`, and inline marks one inside another. `markdown-view.js` builds the elements (`fillMarkdown`), and every view that shows such text draws it through that: replies, findings, questions, thoughts, plans, comments. A fenced block in a language the app has a grammar for is colored as the code pane colors a file, through `POST /api/highlight` once the block has settled, and a path that names a file of the repository (a link's address, or inline code such as `src/a.rs:12`) is a button that opens it in the code pane. |
+| `ui/markdown.js`, `ui/markdown-view.js` | The Markdown and safe HTML subset an agent, a teammate or GitHub wrote. `markdown.js` reads it into blocks (tested with `node --test`): headings, nested lists and tasks, fenced code, tables, quotes and alerts, `<details>`, safe inline and block HTML (`<b>`, `<i>`, `<kbd>`, `<mark>`, `<table>`, `<ul>`/`<ol>`, `<h1>`–`<h6>`, `<a>`, `<img>`, etc. — never `innerHTML`, unsafe tags and URLs remain escaped text), and inline marks one inside another. `markdown-view.js` builds the elements (`fillMarkdown`), and every view that shows such text draws it through that inside unified rich prose cards (`.hub-insp-desc` / `.work-prose-card`): Hub descriptions, prompts, follow-ups, replies, findings, questions, thoughts, plans, notes, comments. A fenced block in a language the app has a grammar for is colored as the code pane colors a file, through `POST /api/highlight` once the block has settled, and a path that names a file of the repository (a link's address, or inline code such as `src/a.rs:12`) is a button that opens it in the code pane. |
 | `ui/status.js`, `ui/note-dialog.js` | Each note's status from its run (tested with `node --test`), and the note detail dialog. |
 | `ui/usage.js`, `ui/usage-dialog.js` | The Usage dialog: its formatting rules (tested with `node --test`) and its drawing. |
 | `ui/diagram.js`, `ui/diagram-view.js` | The map: its rules (layout through dagre, a node's state, search, pan and zoom arithmetic, the stripes and chips a file shows (`fileMarks`, `innermost`) and the node of a code line, tested with `node --test`), and the SVG, the keyboard, the node's dialog and following the code pane's line. |
@@ -259,15 +264,17 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/run/pull.rs`, `src/github.rs` | A thread's pull request: opening, pushing, readying and merging it, fixing its CI and answering its review comments, through `gh`. |
 | `src/run/pipeline.rs`, `src/lane.rs` | Lane pipelines: the stages of an issue's or a pull request's work, the agents and models each stage gets from the capability tiers, the Plan Gate, and `pipelines.json`. |
 | `src/hub.rs`, `src/hub/events.rs`, `src/autopilot.rs` | The Hub and Autopilot ("The Hub and Autopilot"): monitored repositories, the sync scheduler, events, and the rules that launch pipelines. |
+| `src/plans.rs`, `src/site/plan_routes.rs` | Hub Planning Mode: read-only planning sessions, structured plan/sub-issue parsing, Judge review, GitHub issue publishing, and `/api/plans*` routes. |
 | `src/standards.rs`, `src/skills.rs` | What every prompt that writes or judges code carries: the engineering standards block and the repository's guidance ("The prompt"); the agent's own skills to load, named from the commands the agent lists whose names are
 letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the same name, or from the built-in agent's own profile when it lists none within 150 ms of its session opening. |
 | `src/models.rs` | The models each agent offers, asked of the agent itself. |
 | `src/usage.rs`, `src/usage/scanner.rs` | Usage statistics combining the ledger, the quotas and the agents' own session transcripts on disk, which the scanner reads. |
 | `src/acp.rs` | The ACP client: starting an agent, opening a session, sending prompts and passing on what it reports, over `wire.rs` and `connection.rs`. |
 | `src/testing.rs` | Test helpers: temporary folders and named pipes. |
-| `ui/hub.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), and the repositories, the ranked queue and the inspector with its lane picker. |
-| `ui/runs-overview.js`, `ui/runs-view.js`, `ui/plan-gate.js` | The Runs view: its rules (tested with `node --test`), its one pane (the filters the rail's inbox follows as the list, and the detail of what it selected), and the pipelines store it and the Reviews view share. |
-| `ui/reviews-overview.js`, `ui/reviews-view.js` | The Reviews view: its rules (tested with `node --test`), and its two panes, the second of which submits a pull request review. |
+| `ui/hub.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), the left-rail Repositories & Issues tree (`#hub-sidebar`), and the full-width middle inspector with its lane picker. |
+| `ui/plan-helpers.js`, `ui/plan-view.js` | Hub Planning Mode UI: pure Markdown/filtering helpers (tested with `node --test`), the left-rail plans list (`#plan-sidebar`), structured document preview/editor, sub-issue split controls, and collapsible Planner Thread. |
+| `ui/work-tree.js`, `ui/runs-overview.js`, `ui/runs-view.js`, `ui/pr-review-panel.js`, `ui/notes-panel.js`, `ui/plan-gate.js` | The unified Work view: its pure hierarchical Work Tree model (tested with `node --test`), inline stage/turn/peer-review/PR-submit/notes inspectors, and the pipelines store. |
+| `ui/reviews-overview.js` | Pure PR diff comment, staleness pruning, and note-detail digest rules shared by the inline PR Review and Notes panels. |
 | `ui/run-store.js`, `ui/run-tab.js`, `ui/run-dialog.js` | Reading the runs and following the live ones; the tray's Run tab; a run's dialog. |
 | `ui/inbox.js` | The rail's inbox: the runs and pipelines as Needs you, Working and Done, and its summary under the file list. |
 | `ui/changes-view.js`, `ui/patch.js` | The changes view ("The changes view") and the unified diff it reads, with the intraline pairs (tested with `node --test`). |
@@ -1270,7 +1277,8 @@ The dialog is drawn again only when what it shows changes, so it keeps its scrol
 run streams. Drawn again, it replaces every node in it; a click pressed on one and released
 after it was replaced would reach nothing, as WebKit fires none once the pressed node is gone.
 The page gives such a click, pressed and released at one point, to the node now under the
-pointer, if it looks the same (tag, classes, row key) and is in the same dialog, still open
+pointer (shifted with the dialog when a taller redraw recentered it), if it looks the same
+(tag, classes, row key) and is in the same dialog, still open
 (`keepClicksAcrossRedraws`, `ui/dom.js`): a redraw that closed the dialog must not hand the
 click to what lay behind it. A drag, or a disabled control, gets none.
 
@@ -1345,11 +1353,14 @@ engineer monitors, ranked by priority, each with the lane its work would take
 (`src/lane.rs`). Autopilot (`src/autopilot.rs`) can start that work by itself, under rules the
 engineer turns on one by one.
 
-- **The Hub's page** is the queue and, beside it, the inspector (`ui/hub-view.js`). The
-  queue's head holds the title with Autopilot, Sync and New Issue; the monitored repositories
-  as chips (a checkbox selects one, its name opens it in Code, its cross stops monitoring it),
-  up to three recent projects to add, Add repository and team memory's state; then the
-  kind, the filter and the priority.
+- **The Hub's page** pairs the left-rail Repositories & Issues tree (`#hub-sidebar`) with a
+  single full-width middle detail pane (`ui/hub-view.js`). The sidebar holds the kind tabs,
+  search filter, priority filter, each synced repository as an expandable tree root (with
+  checkbox, nested issues & PRs, Open in Code, and Stop monitoring), plus recent projects, Add
+  repository, and team memory's status at the foot. The middle pane shows the top bar
+  (Autopilot, Sync, New Issue, lane chip), unread events, and the selected issue or pull
+  request (rich Markdown + safe HTML description, triage score, lane/roster configuration, and
+  launch bar).
 - **What is monitored** is `<config dir>/hub.json`: each repository's path and whether it is
   selected. Only a selected repository has its items listed and is synced on the interval; an
   unselected one shows its counts and is synced only by Sync all. Creating an issue from the

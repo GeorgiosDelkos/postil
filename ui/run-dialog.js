@@ -12,7 +12,7 @@ import {
   summaryBox,
   tabBar,
 } from "./dialog-parts.js";
-import { fillInlineMarkdown, markdownStream, markdownView } from "./markdown-view.js";
+import { fillInlineMarkdown, fillMarkdown, markdownStream, markdownView } from "./markdown-view.js";
 import { attachDictation } from "./dictation.js";
 import {
   actOnSecondClick,
@@ -442,7 +442,8 @@ export function runDialog({
     const hasPlan = Boolean(foldRun(latest.entries).plan?.length);
     const hasNotes = Boolean(notes.length && !view.analysis);
     const hasMemory = Boolean(memory.view(latest.id));
-    if (hasPlan || hasNotes || hasMemory) {
+    const hasPrompt = Boolean(view.prompt);
+    if (hasPlan || hasNotes || hasMemory || hasPrompt) {
       tabs.push({
         key: "context",
         label: "Context",
@@ -460,7 +461,10 @@ export function runDialog({
     for (const turn of [...thread].reverse()) {
       const part = el("article", "run-turn");
       if (turn.followUp) {
-        const asked = section(`You · ${turn.id}`, el("div", "follow-up-text", turn.followUp.text));
+        const asked = section(
+          `You · ${turn.id}`,
+          markdownView(turn.followUp.text, "work-prose-card hub-prose follow-up-text"),
+        );
         // The prompt holds more than the words when a fresh agent was told the thread first.
         if (freshAgent(turn)) {
           asked.append(
@@ -510,7 +514,7 @@ export function runDialog({
           { completed: "✓", in_progress: "●" }[step.status] ?? "○",
         );
         mark.setAttribute("aria-hidden", "true");
-        row.append(mark, el("span", "", step.content));
+        row.append(mark, fillInlineMarkdown(el("span"), step.content));
         rows.append(row);
       }
       parts.push(section(`Plan · ${progress.done} of ${progress.total}`, rows));
@@ -544,6 +548,11 @@ export function runDialog({
       const cards = el("div", "run-cards");
       cards.append(...remembered);
       parts.push(section("Memory", cards));
+    }
+    if (view.prompt) {
+      const pCard = el("div", "hub-insp-desc hub-prose");
+      fillMarkdown(pCard, view.prompt);
+      parts.push(section("Prompt", pCard));
     }
     return parts;
   }

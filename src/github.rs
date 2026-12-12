@@ -498,6 +498,24 @@ pub(crate) fn create_issue(
     })
 }
 
+/// Posts `body` as a comment on GitHub issue `number` using `gh issue comment`.
+///
+/// # Errors
+///
+/// [`Error::GitHub`] when `gh` fails (not signed in, missing issue, or no GitHub remote).
+pub(crate) fn comment_issue(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    number: u64,
+    body: &str,
+) -> Result<String> {
+    let num = number.to_string();
+    let args = ["issue", "comment", num.as_str(), "--body-file", "-"];
+    let printed = run(program, dir, search_path, &args, Some(body))?;
+    Ok(printed.trim().to_owned())
+}
+
 /// The last line of `text` that is an issue's URL: `https://` and `/issues/`.
 fn issue_url(text: &str) -> Option<String> {
     last_url_line(text, "/issues/")

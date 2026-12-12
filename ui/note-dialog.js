@@ -321,7 +321,9 @@ export function noteDialog(
   function noteSection(note) {
     const label = isAsk(note) ? "Your question" : "Your note";
     if (editing?.id === note.id) return section(label, editing.form);
-    const part = section(label, el("div", "note-dialog-note", note.body));
+    const bodyEl = el("div", "work-prose-card hub-prose note-dialog-note");
+    fillMarkdown(bodyEl, note.body);
+    const part = section(label, bodyEl);
     const button = el("button", "button note-dialog-edit", "Edit");
     button.type = "button";
     button.addEventListener("click", () => startEditing(note));

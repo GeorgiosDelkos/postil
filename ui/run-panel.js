@@ -122,8 +122,9 @@ export function runPanel({
     drawDialog: dialog.draw,
     // Stops a run by its id: the map's analysis run.
     stopRun: store.stop,
-    // Read-only accessors, actions, and render subscription for the full Runs & Reviews views.
+    // Read-only accessors, actions, and render subscription for the unified Work view.
     ids: store.ids,
+    index: store.index,
     failure: store.failure,
     liveThread: store.liveThread,
     thread: store.thread,

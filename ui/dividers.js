@@ -24,6 +24,8 @@ export function dividers({ onNarrow }) {
     limits: null,
     // Whether the map shows; kept for the window's session only, not in layout.json.
     mapOpen: false,
+    // Whether the right-hand review tray is expanded in Reader mode.
+    trayOpen: true,
     // Whether the last draw found the window too narrow for the map beside the code.
     narrow: false,
     // The divider being dragged: a key of DIVIDERS.
@@ -56,7 +58,7 @@ export function dividers({ onNarrow }) {
   }
 
   function options() {
-    return { mapOpen: panes.mapOpen };
+    return { mapOpen: panes.mapOpen, trayOpen: panes.trayOpen };
   }
 
   const lastProps = new Map();
@@ -180,6 +182,10 @@ export function dividers({ onNarrow }) {
     // are fitted again; nothing is saved.
     setMapOpen: (open) => {
       panes.mapOpen = open;
+      drawLayout({ forceNotify: true });
+    },
+    setTrayOpen: (open) => {
+      panes.trayOpen = open;
       drawLayout({ forceNotify: true });
     },
     isNarrow: () => panes.narrow,

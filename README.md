@@ -172,9 +172,9 @@ own: if a run fails at start, run the agent's command in a terminal once.
 
 | Keys                 | Action                                                                         |
 | -------------------- | ------------------------------------------------------------------------------ |
-| `Cmd-1` / `2` / `3` / `4` | Switch between Agentic Hub, Code Workspace, Runs, and Reviews             |
+| `Cmd-1` / `2` / `3` / `4` | Switch between Hub Issues, Code Workspace, Work, and Planning Mode           |
 | `Cmd-O` / `Cmd-Shift-O`   | Open a folder / Switch project                                            |
-| `Cmd-B`              | Toggle the Files sidebar                                                       |
+| `Cmd-B` / `Opt-Cmd-B`     | Toggle the Files sidebar / Toggle the right-hand panel (Notes, Workbench, Planner Thread) |
 | `Cmd-P`              | Find a file (supports `file:line`)                                             |
 | `Cmd-F` / `Cmd-G`    | Find in current file / Go to line (`:line`)                                    |
 | `Cmd-Shift-F`        | Search across the repository (`git grep`)                                      |

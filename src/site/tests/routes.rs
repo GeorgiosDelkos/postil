@@ -6,6 +6,7 @@ use super::*;
 const ROUTES: &[(&str, &[Method], &str)] = &[
     ("/api/repo", &[Method::GET], "GET"),
     ("/api/recent", &[Method::GET], "GET"),
+    ("/api/welcome/quote", &[Method::GET], "GET"),
     ("/api/open", &[Method::POST], "POST {\"path\": ...}"),
     ("/api/init", &[Method::POST], "POST {\"path\": ...}"),
     (
@@ -91,6 +92,30 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
         &[Method::POST],
         "POST {\"repo\": ..., \"title\": ..., \"body\": ..., \"labels\": [...]}",
     ),
+    (
+        "/api/plans",
+        &[Method::GET, Method::POST, Method::DELETE],
+        "GET, POST, or DELETE ?id=<plan id>",
+    ),
+    (
+        "/api/plans/update",
+        &[Method::PUT],
+        "PUT {\"id\": \"P1\", ...}",
+    ),
+    (
+        "/api/plans/turn",
+        &[Method::POST],
+        "POST {\"id\": \"P1\", \"prompt\": \"...\"}",
+    ),
+    ("/api/plans/judge", &[Method::POST], "POST {\"id\": \"P1\"}"),
+    ("/api/plans/stop", &[Method::POST], "POST {\"id\": \"P1\"}"),
+    (
+        "/api/plans/publish",
+        &[Method::POST],
+        "POST {\"id\": \"P1\"}",
+    ),
+    ("/api/work/delete", &[Method::POST], "POST {\"id\": \"R1\"}"),
+    ("/api/work/clear-done", &[Method::POST], "POST with no body"),
     (
         "/api/lanes/preview",
         &[Method::GET],
@@ -294,6 +319,7 @@ fn a_path_that_is_no_route_is_not_found_whatever_the_method() {
         "/api/autopilot/nothing",
         "/api/lane/nothing",
         "/api/pr/nothing",
+        "/api/plans/nothing",
         "/api/definitions/nothing",
         "/api/agents/nothing",
     ] {

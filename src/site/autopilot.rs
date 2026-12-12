@@ -561,6 +561,7 @@ pub(super) fn build_autopilot_request(
         base_lane: None,
         stage_overrides: Vec::new(),
         extra_instructions: None,
+        approved_plan: None,
         // With no log (`gh` gives none while another job of the run still waits), the failing
         // checks at least, by name, for the agent to look into.
         ci_context: plan

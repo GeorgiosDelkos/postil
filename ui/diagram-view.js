@@ -1795,6 +1795,7 @@ export function diagramView({
     // A redraw while the button is down (a run ended) may have put a card, or another
     // diagram, in its place: the drag pans only the diagram it started on.
     if (!panning || drawn?.diagram.id !== panning.id) return;
+    if (event.clientX !== panning.x || event.clientY !== panning.y) lastCardClick = null;
     const { from } = panning;
     setTransform({
       ...from,
@@ -1857,9 +1858,34 @@ export function diagramView({
     return all.find((each) => each.id === node.id) ?? node;
   }
 
+  // The card hit by a single click, with its pointer position: click 1 starts a glide to centre
+  // it, which can move it out from under the pointer before click 2 of a double click lands (at
+  // once when motion is reduced, or after a frame under load).
+  let lastCardClick = null;
   body.addEventListener("click", (event) => {
     const card = event.target.closest("[data-node-id]");
-    if (card) select(card.dataset.nodeId, { show: true });
+    if (
+      event.detail === 2 &&
+      lastCardClick &&
+      drawn?.diagram.id === lastCardClick.diagram &&
+      card?.dataset.nodeId !== lastCardClick.id &&
+      Math.hypot(event.clientX - lastCardClick.x, event.clientY - lastCardClick.y) <= 4
+    ) {
+      const entry = drawn.positioned.byId.get(lastCardClick.id);
+      lastCardClick = null;
+      if (entry) openNode(entry.node);
+      return;
+    }
+    if (card) {
+      const id = card.dataset.nodeId;
+      lastCardClick =
+        drawn && event.detail === 1
+          ? { id, x: event.clientX, y: event.clientY, diagram: drawn.diagram.id }
+          : null;
+      select(id, { show: true });
+    } else {
+      lastCardClick = null;
+    }
   });
 
   // Hovering a node or edge softly highlights its connected flow so dense diagrams stay easy to
@@ -1942,8 +1968,12 @@ export function diagramView({
     if (box && !panning && viewport().width > 0) glideIfOff(box);
   });
   body.addEventListener("dblclick", (event) => {
+    if (dialogEl.open) return;
     const card = event.target.closest("[data-node-id]");
-    if (card) openNode(drawn.positioned.byId.get(card.dataset.nodeId).node);
+    if (card) {
+      lastCardClick = null;
+      openNode(drawn.positioned.byId.get(card.dataset.nodeId).node);
+    }
   });
 
   // Right-click on a node: it is selected, and the menu offers what its dialog does to make

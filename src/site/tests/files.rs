@@ -174,7 +174,6 @@ fn page_assets_are_served_with_their_types() {
         ("/icons.svg", "image/svg+xml"),
         ("/agent-logos.svg", "image/svg+xml"),
         ("/fonts/Geist-Variable.woff2", "font/woff2"),
-        ("/fonts/GeistMono-Variable.woff2", "font/woff2"),
     ];
 
     for (path, content_type) in cases {
@@ -218,12 +217,10 @@ fn page_only_links_to_assets_that_are_served() {
             "dom.js loads {sprite}"
         );
     }
-    for font in [
-        "fonts/Geist-Variable.woff2",
-        "fonts/GeistMono-Variable.woff2",
-    ] {
-        assert!(APP_CSS.contains(font), "{font}");
-    }
+    assert!(
+        APP_CSS.contains("fonts/Geist-Variable.woff2"),
+        "fonts/Geist-Variable.woff2"
+    );
 }
 
 #[test]

@@ -179,6 +179,16 @@ const UI_ICON_PATHS = {
     '<path d="M3.25 8c0 .97 2.13 1.75 4.75 1.75s4.75-.78 4.75-1.75"/>',
   ],
   check: ['<path d="M3.5 8.25 6.5 11.25 12.5 4.75"/>'],
+  panelRight: [
+    '<rect x="2.25" y="2.75" width="11.5" height="10.5" rx="1.75"/>',
+    '<path d="M10 2.75v10.5"/>',
+  ],
+  trash: [
+    '<path d="M3 4.5h10"/>',
+    '<path d="M6 4.5V3.25A.75.75 0 0 1 6.75 2.5h2.5a.75.75 0 0 1 .75.75V4.5"/>',
+    '<path d="M4.25 4.5l.6 8.1a1.25 1.25 0 0 0 1.25 1.15h3.8a1.25 1.25 0 0 0 1.25-1.15l.6-8.1"/>',
+    '<path d="M6.75 7.25v4M9.25 7.25v4"/>',
+  ],
 };
 
 const UI_ICON_TEMPLATE_CACHE = new Map();
@@ -285,6 +295,7 @@ export function actOnSecondClick(button, { area = null, arm, disarm, act }) {
   const reset = () => {
     if (!armed) return;
     stop();
+    if (button.isConnected === false) return;
     disarm();
   };
   button.addEventListener("click", () => {
@@ -420,16 +431,19 @@ function looks(node) {
 // click when the node pressed is gone by the release, and a dialog drawn again while it is
 // pressed (a run's, as the run streams) replaces every node in it: the click would reach
 // nothing. A press and release at one point whose pressed node left the page is clicked again
-// on the node now there, if it looks the same (`looks`) and is in the same dialog, still open:
-// a redraw that closed the dialog, or drew something else there, takes the click with it, as
-// it must not land on what lay behind. A pressed node still on the page gets its own click, so
-// nothing is clicked twice; a drag, released elsewhere, or a disabled control gets none.
+// on the node now there (shifted with the dialog if a taller redraw recentered it), if it looks
+// the same (`looks`) and is in the same dialog, still open: a redraw that closed the dialog, or
+// drew something else there, takes the click with it, as it must not land on what lay behind. A
+// pressed node still on the page gets its own click, so nothing is clicked twice; a drag,
+// released elsewhere, or a disabled control gets none.
 export function keepClicksAcrossRedraws(root = document) {
   let press = null;
   root.addEventListener(
     "pointerdown",
     (event) => {
       const node = event.target;
+      const dialog = node instanceof Element ? node.closest("dialog") : null;
+      const box = dialog?.getBoundingClientRect();
       press =
         event.button === 0 && node instanceof Element
           ? {
@@ -437,7 +451,9 @@ export function keepClicksAcrossRedraws(root = document) {
               y: event.clientY,
               node,
               looks: looks(node),
-              dialog: node.closest("dialog"),
+              dialog,
+              dialogLeft: box?.left ?? 0,
+              dialogTop: box?.top ?? 0,
             }
           : null;
     },
@@ -451,10 +467,18 @@ export function keepClicksAcrossRedraws(root = document) {
       if (!pressed || pressed.node.isConnected || event.button !== 0) return;
       const moved = Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y);
       if (moved > CLICK_SLOP) return;
-      const at = document.elementFromPoint(event.clientX, event.clientY);
-      if (!at || at.closest(":disabled") || looks(at) !== pressed.looks) return;
       const { dialog } = pressed;
-      if (dialog && !(dialog.isConnected && dialog.open && dialog.contains(at))) return;
+      let atX = event.clientX;
+      let atY = event.clientY;
+      if (dialog) {
+        if (!(dialog.isConnected && dialog.open)) return;
+        const box = dialog.getBoundingClientRect();
+        atX += box.left - pressed.dialogLeft;
+        atY += box.top - pressed.dialogTop;
+      }
+      const at = document.elementFromPoint(atX, atY);
+      if (!at || at.closest(":disabled") || looks(at) !== pressed.looks) return;
+      if (dialog && !dialog.contains(at)) return;
       if (!dialog && at.closest("dialog")) return;
       const { clientX, clientY, screenX, screenY, metaKey, shiftKey, altKey, ctrlKey } = event;
       at.dispatchEvent(

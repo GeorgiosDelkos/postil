@@ -30,6 +30,7 @@ mod memory;
 mod menu;
 mod models;
 mod notes;
+mod plans;
 mod recent;
 mod repo;
 mod report;
