@@ -212,11 +212,18 @@ pub(crate) fn level_strided(samples: &[f32], stride: usize) -> f32 {
 
 /// Tracks multi-task dictation text across recognition rollovers and decides when to start a
 /// fresh recognition task.
+///
+/// Three segments stay distinct so cumulative callbacks from a draining pre-rollover task replace
+/// `draining` in place rather than appending onto `committed`:
+/// `committed` (fully finalized older tasks) + `draining` (previous task still finishing) +
+/// `current` (active task).
 #[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Rollover {
-    /// Finalized text accumulated from previous tasks in this session.
+    /// Finalized text accumulated from tasks before the draining task.
     committed: String,
+    /// Cumulative transcript of the pre-rollover task still draining after `finish()`.
+    draining: String,
     /// Latest partial transcript from the active task.
     current: String,
 }
@@ -244,12 +251,13 @@ impl Rollover {
     /// Records a partial transcript from the active task and returns the full session text.
     pub(crate) fn on_partial(&mut self, text: &str) -> String {
         text.trim().clone_into(&mut self.current);
-        join_seam(&self.committed, &self.current)
+        self.text()
     }
 
     /// Records a final transcript from the active task, commits it, and returns the full
     /// session text.
     pub(crate) fn on_final(&mut self, text: &str) -> String {
+        self.fold_draining();
         let final_part = if text.trim().is_empty() {
             self.current.as_str()
         } else {
@@ -261,26 +269,37 @@ impl Rollover {
         joined
     }
 
-    /// Commits the current partial before switching to a fresh recognition task.
+    /// Moves the active task's transcript into `draining` before switching to a fresh task,
+    /// folding any prior draining task into `committed`.
     pub(crate) fn begin_rollover(&mut self) {
-        if !self.current.is_empty() {
-            self.committed = join_seam(&self.committed, &self.current);
-            self.current.clear();
-        }
+        self.fold_draining();
+        std::mem::swap(&mut self.draining, &mut self.current);
     }
 
-    /// Merges late tail words finalized by a draining pre-rollover task into `committed` without
-    /// discarding any partial already spoken into the new task.
-    pub(crate) fn merge_draining(&mut self, tail: &str) -> String {
-        if !tail.trim().is_empty() {
-            self.committed = join_seam(&self.committed, tail);
+    /// Updates the draining pre-rollover task with its latest cumulative transcript without
+    /// duplicating earlier words, folding it into `committed` once `is_final` arrives.
+    pub(crate) fn merge_draining(&mut self, full_draining_text: &str, is_final: bool) -> String {
+        let trimmed = full_draining_text.trim();
+        if !trimmed.is_empty() {
+            trimmed.clone_into(&mut self.draining);
         }
-        join_seam(&self.committed, &self.current)
+        if is_final {
+            self.fold_draining();
+        }
+        self.text()
     }
 
-    /// Returns the combined text currently held (committed plus any uncommitted partial).
+    /// Returns the combined text currently held (`committed` + `draining` + `current`).
     pub(crate) fn text(&self) -> String {
-        join_seam(&self.committed, &self.current)
+        let prefix = join_seam(&self.committed, &self.draining);
+        join_seam(&prefix, &self.current)
+    }
+
+    fn fold_draining(&mut self) {
+        if !self.draining.is_empty() {
+            self.committed = join_seam(&self.committed, &self.draining);
+            self.draining.clear();
+        }
     }
 }
 
@@ -916,8 +935,13 @@ mod macos {
                 .as_ref()
                 .is_some_and(|(draining_id, _)| *draining_id == task_id)
             {
-                let combined = text.map(|tail| active.rollover.merge_draining(&tail));
+                let combined = text
+                    .as_deref()
+                    .map(|tail| active.rollover.merge_draining(tail, is_final));
                 if is_final || error.is_some() {
+                    if text.is_none() {
+                        active.rollover.merge_draining("", true);
+                    }
                     active.draining = None;
                 }
                 if let Some(combined) = combined
@@ -1477,21 +1501,49 @@ mod tests {
         let received = events.lock().unwrap();
         assert_eq!(received.len(), 1);
         assert!(
-            matches!(&received[0], Event::Error { message } if message.contains("Postil.app") || message.contains("macOS")),
+            matches!(
+                &received[0],
+                Event::Error { message }
+                    if message.contains("Postil.app")
+                        || message.contains("macOS")
+                        || message.contains("unavailable")
+            ),
             "{received:?}"
         );
     }
 
     #[test]
-    fn a_rollover_commits_the_partial_and_the_next_task_continues_it() {
+    fn a_rollover_commits_the_partial_and_draining_never_duplicates_long_transcripts() {
         let mut rollover = Rollover::new();
         rollover.begin_rollover();
         assert_eq!(rollover.text(), "", "nothing to commit");
-        rollover.on_partial("check the lock");
+        rollover.on_partial("one two three four five six seven eight nine ten check the lock");
         rollover.begin_rollover();
-        assert_eq!(rollover.text(), "check the lock");
-        rollover.on_partial("the lock before returning");
-        assert_eq!(rollover.text(), "check the lock before returning");
+        assert_eq!(
+            rollover.text(),
+            "one two three four five six seven eight nine ten check the lock"
+        );
+        // Draining task sends a late partial and then its final cumulative transcript (all
+        // words from task 1 plus trailing words) while task 2 is already hearing speech.
+        rollover.on_partial("before returning to caller");
+        assert_eq!(
+            rollover.merge_draining(
+                "one two three four five six seven eight nine ten check the lock now",
+                false
+            ),
+            "one two three four five six seven eight nine ten check the lock now before returning to caller"
+        );
+        assert_eq!(
+            rollover.merge_draining(
+                "one two three four five six seven eight nine ten check the lock now please",
+                true
+            ),
+            "one two three four five six seven eight nine ten check the lock now please before returning to caller"
+        );
+        assert_eq!(
+            rollover.on_final("please before returning to caller"),
+            "one two three four five six seven eight nine ten check the lock now please before returning to caller"
+        );
     }
 
     #[test]
@@ -1508,7 +1560,7 @@ mod tests {
         dictation.on_focus_lost();
         dictation.cancel();
         dictation.stop();
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", feature = "dictation"))]
         dictation.handle_internal(Internal::MicPermission {
             session: 999,
             granted: true,

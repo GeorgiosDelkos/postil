@@ -355,11 +355,27 @@ pub(super) fn stop_if_interrupted(file: &Path, p: &mut PipelineRun) -> bool {
 /// Any pipeline that was still `Running` when Postil exited or crashed is marked `Stopped` so it
 /// is never stranded permanently in `Running`, while a pipeline actively owned by another live
 /// Postil process is left untouched.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "test helper; Runner uses load_pipelines_with_stamp"
+    )
+)]
 pub(in crate::run) fn load_pipelines(file: &Path) -> HashMap<String, PipelineRun> {
+    load_pipelines_with_stamp(file).0
+}
+
+/// Like [`load_pipelines`], also returning the `FileStamp` captured inside `pipelines.lock` when
+/// the file was `Stored::Current` (returning `None` on `Stored::Newer`, `Stored::Nothing`, or
+/// lock contention so the next save always runs `theirs_on_disk`).
+pub(in crate::run) fn load_pipelines_with_stamp(
+    file: &Path,
+) -> (HashMap<String, PipelineRun>, Option<crate::repo::FileStamp>) {
     if !file.exists() {
-        return HashMap::new();
+        return (HashMap::new(), None);
     }
-    let _guard = files::lock(&pipelines_lock_file(file)).ok();
+    let guard = files::lock(&pipelines_lock_file(file)).ok();
     match load_versioned::<PipelinesFile>(file, PIPELINES_VERSION) {
         Stored::Current(stored) => {
             let mut changed = false;
@@ -372,9 +388,12 @@ pub(in crate::run) fn load_pipelines(file: &Path) -> HashMap<String, PipelineRun
             if changed {
                 save_pipelines_unlocked(file, &mut map);
             }
-            map
+            let stamp = guard
+                .as_ref()
+                .and_then(|_| crate::repo::FileStamp::at(file));
+            (map, stamp)
         }
-        Stored::Newer | Stored::Nothing => HashMap::new(),
+        Stored::Newer | Stored::Nothing => (HashMap::new(), None),
     }
 }
 
@@ -524,10 +543,15 @@ fn save_pipelines_dropping_with_stamp(
         version: u32,
         pipelines: Vec<&'a PipelineRun>,
     }
-    let unchanged = last_stamp
-        .as_deref()
-        .and_then(|stamp| stamp.as_ref())
-        .is_some_and(|seen| crate::repo::FileStamp::at(file).as_ref() == Some(seen));
+    let my_pid = std::process::id();
+    let has_foreign_owner = map
+        .values()
+        .any(|p| p.owner_pid.is_some_and(|pid| pid != 0 && pid != my_pid));
+    let unchanged = !has_foreign_owner
+        && last_stamp
+            .as_deref()
+            .and_then(|stamp| stamp.as_ref())
+            .is_some_and(|seen| crate::repo::FileStamp::at(file).as_ref() == Some(seen));
     let on_disk = if unchanged {
         Vec::new()
     } else {

@@ -296,6 +296,43 @@ impl<T> Drop for Leader<'_, T> {
 /// What [`Repo::files_and_statuses`] gives: the files, and each changed one's status code.
 type FilesAndStatuses = (Vec<String>, HashMap<String, String>);
 
+/// Cached stamps for [`Repo::snapshot`]: real index, snapshot index, and all known ignore files.
+#[derive(Debug, PartialEq, Eq)]
+struct SnapshotStamps {
+    real_index: FileStamp,
+    snapshot_index: FileStamp,
+    ignore_files: Vec<(PathBuf, Option<FileStamp>)>,
+}
+
+impl SnapshotStamps {
+    fn capture(real_index: &Path, snapshot_index: &Path, paths: Vec<PathBuf>) -> Option<Self> {
+        Some(Self {
+            real_index: FileStamp::at(real_index)?,
+            snapshot_index: FileStamp::at(snapshot_index)?,
+            ignore_files: paths
+                .into_iter()
+                .map(|path| {
+                    let stamp = FileStamp::at(&path);
+                    (path, stamp)
+                })
+                .collect(),
+        })
+    }
+
+    fn matches(&self, real_index: &Path, snapshot_index: &Path) -> bool {
+        FileStamp::at(real_index).as_ref() == Some(&self.real_index)
+            && FileStamp::at(snapshot_index).as_ref() == Some(&self.snapshot_index)
+            && self
+                .ignore_files
+                .iter()
+                .all(|(path, stamp)| FileStamp::at(path) == *stamp)
+    }
+
+    fn paths(&self) -> Vec<PathBuf> {
+        self.ignore_files.iter().map(|(p, _)| p.clone()).collect()
+    }
+}
+
 /// A git working tree on disk.
 #[derive(Debug)]
 pub(crate) struct Repo {
@@ -307,10 +344,10 @@ pub(crate) struct Repo {
     /// Held while a snapshot writes its index ([`Repo::snapshot`]): a run's snapshot and the
     /// changes view's may come at once.
     snapshotting: Mutex<()>,
-    /// Last `(real_index, snapshot_index, root_gitignore)` stamps seen when
+    /// Cached `FileStamp`s of `real_index`, `snapshot_index`, and ignore files seen when
     /// [`Repo::ignored_differ`] was known clean, letting consecutive snapshots skip spawning two
-    /// `git ls-files` processes.
-    snapshot_stamps: Mutex<Option<(FileStamp, FileStamp, Option<FileStamp>)>>,
+    /// `git ls-files` processes when none of those files changed.
+    snapshot_stamps: Mutex<Option<SnapshotStamps>>,
     /// Cached `origin` remote name and host, keyed by the git config's [`FileStamp`].
     memory_name_cache: Mutex<Option<MemoryNameCache>>,
     /// Coalesces concurrent [`Repo::files`] calls (e.g. `GET /api/repo`, `GET /api/analysis`,
@@ -665,7 +702,12 @@ impl Repo {
         });
         let tracked = tracked?;
         let Ok(raw) = status_raw else {
-            return Ok((self.files()?, HashMap::new()));
+            // Never call `self.files()` here: it calls `join_if_running()` on
+            // `files_and_statuses_in_flight`, which would deadlock waiting on this call.
+            return Ok((
+                self.files_in_flight.get(|| self.files_uncached())?,
+                HashMap::new(),
+            ));
         };
         let mut files = parse_tracked_files(&self.root, &tracked)?;
         let mut map = HashMap::new();
@@ -774,13 +816,9 @@ impl Repo {
         let _writing = lock(&self.snapshotting);
         let index = self.snapshot_dir().join("index");
         let real_index = self.git_dir.join("index");
-        let gitignore = self.root.join(".gitignore");
-        let current_stamps = FileStamp::at(&real_index)
-            .zip(FileStamp::at(&index))
-            .map(|(real, snap)| (real, snap, FileStamp::at(&gitignore)));
-        let stamps_unchanged = current_stamps
+        let stamps_unchanged = lock(&self.snapshot_stamps)
             .as_ref()
-            .is_some_and(|now| lock(&self.snapshot_stamps).as_ref() == Some(now));
+            .is_some_and(|cached| cached.matches(&real_index, &index));
         if !index.exists() || (!stamps_unchanged && self.ignored_differ(&index)) {
             *lock(&self.snapshot_stamps) = None;
             self.copy_index(&index)?;
@@ -802,11 +840,46 @@ impl Repo {
             *lock(&self.snapshot_stamps) = None;
             drop(fs::remove_file(&index));
         } else if tree.is_ok() {
-            *lock(&self.snapshot_stamps) = FileStamp::at(&real_index)
-                .zip(FileStamp::at(&index))
-                .map(|(real, snap)| (real, snap, FileStamp::at(&gitignore)));
+            let ignore_paths = if stamps_unchanged {
+                lock(&self.snapshot_stamps)
+                    .as_ref()
+                    .map_or_else(|| self.snapshot_ignore_paths(), SnapshotStamps::paths)
+            } else {
+                self.snapshot_ignore_paths()
+            };
+            *lock(&self.snapshot_stamps) =
+                SnapshotStamps::capture(&real_index, &index, ignore_paths);
         }
         Ok(tree?.trim_end().to_owned())
+    }
+
+    /// Ignore-rule files whose changes could make an already-snapshotted path newly ignored:
+    /// root `.gitignore`, `.git/info/exclude`, and any tracked/untracked nested `.gitignore`
+    /// files in the repository.
+    fn snapshot_ignore_paths(&self) -> Vec<PathBuf> {
+        let mut paths = vec![
+            self.root.join(".gitignore"),
+            self.git_dir.join("info").join("exclude"),
+        ];
+        if let Ok(out) = git(
+            &self.root,
+            &[
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "--",
+                ":(glob)**/.gitignore",
+            ],
+        ) {
+            for rel in out.split_terminator('\0') {
+                if !rel.is_empty() && rel != ".gitignore" {
+                    paths.push(self.root.join(rel));
+                }
+            }
+        }
+        paths
     }
 
     /// Copies the real index to `index`, through a file of its own renamed into place: a copy

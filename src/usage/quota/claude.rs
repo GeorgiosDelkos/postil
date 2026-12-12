@@ -203,7 +203,20 @@ pub(super) fn probe_claude() -> QuotaReport {
         return RefreshOutcome::ReauthRequired.into_report();
     }
 
-    claude_usage_report(&creds).unwrap_or_else(|| RefreshOutcome::ReauthRequired.into_report())
+    if let Some(report) = claude_usage_report(&creds) {
+        return report;
+    }
+    // HTTP 401: Claude Code may have rotated its access token in the Keychain while our probe
+    // was in flight. Re-read credentials once (still strictly read-only) and retry if the token
+    // changed.
+    if let Ok(Some(fresh)) = read_claude_credentials()
+        && fresh.access_token != creds.access_token
+        && !is_token_past_expiry(fresh.expires_at_ms, now_secs())
+        && let Some(report) = claude_usage_report(&fresh)
+    {
+        return report;
+    }
+    RefreshOutcome::ReauthRequired.into_report()
 }
 
 /// What the usage endpoint says of the account `creds` sign in to, or why it could not be

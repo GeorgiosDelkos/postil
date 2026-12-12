@@ -346,6 +346,8 @@ pub(crate) struct AutopilotRecord {
 struct HistoryState {
     entries: Vec<AutopilotEntry>,
     pending: Vec<PendingAutopilot>,
+    /// Keys drained or dropped locally so cross-process merges do not resurrect them.
+    removed_pending: HashSet<CiFixCountKey>,
     /// Launch deduplication keys surviving `MAX_HISTORY_ENTRIES` eviction in the UI history.
     launched_keys: HashSet<LaunchedKey>,
     /// Order of insertion for capping `launched_keys` to [`MAX_LAUNCHED_KEYS`].
@@ -392,6 +394,7 @@ impl AutopilotManager {
         let mut history = HistoryState {
             entries,
             pending: persisted.pending,
+            removed_pending: HashSet::new(),
             launched_keys: HashSet::new(),
             launched_order: Vec::new(),
             launch_counts: HashMap::new(),
@@ -626,12 +629,14 @@ impl AutopilotManager {
             state.state_newer_file = true;
             return;
         }
+        for pending in on_disk.pending {
+            merge_pending_entry(state, pending);
+        }
         for key in on_disk.launched_keys {
             record_launched_key(state, key);
         }
         for entry in on_disk.launch_counts {
-            let slot = state.launch_counts.entry(entry.key).or_insert(0);
-            *slot = (*slot).max(entry.count);
+            record_launch_count(state, entry.key, entry.count);
         }
         state.state_seen = stamp;
     }
@@ -652,12 +657,14 @@ impl AutopilotManager {
             state.state_newer_file = true;
             return;
         }
+        for pending in on_disk.pending {
+            merge_pending_entry(&mut state, pending);
+        }
         for key in on_disk.launched_keys {
             record_launched_key(&mut state, key);
         }
         for entry in on_disk.launch_counts {
-            let slot = state.launch_counts.entry(entry.key).or_insert(0);
-            *slot = (*slot).max(entry.count);
+            record_launch_count(&mut state, entry.key, entry.count);
         }
         let snapshot = AutopilotStateFile {
             version: STATE_VERSION,
@@ -674,7 +681,9 @@ impl AutopilotManager {
         };
         drop(state);
         if save_json_relaxed(file, &snapshot).is_ok() {
-            lock(&self.state).state_seen = crate::repo::FileStamp::at(file);
+            let mut state = lock(&self.state);
+            state.state_seen = crate::repo::FileStamp::at(file);
+            state.removed_pending.clear();
         }
     }
 
@@ -687,6 +696,13 @@ impl AutopilotManager {
     /// Returns whether a plan pushed out to make room was recorded, which changes the history.
     pub(crate) fn enqueue_pending(&self, item: HubItem, plan: AutopilotPlan) -> bool {
         let mut state = lock(&self.state);
+        let key = CiFixCountKey {
+            repo_path: item.repo_path.clone(),
+            kind: item.kind,
+            number: item.number,
+            rule: plan.rule,
+        };
+        state.removed_pending.remove(&key);
         let waiting = state.pending.iter_mut().find(|p| {
             p.plan.rule == plan.rule
                 && p.item.repo_path == item.repo_path
@@ -700,6 +716,9 @@ impl AutopilotManager {
             return false;
         }
         let dropped = (state.pending.len() >= MAX_PENDING_ENTRIES).then(|| state.pending.remove(0));
+        if let Some(ref d) = dropped {
+            state.removed_pending.insert(pending_key(d));
+        }
         state.pending.push(PendingAutopilot { item, plan });
         drop(state);
         self.persist_state_file();
@@ -764,7 +783,14 @@ impl AutopilotManager {
 
     /// Drains all currently queued deferred plans so the caller can attempt to launch them.
     pub(crate) fn take_pending(&self) -> Vec<PendingAutopilot> {
-        let taken = std::mem::take(&mut lock(&self.state).pending);
+        let taken = {
+            let mut state = lock(&self.state);
+            let taken = std::mem::take(&mut state.pending);
+            for p in &taken {
+                state.removed_pending.insert(pending_key(p));
+            }
+            taken
+        };
         if !taken.is_empty() {
             self.persist_state_file();
         }
@@ -1325,6 +1351,43 @@ fn load_state_file(file: &Path) -> (AutopilotStateFile, bool) {
     }
 }
 
+fn pending_key(p: &PendingAutopilot) -> CiFixCountKey {
+    CiFixCountKey {
+        repo_path: p.item.repo_path.clone(),
+        kind: p.item.kind,
+        number: p.item.number,
+        rule: p.plan.rule,
+    }
+}
+
+fn merge_pending_entry(state: &mut HistoryState, incoming: PendingAutopilot) {
+    let key = pending_key(&incoming);
+    if state.removed_pending.contains(&key) {
+        return;
+    }
+    if state
+        .pending
+        .iter()
+        .any(|existing| pending_key(existing) == key)
+    {
+        return;
+    }
+    if state.pending.len() < MAX_PENDING_ENTRIES {
+        state.pending.push(incoming);
+    }
+}
+
+fn record_launch_count(state: &mut HistoryState, key: CiFixCountKey, count: usize) {
+    if state.launch_counts.len() >= MAX_LAUNCHED_KEYS
+        && !state.launch_counts.contains_key(&key)
+        && let Some(evict) = state.launch_counts.keys().next().cloned()
+    {
+        state.launch_counts.remove(&evict);
+    }
+    let slot = state.launch_counts.entry(key).or_insert(0);
+    *slot = (*slot).max(count);
+}
+
 fn record_launched_key(state: &mut HistoryState, key: LaunchedKey) {
     if state.launched_keys.insert(key.clone()) {
         state.launched_order.push(key);
@@ -1339,9 +1402,12 @@ fn record_launched_key(state: &mut HistoryState, key: LaunchedKey) {
 
 fn seed_dedup_from_entries(state: &mut HistoryState) {
     let mut entry_counts: HashMap<CiFixCountKey, usize> = HashMap::new();
+    // `state.entries` is stored newest-first; iterate oldest-first so FIFO eviction drops the
+    // oldest launch keys rather than the newest ones.
     let launched: Vec<LaunchedKey> = state
         .entries
         .iter()
+        .rev()
         .filter(|e| e.outcome == AutopilotOutcome::Launched)
         .map(|e| {
             let count_key = CiFixCountKey {
@@ -1358,8 +1424,7 @@ fn seed_dedup_from_entries(state: &mut HistoryState) {
         record_launched_key(state, key);
     }
     for (key, count) in entry_counts {
-        let slot = state.launch_counts.entry(key).or_insert(0);
-        *slot = (*slot).max(count);
+        record_launch_count(state, key, count);
     }
 }
 

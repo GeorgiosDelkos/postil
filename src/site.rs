@@ -412,6 +412,9 @@ impl Site {
     /// Uses weak references to `self` so dropping `Site` on quit is never blocked.
     pub(crate) fn start_background_services(self: &Arc<Self>) {
         drop(self.self_weak.set(Arc::downgrade(self)));
+        // Wire cross-repo space reclamation onto any project already opened before
+        // `start_background_services` ran (such as the initial startup repository).
+        self.attach_space_reclaimer_to_existing();
         if self.bench.is_some() {
             return;
         }
@@ -694,6 +697,30 @@ impl Site {
             file_cache: Arc::new(Mutex::new(FileCache::default())),
             notes_cache: Arc::new(Mutex::new(None)),
             used: 0,
+        }
+    }
+
+    /// Attaches the Site-level cross-repo worktree eviction callback to any runners created
+    /// before `self_weak` was initialized.
+    fn attach_space_reclaimer_to_existing(self: &Arc<Self>) {
+        let make_cb = || {
+            let weak_site = Arc::downgrade(self);
+            Arc::new(move |requesting_root: &Path| {
+                if let Some(site) = weak_site.upgrade() {
+                    site.reclaim_space_from_other_repos(requesting_root);
+                }
+            }) as crate::run::SpaceReclaimer
+        };
+        if let Some(project) = self
+            .project
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            project.runner.set_space_reclaimer(make_cb());
+        }
+        for project in lock(&self.background_projects).values() {
+            project.runner.set_space_reclaimer(make_cb());
         }
     }
 
@@ -1028,8 +1055,12 @@ impl Site {
     }
 
     /// Colors up to [`MAX_HIGHLIGHT_BATCH`] fenced code blocks in one round trip, reusing the
-    /// per-block [`HighlightCache`] entries without re-serializing cached JSON.
+    /// per-block [`HighlightCache`] entries without re-serializing cached JSON. Enforces combined
+    /// input byte and wall-clock budgets so one large batch cannot starve page workers.
     fn highlight_batch(&self, body: &[u8]) -> Result<Vec<u8>> {
+        const MAX_HIGHLIGHT_BATCH_BYTES: usize = 2 * 1024 * 1024;
+        const HIGHLIGHT_BATCH_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
+
         let request: HighlightBatchBody = parse_body(body, Error::BadRequest)?;
         if request.blocks.len() > MAX_HIGHLIGHT_BATCH {
             return Err(Error::BadRequest(format!(
@@ -1037,13 +1068,25 @@ impl Site {
                 request.blocks.len()
             )));
         }
+        let total_bytes: usize = request.blocks.iter().map(|b| b.text.len()).sum();
+        if total_bytes > MAX_HIGHLIGHT_BATCH_BYTES {
+            return Err(Error::BadRequest(format!(
+                "highlight batch is {total_bytes} bytes (at most {MAX_HIGHLIGHT_BATCH_BYTES})"
+            )));
+        }
+        let started = std::time::Instant::now();
         let mut out = Vec::with_capacity(request.blocks.len() * 256 + 16);
         out.extend_from_slice(br#"{"results":["#);
         for (index, block) in request.blocks.into_iter().enumerate() {
             if index > 0 {
                 out.push(b',');
             }
-            let item = self.highlight_cached(block.language, block.text)?;
+            let item = if started.elapsed() >= HIGHLIGHT_BATCH_BUDGET {
+                let lines = self.highlighter.block("", &block.text)?;
+                to_json(&HighlightView { lines })
+            } else {
+                self.highlight_cached(block.language, block.text)?
+            };
             out.extend_from_slice(&item);
         }
         out.extend_from_slice(b"]}");

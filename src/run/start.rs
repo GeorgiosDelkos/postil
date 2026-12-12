@@ -119,6 +119,7 @@ impl Runner {
             match opened {
                 Err(error) => {
                     slot.agent = Held::None;
+                    drop(slots);
                     failed(&error);
                 }
                 Ok(opened) => {
@@ -129,9 +130,9 @@ impl Runner {
                         !servers.is_empty(),
                         available_commands.as_deref(),
                     );
+                    drop(slots);
                 }
             }
-            drop(slots);
             (runner.notify)();
         };
         let start = move || {

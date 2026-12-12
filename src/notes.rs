@@ -548,7 +548,7 @@ fn change_notes(
         .iter()
         .position(|note| note.id == wanted)
         .ok_or_else(|| Error::NoSuchNote { id: id.to_owned() })?;
-    review.relocate_only(repo, &[wanted]);
+    review.relocate(repo, HashMap::new());
     change(&mut review.notes, index);
     review.save(&file)?;
     Ok(review)

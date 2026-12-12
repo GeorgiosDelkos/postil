@@ -271,6 +271,12 @@ pub(super) fn output_of(
                     stderr: String::from_utf8_lossy(&exit.stderr).into_owned(),
                 });
             }
+            if exit.cut {
+                return Err(Error::Git {
+                    command: label(),
+                    stderr: "output exceeded 128 MiB limit".to_owned(),
+                });
+            }
             Ok(exit.stdout)
         }
     }

@@ -644,9 +644,10 @@ impl Memory {
             Job::Check { clear_state } => Some(clear_state),
             Job::Setup | Job::UpgradeS3(_) | Job::JoinBundle(_) => None,
         };
+        let started = Instant::now();
         std::thread::Builder::new()
             .name(name.to_owned())
-            .spawn(move || memory.run(&job, number, &dir))
+            .spawn(move || memory.run(&job, number, &dir, started))
             .map_err(Error::StartMemory)?;
         inner.job = number;
         if let Some(clear_state) = check_clear {
@@ -667,7 +668,7 @@ impl Memory {
     }
 
     /// The job's thread: runs it in `dir` and stores what it found.
-    fn run(&self, job: &Job, number: u64, dir: &Path) {
+    fn run(&self, job: &Job, number: u64, dir: &Path, started: Instant) {
         // Blocks until the login shell has said where programs are, a few seconds at most
         // and only once per app.
         let search_path = self.agents.wait();
@@ -711,7 +712,7 @@ impl Memory {
             if set_up {
                 inner.calls.reset();
             } else {
-                inner.calls.recheck();
+                inner.calls.recheck_since(started);
             }
             self.shared.work.notify_all();
         }
@@ -1222,11 +1223,13 @@ impl Memory {
             .map(str::trim)
             .filter(|r| !r.is_empty() && !r.starts_with('-') && !r.chars().any(char::is_control));
         let limit = req.limit.clamp(1, 10);
-        // Prefer Postil's persistent stdio MCP server when an open project's server is already
-        // running, avoiding a per-item CLI subprocess and eliminating the need for a separate
-        // `hippius-mem serve` daemon. Falls back to the CLI when no MCP server is active or fails.
-        if let Some(Ok(hits)) = self.try_mcp_hub_recall(&cut_query, safe_repo, limit) {
-            return Ok(hits);
+        // Prefer Postil's persistent stdio MCP server when we either have an explicit `repo`
+        // name or the Hub request targets the currently open project, avoiding a per-item CLI
+        // subprocess and eliminating the need for a separate `hippius-mem serve` daemon.
+        if let Some(mcp_result) =
+            self.try_mcp_hub_recall(&cut_query, safe_repo, req.repo_dir, limit)
+        {
+            return mcp_result;
         }
         let search_path = self.agents.wait();
         let at = Place {
@@ -1468,17 +1471,20 @@ impl Memory {
         &self,
         query: &str,
         repo: Option<&str>,
+        repo_dir: &Path,
         limit: usize,
     ) -> Option<std::result::Result<Vec<HubMemoryHit>, String>> {
         let (reply, answer) = mpsc::sync_channel(1);
         let id;
         {
             let mut inner = self.lock();
-            if inner.calls.closed
-                || inner.project.is_none()
-                || !inner.calls.worker
-                || inner.calls.health.problem().is_some()
-            {
+            if inner.calls.closed || !inner.calls.worker || inner.calls.health.problem().is_some() {
+                return None;
+            }
+            let project = inner.project.as_ref()?;
+            // Without an explicit `--repo` filter, MCP recalls scope to the server's open
+            // project directory; only reuse it when `repo_dir` matches that project.
+            if repo.is_none() && project.root != repo_dir {
                 return None;
             }
             inner.calls.reviews += 1;
@@ -1501,7 +1507,10 @@ impl Memory {
                 .calls
                 .queue
                 .retain(|task| !matches!(task, Task::HubRecall(hub) if hub.id == id));
-            None
+            Some(Err(format!(
+                "`{PROGRAM}` did not answer within {}",
+                duration_words(self.call_timeout)
+            )))
         }
     }
 
@@ -2356,6 +2365,18 @@ impl Calls {
     /// Nothing begun before now stores an answer or a health, and the server stops.
     fn new_epoch(&mut self) {
         self.epoch += 1;
+    }
+
+    /// Forgets what made the server unusable, and the answers kept, leaving the server and
+    /// what it is doing alone. Preserves any server death recorded *after* `started` so a
+    /// background check completing mid-restart cannot erase the first death of a crash loop.
+    fn recheck_since(&mut self, started: Instant) {
+        self.health = Health::Usable;
+        if self.last_death.is_some_and(|at| at < started) {
+            self.last_death = None;
+        }
+        self.cold_timeouts = 0;
+        self.clear_caches();
     }
 
     /// Forgets what made the server unusable, and the answers kept, leaving the server and

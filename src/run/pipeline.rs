@@ -385,11 +385,15 @@ pub(crate) struct SubmitPrReviewRequest {
 mod store;
 
 #[cfg(test)]
+use store::load_pipelines;
+#[cfg(test)]
 use store::{
     OWNER_LOCK_RETRY, hold_owner_lock, owner_lock_file, save_pipelines, save_pipelines_dropping,
 };
 pub(crate) use store::{OwnerLock, discard_persisted_gate, read_pipelines_summary};
-pub(super) use store::{OwnerLockFailure, RunsOnDisk, load_pipelines, shared_owner_lock};
+pub(super) use store::{
+    OwnerLockFailure, RunsOnDisk, load_pipelines_with_stamp, shared_owner_lock,
+};
 use store::{
     PipelinesFile, fingerprint, newest_first, other_owner_alive, pipeline_diff_file,
     pipelines_lock_file, pr_diff_of, remove_pipeline_diffs, runs_in,

@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -409,6 +409,23 @@ impl PlanManager {
             return Err(Error::BadRequest("plan title cannot be empty".to_owned()));
         }
         let mut state = lock(&self.state);
+        // Hold `plans.lock` across disk-merge, ID allocation, and write so two Postil windows
+        // creating plans simultaneously never allocate the same `P<n>` ID.
+        let file_guard = if self.newer {
+            None
+        } else {
+            self.file
+                .as_deref()
+                .and_then(|path| files::lock(&path.with_extension("lock")).ok())
+        };
+        let mut can_save = file_guard.is_some();
+        if can_save
+            && let Some(path) = self.file.as_deref()
+            && !self.merge_disk_into(&mut state, path)
+        {
+            // Disk holds a newer Postil version; still create in memory without overwriting disk.
+            can_save = false;
+        }
         if let Some(src) = &input.source_issue
             && let Some(existing) = state.plans.iter().find(|p| {
                 p.repo_path == repo_path
@@ -456,7 +473,10 @@ impl PlanManager {
         };
         state.plans.push(plan.clone());
         prune_plans(&mut state.plans);
-        self.save_locked(&state);
+        if can_save && let Some(path) = self.file.as_deref() {
+            drop(save_json(path, &*state));
+        }
+        drop(file_guard);
         Ok(plan)
     }
 
@@ -509,7 +529,7 @@ impl PlanManager {
         }
         plan.updated_at = now_secs();
         let updated = plan.clone();
-        self.save_locked(&state);
+        self.save_locked(&mut state);
         Ok(updated)
     }
 
@@ -537,7 +557,7 @@ impl PlanManager {
         }
         state.plans.remove(pos);
         lock(&self.deleted_ids).insert(id.to_owned());
-        self.save_locked(&state);
+        self.save_locked(&mut state);
         drop(state);
         drop(publishing);
         Ok(())
@@ -588,7 +608,7 @@ impl PlanManager {
         plan.last_error = None;
         plan.updated_at = now;
         let snapshot = plan.clone();
-        self.save_locked(&state);
+        self.save_locked(&mut state);
         Ok(snapshot)
     }
 
@@ -608,7 +628,7 @@ impl PlanManager {
         if plan.active_run_id.as_deref() == Some(launch_token) {
             plan.active_run_id = Some(run_id.to_owned());
             let out = plan.clone();
-            self.save_locked(&state);
+            self.save_locked(&mut state);
             return (Some(out), true);
         }
         (Some(plan.clone()), false)
@@ -693,7 +713,7 @@ impl PlanManager {
         plan.status = settled_status(plan);
         plan.updated_at = now;
         let out = plan.clone();
-        self.save_locked(&state);
+        self.save_locked(&mut state);
         Some(out)
     }
 
@@ -716,7 +736,7 @@ impl PlanManager {
         plan.status = settled_status(plan);
         plan.updated_at = now_secs();
         let out = plan.clone();
-        self.save_locked(&state);
+        self.save_locked(&mut state);
         Ok((out, prev))
     }
 
@@ -739,7 +759,7 @@ impl PlanManager {
         plan.status = settled_status(plan);
         plan.updated_at = now_secs();
         let out = plan.clone();
-        self.save_locked(&state);
+        self.save_locked(&mut state);
         Some(out)
     }
 
@@ -759,7 +779,7 @@ impl PlanManager {
             }
         }
         if changed {
-            self.save_locked(&state);
+            self.save_locked(&mut state);
         }
     }
 
@@ -799,11 +819,47 @@ impl PlanManager {
         plan.last_error = None;
         plan.updated_at = now_secs();
         let out = plan.clone();
-        self.save_locked(&state);
+        self.save_locked(&mut state);
         Ok(out)
     }
 
-    fn save_locked(&self, state: &PlansFile) {
+    /// Merges any plans written to `path` by another Postil window into `state` (advancing
+    /// `state.next_id` so IDs never collide). Returns `false` if `path` holds a newer Postil
+    /// format version that must not be overwritten.
+    fn merge_disk_into(&self, state: &mut PlansFile, path: &Path) -> bool {
+        match load_versioned_migrating(path, PLANS_VERSION, migrate_plans_file) {
+            Stored::Newer => return false,
+            Stored::Current(disk) => {
+                state.next_id = state.next_id.max(disk.next_id);
+                let deleted = lock(&self.deleted_ids);
+                for disk_plan in disk.plans {
+                    if deleted.contains(&disk_plan.id) {
+                        continue;
+                    }
+                    if let Some(existing) = state.plans.iter_mut().find(|p| p.id == disk_plan.id) {
+                        if disk_plan.updated_at > existing.updated_at {
+                            *existing = disk_plan;
+                        }
+                    } else {
+                        state.plans.push(disk_plan);
+                    }
+                }
+                state.plans.sort_by_key(|p| std::cmp::Reverse(p.updated_at));
+                state.plans.truncate(MAX_PLANS);
+                let max_existing = state
+                    .plans
+                    .iter()
+                    .filter_map(|p| p.id.strip_prefix('P').and_then(|n| n.parse::<u64>().ok()))
+                    .max()
+                    .unwrap_or(0);
+                state.next_id = state.next_id.max(max_existing.saturating_add(1));
+            }
+            Stored::Nothing => {}
+        }
+        true
+    }
+
+    fn save_locked(&self, state: &mut PlansFile) {
         if self.newer {
             return;
         }
@@ -813,32 +869,10 @@ impl PlanManager {
         let Ok(_guard) = files::lock(&path.with_extension("lock")) else {
             return;
         };
-        let mut merged = state.clone();
-        match load_versioned_migrating(path, PLANS_VERSION, migrate_plans_file) {
-            Stored::Newer => return,
-            Stored::Current(disk) => {
-                merged.next_id = merged.next_id.max(disk.next_id);
-                let deleted = lock(&self.deleted_ids);
-                for disk_plan in disk.plans {
-                    if deleted.contains(&disk_plan.id) {
-                        continue;
-                    }
-                    if let Some(existing) = merged.plans.iter_mut().find(|p| p.id == disk_plan.id) {
-                        if disk_plan.updated_at > existing.updated_at {
-                            *existing = disk_plan;
-                        }
-                    } else {
-                        merged.plans.push(disk_plan);
-                    }
-                }
-                merged
-                    .plans
-                    .sort_by_key(|p| std::cmp::Reverse(p.updated_at));
-                merged.plans.truncate(MAX_PLANS);
-            }
-            Stored::Nothing => {}
+        if !self.merge_disk_into(state, path) {
+            return;
         }
-        drop(save_json(path, &merged));
+        drop(save_json(path, state));
     }
 }
 

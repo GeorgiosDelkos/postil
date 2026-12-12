@@ -201,9 +201,9 @@ impl Site {
     /// rule matched while Autopilot was paused. Nothing is retried while it is off or paused.
     /// Returns whether plans still wait and Autopilot is on to retry them; also when they
     /// wait behind a launch under way, which this does not wait for.
-    pub(super) fn drain_pending_autopilot(&self) -> bool {
-        // Queued authorship-gated plans' signed-in user, asked before the lock (see
-        // `process_autopilot_events`): the retry below then reads it from the cache.
+    /// Pre-fetches signed-in GitHub users and missing CI failure excerpts for queued Autopilot
+    /// plans before taking `autopilot_lock`. Returns `false` if the window is closing.
+    fn prefetch_pending_autopilot_context(&self) -> bool {
         for (repo, host) in self.autopilot.pending_authorship_hosts() {
             if self.is_closing() {
                 return false;
@@ -211,8 +211,6 @@ impl Site {
             self.autopilot
                 .cached_gh_user(&self.agents, Path::new(&repo), &host);
         }
-        // Pre-fetch missing CI failure excerpts for deferred CI-fix plans before taking
-        // `autopilot_lock`, so once a slot opens the agent starts with the failing log ready.
         for queued in self.autopilot.pending_ci_items() {
             if self.is_closing() {
                 return false;
@@ -222,6 +220,21 @@ impl Site {
                 .find_item(&queued.repo_path, queued.kind, queued.number)
                 .unwrap_or(queued);
             autopilot::fetch_ci_failure_excerpt_sync(&self.agents, &self.hub, &current);
+        }
+        true
+    }
+
+    pub(super) fn drain_pending_autopilot(&self) -> bool {
+        if self.is_closing() {
+            return false;
+        }
+        // Skip spawning `gh` pre-fetch subprocesses when Autopilot is disabled or paused.
+        let initial_settings = self.current_settings();
+        if !initial_settings.autopilot().enabled || self.autopilot.is_paused() {
+            return false;
+        }
+        if !self.prefetch_pending_autopilot_context() {
+            return false;
         }
         // Not waited for: a launch under way holds it while `gh` fetches a pull request, and
         // this runs on the Hub's scheduler thread, which would start no sync meanwhile. What

@@ -353,8 +353,7 @@ impl Runner {
             drop(swept);
         }
         let pipelines_file = repo.pipelines_file();
-        let pipelines = pipeline::load_pipelines(&pipelines_file);
-        let pipelines_stamp = crate::repo::FileStamp::at(&pipelines_file);
+        let (pipelines, pipelines_stamp) = pipeline::load_pipelines_with_stamp(&pipelines_file);
         Arc::new(Self {
             repo,
             agents,
@@ -1060,7 +1059,7 @@ impl Runner {
             review_recall: None,
             stage_read_only: false,
             skill_task: None,
-            untrusted_checkout: false,
+            untrusted_checkout: self.is_pr_thread(&record.id),
             reserve_notes: Vec::new(),
             place: Place::Open(Box::new(record)),
         };
@@ -1073,6 +1072,14 @@ impl Runner {
             }
             Ok(Content { notes, prompt })
         })
+    }
+
+    /// Returns whether `thread_id` belongs to a pull-request pipeline whose checkout should be
+    /// treated as untrusted (Seatbelt sandbox + safe mode).
+    fn is_pr_thread(&self, thread_id: &str) -> bool {
+        lock(&self.pipelines)
+            .get(thread_id)
+            .is_some_and(|pipeline| pipeline.kind == crate::lane::WorkKind::PullRequest)
     }
 
     /// The latest turn of the thread that starts with run `first`, the run a note was sent in:
@@ -1200,7 +1207,7 @@ impl Runner {
             review_recall: None,
             stage_read_only: false,
             skill_task: None,
-            untrusted_checkout: false,
+            untrusted_checkout: self.is_pr_thread(&record.id),
             reserve_notes: Vec::new(),
             place: Place::Open(Box::new(record)),
         };
@@ -1454,6 +1461,7 @@ impl Runner {
                 files: chain.files.clone(),
             },
         };
+        let untrusted_checkout = self.is_pr_thread(&record.id);
         let new = NewRun {
             agent: reviewer,
             memory: chain.memory,
@@ -1464,7 +1472,7 @@ impl Runner {
             review_recall: snapshots,
             stage_read_only: false,
             skill_task: Some((SkillTask::Review, access)),
-            untrusted_checkout: false,
+            untrusted_checkout,
             reserve_notes: Vec::new(),
         };
         let mut slots = self.slots();
@@ -1701,8 +1709,8 @@ impl Runner {
             let msg = error_chain(&error);
             run.record(Entry::Failed { error: msg.clone() });
             let run_id = run.state().header.id.clone();
-            self.fail_pipeline_run(&id, &run_id, msg);
             drop(slots);
+            self.fail_pipeline_run(&id, &run_id, msg);
             self.finish_plan_run(&run);
             (self.notify)();
             return Err(error);
@@ -1742,7 +1750,7 @@ impl Runner {
         {
             run.set_cost_baseline(prev_session_cost);
             begin(kept, &run, &marks, &prompt, &thread.path);
-            (Held::None, false)
+            (Held::None, None)
         } else {
             // The thread's agent kept from its last run, if any, is stopped when this is
             // dropped.
@@ -1760,7 +1768,7 @@ impl Runner {
                 skill_task,
                 untrusted_checkout,
             };
-            let mut start_failed = false;
+            let mut start_failed = None;
             if let Err(error) = self.start(pending) {
                 // No thread will make the worktree: the thread goes, as one whose worktree
                 // could not be made does, before the failure ends the run and with it the
@@ -1772,8 +1780,7 @@ impl Runner {
                 let msg = format!("cannot start a thread for the agent: {error}");
                 run.record(Entry::Failed { error: msg.clone() });
                 let run_id = run.state().header.id.clone();
-                self.fail_pipeline_run(&id, &run_id, msg);
-                start_failed = true;
+                start_failed = Some((run_id, msg));
             }
             (replaced, start_failed)
         };
@@ -1781,7 +1788,8 @@ impl Runner {
         // Dropping an agent waits for its process to be reaped.
         drop(replaced);
         drop(evicted);
-        if start_failed {
+        if let Some((run_id, msg)) = start_failed {
+            self.fail_pipeline_run(&id, &run_id, msg);
             self.finish_plan_run(&run);
         }
         (self.notify)();

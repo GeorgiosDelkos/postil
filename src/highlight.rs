@@ -137,8 +137,8 @@ impl Watchdog {
         let (mutex, _) = &*self.state;
         let mut guard = lock(mutex);
         guard.cancelled.insert(id);
-        // Compact canceled entries eagerly when the set grows so idle memory stays tiny.
-        if guard.cancelled.len() > 256 && guard.cancelled.len() >= guard.heap.len() {
+        // Compact canceled entries eagerly when half or more of the heap is stale.
+        if guard.cancelled.len() > 256 && guard.cancelled.len() * 2 >= guard.heap.len() {
             let cancelled = std::mem::take(&mut guard.cancelled);
             let kept: Vec<_> = guard
                 .heap

@@ -256,14 +256,19 @@ pub(crate) fn page_asset(path: &str) -> Option<Reply> {
         .find(|(served, ..)| *served == path)
         .map(|&(_, kind, body)| {
             #[cfg(debug_assertions)]
-            let content: Cow<'static, [u8]> =
-                dev_ui_asset(path).map_or(Cow::Borrowed(body), Cow::Owned);
+            let (content, effective_cache): (Cow<'static, [u8]>, &str) =
+                if let Some(disk_bytes) = dev_ui_asset(path) {
+                    (Cow::Owned(disk_bytes), "no-store")
+                } else {
+                    (Cow::Borrowed(body), cache_control)
+                };
             #[cfg(not(debug_assertions))]
-            let content: Cow<'static, [u8]> = Cow::Borrowed(body);
+            let (content, effective_cache): (Cow<'static, [u8]>, &str) =
+                (Cow::Borrowed(body), cache_control);
             let mut builder = Response::builder()
                 .status(StatusCode::OK)
                 .header(CONTENT_TYPE, kind)
-                .header(CACHE_CONTROL, cache_control)
+                .header(CACHE_CONTROL, effective_cache)
                 .header(X_CONTENT_TYPE_OPTIONS, "nosniff");
             if path == "/" {
                 builder = builder.header(CONTENT_SECURITY_POLICY, PAGE_CSP);

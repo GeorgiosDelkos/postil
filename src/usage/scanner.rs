@@ -80,6 +80,9 @@ struct ScanState {
     updated: Option<Instant>,
     records: Arc<Vec<LedgerRecord>>,
     cache: HashMap<PathBuf, FileStamp>,
+    /// True when `usage-scan-cache.json` on disk was written by a newer Postil build and must
+    /// not be overwritten.
+    newer_cache_file: bool,
 }
 
 impl Default for ScanState {
@@ -90,6 +93,7 @@ impl Default for ScanState {
             updated: None,
             records: Arc::new(Vec::new()),
             cache: HashMap::new(),
+            newer_cache_file: false,
         }
     }
 }
@@ -132,12 +136,18 @@ fn system_time_to_parts(time: Option<SystemTime>) -> (Option<u64>, Option<u32>) 
 }
 
 fn parts_to_system_time(secs: Option<u64>, nanos: Option<u32>) -> Option<SystemTime> {
-    Some(UNIX_EPOCH + Duration::new(secs?, nanos.unwrap_or(0)))
+    let nanos = nanos.unwrap_or(0);
+    if nanos >= 1_000_000_000 {
+        return None;
+    }
+    UNIX_EPOCH.checked_add(Duration::new(secs?, nanos))
 }
 
-fn load_disk_scan_cache(path: &Path) -> (HashMap<PathBuf, FileStamp>, Vec<LedgerRecord>) {
-    let Stored::Current(stored) = load_versioned::<DiskScanCache>(path, SCAN_CACHE_VERSION) else {
-        return (HashMap::new(), Vec::new());
+fn load_disk_scan_cache(path: &Path) -> (HashMap<PathBuf, FileStamp>, Vec<LedgerRecord>, bool) {
+    let stored = match load_versioned::<DiskScanCache>(path, SCAN_CACHE_VERSION) {
+        Stored::Current(stored) => stored,
+        Stored::Newer => return (HashMap::new(), Vec::new(), true),
+        Stored::Nothing => return (HashMap::new(), Vec::new(), false),
     };
     let mut cache = HashMap::with_capacity(stored.entries.len());
     let mut records = Vec::new();
@@ -166,7 +176,7 @@ fn load_disk_scan_cache(path: &Path) -> (HashMap<PathBuf, FileStamp>, Vec<Ledger
             },
         );
     }
-    (cache, records)
+    (cache, records, false)
 }
 
 fn save_disk_scan_cache(path: &Path, cache: &HashMap<PathBuf, FileStamp>) {
@@ -230,9 +240,9 @@ impl SessionScanner {
     /// A scanner rooted at `home` (`$HOME`) backed by a persistent stamp cache at `cache_file`,
     /// avoiding cold-start re-parsing of historical session transcripts across restarts.
     pub(crate) fn with_cache(home: Option<PathBuf>, cache_file: Option<PathBuf>) -> Self {
-        let (cache, records) = match (&home, &cache_file) {
+        let (cache, records, newer_cache_file) = match (&home, &cache_file) {
             (Some(_), Some(file)) => load_disk_scan_cache(file),
-            _ => (HashMap::new(), Vec::new()),
+            _ => (HashMap::new(), Vec::new(), false),
         };
         Self {
             home,
@@ -240,6 +250,7 @@ impl SessionScanner {
             state: Arc::new(Mutex::new(ScanState {
                 records: Arc::new(records),
                 cache,
+                newer_cache_file,
                 ..ScanState::default()
             })),
             #[cfg(test)]
@@ -281,10 +292,13 @@ impl SessionScanner {
                 // Ends the scan even when a parser panics (in a debug build and the tests: a
                 // release build aborts), so the next query starts another.
                 let mut ended = ScanEnded::new(&shared);
-                let mut cache = std::mem::take(&mut lock(&shared).cache);
+                let (mut cache, newer_cache_file) = {
+                    let mut guard = lock(&shared);
+                    (std::mem::take(&mut guard.cache), guard.newer_cache_file)
+                };
                 loop {
                     let scanned = scan_home(&home, &mut cache);
-                    if let Some(ref file) = cache_file {
+                    if !newer_cache_file && let Some(ref file) = cache_file {
                         save_disk_scan_cache(file, &cache);
                     }
                     let mut state = lock(&shared);
