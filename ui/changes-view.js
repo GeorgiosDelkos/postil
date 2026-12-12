@@ -764,9 +764,6 @@ export function changesView({
     const seq = ++highlightSeq;
     highlightDiffContainer(viewEl, {
       isStale: () => seq !== highlightSeq,
-      onDone: () => {
-        if (diffFindBar && !diffFindBar.hidden) applyDiffFind();
-      },
     });
   }
 
@@ -902,7 +899,11 @@ export function changesView({
     old.replaceWith(node);
     // The note being written was in the part replaced: it goes under its line in the new one.
     if (held) placeComposer(false);
+    const activeList = order === "walkthrough" ? steps() : hunks();
+    if (current >= activeList.length) current = Math.max(0, activeList.length - 1);
     markCurrent();
+    highlightDiffContainer(node, { isStale: () => !node.isConnected });
+    if (diffFindBar && !diffFindBar.hidden) applyDiffFind({ preserveIndex: true });
     viewEl.focus({ preventScroll: true });
   }
 
@@ -979,7 +980,8 @@ export function changesView({
     }
   }
 
-  function applyDiffFind({ jump = false } = {}) {
+  function applyDiffFind({ jump = false, preserveIndex = false } = {}) {
+    const prevIdx = preserveIndex ? diffFindIdx : 0;
     clearDiffFindMarks();
     diffFindHits = [];
     diffFindIdx = 0;
@@ -997,10 +999,15 @@ export function changesView({
         diffFindHits.push(row);
       }
     }
-    if (diffFindCount) {
-      diffFindCount.textContent = diffFindHits.length ? `1 / ${diffFindHits.length}` : "0 matches";
+    if (diffFindHits.length === 0) {
+      if (diffFindCount) diffFindCount.textContent = "0 matches";
+      return;
     }
-    if (jump && diffFindHits.length > 0) stepDiffFind(0);
+    diffFindIdx = Math.min(prevIdx, diffFindHits.length - 1);
+    const target = diffFindHits[diffFindIdx];
+    target.classList.add("current");
+    if (diffFindCount) diffFindCount.textContent = `${diffFindIdx + 1} / ${diffFindHits.length}`;
+    if (jump) target.scrollIntoView({ block: "center", behavior: "auto" });
   }
 
   function stepDiffFind(delta) {
@@ -1044,6 +1051,9 @@ export function changesView({
     if (!shown) return true;
     if (holdDraft("leaving the changes")) return false;
     closeInlineComposer();
+    if (diffFindBar) diffFindBar.hidden = true;
+    diffFindHits = [];
+    diffFindIdx = 0;
     shown = null;
     read = null;
     focus = null;

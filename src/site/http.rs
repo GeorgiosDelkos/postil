@@ -33,6 +33,7 @@ pub(super) const PAGE: &[(&str, &str, &[u8])] = &[
     page_file!("/styles/hub.css", "text/css"),
     page_file!("/styles/work.css", "text/css"),
     page_file!("/styles/plan.css", "text/css"),
+    page_file!("/styles/reduced-motion.css", "text/css"),
     page_file!("/app.js", "text/javascript"),
     page_file!("/app-mru.js", "text/javascript"),
     page_file!("/fuzzy.js", "text/javascript"),

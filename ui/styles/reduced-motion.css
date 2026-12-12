@@ -1,0 +1,50 @@
+/* Reduced-motion overrides loaded last in ui/index.html so they override animations and
+   transitions declared in app.css and every ui/styles/*.css partial. */
+@media (prefers-reduced-motion: reduce) {
+  .composer,
+  .note-dialog[open],
+  .settings[open],
+  .wizard[open],
+  .note-dialog[open]::backdrop,
+  .settings[open]::backdrop,
+  .wizard[open]::backdrop,
+  .toast:not([hidden]),
+  .changes-view:not([hidden]),
+  .prompt-preview:not([hidden]),
+  .ui-icon.spinning,
+  .map-run-dot,
+  .run-progress-segment.summary-busy,
+  .status-dot.tone-busy,
+  .status-icon.starting,
+  .status-icon.working {
+    animation: none;
+  }
+
+  body.panes-moving > .left-rail,
+  body.panes-moving > .tray,
+  body.panes-moving .sidebar,
+  .switch,
+  .switch::after,
+  .map-edge,
+  .map-edge-line,
+  .map-node,
+  .map-node-box,
+  .map-group-head {
+    transition: none;
+  }
+
+  .run-progress.indeterminate .run-progress-fill {
+    left: 0;
+    width: 100%;
+    opacity: 0.5;
+    transform: none;
+    animation: none;
+  }
+
+  .dictation-meter {
+    transform: none;
+    transition: none;
+    height: 6px;
+    border-radius: 50%;
+  }
+}

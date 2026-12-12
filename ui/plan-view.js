@@ -329,9 +329,11 @@ export function planView({
     const previewTab = el("button", "plan-mode-tab", "Preview");
     previewTab.type = "button";
     previewTab.setAttribute("role", "tab");
+    previewTab.tabIndex = ui.editorMode === "preview" ? 0 : -1;
     const editTab = el("button", "plan-mode-tab", "Edit");
     editTab.type = "button";
     editTab.setAttribute("role", "tab");
+    editTab.tabIndex = ui.editorMode === "edit" ? 0 : -1;
     previewTab.addEventListener("click", () => {
       ui.editorMode = "preview";
       renderMain();
@@ -452,6 +454,7 @@ export function planView({
         );
         row.type = "button";
         row.dataset.planId = plan.id;
+        row.dataset.focusKey = plan.id;
         row.addEventListener("click", () => {
           ui.selectedId = plan.id;
           ui.editorMode = "preview";
@@ -1486,7 +1489,9 @@ export function planView({
 
     modeTabs.hidden = false;
     previewTab.setAttribute("aria-selected", String(ui.editorMode === "preview"));
+    previewTab.tabIndex = ui.editorMode === "preview" ? 0 : -1;
     editTab.setAttribute("aria-selected", String(ui.editorMode === "edit"));
+    editTab.tabIndex = ui.editorMode === "edit" ? 0 : -1;
 
     judgeBtn.hidden = false;
     judgeBtn.disabled = !isPlanReadyToPublish(plan) || ui.startingTurn.has(plan.id);

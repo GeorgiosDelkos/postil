@@ -5,18 +5,27 @@ import { el, isComposing, showToast } from "./dom.js";
 const MAX_RECENT_FILES = 30;
 
 export function createMruSwitcher({ state, openFile, beforeOpen }) {
-  let recentFiles = [];
+  // Key MRU history per repository root so switching projects never leaks file paths across repos.
+  const byRepo = new Map();
   let mruDialog = null;
 
+  function repoKey() {
+    return state.repo?.root ?? "";
+  }
+
   function record(path) {
-    if (!path) return;
-    recentFiles = [path, ...recentFiles.filter((item) => item !== path)].slice(0, MAX_RECENT_FILES);
+    const key = repoKey();
+    if (!path || !key) return;
+    const prev = byRepo.get(key) ?? [];
+    byRepo.set(key, [path, ...prev.filter((item) => item !== path)].slice(0, MAX_RECENT_FILES));
   }
 
   function open() {
     if (!state.projectOpen) return;
+    const key = repoKey();
     const known = new Set(state.repo?.files ?? []);
-    const items = recentFiles.filter((p) => known.size === 0 || known.has(p));
+    const recentFiles = byRepo.get(key) ?? [];
+    const items = recentFiles.filter((p) => known.has(p));
     if (items.length === 0) {
       showToast("No recently opened files yet.");
       return;

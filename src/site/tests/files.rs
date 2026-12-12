@@ -178,6 +178,7 @@ fn page_assets_are_served_with_their_types() {
         ("/styles/hub.css", "text/css"),
         ("/styles/work.css", "text/css"),
         ("/styles/plan.css", "text/css"),
+        ("/styles/reduced-motion.css", "text/css"),
         ("/icons.svg", "image/svg+xml"),
         ("/agent-logos.svg", "image/svg+xml"),
         ("/fonts/Geist-Variable.woff2", "font/woff2"),
@@ -207,6 +208,7 @@ fn page_only_links_to_assets_that_are_served() {
         "styles/hub.css",
         "styles/work.css",
         "styles/plan.css",
+        "styles/reduced-motion.css",
         "app.js",
     ] {
         assert!(INDEX_HTML.contains(&format!("\"{link}\"")), "{link}");

@@ -128,7 +128,7 @@ export function codeView({
     return outcome;
   }
 
-  async function readAndShow(path, { onlyFound }) {
+  async function readAndShow(path, { onlyFound, recordHistory = true }) {
     if (state.composer?.text.trim()) {
       state.composer.node.querySelector("textarea").focus();
       return "held";
@@ -166,7 +166,8 @@ export function codeView({
       renderCode({ force: true });
       return "missing";
     }
-    const leftPlace = !stepping && state.file && state.file.path !== path ? currentPlace() : null;
+    const leftPlace =
+      recordHistory && !stepping && state.file && state.file.path !== path ? currentPlace() : null;
     showFile(path, reply, { keepView: false });
     if (leftPlace && state.file) {
       history.jump(leftPlace, { path: state.file.path, line: 1, scrollTop: 0, selection: null });
@@ -184,6 +185,7 @@ export function codeView({
     const selected = Math.max(state.selection?.anchor ?? 0, state.selection?.head ?? 0);
     if (!keepView || selected >= lines) {
       state.selection = null;
+      visualMode = false;
     }
     const unchanged =
       keepView && previous === path && reply.ok && reply.raw != null && reply.raw === lastFileRaw;
@@ -748,6 +750,8 @@ export function codeView({
       jumpFromPoint(event.clientX, event.clientY);
       return;
     }
+    // Gutter click/drag always exits keyboard visual mode.
+    visualMode = false;
     if (event.button !== 0 || event.target.classList.contains("n") || state.composer) return;
     textDrag = { lines: null };
   });
@@ -807,6 +811,7 @@ export function codeView({
     const lines = currentDragLines(textDrag.lines);
     textDrag = null;
     if (state.composer) return;
+    visualMode = false;
     state.selection = lines ? { anchor: lines.start, head: lines.end } : null;
     redecorateRows();
   });
@@ -1028,7 +1033,8 @@ export function codeView({
   let stepping = false;
 
   // The name under the point (`x`, `y`) in the code, with its 0-based line: `{ name, line }`,
-  // or null on none, or on a string, keyword or comment.
+  // or null on none, or on a string, keyword or comment. Walks `.c` text nodes so identifiers
+  // split by `<mark class="find-hit">` resolve whole.
   function nameAtPoint(x, y) {
     const caret = document.caretRangeFromPoint(x, y);
     const node = caret?.startContainer;
@@ -1036,14 +1042,40 @@ export function codeView({
     const token = node.parentElement;
     const cell = token?.closest(".c");
     if (!cell || !rowsEl.contains(cell)) return null;
-    if (token !== cell && NO_DEFINITION.has(token.className)) return null;
-    const found = nameAt(node.data, caret.startOffset);
+    if (token !== cell && [...token.classList].some((cls) => NO_DEFINITION.has(cls))) return null;
+    const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+    let totalOffset = 0;
+    let foundNode = false;
+    for (let cur = walker.nextNode(); cur; cur = walker.nextNode()) {
+      if (cur === node) {
+        totalOffset += caret.startOffset;
+        foundNode = true;
+        break;
+      }
+      totalOffset += cur.data.length;
+    }
+    if (!foundNode) return null;
+    const fullText = cell.textContent ?? "";
+    const found = nameAt(fullText, totalOffset);
     if (!found) return null;
     // Past a line's end, WebKit puts the caret after its last character: only a point on
     // the name itself counts.
     const range = document.createRange();
-    range.setStart(node, found.start);
-    range.setEnd(node, found.end);
+    const spanWalker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+    let pos = 0;
+    let startSet = false;
+    for (let cur = spanWalker.nextNode(); cur; cur = spanWalker.nextNode()) {
+      const next = pos + cur.data.length;
+      if (!startSet && found.start <= next) {
+        range.setStart(cur, found.start - pos);
+        startSet = true;
+      }
+      if (startSet && found.end <= next) {
+        range.setEnd(cur, found.end - pos);
+        break;
+      }
+      pos = next;
+    }
     const box = range.getBoundingClientRect();
     if (x < box.left || x > box.right || y < box.top || y > box.bottom) return null;
     return { name: found.name, line: Number(cell.closest(".ln").dataset.line) };
@@ -1133,7 +1165,7 @@ export function codeView({
   // another open overtook this one), as `jumpHistory().step` takes.
   async function showPlace(place) {
     if (state.file?.path !== place.path) {
-      const opened = await openFileFor(place.path, { onlyFound: true });
+      const opened = await openFileFor(place.path, { onlyFound: true, recordHistory: false });
       if (opened === "held") return "superseded";
       if (opened !== "shown") return opened;
     }
@@ -1208,6 +1240,7 @@ export function codeView({
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     const max = lineCount() - 1;
     if (max < 0) return;
+    if (event.key !== "g" || event.shiftKey) lastGAt = 0;
     const currentLine = state.selection ? state.selection.head : activeLine();
     if (event.key === "j" || event.key === "J" || event.key === "ArrowDown") {
       event.preventDefault();
@@ -1483,6 +1516,7 @@ export function codeView({
     }
     state.composer = null;
     state.selection = null;
+    visualMode = false;
     renderCode({ force: true });
     onActiveLine();
     onComposerClosed();

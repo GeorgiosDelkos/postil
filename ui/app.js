@@ -1541,7 +1541,7 @@ window.addEventListener("keydown", (event) => {
   const runKeys = !typing && !state.composer && state.tab === "run" && !inFocus();
   if (runKeys && runs.keydown(event)) return;
   if (event.key === "Escape") {
-    if (code.closeFind()) {
+    if (code.closeFind() || changes.closeFind()) {
       event.preventDefault();
       return;
     }
@@ -2034,12 +2034,7 @@ function sameCounts(a, b) {
   return true;
 }
 
-let lastFocusRefresh = 0;
-const FOCUS_REFRESH_COOLDOWN_MS = 2500;
 window.addEventListener("focus", () => {
-  const now = Date.now();
-  if (now - lastFocusRefresh < FOCUS_REFRESH_COOLDOWN_MS) return;
-  lastFocusRefresh = now;
   // Before `refresh`, whose `forget` drops the threads read: the engineer may have merged a
   // pull request on GitHub while away.
   runs.checkPullRequests();
