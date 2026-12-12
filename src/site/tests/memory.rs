@@ -3364,7 +3364,7 @@ fn a_review_outside_the_open_project_reads_no_memory_and_says_why() {
 
     let refused = site
         .memory
-        .recall_review(Path::new(&other), vec!["query".to_owned()])
+        .recall_review(Path::new(&other), None, vec!["query".to_owned()])
         .unwrap_err();
     assert_eq!(
         refused,
@@ -3378,7 +3378,7 @@ fn a_review_outside_the_open_project_reads_no_memory_and_says_why() {
     // The open project's own review is asked as before.
     let found = site
         .memory
-        .recall_review(&open, vec!["query".to_owned()])
+        .recall_review(&open, None, vec!["query".to_owned()])
         .unwrap();
     assert_eq!(found.len(), 1, "{found:?}");
 }
@@ -3399,7 +3399,7 @@ fn closing_the_window_answers_a_review_s_recall_at_once() {
         let memory = site.memory.clone();
         let query = query.to_owned();
         let root = site.repo().unwrap().root().to_owned();
-        std::thread::spawn(move || memory.recall_review(&root, vec![query]))
+        std::thread::spawn(move || memory.recall_review(&root, None, vec![query]))
     };
     let running = ask("first");
     while !calls(&agents.log).contains(r#""name":"recall""#) {
@@ -3418,7 +3418,7 @@ fn closing_the_window_answers_a_review_s_recall_at_once() {
     );
     assert_eq!(
         site.memory
-            .recall_review(&repo.root, vec!["after".to_owned()])
+            .recall_review(&repo.root, None, vec!["after".to_owned()])
             .unwrap_err(),
         "the window closed"
     );
@@ -3496,7 +3496,7 @@ fn a_review_that_gives_up_leaves_the_other_queued_recalls_to_run() {
         let memory = site.memory.clone();
         let query = query.to_owned();
         let root = site.repo().unwrap().root().to_owned();
-        std::thread::spawn(move || memory.recall_review(&root, vec![query]))
+        std::thread::spawn(move || memory.recall_review(&root, None, vec![query]))
     };
     let running = review("first");
     while !calls(&agents.log).contains(r#""name":"recall""#) {

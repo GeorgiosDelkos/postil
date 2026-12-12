@@ -36,6 +36,7 @@ mod repo;
 mod report;
 mod review;
 mod run;
+mod sandbox;
 mod settings;
 mod shell;
 mod site;

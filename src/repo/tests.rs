@@ -1,0 +1,1130 @@
+use std::process::Command;
+
+use super::*;
+use crate::testing::TempDir;
+
+/// Runs `list` as a [`Shared`] listing's run on a thread of its own, held until a second
+/// caller waits for it, and returns what the two callers got, the one that ran it first.
+fn shared_by_two(
+    shared: &Shared<Vec<String>>,
+    list: impl FnOnce() -> Result<Vec<String>> + Send,
+) -> (Option<Result<Vec<String>>>, Result<Vec<String>>) {
+    let (started, is_started) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        let leader = scope.spawn(move || {
+            shared.get(|| {
+                started.send(()).unwrap();
+                released.recv().unwrap();
+                list()
+            })
+        });
+        is_started.recv().unwrap();
+        let waiter = scope.spawn(|| shared.get(|| Ok(vec!["a run of its own".to_owned()])));
+        // The slot, the leader and the waiter each hold the run.
+        while shared
+            .0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|flight| Arc::strong_count(flight) < 3)
+        {
+            std::thread::yield_now();
+        }
+        release.send(()).unwrap();
+        (leader.join().ok(), waiter.join().unwrap())
+    })
+}
+
+#[test]
+fn callers_at_once_share_one_run_of_a_listing_and_the_next_caller_starts_another() {
+    let shared = Shared::new();
+    let listed = || Ok(vec!["a.rs".to_owned()]);
+    let (led, waited) = shared_by_two(&shared, listed);
+    assert_eq!(led.unwrap().unwrap(), ["a.rs"]);
+    assert_eq!(waited.unwrap(), ["a.rs"]);
+    // The run ended: nothing of it is kept for the next caller.
+    assert!(shared.0.lock().unwrap().is_none());
+    assert_eq!(
+        shared.get(|| Ok(vec!["b.rs".to_owned()])).unwrap(),
+        ["b.rs"]
+    );
+
+    // A failed run fails its waiter with the same words.
+    let failed = || Err(Error::BadRequest("no listing".to_owned()));
+    let (led, waited) = shared_by_two(&shared, failed);
+    assert!(matches!(led, Some(Err(Error::BadRequest(_)))));
+    assert!(matches!(waited, Err(Error::Git { stderr, .. }) if stderr.contains("no listing")));
+}
+
+#[test]
+fn a_listing_whose_run_panics_fails_its_waiter_and_frees_the_next_caller() {
+    let shared = Shared::new();
+    let (led, waited) = shared_by_two(&shared, || panic!("the listing panics"));
+    assert!(led.is_none());
+    assert!(matches!(waited, Err(Error::Git { stderr, .. }) if stderr.contains("cut short")));
+    assert_eq!(
+        shared.get(|| Ok(vec!["b.rs".to_owned()])).unwrap(),
+        ["b.rs"]
+    );
+}
+
+#[test]
+fn a_folder_named_like_an_option_is_still_asked_about_as_a_path() {
+    let dir = TempDir::new("repo-ignored-dash");
+    let repo = Repo::init(dir.path()).unwrap();
+    fs::write(dir.path().join(".gitignore"), "-build/\ntarget/\n").unwrap();
+    let asked = ["-build/", "target/", "src/"].map(str::to_owned);
+    let ignored = repo.ignored_among(&asked);
+    assert!(ignored.contains("-build/"), "not read as an option");
+    assert!(ignored.contains("target/"));
+    assert!(!ignored.contains("src/"));
+    assert!(repo.ignored_among(&asked[2..]).is_empty(), "none ignored");
+}
+
+/// git lists `logs/` and `web/` too, as folders with nothing but ignored files in them;
+/// no rule ignores either, and a thread's cleanup moves every folder listed to the trash.
+#[test]
+fn a_folder_that_only_holds_ignored_files_is_not_an_ignored_folder() {
+    let dir = TempDir::new("repo-ignored-folders");
+    let repo = Repo::init(dir.path()).unwrap();
+    let rules = "*.log\ntarget/\nnode_modules/\n";
+    fs::write(dir.path().join(".gitignore"), rules).unwrap();
+    for (folder, file) in [
+        ("logs", "a.log"),
+        ("target", "built"),
+        ("web/node_modules", "module"),
+        ("src", "b.log"),
+    ] {
+        fs::create_dir_all(dir.path().join(folder)).unwrap();
+        fs::write(dir.path().join(folder).join(file), "x").unwrap();
+    }
+    fs::write(dir.path().join("src/a.rs"), "x").unwrap();
+    assert_eq!(
+        repo.ignored_folders().unwrap(),
+        ["target", "web/node_modules"]
+    );
+}
+
+#[test]
+fn a_path_git_cannot_judge_loses_only_itself_not_the_folders_after_it() {
+    let dir = TempDir::new("repo-ignored-beyond-link");
+    let repo = Repo::init(dir.path()).unwrap();
+    fs::write(dir.path().join(".gitignore"), "target/\nnode_modules/\n").unwrap();
+    fs::create_dir(dir.path().join("real")).unwrap();
+    std::os::unix::fs::symlink("real", dir.path().join("link")).unwrap();
+    // git stops the whole batch at a path beyond a symbolic link (exit 128).
+    let asked = ["target/", "link/x/", "node_modules/"].map(str::to_owned);
+    let ignored = repo.ignored_among(&asked);
+    assert!(ignored.contains("target/"), "{ignored:?}");
+    assert!(
+        ignored.contains("node_modules/"),
+        "asked after the failure: {ignored:?}"
+    );
+    assert!(!ignored.contains("link/x/"));
+}
+
+#[test]
+fn the_memory_name_is_the_remote_s_last_segment_as_hippius_mem_reads_it() {
+    for (url, name) in [
+        (
+            "https://github.com/GeorgiosDelkos/postil.git",
+            Some("postil"),
+        ),
+        ("https://github.com/GeorgiosDelkos/postil", Some("postil")),
+        ("git@github.com:GeorgiosDelkos/postil.git\n", Some("postil")),
+        ("ssh://git@host.example:22/team/postil", Some("postil")),
+        ("https://github.com/team/postil.git/", Some("postil")),
+        // A nested group: the last segment, and one `.git` only.
+        (
+            "https://gitlab.com/group/sub/tool.git.git",
+            Some("tool.git"),
+        ),
+        // An org alone, a local path and a drive letter name no repository.
+        ("https://github.com/team", None),
+        ("/srv/git/postil.git", None),
+        ("C:/work/postil", None),
+        // A two-character host is a host.
+        ("git@gh:team/postil", Some("postil")),
+        ("", None),
+    ] {
+        assert_eq!(memory_repo_name(url), name, "{url:?}");
+    }
+}
+
+#[test]
+fn the_memory_name_comes_from_origin_and_not_from_the_folder() {
+    let dir = TempDir::new("repo-memory-name");
+    let root = dir.path().join("agent-worktree");
+    fs::create_dir(&root).unwrap();
+    git(&root, &["init", "--quiet"]).unwrap();
+    let repo = Repo::open(&root).unwrap();
+    assert_eq!(repo.memory_name(), None, "no origin: no name");
+
+    git(
+        &root,
+        &["remote", "add", "origin", "git@github.com:Owner/postil.git"],
+    )
+    .unwrap();
+    assert_eq!(repo.memory_name().as_deref(), Some("postil"));
+}
+
+#[test]
+fn a_working_tree_whose_git_folder_is_gone_fails_instead_of_reaching_the_one_above() {
+    let dir = TempDir::new("repo-no-search-up");
+    git(dir.path(), &["init", "--quiet"]).unwrap();
+    let inner = dir.path().join("inner");
+    fs::create_dir(&inner).unwrap();
+    git(&inner, &["init", "--quiet"]).unwrap();
+    fs::write(inner.join("a.txt"), "a\n").unwrap();
+    let repo = Repo::open(&inner).unwrap();
+    assert_eq!(repo.changed().unwrap(), ["a.txt"]);
+
+    fs::remove_dir_all(inner.join(".git")).unwrap();
+
+    // The outer repository would list `inner/a.txt` as untracked.
+    let error = repo.changed().unwrap_err();
+    assert!(
+        matches!(&error, Error::Git { stderr, .. } if stderr.contains("not a git repository")),
+        "{error:?}"
+    );
+}
+
+/// Each `git worktree add` reads every other worktree's record, which one being added
+/// beside it holds half written for a moment: started together, every add still succeeds.
+#[test]
+fn worktrees_added_at_once_are_all_made() {
+    let dir = TempDir::new("repo-worktrees-at-once");
+    let root = dir.path().join("repo");
+    fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "--quiet"]).unwrap();
+    fs::write(root.join("a.txt"), "one\n").unwrap();
+    let repo = Repo::open(&root).unwrap();
+    let fork = repo.commit_all("first").unwrap();
+    let fork = fork.as_str();
+    for round in 0..8 {
+        std::thread::scope(|scope| {
+            let adds: Vec<_> = (0..16)
+                .map(|n| {
+                    let (repo, dir) = (&repo, &dir);
+                    scope.spawn(move || {
+                        let branch = format!("w{round}-{n}");
+                        let path = dir.path().join(&branch);
+                        repo.add_worktree(
+                            &path,
+                            Checkout::New {
+                                branch: &branch,
+                                fork,
+                            },
+                        )
+                    })
+                })
+                .collect();
+            for add in adds {
+                add.join().unwrap().unwrap();
+            }
+        });
+    }
+}
+
+/// A linked worktree's branch is in the common git dir: its `HEAD` is read from there,
+/// without asking git, and follows a commit made in the worktree.
+#[test]
+fn a_linked_worktree_s_head_is_read_from_the_common_git_dir() {
+    let dir = TempDir::new("repo-worktree-head");
+    let root = dir.path().join("repo");
+    fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "--quiet"]).unwrap();
+    fs::write(root.join("a.txt"), "one\n").unwrap();
+    let repo = Repo::open(&root).unwrap();
+    let fork = repo.commit_all("first").unwrap();
+    let path = dir.path().join("linked");
+    let checkout = Checkout::New {
+        branch: "postil/r1",
+        fork: &fork,
+    };
+    repo.add_worktree(&path, checkout).unwrap();
+    let tree = Repo::open(&path).unwrap();
+    assert_eq!(tree.head_from_files().as_deref(), Some(fork.as_str()));
+
+    fs::write(path.join("a.txt"), "two\n").unwrap();
+    let tip = tree.commit_all("second").unwrap();
+    assert_ne!(tip, fork);
+    assert_eq!(tree.head_from_files().as_deref(), Some(tip.as_str()));
+    assert_eq!(repo.branch_commit("postil/r1").unwrap(), Some(tip));
+}
+
+#[test]
+fn working_diff_is_against_head_or_the_index() {
+    let dir = TempDir::new("repo-working-diff");
+    git(dir.path(), &["init", "--quiet"]).unwrap();
+    let repo = Repo::open(dir.path()).unwrap();
+    let working_diff = || {
+        let diff = repo.working_diff().unwrap();
+        assert_eq!(diff.too_large, []);
+        diff.patch
+    };
+    fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+    git(dir.path(), &["add", "a.txt"]).unwrap();
+    // No commit yet: against the index, which already has a.txt.
+    assert_eq!(working_diff(), "");
+    fs::write(dir.path().join("a.txt"), "two\n").unwrap();
+    let unborn = working_diff();
+    assert!(unborn.contains("-one\n+two\n"), "{unborn}");
+
+    repo.commit_all("first").unwrap();
+    assert_eq!(working_diff(), "");
+    // Staged and unstaged changes alike are against HEAD.
+    fs::write(dir.path().join("a.txt"), "three\n").unwrap();
+    git(dir.path(), &["add", "a.txt"]).unwrap();
+    let staged = working_diff();
+    assert!(staged.contains("-two\n+three\n"), "{staged}");
+    // The format is the page's whatever the config: a rename is a removal and an addition,
+    // under `a/` and `b/`.
+    repo.commit_all("second").unwrap();
+    git(dir.path(), &["config", "diff.mnemonicPrefix", "true"]).unwrap();
+    git(dir.path(), &["config", "diff.renames", "true"]).unwrap();
+    git(dir.path(), &["mv", "a.txt", "b.txt"]).unwrap();
+    let moved = working_diff();
+    assert!(!moved.contains("rename from"), "{moved}");
+    // A file named like the revision is no revision.
+    fs::write(dir.path().join("head"), "a file\n").unwrap();
+    assert_eq!(working_diff(), moved);
+    fs::remove_file(dir.path().join("head")).unwrap();
+    assert!(moved.contains("--- a/a.txt\n+++ /dev/null\n"), "{moved}");
+    assert!(moved.contains("--- /dev/null\n+++ b/b.txt\n"), "{moved}");
+}
+
+/// A tracked file saved again with the same text has new stat data and no change. `git
+/// diff` would by default write the stat data to the index, under the index's lock, which
+/// the engineer's or an agent's own `git add` at that moment then fails on.
+#[test]
+fn working_diff_leaves_the_index_alone_when_only_a_file_s_time_changed() {
+    let dir = TempDir::new("repo-working-diff-index");
+    git(dir.path(), &["init", "--quiet"]).unwrap();
+    let repo = Repo::open(dir.path()).unwrap();
+    let file = dir.path().join("a.txt");
+    fs::write(&file, "one\n").unwrap();
+    repo.commit_all("first").unwrap();
+    let index = dir.path().join(".git/index");
+    for against_head in [true, false] {
+        if !against_head {
+            // No commit: the diff is of the index and the working tree.
+            fs::remove_dir_all(dir.path().join(".git/refs/heads")).unwrap();
+            assert_eq!(repo.head().unwrap(), None);
+        }
+        let touched = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let opened = File::options().write(true).open(&file).unwrap();
+        opened.set_modified(touched).unwrap();
+        drop(opened);
+        let before = fs::read(&index).unwrap();
+        assert_eq!(repo.working_diff().unwrap(), PageDiff::default());
+        assert!(fs::read(&index).unwrap() == before, "the index was written");
+    }
+}
+
+/// A repository whose working tree changes `small.txt` (one line), `large.txt` (400
+/// lines of 100 bytes added, 2 removed), `tiny.txt` (one line), a binary file, and renames
+/// `old.txt` to `new.txt`: the diffs the bounded reader's tests read.
+fn repo_with_a_large_change(name: &str) -> (TempDir, Repo) {
+    let dir = TempDir::new(name);
+    git(dir.path(), &["init", "--quiet"]).unwrap();
+    let repo = Repo::open(dir.path()).unwrap();
+    let write = |file: &str, text: &[u8]| fs::write(dir.path().join(file), text).unwrap();
+    write("large.txt", b"first\nsecond\n");
+    write("small.txt", b"one\n");
+    write("tiny.txt", b"one\n");
+    write("old.txt", b"moved\n");
+    write("image.bin", b"\0\x01\x02");
+    repo.commit_all("first").unwrap();
+    write(
+        "large.txt",
+        format!("{}\n", "x".repeat(99)).repeat(400).as_bytes(),
+    );
+    write("small.txt", b"two\n");
+    write("tiny.txt", b"two\n");
+    write("image.bin", b"\0\x03\x04");
+    git(dir.path(), &["mv", "old.txt", "new.txt"]).unwrap();
+    (dir, repo)
+}
+
+/// The paths of `patch`'s `diff --git` headers that have at least one hunk after them.
+fn files_with_hunks(patch: &str) -> Vec<&str> {
+    patch
+        .split("diff --git a/")
+        .skip(1)
+        .filter(|file| file.contains("\n@@ "))
+        .filter_map(|file| file.split(' ').next())
+        .collect()
+}
+
+#[test]
+fn a_diff_within_the_total_is_whole_whatever_one_file_takes() {
+    let (_dir, repo) = repo_with_a_large_change("repo-diff-fits");
+    // The large file's diff is some 40 kB: over the bound of one file, within the total.
+    let limits = DiffLimits {
+        total: 1_000_000,
+        file: 1_000,
+        read: u64::MAX,
+    };
+    let diff = repo.working_diff_within(limits).unwrap();
+    assert_eq!(diff.too_large, []);
+    assert_eq!(diff.patch.matches("\n+xxx").count(), 400);
+    assert_eq!(
+        files_with_hunks(&diff.patch),
+        ["large.txt", "new.txt", "old.txt", "small.txt", "tiny.txt"]
+    );
+    // A binary file has its header and no hunk, and a rename is a removal and an addition.
+    assert!(
+        diff.patch
+            .contains("Binary files a/image.bin and b/image.bin differ\n"),
+        "{}",
+        diff.patch
+    );
+    assert!(diff.patch.contains("--- a/old.txt\n+++ /dev/null\n"));
+    assert!(diff.patch.contains("--- /dev/null\n+++ b/new.txt\n"));
+    // The run's diff is read the same way.
+    let before = repo.head().unwrap().unwrap();
+    let after = repo.snapshot().unwrap();
+    assert_eq!(repo.diff(&before, &after).unwrap(), diff);
+}
+
+#[test]
+fn a_diff_over_the_total_drops_the_hunks_of_the_file_over_its_bound() {
+    let (_dir, repo) = repo_with_a_large_change("repo-diff-one-large");
+    // The total is passed in the large file, the second of the six; the others fit.
+    let limits = DiffLimits {
+        total: 20_000,
+        file: 5_000,
+        read: u64::MAX,
+    };
+    let diff = repo.working_diff_within(limits).unwrap();
+    assert_eq!(
+        diff.too_large,
+        [TooLarge {
+            file: 1,
+            added: 400,
+            removed: 2
+        }]
+    );
+    assert!(diff.patch.len() < 5_000, "{}", diff.patch.len());
+    // Every file is still listed, the large one with its header lines alone.
+    assert_eq!(diff.patch.matches("diff --git ").count(), 6);
+    assert!(
+        diff.patch
+            .contains("--- a/large.txt\n+++ b/large.txt\ndiff --git a/new.txt b/new.txt\n"),
+        "{}",
+        diff.patch
+    );
+    assert_eq!(
+        files_with_hunks(&diff.patch),
+        ["new.txt", "old.txt", "small.txt", "tiny.txt"]
+    );
+    assert!(
+        diff.patch
+            .contains("Binary files a/image.bin and b/image.bin differ\n")
+    );
+    assert!(diff.patch.contains("-one\n+two\n"), "{}", diff.patch);
+    // As the page reads it (`ui/patch.js`, `parsePatch`).
+    assert_eq!(
+        serde_json::to_value(&diff).unwrap()["tooLarge"],
+        serde_json::json!([{ "file": 1, "added": 400, "removed": 2 }])
+    );
+}
+
+/// The total is passed after the large file was read whole: its hunks are dropped then,
+/// and the files after it are placed right in the patch closed up over them.
+#[test]
+fn a_file_read_before_the_total_was_passed_is_held_to_its_bound_too() {
+    let (dir, repo) = repo_with_a_large_change("repo-diff-large-first");
+    let line = format!("{}\n", "y".repeat(99));
+    fs::write(dir.path().join("small.txt"), line.repeat(30)).unwrap();
+    fs::write(dir.path().join("tiny.txt"), line.repeat(30)).unwrap();
+    // The large file (some 40 kB) fits the total alone, not with the two after it
+    // (some 3 kB each), which fit once it is dropped.
+    let limits = DiffLimits {
+        total: 43_000,
+        file: 5_000,
+        read: u64::MAX,
+    };
+    let diff = repo.working_diff_within(limits).unwrap();
+    assert_eq!(
+        diff.too_large,
+        [TooLarge {
+            file: 1,
+            added: 400,
+            removed: 2
+        }]
+    );
+    assert_eq!(
+        files_with_hunks(&diff.patch),
+        ["new.txt", "old.txt", "small.txt", "tiny.txt"]
+    );
+    assert_eq!(diff.patch.matches("\n+yyy").count(), 60);
+    assert!(!diff.patch.contains("xxx"), "{}", diff.patch);
+}
+
+#[test]
+fn a_diff_over_the_total_in_small_files_keeps_those_that_fit_and_lists_the_rest() {
+    let (dir, repo) = repo_with_a_large_change("repo-diff-total");
+    fs::write(dir.path().join("large.txt"), "third\n").unwrap();
+    // No file is over its bound, and the total is passed at the end of `old.txt`: the
+    // files before it keep their hunks, and it and those after it their counts alone.
+    let whole = repo.working_diff().unwrap().patch;
+    let limits = DiffLimits {
+        total: whole.find("diff --git a/small.txt").unwrap() as u64 - 1,
+        file: 5_000,
+        read: u64::MAX,
+    };
+    let diff = repo.working_diff_within(limits).unwrap();
+    assert_eq!(files_with_hunks(&diff.patch), ["large.txt", "new.txt"]);
+    let counts = |file, added, removed| TooLarge {
+        file,
+        added,
+        removed,
+    };
+    assert_eq!(
+        diff.too_large,
+        [counts(3, 0, 1), counts(4, 1, 1), counts(5, 1, 1)]
+    );
+    assert_eq!(diff.patch.matches("diff --git ").count(), 6);
+    assert!(diff.patch.contains("deleted file mode"), "{}", diff.patch);
+}
+
+/// A line longer than the reader's piece passes in pieces: its start alone is looked at,
+/// so text that reads like a header inside it is no header, and it counts once.
+#[test]
+fn a_line_longer_than_a_piece_is_one_line() {
+    let long = format!("{}diff --git a/x b/x\n", "z".repeat(DIFF_CHUNK - "+".len()));
+    let output =
+        format!("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+{long}");
+    let read = |limits| {
+        let mut filter = DiffFilter::new(limits);
+        filter.read(output.as_bytes()).unwrap();
+        filter.finish()
+    };
+    let whole = read(DiffLimits::PAGE);
+    assert_eq!(whole.patch, output);
+    assert_eq!(whole.too_large, []);
+    let cut = read(DiffLimits {
+        total: 100,
+        file: 100,
+        read: u64::MAX,
+    });
+    assert_eq!(
+        cut.patch,
+        "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n"
+    );
+    assert_eq!(
+        cut.too_large,
+        [TooLarge {
+            file: 0,
+            added: 1,
+            removed: 1
+        }]
+    );
+}
+
+/// Past the most that is read of a diff, git is stopped and the reply says it was cut
+/// short: the files read whole are in it, the one being read is listed without its
+/// hunks, and the rest are not there. That is no error, though git ended at a closed pipe.
+#[test]
+fn a_diff_past_what_is_read_is_cut_short_and_says_so() {
+    let dir = TempDir::new("repo-working-diff-cut-short");
+    git(dir.path(), &["init", "--quiet"]).unwrap();
+    let repo = Repo::open(dir.path()).unwrap();
+    // Three files that each grow by 2 MiB, more than a pipe holds, so git is still
+    // writing when the reading stops in the second.
+    let names = ["a.txt", "b.txt", "c.txt"];
+    for name in names {
+        fs::write(dir.path().join(name), "one\n").unwrap();
+    }
+    repo.commit_all("first").unwrap();
+    let text = "a line of the file\n".repeat(2 * 1024 * 1024 / 19);
+    for name in names {
+        fs::write(dir.path().join(name), &text).unwrap();
+    }
+    let limits = DiffLimits {
+        total: u64::MAX,
+        file: u64::MAX,
+        read: 3 * 1024 * 1024,
+    };
+    let diff = repo.working_diff_within(limits).unwrap();
+    assert!(diff.cut_short);
+    assert!(diff.patch.contains("+++ b/a.txt\n@@"), "a.txt is whole");
+    assert!(
+        diff.patch.ends_with("+++ b/b.txt\n"),
+        "b.txt lost its hunks"
+    );
+    assert!(!diff.patch.contains("c.txt"), "c.txt was not reached");
+    assert_eq!(diff.too_large.len(), 1);
+    assert_eq!(diff.too_large[0].file, 1);
+
+    let whole = repo.working_diff_within(DiffLimits::PAGE).unwrap();
+    assert!(!whole.cut_short);
+    assert!(whole.patch.contains("c.txt"));
+}
+
+/// A diff with a change to a file not in UTF-8 is shown, with a replacement character;
+/// and git's warnings, one a file, are read beside the diff, so a flood of them (more than
+/// a pipe holds) does not leave git and Postil each waiting on the other.
+#[test]
+fn working_diff_shows_a_latin_1_change_and_outlasts_a_warning_for_every_file() {
+    let dir = TempDir::new("repo-working-diff-stderr");
+    git(dir.path(), &["init", "--quiet"]).unwrap();
+    let repo = Repo::open(dir.path()).unwrap();
+    fs::write(dir.path().join("latin.txt"), b"caf\xe9\n").unwrap();
+    let files = 1500;
+    for file in 0..files {
+        fs::write(dir.path().join(format!("f{file}.txt")), "one\n").unwrap();
+    }
+    repo.commit_all("first").unwrap();
+    fs::write(dir.path().join("latin.txt"), b"th\xe9\n").unwrap();
+    let diff = repo.working_diff().unwrap().patch;
+    assert!(diff.contains("+th\u{fffd}\n"), "{diff}");
+
+    // Each changed file has git warn that its line endings will change.
+    git(dir.path(), &["config", "core.autocrlf", "true"]).unwrap();
+    for file in 0..files {
+        fs::write(dir.path().join(format!("f{file}.txt")), "two\n").unwrap();
+    }
+    let (done, finished) = std::sync::mpsc::channel();
+    let root = dir.path().to_owned();
+    std::thread::spawn(move || {
+        let repo = Repo::open(&root).unwrap();
+        drop(
+            done.send(
+                repo.working_diff()
+                    .map(|diff| diff.patch.matches("+two").count()),
+            ),
+        );
+    });
+    let counted = finished
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the diff ended");
+    assert_eq!(counted.unwrap(), files);
+}
+
+/// A file written outside a sparse checkout's patterns is in the snapshot, which git's
+/// `add --all` refuses without `--sparse`.
+#[test]
+fn a_snapshot_in_a_sparse_checkout_holds_a_file_outside_its_patterns() {
+    let dir = TempDir::new("repo-snapshot-sparse");
+    let root = dir.path();
+    git(root, &["init", "--quiet"]).unwrap();
+    git(root, &["config", "user.name", "Postil Test"]).unwrap();
+    git(root, &["config", "user.email", "test@example.invalid"]).unwrap();
+    fs::create_dir_all(root.join("a")).unwrap();
+    fs::create_dir_all(root.join("b")).unwrap();
+    fs::write(root.join("a/x"), "x\n").unwrap();
+    fs::write(root.join("b/y"), "y\n").unwrap();
+    git(root, &["add", "--all"]).unwrap();
+    git(root, &["commit", "--quiet", "-m", "first"]).unwrap();
+    git(root, &["sparse-checkout", "set", "a"]).unwrap();
+    let repo = Repo::open(root).unwrap();
+    fs::create_dir_all(root.join("b")).unwrap();
+    fs::write(root.join("b/z"), "z\n").unwrap();
+    let tree = repo.snapshot().unwrap();
+    let listed = git(root, &["ls-tree", "-r", "--name-only", &tree]).unwrap();
+    assert!(listed.lines().any(|path| path == "b/z"), "{listed}");
+}
+
+/// A submodule moved by a commit is in the commit's patch as git apply reads it, whatever
+/// the engineer's `diff.submodule`.
+#[test]
+fn a_patch_holds_a_submodule_s_move_whatever_the_config() {
+    let dir = TempDir::new("repo-patch-submodule");
+    let root = dir.path();
+    git(root, &["init", "--quiet"]).unwrap();
+    git(root, &["config", "user.name", "Postil Test"]).unwrap();
+    git(root, &["config", "user.email", "test@example.invalid"]).unwrap();
+    fs::write(root.join("a.txt"), "a\n").unwrap();
+    git(root, &["add", "--all"]).unwrap();
+    git(root, &["commit", "--quiet", "-m", "first"]).unwrap();
+    let first = git(root, &["rev-parse", "HEAD"]).unwrap().trim().to_owned();
+    let second = "1111111111111111111111111111111111111111";
+    let gitlink = format!("160000,{second},sub");
+    git(root, &["update-index", "--add", "--cacheinfo", &gitlink]).unwrap();
+    git(root, &["commit", "--quiet", "-m", "sub"]).unwrap();
+    let moved = git(root, &["rev-parse", "HEAD"]).unwrap().trim().to_owned();
+    git(root, &["config", "diff.submodule", "log"]).unwrap();
+    git(root, &["config", "diff.ignoreSubmodules", "all"]).unwrap();
+    let repo = Repo::open(root).unwrap();
+    let patch = String::from_utf8(repo.patch(&first, &moved).unwrap()).unwrap();
+    assert!(
+        patch.contains(&format!("+Subproject commit {second}")),
+        "{patch}"
+    );
+}
+
+/// With `diff.context` set to 0 a patch's hunks have no line around them, and `git apply`
+/// refuses one that removes a line, even on the very files the patch was made from.
+#[test]
+fn a_patch_applies_whatever_context_the_config_asks_for() {
+    let dir = TempDir::new("repo-patch-context");
+    let root = dir.path();
+    git(root, &["init", "--quiet"]).unwrap();
+    let repo = Repo::open(root).unwrap();
+    fs::write(root.join("a.txt"), "1\n2\n3\n4\n5\n6\n7\n8\n").unwrap();
+    let fork = repo.commit_all("first").unwrap();
+    let changed = "1\n2\nnew\n3\n4\n5\n7\n8\n";
+    fs::write(root.join("a.txt"), changed).unwrap();
+    let tip = repo.commit_all("second").unwrap();
+    git(root, &["config", "diff.context", "0"]).unwrap();
+    let patch = repo.patch(&fork, &tip).unwrap();
+    git(root, &["checkout", "--quiet", &fork, "--", "a.txt"]).unwrap();
+    repo.apply(&patch).unwrap();
+    assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), changed);
+}
+
+#[test]
+fn a_snapshot_another_holds_the_lock_on_keeps_its_index() {
+    let dir = TempDir::new("repo-snapshot-locked");
+    git(dir.path(), &["init", "--quiet"]).unwrap();
+    let repo = Repo::open(dir.path()).unwrap();
+    fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+    repo.snapshot().unwrap();
+    let copies = repo.index_copies();
+    let index = repo.snapshot_dir().join("index");
+    let lock = repo.snapshot_dir().join("index.lock");
+    fs::write(dir.path().join("a.txt"), "b\n").unwrap();
+    fs::write(&lock, "").unwrap();
+
+    let error = repo.snapshot().unwrap_err();
+    assert!(matches!(&error, Error::Git { stderr, .. } if stderr.contains("index.lock")));
+    assert!(index.exists(), "kept for the next snapshot");
+    fs::remove_file(&lock).unwrap();
+    repo.snapshot().unwrap();
+    assert_eq!(repo.index_copies(), copies, "not copied again");
+}
+
+#[test]
+fn changed_paths_lists_added_deleted_modified_and_type_changed_files() {
+    let dir = TempDir::new("repo-changed-paths");
+    let root = dir.path();
+    git(root, &["init", "--quiet"]).unwrap();
+    git(root, &["config", "user.name", "Postil Test"]).unwrap();
+    git(
+        root,
+        &["config", "user.email", "postil-test@example.invalid"],
+    )
+    .unwrap();
+    let commit = || {
+        git(root, &["add", "--all"]).unwrap();
+        git(root, &["commit", "--quiet", "--message", "c"]).unwrap();
+        Repo::open(root).unwrap().head().unwrap().unwrap()
+    };
+    fs::write(root.join("old.txt"), "the same text\n").unwrap();
+    fs::write(root.join("edited.txt"), "before\n").unwrap();
+    fs::write(root.join("link"), "a file\n").unwrap();
+    let from = commit();
+
+    // The moved file keeps its text, which git would call a rename; the new name has a
+    // space and a letter that is not ASCII, which git quotes without `-z`.
+    fs::remove_file(root.join("old.txt")).unwrap();
+    fs::write(root.join("new é.txt"), "the same text\n").unwrap();
+    fs::write(root.join("edited.txt"), "after\n").unwrap();
+    fs::remove_file(root.join("link")).unwrap();
+    std::os::unix::fs::symlink("edited.txt", root.join("link")).unwrap();
+    let to = commit();
+
+    let repo = Repo::open(root).unwrap();
+    let changed: Vec<(Change, String)> = repo
+        .changed_paths(&from, &to)
+        .unwrap()
+        .into_iter()
+        .map(|changed| (changed.change, changed.path))
+        .collect();
+    assert_eq!(
+        changed,
+        [
+            (Change::Modified, "edited.txt".to_owned()),
+            (Change::TypeChanged, "link".to_owned()),
+            (Change::Added, "new é.txt".to_owned()),
+            (Change::Deleted, "old.txt".to_owned()),
+        ]
+    );
+    assert!(repo.changed_paths(&to, &to).unwrap().is_empty());
+
+    // A submodule added: a gitlink, which no file list holds.
+    let gitlink = format!("160000,{to},vendor/sub");
+    git(root, &["update-index", "--add", "--cacheinfo", &gitlink]).unwrap();
+    git(root, &["commit", "--quiet", "--message", "sub"]).unwrap();
+    let with_sub = repo.head().unwrap().unwrap();
+    assert!(
+        repo.changed_paths(&to, &with_sub).unwrap().is_empty(),
+        "a submodule is left out"
+    );
+    let named = repo.changed_paths("HEAD~1", &to).unwrap_err();
+    assert!(matches!(named, Error::BadRequest(_)), "{named:?}");
+}
+
+#[test]
+fn grep_keeps_paths_whole_caps_its_matches_and_refuses_a_bad_expression() {
+    let dir = TempDir::new("repo-grep");
+    let root = dir.path();
+    git(root, &["init", "--quiet"]).unwrap();
+    // Names git quotes without `-z` (a letter that is not ASCII) or that hold the field
+    // separator git uses without it (a colon).
+    fs::write(root.join("café.rs"), "let needle = 1;\n").unwrap();
+    fs::write(root.join("a:b.txt"), "x\nneedle: here\n").unwrap();
+    let many = "needle\n".repeat(MAX_SEARCH_MATCHES + 50);
+    fs::write(root.join("many.txt"), &many).unwrap();
+    git(root, &["add", "--all"]).unwrap();
+    let repo = Repo::open(root).unwrap();
+
+    let found = repo.grep("needle", true, false, Some("*.rs")).unwrap();
+    assert_eq!(
+        found,
+        [SearchMatch {
+            path: "café.rs".to_owned(),
+            line: 1,
+            column: 5,
+            text: "let needle = 1;".to_owned(),
+        }]
+    );
+    // A newline in a path, which `-z` writes as it is.
+    fs::write(root.join("new\nline.txt"), "a needle\n").unwrap();
+    git(root, &["add", "--all"]).unwrap();
+    let newline = repo.grep("a needle", true, false, None).unwrap();
+    assert_eq!(newline.len(), 1, "{newline:?}");
+    assert_eq!(newline[0].path, "new\nline.txt");
+    let colon = repo.grep("needle:", true, false, None).unwrap();
+    assert_eq!(colon.len(), 1);
+    assert_eq!((colon[0].path.as_str(), colon[0].line), ("a:b.txt", 2));
+
+    let capped = repo.grep("NEEDLE", false, false, None).unwrap();
+    assert_eq!(capped.len(), MAX_SEARCH_MATCHES);
+
+    assert_eq!(repo.grep("absent", true, false, None).unwrap(), []);
+    let bad = repo.grep("(", true, true, None).unwrap_err();
+    assert!(matches!(bad, Error::BadRequest(_)), "{bad:?}");
+    let bad = repo.grep("a{99999}", true, true, None).unwrap_err();
+    assert!(matches!(bad, Error::BadRequest(_)), "{bad:?}");
+    let empty = repo.grep("", true, false, None).unwrap_err();
+    assert!(matches!(empty, Error::BadRequest(_)), "{empty:?}");
+    // A broken repository fails git as fatally (128), but is no fault of the query.
+    fs::write(root.join(".git/index"), "not an index").unwrap();
+    let broken = repo.grep("needle", true, false, None).unwrap_err();
+    assert!(matches!(broken, Error::Git { .. }), "{broken:?}");
+}
+
+/// A tracked file git cannot read leaves the search incomplete: with no match found, that
+/// is an error that names the file, not a claim that nothing matched.
+#[test]
+fn a_search_that_could_not_read_a_file_and_found_nothing_says_so() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = TempDir::new("repo-grep-unreadable");
+    let root = dir.path();
+    git(root, &["init", "--quiet"]).unwrap();
+    fs::create_dir(root.join("locked")).unwrap();
+    fs::write(root.join("locked/b.txt"), "hay\n").unwrap();
+    fs::write(root.join("a.txt"), "hay\n").unwrap();
+    git(root, &["add", "--all"]).unwrap();
+    let repo = Repo::open(root).unwrap();
+    let locked = root.join("locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let missing = repo.grep("absent", true, false, None);
+    let found = repo.grep("hay", true, false, None);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let error = missing.unwrap_err();
+    assert!(matches!(error, Error::Git { .. }), "{error:?}");
+    assert!(error.to_string().contains("b.txt"), "{error}");
+    // What it did find is still worth showing.
+    let found = found.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path, "a.txt");
+}
+
+/// More of git's warnings than the message keeps (64 KiB) are still read to the end: a
+/// pipe closed early would kill git at its next warning, and lose what it found.
+#[test]
+fn a_search_past_a_flood_of_warnings_still_finds_its_matches() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = TempDir::new("repo-grep-flood");
+    let root = dir.path();
+    git(root, &["init", "--quiet"]).unwrap();
+    fs::create_dir(root.join("locked")).unwrap();
+    // Each unreadable file is a warning of about 200 bytes: 600 of them pass 64 KiB.
+    let long = "x".repeat(160);
+    for n in 0..600 {
+        fs::write(root.join(format!("locked/{long}{n}.txt")), "hay\n").unwrap();
+    }
+    fs::write(root.join("z.txt"), "hay\n").unwrap();
+    git(root, &["add", "--all"]).unwrap();
+    let repo = Repo::open(root).unwrap();
+    let locked = root.join("locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let found = repo.grep("hay", true, false, None);
+    let missing = repo.grep("absent", true, false, None);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let found = found.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path, "z.txt");
+    // With nothing found, git's words are the error: as much of them as is kept.
+    let Err(Error::Git { stderr, .. }) = missing else {
+        panic!("{missing:?}");
+    };
+    assert_eq!(stderr.len(), 64 * 1024);
+}
+
+/// Only git's last fatal line is read for words about the query: a warning, or a path in a
+/// message about the repository, may hold them too.
+#[test]
+fn only_git_s_fatal_line_says_a_search_s_query_was_at_fault() {
+    assert!(names_the_query(
+        "fatal: command line, 'a(': Unmatched ( or \\(\n"
+    ));
+    assert!(names_the_query(
+        "warning: could not open x\nfatal: ../y: '../y' is outside repository at '/r'\n"
+    ));
+    assert!(!names_the_query(
+        "warning: in /src/regex-engine/pattern.c\nfatal: index file corrupt\n"
+    ));
+    assert!(!names_the_query("error: unable to read the regex cache\n"));
+}
+
+/// A commit the repository does not have is told apart from a repository git cannot read:
+/// only the first is `NoSuchCommit`.
+#[test]
+fn a_commit_gone_is_no_such_commit_and_a_repository_gone_is_git_s_error() {
+    let dir = TempDir::new("repo-files-at");
+    git(dir.path(), &["init", "--quiet"]).unwrap();
+    fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+    let repo = Repo::open(dir.path()).unwrap();
+    repo.commit_all("first").unwrap();
+    let head = repo.head().unwrap().unwrap();
+    assert!(repo.files_at(&head).unwrap().contains("a.txt"));
+
+    let gone = repo
+        .files_at("0123456789012345678901234567890123456789")
+        .unwrap_err();
+    assert!(matches!(gone, Error::NoSuchCommit { .. }), "{gone:?}");
+
+    fs::rename(dir.path().join(".git"), dir.path().join("moved")).unwrap();
+    let unread = repo
+        .files_at("1123456789012345678901234567890123456789")
+        .unwrap_err();
+    assert!(matches!(unread, Error::Git { .. }), "{unread:?}");
+}
+
+/// A three-way apply merges into the working tree's tracked changes; one git cannot read
+/// is no conflict of the patch's, and is told apart from one. Nothing is applied.
+#[test]
+fn a_three_way_apply_that_cannot_read_the_working_tree_says_so_apart_from_a_conflict() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = TempDir::new("repo-apply-three-way");
+    let root = dir.path();
+    git(root, &["init", "--quiet"]).unwrap();
+    fs::write(root.join("a.txt"), "one\n").unwrap();
+    fs::write(root.join("secret.txt"), "mine\n").unwrap();
+    let repo = Repo::open(root).unwrap();
+    repo.commit_all("first").unwrap();
+    let fork = repo.head().unwrap().unwrap();
+    fs::write(root.join("a.txt"), "two\n").unwrap();
+    repo.commit_all("second").unwrap();
+    let tip = repo.head().unwrap().unwrap();
+    let patch = repo.patch(&fork, &tip).unwrap();
+    git(root, &["reset", "--hard", "--quiet", &fork]).unwrap();
+
+    // A tracked file changed and then made unreadable.
+    fs::write(root.join("secret.txt"), "changed\n").unwrap();
+    fs::set_permissions(root.join("secret.txt"), fs::Permissions::from_mode(0o000)).unwrap();
+    let refused = repo.apply_three_way(&patch);
+    fs::set_permissions(root.join("secret.txt"), fs::Permissions::from_mode(0o644)).unwrap();
+    let error = refused.unwrap_err();
+    assert!(matches!(error, Error::ReadWorkingTree { .. }), "{error:?}");
+    assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "one\n");
+
+    repo.apply_three_way(&patch).unwrap();
+    assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "two\n");
+}
+
+#[test]
+fn parse_grep_line_needs_all_four_fields() {
+    let found = parse_grep_line(b"a b\x003\x007\x00text: with\x00nul\n").unwrap();
+    assert_eq!(
+        (
+            found.path.as_str(),
+            found.line,
+            found.column,
+            found.text.as_str()
+        ),
+        ("a b", 3, 7, "text: with\u{0}nul")
+    );
+    assert!(parse_grep_line(b"path\x003\n").is_none());
+    assert!(parse_grep_line(b"\x003\x007\x00t\n").is_none());
+    assert!(parse_grep_line(b"p\x00x\x007\x00t\n").is_none());
+    let long = [b"p\x001\x001\x00".as_slice(), "é".repeat(400).as_bytes()].concat();
+    assert_eq!(parse_grep_line(&long).unwrap().text.chars().count(), 300);
+}
+
+#[test]
+fn statuses_skip_a_rename_s_source_in_either_column() {
+    let dir = TempDir::new("repo-file-statuses");
+    let root = dir.path();
+    git(root, &["init", "--quiet"]).unwrap();
+    git(root, &["config", "user.name", "Postil Test"]).unwrap();
+    git(
+        root,
+        &["config", "user.email", "postil-test@example.invalid"],
+    )
+    .unwrap();
+    // A source name whose third byte is inside a character: read as an entry of its own,
+    // it was once sliced there and panicked.
+    fs::write(root.join("aé.txt"), "the same text\n").unwrap();
+    fs::write(root.join("staged.txt"), "staged text\n").unwrap();
+    fs::write(root.join("kept.txt"), "kept\n").unwrap();
+    git(root, &["add", "--all"]).unwrap();
+    git(root, &["commit", "--quiet", "--message", "c"]).unwrap();
+
+    // ` R`: moved in the working tree, the new name added with `add -N`.
+    fs::rename(root.join("aé.txt"), root.join("b.txt")).unwrap();
+    git(root, &["add", "-N", "b.txt"]).unwrap();
+    // `R `: a staged rename.
+    git(root, &["mv", "staged.txt", "moved.txt"]).unwrap();
+    fs::write(root.join("kept.txt"), "edited\n").unwrap();
+    fs::write(root.join("new.txt"), "new\n").unwrap();
+
+    let statuses = Repo::open(root).unwrap().files_and_statuses().unwrap().1;
+    let mut found: Vec<(&str, &str)> = statuses
+        .iter()
+        .map(|(path, code)| (path.as_str(), code.as_str()))
+        .collect();
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            ("b.txt", "R"),
+            ("kept.txt", "M"),
+            ("moved.txt", "R"),
+            ("new.txt", "?"),
+        ]
+    );
+}
+
+#[test]
+fn resolve_commit_gives_the_full_id_or_none_for_a_commit_the_repository_lacks() {
+    let dir = TempDir::new("repo-resolve-commit");
+    let root = dir.path();
+    git(root, &["init", "--quiet"]).unwrap();
+    git(root, &["config", "user.name", "Postil Test"]).unwrap();
+    git(
+        root,
+        &["config", "user.email", "postil-test@example.invalid"],
+    )
+    .unwrap();
+    git(
+        root,
+        &["commit", "--quiet", "--allow-empty", "--message", "c"],
+    )
+    .unwrap();
+    let repo = Repo::open(root).unwrap();
+    let head = repo.head().unwrap().unwrap();
+
+    assert_eq!(repo.resolve_commit(&head[..7]).unwrap(), Some(head.clone()));
+    let missing = "0".repeat(head.len());
+    assert_eq!(repo.resolve_commit(&missing).unwrap(), None);
+    let tree = git(root, &["rev-parse", "HEAD^{tree}"]).unwrap();
+    let tree = repo.resolve_commit(tree.trim_end()).unwrap_err();
+    assert!(matches!(tree, Error::Git { .. }), "not a commit: {tree:?}");
+    let named = repo.resolve_commit("--all").unwrap_err();
+    assert!(matches!(named, Error::BadRequest(_)), "{named:?}");
+}
+
+/// With `log.showSignature` set, `git log` writes what it makes of each signed commit's
+/// signature before the commit, on standard output: those lines are no commits.
+#[test]
+fn commits_between_lists_signed_commits_alone_whatever_the_config() {
+    let dir = TempDir::new("repo-commits-signed");
+    let root = dir.path().join("repo");
+    fs::create_dir(&root).unwrap();
+    let key = dir.path().join("key");
+    let made = Command::new("ssh-keygen")
+        .args(["-t", "ed25519", "-N", "", "-q", "-f"])
+        .arg(&key)
+        .status();
+    if !made.is_ok_and(|status| status.success()) {
+        eprintln!("skipped: no ssh-keygen to make a signing key with");
+        return;
+    }
+    let public = fs::read_to_string(key.with_extension("pub")).unwrap();
+    let signers = dir.path().join("signers");
+    fs::write(&signers, format!("postil-test@example.invalid {public}")).unwrap();
+    git(&root, &["init", "--quiet"]).unwrap();
+    for (name, value) in [
+        ("user.name", "Postil Test"),
+        ("user.email", "postil-test@example.invalid"),
+        ("gpg.format", "ssh"),
+        // Not the signing program of the engineer's own config, which has no such key.
+        ("gpg.ssh.program", "ssh-keygen"),
+        ("user.signingKey", key.to_str().unwrap()),
+        ("gpg.ssh.allowedSignersFile", signers.to_str().unwrap()),
+        ("log.showSignature", "true"),
+    ] {
+        git(&root, &["config", name, value]).unwrap();
+    }
+    let repo = Repo::open(&root).unwrap();
+    let signed = |message: &str| {
+        let args = ["commit", "--quiet", "--allow-empty", "-S", "-m", message];
+        git(&root, &args)
+    };
+    // A git that cannot sign with an ssh key (before 2.34) has nothing to show here.
+    if let Err(error) = signed("first") {
+        eprintln!("skipped: git cannot sign with an ssh key: {error}");
+        return;
+    }
+    let commit = |message: &str| {
+        signed(message).unwrap();
+        repo.head().unwrap().unwrap()
+    };
+    let first = repo.head().unwrap().unwrap();
+    commit("second");
+    let third = commit("third");
+    let listed = repo.commits_between(&first, &third, 5).unwrap();
+    let subjects: Vec<&str> = listed
+        .iter()
+        .filter_map(|line| line.split_once(' '))
+        .map(|(_, subject)| subject)
+        .collect();
+    assert_eq!(subjects, ["third", "second"], "{listed:?}");
+}
+
+#[test]
+fn files_and_statuses_matches_files_across_renames_and_untracked() {
+    let dir = TempDir::new("repo-files-and-statuses");
+    let root = dir.path();
+    git(root, &["init", "--quiet"]).unwrap();
+    git(root, &["config", "user.name", "Postil Test"]).unwrap();
+    git(
+        root,
+        &["config", "user.email", "postil-test@example.invalid"],
+    )
+    .unwrap();
+    fs::write(root.join("kept.txt"), "hello\n").unwrap();
+    fs::write(root.join("old.txt"), "move me\n").unwrap();
+    git(root, &["add", "."]).unwrap();
+    git(root, &["commit", "--quiet", "--message", "init"]).unwrap();
+
+    fs::write(root.join("kept.txt"), "changed\n").unwrap();
+    fs::write(root.join("new.txt"), "untracked\n").unwrap();
+    git(root, &["mv", "old.txt", "moved.txt"]).unwrap();
+
+    let repo = Repo::open(root).unwrap();
+    let expected_files = repo.files().unwrap();
+    let (files, statuses) = repo.files_and_statuses().unwrap();
+    assert_eq!(files, expected_files);
+    let mut found: Vec<(&str, &str)> = statuses
+        .iter()
+        .map(|(path, code)| (path.as_str(), code.as_str()))
+        .collect();
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [("kept.txt", "M"), ("moved.txt", "R"), ("new.txt", "?")]
+    );
+}

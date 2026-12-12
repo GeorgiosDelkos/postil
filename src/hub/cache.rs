@@ -1,0 +1,241 @@
+//! Hub per-repo cache persistence, recall job collection, and sync state carry-over.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use serde::Serialize;
+
+use super::events;
+use super::{
+    CACHE_VERSION, HUB_VERSION, HubFile, HubItem, MonitoredRepo, RepoCacheFile, re_score_item,
+};
+use crate::analysis;
+use crate::files::{Stored, load_versioned, save_json_relaxed};
+use crate::lane::WorkKind;
+use crate::memory::HubMemoryHit;
+use crate::repo::Repo;
+
+pub(super) enum SyncFetch {
+    Unchanged,
+    Updated {
+        items: Vec<HubItem>,
+        etag: Option<String>,
+    },
+}
+
+/// What `hippius-mem` is asked for an item: its title and its labels.
+pub(super) fn recall_query(title: &str, labels: &[String]) -> String {
+    format!("{title} {}", labels.join(" "))
+}
+
+pub(super) fn collect_recall_jobs(
+    items: &[HubItem],
+    prev_by_key: &HashMap<(WorkKind, u64), HubItem>,
+    use_memory: bool,
+    cold_limit: Option<usize>,
+) -> Vec<((WorkKind, u64), String)> {
+    if !use_memory {
+        return Vec::new();
+    }
+    let mut candidates: Vec<(u8, (WorkKind, u64), String)> = items
+        .iter()
+        .filter_map(|item| {
+            let key = (item.kind, item.number);
+            let has_cached = prev_by_key.get(&key).is_some_and(|p| {
+                p.revision == item.revision && (p.memories_checked || !p.memories.is_empty())
+            });
+            if has_cached {
+                return None;
+            }
+            Some((
+                item.priority_score,
+                key,
+                recall_query(&item.title, &item.labels),
+            ))
+        })
+        .collect();
+    if let Some(limit) = cold_limit
+        && candidates.len() > limit
+    {
+        candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
+        candidates.truncate(limit);
+    }
+    candidates
+        .into_iter()
+        .map(|(_, key, query)| (key, query))
+        .collect()
+}
+
+pub(super) fn resolve_item_memories(
+    use_memory: bool,
+    prev: Option<&HubItem>,
+    rev: &str,
+    fresh: Option<&Vec<HubMemoryHit>>,
+    checked_now: bool,
+) -> (Vec<HubMemoryHit>, bool) {
+    if !use_memory {
+        return (Vec::new(), false);
+    }
+    if let Some(p) = prev
+        && p.revision == rev
+        && (p.memories_checked || !p.memories.is_empty())
+    {
+        return (p.memories.clone(), true);
+    }
+    (fresh.cloned().unwrap_or_default(), checked_now)
+}
+
+#[derive(Default)]
+pub(super) struct Reread {
+    pub(super) added: Vec<String>,
+    pub(super) events_to_save: Option<(Vec<events::HubEvent>, Vec<String>)>,
+}
+
+/// Carries forward per-item state written concurrently while a sync was in flight: CI failure
+/// excerpts at the same head, last settled checks, and team-memory evaluations at the same
+/// revision. Indexed in O(N) once across `prev`.
+pub(super) fn carry_sync_state(prev: &[HubItem], items: &mut [HubItem], use_memory: bool) {
+    if prev.is_empty() || items.is_empty() {
+        return;
+    }
+    let prev_by_key: HashMap<(WorkKind, u64), &HubItem> = prev
+        .iter()
+        .map(|old| ((old.kind, old.number), old))
+        .collect();
+    for item in items.iter_mut() {
+        let Some(&old) = prev_by_key.get(&(item.kind, item.number)) else {
+            continue;
+        };
+        if item.kind == WorkKind::PullRequest {
+            if item.ci_failure_excerpt.is_none()
+                && old.head_oid.is_some()
+                && old.head_oid == item.head_oid
+            {
+                item.ci_failure_excerpt.clone_from(&old.ci_failure_excerpt);
+            }
+            if item.settled_checks.is_none() {
+                item.settled_checks.clone_from(&old.settled_checks);
+            }
+        }
+        if use_memory
+            && old.memories_checked
+            && old.revision == item.revision
+            && (!item.memories_checked || old.memories != item.memories)
+        {
+            let components = item.affected_components.clone();
+            *item = re_score_item(item.clone(), old.memories.clone(), &components);
+            item.memories_checked = true;
+        }
+    }
+}
+
+pub(super) fn canonical_or_raw(path: &str) -> String {
+    std::fs::canonicalize(path)
+        .ok()
+        .and_then(|p| p.to_str().map(str::to_owned))
+        .unwrap_or_else(|| path.to_owned())
+}
+
+pub(super) fn repo_components(repo: &Repo) -> Vec<String> {
+    analysis::node_labels(repo)
+}
+
+pub(super) fn load_monitored(file: &Path) -> (Vec<MonitoredRepo>, bool) {
+    match load_versioned::<HubFile>(file, HUB_VERSION) {
+        Stored::Current(hub) => (hub.repos, false),
+        Stored::Newer => (Vec::new(), true),
+        Stored::Nothing => (Vec::new(), false),
+    }
+}
+
+/// Opens each of `repos` and reads its cache, a few at a time: each open runs `git`. One that
+/// does not open is left out.
+pub(super) fn open_with_caches(
+    repos: &[MonitoredRepo],
+) -> Vec<(String, Arc<Repo>, Option<RepoCacheFile>)> {
+    let workers = std::thread::available_parallelism()
+        .map_or(2, std::num::NonZeroUsize::get)
+        .min(8)
+        .min(repos.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                let next = &next;
+                scope.spawn(move || {
+                    let mut out = Vec::new();
+                    while let Some(entry) = repos.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        if let Ok(repo) = Repo::open(Path::new(&entry.path)) {
+                            let cached = load_repo_cache(&repo);
+                            out.push((entry.path.clone(), Arc::new(repo), cached));
+                        }
+                    }
+                    out
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().unwrap_or_default())
+            .collect()
+    })
+}
+
+pub(super) fn cache_path(repo: &Repo) -> PathBuf {
+    repo.postil_dir().join("hub-cache.json")
+}
+
+pub(super) fn load_repo_cache(repo: &Repo) -> Option<RepoCacheFile> {
+    match load_versioned::<RepoCacheFile>(&cache_path(repo), CACHE_VERSION) {
+        Stored::Current(mut cache) => {
+            let components = repo_components(repo);
+            cache.items = cache
+                .items
+                .into_iter()
+                .map(|mut item| {
+                    let memories = std::mem::take(&mut item.memories);
+                    re_score_item(item, memories, &components)
+                })
+                .collect();
+            Some(cache)
+        }
+        Stored::Newer | Stored::Nothing => None,
+    }
+}
+
+/// Writes the repository's Hub cache, unless a newer Postil wrote it: that one's snapshot,
+/// and the events its next sync would raise, are its own (as `hub.json`'s are).
+pub(super) fn save_repo_cache(
+    repo: &Repo,
+    synced_at: u64,
+    items: &[HubItem],
+    events_etag: Option<String>,
+) {
+    /// [`RepoCacheFile`] as it is written, borrowing the items rather than copying every one
+    /// (their bodies and checks) for each write.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Borrowed<'a> {
+        version: u32,
+        synced_at: u64,
+        items: &'a [HubItem],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        events_etag: Option<String>,
+    }
+    let path = cache_path(repo);
+    let Ok(_held) = crate::files::lock(&path.with_extension("lock")) else {
+        return;
+    };
+    if crate::files::is_newer_version(&path, CACHE_VERSION) {
+        return;
+    }
+    let file = Borrowed {
+        version: CACHE_VERSION,
+        synced_at,
+        items,
+        events_etag,
+    };
+    drop(save_json_relaxed(&path, &file));
+}

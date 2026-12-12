@@ -70,6 +70,8 @@ pub(crate) enum AutopilotOutcome {
     SkippedActivePipeline,
     SkippedIgnoredLabel,
     SkippedNotMyPr,
+    SkippedNotMyIssue,
+    SkippedForkPr,
     /// A deferred plan let go of before it launched: its item is gone or no longer calls for
     /// it, or its repository is no longer monitored.
     DroppedPending,
@@ -127,7 +129,8 @@ pub(crate) struct AutopilotView {
 }
 
 /// Deferred Autopilot plan waiting for a concurrency slot or quota window to free up.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct PendingAutopilot {
     pub(crate) item: HubItem,
     pub(crate) plan: AutopilotPlan,
@@ -160,11 +163,14 @@ pub(crate) fn pending_still_applies(
                     settled.state == "failing" && settled.head_oid == now.head_oid
                 })
         }
-        AutopilotRule::ReviewPr => settings.auto_review_prs && same_commit && !now.is_draft,
-        AutopilotRule::PlanIssue | AutopilotRule::ImplementEasyIssue => matches!(
-            evaluate_issue_opened(now, settings, None),
-            Some(RuleMatch::Launch(plan)) if plan.rule == pending.plan.rule
-        ),
+        AutopilotRule::ReviewPr => {
+            settings.auto_review_prs && same_commit && !now.is_draft && !now.is_fork
+        }
+        AutopilotRule::ImplementEasyIssue => matches_implement_label(now, settings).is_some(),
+        AutopilotRule::PlanIssue => {
+            settings.auto_plan_high_priority_issues
+                && matches!(now.priority, Priority::P0 | Priority::P1)
+        }
     }
 }
 
@@ -196,8 +202,19 @@ pub(crate) fn not_my_pr(item: &HubItem) -> AutopilotRecord {
     }
 }
 
+/// What is recorded of an easy-issue auto-implement skipped because someone else opened the issue.
+pub(crate) fn not_my_issue(item: &HubItem) -> AutopilotRecord {
+    AutopilotRecord {
+        rule: AutopilotRule::ImplementEasyIssue,
+        outcome: AutopilotOutcome::SkippedNotMyIssue,
+        detail: format!("Issue author `{}` is not current GitHub user", item.author),
+        pipeline_id: None,
+    }
+}
+
 /// Concrete pipeline launch planned by [`evaluate_event`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct AutopilotPlan {
     pub(crate) rule: AutopilotRule,
     pub(crate) lane: Lane,
@@ -230,6 +247,75 @@ struct HistoryFile {
     entries: Vec<AutopilotEntry>,
 }
 
+const STATE_VERSION: u32 = 1;
+/// Hard ceiling on persisted launch-dedup keys so `autopilot-state.json` stays bounded while
+/// outlasting the 200-entry UI history cap by an order of magnitude.
+const MAX_LAUNCHED_KEYS: usize = 5_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LaunchedKey {
+    repo_path: String,
+    kind: WorkKind,
+    number: u64,
+    rule: AutopilotRule,
+    revision: String,
+}
+
+impl LaunchedKey {
+    fn of_item(item: &HubItem, rule: AutopilotRule) -> Self {
+        Self {
+            repo_path: item.repo_path.clone(),
+            kind: item.kind,
+            number: item.number,
+            rule,
+            revision: item.revision.clone(),
+        }
+    }
+
+    fn of_entry(entry: &AutopilotEntry) -> Self {
+        Self {
+            repo_path: entry.repo_path.clone(),
+            kind: entry.kind,
+            number: entry.number,
+            rule: entry.rule,
+            revision: entry.revision.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CiFixCountKey {
+    repo_path: String,
+    kind: WorkKind,
+    number: u64,
+    rule: AutopilotRule,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CiFixCountEntry {
+    key: CiFixCountKey,
+    count: usize,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AutopilotStateFile {
+    version: u32,
+    #[serde(default)]
+    pending: Vec<PendingAutopilot>,
+    #[serde(default)]
+    launched_keys: Vec<LaunchedKey>,
+    #[serde(default)]
+    launch_counts: Vec<CiFixCountEntry>,
+}
+
+fn state_file_for(history_file: &Path) -> PathBuf {
+    history_file.with_file_name("autopilot-state.json")
+}
+
 #[derive(Debug)]
 enum GhUserCache {
     /// The login found at this instant; asked again after [`GH_USER_KEPT`].
@@ -260,10 +346,18 @@ pub(crate) struct AutopilotRecord {
 struct HistoryState {
     entries: Vec<AutopilotEntry>,
     pending: Vec<PendingAutopilot>,
+    /// Launch deduplication keys surviving `MAX_HISTORY_ENTRIES` eviction in the UI history.
+    launched_keys: HashSet<LaunchedKey>,
+    /// Order of insertion for capping `launched_keys` to [`MAX_LAUNCHED_KEYS`].
+    launched_order: Vec<LaunchedKey>,
+    /// Per-item launch counts surviving `MAX_HISTORY_ENTRIES` eviction.
+    launch_counts: HashMap<CiFixCountKey, usize>,
     newer_file: bool,
+    state_newer_file: bool,
     /// The history file as this process last read or wrote it: one that differs holds
     /// another process's entries ([`AutopilotManager::merge_file`]).
     seen: Option<crate::repo::FileStamp>,
+    state_seen: Option<crate::repo::FileStamp>,
     /// The login `gh` is signed in as, by host.
     gh_users: HashMap<String, GhUserCache>,
 }
@@ -272,6 +366,7 @@ struct HistoryState {
 #[derive(Clone)]
 pub(crate) struct AutopilotManager {
     file: Option<PathBuf>,
+    state_file: Option<PathBuf>,
     paused: Arc<AtomicBool>,
     state: Arc<Mutex<HistoryState>>,
 }
@@ -287,18 +382,38 @@ impl std::fmt::Debug for AutopilotManager {
 
 impl AutopilotManager {
     pub(crate) fn new(file: Option<PathBuf>) -> Self {
+        let state_file = file.as_deref().map(state_file_for);
         let seen = file.as_deref().and_then(crate::repo::FileStamp::at);
+        let state_seen = state_file.as_deref().and_then(crate::repo::FileStamp::at);
         let (entries, newer_file) = file.as_deref().map_or((Vec::new(), false), load_history);
+        let (persisted, state_newer_file) = state_file
+            .as_deref()
+            .map_or_else(|| (AutopilotStateFile::default(), false), load_state_file);
+        let mut history = HistoryState {
+            entries,
+            pending: persisted.pending,
+            launched_keys: HashSet::new(),
+            launched_order: Vec::new(),
+            launch_counts: HashMap::new(),
+            newer_file,
+            state_newer_file,
+            seen,
+            state_seen,
+            gh_users: HashMap::new(),
+        };
+        for key in persisted.launched_keys {
+            record_launched_key(&mut history, key);
+        }
+        for entry in persisted.launch_counts {
+            let slot = history.launch_counts.entry(entry.key).or_insert(0);
+            *slot = (*slot).max(entry.count);
+        }
+        seed_dedup_from_entries(&mut history);
         Self {
             file,
+            state_file,
             paused: Arc::new(AtomicBool::new(false)),
-            state: Arc::new(Mutex::new(HistoryState {
-                entries,
-                pending: Vec::new(),
-                newer_file,
-                seen,
-                gh_users: HashMap::new(),
-            })),
+            state: Arc::new(Mutex::new(history)),
         }
     }
 
@@ -315,23 +430,35 @@ impl AutopilotManager {
     pub(crate) fn has_launched_revision(&self, item: &HubItem, rule: AutopilotRule) -> bool {
         let mut state = lock(&self.state);
         self.merge_file(&mut state);
-        state.entries.iter().any(|e| {
-            e.outcome == AutopilotOutcome::Launched
-                && e.is_of(item, rule)
-                && e.revision == item.revision
-        })
+        self.merge_state_file(&mut state);
+        let key = LaunchedKey::of_item(item, rule);
+        state.launched_keys.contains(&key)
+            || state.entries.iter().any(|e| {
+                e.outcome == AutopilotOutcome::Launched
+                    && e.is_of(item, rule)
+                    && e.revision == item.revision
+            })
     }
 
     /// How many times `rule` launched for `item`'s pull request or issue, at any revision, in
-    /// this process or another (as far back as the history goes).
+    /// this process or another (surviving [`MAX_HISTORY_ENTRIES`] eviction in the audit trail).
     pub(crate) fn launches_for(&self, item: &HubItem, rule: AutopilotRule) -> usize {
         let mut state = lock(&self.state);
         self.merge_file(&mut state);
-        state
+        self.merge_state_file(&mut state);
+        let from_entries = state
             .entries
             .iter()
             .filter(|e| e.outcome == AutopilotOutcome::Launched && e.is_of(item, rule))
-            .count()
+            .count();
+        let count_key = CiFixCountKey {
+            repo_path: item.repo_path.clone(),
+            kind: item.kind,
+            number: item.number,
+            rule,
+        };
+        let from_state = state.launch_counts.get(&count_key).copied().unwrap_or(0);
+        from_entries.max(from_state)
     }
 
     /// Why `rule` may not launch for `item` again, however new its revision: a pull request's
@@ -394,23 +521,52 @@ impl AutopilotManager {
             detail: rec.detail,
             pipeline_id: rec.pipeline_id,
         };
+        let was_launched = rec.outcome == AutopilotOutcome::Launched;
+        if was_launched {
+            record_launched_key(&mut state, LaunchedKey::of_entry(&entry));
+            let count_key = CiFixCountKey {
+                repo_path: entry.repo_path.clone(),
+                kind: entry.kind,
+                number: entry.number,
+                rule: entry.rule,
+            };
+            let current = state.launch_counts.entry(count_key).or_insert(0);
+            *current = current.saturating_add(1);
+        }
         state.entries.insert(0, entry);
         cap_history(&mut state.entries);
         if state.newer_file {
+            drop(state);
+            if was_launched {
+                self.persist_state_file();
+            }
             return true;
         }
         let Some((file, held, (on_disk, newer))) = disk else {
+            drop(state);
+            if was_launched {
+                self.persist_state_file();
+            }
             return true;
         };
         if newer {
             state.newer_file = true;
+            drop(state);
+            if was_launched {
+                self.persist_state_file();
+            }
             return true;
         }
         merge_entries(&mut state.entries, on_disk);
+        seed_dedup_from_entries(&mut state);
         // Without the file's lock another process may be writing it, and a write from here
         // could put back what it had before: the entry is kept here, and written with the
         // next one that gets the lock.
         let Ok(held) = held else {
+            drop(state);
+            if was_launched {
+                self.persist_state_file();
+            }
             return true;
         };
         let stored = HistoryFile {
@@ -425,6 +581,9 @@ impl AutopilotManager {
             lock(&self.state).seen = crate::repo::FileStamp::at(file);
         }
         drop(held);
+        if was_launched {
+            self.persist_state_file();
+        }
         true
     }
 
@@ -447,7 +606,76 @@ impl AutopilotManager {
             return;
         }
         merge_entries(&mut state.entries, on_disk);
+        seed_dedup_from_entries(state);
         state.seen = stamp;
+    }
+
+    fn merge_state_file(&self, state: &mut HistoryState) {
+        let Some(file) = &self.state_file else {
+            return;
+        };
+        if state.state_newer_file {
+            return;
+        }
+        let stamp = crate::repo::FileStamp::at(file);
+        if stamp.is_none() || stamp == state.state_seen {
+            return;
+        }
+        let (on_disk, newer) = load_state_file(file);
+        if newer {
+            state.state_newer_file = true;
+            return;
+        }
+        for key in on_disk.launched_keys {
+            record_launched_key(state, key);
+        }
+        for entry in on_disk.launch_counts {
+            let slot = state.launch_counts.entry(entry.key).or_insert(0);
+            *slot = (*slot).max(entry.count);
+        }
+        state.state_seen = stamp;
+    }
+
+    fn persist_state_file(&self) {
+        let Some(file) = &self.state_file else {
+            return;
+        };
+        if lock(&self.state).state_newer_file {
+            return;
+        }
+        let Ok(_held) = crate::files::lock(&file.with_extension("lock")) else {
+            return;
+        };
+        let (on_disk, newer) = load_state_file(file);
+        let mut state = lock(&self.state);
+        if newer {
+            state.state_newer_file = true;
+            return;
+        }
+        for key in on_disk.launched_keys {
+            record_launched_key(&mut state, key);
+        }
+        for entry in on_disk.launch_counts {
+            let slot = state.launch_counts.entry(entry.key).or_insert(0);
+            *slot = (*slot).max(entry.count);
+        }
+        let snapshot = AutopilotStateFile {
+            version: STATE_VERSION,
+            pending: state.pending.clone(),
+            launched_keys: state.launched_order.clone(),
+            launch_counts: state
+                .launch_counts
+                .iter()
+                .map(|(key, &count)| CiFixCountEntry {
+                    key: key.clone(),
+                    count,
+                })
+                .collect(),
+        };
+        drop(state);
+        if save_json_relaxed(file, &snapshot).is_ok() {
+            lock(&self.state).state_seen = crate::repo::FileStamp::at(file);
+        }
     }
 
     /// Enqueues a deferred Autopilot plan (one per `(repo, kind, number, rule)`, bounded to
@@ -467,11 +695,14 @@ impl AutopilotManager {
         });
         if let Some(waiting) = waiting {
             *waiting = PendingAutopilot { item, plan };
+            drop(state);
+            self.persist_state_file();
             return false;
         }
         let dropped = (state.pending.len() >= MAX_PENDING_ENTRIES).then(|| state.pending.remove(0));
         state.pending.push(PendingAutopilot { item, plan });
         drop(state);
+        self.persist_state_file();
         // Recorded, so the history does not end on a deferral that will never launch.
         dropped.is_some_and(|dropped| {
             self.record(
@@ -498,13 +729,19 @@ impl AutopilotManager {
         !lock(&self.state).pending.is_empty()
     }
 
-    /// The repository and host of each queued CI fix: whose signed-in user a retry asks for,
-    /// so the asking can be done before Autopilot's lock is taken.
-    pub(crate) fn pending_ci_fix_hosts(&self) -> Vec<(String, String)> {
+    /// The repository and host of each queued plan that requires verifying the signed-in GitHub
+    /// user (CI fixes and auto-implement issues), so `gh` can be asked before Autopilot's lock
+    /// is taken.
+    pub(crate) fn pending_authorship_hosts(&self) -> Vec<(String, String)> {
         lock(&self.state)
             .pending
             .iter()
-            .filter(|p| p.plan.rule == AutopilotRule::FixFailingCi)
+            .filter(|p| {
+                matches!(
+                    p.plan.rule,
+                    AutopilotRule::FixFailingCi | AutopilotRule::ImplementEasyIssue
+                )
+            })
             .filter_map(|p| {
                 let host = github::url_host(&p.item.url)?;
                 Some((p.item.repo_path.clone(), host.to_owned()))
@@ -512,9 +749,26 @@ impl AutopilotManager {
             .collect()
     }
 
+    /// Queued `FixFailingCi` items whose CI failure log excerpt is not yet cached, so
+    /// `drain_pending_autopilot` can fetch them before taking `autopilot_lock`.
+    pub(crate) fn pending_ci_items(&self) -> Vec<HubItem> {
+        lock(&self.state)
+            .pending
+            .iter()
+            .filter(|p| {
+                p.plan.rule == AutopilotRule::FixFailingCi && p.item.ci_failure_excerpt.is_none()
+            })
+            .map(|p| p.item.clone())
+            .collect()
+    }
+
     /// Drains all currently queued deferred plans so the caller can attempt to launch them.
     pub(crate) fn take_pending(&self) -> Vec<PendingAutopilot> {
-        std::mem::take(&mut lock(&self.state).pending)
+        let taken = std::mem::take(&mut lock(&self.state).pending);
+        if !taken.is_empty() {
+            self.persist_state_file();
+        }
+        taken
     }
 
     pub(crate) fn view(&self, enabled: bool, active_count: usize) -> AutopilotView {
@@ -599,6 +853,16 @@ pub(crate) fn evaluate_event(
                     detail: format!("Suppressed by label `{label}`"),
                 });
             }
+            if item.is_fork {
+                return Some(RuleMatch::Skip {
+                    rule: AutopilotRule::ReviewPr,
+                    outcome: AutopilotOutcome::SkippedForkPr,
+                    detail: format!(
+                        "PR #{} comes from a fork — start review manually",
+                        item.number
+                    ),
+                });
+            }
             let lane = match item.recommended_lane {
                 Lane::Easy => Lane::Easy,
                 Lane::Middle | Lane::Hard | Lane::Custom => Lane::Middle,
@@ -651,28 +915,37 @@ pub(crate) fn evaluate_event(
             })
         }
         HubEventKind::IssueOpened if item.kind == WorkKind::Issue => {
-            evaluate_issue_opened(item, settings, ignored)
+            evaluate_issue_event(item, settings, ignored, current_user, true)
+        }
+        HubEventKind::IssueUpdated if item.kind == WorkKind::Issue => {
+            evaluate_issue_event(item, settings, ignored, current_user, false)
         }
         _ => None,
     }
 }
 
-fn evaluate_issue_opened(
-    item: &HubItem,
-    settings: &AutopilotSettings,
-    ignored: Option<String>,
-) -> Option<RuleMatch> {
-    if let Some(target_label) = settings
+fn matches_implement_label<'a>(item: &HubItem, settings: &'a AutopilotSettings) -> Option<&'a str> {
+    let target_label = settings
         .auto_implement_label
         .as_deref()
         .map(str::trim)
-        .filter(|l| !l.is_empty())
+        .filter(|l| !l.is_empty())?;
+    (item.recommended_lane == Lane::Easy
         && item
             .labels
             .iter()
-            .any(|l| l.eq_ignore_ascii_case(target_label))
-        && item.recommended_lane == Lane::Easy
-    {
+            .any(|l| l.eq_ignore_ascii_case(target_label)))
+    .then_some(target_label)
+}
+
+fn evaluate_issue_event(
+    item: &HubItem,
+    settings: &AutopilotSettings,
+    ignored: Option<String>,
+    current_user: Option<&str>,
+    is_opened: bool,
+) -> Option<RuleMatch> {
+    if let Some(target_label) = matches_implement_label(item, settings) {
         if let Some(label) = ignored {
             return Some(RuleMatch::Skip {
                 rule: AutopilotRule::ImplementEasyIssue,
@@ -680,16 +953,38 @@ fn evaluate_issue_opened(
                 detail: format!("Suppressed by label `{label}`"),
             });
         }
-        return Some(RuleMatch::Launch(AutopilotPlan {
+        let plan = AutopilotPlan {
             rule: AutopilotRule::ImplementEasyIssue,
             lane: Lane::Easy,
             writable_pr: false,
             human_gate: false,
             reason: format!("Easy issue #{} carries `{target_label}`", item.number),
-        }));
+        };
+        return Some(match authorship(item, current_user) {
+            Authorship::Mine => RuleMatch::Launch(plan),
+            Authorship::Theirs => {
+                let AutopilotRecord {
+                    rule,
+                    outcome,
+                    detail,
+                    ..
+                } = not_my_issue(item);
+                RuleMatch::Skip {
+                    rule,
+                    outcome,
+                    detail,
+                }
+            }
+            Authorship::Unknown => RuleMatch::Defer {
+                plan,
+                outcome: AutopilotOutcome::DeferredUnknownUser,
+                detail: "Deferred: the signed-in GitHub user is not known yet".to_owned(),
+            },
+        });
     }
 
-    if settings.auto_plan_high_priority_issues
+    if is_opened
+        && settings.auto_plan_high_priority_issues
         && matches!(item.priority, Priority::P0 | Priority::P1)
     {
         if let Some(label) = ignored {
@@ -940,23 +1235,25 @@ fn notification_for(events: &[HubEvent], level: NotificationLevel) -> Option<(St
 
 #[cfg(all(target_os = "macos", not(test)))]
 fn send_native_notification(title: &str, body: &str) {
-    let escape = |s: &str| {
-        s.replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace(['\n', '\r'], " ")
-    };
-    let script = format!(
-        "display notification \"{}\" with title \"{}\"",
-        escape(body),
-        escape(title)
-    );
+    let title = title.replace(['\n', '\r'], " ");
+    let body = body.replace(['\n', '\r'], " ");
     drop(
         std::thread::Builder::new()
             .name("postil-notify".to_owned())
             .spawn(move || {
                 drop(
                     std::process::Command::new("/usr/bin/osascript")
-                        .args(["-e", &script])
+                        .args([
+                            "-e",
+                            "on run {msg, heading}",
+                            "-e",
+                            "display notification msg with title heading",
+                            "-e",
+                            "end run",
+                            "--",
+                            &body,
+                            &title,
+                        ])
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::null())
                         .stderr(std::process::Stdio::null())
@@ -1014,6 +1311,58 @@ fn load_history(file: &Path) -> (Vec<AutopilotEntry>, bool) {
     }
 }
 
+fn load_state_file(file: &Path) -> (AutopilotStateFile, bool) {
+    match load_versioned::<AutopilotStateFile>(file, STATE_VERSION) {
+        Stored::Current(mut stored) => {
+            if stored.pending.len() > MAX_PENDING_ENTRIES {
+                let drop_count = stored.pending.len() - MAX_PENDING_ENTRIES;
+                stored.pending.drain(..drop_count);
+            }
+            (stored, false)
+        }
+        Stored::Newer => (AutopilotStateFile::default(), true),
+        Stored::Nothing => (AutopilotStateFile::default(), false),
+    }
+}
+
+fn record_launched_key(state: &mut HistoryState, key: LaunchedKey) {
+    if state.launched_keys.insert(key.clone()) {
+        state.launched_order.push(key);
+        if state.launched_order.len() > MAX_LAUNCHED_KEYS {
+            let overflow = state.launched_order.len() - MAX_LAUNCHED_KEYS;
+            for evicted in state.launched_order.drain(..overflow) {
+                state.launched_keys.remove(&evicted);
+            }
+        }
+    }
+}
+
+fn seed_dedup_from_entries(state: &mut HistoryState) {
+    let mut entry_counts: HashMap<CiFixCountKey, usize> = HashMap::new();
+    let launched: Vec<LaunchedKey> = state
+        .entries
+        .iter()
+        .filter(|e| e.outcome == AutopilotOutcome::Launched)
+        .map(|e| {
+            let count_key = CiFixCountKey {
+                repo_path: e.repo_path.clone(),
+                kind: e.kind,
+                number: e.number,
+                rule: e.rule,
+            };
+            *entry_counts.entry(count_key).or_insert(0) += 1;
+            LaunchedKey::of_entry(e)
+        })
+        .collect();
+    for key in launched {
+        record_launched_key(state, key);
+    }
+    for (key, count) in entry_counts {
+        let slot = state.launch_counts.entry(key).or_insert(0);
+        *slot = (*slot).max(count);
+    }
+}
+
 /// Whether `rec` is a deferral the history holds already as the latest entry for its rule
 /// and item revision: recorded again, a deferral each sync re-raises would fill the history.
 fn repeats(state: &HistoryState, item: &HubItem, rec: &AutopilotRecord) -> bool {
@@ -1026,821 +1375,4 @@ fn repeats(state: &HistoryState, item: &HubItem, rec: &AutopilotRecord) -> bool 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::github::{GhIssue, GhPr};
-    use crate::hub::{evaluate_issue, evaluate_pr};
-
-    fn sample_event(item: &HubItem, event_kind: HubEventKind) -> HubEvent {
-        HubEvent {
-            id: "ev-1".to_owned(),
-            timestamp: 100,
-            repo_path: item.repo_path.clone(),
-            repo_name: item.repo_name.clone(),
-            kind: item.kind,
-            number: item.number,
-            title: item.title.clone(),
-            url: item.url.clone(),
-            revision: item.revision.clone(),
-            priority: item.priority,
-            event_kind,
-            summary: event_kind.summary().to_owned(),
-            read: false,
-        }
-    }
-
-    fn sample_pr(author: &str, labels: &[&str], is_draft: bool) -> HubItem {
-        evaluate_pr(
-            "/tmp/repo",
-            "postil",
-            GhPr {
-                number: 42,
-                title: "Fix worker".to_owned(),
-                body: String::new(),
-                url: "https://github.com/org/repo/pull/42".to_owned(),
-                labels: labels.iter().map(|s| (*s).to_owned()).collect(),
-                assignees: Vec::new(),
-                author: author.to_owned(),
-                head_ref: "fix/worker".to_owned(),
-                head_oid: "sha1".to_owned(),
-                base_ref: "main".to_owned(),
-                is_draft,
-                mergeable: "MERGEABLE".to_owned(),
-                review_decision: String::new(),
-                checks_state: "failing".to_owned(),
-                checks: Vec::new(),
-                additions: 50,
-                deletions: 10,
-                changed_files: 3,
-                created_at: "t1".to_owned(),
-                updated_at: "t1".to_owned(),
-            },
-            Vec::new(),
-            &[],
-        )
-    }
-
-    fn sample_issue(title: &str, labels: &[&str]) -> HubItem {
-        evaluate_issue(
-            "/tmp/repo",
-            "postil",
-            GhIssue {
-                number: 7,
-                title: title.to_owned(),
-                body: String::new(),
-                url: "https://github.com/org/repo/issues/7".to_owned(),
-                labels: labels.iter().map(|s| (*s).to_owned()).collect(),
-                assignees: Vec::new(),
-                author: "alice".to_owned(),
-                created_at: "t1".to_owned(),
-                updated_at: "t1".to_owned(),
-            },
-            Vec::new(),
-            &[],
-        )
-    }
-
-    #[test]
-    fn auto_review_pr_skips_drafts_and_ignored_labels() {
-        let settings = AutopilotSettings {
-            enabled: true,
-            auto_review_prs: true,
-            ..Default::default()
-        };
-
-        let draft = sample_pr("bob", &[], true);
-        assert!(
-            evaluate_event(
-                &sample_event(&draft, HubEventKind::PrOpened),
-                &draft,
-                &settings,
-                None
-            )
-            .is_none()
-        );
-
-        let wip = sample_pr("bob", &["WIP"], false);
-        assert!(matches!(
-            evaluate_event(
-                &sample_event(&wip, HubEventKind::PrOpened),
-                &wip,
-                &settings,
-                None
-            ),
-            Some(RuleMatch::Skip {
-                outcome: AutopilotOutcome::SkippedIgnoredLabel,
-                ..
-            })
-        ));
-
-        let ready = sample_pr("bob", &[], false);
-        assert!(matches!(
-            evaluate_event(
-                &sample_event(&ready, HubEventKind::PrReadyForReview),
-                &ready,
-                &settings,
-                None
-            ),
-            Some(RuleMatch::Launch(AutopilotPlan {
-                rule: AutopilotRule::ReviewPr,
-                writable_pr: false,
-                ..
-            }))
-        ));
-    }
-
-    #[test]
-    fn auto_fix_ci_only_triggers_for_current_user() {
-        let settings = AutopilotSettings {
-            enabled: true,
-            auto_fix_my_failing_ci: true,
-            ..Default::default()
-        };
-
-        let pr = sample_pr("georgios", &[], false);
-        let ev = sample_event(&pr, HubEventKind::PrCiFailed);
-
-        assert!(matches!(
-            evaluate_event(&ev, &pr, &settings, Some("other")),
-            Some(RuleMatch::Skip {
-                outcome: AutopilotOutcome::SkippedNotMyPr,
-                ..
-            })
-        ));
-        // Not known (offline, not signed in yet): neither launched nor passed over for good.
-        assert!(matches!(
-            evaluate_event(&ev, &pr, &settings, None),
-            Some(RuleMatch::Defer {
-                plan: AutopilotPlan {
-                    rule: AutopilotRule::FixFailingCi,
-                    ..
-                },
-                outcome: AutopilotOutcome::DeferredUnknownUser,
-                ..
-            })
-        ));
-        assert!(AutopilotOutcome::DeferredUnknownUser.is_deferral());
-        assert_eq!(authorship(&pr, Some("")), Authorship::Theirs);
-        assert!(matches!(
-            evaluate_event(&ev, &pr, &settings, Some("Georgios")),
-            Some(RuleMatch::Launch(AutopilotPlan {
-                rule: AutopilotRule::FixFailingCi,
-                writable_pr: true,
-                ..
-            }))
-        ));
-    }
-
-    #[test]
-    fn auto_plan_p0_issue_and_auto_implement_easy_labeled_issue() {
-        let settings = AutopilotSettings {
-            enabled: true,
-            auto_plan_high_priority_issues: true,
-            auto_implement_label: Some("postil:auto".to_owned()),
-            ..Default::default()
-        };
-
-        let critical = sample_issue("Crash on empty workspace", &["bug", "critical"]);
-        assert!(matches!(
-            evaluate_event(
-                &sample_event(&critical, HubEventKind::IssueOpened),
-                &critical,
-                &settings,
-                None
-            ),
-            Some(RuleMatch::Launch(AutopilotPlan {
-                rule: AutopilotRule::PlanIssue,
-                lane: Lane::Hard,
-                human_gate: true,
-                ..
-            }))
-        ));
-
-        let easy = sample_issue("Fix typo in tooltip", &["typo", "postil:auto"]);
-        assert!(matches!(
-            evaluate_event(
-                &sample_event(&easy, HubEventKind::IssueOpened),
-                &easy,
-                &settings,
-                None
-            ),
-            Some(RuleMatch::Launch(AutopilotPlan {
-                rule: AutopilotRule::ImplementEasyIssue,
-                lane: Lane::Easy,
-                ..
-            }))
-        ));
-    }
-
-    fn launched(mgr: &AutopilotManager, item: &HubItem, outcome: AutopilotOutcome) {
-        mgr.record(
-            item,
-            AutopilotRecord {
-                rule: AutopilotRule::ReviewPr,
-                outcome,
-                detail: String::new(),
-                pipeline_id: None,
-            },
-        );
-    }
-
-    #[test]
-    fn a_ci_excerpt_keeps_the_last_lines_and_bytes_on_a_character_boundary() {
-        let raw = (1..=60).fold(String::new(), |mut raw, n| {
-            raw.push_str(&format!("line {n}\n\n"));
-            raw
-        });
-        let excerpt = compact_ci_excerpt(&raw);
-        assert!(excerpt.starts_with("line 21\n"), "{excerpt}");
-        assert!(excerpt.ends_with("line 60"), "{excerpt}");
-        assert_eq!(
-            excerpt.lines().count(),
-            MAX_CI_EXCERPT_LINES,
-            "no blank lines"
-        );
-
-        let wide = "é".repeat(MAX_CI_EXCERPT_BYTES);
-        let cut = compact_ci_excerpt(&wide);
-        assert!(cut.starts_with("…\n"), "{cut}");
-        assert!(cut.len() <= MAX_CI_EXCERPT_BYTES, "{}", cut.len());
-        assert!(
-            cut.len() >= MAX_CI_EXCERPT_BYTES - 1,
-            "only a character's worth short"
-        );
-        let ascii = "x".repeat(MAX_CI_EXCERPT_BYTES + 1);
-        assert_eq!(compact_ci_excerpt(&ascii).len(), MAX_CI_EXCERPT_BYTES);
-        assert_eq!(
-            compact_ci_excerpt(&ascii[1..]),
-            ascii[1..],
-            "at the cap: whole"
-        );
-        assert!(cut[4..].chars().all(|c| c == 'é'));
-        assert_eq!(compact_ci_excerpt("\n  \n"), "");
-    }
-
-    #[test]
-    fn notifications_follow_the_level_and_batch_into_one() {
-        let pr = sample_pr("bob", &[], false);
-        let failed = sample_event(&pr, HubEventKind::PrCiFailed);
-        let updated = sample_event(&pr, HubEventKind::PrUpdated);
-        assert_eq!(
-            notification_for(std::slice::from_ref(&failed), NotificationLevel::Off),
-            None
-        );
-        assert_eq!(notification_for(&[], NotificationLevel::All), None);
-        assert_eq!(
-            notification_for(
-                std::slice::from_ref(&updated),
-                NotificationLevel::HighSignal
-            ),
-            None,
-            "an update is not high signal"
-        );
-        let (title, body) = notification_for(
-            &[updated.clone(), failed.clone()],
-            NotificationLevel::HighSignal,
-        )
-        .unwrap();
-        assert_eq!(title, "Postil · postil");
-        assert!(body.contains("#42 Fix worker"), "{body}");
-        let (title, _) = notification_for(&[updated, failed], NotificationLevel::All).unwrap();
-        assert_eq!(title, "Postil · 2 updates");
-    }
-
-    /// A busy repository's skips fill the history: they go before a launch does, so the
-    /// launches made for a pull request still count, here and after a restart.
-    #[test]
-    fn skips_that_fill_the_history_do_not_push_out_its_launches() {
-        let dir = crate::testing::TempDir::new("autopilot-history-launches");
-        let file = dir.path().join("autopilot.json");
-        let mgr = AutopilotManager::new(Some(file.clone()));
-        let pr = sample_pr("bob", &[], false);
-        launched(&mgr, &pr, AutopilotOutcome::Launched);
-        let mut other = sample_pr("carol", &[], false);
-        for number in 0..MAX_HISTORY_ENTRIES as u64 + 5 {
-            other.number = 1000 + number;
-            launched(&mgr, &other, AutopilotOutcome::SkippedNotMyPr);
-        }
-        assert_eq!(mgr.view(true, 0).entries.len(), MAX_HISTORY_ENTRIES);
-        assert_eq!(mgr.launches_for(&pr, AutopilotRule::ReviewPr), 1);
-        let reread = AutopilotManager::new(Some(file));
-        assert!(reread.has_launched_revision(&pr, AutopilotRule::ReviewPr));
-        let entries = reread.view(true, 0).entries;
-        assert_eq!(entries.len(), MAX_HISTORY_ENTRIES);
-        // The newest skips stay, the oldest went.
-        assert_eq!(entries[0].number, 1000 + MAX_HISTORY_ENTRIES as u64 + 4);
-    }
-
-    #[test]
-    fn the_history_is_kept_on_disk_capped_and_never_written_over_a_newer_file() {
-        let dir = crate::testing::TempDir::new("autopilot-history");
-        let file = dir.path().join("autopilot.json");
-        let mgr = AutopilotManager::new(Some(file.clone()));
-        let pr = sample_pr("bob", &[], false);
-        launched(&mgr, &pr, AutopilotOutcome::Launched);
-        let again = AutopilotManager::new(Some(file.clone()));
-        assert!(again.has_launched_revision(&pr, AutopilotRule::ReviewPr));
-
-        // A repeated deferral is recorded once; the history keeps the newest entries only.
-        launched(&mgr, &pr, AutopilotOutcome::DeferredConcurrency);
-        launched(&mgr, &pr, AutopilotOutcome::DeferredConcurrency);
-        assert_eq!(mgr.view(true, 0).entries.len(), 2);
-        let mut other = pr.clone();
-        for revision in 0..MAX_HISTORY_ENTRIES + 5 {
-            other.revision = format!("r{revision}");
-            launched(&mgr, &other, AutopilotOutcome::Launched);
-        }
-        let reread = AutopilotManager::new(Some(file.clone()));
-        assert_eq!(reread.view(true, 0).entries.len(), MAX_HISTORY_ENTRIES);
-
-        // A file of an older version is no history, written over by the next save.
-        let entry = serde_json::to_string(&reread.view(true, 0).entries[0]).unwrap();
-        let older = HISTORY_VERSION - 1;
-        std::fs::write(
-            &file,
-            format!("{{\"version\": {older}, \"entries\": [{entry}]}}"),
-        )
-        .unwrap();
-        let replaced = AutopilotManager::new(Some(file.clone()));
-        assert_eq!(replaced.view(true, 0).entries.len(), 0);
-        launched(&replaced, &pr, AutopilotOutcome::DroppedPending);
-        let written: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        assert_eq!(written["version"], HISTORY_VERSION);
-        assert_eq!(written["entries"].as_array().unwrap().len(), 1);
-
-        // A file of this version that does not parse is no history, written over by the next save:
-        // not one from a newer Postil, which would be left alone for good.
-        std::fs::write(
-            &file,
-            format!("{{\"version\": {HISTORY_VERSION}, \"entries\": 7}}"),
-        )
-        .unwrap();
-        let spoiled = AutopilotManager::new(Some(file.clone()));
-        assert_eq!(spoiled.view(true, 0).entries.len(), 0);
-        launched(&spoiled, &pr, AutopilotOutcome::Launched);
-        let written: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        assert_eq!(written["entries"].as_array().unwrap().len(), 1);
-
-        // A file from a newer Postil is read as no history and left as it is.
-        let newer = format!("{{\"version\": {}, \"entries\": []}}", HISTORY_VERSION + 1);
-        std::fs::write(&file, &newer).unwrap();
-        let guarded = AutopilotManager::new(Some(file.clone()));
-        assert_eq!(guarded.view(true, 0).entries.len(), 0);
-        launched(&guarded, &pr, AutopilotOutcome::Launched);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
-    }
-
-    #[test]
-    fn a_ci_log_fetched_already_is_waited_for_not_downloaded_again() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let dir = crate::testing::TempDir::new("autopilot-ci-once");
-        let gh = dir.path().join("gh");
-        let (calls, hold) = (dir.path().join("calls"), dir.path().join("hold"));
-        std::fs::write(&hold, "").unwrap();
-        std::fs::write(
-            &gh,
-            format!(
-                "#!/bin/sh\necho x >> '{}'\nwhile [ -f '{}' ]; do sleep 0.02; done\necho boom\n",
-                calls.display(),
-                hold.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let scanner = || crate::agents::Scanner::new(std::ffi::OsString::new);
-        let hub = HubManager::new(
-            None,
-            scanner(),
-            crate::memory::Memory::new(scanner()),
-            std::sync::Arc::new(|| {}),
-        );
-        let repo_path = dir.path().join("repo").to_string_lossy().into_owned();
-        std::fs::create_dir(&repo_path).unwrap();
-        let mut pr = sample_pr("alice", &[], false);
-        pr.repo_path.clone_from(&repo_path);
-        hub.seed_snapshot(&repo_path, vec![pr.clone()]);
-        let target = || CiTarget {
-            repo_path: repo_path.clone(),
-            number: pr.number,
-            head_oid: "sha1".to_owned(),
-            run_id: "9".to_owned(),
-        };
-        let search = std::ffi::OsString::from("/usr/bin:/bin");
-        std::thread::scope(|scope| {
-            let first = scope.spawn(|| target().fetch_and_cache(&gh, &search, &hub));
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-            while !calls.exists() {
-                assert!(std::time::Instant::now() < deadline, "gh never ran");
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            let second = scope.spawn(|| target().fetch_and_cache(&gh, &search, &hub));
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            std::fs::remove_file(&hold).unwrap();
-            assert_eq!(first.join().unwrap().as_deref(), Some("boom"));
-            assert_eq!(
-                second.join().unwrap().as_deref(),
-                Some("boom"),
-                "the first's"
-            );
-        });
-        let count = std::fs::read_to_string(&calls).unwrap().lines().count();
-        assert_eq!(count, 1, "downloaded once");
-        // Over: the next fetch downloads again.
-        assert_eq!(
-            target().fetch_and_cache(&gh, &search, &hub).as_deref(),
-            Some("boom")
-        );
-        assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 2);
-    }
-
-    #[test]
-    fn an_entry_waits_for_the_history_file_s_lock_to_be_written() {
-        let dir = crate::testing::TempDir::new("autopilot-lock-held");
-        let file = dir.path().join("autopilot.json");
-        let mgr = AutopilotManager::new(Some(file.clone()));
-        let mut first = sample_pr("bob", &[], false);
-        first.number = 1;
-        let mut second = first.clone();
-        second.number = 2;
-        // Another process holds the lock past the wait: nothing is written over its file.
-        let held = crate::files::lock(&file.with_extension("lock")).unwrap();
-        launched(&mgr, &first, AutopilotOutcome::Launched);
-        assert!(!file.exists());
-        assert!(mgr.has_launched_revision(&first, AutopilotRule::ReviewPr));
-        drop(held);
-        // The next entry, written under the lock, takes the first with it.
-        launched(&mgr, &second, AutopilotOutcome::Launched);
-        let reread = AutopilotManager::new(Some(file));
-        assert_eq!(reread.view(true, 0).entries.len(), 2);
-    }
-
-    #[test]
-    fn two_processes_writing_the_history_keep_each_other_s_entries() {
-        let dir = crate::testing::TempDir::new("autopilot-two-writers");
-        let file = dir.path().join("autopilot.json");
-        let (one, two) = (
-            AutopilotManager::new(Some(file.clone())),
-            AutopilotManager::new(Some(file.clone())),
-        );
-        let mut first = sample_pr("bob", &[], false);
-        first.number = 1;
-        let mut second = first.clone();
-        second.number = 2;
-        launched(&one, &first, AutopilotOutcome::Launched);
-        // Before writing anything of its own, the second knows the first's launch.
-        assert!(two.has_launched_revision(&first, AutopilotRule::ReviewPr));
-        assert!(!two.has_launched_revision(&second, AutopilotRule::ReviewPr));
-        launched(&two, &second, AutopilotOutcome::Launched);
-        // The second writer read the first's launch back in, and knows it was made.
-        assert!(two.has_launched_revision(&first, AutopilotRule::ReviewPr));
-        let reread = AutopilotManager::new(Some(file.clone()));
-        let numbers: Vec<u64> = reread
-            .view(true, 0)
-            .entries
-            .iter()
-            .map(|e| e.number)
-            .collect();
-        assert_eq!(numbers.len(), 2, "{numbers:?}");
-        assert!(numbers.contains(&1) && numbers.contains(&2), "{numbers:?}");
-        // The first writes again: the second's entry stays, and nothing is doubled.
-        launched(&one, &first, AutopilotOutcome::Failed);
-        let reread = AutopilotManager::new(Some(file));
-        assert_eq!(reread.view(true, 0).entries.len(), 3);
-    }
-
-    #[test]
-    fn the_gh_user_is_asked_once_and_a_failure_is_retried_later() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let dir = crate::testing::TempDir::new("autopilot-gh-user");
-        let gh = dir.path().join("gh");
-        let calls = dir.path().join("calls");
-        std::fs::write(
-            &gh,
-            format!(
-                "#!/bin/sh\necho x >> '{}'\n[ -f '{dir}/out' ] || exit 1\nread -r login < '{dir}/out'\necho \"${{login:-octocat}}\"\n",
-                calls.display(),
-                dir = dir.path().display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let path = dir.path().as_os_str().to_owned();
-        let agents = crate::agents::Scanner::new(move || path.clone());
-        let mgr = AutopilotManager::new(None);
-        let count = || {
-            std::fs::read_to_string(&calls)
-                .unwrap_or_default()
-                .lines()
-                .count()
-        };
-
-        assert_eq!(
-            mgr.cached_gh_user(&agents, dir.path(), "github.com"),
-            None,
-            "signed out"
-        );
-        assert_eq!(mgr.cached_gh_user(&agents, dir.path(), "github.com"), None);
-        assert_eq!(count(), 1, "a failure stands for a while");
-
-        std::fs::write(dir.path().join("out"), "").unwrap();
-        lock(&mgr.state).gh_users.insert(
-            "github.com".to_owned(),
-            GhUserCache::Unavailable(
-                std::time::Instant::now()
-                    .checked_sub(GH_USER_RETRY)
-                    .unwrap(),
-            ),
-        );
-        assert_eq!(
-            mgr.cached_gh_user(&agents, dir.path(), "github.com")
-                .as_deref(),
-            Some("octocat")
-        );
-        assert_eq!(
-            mgr.cached_gh_user(&agents, dir.path(), "github.com")
-                .as_deref(),
-            Some("octocat")
-        );
-        assert_eq!(count(), 2, "a name found is kept");
-        assert_eq!(mgr.known_gh_user("github.com").as_deref(), Some("octocat"));
-        assert_eq!(mgr.known_gh_user("ghe.example"), None);
-
-        // A while later it is asked again: the engineer may have signed in as another.
-        std::fs::write(dir.path().join("out"), "hubot\n").unwrap();
-        lock(&mgr.state).gh_users.insert(
-            "github.com".to_owned(),
-            GhUserCache::Found(
-                "octocat".to_owned(),
-                std::time::Instant::now().checked_sub(GH_USER_KEPT).unwrap(),
-            ),
-        );
-        let got = mgr.cached_gh_user(&agents, dir.path(), "github.com");
-        assert_eq!(got.as_deref(), Some("hubot"));
-        assert_eq!(count(), 3);
-    }
-
-    #[test]
-    fn deduplication_ledger_blocks_repeat_launch_for_same_revision() {
-        let mgr = AutopilotManager::new(None);
-        let pr = sample_pr("bob", &[], false);
-        assert!(!mgr.has_launched_revision(&pr, AutopilotRule::ReviewPr));
-        mgr.record(
-            &pr,
-            AutopilotRecord {
-                rule: AutopilotRule::ReviewPr,
-                outcome: AutopilotOutcome::Launched,
-                detail: "started".to_owned(),
-                pipeline_id: Some("R1".to_owned()),
-            },
-        );
-        assert!(mgr.has_launched_revision(&pr, AutopilotRule::ReviewPr));
-        assert!(!mgr.has_launched_revision(&pr, AutopilotRule::FixFailingCi));
-    }
-
-    #[test]
-    fn launches_are_counted_per_item_and_rule_across_revisions_and_processes() {
-        let dir = crate::testing::TempDir::new("autopilot-launch-count");
-        let file = dir.path().join("autopilot.json");
-        let (one, two) = (
-            AutopilotManager::new(Some(file.clone())),
-            AutopilotManager::new(Some(file)),
-        );
-        let mut pr = sample_pr("bob", &[], false);
-        let mut other = pr.clone();
-        other.number += 1;
-        for head in ["a", "b"] {
-            pr.revision = head.to_owned();
-            launched(&one, &pr, AutopilotOutcome::Launched);
-        }
-        launched(&one, &pr, AutopilotOutcome::Failed);
-        launched(&one, &other, AutopilotOutcome::Launched);
-        assert_eq!(two.launches_for(&pr, AutopilotRule::ReviewPr), 2);
-        assert_eq!(two.launches_for(&pr, AutopilotRule::FixFailingCi), 0);
-        // Only a CI fix runs out of tries, and only once it has had them all.
-        assert_eq!(two.out_of_tries(&pr, AutopilotRule::FixFailingCi), None);
-        launched(&one, &pr, AutopilotOutcome::Launched);
-        assert_eq!(two.launches_for(&pr, AutopilotRule::ReviewPr), MAX_CI_FIXES);
-        assert_eq!(two.out_of_tries(&pr, AutopilotRule::ReviewPr), None);
-        let mut elsewhere = pr.clone();
-        elsewhere.repo_path = "/elsewhere".to_owned();
-        assert_eq!(two.launches_for(&elsewhere, AutopilotRule::ReviewPr), 0);
-        let mut issue = pr.clone();
-        issue.kind = WorkKind::Issue;
-        assert_eq!(two.launches_for(&issue, AutopilotRule::ReviewPr), 0);
-    }
-
-    fn plan(rule: AutopilotRule) -> AutopilotPlan {
-        AutopilotPlan {
-            rule,
-            lane: Lane::Easy,
-            writable_pr: false,
-            human_gate: false,
-            reason: String::new(),
-        }
-    }
-
-    #[test]
-    fn a_deferred_plan_applies_while_what_planned_it_stands() {
-        let settings = AutopilotSettings {
-            enabled: true,
-            auto_review_prs: true,
-            auto_fix_my_failing_ci: true,
-            auto_plan_high_priority_issues: true,
-            auto_implement_label: Some("postil:auto".to_owned()),
-            ignore_labels: vec!["wontfix".to_owned()],
-            ..Default::default()
-        };
-        let applies = |pending: &PendingAutopilot, now: &HubItem| {
-            pending_still_applies(pending, now, &settings)
-        };
-        let mut pr = sample_pr("alice", &[], false);
-        pr.checks_state = Some("failing".to_owned());
-        pr.head_oid = Some("abc".to_owned());
-        pr.settled_checks = crate::hub::SettledChecks::of(Some("failing"), pr.head_oid.as_ref());
-        let pending = |item: &HubItem, rule| PendingAutopilot {
-            item: item.clone(),
-            plan: plan(rule),
-        };
-        let review = pending(&pr, AutopilotRule::ReviewPr);
-        let fix = pending(&pr, AutopilotRule::FixFailingCi);
-        assert!(applies(&review, &pr));
-        assert!(applies(&fix, &pr));
-
-        let mut passing = pr.clone();
-        passing.checks_state = Some("passing".to_owned());
-        passing.settled_checks =
-            crate::hub::SettledChecks::of(Some("passing"), pr.head_oid.as_ref());
-        assert!(applies(&review, &passing), "a review still applies");
-        assert!(!applies(&fix, &passing), "a rerun passed");
-        // A rerun under way: the checks last settled failing, and the fix still stands.
-        let mut rerunning = pr.clone();
-        rerunning.checks_state = Some("pending".to_owned());
-        assert!(applies(&fix, &rerunning), "a rerun under way");
-        // A comment moves the revision on, not the commit: no new event would plan either.
-        let mut commented = pr.clone();
-        commented.revision = format!("{}-new", pr.revision);
-        assert!(applies(&review, &commented));
-        assert!(applies(&fix, &commented));
-        let mut pushed = commented.clone();
-        pushed.head_oid = Some("def".to_owned());
-        assert!(!applies(&review, &pushed), "the new commit plans its own");
-        assert!(!applies(&fix, &pushed), "its own failure comes");
-        let mut unknown = pr.clone();
-        unknown.head_oid = None;
-        assert!(!applies(&review, &unknown));
-        assert!(!applies(&fix, &unknown));
-        let mut drafted = pr.clone();
-        drafted.is_draft = true;
-        assert!(!applies(&review, &drafted));
-        let mut ignored = commented.clone();
-        ignored.labels.push("wontfix".to_owned());
-        assert!(!applies(&review, &ignored));
-        assert!(!applies(&fix, &ignored));
-
-        // An issue's plan stands while the rule still picks the issue, whatever else changed.
-        let easy = sample_issue("Fix typo in tooltip", &["typo", "postil:auto"]);
-        let implement = pending(&easy, AutopilotRule::ImplementEasyIssue);
-        let mut edited = easy.clone();
-        edited.revision = format!("{}-new", easy.revision);
-        assert!(applies(&implement, &edited));
-        let mut unlabeled = edited.clone();
-        unlabeled.labels.retain(|label| label != "postil:auto");
-        assert!(!applies(&implement, &unlabeled));
-        let critical = sample_issue("Crash on empty workspace", &["bug", "critical"]);
-        let plan_it = pending(&critical, AutopilotRule::PlanIssue);
-        assert!(applies(&plan_it, &critical));
-        assert!(!applies(&plan_it, &easy), "the rule no longer picks it");
-        let mut ignored = critical.clone();
-        ignored.labels.push("wontfix".to_owned());
-        assert!(!applies(&plan_it, &ignored));
-
-        // A rule turned off since drops what it queued.
-        let off = AutopilotSettings {
-            auto_review_prs: false,
-            auto_fix_my_failing_ci: false,
-            auto_plan_high_priority_issues: false,
-            auto_implement_label: None,
-            ..settings.clone()
-        };
-        for (pending, now) in [
-            (&review, &pr),
-            (&fix, &pr),
-            (&implement, &easy),
-            (&plan_it, &critical),
-        ] {
-            assert!(pending_still_applies(pending, now, &settings));
-            assert!(
-                !pending_still_applies(pending, now, &off),
-                "{:?}",
-                pending.plan.rule
-            );
-        }
-    }
-
-    #[test]
-    fn only_quota_and_concurrency_defer_a_plan() {
-        assert!(AutopilotOutcome::DeferredQuota.is_deferral());
-        assert!(AutopilotOutcome::DeferredConcurrency.is_deferral());
-        for outcome in [
-            AutopilotOutcome::Launched,
-            AutopilotOutcome::Failed,
-            AutopilotOutcome::SkippedIgnoredLabel,
-        ] {
-            assert!(!outcome.is_deferral(), "{outcome:?}");
-        }
-    }
-
-    #[test]
-    fn a_repeated_deferral_is_recorded_once_per_item_revision_and_rule() {
-        let mgr = AutopilotManager::new(None);
-        let pr = sample_pr("alice", &[], false);
-        let defer = |item: &HubItem, rule| {
-            mgr.record(
-                item,
-                AutopilotRecord {
-                    rule,
-                    outcome: AutopilotOutcome::DeferredQuota,
-                    detail: String::new(),
-                    pipeline_id: None,
-                },
-            );
-        };
-        let count = || mgr.view(true, 0).entries.len();
-
-        defer(&pr, AutopilotRule::ReviewPr);
-        defer(&pr, AutopilotRule::ReviewPr);
-        assert_eq!(count(), 1, "the same deferral again");
-
-        // Each differing part makes it another item's or another rule's deferral.
-        defer(&pr, AutopilotRule::FixFailingCi);
-        assert_eq!(count(), 2);
-        let mut other = pr.clone();
-        other.number += 1;
-        defer(&other, AutopilotRule::ReviewPr);
-        assert_eq!(count(), 3);
-        let mut elsewhere = pr.clone();
-        elsewhere.repo_path = "/tmp/other".to_owned();
-        defer(&elsewhere, AutopilotRule::ReviewPr);
-        assert_eq!(count(), 4);
-        let mut pushed = pr.clone();
-        pushed.revision = format!("{}-new", pr.revision);
-        defer(&pushed, AutopilotRule::ReviewPr);
-        assert_eq!(count(), 5);
-        let mut issue = pr.clone();
-        issue.kind = WorkKind::Issue;
-        defer(&issue, AutopilotRule::ReviewPr);
-        assert_eq!(count(), 6);
-
-        // After another outcome for the same plan, the deferral is news again.
-        launched(&mgr, &pr, AutopilotOutcome::Failed);
-        defer(&pr, AutopilotRule::ReviewPr);
-        assert_eq!(count(), 8);
-    }
-
-    #[test]
-    fn the_pending_queue_says_whether_anything_waits_until_it_is_taken() {
-        let mgr = AutopilotManager::new(None);
-        assert!(!mgr.has_pending());
-        mgr.enqueue_pending(
-            sample_pr("alice", &[], false),
-            plan(AutopilotRule::ReviewPr),
-        );
-        assert!(mgr.has_pending());
-        assert_eq!(mgr.take_pending().len(), 1);
-        assert!(!mgr.has_pending());
-
-        // Full: the oldest gives way, and the history says so.
-        for number in 0..=MAX_PENDING_ENTRIES as u64 {
-            let mut pr = sample_pr("alice", &[], false);
-            pr.number = number + 1;
-            mgr.enqueue_pending(pr, plan(AutopilotRule::ReviewPr));
-        }
-        let waiting = mgr.take_pending();
-        assert_eq!(waiting.len(), MAX_PENDING_ENTRIES);
-        assert_eq!(waiting[0].item.number, 2, "the first queued went");
-        let entries = mgr.view(true, 0).entries;
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].outcome, AutopilotOutcome::DroppedPending);
-        assert_eq!(entries[0].number, 1);
-
-        // A pull request pushed to while its review waits: the newer plan takes the older's
-        // place, and the others stay.
-        let other = sample_pr("bob", &[], false);
-        mgr.enqueue_pending(other, plan(AutopilotRule::ReviewPr));
-        let mut pushed = sample_pr("alice", &[], false);
-        pushed.number = 77;
-        for push in 0..=MAX_PENDING_ENTRIES {
-            pushed.revision = format!("rev-{push}");
-            mgr.enqueue_pending(pushed.clone(), plan(AutopilotRule::ReviewPr));
-        }
-        let waiting = mgr.take_pending();
-        assert_eq!(waiting.len(), 2);
-        assert_eq!(
-            waiting[1].item.revision,
-            format!("rev-{MAX_PENDING_ENTRIES}")
-        );
-        assert_eq!(mgr.view(true, 0).entries.len(), 1, "nothing dropped");
-    }
-}
+mod tests;

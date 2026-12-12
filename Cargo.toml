@@ -9,6 +9,12 @@ license = "MIT"
 repository = "https://github.com/GeorgiosDelkos/postil"
 description = "Read a repository, write review notes on lines, and send them to a coding agent."
 
+[features]
+default = ["dictation"]
+# On-device macOS Speech + AVFAudio dictation (`src/dictation.rs`). Disabling this drops the
+# Speech/AVFAudio Objective-C bindings while keeping the rest of Postil functional.
+dictation = ["dep:block2", "dep:objc2-avf-audio", "dep:objc2-speech"]
+
 # Every dependency here was counted and chosen in docs/design.md, "Dependencies". A new one
 # needs the same justification: the goal is a small tree.
 [dependencies]
@@ -43,7 +49,7 @@ tree-sitter-bash = "0.25.1"
 # more of the same crate and adds none.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6.5", default-features = false, features = ["std"] }
-block2 = { version = "0.6.2", default-features = false, features = ["std"] }
+block2 = { version = "0.6.2", default-features = false, features = ["std"], optional = true }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
     "block2",
@@ -70,7 +76,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
 ] }
 # On-device dictation (`src/dictation.rs`): Apple's Speech and AVFAudio frameworks, typed
 # bindings with only the classes used (docs/review-assist.md, "Dictation").
-objc2-speech = { version = "0.3.2", default-features = false, features = [
+objc2-speech = { version = "0.3.2", default-features = false, optional = true, features = [
     "std",
     "block2",
     "objc2-avf-audio",
@@ -81,7 +87,7 @@ objc2-speech = { version = "0.3.2", default-features = false, features = [
     "SFSpeechRecognizer",
     "SFTranscription",
 ] }
-objc2-avf-audio = { version = "0.3.2", default-features = false, features = [
+objc2-avf-audio = { version = "0.3.2", default-features = false, optional = true, features = [
     "std",
     "block2",
     "AVAudioApplication",

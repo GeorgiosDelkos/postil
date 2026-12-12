@@ -265,16 +265,24 @@ fn the_file_is_pretty_json_ending_in_a_newline_byte_for_byte() {
     assert_eq!(fs::read_to_string(&file).unwrap(), EVERY_KIND_JSON);
 }
 
-/// A file of another version, older or newer, whatever its shape, reads as no analysis, and
-/// the next save writes over it.
+/// An older analysis version is backed up and reads as absent so the next save replaces it;
+/// a newer version is refused so an older build never overwrites it.
 #[test]
 fn an_analysis_of_another_version_reads_as_absent_and_is_written_over() {
     let dir = TempDir::new("analysis-other-version");
     let file = dir.path().join("postil/analysis.json");
     let _lock = lock(&file).unwrap();
+    let newer = r#"{"version": 7, "later": "abc1234", "diagrams": []}"#;
+    fs::write(&file, newer).unwrap();
+    assert!(load(&file).is_err(), "newer version must be refused");
+    assert!(
+        save(&file, &every_kind()).is_err(),
+        "newer must not be overwritten"
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), newer);
+
     for other in [
         EVERY_KIND_JSON.replace("\"version\": 6,", "\"version\": 5,"),
-        r#"{"version": 7, "later": "abc1234", "diagrams": []}"#.to_owned(),
         r#"{"version": 1, "diagrams": [{"kind": "data"}]}"#.to_owned(),
     ] {
         fs::write(&file, &other).unwrap();

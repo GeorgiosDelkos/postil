@@ -682,6 +682,8 @@ fn enable_autopilot(site: &Site, ignore_labels: &[&str]) {
     });
     let (status, reply) = save(site, &settings.to_string());
     assert_eq!(status, StatusCode::OK, "{reply}");
+    // Tests using `sample_auto_issue` author issues as `alice`.
+    site.autopilot.set_gh_user("github.com", Some("alice"));
 }
 
 /// Pauses Autopilot, or resumes it (which wakes the scheduler to retry what waits).

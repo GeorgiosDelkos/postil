@@ -127,7 +127,8 @@
 mod client;
 
 use std::collections::{HashMap, VecDeque};
-use std::ffi::{OsStr, OsString};
+#[cfg(test)]
+use std::ffi::OsString;
 use std::fmt;
 use std::hash::Hash;
 use std::io;
@@ -140,7 +141,7 @@ use std::time::{Duration, Instant};
 use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::acp::{EnvVariable, McpServer};
+use crate::acp::McpServer;
 use crate::agents::{self, Scanner};
 use crate::child;
 use crate::error::{Error, Result, error_chain};
@@ -1121,6 +1122,7 @@ impl Memory {
     pub(crate) fn recall_review(
         &self,
         root: &Path,
+        repo_name: Option<String>,
         queries: Vec<String>,
     ) -> std::result::Result<Vec<MemoryNote>, String> {
         if let Some(why) = not_ready(self.checked_state().as_ref()) {
@@ -1141,13 +1143,24 @@ impl Memory {
             if inner.calls.closed {
                 return Err(WINDOW_CLOSED.to_owned());
             }
-            if inner.project.as_ref().is_none_or(|open| open.root != root) {
+            let same_project = inner.project.as_ref().is_some_and(|open| open.root == root);
+            let repo_override = if same_project {
+                None
+            } else if inner.project.is_some()
+                && let Some(repo) = repo_name.filter(|r| !r.trim().is_empty())
+            {
+                // Background / Autopilot review in another repo: route over the persistent MCP
+                // server with an explicit `repo` override so it gets its own team memories without
+                // mixing into the open project's recall cache.
+                Some(repo)
+            } else {
                 return Err(NOT_THE_OPEN_PROJECT.to_owned());
-            }
+            };
             inner.calls.reviews += 1;
             id = inner.calls.reviews;
             let task = ReviewRecall {
                 id,
+                repo_override,
                 queries: queries.into_iter().map(cut).collect(),
                 reply,
                 cancelled: Arc::clone(&cancelled),
@@ -1200,21 +1213,28 @@ impl Memory {
         let Some(State::Ready { path }) = state else {
             return Err(format!("{PROGRAM} is not ready"));
         };
+        let cut_query = cut(req.query.to_owned());
+        if cut_query.trim().is_empty() {
+            return Err("nothing to recall by".to_owned());
+        }
+        let safe_repo = req
+            .repo_name
+            .map(str::trim)
+            .filter(|r| !r.is_empty() && !r.starts_with('-') && !r.chars().any(char::is_control));
+        let limit = req.limit.clamp(1, 10);
+        // Prefer Postil's persistent stdio MCP server when an open project's server is already
+        // running, avoiding a per-item CLI subprocess and eliminating the need for a separate
+        // `hippius-mem serve` daemon. Falls back to the CLI when no MCP server is active or fails.
+        if let Some(Ok(hits)) = self.try_mcp_hub_recall(&cut_query, safe_repo, limit) {
+            return Ok(hits);
+        }
         let search_path = self.agents.wait();
         let at = Place {
             search_path: &search_path,
             dir: req.repo_dir,
         };
-        let cut_query = cut(req.query.to_owned());
-        if cut_query.trim().is_empty() {
-            return Err("nothing to recall by".to_owned());
-        }
-        let k_str = req.limit.clamp(1, 10).to_string();
+        let k_str = limit.to_string();
         let mut args: Vec<&str> = vec!["recall", "--k", &k_str];
-        let safe_repo = req
-            .repo_name
-            .map(str::trim)
-            .filter(|r| !r.is_empty() && !r.starts_with('-') && !r.chars().any(char::is_control));
         if let Some(repo) = safe_repo {
             args.push("--repo");
             args.push(repo);
@@ -1405,13 +1425,83 @@ impl Memory {
             }
             Task::Remember(job) => self.run_remember(server, next, job),
             Task::Review(review) => {
-                let found = self.review_memories(server, next, &review.queries, &review.cancelled);
+                let found = self.review_memories(server, next, review);
                 self.lock().calls.running = None;
                 self.shared.changed.notify_all();
                 // Fails only when the start thread stopped waiting and dropped its end: no one
                 // reads the answer then. One send on a channel of one never finds it full.
                 drop(review.reply.try_send(found));
             }
+            Task::HubRecall(hub) => {
+                let arguments = RecallArguments {
+                    text: &hub.query,
+                    repo: hub.repo.as_deref(),
+                };
+                let done = self.perform(server, next, Resend::OnExit, |server, deadline| {
+                    server.call_tool::<Recall>("recall", &arguments, deadline)
+                });
+                self.lock().calls.running = None;
+                self.shared.changed.notify_all();
+                let answer = self.found(done).map(|recall| {
+                    recall
+                        .pointers
+                        .into_iter()
+                        .filter(|p| {
+                            !p.weak && !p.id.trim().is_empty() && !p.summary.trim().is_empty()
+                        })
+                        .take(hub.limit)
+                        .map(|p| HubMemoryHit {
+                            id: p.id,
+                            summary: p.summary,
+                            kind: p.kind,
+                        })
+                        .collect()
+                });
+                drop(hub.reply.try_send(answer));
+            }
+        }
+    }
+
+    /// Attempts a Hub recall over the already-active stdio MCP worker thread, returning `None`
+    /// when no project is open or the worker is unavailable so callers can fall back to the CLI.
+    fn try_mcp_hub_recall(
+        &self,
+        query: &str,
+        repo: Option<&str>,
+        limit: usize,
+    ) -> Option<std::result::Result<Vec<HubMemoryHit>, String>> {
+        let (reply, answer) = mpsc::sync_channel(1);
+        let id;
+        {
+            let mut inner = self.lock();
+            if inner.calls.closed
+                || inner.project.is_none()
+                || !inner.calls.worker
+                || inner.calls.health.problem().is_some()
+            {
+                return None;
+            }
+            inner.calls.reviews += 1;
+            id = inner.calls.reviews;
+            let task = HubRecallTask {
+                id,
+                query: query.to_owned(),
+                repo: repo.map(str::to_owned),
+                limit,
+                reply,
+            };
+            if self.queue(&mut inner, Task::HubRecall(task)).is_err() {
+                return None;
+            }
+        }
+        if let Ok(result) = answer.recv_timeout(self.call_timeout) {
+            Some(result)
+        } else {
+            self.lock()
+                .calls
+                .queue
+                .retain(|task| !matches!(task, Task::HubRecall(hub) if hub.id == id));
+            None
         }
     }
 
@@ -1421,18 +1511,22 @@ impl Memory {
         &self,
         server: &mut Option<Running>,
         next: &Next,
-        queries: &[String],
-        cancelled: &AtomicBool,
+        review: &ReviewRecall,
     ) -> std::result::Result<Vec<MemoryNote>, String> {
         // Run the recalls even if the caller timed out so their results stay cached for the
         // next review; only skip the uncached per-note `get` RPCs once cancelled.
-        let mut recalls = Vec::with_capacity(queries.len());
-        for query in queries {
-            recalls.push(self.review_recall(server, next, query)?);
+        let mut recalls = Vec::with_capacity(review.queries.len());
+        for query in &review.queries {
+            recalls.push(self.review_recall(
+                server,
+                next,
+                review.repo_override.as_deref(),
+                query,
+            )?);
         }
         let mut notes = Vec::new();
         for id in strong_by_rank(&recalls) {
-            if cancelled.load(Ordering::Relaxed) {
+            if review.cancelled.load(Ordering::Relaxed) {
                 return Ok(notes);
             }
             if notes.len() == review::MAX_MEMORIES {
@@ -1466,38 +1560,43 @@ impl Memory {
     }
 
     /// The recall for `query`: the one kept, else a call, whose answer is kept as a page's
-    /// recall is.
+    /// recall is (only when recalling for the open project, never for a background repo override).
     fn review_recall(
         &self,
         server: &mut Option<Running>,
         next: &Next,
+        repo_override: Option<&str>,
         query: &str,
     ) -> std::result::Result<Recall, String> {
-        let kept = {
-            let inner = self.lock();
-            let current = inner.calls.epoch == next.epoch;
-            match inner.calls.recalls.get(query) {
-                Some(Ok(recall)) if current => Some(recall.clone()),
-                // A failure stays for the page to read once.
-                Some(_) | None => None,
+        if repo_override.is_none() {
+            let kept = {
+                let inner = self.lock();
+                let current = inner.calls.epoch == next.epoch;
+                match inner.calls.recalls.get(query) {
+                    Some(Ok(recall)) if current => Some(recall.clone()),
+                    // A failure stays for the page to read once.
+                    Some(_) | None => None,
+                }
+            };
+            if let Some(recall) = kept {
+                return Ok(recall);
             }
-        };
-        if let Some(recall) = kept {
-            return Ok(recall);
         }
         let arguments = RecallArguments {
             text: query,
-            repo: next.project.repo.as_deref(),
+            repo: repo_override.or(next.project.repo.as_deref()),
         };
         let done = self.perform(server, next, Resend::OnExit, |server, deadline| {
             server.call_tool("recall", &arguments, deadline)
         });
         let recall: Recall = self.found(done)?;
-        let mut inner = self.lock();
-        if inner.calls.epoch == next.epoch {
-            inner
-                .calls
-                .insert_recall(query.to_owned(), Ok(recall.clone()));
+        if repo_override.is_none() {
+            let mut inner = self.lock();
+            if inner.calls.epoch == next.epoch {
+                inner
+                    .calls
+                    .insert_recall(query.to_owned(), Ok(recall.clone()));
+            }
         }
         Ok(recall)
     }
@@ -2106,6 +2205,7 @@ enum Task {
     Refresh,
     Remember(RememberJob),
     Review(ReviewRecall),
+    HubRecall(HubRecallTask),
 }
 
 /// A review's recall ([`Memory::recall_review`]): its queries, each cut, and where its answer
@@ -2115,9 +2215,39 @@ enum Task {
 struct ReviewRecall {
     /// [`Calls::reviews`] when it was asked.
     id: u64,
+    /// Explicit repository name when recalling for a background / Autopilot review outside the
+    /// open project.
+    repo_override: Option<String>,
     queries: Vec<String>,
     reply: mpsc::SyncSender<std::result::Result<Vec<MemoryNote>, String>>,
     cancelled: Arc<AtomicBool>,
+}
+
+/// A Hub or Planning recall routed through the persistent stdio MCP server.
+#[derive(Clone)]
+struct HubRecallTask {
+    id: u64,
+    query: String,
+    repo: Option<String>,
+    limit: usize,
+    reply: mpsc::SyncSender<std::result::Result<Vec<HubMemoryHit>, String>>,
+}
+
+impl PartialEq for HubRecallTask {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for HubRecallTask {}
+
+impl fmt::Debug for HubRecallTask {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HubRecallTask")
+            .field("id", &self.id)
+            .field("repo", &self.repo)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PartialEq for ReviewRecall {
@@ -2268,10 +2398,14 @@ impl Calls {
             let open = self.open_file.as_deref();
             let closed_file = self.queue.iter().position(|queued| match queued {
                 Task::Recall(query) => query.file.is_some() && query.file.as_deref() != open,
-                Task::Detail(_) | Task::Refresh | Task::Remember(_) | Task::Review(_) => false,
+                Task::Detail(_)
+                | Task::Refresh
+                | Task::Remember(_)
+                | Task::Review(_)
+                | Task::HubRecall(_) => false,
             });
             let droppable = |queued: &Task| match queued {
-                Task::Recall(_) | Task::Detail(_) => true,
+                Task::Recall(_) | Task::Detail(_) | Task::HubRecall(_) => true,
                 Task::Refresh | Task::Remember(_) | Task::Review(_) => false,
             };
             let Some(index) = closed_file.or_else(|| self.queue.iter().position(droppable)) else {
@@ -2470,436 +2604,15 @@ fn insert_capped<K: Hash + Eq + Clone, V>(
     map.insert(key, value);
 }
 
-/// The answer kept in `answers` under `key`: a found one stays, a failure is read once.
-fn settled<K: Hash + Eq, T: Clone>(
-    answers: &mut HashMap<K, Answer<T>>,
-    order: &mut VecDeque<K>,
-    key: &K,
-) -> Option<Answer<T>> {
-    if let Ok(found) = answers.get(key)? {
-        Some(Ok(found.clone()))
-    } else {
-        order.retain(|k| k != key);
-        answers.remove(key)
-    }
-}
-
-/// The strong pointers of `recalls` with an id that checks, taken in turn by rank: every
-/// recall's best, then every recall's second, and so on, each memory once. One query with many
-/// hits then cannot push out another's best.
-fn strong_by_rank(recalls: &[Recall]) -> Vec<MemoryId> {
-    let lists: Vec<Vec<MemoryId>> = recalls
-        .iter()
-        .map(|recall| {
-            recall
-                .pointers
-                .iter()
-                .filter(|pointer| !pointer.weak)
-                .filter_map(|pointer| MemoryId::parse(&pointer.id).ok())
-                .collect()
-        })
-        .collect();
-    let deepest = lists.iter().map(Vec::len).max().unwrap_or(0);
-    let mut ids: Vec<MemoryId> = Vec::new();
-    for rank in 0..deepest {
-        for id in lists.iter().filter_map(|list| list.get(rank)) {
-            if !ids.contains(id) {
-                ids.push(id.clone());
-            }
-        }
-    }
-    ids
-}
-
-/// `text` cut at [`RECALL_TEXT_LIMIT`], on a character boundary.
-fn cut(mut text: String) -> String {
-    text.truncate(text.floor_char_boundary(RECALL_TEXT_LIMIT));
-    text
-}
-
-fn exited(stderr: &str) -> String {
-    format!("{PROGRAM} exited{}", last_words(stderr))
-}
-
-/// `stderr`, the end of what the server printed there, after a colon; nothing when empty.
-fn last_words(stderr: &str) -> String {
-    if stderr.is_empty() {
-        String::new()
-    } else {
-        format!(": {stderr}")
-    }
-}
-
-/// What a command exited with, after "exited with": its code, or a signal when it has none.
-fn exit_words(code: Option<i32>) -> String {
-    code.map_or_else(|| "a signal".to_owned(), |code| code.to_string())
-}
-
-/// `duration` as the page says it, in whole seconds: every limit here is.
-fn duration_words(duration: Duration) -> String {
-    format!("{} s", duration.as_secs())
-}
-
-/// Why team memory cannot be turned on in `state`, or `None` when it is ready.
-pub(crate) fn not_ready(state: Option<&State>) -> Option<String> {
-    match state {
-        Some(State::Ready { .. }) => None,
-        None => Some(format!("{PROGRAM} is still being checked")),
-        Some(State::Missing) => Some(format!("{PROGRAM} is not installed on PATH")),
-        Some(State::Unconfigured { problem: None, .. }) => Some(format!(
-            "{PROGRAM} is not set up (set up a trial vault in Settings first)"
-        )),
-        Some(State::Unconfigured {
-            problem: Some(problem),
-            ..
-        }) => Some(problem.clone()),
-    }
-}
-
-/// Where a job runs the program: the search path it was found on, which is its `PATH`, and its
-/// working directory.
-struct Place<'a> {
-    search_path: &'a OsStr,
-    dir: &'a Path,
-}
-
-/// Where the program is on `search_path`, if it is there.
-fn find(search_path: &OsStr) -> Option<PathBuf> {
-    agents::find_program(PROGRAM, search_path)
-}
-
-/// The engineer's configuration file (module docs, "Configuration"), from Postil's environment
-/// and working directory at launch ([`user_config_from`]).
-fn user_config() -> std::result::Result<PathBuf, String> {
-    user_config_from(
-        std::env::var_os("HIPPIUS_MEM_CONFIG"),
-        std::env::var_os("XDG_CONFIG_HOME"),
-        std::env::var_os("HOME"),
-        std::env::current_dir().ok().as_deref(),
-    )
-}
-
-/// The engineer's configuration file from the values of `HIPPIUS_MEM_CONFIG`,
-/// `XDG_CONFIG_HOME` and `HOME`, and Postil's working directory `cwd`: `HIPPIUS_MEM_CONFIG`
-/// when it names one, else the global file hippius-mem's `quickstart` writes,
-/// `${XDG_CONFIG_HOME:-$HOME/.config}/hippius-mem/hippius-mem.toml`, as hippius-mem resolves
-/// both (`resolve_target_path` in `hippius-mem/src/join_bundle.rs`, `global_config_path` in
-/// `hippius-mem/src/setup/mcp.rs`, at db9261b); else why there is none.
-///
-/// Always an absolute path: hippius-mem runs in the project's root or a run's worktree, where
-/// a relative one would name a file of the reviewed repository. A relative
-/// `HIPPIUS_MEM_CONFIG` is taken from `cwd`, where the engineer set it; a relative
-/// `XDG_CONFIG_HOME` or `HOME` is passed over, as the XDG specification says of the first and
-/// `files::config_dir` does. A path that is not UTF-8 is refused: hippius-mem reads the
-/// variable as UTF-8, and when it cannot, reads the working directory's `hippius-mem.toml`
-/// (`from_env_and_file_with_default` in `hippius-mem/src/config.rs`).
-fn user_config_from(
-    config: Option<OsString>,
-    xdg_config_home: Option<OsString>,
-    home: Option<OsString>,
-    cwd: Option<&Path>,
-) -> std::result::Result<PathBuf, String> {
-    let set = |value: Option<OsString>| {
-        value
-            .filter(|value| !value.to_string_lossy().trim().is_empty())
-            .map(PathBuf::from)
-    };
-    let path = match set(config) {
-        Some(config) if config.is_absolute() => config,
-        Some(config) => cwd.map(|cwd| cwd.join(&config)).ok_or_else(|| {
-            format!(
-                "HIPPIUS_MEM_CONFIG is the relative path {}, and Postil's working directory is \
-                 unknown: set it to an absolute path",
-                config.display()
-            )
-        })?,
-        None => set(xdg_config_home)
-            .filter(|xdg| xdg.is_absolute())
-            .or_else(|| {
-                set(home)
-                    .filter(|home| home.is_absolute())
-                    .map(|home| home.join(".config"))
-            })
-            .ok_or_else(|| {
-                "cannot tell where hippius-mem's configuration is: set HOME, or \
-                 HIPPIUS_MEM_CONFIG, to an absolute path in the environment Postil starts in"
-                    .to_owned()
-            })?
-            .join("hippius-mem/hippius-mem.toml"),
-    };
-    if path.to_str().is_none() {
-        return Err(format!(
-            "hippius-mem's configuration file {} is not UTF-8, which hippius-mem cannot read: \
-             name another with HIPPIUS_MEM_CONFIG",
-            path.display()
-        ));
-    }
-    Ok(path)
-}
-
-/// hippius-mem at `path` as an agent starts it (`session/new`, spike S7): with no argument, the
-/// search path as its `PATH`, no colours, and the configuration file `config` (module docs,
-/// "Configuration"). The agent starts it in the session's working directory, the run's
-/// worktree, whose git origin is the project's: it picks the profile doctor checked. `None`
-/// when a path is not UTF-8, which ACP's strings cannot carry.
-fn stdio_server(path: &Path, search_path: &OsStr, config: &Path) -> Option<McpServer> {
-    let variable = |name: &str, value: &OsStr| {
-        Some(EnvVariable {
-            name: name.to_owned(),
-            value: value.to_str()?.to_owned(),
-        })
-    };
-    Some(McpServer {
-        name: PROGRAM.to_owned(),
-        command: path.to_str()?.to_owned(),
-        args: Vec::new(),
-        env: vec![
-            variable("PATH", search_path)?,
-            variable("NO_COLOR", OsStr::new("1"))?,
-            variable("HIPPIUS_MEM_CONFIG", config.as_os_str())?,
-        ],
-    })
-}
-
-/// How a run of the program ended.
-#[derive(Debug)]
-enum Outcome {
-    /// It closed its output and exited; `code` is `None` when a signal ended it. Each stream
-    /// is its text, at most [`MAX_OUTPUT`] bytes of it, without trailing whitespace.
-    Exited {
-        code: Option<i32>,
-        stdout: String,
-        stderr: String,
-    },
-    /// It did not close its output within the limit, and was killed.
-    TimedOut,
-    NotStarted(io::Error),
-}
-
-/// Request parameters for [`Memory::recall_for_hub_repo`].
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct HubRecallRequest<'a> {
-    pub(crate) repo_dir: &'a Path,
-    pub(crate) repo_name: Option<&'a str>,
-    pub(crate) query: &'a str,
-    pub(crate) limit: usize,
-    pub(crate) wait_for_check: bool,
-}
-
-/// A lightweight team memory hit surfaced on Hub cards and task evaluations.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct HubMemoryHit {
-    pub(crate) id: String,
-    pub(crate) summary: String,
-    #[serde(default)]
-    pub(crate) kind: Option<String>,
-}
-
-/// Validates a CLI option value passed to `hippius-mem upgrade`: rejects leading `-` (flag
-/// injection) and control/newline characters.
-fn validate_cli_arg(label: &str, raw: &str, required: bool) -> Result<()> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        if required {
-            return Err(Error::BadRequest(format!(
-                "{label} is required to upgrade to remote S3"
-            )));
-        }
-        return Ok(());
-    }
-    if trimmed.starts_with('-') {
-        return Err(Error::BadRequest(format!(
-            "{label} must not start with '-'"
-        )));
-    }
-    if trimmed.chars().any(char::is_control) {
-        return Err(Error::BadRequest(format!(
-            "{label} must not contain newlines or control characters"
-        )));
-    }
-    Ok(())
-}
-
-/// Strips TOML `#` comments outside single- and double-quoted strings.
-fn strip_toml_comment(line: &str) -> &str {
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    for (idx, ch) in line.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' if in_double => escaped = true,
-            '"' if !in_single => in_double = !in_double,
-            '\'' if !in_double => in_single = !in_single,
-            '#' if !in_double && !in_single => return &line[..idx],
-            _ => {}
-        }
-    }
-    line
-}
-
-/// Parses non-secret storage metadata (`storage`, `bucket`, `endpoint`) from `hippius-mem.toml`,
-/// ignoring unrelated TOML tables such as `[embedding]` or inactive `[profiles.*]`.
-fn parse_backend_toml(text: &str, config_path: Option<String>) -> BackendInfo {
-    let mut kind = BackendKind::Unknown;
-    let mut bucket = None;
-    let mut endpoint = None;
-    let mut section = String::new();
-    for raw_line in text.lines() {
-        let line = strip_toml_comment(raw_line).trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            section = line
-                .trim_matches(|c| c == '[' || c == ']')
-                .trim()
-                .to_ascii_lowercase();
-            continue;
-        }
-        // Only inspect top-level keys or `[storage]` / `[s3]` / `[hippius]` sections.
-        if !section.is_empty() && !matches!(section.as_str(), "storage" | "s3" | "hippius") {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let key = key.trim();
-        let val = value.trim().trim_matches('"').trim_matches('\'');
-        if val.is_empty() {
-            continue;
-        }
-        match key {
-            "storage" | "backend" => {
-                if val.eq_ignore_ascii_case("s3") || val.eq_ignore_ascii_case("hippius") {
-                    kind = BackendKind::S3;
-                } else if val.eq_ignore_ascii_case("local") || val.eq_ignore_ascii_case("fs") {
-                    kind = BackendKind::Local;
-                }
-            }
-            "bucket" if bucket.is_none() => bucket = Some(val.to_owned()),
-            "endpoint" | "s3_endpoint" if endpoint.is_none() => endpoint = Some(val.to_owned()),
-            _ => {}
-        }
-    }
-    if kind == BackendKind::Unknown && bucket.is_some() {
-        kind = BackendKind::S3;
-    }
-    BackendInfo {
-        kind,
-        bucket,
-        endpoint,
-        config_path,
-    }
-}
-
-/// Parses memory hits from `hippius-mem recall` stdout (handles either JSON or human-readable
-/// lines containing `mem_<ULID>`).
-fn parse_cli_recall(stdout: &str) -> Vec<HubMemoryHit> {
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(stdout)
-        && let Some(pointers) = value.get("pointers").and_then(serde_json::Value::as_array)
-    {
-        let mut hits = Vec::new();
-        for p in pointers {
-            if p.get("weak")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false)
-            {
-                continue;
-            }
-            let Some(id) = p.get("id").and_then(serde_json::Value::as_str) else {
-                continue;
-            };
-            if MemoryId::parse(id).is_err() {
-                continue;
-            }
-            let Some(summary) = p
-                .get("summary")
-                .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            if hits.iter().any(|h: &HubMemoryHit| h.id == id) {
-                continue;
-            }
-            let kind = p
-                .get("type")
-                .or_else(|| p.get("kind"))
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned);
-            hits.push(HubMemoryHit {
-                id: id.to_owned(),
-                summary: summary.to_owned(),
-                kind,
-            });
-        }
-        return hits;
-    }
-    let mut hits = Vec::new();
-    for line in stdout.lines() {
-        let mut cursor = line.trim();
-        while let Some(pos) = cursor.find("mem_") {
-            let after = &cursor[pos..];
-            let id: String = after
-                .chars()
-                .take_while(|c| *c == '_' || c.is_ascii_alphanumeric())
-                .collect();
-            if MemoryId::parse(&id).is_ok() {
-                let rest = after[id.len()..]
-                    .trim()
-                    .trim_start_matches([':', '-', ']', ')', '·'])
-                    .trim();
-                if !rest.is_empty() && !hits.iter().any(|h: &HubMemoryHit| h.id == id) {
-                    hits.push(HubMemoryHit {
-                        id,
-                        summary: rest.to_owned(),
-                        kind: None,
-                    });
-                }
-                break;
-            }
-            cursor = &after["mem_".len()..];
-        }
-    }
-    hits
-}
-
-fn run(command: Command, timeout: Duration, children: &Mutex<child::Groups>) -> Outcome {
-    run_with_stdin(command, None, timeout, children)
-}
-
-/// Runs `command` for at most `timeout` ([`child::run`]), its standard input `input`. Its
-/// group is in `children` while it runs, so the window's close ends it, and what it left
-/// running in the group is killed once its output closed.
-fn run_with_stdin(
-    mut command: Command,
-    input: Option<&[u8]>,
-    timeout: Duration,
-    children: &Mutex<child::Groups>,
-) -> Outcome {
-    let limits = child::Limits {
-        timeout,
-        stdout: child::Keep::Head(MAX_OUTPUT),
-        stderr: Some(child::Keep::Head(MAX_OUTPUT)),
-        end_group: true,
-    };
-    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim_end().to_owned();
-    match child::run(&mut command, input, &limits, Some(children)) {
-        child::Outcome::NotStarted(error) => Outcome::NotStarted(error),
-        child::Outcome::TimedOut => Outcome::TimedOut,
-        child::Outcome::Exited(exit) => Outcome::Exited {
-            code: exit.status.and_then(|status| status.code()),
-            stdout: text(&exit.stdout),
-            stderr: text(&exit.stderr),
-        },
-    }
-}
+mod helpers;
+#[cfg(test)]
+use helpers::user_config_from;
+pub(crate) use helpers::{HubMemoryHit, HubRecallRequest, not_ready};
+use helpers::{
+    Outcome, Place, cut, duration_words, exit_words, exited, find, last_words, parse_backend_toml,
+    parse_cli_recall, run, run_with_stdin, settled, stdio_server, strong_by_rank, user_config,
+    validate_cli_arg,
+};
 
 /// The environment of the real program in tests: a home of its own, with every variable that
 /// would point it elsewhere removed.
@@ -3066,236 +2779,4 @@ impl Memory {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::os::unix::ffi::OsStringExt;
-
-    use super::*;
-
-    #[test]
-    fn a_pipe_held_open_after_a_command_exits_does_not_turn_its_answer_into_a_timeout() {
-        // A helper left with the command's standard output and error: the pipes do not end
-        // when the command exits, as when another process inherited them.
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", "/bin/sleep 20 & echo said; exit 3"]);
-        let started = Instant::now();
-        let outcome = run(command, Duration::from_secs(10), &Mutex::default());
-        assert!(
-            matches!(&outcome, Outcome::Exited { code: Some(3), stdout, .. } if stdout == "said"),
-            "{outcome:?}"
-        );
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "answered after the grace, not the timeout: {:?}",
-            started.elapsed()
-        );
-    }
-
-    const FILE: &str = "hippius-mem/hippius-mem.toml";
-
-    #[test]
-    fn the_engineer_s_own_value_wins_then_xdg_then_home() {
-        let cwd = Some(Path::new("/launch"));
-        let config = user_config_from(
-            Some(OsString::from("/mine.toml")),
-            Some(OsString::from("/xdg")),
-            Some(OsString::from("/home")),
-            cwd,
-        );
-        assert_eq!(config, Ok(PathBuf::from("/mine.toml")));
-        let config = user_config_from(
-            None,
-            Some(OsString::from("/xdg")),
-            Some(OsString::from("/home")),
-            cwd,
-        );
-        assert_eq!(config, Ok(Path::new("/xdg").join(FILE)));
-        // Blank counts as unset, as hippius-mem reads it.
-        let config = user_config_from(
-            Some(OsString::from(" ")),
-            Some(OsString::from("")),
-            Some(OsString::from("/home")),
-            cwd,
-        );
-        assert_eq!(config, Ok(Path::new("/home/.config").join(FILE)));
-    }
-
-    #[test]
-    fn a_relative_value_never_names_a_file_in_the_repository() {
-        let cwd = Some(Path::new("/launch"));
-        let config = user_config_from(
-            Some(OsString::from("mine.toml")),
-            None,
-            Some(OsString::from("/home")),
-            cwd,
-        );
-        assert_eq!(config, Ok(PathBuf::from("/launch/mine.toml")));
-        let config = user_config_from(
-            None,
-            Some(OsString::from("xdg")),
-            Some(OsString::from("/home")),
-            cwd,
-        );
-        assert_eq!(config, Ok(Path::new("/home/.config").join(FILE)));
-        let error = user_config_from(
-            Some(OsString::from("mine.toml")),
-            None,
-            Some(OsString::from("/home")),
-            None,
-        )
-        .unwrap_err();
-        assert!(error.contains("set it to an absolute path"), "{error}");
-        let error = user_config_from(
-            None,
-            Some(OsString::from("xdg")),
-            Some(OsString::from("home")),
-            cwd,
-        )
-        .unwrap_err();
-        assert!(error.contains("cannot tell where"), "{error}");
-    }
-
-    #[test]
-    fn no_home_and_a_path_that_is_not_utf_8_are_refused() {
-        let cwd = Some(Path::new("/launch"));
-        let error = user_config_from(None, None, None, cwd).unwrap_err();
-        assert!(error.contains("set HOME"), "{error}");
-        let latin1 = Some(OsString::from_vec(b"/caf\xe9.toml".to_vec()));
-        let error = user_config_from(latin1, None, Some(OsString::from("/home")), cwd).unwrap_err();
-        assert!(error.contains("is not UTF-8"), "{error}");
-    }
-
-    #[test]
-    fn parse_backend_toml_respects_sections_and_quoted_hashes() {
-        let toml = r#"
-storage = "local"
-[embedding]
-endpoint = "https://embed.example.com"
-[profiles.prod]
-bucket = "wrong-profile-bucket"
-[s3]
-storage = "s3"
-bucket = "team-vault#1" # trailing comment
-endpoint = "https://s3.hippius.com"
-"#;
-        let info = parse_backend_toml(toml, None);
-        assert_eq!(info.kind, BackendKind::S3);
-        assert_eq!(info.bucket.as_deref(), Some("team-vault#1"));
-        assert_eq!(info.endpoint.as_deref(), Some("https://s3.hippius.com"));
-    }
-
-    #[test]
-    fn parse_cli_recall_validates_ids_and_scans_multiple_mem_tokens() {
-        let json = r#"{"pointers":[
-            {"id":"not-a-mem-id","summary":"skip me","weak":false},
-            {"id":"mem_01J00000000000000000000001","summary":"Valid hit","weak":false},
-            {"id":"mem_01J00000000000000000000001","summary":"Duplicate","weak":false},
-            {"id":"mem_01J00000000000000000000002","summary":"   ","weak":false}
-        ]}"#;
-        let hits = parse_cli_recall(json);
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].summary, "Valid hit");
-
-        let text =
-            "mem_pool mention before mem_01J00000000000000000000003: Always hold lock first\n";
-        let text_hits = parse_cli_recall(text);
-        assert_eq!(text_hits.len(), 1);
-        assert_eq!(text_hits[0].id, "mem_01J00000000000000000000003");
-        assert_eq!(text_hits[0].summary, "Always hold lock first");
-
-        assert!(validate_cli_arg("bucket", "--evil", true).is_err());
-        assert!(validate_cli_arg("bucket", "ok\nline2", true).is_err());
-        assert!(validate_cli_arg("bucket", "my-bucket", true).is_ok());
-    }
-
-    /// One query with many hits does not push out another query's best: the review takes
-    /// every query's first, then every query's second, each memory once, strong ones only.
-    #[test]
-    fn a_review_takes_each_query_s_best_first() {
-        let recall = |pointers: &[(&str, bool)]| -> Recall {
-            let pointers: Vec<_> = pointers
-                .iter()
-                .map(|(id, weak)| {
-                    serde_json::json!({ "id": id, "summary": "s", "weak": weak,
-                                        "author": "a", "updated": 1 })
-                })
-                .collect();
-            serde_json::from_value(serde_json::json!({ "pointers": pointers })).unwrap()
-        };
-        let recalls = [
-            recall(&[("mem_01A", false), ("mem_01B", false), ("mem_01C", false)]),
-            recall(&[("mem_01W", true), ("mem_01D", false)]),
-            recall(&[("mem_01E", false), ("mem_01A", false), ("not an id", false)]),
-        ];
-        let ids: Vec<String> = strong_by_rank(&recalls)
-            .into_iter()
-            .map(|id| id.0)
-            .collect();
-        assert_eq!(ids, ["mem_01A", "mem_01D", "mem_01E", "mem_01B", "mem_01C"]);
-    }
-
-    #[test]
-    fn the_kept_save_endings_stop_at_their_cap_oldest_first() {
-        let job = |n: usize| RememberJob {
-            note: None,
-            note_type: NoteType::Decision,
-            summary: format!("s{n}"),
-            body: String::new(),
-            repo: "global".to_owned(),
-            force: false,
-        };
-        let mut calls = Calls::default();
-        for n in 0..=REMEMBERED_CAP {
-            calls.insert_remembered(job(n), Err(String::new()));
-        }
-        // Kept again under the same key, an ending is not counted twice.
-        calls.insert_remembered(job(REMEMBERED_CAP), Err("again".to_owned()));
-        assert_eq!(calls.remembered.len(), REMEMBERED_CAP);
-        assert_eq!(calls.remembered_order.len(), REMEMBERED_CAP);
-        assert!(!calls.remembered.contains_key(&job(0)));
-        assert!(calls.remembered.contains_key(&job(1)));
-    }
-
-    /// Two reviews of the same work each wait on their own answer, so each is queued; a full
-    /// queue drops a page's recall to make room, never a review's.
-    #[test]
-    fn every_review_s_recall_is_queued_and_never_dropped() {
-        let review = |id| {
-            let (reply, _answer) = mpsc::sync_channel(1);
-            Task::Review(ReviewRecall {
-                id,
-                queries: vec!["secret prompt".to_owned(), "a.txt".to_owned()],
-                reply,
-                cancelled: Arc::new(AtomicBool::new(false)),
-            })
-        };
-        let mut calls = Calls::default();
-        assert!(calls.enqueue(review(1)));
-        assert!(calls.enqueue(review(2)));
-        assert!(calls.enqueue(review(2)), "the same one is queued once");
-        assert_eq!(calls.queue.len(), 2);
-
-        let recall = |n: usize| {
-            Task::Recall(Query {
-                text: format!("q{n}"),
-                file: None,
-            })
-        };
-        for n in 2..QUEUE_CAP {
-            assert!(calls.enqueue(recall(n)));
-        }
-        assert!(calls.enqueue(review(3)), "a recall makes room");
-        let reviews = calls
-            .queue
-            .iter()
-            .filter(|task| matches!(task, Task::Review(_)))
-            .count();
-        assert_eq!((calls.queue.len(), reviews), (QUEUE_CAP, 3));
-
-        let shown = format!("{:?}", review(4));
-        assert!(
-            shown.contains("id: 4") && shown.contains("queries: 2"),
-            "{shown}"
-        );
-        assert!(!shown.contains("secret"), "{shown}");
-    }
-}
+mod tests;

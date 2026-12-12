@@ -490,12 +490,16 @@ impl fmt::Debug for Job {
 /// control actions (`/api/file`, `/api/notes`, `/api/run/cancel`, `/api/run/permission`, ...).
 fn is_slow_route(request: &Request<Vec<u8>>) -> bool {
     let path = request.uri().path();
-    let is_post = request.method() == wry::http::Method::POST;
+    let method = request.method();
     if (path.starts_with("/api/pr/") && path != "/api/pr/draft-comments")
         || path.starts_with("/api/thread/pr")
     {
         return true;
     }
+    if method == wry::http::Method::DELETE && path == "/api/notes" {
+        return true;
+    }
+    let is_post = method == wry::http::Method::POST;
     matches!(
         (is_post, path),
         (
@@ -503,11 +507,20 @@ fn is_slow_route(request: &Request<Vec<u8>>) -> bool {
             "/api/hub/sync"
                 | "/api/hub/evaluate"
                 | "/api/hub/issues"
+                | "/api/hub/repos"
+                | "/api/hub/events/read"
                 | "/api/plans/turn"
                 | "/api/plans/judge"
                 | "/api/plans/publish"
                 | "/api/open"
                 | "/api/init"
+                | "/api/open-editor"
+                | "/api/analysis"
+                | "/api/analysis/update"
+                | "/api/analysis/check"
+                | "/api/analysis/start-over"
+                | "/api/memory/draft"
+                | "/api/notes/resolve"
                 | "/api/lane/start"
                 | "/api/lane/gate/approve"
                 | "/api/lane/gate/revise"
@@ -526,7 +539,14 @@ fn is_slow_route(request: &Request<Vec<u8>>) -> bool {
                 | "/api/usage/refresh"
         ) | (
             false,
-            "/api/hub" | "/api/search" | "/api/working-diff" | "/api/welcome/quote"
+            "/api/hub"
+                | "/api/search"
+                | "/api/working-diff"
+                | "/api/welcome/quote"
+                | "/api/run/changes"
+                | "/api/run/preview"
+                | "/api/run/uncommitted"
+                | "/api/analysis"
         )
     )
 }
@@ -831,8 +851,9 @@ fn build_webview(
                 drop(opened);
                 return false;
             }
-            url.starts_with("postil://")
+            url.starts_with("postil://localhost/")
         })
+        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         // On macOS, wry fires `Started` from `didCommitNavigation`, before it runs the scripts
         // it queued and stops queueing (wry 0.57.3, `wkwebview/navigation.rs`,
         // `did_commit_navigation`); its docs say only "started loading", and other platforms'

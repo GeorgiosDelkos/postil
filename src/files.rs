@@ -46,11 +46,11 @@ pub(crate) fn unreadable_copy(file: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Copies `bytes`, a file's contents that could not be parsed, to [`unreadable_copy`] and
-/// returns nothing: the copy is best effort, and its failure changes nothing for the caller.
-/// A copy that already holds these bytes is not written again, so a broken file read on every
-/// request costs one comparison.
-fn keep_unreadable(file: &Path, bytes: &[u8]) {
+/// Copies `bytes`, a file's contents that could not be parsed or came from an older version, to
+/// [`unreadable_copy`] and returns nothing: the copy is best effort, and its failure changes
+/// nothing for the caller. A copy that already holds these bytes is not written again, so a
+/// broken file read on every request costs one comparison.
+pub(crate) fn keep_unreadable(file: &Path, bytes: &[u8]) {
     let copy = unreadable_copy(file);
     if fs::read(&copy).is_ok_and(|kept| kept == bytes) {
         return;
@@ -101,14 +101,35 @@ pub(crate) fn other_version(stored: u32, reads: u32) -> String {
 
 /// Reads `file` as a `T` when its `version` is `version`, the one this build writes.
 pub(crate) fn load_versioned<T: DeserializeOwned>(file: &Path, version: u32) -> Stored<T> {
+    load_versioned_migrating(file, version, |_, _| None)
+}
+
+/// Reads `file` as a `T`, allowing callers to migrate older schema versions (`stored < version`)
+/// into the current shape while continuing to refuse newer versions (`stored > version`) as
+/// [`Stored::Newer`]. Unmigratable older files and broken JSON are backed up beside `file` via
+/// [`unreadable_copy`] before returning [`Stored::Nothing`].
+pub(crate) fn load_versioned_migrating<T, F>(file: &Path, version: u32, migrate: F) -> Stored<T>
+where
+    T: DeserializeOwned,
+    F: FnOnce(u32, serde_json::Value) -> Option<T>,
+{
     let Ok(bytes) = fs::read(file) else {
         return Stored::Nothing;
     };
     match parse_versioned(&bytes, version) {
         Ok(stored) => Stored::Current(stored),
         Err(Versioned::Other(stored)) if stored > version => Stored::Newer,
-        // An older version reads as absent and is replaced: what it held is let go.
-        Err(Versioned::Other(_)) => Stored::Nothing,
+        Err(Versioned::Other(stored)) => {
+            if let Ok(raw) = serde_json::from_slice::<serde_json::Value>(&bytes)
+                && let Some(upgraded) = migrate(stored, raw)
+            {
+                return Stored::Current(upgraded);
+            }
+            keep_unreadable(file, &bytes);
+            Stored::Nothing
+        }
+        // An unparseable file reads as absent and is replaced on the next save; keep a backup
+        // copy beside it so user data is never silently lost.
         Err(Versioned::Parse(_)) => {
             keep_unreadable(file, &bytes);
             Stored::Nothing
@@ -251,6 +272,7 @@ pub(crate) fn write_atomically(file: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// As [`write_atomically`], but a new file is the owner's alone (`0600`): for secrets, as an
 /// agent's sign-in tokens.
+#[cfg(test)]
 pub(crate) fn write_private_atomically(file: &Path, bytes: &[u8]) -> io::Result<()> {
     write_atomically_mode(file, bytes, true, 0o600)
 }
@@ -658,13 +680,13 @@ mod tests {
             assert!(matches!(loaded(name, contents), Stored::Nothing), "{name}");
         }
 
-        // What was read but not parsed is kept beside the file; a missing or older one is not.
+        // What was read but not parsed (or came from an older version) is kept beside the file.
         let dir = TempDir::new("files-kept");
         let file = dir.path().join("probe.json");
         for (contents, kept) in [
             ("{ not json", true),
             (r#"{"version": 2, "value": 7, "x": 1}"#, true),
-            (r#"{"version": 1, "value": 7}"#, false),
+            (r#"{"version": 1, "value": 7}"#, true),
         ] {
             drop(fs::remove_file(unreadable_copy(&file)));
             fs::write(&file, contents).unwrap();
@@ -686,5 +708,43 @@ mod tests {
         let file = dir.path().join("probe.json");
         fs::create_dir(&file).unwrap();
         assert!(matches!(load_versioned::<Probe>(&file, 2), Stored::Nothing));
+    }
+
+    #[test]
+    fn load_versioned_migrating_upgrades_older_versions_and_refuses_newer_ones() {
+        let dir = TempDir::new("files-migrate");
+        let file = dir.path().join("probe.json");
+
+        // Older v1 file migrates into v2 without writing an `.unreadable` backup.
+        fs::write(&file, r#"{"version": 1, "oldValue": 42}"#).unwrap();
+        let migrated = load_versioned_migrating(&file, 2, |ver, raw| {
+            if ver != 1 {
+                return None;
+            }
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "test fixture holds small integer 42"
+            )]
+            let value = raw.get("oldValue")?.as_u64()? as u32;
+            Some(Probe { version: 2, value })
+        });
+        assert!(matches!(
+            migrated,
+            Stored::Current(Probe {
+                version: 2,
+                value: 42
+            })
+        ));
+        assert!(
+            !unreadable_copy(&file).exists(),
+            "a successful migration must not leave an unreadable backup"
+        );
+
+        // Newer v3 file is still refused as `Stored::Newer` and never passed to `migrate`.
+        fs::write(&file, r#"{"version": 3, "value": 99}"#).unwrap();
+        let newer = load_versioned_migrating::<Probe, _>(&file, 2, |_, _| {
+            panic!("migrate must never run on newer versions");
+        });
+        assert!(matches!(newer, Stored::Newer));
     }
 }

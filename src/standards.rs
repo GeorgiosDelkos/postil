@@ -135,6 +135,18 @@ impl RepoGuidance {
         }
     }
 
+    /// Returns a copy that keeps only `custom_rules` (inlined from the trusted main checkout)
+    /// and omits relative worktree file names (`AGENTS.md`, `CLAUDE.md`, quality configs) so an
+    /// agent running inside an untrusted PR head checkout is never told to follow the PR's own
+    /// instruction files.
+    pub(crate) fn without_worktree_docs(&self) -> Self {
+        Self {
+            docs: Vec::new(),
+            quality_configs: Vec::new(),
+            custom_rules: self.custom_rules.clone(),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.docs.is_empty() && self.quality_configs.is_empty() && self.custom_rules.is_none()

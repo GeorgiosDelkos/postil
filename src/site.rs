@@ -9,26 +9,39 @@
 //! the `Site` (`spawn_site_worker`); this module never touches the window.
 
 mod autopilot;
+mod cache;
 mod http;
 mod hub_routes;
 mod plan_routes;
+mod run_routes;
+mod views;
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
-use std::time::SystemTime;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use wry::http::{Method, Request, StatusCode};
 
+#[cfg(test)]
+use self::cache::FILE_CACHE_CAP;
+use self::cache::{
+    FILE_CACHE_MAX_ENTRY_BYTES, FileCache, HighlightCache, LedgerCache, NotesCache, SettingsCache,
+};
 pub(crate) use self::http::{Reply, page_asset, reply};
 use self::http::{
     again, bad_request, json_or_error, not_allowed, not_found, on, parse_body, query_param,
     query_value, to_json,
 };
 use self::hub_routes::triages_with_memory;
+use self::views::{
+    AgentView, CheckView, DraftReply, DraftRequest, EditNote, FileView, FolderRequest,
+    HighlightBatchBody, HighlightBody, HighlightView, JoinBundleBody, LiveRun, MAX_HIGHLIGHT_BATCH,
+    MemoryView, ModelsRequest, ModelsView, OpenEditorBody, RecentProject, RepoInfo, ResetSettings,
+    SaveSettings, SettingsView, ToolsView, UsageAgentView, UsageView,
+};
 use crate::agents::{self, BUILT_IN, Scanner};
 use crate::analysis::{self, AnalysisJob, AnalyzeRequest, UpdateRequest, Verdict};
 use crate::autopilot::AutopilotManager;
@@ -36,20 +49,21 @@ use crate::definitions::Definitions;
 use crate::error::{Error, Result, error_chain};
 use crate::files::config_dir;
 use crate::folders::{self, SaveFolders};
-use crate::highlight::{self, HighlightedLines, Highlighter};
+use crate::highlight::{self, Highlighter};
 use crate::hub::HubManager;
-use crate::layout::{self, Layout, RawLayout};
-use crate::memory::{self, BackendInfo, Memory, MemoryId, RememberRequest, UpgradeS3Request};
+use crate::memory::{self, Memory, MemoryId, RememberRequest, UpgradeS3Request};
 use crate::models::{ModelProber, ModelReport};
 use crate::notes::{self, NewNote, Review};
 use crate::plans::PlanManager;
 use crate::recent;
 use crate::repo::{FileStamp, Repo};
-use crate::run::{Ending, Runner, Signals, StartedUpdate};
-use crate::settings::{self, AgentSlot, CustomAgent, RawSettings, Settings, TeamMemory};
+use crate::run::{Runner, Signals, StartedUpdate};
+#[cfg(test)]
+use crate::settings::RawSettings;
+use crate::settings::{self, Settings, TeamMemory};
 use crate::sync::lock;
 use crate::usage::{
-    ledger::{self, AgentActivity, Range, Scope, Totals},
+    ledger::{self, AgentActivity, Range, Scope},
     now_secs,
     quota::{QuotaFetch, QuotaPoller, QuotaReport, QuotaStatus},
     scanner::SessionScanner,
@@ -83,7 +97,12 @@ pub(crate) fn start_site(
     let home = user_home.as_deref().map(|dir| dir.join(".postil"));
     let sessions = match bench {
         Some(_) => SessionScanner::disabled(),
-        None => SessionScanner::new(user_home),
+        None => SessionScanner::with_cache(
+            user_home,
+            config
+                .as_deref()
+                .map(|dir| dir.join("usage-scan-cache.json")),
+        ),
     };
     let site = Site::new(config.as_deref(), home.as_deref(), bench, agents, signals)
         .with_session_scanner(sessions);
@@ -159,13 +178,6 @@ fn evict_when_full<T>(
     pool.remove(&key)
 }
 
-/// Cached live daily quote (or negative offline cooldown) for the Welcome screen.
-struct DailyQuoteCache {
-    day: u64,
-    entry: Option<(String, String)>,
-    failed_at: Option<std::time::Instant>,
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WelcomeQuoteView {
@@ -173,31 +185,6 @@ struct WelcomeQuoteView {
     author: Option<String>,
     live: bool,
     user_name: Option<String>,
-}
-
-/// One item in `ZenQuotes`' JSON array (`[{"q": "...", "a": "..."}]`).
-#[derive(Deserialize)]
-struct ZenQuoteEntry {
-    q: String,
-    a: String,
-}
-
-/// Parses the first usable quote from a `ZenQuotes` JSON reply, rejecting rate-limit stubs.
-fn parse_zen_quote(bytes: &[u8]) -> Option<(String, String)> {
-    let entries: Vec<ZenQuoteEntry> = serde_json::from_slice(bytes).ok()?;
-    for entry in entries {
-        let quote = entry.q.trim();
-        let author = entry.a.trim();
-        if quote.is_empty()
-            || author.is_empty()
-            || author.eq_ignore_ascii_case("zenquotes.io")
-            || quote.contains("Too many requests")
-        {
-            continue;
-        }
-        return Some((quote.to_owned(), author.to_owned()));
-    }
-    None
 }
 
 /// Resolves the user's first name for the Welcome greeting from `git config --global user.name`
@@ -223,36 +210,6 @@ fn resolve_user_first_name() -> Option<String> {
     let mut chars = trimmed.chars();
     let first = chars.next()?;
     Some(format!("{}{}", first.to_uppercase(), chars.as_str()))
-}
-
-fn fetch_live_quote(fresh: bool) -> Option<(String, String)> {
-    let url = if fresh {
-        "https://zenquotes.io/api/random"
-    } else {
-        "https://zenquotes.io/api/today"
-    };
-    let output = std::process::Command::new("/usr/bin/curl")
-        .args([
-            "--disable",
-            "-sS",
-            "--max-time",
-            "3",
-            "--max-filesize",
-            "65536",
-            url,
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    parse_zen_quote(&output.stdout)
-}
-
-fn current_utc_day() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() / 86_400)
 }
 
 /// Everything the page can ask for.
@@ -282,6 +239,7 @@ pub(crate) struct Site {
     /// Serializes `save_settings` and `reset_settings` across the 4-thread worker pool.
     settings_lock: Mutex<()>,
     highlighter: Highlighter,
+    highlight_cache: Mutex<HighlightCache>,
     /// The file the benchmark opens, when this is a benchmark run.
     bench: Option<String>,
     /// Where the recent projects are listed (`recent.rs`); `None` when the configuration
@@ -301,8 +259,6 @@ pub(crate) struct Site {
     /// Cached parsed records of `usage_file`, keyed by `(modified, len)` so repeated usage
     /// polls do not re-read and re-parse `usage.jsonl`.
     ledger_cache: Mutex<Option<LedgerCache>>,
-    /// Cached live daily quote for the Welcome screen (fetched at most once per day).
-    quote_cache: Mutex<Option<DailyQuoteCache>>,
     /// Cached user first name for the personal Welcome greeting.
     user_name: std::sync::OnceLock<Option<String>>,
     /// Postil's home folder, `~/.postil`, under which threads' worktrees live (`thread.rs`);
@@ -335,132 +291,12 @@ pub(crate) struct Site {
     autopilot_lock: Mutex<()>,
     /// Set by [`Site::shutdown`]: the background services then start nothing more.
     closing: AtomicBool,
+    /// Weak self-handle set by [`Site::start_background_services`] so runners can ask the Site
+    /// to reclaim disk space from sibling pooled repositories on the same volume.
+    self_weak: std::sync::OnceLock<std::sync::Weak<Self>>,
     /// Tells the page a run changed, or the Hub did. The Hub's manager holds the Hub's, and
     /// each project's runner both.
     signals: Signals,
-}
-
-/// Cached parsed `usage.jsonl` records, invalidated when `(modified, len)` changes.
-struct LedgerCache {
-    modified: Option<SystemTime>,
-    /// The file's length when it was last read: unchanged with the same `modified`, nothing
-    /// was written since, even when a torn last line keeps `parsed_offset` short of it.
-    seen_len: u64,
-    parsed_offset: u64,
-    dev: u64,
-    ino: u64,
-    records: Arc<[ledger::LedgerRecord]>,
-}
-
-/// Cached `settings.json` load result, invalidated when [`FileStamp`] changes.
-struct SettingsCache {
-    /// `None` when the file did not exist at the cached check.
-    stamp: Option<FileStamp>,
-    loaded: settings::Loaded,
-}
-
-/// Bounded LRU cache of serialized `GET /api/file` JSON responses for the open project.
-const FILE_CACHE_CAP: usize = 24;
-/// Maximum total bytes held by [`FileCache`] across all cached entries.
-const FILE_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
-/// Largest single serialized `GET /api/file` response eligible for caching.
-const FILE_CACHE_MAX_ENTRY_BYTES: usize = 4 * 1024 * 1024;
-
-#[derive(Debug, Default)]
-struct FileCache {
-    entries: Vec<CachedFile>,
-    total_bytes: usize,
-}
-
-#[derive(Debug)]
-struct CachedFile {
-    path: String,
-    stamp: FileStamp,
-    json: Arc<[u8]>,
-}
-
-impl FileCache {
-    fn get(&mut self, path: &str, stamp: FileStamp) -> Option<Arc<[u8]>> {
-        let index = self
-            .entries
-            .iter()
-            .position(|entry| entry.path == path && entry.stamp == stamp)?;
-        let entry = self.entries.remove(index);
-        let json = Arc::clone(&entry.json);
-        self.entries.push(entry);
-        Some(json)
-    }
-
-    fn insert(&mut self, path: String, stamp: FileStamp, json: Arc<[u8]>) {
-        if json.len() > FILE_CACHE_MAX_ENTRY_BYTES {
-            return;
-        }
-        if let Some(index) = self.entries.iter().position(|entry| entry.path == path) {
-            let old = self.entries.remove(index);
-            self.total_bytes = self.total_bytes.saturating_sub(old.json.len());
-        }
-        while !self.entries.is_empty()
-            && (self.entries.len() >= FILE_CACHE_CAP
-                || self.total_bytes.saturating_add(json.len()) > FILE_CACHE_MAX_BYTES)
-        {
-            let evicted = self.entries.remove(0);
-            self.total_bytes = self.total_bytes.saturating_sub(evicted.json.len());
-        }
-        self.total_bytes = self.total_bytes.saturating_add(json.len());
-        self.entries.push(CachedFile { path, stamp, json });
-    }
-}
-
-/// Cached `GET /api/notes` serialized JSON keyed by `review.json` stamp and referenced file stamps.
-#[derive(Debug)]
-struct NotesCache {
-    review_stamp: Option<FileStamp>,
-    path_stamps: Vec<(String, PathStamp)>,
-    json: Arc<[u8]>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum PathStamp {
-    File(Option<FileStamp>),
-    Kind(Option<crate::repo::PathKind>),
-}
-
-impl NotesCache {
-    fn matches(&self, repo: &Repo) -> bool {
-        if FileStamp::at(&repo.review_file()) != self.review_stamp {
-            return false;
-        }
-        self.path_stamps
-            .iter()
-            .all(|(path, expected)| match expected {
-                PathStamp::File(expected_stamp) => {
-                    let current = repo.inside(path).ok().and_then(|full| FileStamp::at(&full));
-                    current == *expected_stamp
-                }
-                PathStamp::Kind(expected_kind) => repo.kind(path).ok().flatten() == *expected_kind,
-            })
-    }
-
-    /// The stamps of the files and paths `review`'s notes are on. Taken before the notes are
-    /// placed ([`notes::current_with`]), so a file changed while they are placed fails the
-    /// next [`NotesCache::matches`] rather than pinning the reply placed from the older text.
-    fn path_stamps(repo: &Repo, review: &notes::Review) -> Vec<(String, PathStamp)> {
-        let mut seen_files = std::collections::HashSet::new();
-        let mut seen_paths = std::collections::HashSet::new();
-        let mut path_stamps = Vec::new();
-        for (path, is_line) in review.referenced_targets() {
-            if is_line {
-                if seen_files.insert(path.to_owned()) {
-                    let stamp = repo.inside(path).ok().and_then(|full| FileStamp::at(&full));
-                    path_stamps.push((path.to_owned(), PathStamp::File(stamp)));
-                }
-            } else if seen_paths.insert(path.to_owned()) {
-                let kind = repo.kind(path).ok().flatten();
-                path_stamps.push((path.to_owned(), PathStamp::Kind(kind)));
-            }
-        }
-        path_stamps
-    }
 }
 
 /// The open project.
@@ -509,461 +345,6 @@ impl Project {
     }
 }
 
-/// The reply to `/api/repo` when a project is open; `null` when none is.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct RepoInfo<'a> {
-    name: String,
-    root: String,
-    branch: String,
-    files: Vec<String>,
-    bench: Option<&'a str>,
-    warning: Option<String>,
-    /// The repository's name in team memory ([`Repo::memory_name`]); `None` without an
-    /// `origin` remote, when the Remember dialog offers only the whole team's memory.
-    memory_repo: Option<String>,
-    /// Per-file git status codes (`"M"`, `"A"`, `"D"`, `"R"`, `"?"`) in the working tree.
-    file_status: std::collections::HashMap<String, String>,
-}
-
-/// The body of `POST /api/open-editor`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct OpenEditorBody {
-    path: String,
-    #[serde(default)]
-    line: Option<u64>,
-}
-
-/// The body of `POST /api/highlight`: a fenced code block of an agent's reply.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HighlightBody {
-    /// What its fence calls the language (`rust`, `ts`).
-    language: String,
-    text: String,
-}
-
-/// The reply to `POST /api/highlight`.
-#[derive(Debug, Serialize)]
-struct HighlightView<'a> {
-    lines: HighlightedLines<'a>,
-}
-
-/// An entry of the reply to `/api/recent`.
-#[derive(Debug, Serialize)]
-struct RecentProject {
-    path: String,
-    name: String,
-    /// Whether the folder is still there; a moved or deleted one is listed, greyed out.
-    exists: bool,
-}
-
-/// The reply to `/api/settings`.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SettingsView<'a> {
-    settings: &'a Settings,
-    /// Why the settings file is not in use; saving is refused while this is set.
-    problem: Option<String>,
-    /// The file's revision, which a save names (`settings::save`).
-    revision: String,
-    /// The settings file, for the dialog to name; `None` without a home directory.
-    file: Option<String>,
-    /// Whether there is a configuration directory but no settings file in it yet, so the
-    /// startup wizard opens on first launch.
-    first_run: bool,
-    /// Every agent, built-in ones first; `None` while the agent scan runs.
-    agents: Option<Vec<AgentView<'a>>>,
-    /// Team memory: whether hippius-mem is installed and set up.
-    memory: MemoryView,
-    /// External tools found on the search path; `None` while the agent scan runs.
-    tools: Option<ToolsView>,
-    /// The smallest and largest code font size.
-    font_sizes: [u8; 2],
-    tab_widths: [u8; 3],
-}
-
-/// Team memory as the settings dialog shows it.
-#[derive(Debug, Serialize)]
-struct MemoryView {
-    /// Whether a check or a set up runs, so the page asks again shortly.
-    pending: bool,
-    /// `None` while a check runs.
-    state: Option<MemoryStateView>,
-    /// The last set up; `None` before the first.
-    setup: Option<memory::Setup>,
-    /// Detected storage backend (`local` trial vault vs paid remote `s3` bucket).
-    backend: BackendInfo,
-}
-
-/// [`memory::State`] with its path as text.
-#[derive(Debug, Serialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-enum MemoryStateView {
-    Missing,
-    Unconfigured {
-        path: String,
-        problem: Option<String>,
-    },
-    Ready {
-        path: String,
-    },
-}
-
-impl From<memory::Status> for MemoryView {
-    fn from(status: memory::Status) -> Self {
-        let text = |path: &Path| path.to_string_lossy().into_owned();
-        let state = status.state.map(|state| match state {
-            memory::State::Missing => MemoryStateView::Missing,
-            memory::State::Unconfigured { path, problem } => MemoryStateView::Unconfigured {
-                path: text(&path),
-                problem,
-            },
-            memory::State::Ready { path } => MemoryStateView::Ready { path: text(&path) },
-        });
-        Self {
-            pending: state.is_none() || status.setup == Some(memory::Setup::Running),
-            state,
-            setup: status.setup,
-            backend: status.backend,
-        }
-    }
-}
-
-/// External tools found on the search path, for the startup wizard's readiness check.
-#[derive(Debug, Serialize)]
-struct ToolsView {
-    git: Option<String>,
-    npx: Option<String>,
-    gh: Option<String>,
-}
-
-/// The body of `PUT /api/settings`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SaveSettings {
-    /// The revision of the settings file the change started from.
-    revision: String,
-    settings: RawSettings,
-}
-
-/// The body of `POST /api/settings/reset`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ResetSettings {
-    /// The revision of the settings file the engineer chose to reset.
-    revision: String,
-}
-
-/// The body of `POST /api/agents/models`.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ModelsRequest {
-    /// The agents whose models the page shows, by name.
-    agents: Vec<String>,
-    /// The page's custom agents, saved or not: the wizard saves only when it finishes. A
-    /// name found here is probed with this command, before the saved settings' one.
-    #[serde(default)]
-    custom_agents: Vec<CustomAgent>,
-}
-
-/// The reply to `POST /api/agents/models`.
-#[derive(Debug, Serialize)]
-struct ModelsView {
-    /// Whether any report is still loading, so the page asks again shortly.
-    loading: bool,
-    /// Each asked-for agent's report, by name.
-    models: BTreeMap<String, ModelReport>,
-}
-
-/// An agent as the settings dialog lists it.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct AgentView<'a> {
-    name: &'a str,
-    command: &'a str,
-    built_in: bool,
-    /// Where the agent's program is; `None` when it is not installed.
-    found: Option<String>,
-}
-
-/// The reply to `GET /api/usage` and `POST /api/usage/refresh`.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct UsageView {
-    scope: Scope,
-    has_project: bool,
-    project_name: Option<String>,
-    range: Range,
-    scanning: bool,
-    polling: bool,
-    ledger_file: Option<String>,
-    summary: Totals,
-    /// Installed built-in agents, installed/used custom agents, and any other agent with
-    /// recorded usage in the selected window; `None` while the agent scan runs.
-    agents: Option<Vec<UsageAgentView>>,
-}
-
-/// One agent's live quota and filtered Postil activity in [`UsageView`].
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct UsageAgentView {
-    name: String,
-    built_in: bool,
-    found: Option<String>,
-    enabled: bool,
-    quota: QuotaReport,
-    activity: AgentActivity,
-}
-
-/// The reply to `GET /api/layout`.
-#[derive(Debug, Serialize)]
-struct LayoutView {
-    #[serde(flatten)]
-    layout: Layout,
-    /// The widths a double-click on a divider resets to.
-    defaults: Layout,
-    limits: LayoutLimits,
-}
-
-/// The smallest and largest width of each resizable pane, in CSS px.
-#[derive(Debug, Serialize)]
-struct LayoutLimits {
-    sidebar: [u32; 2],
-    tray: [u32; 2],
-    map: [u32; 2],
-}
-
-/// The body of `POST /api/run`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SendRun {
-    /// The agent's name; the settings' agent when absent.
-    agent: Option<String>,
-    /// The ids of the notes to send, in order.
-    notes: Vec<String>,
-}
-
-/// The body of `POST /api/run/permission`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AnswerPermission {
-    /// The run that asks, `R3`.
-    run: String,
-    /// The request's number, as the run's log gives it (the agent's, counting on across the
-    /// turns of a kept agent).
-    request: usize,
-    /// The id of the option chosen, one the agent offered.
-    option: String,
-}
-
-/// The body of `POST /api/run/cancel`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CancelRun {
-    /// The run to stop, `R3`.
-    run: String,
-}
-
-/// The body of `POST /api/run/review`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReviewRun {
-    /// The run to review, `R3`.
-    of: String,
-    /// The reviewers for this review, in order, each an enabled agent and its model: the
-    /// engineer's pick in the run's dialog. Missing, the settings' reviewers review.
-    #[serde(default)]
-    reviewers: Option<Vec<AgentSlot>>,
-}
-
-/// The body of `PATCH /api/notes?id=N1`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EditNote {
-    /// The note's new text.
-    body: String,
-}
-
-/// The body of `POST /api/memory/draft`: the note a memory is drafted from.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DraftRequest {
-    note: String,
-}
-
-/// The reply to `POST /api/memory/draft`. `fallback` is the note's text, which the dialog opens
-/// with when no draft comes.
-#[derive(Debug, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-enum DraftReply {
-    /// No draft run: the note was never sent, or its thread ended or has no worktree record.
-    Fallback { body: String },
-    /// The draft run started; its view's `draft` holds the draft once it is over.
-    Run { run: String, fallback: String },
-}
-
-/// The body of `POST /api/run/follow`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FollowRun {
-    /// The run to follow up, the latest of its thread: `R3`.
-    of: String,
-    /// What the engineer asks.
-    text: String,
-}
-
-/// The body of `POST /api/thread/apply`.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ApplyThreadBody {
-    thread: String,
-    #[serde(default)]
-    three_way: bool,
-}
-
-/// The body of the `POST` routes under `/api/thread`: `apply`, `discard`, `pr`, `pr/state`,
-/// `pr/push`, `pr/ready`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ThreadBody {
-    /// The thread, by its first run: `R3`.
-    thread: String,
-}
-
-/// The body of `POST /api/thread/pr/merge`.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct MergeThreadPrBody {
-    thread: String,
-    #[serde(default)]
-    method: crate::github::MergeMethod,
-    #[serde(default)]
-    cleanup: bool,
-}
-
-/// The body of `POST /api/thread/fix-ci`.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct FixThreadCiBody {
-    thread: String,
-    latest_run: String,
-}
-
-/// The body of `POST /api/thread/address-comments`.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AddressPrCommentsBody {
-    latest_run: String,
-    comments: Vec<crate::github::GhPrComment>,
-}
-
-/// The body of `POST /api/run/question`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AnswerQuestion {
-    /// The run that asks, `R3`.
-    run: String,
-    /// The question's number, as the run's log gives it.
-    request: usize,
-    /// The form's values by field, or `null` to skip the question.
-    content: Option<serde_json::Map<String, serde_json::Value>>,
-}
-
-/// The reply to `/api/run/preview`.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct PreviewView {
-    /// The prompt's text, exactly as the agent will receive it.
-    prompt: String,
-    /// The files linked after the text, relative to the repository root. A folder note's
-    /// folder is not among them (`notes::Prompt::files`).
-    files: Vec<String>,
-    #[serde(flatten)]
-    uncommitted: UncommittedView,
-}
-
-/// The reply to `/api/run/uncommitted`, and part of `/api/run/preview`'s.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct UncommittedView {
-    /// How many changes the engineer's working tree has since the last commit, as `git status`
-    /// lists them, which the thread, started from that commit, does not see (docs/design.md,
-    /// "Threads"); `None` when the status could not be read, which the page says.
-    uncommitted: Option<usize>,
-    /// The files asked about among them (the linked files of a preview, the file of an ask):
-    /// their notes' lines may not match the agent's copy.
-    uncommitted_noted: Vec<String>,
-    /// Why `git status` failed, when `uncommitted` is `None`.
-    uncommitted_error: Option<String>,
-}
-
-/// The body of `POST /api/run/ask`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AskRun {
-    /// The question, a new note as `POST /api/notes` takes one.
-    note: NewNote,
-}
-
-/// The body of `POST /api/memory/join`.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct JoinBundleBody {
-    bundle: String,
-}
-
-/// The body of `POST /api/open` and `POST /api/init`.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct FolderRequest {
-    path: PathBuf,
-    /// Whether to stop a run under way in another project; refused (409) without it. The
-    /// page sends it once the engineer agreed.
-    #[serde(default)]
-    stop: bool,
-    /// Whether to keep a busy previous project alive in the background instead of stopping it.
-    #[serde(default)]
-    keep_background: bool,
-}
-
-/// What opening another project does while the open one has a run under way.
-#[derive(Debug, Clone, Copy)]
-enum LiveRun {
-    /// Refuses to open it, so the page can ask first.
-    Refuse,
-    /// Stops the run.
-    Stop,
-    /// Keeps the previous project alive in `Site::background_projects`.
-    KeepBackground,
-}
-
-/// The reply to `POST /api/analysis/check` ([`Site::check_analysis`]), as `{"state": ...}`.
-#[derive(Debug, Serialize)]
-#[serde(tag = "state", rename_all = "camelCase")]
-enum CheckView {
-    /// `checked` is `HEAD`, or another window started the update for it.
-    Same,
-    /// `checked` moved to `HEAD` with no run.
-    Untouched,
-    /// `checked` is gone, or no ancestor of `HEAD`: the pane offers Update.
-    Diverged,
-    /// The forced update `run` started at the commit whose short id is `commit`.
-    Updated { run: String, commit: String },
-    /// The update could not start, for `reason`; the next check tries again.
-    Blocked { reason: String },
-}
-
-/// The reply to `/api/file`.
-#[derive(Debug, Serialize)]
-struct FileView<'a> {
-    path: &'a str,
-    /// Whether the file's language has definitions to jump to.
-    definitions: bool,
-    lines: HighlightedLines<'a>,
-}
-
 impl Site {
     /// A site with no project open, keeping its files in `config` (`None` turns the recent
     /// list and the settings off), and threads' worktrees under `home` (`None` refuses every
@@ -996,6 +377,7 @@ impl Site {
             pool_uses: AtomicU64::new(0),
             settings_lock: Mutex::new(()),
             highlighter: Highlighter::new(),
+            highlight_cache: Mutex::new(HighlightCache::default()),
             bench: bench.map(str::to_owned),
             recent_file: config.map(|dir| dir.join("recent.json")),
             settings_file: config.map(|dir| dir.join(SETTINGS_FILE)),
@@ -1003,7 +385,6 @@ impl Site {
             layout_file: config.map(|dir| dir.join("layout.json")),
             usage_file: config.map(|dir| dir.join("usage.jsonl")),
             ledger_cache: Mutex::new(None),
-            quote_cache: Mutex::new(None),
             user_name: std::sync::OnceLock::new(),
             home: home.map(Path::to_owned),
             models: ModelProber::live(agents.clone()),
@@ -1016,6 +397,7 @@ impl Site {
             agents,
             quotas: QuotaPoller::live(),
             sessions: SessionScanner::disabled(),
+            self_weak: std::sync::OnceLock::new(),
             signals,
         }
     }
@@ -1029,6 +411,7 @@ impl Site {
     /// handlers: CI log pre-fetch, native notifications, and Autopilot rule evaluation).
     /// Uses weak references to `self` so dropping `Site` on quit is never blocked.
     pub(crate) fn start_background_services(self: &Arc<Self>) {
+        drop(self.self_weak.set(Arc::downgrade(self)));
         if self.bench.is_some() {
             return;
         }
@@ -1296,6 +679,13 @@ impl Site {
             self.home.clone(),
             self.usage_file.clone(),
         );
+        if let Some(weak_site) = self.self_weak.get().cloned() {
+            runner.set_space_reclaimer(Arc::new(move |requesting_root| {
+                if let Some(site) = weak_site.upgrade() {
+                    site.reclaim_space_from_other_repos(requesting_root);
+                }
+            }));
+        }
         Project {
             repo,
             runner,
@@ -1304,6 +694,27 @@ impl Site {
             file_cache: Arc::new(Mutex::new(FileCache::default())),
             notes_cache: Arc::new(Mutex::new(None)),
             used: 0,
+        }
+    }
+
+    /// Asks sibling pooled projects (and the open project when different from `requesting_root`)
+    /// to evict build folders / idle worktrees when the shared volume drops below `room::FLOOR`.
+    fn reclaim_space_from_other_repos(&self, requesting_root: &Path) {
+        let mut runners: Vec<Arc<Runner>> = lock(&self.background_projects)
+            .iter()
+            .filter(|(root, _)| root.as_path() != requesting_root)
+            .map(|(_, project)| Arc::clone(&project.runner))
+            .collect();
+        if let Ok(open) = self.open_project(|project| {
+            (project.repo.root() != requesting_root).then(|| Arc::clone(&project.runner))
+        }) && let Some(runner) = open
+        {
+            runners.push(runner);
+        }
+        for runner in runners {
+            if runner.evict_idle_for_space() {
+                break;
+            }
         }
     }
 
@@ -1435,14 +846,7 @@ impl Site {
         match uri.path() {
             "/api/repo" => on(method, &Method::GET, "GET", || self.repo_info()),
             "/api/recent" => on(method, &Method::GET, "GET", || Ok(self.recent())),
-            "/api/welcome/quote" => {
-                on(
-                    method,
-                    &Method::GET,
-                    "GET",
-                    || Ok(self.welcome_quote(query)),
-                )
-            }
+            "/api/welcome/quote" => on(method, &Method::GET, "GET", || Ok(self.welcome_quote())),
             "/api/open" => on(method, &Method::POST, "POST {\"path\": ...}", || {
                 self.open_folder(body, Repo::open)
             }),
@@ -1497,10 +901,13 @@ impl Site {
             path if path == "/api/memory" || path.starts_with("/api/memory/") => {
                 self.respond_memory(request)
             }
-            path @ ("/api/usage" | "/api/usage/refresh" | "/api/search" | "/api/working-diff"
-            | "/api/open-editor" | "/api/highlight") => {
-                self.respond_workspace(path, method, query, body)
-            }
+            path @ ("/api/usage"
+            | "/api/usage/refresh"
+            | "/api/search"
+            | "/api/working-diff"
+            | "/api/open-editor"
+            | "/api/highlight"
+            | "/api/highlight/batch") => self.respond_workspace(path, method, query, body),
             "/api/layout" => match *method {
                 Method::GET => reply(StatusCode::OK, "application/json", self.layout()),
                 Method::PUT => json_or_error(self.save_layout(body)),
@@ -1576,6 +983,12 @@ impl Site {
                 "POST {\"language\": \"rust\", \"text\": \"...\"}",
                 || self.highlight(body),
             ),
+            "/api/highlight/batch" => on(
+                method,
+                &Method::POST,
+                "POST {\"blocks\": [{\"language\": \"rust\", \"text\": \"...\"}]}",
+                || self.highlight_batch(body),
+            ),
             _ => not_found(),
         }
     }
@@ -1601,8 +1014,40 @@ impl Site {
     /// no file, so it needs no open project; a language with no grammar gives plain lines.
     fn highlight(&self, body: &[u8]) -> Result<Vec<u8>> {
         let request: HighlightBody = parse_body(body, Error::BadRequest)?;
-        let lines = self.highlighter.block(&request.language, &request.text)?;
-        Ok(to_json(&HighlightView { lines }))
+        self.highlight_cached(request.language, request.text)
+    }
+
+    fn highlight_cached(&self, language: String, text: String) -> Result<Vec<u8>> {
+        if let Some(cached) = lock(&self.highlight_cache).get(&language, &text) {
+            return Ok(cached.to_vec());
+        }
+        let lines = self.highlighter.block(&language, &text)?;
+        let json = to_json(&HighlightView { lines });
+        lock(&self.highlight_cache).insert(language, text, Arc::from(json.as_slice()));
+        Ok(json)
+    }
+
+    /// Colors up to [`MAX_HIGHLIGHT_BATCH`] fenced code blocks in one round trip, reusing the
+    /// per-block [`HighlightCache`] entries without re-serializing cached JSON.
+    fn highlight_batch(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: HighlightBatchBody = parse_body(body, Error::BadRequest)?;
+        if request.blocks.len() > MAX_HIGHLIGHT_BATCH {
+            return Err(Error::BadRequest(format!(
+                "highlight batch has {} blocks (at most {MAX_HIGHLIGHT_BATCH})",
+                request.blocks.len()
+            )));
+        }
+        let mut out = Vec::with_capacity(request.blocks.len() * 256 + 16);
+        out.extend_from_slice(br#"{"results":["#);
+        for (index, block) in request.blocks.into_iter().enumerate() {
+            if index > 0 {
+                out.push(b',');
+            }
+            let item = self.highlight_cached(block.language, block.text)?;
+            out.extend_from_slice(&item);
+        }
+        out.extend_from_slice(b"]}");
+        Ok(out)
     }
 
     fn open_in_editor(&self, body: &[u8]) -> Result<Vec<u8>> {
@@ -1677,66 +1122,11 @@ impl Site {
         to_json(&projects)
     }
 
-    /// The reply to `GET /api/welcome/quote`: a cached live quote for the day (or a fresh
-    /// random one with `?fresh=1`) plus the user's first name for the Welcome greeting.
-    fn welcome_quote(&self, query: &str) -> Vec<u8> {
-        const FAILURE_COOLDOWN: std::time::Duration = std::time::Duration::from_mins(10);
+    /// The reply to `GET /api/welcome/quote`: the user's first name for the Welcome greeting.
+    /// Quotes come strictly from the bundled offline collection (`ui/welcome-quotes.js`); Postil
+    /// never phones home to a third-party quote API.
+    fn welcome_quote(&self) -> Vec<u8> {
         let user_name = self.user_name.get_or_init(resolve_user_first_name).clone();
-        // Skip outbound network fetches when config is off (unit & E2E test servers).
-        if self.recent_file.is_none() {
-            return to_json(&WelcomeQuoteView {
-                quote: None,
-                author: None,
-                live: false,
-                user_name,
-            });
-        }
-        let fresh = matches!(query_value(query, "fresh").as_deref(), Some("1" | "true"));
-        let today = current_utc_day();
-        if !fresh
-            && let Some(cached) = lock(&self.quote_cache).as_ref()
-            && cached.day == today
-        {
-            if let Some((quote, author)) = &cached.entry {
-                return to_json(&WelcomeQuoteView {
-                    quote: Some(quote.clone()),
-                    author: Some(author.clone()),
-                    live: true,
-                    user_name,
-                });
-            }
-            if cached
-                .failed_at
-                .is_some_and(|at| at.elapsed() < FAILURE_COOLDOWN)
-            {
-                return to_json(&WelcomeQuoteView {
-                    quote: None,
-                    author: None,
-                    live: false,
-                    user_name,
-                });
-            }
-        }
-        if let Some((quote, author)) = fetch_live_quote(fresh) {
-            *lock(&self.quote_cache) = Some(DailyQuoteCache {
-                day: today,
-                entry: Some((quote.clone(), author.clone())),
-                failed_at: None,
-            });
-            return to_json(&WelcomeQuoteView {
-                quote: Some(quote),
-                author: Some(author),
-                live: true,
-                user_name,
-            });
-        }
-        if !fresh {
-            *lock(&self.quote_cache) = Some(DailyQuoteCache {
-                day: today,
-                entry: None,
-                failed_at: Some(std::time::Instant::now()),
-            });
-        }
         to_json(&WelcomeQuoteView {
             quote: None,
             author: None,
@@ -1931,19 +1321,39 @@ impl Site {
                     Err(error) => CheckView::Blocked {
                         reason: error_chain(&error),
                     },
-                    Ok(agent) => match runner.analyze_checked(
-                        agent,
-                        settings.team_memory(),
-                        expected.as_ref(),
-                        &head,
-                        planned,
-                    )? {
-                        StartedUpdate::Started { run, commit } => {
-                            CheckView::Updated { run, commit }
+                    Ok(agent) => {
+                        let threshold = f64::from(
+                            settings
+                                .autopilot()
+                                .quota_pause_threshold_percent
+                                .clamp(10, 100),
+                        );
+                        if let crate::usage::quota::QuotaGate::OverLimit {
+                            agent: limited,
+                            used_percent,
+                        } = self.quotas.check_gate(&[agent.name.as_str()], threshold)
+                        {
+                            CheckView::Blocked {
+                                reason: format!(
+                                    "{limited} quota at {used_percent:.0}% (limit {threshold:.0}%)"
+                                ),
+                            }
+                        } else {
+                            match runner.analyze_checked(
+                                agent,
+                                settings.team_memory(),
+                                expected.as_ref(),
+                                &head,
+                                planned,
+                            )? {
+                                StartedUpdate::Started { run, commit } => {
+                                    CheckView::Updated { run, commit }
+                                }
+                                StartedUpdate::AlreadyChecked => CheckView::Same,
+                                StartedUpdate::Blocked(reason) => CheckView::Blocked { reason },
+                            }
                         }
-                        StartedUpdate::AlreadyChecked => CheckView::Same,
-                        StartedUpdate::Blocked(reason) => CheckView::Blocked { reason },
-                    },
+                    }
                 }
             }
         };
@@ -2262,339 +1672,6 @@ impl Site {
         let request: JoinBundleBody = parse_body(body, Error::BadRequest)?;
         self.memory.join_bundle(request.bundle)?;
         Ok(self.settings())
-    }
-
-    /// The replies to `/api/thread` and the routes under it, as [`Site::respond`] gives them:
-    /// a thread's record, and ending it.
-    fn respond_thread(&self, path: &str, method: &Method, query: &str, body: &[u8]) -> Reply {
-        match path {
-            "/api/thread" => match *method {
-                Method::GET => match query_value(query, "id") {
-                    Some(id) => json_or_error(
-                        self.runner()
-                            .and_then(|runner| runner.thread_view(&id))
-                            .map(|thread| to_json(&thread)),
-                    ),
-                    None => bad_request("expected ?id=<the thread's first run>"),
-                },
-                _ => not_allowed("GET ?id=R1"),
-            },
-            "/api/thread/apply" => on(method, &Method::POST, "POST", || self.apply_thread(body)),
-            "/api/thread/discard" => on(method, &Method::POST, "POST", || {
-                self.on_thread(body, |runner, thread| {
-                    runner.end_thread(thread, Ending::Discard)
-                })
-            }),
-            "/api/thread/pr" => on(method, &Method::POST, "POST", || {
-                self.on_thread(body, Runner::open_pull_request)
-            }),
-            "/api/thread/pr/state" => on(method, &Method::POST, "POST", || {
-                self.on_thread(body, Runner::check_pull_request)
-            }),
-            "/api/thread/pr/push" => on(method, &Method::POST, "POST", || {
-                self.on_thread(body, Runner::push_pull_request)
-            }),
-            "/api/thread/pr/ready" => on(method, &Method::POST, "POST", || {
-                self.on_thread(body, Runner::ready_pull_request)
-            }),
-            "/api/thread/pr/merge" => on(method, &Method::POST, "POST", || {
-                self.merge_pull_request(body)
-            }),
-            "/api/thread/fix-ci" => on(method, &Method::POST, "POST", || {
-                self.fix_pull_request_ci(body)
-            }),
-            "/api/thread/address-comments" => on(method, &Method::POST, "POST", || {
-                self.address_pr_comments(body)
-            }),
-            _ => not_found(),
-        }
-    }
-
-    /// The replies to `/api/run` and the routes under it, as [`Site::respond`] gives them.
-    fn respond_run(&self, path: &str, method: &Method, query: &str, body: &[u8]) -> Reply {
-        match path {
-            "/api/run" => match *method {
-                Method::GET => json_or_error(self.run_view(query)),
-                Method::POST => json_or_error(self.send_run(body)),
-                _ => not_allowed(
-                    "GET the latest run (?after=<entries seen>) or one run (?id=R1), or POST a \
-                     new one",
-                ),
-            },
-            "/api/run/preview" => match *method {
-                Method::GET => match query_value(query, "notes") {
-                    Some(ids) => {
-                        let agent = query_value(query, "agent");
-                        json_or_error(self.preview_run(&ids, agent.as_deref()))
-                    }
-                    None => bad_request("expected ?notes=N1,N2"),
-                },
-                _ => not_allowed("GET ?notes=N1,N2"),
-            },
-            "/api/run/changes" => on(method, &Method::GET, "GET", || self.changes(query)),
-            "/api/run/cancel" => on(method, &Method::POST, "POST", || self.cancel_run(body)),
-            "/api/run/permission" => on(method, &Method::POST, "POST", || {
-                self.answer_permission(body)
-            }),
-            "/api/run/question" => on(method, &Method::POST, "POST", || self.answer_question(body)),
-            "/api/run/review" => on(method, &Method::POST, "POST", || self.review_run(body)),
-            "/api/run/follow" => on(method, &Method::POST, "POST", || self.follow_up(body)),
-            "/api/run/ask" => on(method, &Method::POST, "POST {\"note\": {...}}", || {
-                self.ask(body)
-            }),
-            "/api/run/uncommitted" => on(
-                method,
-                &Method::GET,
-                "GET, with ?file=<path> for a file",
-                || self.uncommitted(query),
-            ),
-            _ => not_found(),
-        }
-    }
-
-    /// The reply to `GET /api/layout`: the pane widths and their limits.
-    fn layout(&self) -> Vec<u8> {
-        let layout = self
-            .layout_file
-            .as_deref()
-            .map_or_else(Layout::default, layout::load);
-        to_json(&LayoutView {
-            layout,
-            defaults: Layout::default(),
-            limits: LayoutLimits {
-                sidebar: [*layout::SIDEBAR.start(), *layout::SIDEBAR.end()],
-                tray: [*layout::TRAY.start(), *layout::TRAY.end()],
-                map: [*layout::MAP.start(), *layout::MAP.end()],
-            },
-        })
-    }
-
-    /// The reply to `PUT /api/layout`: saves the widths in the body and answers `{}`; the
-    /// page already holds what it sent.
-    fn save_layout(&self, body: &[u8]) -> Result<Vec<u8>> {
-        let layout: RawLayout = serde_json::from_slice(body)
-            .map_err(|error| Error::BadRequest(format!("unreadable layout: {error}")))?;
-        let file = self.layout_file.as_deref().ok_or(Error::NoHome)?;
-        // Checked here, not by serde: a serde error would carry a line and column and the
-        // "unreadable layout" prefix, and the page shows this message as it is.
-        let layout = Layout::try_from(layout).map_err(Error::BadRequest)?;
-        layout::save(file, &layout)?;
-        Ok(b"{}".to_vec())
-    }
-
-    /// The open project's repository and its runner, read together: two separate reads could
-    /// straddle a switch of project and pair one project's repository with another's runner.
-    fn repo_and_runner(&self) -> Result<(Arc<Repo>, Arc<Runner>)> {
-        self.open_project(|project| (Arc::clone(&project.repo), Arc::clone(&project.runner)))
-    }
-
-    /// Where `gh` is, and the search path it runs with; waits for the agent scan.
-    fn gh(&self) -> Result<(PathBuf, OsString)> {
-        let search_path = self.agents.wait();
-        let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
-        Ok((gh, search_path))
-    }
-
-    /// The open project's runner.
-    fn runner(&self) -> Result<Arc<Runner>> {
-        self.open_project(|project| Arc::clone(&project.runner))
-    }
-
-    /// The reply to `GET /api/runs`: every run's id, the live ones with their threads, and a
-    /// lightweight summary `index` for building the sidebar's Work Tree without fetching full logs.
-    fn runs(&self) -> Result<Vec<u8>> {
-        let runner = self.runner()?;
-        let index = runner.index()?;
-        let ids: Vec<&str> = index.iter().map(|entry| entry.id.as_str()).collect();
-        let live: Vec<_> = runner
-            .live()
-            .into_iter()
-            .map(|(id, thread)| serde_json::json!({ "id": id, "thread": thread }))
-            .collect();
-        Ok(to_json(&serde_json::json!({
-            "runs": ids,
-            "live": live,
-            "index": index,
-        })))
-    }
-
-    /// The reply to `GET /api/run`: with `?id=R2`, that run, else the latest run, or `null`
-    /// when the project has none; either with its entries from number `?after=` on, without
-    /// its notes and prompt unless that is 0.
-    fn run_view(&self, query: &str) -> Result<Vec<u8>> {
-        let runner = self.runner()?;
-        let after = after_of(query)?;
-        match query_value(query, "id") {
-            Some(id) => Ok(to_json(&runner.view_of(&id, after)?)),
-            None => Ok(to_json(&runner.view(after)?)),
-        }
-    }
-
-    /// The reply to `POST /api/run/cancel`: stops the run in the body, and answers `{}`.
-    fn cancel_run(&self, body: &[u8]) -> Result<Vec<u8>> {
-        let request: CancelRun = parse_body(body, Error::BadRequest)?;
-        self.runner()?.cancel(&request.run)?;
-        Ok(b"{}".to_vec())
-    }
-
-    /// The reply to `GET /api/run/changes?from=R1&to=R3`: what runs `from` to `to` changed
-    /// (`Runner::changes`). `to` is `from` when left out.
-    fn changes(&self, query: &str) -> Result<Vec<u8>> {
-        let from = query_value(query, "from")
-            .ok_or_else(|| Error::BadRequest("expected ?from=<run id>".to_owned()))?;
-        let to = query_value(query, "to").unwrap_or_else(|| from.clone());
-        Ok(to_json(&self.runner()?.changes(&from, &to)?))
-    }
-
-    /// The reply to `POST /api/run`: sends the notes in the body to the agent, and answers
-    /// `{}`. The page fetches the run (`GET /api/run`), as after every change.
-    fn send_run(&self, body: &[u8]) -> Result<Vec<u8>> {
-        let request: SendRun = parse_body(body, Error::BadRequest)?;
-        let settings = self.current_settings();
-        let agent = match &request.agent {
-            Some(name) => settings.chosen_agent(name)?,
-            None => settings.default_agent()?,
-        };
-        self.runner()?
-            .send(agent, &request.notes, settings.team_memory())?;
-        Ok(b"{}".to_vec())
-    }
-
-    /// The reply to `POST /api/run/ask` `{"note": {...}}`: asks the question in the body, a new
-    /// note as `POST /api/notes` takes one, of the settings' agent, and returns every note, the
-    /// ask last (`Runner::ask`). The page fetches the run, as after a send.
-    fn ask(&self, body: &[u8]) -> Result<Vec<u8>> {
-        let request: AskRun = parse_body(body, Error::InvalidNote)?;
-        let settings = self.current_settings();
-        let agent = settings.default_agent()?;
-        let review = self
-            .runner()?
-            .ask(agent, request.note, settings.team_memory())?;
-        Ok(to_json(&review))
-    }
-
-    /// The reply to `GET /api/run/uncommitted`, with `?file=<path>` for an ask on a file: the
-    /// engineer's changes since the last commit, which a new thread does not see, and whether
-    /// the file is among them, as the send step's preview says for its notes.
-    fn uncommitted(&self, query: &str) -> Result<Vec<u8>> {
-        let files: Vec<String> = query_value(query, "file").into_iter().collect();
-        // Answers no-project as the other run routes do, before reading the working tree.
-        let repo = self.repo()?;
-        Ok(to_json(&uncommitted_among(&repo, &files)))
-    }
-
-    /// The reply to `GET /api/run/preview?notes=N1,N2[&agent=Claude]`.
-    fn preview_run(&self, ids: &str, requested_agent: Option<&str>) -> Result<Vec<u8>> {
-        let ids: Vec<String> = ids.split(',').map(str::to_owned).collect();
-        let settings = self.current_settings();
-        let memory = settings.team_memory();
-        let agent = requested_agent
-            .filter(|name| !name.trim().is_empty())
-            .and_then(|name| settings.chosen_agent(name).ok())
-            .or_else(|| settings.default_agent().ok())
-            .map(|choice| choice.name);
-        // One project's runner and repository: the prompt's files are looked up in the tree
-        // they were read from, even if the project is switched meanwhile.
-        let (repo, runner) = self.repo_and_runner()?;
-        let prompt = runner.preview(&ids, memory, agent.as_deref())?;
-        let uncommitted = uncommitted_among(&repo, &prompt.files);
-        Ok(to_json(&PreviewView {
-            prompt: prompt.text,
-            files: prompt.files,
-            uncommitted,
-        }))
-    }
-
-    /// The reply to `POST /api/run/permission`.
-    fn answer_permission(&self, body: &[u8]) -> Result<Vec<u8>> {
-        let answer: AnswerPermission = parse_body(body, Error::BadRequest)?;
-        self.runner()?
-            .answer(&answer.run, answer.request, &answer.option)?;
-        Ok(b"{}".to_vec())
-    }
-
-    /// The reply to `POST /api/run/review`: starts the reviewers the body picks on the run, or
-    /// the settings' when it picks none, in order, and answers `{}`.
-    fn review_run(&self, body: &[u8]) -> Result<Vec<u8>> {
-        let review: ReviewRun = parse_body(body, Error::BadRequest)?;
-        // Loaded once, so every reviewer is checked against the same revision of the file.
-        let settings = self.current_settings();
-        let reviewers = match &review.reviewers {
-            Some(slots) if slots.is_empty() => {
-                return Err(Error::BadRequest("pick at least one reviewer".to_owned()));
-            }
-            Some(slots) => settings.slot_choices(slots)?,
-            None => settings.reviewer_choices()?,
-        };
-        self.runner()?
-            .review(&review.of, reviewers, settings.team_memory())?;
-        Ok(b"{}".to_vec())
-    }
-
-    /// The reply to `POST /api/run/follow`: sends the engineer's follow-up to the agent that
-    /// ran the run it follows, and answers `{}`. The settings' choice for that agent is used
-    /// only when a fresh agent starts; a kept one goes on with its own (`Runner::follow_up`).
-    fn follow_up(&self, body: &[u8]) -> Result<Vec<u8>> {
-        let follow: FollowRun = parse_body(body, Error::BadRequest)?;
-        let runner = self.runner()?;
-        let settings = self.current_settings();
-        let agent = settings.chosen_agent(&runner.agent_of(&follow.of)?)?;
-        runner.follow_up(&follow.of, agent, &follow.text, settings.team_memory())?;
-        Ok(b"{}".to_vec())
-    }
-
-    /// The reply to `POST /api/thread/apply`: applies the thread in the body to the working
-    /// tree, three-way if the body asks, and answers `{}`.
-    fn apply_thread(&self, body: &[u8]) -> Result<Vec<u8>> {
-        let request: ApplyThreadBody = parse_body(body, Error::BadRequest)?;
-        let ending = if request.three_way {
-            Ending::ApplyThreeWay
-        } else {
-            Ending::Apply
-        };
-        self.runner()?.end_thread(&request.thread, ending)?;
-        Ok(b"{}".to_vec())
-    }
-
-    /// The reply to the `POST` routes under `/api/thread` whose body is the thread alone
-    /// (`discard`, `pr`, `pr/state`, `pr/push`, `pr/ready`): does `act` on that thread with the
-    /// open project's runner, and answers `{}`. A pull request's work is only started, and goes
-    /// on after the reply: `GET /api/thread` shows it.
-    fn on_thread(&self, body: &[u8], act: fn(&Arc<Runner>, &str) -> Result<()>) -> Result<Vec<u8>> {
-        let request: ThreadBody = parse_body(body, Error::BadRequest)?;
-        act(&self.runner()?, &request.thread)?;
-        Ok(b"{}".to_vec())
-    }
-
-    fn merge_pull_request(&self, body: &[u8]) -> Result<Vec<u8>> {
-        let request: MergeThreadPrBody = parse_body(body, Error::BadRequest)?;
-        self.runner()?
-            .merge_pull_request(&request.thread, request.method, request.cleanup)?;
-        Ok(b"{}".to_vec())
-    }
-
-    fn fix_pull_request_ci(&self, body: &[u8]) -> Result<Vec<u8>> {
-        let request: FixThreadCiBody = parse_body(body, Error::BadRequest)?;
-        let settings = self.current_settings();
-        self.runner()?
-            .fix_pull_request_ci(&request.thread, &request.latest_run, &settings)?;
-        Ok(b"{}".to_vec())
-    }
-
-    fn address_pr_comments(&self, body: &[u8]) -> Result<Vec<u8>> {
-        let request: AddressPrCommentsBody = parse_body(body, Error::BadRequest)?;
-        let settings = self.current_settings();
-        self.runner()?
-            .address_pr_comments(&request.latest_run, &request.comments, &settings)?;
-        Ok(b"{}".to_vec())
-    }
-
-    /// The reply to `POST /api/run/question`.
-    fn answer_question(&self, body: &[u8]) -> Result<Vec<u8>> {
-        let answer: AnswerQuestion = parse_body(body, Error::BadRequest)?;
-        self.runner()?
-            .reply(&answer.run, answer.request, answer.content)?;
-        Ok(b"{}".to_vec())
     }
 
     /// Loads `settings.json` with a [`FileStamp`] cache so repeated polls skip re-parsing; a
@@ -3043,21 +2120,21 @@ impl Site {
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
+        let mut projects: Vec<Project> = Vec::new();
         if let Some(project) = open {
-            project.close();
+            projects.push(project);
         }
-        let bg: Vec<Project> = lock(&self.background_projects)
-            .drain()
-            .map(|(_, p)| p)
-            .collect();
-        for project in bg {
-            project.close();
-        }
+        projects.extend(lock(&self.background_projects).drain().map(|(_, p)| p));
+        // Close projects, model probes, and the memory server in parallel so slow git snapshots
+        // on one project never exhaust `QUIT_WAIT` before other processes are reaped.
+        std::thread::scope(|scope| {
+            scope.spawn(|| self.models.close());
+            scope.spawn(|| self.memory.close());
+            for project in projects {
+                scope.spawn(move || project.close());
+            }
+        });
         self.plans.clear_all_active_runs();
-        // A model probe's agent would otherwise run on until its timeout.
-        self.models.close();
-        // The memory server, a process of its own, would otherwise outlive the window.
-        self.memory.close();
     }
 }
 
@@ -3120,49 +2197,6 @@ fn tools_view(agents: &agents::Scanner, search_path: &OsStr) -> ToolsView {
         git: find("git"),
         npx: find("npx"),
         gh: find("gh"),
-    }
-}
-
-/// The `after` of `GET /api/run?after=N`: the number of entries the page has; 0 without it.
-fn after_of(query: &str) -> Result<usize> {
-    query_value(query, "after").map_or(Ok(0), |after| {
-        after.parse().map_err(|_| {
-            Error::BadRequest(format!("after={after:?}: expected a number of entries"))
-        })
-    })
-}
-
-/// The engineer's changes since the last commit, and which of `files` are among them.
-fn uncommitted_among(repo: &Repo, files: &[String]) -> UncommittedView {
-    // One `git status` each time the send step reads the prompt or an ask opens, on the
-    // request thread: as long as `git status` in a terminal ([`Repo::uncommitted`]). One
-    // that fails costs the warning, not the prompt or the question.
-    let (entries, uncommitted_error) = match repo.uncommitted() {
-        Ok(entries) => (Some(entries), None),
-        Err(error) => (None, Some(error_chain(&error))),
-    };
-    // A rename's source too: a noted file renamed away is in the agent's copy as it was.
-    let uncommitted_paths: Vec<&String> = entries
-        .iter()
-        .flatten()
-        .flat_map(|(path, source)| std::iter::once(path).chain(source))
-        .collect();
-    // A path ending in `/` is an untracked folder: every noted file in it is one the
-    // agent's copy lacks.
-    let is_uncommitted = |file: &String| {
-        uncommitted_paths
-            .iter()
-            .any(|path| *path == file || (path.ends_with('/') && file.starts_with(*path)))
-    };
-    let uncommitted_noted = files
-        .iter()
-        .filter(|file| is_uncommitted(file))
-        .cloned()
-        .collect();
-    UncommittedView {
-        uncommitted: entries.as_ref().map(Vec::len),
-        uncommitted_noted,
-        uncommitted_error,
     }
 }
 

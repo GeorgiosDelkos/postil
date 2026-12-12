@@ -443,7 +443,9 @@ pub(crate) struct Pointer {
     /// Unchecked: [`MemoryId::parse`](crate::memory::MemoryId::parse) checks it before a call
     /// uses it.
     pub(super) id: String,
-    summary: String,
+    pub(super) summary: String,
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub(super) kind: Option<String>,
     /// A low-confidence guess (hippius-mem 0.7.1 leaves the field out otherwise).
     #[serde(default)]
     pub(super) weak: bool,

@@ -187,7 +187,9 @@ impl EventStore {
 /// newer Postil version's file untouched.
 pub(crate) fn save_events_file(file: &Path, events: Vec<HubEvent>, removed_repos: &[String]) {
     let lock_path = file.with_extension("lock");
-    let held = lock_file(&lock_path).ok();
+    let Ok(held) = lock_file(&lock_path) else {
+        return;
+    };
     let mut merged = events;
     match load_versioned::<EventsFile>(file, EVENTS_VERSION) {
         Stored::Newer => {
@@ -432,6 +434,7 @@ mod tests {
                 head_oid: head_oid.to_owned(),
                 base_ref: "main".to_owned(),
                 is_draft: true,
+                is_cross_repository: false,
                 mergeable: "MERGEABLE".to_owned(),
                 review_decision: String::new(),
                 checks_state: "passing".to_owned(),

@@ -8,6 +8,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
 use std::time::Duration;
 
 use serde::Serialize;
@@ -15,6 +16,13 @@ use serde::Serialize;
 /// Events pushed from native dictation through the event loop to `window.postil.dictation`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
+#[cfg_attr(
+    not(all(target_os = "macos", feature = "dictation")),
+    expect(
+        dead_code,
+        reason = "State/Level/Transcript variants are only emitted by the macOS dictation backend"
+    )
+)]
 pub(crate) enum Event {
     /// Lifecycle or permission state change.
     State {
@@ -37,6 +45,13 @@ pub(crate) enum Event {
 /// The dictation engine's state as reported to the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    not(all(target_os = "macos", feature = "dictation")),
+    expect(
+        dead_code,
+        reason = "State variants are only constructed by the macOS dictation backend"
+    )
+)]
 pub(crate) enum State {
     /// Not recording; the audio engine is released.
     Idle,
@@ -90,13 +105,13 @@ impl StartOptions {
 #[derive(Debug)]
 pub(crate) enum Internal {
     /// Microphone permission prompt completed.
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "dictation"))]
     MicPermission { session: u64, granted: bool },
     /// Speech recognition permission prompt completed.
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "dictation"))]
     SpeechPermission { session: u64, status: isize },
     /// A recognition callback delivered text, finality, or an error.
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "dictation"))]
     Recognition {
         session: u64,
         task: u64,
@@ -105,13 +120,13 @@ pub(crate) enum Internal {
         error: Option<String>,
     },
     /// `AVAudioEngineConfigurationChangeNotification` fired while listening.
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "dictation"))]
     ConfigChanged { session: u64 },
     /// Periodic rollover check triggered from the audio tap.
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "dictation"))]
     RolloverTick { session: u64 },
     /// Graceful stop deadline expired before Speech delivered a final result.
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "dictation"))]
     StopTimeout { session: u64 },
 }
 
@@ -119,6 +134,13 @@ pub(crate) enum Internal {
 /// back to the main event loop.
 pub(crate) struct Callbacks {
     pub(crate) on_event: Arc<dyn Fn(Event) + Send + Sync>,
+    #[cfg_attr(
+        not(all(target_os = "macos", feature = "dictation")),
+        expect(
+            dead_code,
+            reason = "on_internal is only invoked by the macOS dictation backend"
+        )
+    )]
     pub(crate) on_internal: Arc<dyn Fn(Internal) + Send + Sync>,
 }
 
@@ -131,27 +153,35 @@ impl fmt::Debug for Callbacks {
 // ---- Pure audio level and rollover logic ---------------------------------------------------
 
 /// Hard limit before Apple's ~60 s per-task recognition cutoff.
+#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
 pub(crate) const HARD_ROLLOVER: Duration = Duration::from_secs(55);
 /// Soft limit after which even a brief pause triggers a fresh task.
+#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
 pub(crate) const SOFT_ROLLOVER: Duration = Duration::from_secs(40);
 /// Brief pause sufficient to roll over once past [`SOFT_ROLLOVER`].
+#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
 pub(crate) const SOFT_PAUSE: Duration = Duration::from_millis(600);
 /// Minimum task age before a natural pause rolls over early.
+#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
 pub(crate) const MIN_PAUSE_AGE: Duration = Duration::from_secs(10);
 /// Natural pause duration that triggers a fresh task after [`MIN_PAUSE_AGE`].
+#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
 pub(crate) const NATURAL_PAUSE: Duration = Duration::from_secs(2);
 /// Maximum trailing/leading words inspected when deduplicating a rollover seam.
+#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
 const MAX_SEAM_WORDS: usize = 6;
 
 /// Computes a normalized RMS level in `0.0..=1.0` from mono float32 PCM samples.
 ///
 /// Non-finite samples are ignored so malformed buffers cannot produce `NaN`.
+#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
 pub(crate) fn level(samples: &[f32]) -> f32 {
     level_strided(samples, 1)
 }
 
 /// Computes a normalized RMS level in `0.0..=1.0` stepping through `samples` by `stride`
 /// (1 for deinterleaved mono, channel count for interleaved buffers).
+#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
 pub(crate) fn level_strided(samples: &[f32], stride: usize) -> f32 {
     if stride == 0 {
         return 0.0;
@@ -182,6 +212,7 @@ pub(crate) fn level_strided(samples: &[f32], stride: usize) -> f32 {
 
 /// Tracks multi-task dictation text across recognition rollovers and decides when to start a
 /// fresh recognition task.
+#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Rollover {
     /// Finalized text accumulated from previous tasks in this session.
@@ -190,6 +221,7 @@ pub(crate) struct Rollover {
     current: String,
 }
 
+#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
 impl Rollover {
     /// Creates an empty rollover accumulator for a new dictation session.
     pub(crate) fn new() -> Self {
@@ -237,6 +269,15 @@ impl Rollover {
         }
     }
 
+    /// Merges late tail words finalized by a draining pre-rollover task into `committed` without
+    /// discarding any partial already spoken into the new task.
+    pub(crate) fn merge_draining(&mut self, tail: &str) -> String {
+        if !tail.trim().is_empty() {
+            self.committed = join_seam(&self.committed, tail);
+        }
+        join_seam(&self.committed, &self.current)
+    }
+
     /// Returns the combined text currently held (committed plus any uncommitted partial).
     pub(crate) fn text(&self) -> String {
         join_seam(&self.committed, &self.current)
@@ -245,6 +286,7 @@ impl Rollover {
 
 /// Joins `committed` text from an earlier task with `next` text from a new task, removing
 /// duplicated words spoken across the rollover seam.
+#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
 pub(crate) fn join_seam(committed: &str, next: &str) -> String {
     let committed = committed.trim();
     let next = next.trim();
@@ -298,6 +340,7 @@ pub(crate) fn join_seam(committed: &str, next: &str) -> String {
 
 /// Normalizes a single whitespace-delimited token for seam comparison: strips surrounding
 /// non-alphanumeric punctuation (including Unicode smart quotes/dashes) and lowercases.
+#[cfg(any(all(target_os = "macos", feature = "dictation"), test))]
 fn normalize_word(word: &str) -> String {
     word.trim_matches(|ch: char| !ch.is_alphanumeric())
         .to_lowercase()
@@ -316,13 +359,13 @@ fn normalize_word(word: &str) -> String {
 /// Returns a human-readable explanation when the process is not running from `Postil.app` (or
 /// off macOS).
 pub fn preflight_bundle() -> Result<(), String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "dictation"))]
     {
         macos::check_bundle()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(all(target_os = "macos", feature = "dictation")))]
     {
-        Err("Dictation is only available on macOS.".to_owned())
+        Err("Dictation is unavailable in this build.".to_owned())
     }
 }
 
@@ -330,9 +373,9 @@ pub fn preflight_bundle() -> Result<(), String> {
 
 /// Native dictation controller owned by the window's event loop (`shell.rs`).
 pub(crate) struct Dictation {
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "dictation"))]
     inner: macos::Controller,
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(all(target_os = "macos", feature = "dictation")))]
     callbacks: Callbacks,
 }
 
@@ -346,51 +389,87 @@ impl Dictation {
     /// Creates an idle dictation controller that reports events through `callbacks`.
     pub(crate) fn new(callbacks: Callbacks) -> Self {
         Self {
-            #[cfg(target_os = "macos")]
+            #[cfg(all(target_os = "macos", feature = "dictation"))]
             inner: macos::Controller::new(callbacks),
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(all(target_os = "macos", feature = "dictation")))]
             callbacks,
         }
     }
 
     /// Starts dictation with optional vocabulary hints. Ignored if already active.
+    #[cfg_attr(
+        not(all(target_os = "macos", feature = "dictation")),
+        expect(
+            clippy::needless_pass_by_value,
+            reason = "signature matches the macOS dictation backend which moves StartOptions"
+        )
+    )]
     pub(crate) fn start(&mut self, options: StartOptions) {
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", feature = "dictation"))]
         self.inner.start(options);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(all(target_os = "macos", feature = "dictation")))]
         {
             let _ = options;
             (self.callbacks.on_event)(Event::Error {
-                message: "Dictation is only available on macOS.".to_owned(),
+                message: "Dictation is unavailable in this build.".to_owned(),
             });
         }
     }
 
     /// Stops recording gracefully: releases the microphone immediately, finishes the active
     /// recognition task, delivers any pending final transcript, then transitions to `Idle`.
+    #[cfg_attr(
+        not(all(target_os = "macos", feature = "dictation")),
+        expect(
+            clippy::unused_self,
+            reason = "signature matches the macOS dictation backend"
+        )
+    )]
     pub(crate) fn stop(&mut self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", feature = "dictation"))]
         self.inner.stop();
     }
 
     /// Handles the app window losing focus: stops only if actively recording (`Listening`), so
     /// macOS TCC permission alerts shown during `Starting` do not abort the start flow.
+    #[cfg_attr(
+        not(all(target_os = "macos", feature = "dictation")),
+        expect(
+            clippy::unused_self,
+            reason = "signature matches the macOS dictation backend"
+        )
+    )]
     pub(crate) fn on_focus_lost(&mut self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", feature = "dictation"))]
         self.inner.on_focus_lost();
     }
 
     /// Cancels recording immediately, discarding any pending partial and releasing the engine.
+    #[cfg_attr(
+        not(all(target_os = "macos", feature = "dictation")),
+        expect(
+            clippy::unused_self,
+            reason = "signature matches the macOS dictation backend"
+        )
+    )]
     pub(crate) fn cancel(&mut self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", feature = "dictation"))]
         self.inner.cancel();
     }
 
     /// Handles an internal completion marshaled back to the main event loop.
+    #[cfg_attr(
+        not(all(target_os = "macos", feature = "dictation")),
+        expect(
+            clippy::unused_self,
+            clippy::needless_pass_by_value,
+            reason = "signature matches the macOS dictation backend"
+        )
+    )]
     pub(crate) fn handle_internal(&mut self, msg: Internal) {
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", feature = "dictation"))]
         self.inner.handle_internal(msg);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(all(target_os = "macos", feature = "dictation")))]
         {
             let _ = msg;
         }
@@ -399,7 +478,7 @@ impl Dictation {
 
 // ---- macOS Speech + AVFAudio implementation ------------------------------------------------
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "dictation"))]
 #[expect(
     unsafe_code,
     reason = "Apple Speech and AVFAudio frameworks via objc2-speech, objc2-avf-audio, and block2; \
@@ -438,7 +517,7 @@ mod macos {
     /// Maximum wait for Speech to deliver a final transcript after `stop()`.
     const STOP_TIMEOUT: Duration = Duration::from_millis(1500);
     /// RMS threshold above which audio counts as active speech rather than silence.
-    const SPEECH_THRESHOLD: f32 = 0.015;
+    const SPEECH_THRESHOLD: f32 = 0.005;
     /// Buffer frame size requested from `AVAudioInputNode::installTapOnBus`.
     const TAP_BUFFER_FRAMES: u32 = 1024;
 
@@ -500,6 +579,9 @@ mod macos {
         recognizer: Retained<SFSpeechRecognizer>,
         request: Retained<SFSpeechAudioBufferRecognitionRequest>,
         task: Retained<SFSpeechRecognitionTask>,
+        /// Previous recognition task finishing asynchronously after a rollover so its final words
+        /// are not truncated.
+        draining: Option<(u64, Retained<SFSpeechRecognitionTask>)>,
         config_observer: Retained<ProtocolObject<dyn objc2::runtime::NSObjectProtocol>>,
         tap: Arc<TapShared>,
         context: Vec<String>,
@@ -807,6 +889,7 @@ mod macos {
                 recognizer,
                 request,
                 task,
+                draining: None,
                 config_observer,
                 tap,
                 context,
@@ -828,12 +911,39 @@ mod macos {
             let Some(active) = &mut self.active else {
                 return;
             };
+            if active
+                .draining
+                .as_ref()
+                .is_some_and(|(draining_id, _)| *draining_id == task_id)
+            {
+                let combined = text.map(|tail| active.rollover.merge_draining(&tail));
+                if is_final || error.is_some() {
+                    active.draining = None;
+                }
+                if let Some(combined) = combined
+                    && !combined.is_empty()
+                {
+                    self.emit(Event::Transcript {
+                        text: combined,
+                        is_final: false,
+                    });
+                }
+                return;
+            }
             if task_id != active.task_id {
                 return;
             }
 
             let mut emitted_final = false;
             if let Some(text) = text {
+                if !is_final && !text.trim().is_empty() {
+                    // Refresh speech activity on partial updates so quiet microphones do not
+                    // roll over every 10 seconds while words are actively recognized.
+                    active
+                        .tap
+                        .last_speech_ms
+                        .store(active.tap.elapsed_ms(), Ordering::Relaxed);
+                }
                 let combined = if is_final {
                     active.rollover.on_final(&text)
                 } else {
@@ -892,9 +1002,16 @@ mod macos {
             let Some(active) = &mut self.active else {
                 return;
             };
+            if let Some((_, prior_draining)) = active.draining.take() {
+                // SAFETY: `prior_draining` is superseded by a newer rollover.
+                unsafe {
+                    prior_draining.cancel();
+                }
+            }
             active.rollover.begin_rollover();
             let next_request = build_request(&active.context);
-            let next_task_id = active.task_id.wrapping_add(1);
+            let old_task_id = active.task_id;
+            let next_task_id = old_task_id.wrapping_add(1);
             let next_task = start_task(
                 &active.recognizer,
                 &next_request,
@@ -915,18 +1032,27 @@ mod macos {
             unsafe {
                 old_request.endAudio();
             }
-            // SAFETY: `old_task` is superseded; cancelling releases its resources cleanly and its
-            // stale callbacks are ignored by `task_id`.
+            // SAFETY: `finish` lets `old_task` emit any buffered trailing words before ending;
+            // its callback is handled via `active.draining` until finalization.
             unsafe {
-                old_task.cancel();
+                old_task.finish();
             }
+            active.draining = Some((old_task_id, old_task));
         }
 
         fn on_config_changed(&mut self) {
+            if self.active.is_none() {
+                return;
+            }
+            if let Some(active) = &mut self.active {
+                stop_audio_capture(active);
+            }
+            // Prepare and install the fresh recognition request before restarting the tap so the
+            // first PCM buffers from the new audio device are never dropped into `None`.
+            self.rollover_task();
             let Some(active) = &mut self.active else {
                 return;
             };
-            stop_audio_capture(active);
             active.tap.stopped.store(false, Ordering::Release);
             if let Err(message) = install_tap_and_start(
                 &active.engine,
@@ -940,9 +1066,6 @@ mod macos {
                 ));
             } else {
                 active.tap_installed = true;
-                // Start a fresh recognition request/task for the new hardware input format and
-                // install it into `active.tap` (which `stop_audio_capture` cleared to `None`).
-                self.rollover_task();
             }
         }
     }
@@ -1238,6 +1361,12 @@ mod macos {
         // and has not been removed yet.
         unsafe {
             center.removeObserver(observer);
+        }
+        if let Some((_, draining)) = active.draining.take() {
+            // SAFETY: `cancel` ends any draining task still finishing from an earlier rollover.
+            unsafe {
+                draining.cancel();
+            }
         }
         // SAFETY: `cancel` ends the recognition task and releases its handler block.
         unsafe {

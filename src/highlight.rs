@@ -7,9 +7,12 @@
 //! removed. The page relies on this: line `n` of the result is line `n` of the file.
 
 use std::cell::RefCell;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashSet};
 use std::ops::Range;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::ser::SerializeSeq;
@@ -18,6 +21,7 @@ use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent};
 use tree_sitter_tags::TagsConfiguration;
 
 use crate::error::{Error, Result};
+use crate::sync::lock;
 
 thread_local! {
     /// One tree-sitter highlighter per worker thread, reused across file opens so the C parser
@@ -48,30 +52,156 @@ const HIGHLIGHT_BUDGET: Duration = Duration::from_millis(1500);
 /// every 100 of its own steps and during the parse ([`Cancel`]).
 const EVENTS_PER_CHECK: u32 = 256;
 
-/// Sets a highlight's cancellation flag once `budget` has passed, from a thread of its own,
-/// unless the highlight ends first: dropping this ends the thread at once.
-struct Cancel {
-    flag: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    /// Never sent on: dropped with this, it wakes the thread, which then ends.
-    _done: std::sync::mpsc::Sender<()>,
+/// One pending cancellation deadline tracked by the shared [`Watchdog`] thread.
+struct WatchdogEntry {
+    deadline: Instant,
+    id: u64,
+    flag: Arc<AtomicUsize>,
+}
+
+impl PartialEq for WatchdogEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.deadline == other.deadline && self.id == other.id
+    }
+}
+
+impl Eq for WatchdogEntry {}
+
+impl PartialOrd for WatchdogEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for WatchdogEntry {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.deadline
+            .cmp(&other.deadline)
+            .then_with(|| self.id.cmp(&other.id))
+    }
+}
+
+#[derive(Default)]
+struct WatchdogState {
+    heap: BinaryHeap<Reverse<WatchdogEntry>>,
+    cancelled: HashSet<u64>,
+}
+
+/// Single shared background watchdog thread that arms cancellation flags for tree-sitter
+/// highlighting and symbol parsing without spawning an OS thread per file.
+struct Watchdog {
+    state: Arc<(Mutex<WatchdogState>, Condvar)>,
+    next_id: AtomicU64,
+}
+
+impl Watchdog {
+    fn shared() -> &'static Self {
+        static WATCHDOG: OnceLock<Watchdog> = OnceLock::new();
+        WATCHDOG.get_or_init(|| {
+            let state = Arc::new((Mutex::new(WatchdogState::default()), Condvar::new()));
+            let worker = Arc::clone(&state);
+            drop(
+                std::thread::Builder::new()
+                    .name("ts-budget-watchdog".to_owned())
+                    .spawn(move || watchdog_loop(&worker)),
+            );
+            Self {
+                state,
+                next_id: AtomicU64::new(1),
+            }
+        })
+    }
+
+    fn arm(&self, budget: Duration) -> (u64, Arc<AtomicUsize>) {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let flag = Arc::new(AtomicUsize::new(0));
+        let deadline = Instant::now() + budget;
+        let (mutex, cv) = &*self.state;
+        let mut guard = lock(mutex);
+        let earlier = guard
+            .heap
+            .peek()
+            .is_none_or(|Reverse(top)| deadline < top.deadline);
+        guard.heap.push(Reverse(WatchdogEntry {
+            deadline,
+            id,
+            flag: Arc::clone(&flag),
+        }));
+        if earlier {
+            cv.notify_one();
+        }
+        (id, flag)
+    }
+
+    fn disarm(&self, id: u64) {
+        let (mutex, _) = &*self.state;
+        let mut guard = lock(mutex);
+        guard.cancelled.insert(id);
+        // Compact canceled entries eagerly when the set grows so idle memory stays tiny.
+        if guard.cancelled.len() > 256 && guard.cancelled.len() >= guard.heap.len() {
+            let cancelled = std::mem::take(&mut guard.cancelled);
+            let kept: Vec<_> = guard
+                .heap
+                .drain()
+                .filter(|Reverse(entry)| !cancelled.contains(&entry.id))
+                .collect();
+            guard.heap = BinaryHeap::from(kept);
+        }
+    }
+}
+
+fn watchdog_loop(state: &(Mutex<WatchdogState>, Condvar)) {
+    let (mutex, cv) = state;
+    let mut guard = lock(mutex);
+    loop {
+        while let Some((top_id, top_deadline)) =
+            guard.heap.peek().map(|Reverse(top)| (top.id, top.deadline))
+        {
+            if guard.cancelled.remove(&top_id) {
+                guard.heap.pop();
+                continue;
+            }
+            let now = Instant::now();
+            if top_deadline <= now {
+                if let Some(Reverse(entry)) = guard.heap.pop() {
+                    entry.flag.store(1, Ordering::Relaxed);
+                }
+                continue;
+            }
+            let wait = top_deadline.saturating_duration_since(now);
+            guard = cv
+                .wait_timeout(guard, wait)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+        guard.cancelled.clear();
+        guard = cv
+            .wait(guard)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    }
+}
+
+/// Sets a tree-sitter cancellation flag once `budget` has passed via the shared [`Watchdog`]
+/// thread, unless dropped first.
+pub(crate) struct Cancel {
+    id: u64,
+    flag: Arc<AtomicUsize>,
 }
 
 impl Cancel {
-    fn after(budget: Duration) -> Self {
-        let flag = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let (done, ended) = std::sync::mpsc::channel::<()>();
-        let set = std::sync::Arc::clone(&flag);
-        let spawned = std::thread::Builder::new()
-            .name("highlight-budget".to_owned())
-            .spawn(move || {
-                // A message never comes: the sender is dropped when the highlight ends.
-                if ended.recv_timeout(budget) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-                    set.store(1, std::sync::atomic::Ordering::Relaxed);
-                }
-            });
-        // No thread: the clock checks between events still bound most files.
-        drop(spawned);
-        Self { flag, _done: done }
+    pub(crate) fn after(budget: Duration) -> Self {
+        let (id, flag) = Watchdog::shared().arm(budget);
+        Self { id, flag }
+    }
+
+    pub(crate) fn flag(&self) -> &AtomicUsize {
+        &self.flag
+    }
+}
+
+impl Drop for Cancel {
+    fn drop(&mut self) {
+        Watchdog::shared().disarm(self.id);
     }
 }
 
