@@ -11,6 +11,7 @@
 // then the hunks no step names. Each hunk shows its rating, `mechanical` hunks start folded,
 // and a review's findings show beside their lines. Files order is the diff's own.
 
+import { highlightDiffContainer, languageForPath, renderDiffText } from "./diff-parts.js";
 import { fillInlineMarkdown, labeledMarkdown, markdownView } from "./markdown-view.js";
 import { el, isComposing, scrollSmoothly } from "./dom.js";
 import { findingMemories, findingMemoryLink } from "./memory-tab.js";
@@ -318,10 +319,13 @@ export function changesView({
       }
     }
     const typing = inlineComposer?.node.contains(document.activeElement) ?? false;
-    viewEl.replaceChildren(...parts);
+    const findOpen = Boolean(diffFindBar && !diffFindBar.hidden);
+    viewEl.replaceChildren(...(findOpen ? [diffFindBar, ...parts] : parts));
     drawnNotes = notesKey();
     placeComposer(typing);
     markCurrent();
+    highlightVisibleDiff();
+    if (findOpen) applyDiffFind();
   }
 
   // The line notes on the diff's files, as text: what the cards beside its lines are drawn from.
@@ -600,7 +604,14 @@ export function changesView({
 
   function fileView(file, marks, risks, limit = LINES_SHOWN) {
     const part = el("section", "changes-file");
-    part.append(fileHead(file));
+    part.append(
+      fileHead(file, () => {
+        const replacement = fileView(file, marks, risks, limit);
+        redraw(part, replacement);
+        const again = replacement.querySelector("input[data-viewed]");
+        (again ?? viewEl).focus({ preventScroll: true });
+      }),
+    );
     const unplaced = marks.get(file).findings.unplaced;
     if (unplaced.length) part.append(findingCards(unplaced));
     if (file.binary || file.hunks.length === 0) {
@@ -635,7 +646,7 @@ export function changesView({
     return part;
   }
 
-  function fileHead(file) {
+  function fileHead(file, onToggleViewed = null) {
     const head = el("header", "changes-file-head");
     const status = { added: "new", deleted: "deleted", modified: "" }[file.status];
     head.append(el("span", "changes-path", file.path));
@@ -656,13 +667,15 @@ export function changesView({
       }
       if (checkbox.checked) viewedFiles.add(file.path);
       else viewedFiles.delete(file.path);
-      draw();
-      // The box ticked was drawn again: its replacement takes the focus, so the keyboard
-      // goes on from the same file.
-      const again = [...viewEl.querySelectorAll("input[data-viewed]")].find(
-        (node) => node.dataset.viewed === file.path,
-      );
-      (again ?? viewEl).focus({ preventScroll: true });
+      if (onToggleViewed) {
+        onToggleViewed();
+      } else {
+        draw();
+        const again = [...viewEl.querySelectorAll("input[data-viewed]")].find(
+          (node) => node.dataset.viewed === file.path,
+        );
+        (again ?? viewEl).focus({ preventScroll: true });
+      }
     });
     viewedLabel.append(checkbox, el("span", "", "Viewed"));
     head.append(viewedLabel);
@@ -744,16 +757,17 @@ export function changesView({
     return { node: block, used };
   }
 
-  function renderDiffText(text, range) {
-    const span = el("span", "changes-text");
-    if (!range || range.start >= range.end) {
-      span.textContent = text;
-      return span;
-    }
-    if (range.start > 0) span.append(text.slice(0, range.start));
-    span.append(el("mark", "changes-intraline", text.slice(range.start, range.end)));
-    if (range.end < text.length) span.append(text.slice(range.end));
-    return span;
+  // Progressively syntax-colors visible diff lines using `POST api/highlight/batch` per file
+  // language, preserving intraline `<mark class="changes-intraline">` highlights.
+  let highlightSeq = 0;
+  function highlightVisibleDiff() {
+    const seq = ++highlightSeq;
+    highlightDiffContainer(viewEl, {
+      isStale: () => seq !== highlightSeq,
+      onDone: () => {
+        if (diffFindBar && !diffFindBar.hidden) applyDiffFind();
+      },
+    });
   }
 
   function appendSplitLines(block, file, lines, marks, limit) {
@@ -819,7 +833,7 @@ export function changesView({
       const n = side === "old" ? line.old : line.new;
       cell.append(el("span", "changes-number", n === null ? "" : String(n)));
     }
-    cell.append(renderDiffText(line.text, range));
+    cell.append(renderDiffText(line.text, range, languageForPath(file.path)));
     return cell;
   }
 
@@ -861,7 +875,10 @@ export function changesView({
     row.append(el("span", "changes-number", line.old === null ? "" : String(line.old)));
     // Only a line that is in the file now can carry a new note.
     row.append(line.new !== null ? noteNumber(file, line) : el("span", "changes-number", ""));
-    row.append(el("span", "changes-sign", sign), renderDiffText(line.text, range));
+    row.append(
+      el("span", "changes-sign", sign),
+      renderDiffText(line.text, range, languageForPath(file.path)),
+    );
     return row;
   }
 
@@ -893,11 +910,126 @@ export function changesView({
     return [...viewEl.querySelectorAll(".changes-step")];
   }
 
+  function hunks() {
+    return [...viewEl.querySelectorAll(".changes-hunk-block")];
+  }
+
   function markCurrent() {
-    steps().forEach((step, index) => {
-      if (index === current) step.setAttribute("aria-current", "step");
-      else step.removeAttribute("aria-current");
+    if (order === "walkthrough") {
+      steps().forEach((step, index) => {
+        if (index === current) step.setAttribute("aria-current", "step");
+        else step.removeAttribute("aria-current");
+      });
+    } else {
+      hunks().forEach((block, index) => {
+        if (index === current) block.setAttribute("aria-current", "step");
+        else block.removeAttribute("aria-current");
+      });
+    }
+  }
+
+  // ---- Find in diff (Cmd-F) -----------------------------------------------------------------
+  let diffFindBar = null;
+  let diffFindInput = null;
+  let diffFindCount = null;
+  let diffFindHits = [];
+  let diffFindIdx = 0;
+
+  function ensureDiffFindBar() {
+    if (diffFindBar) return diffFindBar;
+    diffFindBar = el("div", "code-find-bar changes-find-bar");
+    diffFindBar.hidden = true;
+    diffFindInput = el("input", "field code-find-input");
+    diffFindInput.type = "text";
+    diffFindInput.placeholder = "Find in diff (⌘F)";
+    diffFindInput.autocomplete = "off";
+    diffFindInput.spellcheck = false;
+    diffFindCount = el("span", "meta code-find-count");
+    const prevBtn = el("button", "button", "↑");
+    prevBtn.type = "button";
+    prevBtn.title = "Previous match (⇧↵)";
+    const nextBtn = el("button", "button", "↓");
+    nextBtn.type = "button";
+    nextBtn.title = "Next match (↵)";
+    const closeBtn = el("button", "button", "×");
+    closeBtn.type = "button";
+    closeBtn.title = "Close (Esc)";
+    diffFindInput.addEventListener("input", () => applyDiffFind({ jump: true }));
+    diffFindInput.addEventListener("keydown", (event) => {
+      if (isComposing(event)) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeFind();
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        stepDiffFind(event.shiftKey ? -1 : 1);
+      }
     });
+    prevBtn.addEventListener("click", () => stepDiffFind(-1));
+    nextBtn.addEventListener("click", () => stepDiffFind(1));
+    closeBtn.addEventListener("click", () => closeFind());
+    diffFindBar.append(diffFindInput, diffFindCount, prevBtn, nextBtn, closeBtn);
+    return diffFindBar;
+  }
+
+  function clearDiffFindMarks() {
+    for (const elHit of viewEl.querySelectorAll(".changes-find-match")) {
+      elHit.classList.remove("changes-find-match", "current");
+    }
+  }
+
+  function applyDiffFind({ jump = false } = {}) {
+    clearDiffFindMarks();
+    diffFindHits = [];
+    diffFindIdx = 0;
+    const raw = diffFindInput?.value ?? "";
+    if (!raw) {
+      if (diffFindCount) diffFindCount.textContent = "";
+      return;
+    }
+    const needle = raw.toLowerCase();
+    for (const span of viewEl.querySelectorAll(".changes-text")) {
+      const text = (span.dataset.rawText ?? span.textContent ?? "").toLowerCase();
+      if (text.includes(needle)) {
+        const row = span.closest(".changes-line, .changes-split-cell") ?? span;
+        row.classList.add("changes-find-match");
+        diffFindHits.push(row);
+      }
+    }
+    if (diffFindCount) {
+      diffFindCount.textContent = diffFindHits.length ? `1 / ${diffFindHits.length}` : "0 matches";
+    }
+    if (jump && diffFindHits.length > 0) stepDiffFind(0);
+  }
+
+  function stepDiffFind(delta) {
+    if (diffFindHits.length === 0) return;
+    diffFindHits[diffFindIdx]?.classList.remove("current");
+    diffFindIdx = (diffFindIdx + delta + diffFindHits.length) % diffFindHits.length;
+    const target = diffFindHits[diffFindIdx];
+    target.classList.add("current");
+    if (diffFindCount) diffFindCount.textContent = `${diffFindIdx + 1} / ${diffFindHits.length}`;
+    target.scrollIntoView({ block: "center", behavior: "auto" });
+  }
+
+  function openFind() {
+    if (!shown) return;
+    const bar = ensureDiffFindBar();
+    if (!bar.isConnected) viewEl.prepend(bar);
+    bar.hidden = false;
+    applyDiffFind();
+    diffFindInput.focus();
+    diffFindInput.select();
+  }
+
+  function closeFind() {
+    if (!diffFindBar || diffFindBar.hidden) return false;
+    diffFindBar.hidden = true;
+    clearDiffFindMarks();
+    diffFindHits = [];
+    viewEl.focus({ preventScroll: true });
+    return true;
   }
 
   let viewPaddingTop = null;
@@ -1052,6 +1184,7 @@ export function changesView({
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
+      if (closeFind()) return;
       // Pressed outside a note with text, it shows the note, where it discards it.
       if (inlineComposer) {
         if (!holdDraft("closing it")) discardInlineComposer();
@@ -1083,11 +1216,12 @@ export function changesView({
       scrollSmoothly(viewEl, top);
       return true;
     }
-    const blocks = [...viewEl.querySelectorAll(".changes-hunk-block")];
+    const blocks = hunks();
     if (blocks.length === 0) return false;
     const next = Math.max(0, Math.min(blocks.length - 1, current + by));
     if (next === current && by !== 0) return false;
     current = next;
+    markCurrent();
     scrollSmoothly(viewEl, blocks[next].offsetTop - paddingTop());
     return true;
   }
@@ -1135,6 +1269,8 @@ export function changesView({
     holdDraft,
     step,
     currentTarget,
+    openFind,
+    closeFind,
     isOpen: () => shown !== null,
   };
 }

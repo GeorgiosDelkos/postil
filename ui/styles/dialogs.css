@@ -1,0 +1,1225 @@
+/* Every dialog is one of three widths (narrow, standard, wide) and is drawn the same: a pane's
+   surface and hairline, the panes' radius, a header of one height with the title at the left
+   and the close button at the right, a body with one inset, and a footer of one height. The
+   three families (`.settings`, `.note-dialog`, `.wizard`) share these rules. */
+.settings,
+.note-dialog,
+.wizard {
+  width: min(var(--dialog-standard), 100vw - 48px);
+  max-height: min(800px, 100vh - 80px);
+  padding: 0;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  color: var(--text);
+}
+
+.settings-header,
+.note-dialog-header,
+.wizard-header {
+  flex: none;
+  min-height: var(--dialog-header-height);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  /* The close button sits as far from the right edge as from the top and bottom. */
+  padding: 0 10px 0 var(--dialog-pad);
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-title,
+.note-dialog-title,
+.wizard-title {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.settings-footer,
+.note-dialog-footer,
+.wizard-footer {
+  flex: none;
+  min-height: var(--dialog-footer-height);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 var(--dialog-pad);
+  border-top: 1px solid var(--border);
+}
+
+/* The close button and the way back: an icon button with its glyph drawn through a mask. */
+.dialog-close,
+.back-button {
+  flex: none;
+  width: var(--control);
+  min-width: var(--control);
+  height: var(--control);
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+}
+
+.dialog-close {
+  margin-left: auto;
+}
+
+.dialog-close::before,
+.back-button::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+}
+
+.dialog-close::before {
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M4.25 4.25l7.5 7.5M11.75 4.25l-7.5 7.5'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M4.25 4.25l7.5 7.5M11.75 4.25l-7.5 7.5'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+}
+
+.back-button::before {
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 3.5 5.5 8l4.5 4.5'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 3.5 5.5 8l4.5 4.5'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+}
+
+/* In a pane's header the way back sits flush with the header's inset, before the title. */
+.pane-header .back-button {
+  margin-left: -6px;
+}
+
+.settings[open] {
+  display: flex;
+}
+
+.settings::backdrop {
+  background: var(--scrim);
+}
+
+/* min-width 0: a flex item is otherwise as wide as its longest unbreakable line, and a
+   custom agent's command, kept on one line, then widened the panel past the dialog. */
+.settings-panel {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 var(--dialog-pad) var(--dialog-pad);
+}
+
+/* Settings (Dusk): wide, the sections listed on the left, the body scrolling beside them. */
+#settings {
+  width: min(var(--dialog-wide), 100vw - 48px);
+  height: min(800px, 100vh - 80px);
+}
+
+#settings .settings-panel {
+  height: 100%;
+}
+
+.settings-columns {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.settings-nav {
+  flex: none;
+  width: 168px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 0 12px var(--dialog-pad);
+}
+
+.settings-nav-btn {
+  height: var(--control-lg);
+  padding: 0 12px;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings-nav-btn:hover {
+  color: var(--text-strong);
+}
+
+.settings-nav-btn[aria-current="true"] {
+  background: var(--hover);
+  color: var(--text-strong);
+}
+
+.settings-nav-btn:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.settings-lede {
+  margin: -2px 0 10px;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
+.settings-section {
+  padding-top: 16px;
+}
+
+.settings-section + .settings-section {
+  margin-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.settings-heading {
+  margin: 0 0 6px;
+}
+
+.settings-row {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 6px 0;
+}
+
+/* The label above its control, which takes the row's full width: the workflow's slot cards,
+   whose model selects need the room (see `.slot-card`). */
+.settings-row.stacked {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.settings-label {
+  min-width: 0;
+  color: var(--text-strong);
+}
+
+.settings-hint {
+  margin: 2px 0 0;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+.settings-hint.scanning {
+  padding: 10px 0;
+}
+
+.settings-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.settings-actions .settings-hint {
+  margin: 0 auto 0 0;
+}
+
+.settings-problem {
+  margin-top: 16px;
+  padding: var(--card-pad-y) var(--card-pad-x);
+  background: var(--note-wash);
+  border: 1px solid var(--note);
+  border-radius: var(--radius-md);
+  color: var(--text-strong);
+  user-select: text;
+}
+
+.settings-problem p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.settings-footer {
+  gap: 16px;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+/* The path keeps its end, the file name, when it is cut. */
+.settings-file {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+  font: var(--fs-xs) var(--font-mono);
+  user-select: text;
+}
+
+.settings-status {
+  flex: none;
+  max-width: 60%;
+}
+
+.settings-status.failed {
+  color: var(--text-strong);
+  font-weight: 500;
+}
+
+/* A button that is only a glyph: a square of a control's height, filled on hover. */
+.icon-button {
+  min-width: var(--control);
+  height: var(--control);
+  padding: 0 6px;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--fs-lg);
+  line-height: 1;
+  transition:
+    background-color 80ms linear,
+    color 80ms linear;
+}
+
+.icon-button:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text-strong);
+}
+
+.icon-button:disabled {
+  opacity: var(--disabled-opacity);
+}
+
+.button.danger {
+  color: var(--removed);
+  border-color: var(--removed);
+  font-weight: 600;
+}
+
+/* A choice of a few values, drawn as clean borderless underline tabs matching the app's
+   navigation and filter controls. */
+.segmented {
+  flex: none;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+}
+
+/* Compact numeric +/- stepper keeps its recessed pill framing. */
+.stepper {
+  flex: none;
+  height: var(--control);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.segment {
+  min-width: 32px;
+  height: 28px;
+  padding: 0 10px;
+  margin-bottom: -1px;
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color 140ms ease,
+    border-bottom-color 140ms ease;
+}
+
+.segment:hover:not(:disabled) {
+  color: var(--text-strong);
+}
+
+.segment[aria-checked="true"] {
+  background: transparent;
+  box-shadow: none;
+  border-bottom-color: var(--accent);
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.segment:disabled {
+  opacity: var(--disabled-opacity);
+}
+
+.stepper .segment {
+  min-width: 26px;
+  height: 22px;
+  margin-bottom: 0;
+  padding: 0;
+  border-bottom: 0;
+  border-radius: var(--radius-xs);
+  font-size: var(--fs-lg);
+}
+
+.stepper .segment:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.stepper-value {
+  min-width: 52px;
+  text-align: center;
+  font: var(--fs-sm) var(--font-mono);
+  color: var(--text-strong);
+}
+
+/* An on/off switch, as macOS draws one. */
+.switch {
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 20px;
+  padding: 0;
+  background: var(--border-strong);
+  border: 0;
+  border-radius: 10px;
+  transition: background-color 120ms ease;
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  background: var(--knob);
+  border-radius: 50%;
+  box-shadow: var(--knob-shadow);
+  transition: transform 120ms ease;
+}
+
+.switch[aria-checked="true"] {
+  background: var(--accent);
+}
+
+.switch[aria-checked="true"]::after {
+  transform: translateX(14px);
+}
+
+.switch:disabled {
+  opacity: var(--disabled-opacity);
+}
+
+/* The agents as one card with a hairline between rows: a status mark, the logo and name, what
+   the agent is used for, the command, and the switch on the right. The workflow's slot cards
+   (`.slot-card`) are drawn the same. */
+.agent-list,
+.slot-card {
+  display: flex;
+  flex-direction: column;
+  margin-top: 8px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.agent-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+}
+
+.agent-row + .agent-row {
+  border-top: 1px solid var(--border);
+}
+
+/* The agents card's last row: Add agent with its "+" under the status marks, as "+ Add
+   reviewer" ends the reviewers' card, and Rescan under the switches. */
+.agent-actions {
+  min-height: 44px;
+  flex: none;
+  display: flex;
+  gap: 6px;
+}
+
+.agent-actions > .slot-add {
+  margin-left: 0;
+}
+
+.agent-actions > .settings-hint {
+  margin: 0;
+}
+
+.agent-actions > .agent-rescan {
+  margin-left: auto;
+}
+
+.agent-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.agent-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-strong);
+  font-size: var(--fs-md);
+  font-weight: 500;
+}
+
+.agent-badge {
+  color: var(--text-muted);
+}
+
+/* Where a row's agent stands (agentState in ui/settings.js), drawn as the run list draws a
+   run's status: installed in the green of Done, on but missing in the notes' amber, not yet
+   checked a muted dash, not installed a hollow circle with the row dimmed. */
+.agent-mark {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  display: inline-grid;
+  place-items: center;
+  box-sizing: border-box;
+  border-radius: 50%;
+  color: var(--canvas);
+  font:
+    700 10px/1 "Geist",
+    system-ui,
+    sans-serif;
+}
+
+.agent-mark.installed {
+  background: var(--added);
+}
+
+.agent-mark.missing {
+  background: var(--note);
+}
+
+.agent-mark.unchecked {
+  background: var(--text-muted);
+}
+
+.agent-mark.absent {
+  border: 1.5px solid var(--text-muted);
+}
+
+.agent-row.absent .agent-text {
+  opacity: var(--disabled-opacity);
+}
+
+/* What the last hippius-mem set up printed, as it printed it: its lines name the paths. */
+.memory-output {
+  margin: 8px 0 0;
+  padding: 8px 12px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font: var(--fs-xs) var(--font-mono);
+  color: var(--text);
+}
+
+.memory-output.failed {
+  border-color: var(--note);
+}
+
+.agent-command {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font: var(--fs-xs) var(--font-mono);
+  color: var(--text-muted);
+}
+
+.agent-usage {
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+.agent-actions .button {
+  height: var(--control-sm);
+  padding: 0 8px;
+}
+
+.agent-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+  padding: var(--card-pad-x);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.agent-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.agent-field input {
+  font: var(--fs-sm) var(--font-mono);
+}
+
+.agent-form .settings-actions {
+  margin-top: 0;
+}
+
+.form-error {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-strong);
+}
+
+/* A native select drawn as a button with a chevron, so it matches the buttons beside it. The
+   chevron is two gradients in the muted text colour. */
+.select {
+  height: var(--control);
+  min-width: 210px;
+  padding: 0 26px 0 10px;
+  appearance: none;
+  -webkit-appearance: none;
+  background-color: var(--canvas);
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--text-muted) 50%),
+    linear-gradient(135deg, var(--text-muted) 50%, transparent 50%);
+  background-position:
+    calc(100% - 15px) 50%,
+    calc(100% - 11px) 50%;
+  background-size: 4px 4px;
+  background-repeat: no-repeat;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--text-strong);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 80ms linear,
+    border-color 80ms linear;
+}
+
+.settings-row > .select {
+  width: 220px;
+  flex: none;
+}
+
+.select:hover:not(:disabled) {
+  background-color: var(--hover);
+  border-color: var(--accent-border);
+  color: var(--text-strong);
+}
+
+.select:disabled {
+  opacity: var(--disabled-opacity);
+  cursor: default;
+}
+
+/* The workflow's slots: the agent notes go to, and the reviewers, each a row of a card drawn
+   as the agent list is. The rows read as text, not as form fields: the agent and the model are
+   pickers drawn as their value and a chevron (`.picker`). Both cards share the columns (a lead
+   glyph or the reviewer's number, the agent, its model, the reviewer's buttons), so agents and
+   models start at one x in every row. The cards sit under their labels
+   (`.settings-row.stacked`) and fill the row, so model names as long as real ones (about 160
+   to 245 px in the rows' 13 px text) show whole at the dialogs' standard width. */
+.slot-card {
+  margin-top: 0;
+}
+
+.slot-row {
+  display: grid;
+  /* Lead: "→", "+" or "9." in tabular digits. Agent: a logo and about eighteen characters of
+     name; 148 px holds "Turn on an agent first" whole with the picker's chevron, which 140 px
+     cut by 4 px (WebKit, 2026-11-26). Model: the rest, 314 px in a dialog at its standard
+     640 px (its 20 px inset, the card's border and the row's 12 px inset taken off), of which
+     about 300 px are left for text beside the chevron: enough for the 229 px model name of the
+     page's end-to-end test.
+     Actions: three 24 px buttons. The send-to row has no buttons, so its model runs to the
+     card's edge. */
+  grid-template-columns: 16px 148px minmax(0, 1fr) 72px;
+  align-items: start;
+  column-gap: 8px;
+  padding: 6px var(--card-pad-x);
+  font-size: var(--fs-md);
+}
+
+.slot-row.send {
+  grid-template-columns: 16px 148px minmax(0, 1fr);
+}
+
+.slot-row + .slot-row,
+.reviewer-list:not(:empty) + .slot-row {
+  border-top: 1px solid var(--border);
+}
+
+.slot-lead,
+.slot-agent {
+  height: var(--control-sm);
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.slot-lead {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.slot-agent {
+  gap: 6px;
+  color: var(--text-strong);
+}
+
+.slot-agent-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* A select drawn as its value and a chevron: the select lies over the text, transparent, so
+   a click opens its native menu. Its padding lies outside the column (the negative margin),
+   so the text starts at the column's edge and the hover fill reaches past it. */
+.picker {
+  position: relative;
+  /* As wide as its text, not its cell, so the hover fill and the click end at the chevron. */
+  align-self: flex-start;
+  min-width: 0;
+  max-width: calc(100% + 12px);
+  height: var(--control-sm);
+  margin-left: -6px;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  box-sizing: border-box;
+  border-radius: var(--radius-sm);
+  color: var(--text-strong);
+  transition: background-color 80ms linear;
+}
+
+.slot-row .slot-agent:has(> .picker),
+.slot-row .model-select > .picker {
+  height: var(--control-sm);
+  width: 100%;
+  max-width: 100%;
+  margin-left: 0;
+  padding: 0 7px;
+  background: var(--canvas);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  justify-content: space-between;
+  align-self: stretch;
+  font-size: var(--fs-sm);
+  transition:
+    background-color 80ms linear,
+    border-color 80ms linear;
+}
+
+.slot-row .slot-agent:has(> .picker):hover,
+.slot-row .model-select > .picker:hover {
+  background: var(--hover);
+  border-color: var(--accent-border);
+}
+
+.slot-row .slot-agent:has(> .picker) > .picker {
+  flex: 1 1 0;
+  height: 100%;
+  width: auto;
+  max-width: 100%;
+  margin-left: 0;
+  padding: 0;
+  border-radius: 0;
+  justify-content: space-between;
+  align-self: center;
+}
+
+.slot-row .slot-agent:has(> .picker) > .picker:hover {
+  background: transparent;
+}
+
+.picker.muted {
+  color: var(--text-muted);
+}
+
+.picker:hover {
+  background: var(--hover);
+}
+
+/* The ring only after a key (ui/app.js sets `keyboard-input`): WebKit matches :focus-visible
+   on a select the pointer focused, which would ring the picker on every click. */
+body.keyboard-input .picker:has(.picker-select:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.picker-text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* A chevron pointing down, in the muted text colour through a mask. */
+.picker::after {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  background: var(--text-muted);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Cpath d='M0.7 2.2 1.6 1.3 4 3.7 6.4 1.3 7.3 2.2 4 5.5z'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Cpath d='M0.7 2.2 1.6 1.3 4 3.7 6.4 1.3 7.3 2.2 4 5.5z'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+}
+
+.picker-select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  appearance: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+.picker-select:disabled {
+  cursor: default;
+}
+
+.picker:has(.picker-select:disabled):hover {
+  background: none;
+}
+
+/* A reviewer's buttons show while the pointer is on its row or the focus is in it: Tab
+   reaches them (they have tabIndex 0, ui/settings-controls.js), and the row shows them then.
+   A move the row cannot make is hidden and keeps its place. */
+.slot-actions {
+  display: flex;
+  opacity: 0;
+  transition: opacity 80ms linear;
+}
+
+.slot-row:hover .slot-actions,
+.slot-row:focus-within .slot-actions {
+  opacity: 1;
+}
+
+.slot-actions .icon-button {
+  width: var(--control-sm);
+  height: var(--control-sm);
+  min-width: 0;
+  padding: 0;
+  font-size: var(--fs-md);
+}
+
+.slot-actions .impossible {
+  visibility: hidden;
+}
+
+/* "+ Add reviewer": quiet text over the lead and agent columns, the accent on hover and
+   focus. Its padding lies outside the columns, as a picker's does. */
+.slot-add {
+  grid-column: 1 / -1;
+  justify-self: start;
+  height: var(--control-sm);
+  margin-left: -6px;
+  padding: 0 6px;
+  display: grid;
+  grid-template-columns: 16px auto;
+  column-gap: 8px;
+  align-items: center;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font: inherit;
+  transition: color 80ms linear;
+}
+
+.slot-add .slot-lead {
+  height: auto;
+  color: inherit;
+}
+
+.slot-add:hover:not(:disabled) {
+  color: var(--accent);
+}
+
+/* After a key only, as for `.picker`. */
+body.keyboard-input .slot-add:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  color: var(--accent);
+}
+
+/* A model's hint (asking, or why it could not) under its picker, cut to the column. */
+.model-select {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.model-hint {
+  margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-xs);
+}
+
+.reviewers {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.reviewers .settings-hint {
+  margin: 0;
+}
+
+.reviewer-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings:focus,
+.wizard:focus {
+  outline: none;
+}
+
+/* Startup wizard: first-run guided setup, also re-openable from Settings or the menu bar. */
+
+/* Drawn as the main window draws a pane: a graphite card with a hairline border, chrome text
+   dimmer than code, and the accent only on the current step, focus and the primary button. */
+.wizard[open] {
+  display: flex;
+}
+
+.wizard::backdrop {
+  background: var(--scrim);
+}
+
+/* min-width 0 as for `.settings-panel`. */
+.wizard-panel {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* One compact bar, as the tray's tabs: the title, the steps as text tabs, the close button. */
+/* The steps are tabs whose underline sits on the header's bottom edge. */
+.wizard-header {
+  align-items: stretch;
+  gap: 20px;
+  height: var(--dialog-header-height);
+}
+
+.wizard-title {
+  flex: none;
+  align-self: center;
+}
+
+.wizard-steps {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 16px;
+}
+
+.wizard-header .icon-button {
+  align-self: center;
+}
+
+.wizard-step {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 1px 0;
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+  transition: color 80ms linear;
+}
+
+.wizard-step:hover:not(:disabled) {
+  color: var(--text-strong);
+}
+
+.wizard-step.current {
+  border-bottom-color: var(--accent);
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.wizard-step.done {
+  color: var(--text-soft);
+}
+
+.wizard-step-mark {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.wizard-step:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.wizard-step:disabled {
+  opacity: var(--disabled-opacity);
+}
+
+.wizard-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--dialog-pad);
+}
+
+.wizard-step-content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wizard-step-title {
+  margin: 0;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.wizard-intro {
+  margin: 0 0 4px;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.wizard-callout {
+  margin: 6px 0 0;
+  padding: 10px 12px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+  color: var(--text-soft);
+  line-height: 1.45;
+}
+
+.wizard-callout.warning {
+  background: var(--note-wash);
+  border-color: var(--note);
+  color: var(--text-strong);
+}
+
+.wizard-tip {
+  margin: 10px 0 0;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.wizard-preview {
+  margin: 6px 0 4px;
+  padding: 10px 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow-x: auto;
+  /* Code is brighter than the dialog's chrome text, as in the main window. */
+  color: var(--text);
+  font: var(--code-font-size) var(--font-mono);
+  tab-size: var(--tab-width);
+}
+
+.wizard-preview-line {
+  display: flex;
+  height: var(--line-height);
+  line-height: var(--line-height);
+}
+
+.wizard-preview-num {
+  flex: none;
+  width: 34px;
+  padding-right: 12px;
+  text-align: right;
+  color: var(--line-number);
+}
+
+.wizard-preview-code {
+  white-space: pre;
+  padding-right: 16px;
+}
+
+.wizard-summary {
+  margin: 4px 0 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--card);
+}
+
+.wizard-summary-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 12px;
+}
+
+.wizard-summary-row + .wizard-summary-row {
+  border-top: 1px solid var(--border);
+}
+
+.wizard-summary-label {
+  flex: none;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
+.wizard-summary-value {
+  margin: 0;
+  text-align: right;
+  color: var(--text-strong);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.wizard-summary-value.muted {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.wizard-readiness {
+  margin-top: 10px;
+}
+
+.wizard-tool-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.wizard-tool {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  font-size: var(--fs-sm);
+}
+
+.wizard-tool + .wizard-tool {
+  border-top: 1px solid var(--border);
+}
+
+.wizard-tool-name {
+  flex: none;
+  min-width: 44px;
+  font: 600 var(--fs-sm) var(--font-mono);
+  color: var(--text-strong);
+}
+
+.wizard-tool.ok .wizard-tool-name {
+  color: var(--added);
+}
+
+.wizard-tool.warning .wizard-tool-name {
+  color: var(--note);
+}
+
+.wizard-tool-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--fs-xs) var(--font-mono);
+  color: var(--text-muted);
+}
+
+.wizard-tool.warning .wizard-tool-detail,
+.wizard-tool.muted .wizard-tool-detail {
+  font-family: inherit;
+  white-space: normal;
+}
+
+.wizard-tool.warning .wizard-tool-detail {
+  color: var(--note);
+}
+
+.wizard-footer {
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.wizard-footer-left,
+.wizard-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wizard-footer-left {
+  flex: 1;
+}
+
+.wizard-footer-left .settings-status {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: none;
+  overflow-wrap: anywhere;
+}

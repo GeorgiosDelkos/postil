@@ -171,6 +171,13 @@ fn page_assets_are_served_with_their_types() {
     let cases = [
         ("/", "text/html"),
         ("/app.css", "text/css"),
+        ("/styles/dialogs.css", "text/css"),
+        ("/styles/runs.css", "text/css"),
+        ("/styles/changes.css", "text/css"),
+        ("/styles/map.css", "text/css"),
+        ("/styles/hub.css", "text/css"),
+        ("/styles/work.css", "text/css"),
+        ("/styles/plan.css", "text/css"),
         ("/icons.svg", "image/svg+xml"),
         ("/agent-logos.svg", "image/svg+xml"),
         ("/fonts/Geist-Variable.woff2", "font/woff2"),
@@ -191,7 +198,17 @@ fn page_only_links_to_assets_that_are_served() {
     // The page is checked by eye, but a renamed asset would only show as a blank window.
     // The served paths themselves are covered by `page_assets_are_served_with_their_types`
     // and `every_page_module_is_served`.
-    for link in ["app.css", "app.js"] {
+    for link in [
+        "app.css",
+        "styles/dialogs.css",
+        "styles/runs.css",
+        "styles/changes.css",
+        "styles/map.css",
+        "styles/hub.css",
+        "styles/work.css",
+        "styles/plan.css",
+        "app.js",
+    ] {
         assert!(INDEX_HTML.contains(&format!("\"{link}\"")), "{link}");
     }
     // Every module any page module imports is in PAGE.

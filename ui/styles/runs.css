@@ -1,0 +1,1722 @@
+/* The tray's tabs: borderless underline tabs flush with the pane header's bottom hairline. */
+
+.tray-tabs {
+  display: inline-flex;
+  align-items: stretch;
+  height: 100%;
+  gap: 6px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+
+.tray-tab {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 6px;
+  margin-bottom: -1px;
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    color 140ms ease,
+    border-bottom-color 140ms ease;
+}
+
+.tray-tab:hover {
+  background: transparent;
+  color: var(--text-strong);
+}
+
+.tray-tab[aria-selected="true"] {
+  background: transparent;
+  border-color: transparent;
+  border-bottom-color: var(--accent);
+  color: var(--text-strong);
+  font-weight: 600;
+  box-shadow: none;
+}
+
+/* The send step: a checkbox on each note, the agent and the Send button under them, and the
+   prompt in the code pane. */
+
+.send-bar {
+  flex: none;
+  display: flex;
+  gap: 8px;
+  padding: var(--pane-pad);
+  border-top: 1px solid var(--border);
+}
+
+.send-bar .button {
+  height: var(--control-lg);
+}
+
+.send-bar .send {
+  flex: 1;
+  min-width: 0;
+  gap: 10px;
+}
+
+.send-words {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The send step's split button: the send part and the agent part share one shape. */
+.send-bar.split {
+  gap: 0;
+}
+
+.send-bar.split .send {
+  border-radius: var(--radius-control) 0 0 var(--radius-control);
+}
+
+.send-bar .send kbd {
+  border-color: var(--line-on-accent);
+  color: inherit;
+  font-weight: 400;
+}
+
+.send-bar .agent-picker {
+  flex: none;
+  width: var(--control-lg);
+  padding: 0;
+  border-left-color: var(--line-on-accent);
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
+}
+
+.note-item:has(.note-tick) {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.note-tick {
+  flex: none;
+  margin: 12px 0 0 2px;
+  accent-color: var(--accent);
+}
+
+/* The code pane holds the map, when open, and the code column beside it. The send step's
+   prompt and the changes view cover the code column only, so the map stays beside them. */
+.code-pane {
+  flex-direction: row;
+}
+
+.code-column {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  container: code / inline-size;
+}
+
+.code-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.prompt-preview {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: auto;
+  padding: var(--pane-pad) var(--pane-pad) 24px;
+  background: var(--surface);
+  outline: none;
+  user-select: text;
+}
+
+.prompt-text {
+  margin: 0;
+  font: var(--code-font-size)/21px var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+.prompt-heading {
+  color: var(--note);
+}
+
+.prompt-quote,
+.prompt-lost {
+  color: var(--text-muted);
+}
+
+/* The send step's warning about changes since the last commit, above the prompt. */
+.send-warning {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 14px;
+  padding: 8px 10px;
+  border: 1px solid var(--attention-border);
+  border-radius: var(--radius-sm);
+  color: var(--attention);
+  font-size: var(--fs-sm);
+}
+
+/* In the ask composer and the ask dialog, the same warning sits above the question. */
+.composer .send-warning,
+.path-note .send-warning {
+  margin-bottom: 8px;
+}
+
+.prompt-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+  font: var(--fs-xs) var(--font-mono);
+}
+
+.prompt-links-label {
+  color: var(--text-muted);
+  font-family: "Geist", system-ui, sans-serif;
+}
+
+.prompt-link {
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xs);
+  color: var(--text-soft);
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* The run: its header, then the plan, tool calls, permission requests and messages. */
+
+.run-header {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.run-title {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+.run-word {
+  font-weight: 500;
+  color: var(--text-strong);
+}
+
+.run-title .status-icon {
+  margin-right: 6px;
+}
+
+.run-time {
+  font: var(--fs-xs) var(--font-mono);
+}
+
+.button.stop kbd {
+  color: var(--text-muted);
+  border-color: var(--border-strong);
+  opacity: 1;
+}
+
+/* A narrow tray keeps its tabs and Stop whole: the run's word and time give way first (the
+   status icon still says how the run stands), then Stop's key hint. */
+.tray {
+  container: tray / inline-size;
+}
+
+@container tray (width < 460px) {
+  .run-title .run-word,
+  .run-title .run-time {
+    display: none;
+  }
+}
+
+@container tray (width < 330px) {
+  .button.stop kbd {
+    display: none;
+  }
+}
+
+/* The Run tab reads top to bottom: a question, the plan, the notes, the steps, the reply
+   (docs/design.md, "The Run tab"). Steps sit close together; each part has room above it. */
+.run {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--pane-pad);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: var(--fs-md);
+}
+
+.run-label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-height: 20px;
+}
+
+/* Every part of a run is a card of one line (the reply: three) that opens the detail dialog
+   (docs/design.md, "The Run tab"). */
+.run-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: var(--control-lg);
+  padding: 6px var(--card-pad-x);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-md);
+  text-align: left;
+  transition: border-color 80ms linear;
+}
+
+/* A button: a check the log never ran is a card that opens nothing. `:where` keeps the
+   specificity of `.run-card:hover`, so the tone rules after it still win. */
+:where(button).run-card:hover,
+.run-card:focus-visible {
+  border-color: var(--border-strong);
+  outline: none;
+}
+
+.run-card.needs {
+  border-color: var(--attention-border);
+}
+
+.run-card.step {
+  font: var(--fs-xs) var(--font-mono);
+  color: var(--text-soft);
+}
+
+.run-card-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.run-thought-preview {
+  font:
+    var(--fs-md) "Geist",
+    system-ui,
+    sans-serif;
+  color: var(--text-muted);
+}
+
+.run-chevron {
+  flex: none;
+  color: var(--text-muted);
+  font-size: var(--fs-md);
+}
+
+.run-note-where {
+  flex: none;
+  font: var(--fs-xs) var(--font-mono);
+  color: var(--text-muted);
+}
+
+.run-detail-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+.run-detail-nav > span {
+  flex: 1;
+}
+
+/* A run's dialog (ui/run-dialog.js, `runDetail`): the summary, the box for a follow-up, the
+   bar of actions and the tabs, each on one left edge, one gap apart. */
+.note-dialog-body.run-detail-body {
+  gap: var(--pane-pad);
+}
+
+/* Each block keeps its own height in a scrolling column (a run's dialog, the Runs view's
+   detail): the tabs, which scroll sideways, would otherwise shrink to nothing. */
+.run-detail-body > *,
+.runs-detail-body > * {
+  flex-shrink: 0;
+}
+
+/* What can be done with a thread's work, in one row: read-only actions at the start, the ones
+   that decide at the end, Apply last. Every button is one height. */
+.run-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap);
+}
+
+.run-actions-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap);
+}
+
+.run-actions-end {
+  margin-left: auto;
+}
+
+.run-actions .run-thread-link {
+  color: var(--text-soft);
+  text-decoration: none;
+}
+
+.run-thread-state.pr-open {
+  color: var(--added);
+}
+
+.run-thread-state.pr-merged {
+  color: var(--accent);
+}
+
+/* Where the thread's work is and what Apply and the pull request do with it, under the bar. */
+.run-thread-line {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: calc(var(--gap) - var(--pane-pad));
+  font-size: var(--fs-sm);
+  line-height: 18px;
+  color: var(--text-muted);
+}
+
+.run-thread-line .run-thread-branch {
+  display: inline;
+  color: var(--text-soft);
+}
+
+/* The Review button and its ▾, one shape: the picker of reviewers opens under the bar. */
+.split-button {
+  display: inline-flex;
+}
+
+.split-button > .button:first-child {
+  border-radius: var(--radius-control) 0 0 var(--radius-control);
+}
+
+.split-button > .split-button-more {
+  width: var(--control);
+  padding: 0;
+  margin-left: -1px;
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
+}
+
+.split-button-more[aria-expanded="true"] {
+  background: var(--hover);
+  color: var(--text-strong);
+}
+
+.review-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  padding: var(--card-pad-y) var(--card-pad-x);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.review-picker-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--gap);
+  font-size: var(--fs-sm);
+}
+
+.review-picker-title {
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.review-picker-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.review-picker-row {
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+  min-height: var(--control);
+  padding: 0 4px;
+  font-size: var(--fs-sm);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.review-picker-row:hover {
+  background: var(--hover);
+}
+
+.review-picker-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-soft);
+}
+
+.review-picker-role {
+  flex: none;
+  font-size: var(--fs-xs);
+}
+
+/* Tabs over a detail, as a pull request's page has: the chosen one underlined in the accent. */
+.detail-tabs {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border);
+  scrollbar-width: none;
+}
+
+.detail-tab {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--control);
+  padding: 0 10px;
+  margin-bottom: -1px;
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.detail-tab:hover {
+  color: var(--text-strong);
+}
+
+.detail-tab[aria-selected="true"] {
+  color: var(--text-strong);
+  border-bottom-color: var(--accent);
+}
+
+.detail-tab-count {
+  min-width: 18px;
+  padding: 0 6px;
+  font-size: var(--fs-xs);
+  line-height: 16px;
+  text-align: center;
+  color: var(--text-soft);
+  background: var(--surface);
+  border-radius: 8px;
+}
+
+.detail-tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pane-pad);
+  min-width: 0;
+}
+
+/* One turn of a thread's conversation: what was asked, then the reply. */
+.run-turn {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+
+.run-turn + .run-turn {
+  padding-top: var(--pane-pad);
+  border-top: 1px solid var(--border);
+}
+
+/* A thread's branch, and Apply and Discard beside it. */
+.run-thread-branch {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--fs-xs) var(--font-mono);
+}
+
+.run-thread-state {
+  color: var(--text-muted);
+}
+
+.run-thread-link {
+  color: var(--accent);
+}
+
+.run-detail-text {
+  font-size: var(--fs-md);
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.run-detail-text.muted {
+  color: var(--text-muted);
+}
+
+.run-detail-command {
+  margin: 0;
+  padding: 8px 10px;
+  background: var(--canvas);
+  border-radius: var(--radius-md);
+  font: var(--fs-sm)/18px var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.note-dialog .tool-diff,
+.note-dialog .tool-output {
+  max-height: none;
+}
+
+.note-dialog-diffs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plan-step {
+  display: flex;
+  gap: 8px;
+  color: var(--text-muted);
+}
+
+.plan-step.in_progress {
+  color: var(--text-strong);
+}
+
+.plan-mark {
+  flex: none;
+  width: 12px;
+  text-align: center;
+}
+
+.plan-step.completed .plan-mark {
+  color: var(--added);
+}
+
+.plan-step.in_progress .plan-mark {
+  color: var(--note);
+}
+
+.tool-verb {
+  flex: none;
+  width: 44px;
+  color: var(--text-muted);
+}
+
+.tool-target {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tool-state {
+  flex: none;
+  color: var(--added);
+}
+
+.tool-state.failed {
+  color: var(--removed);
+}
+
+.tool-state.unfinished {
+  color: var(--text-muted);
+}
+
+/* A check's state that the engineer should look at: claimed and not in the log, or passed
+   before an edit (`evidence` in ui/run.js). */
+.tool-state.not-seen,
+.tool-state.stale {
+  color: var(--attention);
+}
+
+/* The mark on a run's card for the worst of its claimed checks. */
+.run-evidence {
+  font-weight: 600;
+}
+
+.tool-diff,
+.tool-output {
+  max-height: 240px;
+  margin: 4px 0 0;
+  overflow: auto;
+  padding: 8px 10px;
+  background: var(--canvas);
+  border-radius: var(--radius-sm);
+  font: var(--fs-xs)/18px var(--font-mono);
+  white-space: pre;
+  user-select: text;
+}
+
+.tool-diff span {
+  min-width: 100%;
+  width: max-content;
+}
+
+.tool-diff .same {
+  display: block;
+  color: var(--text-muted);
+}
+
+.tool-diff .add {
+  display: block;
+  background: var(--added-wash);
+  color: var(--added);
+}
+
+.tool-diff .del {
+  display: block;
+  background: var(--removed-wash);
+  color: var(--removed);
+}
+
+.tool-output {
+  color: var(--text-soft);
+}
+
+.permission {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: var(--card-pad-x);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.permission.open {
+  border-color: var(--attention-border);
+}
+
+.permission-label {
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+.permission.open .permission-label {
+  color: var(--attention);
+}
+
+.permission-title {
+  padding: 8px 10px;
+  background: var(--canvas);
+  border-radius: var(--radius-sm);
+  font: var(--fs-sm) var(--font-mono);
+  color: var(--text-strong);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.permission-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.permission-actions kbd {
+  padding: 0 4px;
+  border-color: currentColor;
+  opacity: 0.7;
+}
+
+/* What an agent wrote, drawn from its Markdown (ui/markdown-view.js, `fillMarkdown`): replies,
+   answers, findings, questions. It is what the engineer came to read, so it is set to be read:
+   room between the lines and between the blocks, headings that show the order of things, and
+   code that stands apart from the prose. `md-small` is the same in a card's smaller text. */
+.run-message {
+  font-size: var(--fs-md);
+  line-height: 1.6;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.run-message.md-small {
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+}
+
+.run-message.md-soft {
+  color: var(--text-soft);
+}
+
+.run-message > :first-child {
+  margin-top: 0;
+}
+
+.run-message > :last-child {
+  margin-bottom: 0;
+}
+
+/* A line break the agent wrote is a line break shown, as in a comment on GitHub. */
+.run-message p,
+.run-message li {
+  white-space: pre-wrap;
+}
+
+.run-message p {
+  margin: 0 0 10px;
+}
+
+.run-message ul,
+.run-message ol {
+  margin: 0 0 10px;
+  padding-left: 22px;
+}
+
+.run-message li {
+  margin: 3px 0;
+}
+
+.run-message li::marker {
+  color: var(--text-muted);
+}
+
+.run-message h2,
+.run-message h3,
+.run-message h4,
+.run-message h5 {
+  margin: 18px 0 6px;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text-strong);
+}
+
+.run-message h2 {
+  font-size: calc(var(--fs-lg) + 2px);
+  letter-spacing: -0.01em;
+}
+
+.run-message h3 {
+  font-size: var(--fs-lg);
+}
+
+.run-message h5 {
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+/* A heading right under another needs no second gap. */
+.run-message h2 + h3,
+.run-message h3 + h4,
+.run-message h4 + h5 {
+  margin-top: 8px;
+}
+
+.run-message.md-small h2,
+.run-message.md-small h3,
+.run-message.md-small h4,
+.run-message.md-small h5 {
+  margin: 12px 0 4px;
+  font-size: var(--fs-sm);
+}
+
+.run-message.md-small > :first-child {
+  margin-top: 0;
+}
+
+.run-message strong {
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+/* Inline code, in a reply and in one line an agent wrote that a row shows with its own look
+   (`fillInlineMarkdown`, `md-inline`). */
+.run-message code,
+.md-inline code {
+  padding: 1px 4px;
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  color: var(--text-strong);
+}
+
+.run-code {
+  margin: 0 0 8px;
+  overflow-x: auto;
+  padding: 8px 10px;
+  background: var(--canvas);
+  border-radius: var(--radius-sm);
+  font: var(--fs-xs)/18px var(--font-mono);
+}
+
+.run-error {
+  padding: 10px 12px;
+  border: 1px solid var(--removed);
+  border-radius: var(--radius-md);
+  color: var(--text-strong);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* The summary a run's dialog, its Runs detail and a pipeline's detail lead with, as a pull
+   request's page on GitHub leads with its checks: the status in words, a bar, and chips of
+   facts (ui/dialog-parts.js, `summaryBox`). Its tone colours the bar and the box's edge. */
+.run-summary {
+  --summary-tone: var(--text-muted);
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  padding: var(--card-pad-y) var(--card-pad-x);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--summary-tone);
+  border-radius: var(--radius-md);
+}
+
+.summary-busy {
+  --summary-tone: var(--accent);
+}
+
+.summary-done {
+  --summary-tone: var(--added);
+}
+
+.summary-failed {
+  --summary-tone: var(--removed);
+}
+
+.summary-attention {
+  --summary-tone: var(--attention);
+}
+
+.summary-pending {
+  --summary-tone: var(--border-strong);
+}
+
+.run-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap);
+  min-width: 0;
+}
+
+.run-summary-text {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.run-progress {
+  position: relative;
+  display: flex;
+  gap: 3px;
+  height: 6px;
+  overflow: hidden;
+  background: var(--surface);
+  border-radius: var(--radius-xs);
+}
+
+.run-progress-fill {
+  height: 100%;
+  background: var(--summary-tone);
+  border-radius: inherit;
+  transition: width 200ms ease;
+}
+
+/* A live run with no plan to measure by: a stripe runs along the bar using a composited
+   transform instead of layout-triggering `left`. */
+.run-progress.indeterminate .run-progress-fill {
+  position: absolute;
+  left: 0;
+  width: 30%;
+  will-change: transform;
+  animation: run-progress-run 1.4s ease-in-out infinite;
+}
+
+@keyframes run-progress-run {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(334%);
+  }
+}
+
+/* A pipeline's bar: one segment per stage, each in its stage's tone. */
+.run-progress.segmented {
+  background: none;
+}
+
+.run-progress-segment {
+  flex: 1;
+  height: 100%;
+  background: var(--summary-tone);
+  border-radius: var(--radius-xs);
+}
+
+.run-progress-segment.summary-busy {
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.run-summary-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.run-summary-fact {
+  padding: 2px 8px;
+  font-size: var(--fs-xs);
+  color: var(--text-soft);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+}
+
+.run-notice {
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+/* The agent's state at the foot of the sidebar; clicking it shows the run. */
+
+.agent-status {
+  width: 100%;
+  height: var(--control);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 2px;
+  padding: 0 8px;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--text-soft);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+}
+
+.agent-status:hover,
+.agent-status:focus-visible {
+  background: var(--hover);
+  outline: none;
+}
+
+.status-text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* The dot is filled with its text colour, so the shared tone classes colour it. */
+.status-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  color: var(--text-muted);
+}
+
+.status-dot.tone-busy {
+  color: var(--accent);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* The dividers between the panes: each sits in the 10 px gap beside its pane, shows a line
+   when hovered, focused or dragged, and is moved by dragging or the arrow keys. */
+
+.divider {
+  position: fixed;
+  top: var(--gap);
+  bottom: var(--gap);
+  z-index: 3;
+  width: var(--gap);
+  cursor: col-resize;
+  outline: none;
+}
+
+#divider-files {
+  left: calc(var(--gap) + var(--sidebar-drawn-width, 248px));
+}
+
+#divider-tray {
+  right: calc(var(--tray-width, 320px) + var(--gap));
+}
+
+/* On the map's right border: the map starts after outer padding + sidebar + gap (ui/panes.js). */
+#divider-map {
+  left: calc(
+    var(--gap) + var(--sidebar-drawn-width, 248px) + var(--gap) + var(--map-width, 400px) - 5px
+  );
+}
+
+.divider::after {
+  content: "";
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  left: 4px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity 80ms linear;
+}
+
+.divider:hover::after,
+.divider:focus-visible::after,
+body.resizing .divider.active::after {
+  opacity: 1;
+}
+
+body.welcome-mode > .divider {
+  display: none;
+}
+
+/* While a divider is dragged, the cursor stays a resize cursor over every pane and no text
+   is selected. */
+body.resizing,
+body.resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+/* Notes with their status (docs/design.md, "Notes and their status"): the tray's groups, each
+   card's status icon and line, the arrow that sends one note, and the note's detail. */
+
+.note-group {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.note-status {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: "Geist", system-ui, sans-serif;
+}
+
+.note-place {
+  flex: none;
+}
+
+.note.needs {
+  border-color: var(--attention-border);
+}
+
+.status-icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  display: inline-grid;
+  place-items: center;
+  box-sizing: border-box;
+  border: 1.5px solid var(--text-muted);
+  border-radius: 50%;
+  color: var(--canvas);
+  font:
+    700 9px/1 "Geist",
+    system-ui,
+    sans-serif;
+  vertical-align: middle;
+}
+
+.status-icon svg {
+  display: block;
+}
+
+.status-icon.starting,
+.status-icon.working {
+  border-color: var(--accent);
+  border-right-color: transparent;
+  animation: spin 0.9s linear infinite;
+}
+
+.status-icon.needs {
+  border: 0;
+  background: var(--attention);
+}
+
+.status-icon.addressed,
+.status-icon.answered,
+.status-icon.resolved {
+  border: 0;
+  background: var(--added);
+}
+
+/* A resolved note is finished: its card steps back. */
+.note.resolved .note-body {
+  color: var(--text-muted);
+}
+
+.status-icon.failed {
+  border: 0;
+  background: var(--removed);
+}
+
+.status-icon.silent,
+.status-icon.stopped {
+  border: 0;
+  background: var(--text-muted);
+}
+
+.status-icon.stopped {
+  border-radius: 3px;
+  transform: scale(0.75);
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.note-send {
+  position: absolute;
+  bottom: 8px;
+  right: 36px;
+  height: var(--control-sm);
+  min-width: var(--control-sm);
+  padding: 0 6px;
+  background: var(--raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--text-strong);
+  font: inherit;
+  font-size: var(--fs-sm);
+  line-height: 22px;
+  opacity: 0;
+  transition: opacity 80ms linear;
+}
+
+.note-item:hover .note-send,
+.note-send:focus-visible {
+  opacity: 1;
+}
+
+.note-send:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.note-item.confirming .note-send {
+  display: none;
+}
+
+.note-dialog {
+  width: min(var(--dialog-wide), 100vw - 48px);
+}
+
+.note-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.note-dialog::backdrop {
+  background: var(--scrim);
+}
+
+.note-dialog-header .status-icon {
+  width: 16px;
+  height: 16px;
+  font-size: var(--fs-xs);
+}
+
+.note-dialog-title.attention {
+  color: var(--attention);
+}
+
+.note-dialog-where {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font: var(--fs-xs) var(--font-mono);
+  color: var(--text-muted);
+}
+
+.note-dialog-actions {
+  flex: none;
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* The close button follows the header's other actions, a little apart from them. */
+.note-dialog-actions .dialog-close {
+  margin-left: 2px;
+}
+
+.note-dialog-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--dialog-pad);
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.note-dialog-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.note-dialog-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+}
+
+.note-dialog-stats {
+  font-family: var(--font-mono);
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--added);
+}
+
+.note-dialog-note {
+  font-size: var(--fs-md);
+  line-height: 20px;
+  color: var(--text-strong);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.note-dialog-note.hub-prose {
+  white-space: normal;
+  color: var(--text);
+}
+
+.note-dialog-snippet {
+  margin: 0;
+  padding: 8px 0;
+  max-height: 240px;
+  overflow: auto;
+  background: var(--canvas);
+  border-radius: var(--radius-md);
+  font: var(--fs-sm)/20px var(--font-mono);
+}
+
+.note-dialog-snippet .row {
+  display: flex;
+}
+
+.note-dialog-snippet .number {
+  flex: none;
+  width: 44px;
+  padding-right: 10px;
+  text-align: right;
+  color: var(--line-number);
+}
+
+.note-dialog-snippet .text {
+  white-space: pre;
+  padding-right: 12px;
+}
+
+.note-dialog-said {
+  font-size: var(--fs-md);
+  line-height: 19px;
+  overflow-wrap: anywhere;
+}
+
+.note-dialog-said.muted {
+  color: var(--text-muted);
+}
+
+.note-dialog-history {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--fs-md);
+  color: var(--text-soft);
+}
+
+.note-dialog-history li {
+  display: flex;
+  gap: 8px;
+  min-height: 24px;
+  align-items: center;
+}
+
+.note-dialog-history .verb {
+  flex: none;
+  width: 40px;
+  font: var(--fs-xs) var(--font-mono);
+  color: var(--text-muted);
+}
+
+.note-dialog-history .target {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.note-dialog-history .tool .target {
+  font: var(--fs-xs) var(--font-mono);
+}
+
+.note-dialog-history .state {
+  margin-left: auto;
+  font: var(--fs-xs) var(--font-mono);
+  color: var(--added);
+}
+
+.note-dialog-history .end {
+  color: var(--text-muted);
+}
+
+.note-dialog-footer .spacer {
+  flex: 1;
+}
+
+.note-dialog-why {
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+/* A draft that kept the page from ending says so, as the composer's label does. */
+.note-dialog-why.failed {
+  color: var(--text-strong);
+}
+
+.run-card.step .status-icon {
+  width: 11px;
+  height: 11px;
+}
+
+.run-detail:focus {
+  outline: none;
+}
+
+/* The Run tab: one card per run, newest first; the run's dialog holds the rest. */
+.run-entry .run-id {
+  flex: none;
+  font: 600 var(--fs-sm) var(--font-mono);
+  color: var(--text-strong);
+}
+
+.run-entry .run-card-text {
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
+.run-entry-status {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+  font-size: var(--fs-sm);
+  color: var(--text-soft);
+}
+
+/* A status's tone (`tone` in ui/status.js and ui/run.js), on the words and dots that show
+   it. These rules follow every rule that gives such an element its plain colour, so they win
+   at the same specificity. `busy` and `idle` keep the plain colour, except the status dot's
+   own `busy` rule. */
+.tone-done {
+  color: var(--added);
+}
+
+.tone-attention {
+  color: var(--attention);
+}
+
+.tone-failed {
+  color: var(--removed);
+}
+
+/* A summary's chip of something under way (ui/dialog-parts.js, `summaryBox`): in the accent,
+   where a word that is busy keeps the plain colour. */
+.run-summary-fact.tone-busy {
+  color: var(--accent);
+}
+
+.run > .permission {
+  margin-bottom: 10px;
+}
+
+.run-cards,
+.run-plan-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* An agent's question (board 9 on the design canvas): its message, one block per field, and
+   Skip or Send answer. Shown at the top of the note's and the run's dialog. */
+.question {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: var(--card-pad-x);
+  background: var(--card);
+  border: 1px solid var(--attention-border);
+  border-radius: var(--radius-lg);
+}
+
+.question-label {
+  font-size: var(--fs-sm);
+  color: var(--attention);
+}
+
+/* The question, as Markdown (`run-message`). One paragraph is a headline; a longer question,
+   with its list of choices or its code, is read as prose and keeps its own emphasis. */
+.run-message.question-message {
+  font-size: var(--fs-lg);
+  color: var(--text-strong);
+}
+
+.run-message.question-message > p:only-child {
+  font-weight: 600;
+}
+
+.question-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.question-title {
+  padding: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-soft);
+}
+
+.question-description {
+  font-size: var(--fs-sm);
+  line-height: 17px;
+  color: var(--text-muted);
+}
+
+.question-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 12px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+
+.question-choice:has(input:checked) {
+  border-color: var(--accent);
+}
+
+.question-choice input {
+  margin: 3px 0 0;
+  accent-color: var(--accent);
+}
+
+.question-choice-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.question-choice-title {
+  font-size: var(--fs-md);
+  color: var(--text-strong);
+}
+
+.question-choice-description {
+  font-size: var(--fs-sm);
+  line-height: 17px;
+  color: var(--text-muted);
+}
+
+.question-input {
+  resize: vertical;
+}
+
+.question-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.question-actions .spacer {
+  flex: 1;
+}
+
+.question-answers {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+  margin: 0;
+  font-size: var(--fs-md);
+}
+
+.question-answers dt {
+  font: var(--fs-xs) var(--font-mono);
+  color: var(--text-muted);
+}
+
+.question-answers dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A run's review (docs/design.md, "Reviews"): findings as cards in the run's dialog, in full
+   in a note's dialog. */
+.note-dialog-label .button {
+  height: var(--control-sm);
+  padding: 0 8px;
+}
+
+.review-finding {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--card-pad-y) var(--card-pad-x);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.review-finding-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.review-verdict {
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+.review-verdict.accepted,
+.run-card.finding.accepted .run-entry-status {
+  color: var(--added);
+}
+
+.review-verdict.rejected,
+.run-card.finding.rejected .run-entry-status {
+  color: var(--text-muted);
+}
+
+/* A finding that names a team memory: its card, then the memory's button under it. Two
+   buttons side by side in a group, never one in the other. */
+.run-card-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* The team memory a finding names: its id and summary, which opens the memory. */
+.finding-memory {
+  align-self: flex-start;
+  max-width: 100%;
+  margin-top: 4px;
+  padding: 2px 8px;
+  overflow: hidden;
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.finding-memory:hover,
+.finding-memory:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.run-card-group .finding-memory {
+  margin: 0 0 0 10px;
+}
+
+/* A run's follow-up box, at the end of its dialog. */
+.follow-up {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.follow-up-input,
+.note-edit-input {
+  min-height: 60px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.follow-up-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.follow-up-text {
+  white-space: pre-wrap;
+}

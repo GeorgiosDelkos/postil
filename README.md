@@ -87,9 +87,9 @@ Every view uses small cards; a card opens a dialog with everything about its not
 - At least one ACP agent (see [Agents](#agents)).
 - Optional: the [GitHub CLI](https://cli.github.com) (`gh`), signed in, for pull requests,
   the Hub and Autopilot; and `hippius-mem` for team memory. Postil works without either and
-  says what is missing where it would use it. The Hub's cards recall memories through
-  `hippius-mem recall`, which needs a `hippius-mem serve` daemon running; without one, the
-  cards show none (docs/review-assist.md, "Postil shows memory").
+  says what is missing where it would use it. The Hub's cards recall memories through Postil's
+  persistent `hippius-mem` MCP server first and fall back to `hippius-mem recall` when the
+  server is unavailable (docs/review-assist.md, "Postil shows memory").
 
 ## Build and run
 
@@ -175,12 +175,13 @@ own: if a run fails at start, run the agent's command in a terminal once.
 | `Cmd-1` / `2` / `3` / `4` | Switch between Hub Issues, Code Workspace, Work, and Planning Mode           |
 | `Cmd-O` / `Cmd-Shift-O`   | Open a folder / Switch project                                            |
 | `Cmd-B` / `Opt-Cmd-B`     | Toggle the Files sidebar / Toggle the right-hand panel (Notes, Workbench, Planner Thread) |
-| `Cmd-P`              | Find a file (supports `file:line`)                                             |
-| `Cmd-F` / `Cmd-G`    | Find in current file / Go to line (`:line`)                                    |
+| `Cmd-P` / `Cmd-E`    | Find a file (`file:line`) / Recent files (MRU) switcher                        |
+| `Cmd-F` / `Cmd-G`    | Find in current file or Changes diff (`Aa` / `.*`) / Go to line (`:line`)      |
 | `Cmd-Shift-F`        | Search across the repository (`git grep`)                                      |
 | `Cmd-Shift-M`        | Toggle the Architecture / Flow Map                                             |
 | `Cmd-\`              | Focus mode: the code alone, centered                                           |
-| `Cmd-click`, `Cmd-[` / `]` | Go to definition and navigate jump history                               |
+| `Cmd-click`, `Cmd-[` / `]` | Go to definition and navigate jump/file history                          |
+| `j` / `k`, `v`, `gg` / `G` | Keyboard line cursor, visual line-range selection, top / bottom of file  |
 | `c` / `q`            | Write a change note / Ask a read-only question on selected lines or tree row   |
 | `n` / `p`            | Next / previous step or hunk in Changes view                                   |
 | `Cmd-Enter`          | Save a note; in a dialog, send it or save the edit                             |
@@ -205,6 +206,7 @@ JSON, so a script or an agent can read and write them too.
 | `<git dir>/postil/analysis.json`       | The repository's diagrams and their citations  |
 | `<git dir>/postil/pipelines.json`      | The Hub's pipelines, their stages and gates    |
 | `<git dir>/postil/pipelines/<id>.diff` | A pipeline's pull request diff                 |
+| `<git dir>/postil/owners/<pid>.lock`   | Cross-window pipeline ownership locks          |
 | `<git dir>/postil/pr-reviews/PR<n>.json` | Draft review comments on a pull request      |
 | `<git dir>/postil/hub-cache.json`      | The Hub's last snapshot of issues and PRs      |
 | `<git dir>/postil/snapshot/index`      | The index Postil writes snapshots through      |
@@ -214,9 +216,12 @@ JSON, so a script or an agent can read and write them too.
 | `~/.config/postil/layout.json`         | The widths of the panes                        |
 | `~/.config/postil/recent.json`         | The recent projects                            |
 | `~/.config/postil/usage.jsonl`         | Each run's tokens and cost                     |
+| `~/.config/postil/usage-scan-cache.json` | Cached transcript scan summaries             |
 | `~/.config/postil/hub.json`            | The repositories the Hub monitors              |
 | `~/.config/postil/hub-events.json`     | The Hub's event feed                           |
-| `~/.config/postil/autopilot-history.json` | What Autopilot did, and why                 |
+| `~/.config/postil/plans.json`          | Hub Planning Mode sessions and drafts          |
+| `~/.config/postil/autopilot-history.json` | What Autopilot did, and why (last 200)      |
+| `~/.config/postil/autopilot-state.json` | Autopilot's pending queue and dedup keys      |
 
 `<git dir>` is the repository's `.git` directory, or the worktree's own git directory for a
 linked worktree, so each worktree keeps its own notes. `~/.config` is `$XDG_CONFIG_HOME` when
@@ -232,6 +237,7 @@ default).
 cargo fmt --check
 scripts/comment-width.sh             # Rust and JS comments within the formatters' 100 columns
 CARGO_BUILD_WARNINGS=deny cargo clippy --locked --all-targets --all-features
+CARGO_BUILD_WARNINGS=deny cargo clippy --locked --no-default-features
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked --all-features
 cargo test --locked --all-features   # Rust tests, and the page's tests through Node
 node --test ui/*.test.js             # the page's tests alone
@@ -242,7 +248,8 @@ actionlint                           # 1.7.12
 zizmor --offline .github/workflows   # 1.29.0
 ```
 
-These are CI's commands, at the versions CI pins.
+These are CI's commands, at the versions CI pins. In debug builds you can also set
+`POSTIL_UI_DIR=ui` to load frontend HTML/CSS/JS directly from disk without recompiling.
 
 [prek](https://github.com/j178/prek) (`cargo install --locked prek`)
 runs CI's lints (rustfmt, comment width, clippy, rustdoc, oxlint, oxfmt, shellcheck, actionlint, zizmor) on
@@ -320,24 +327,26 @@ Read it before a change of any size.
 | `src/clone.rs`         | Copy-on-write clones of build folders (one of three `unsafe` modules) |
 | `src/review.rs`        | Review chains: prompts and findings                                |
 | `src/notes.rs`         | Notes and `review.json`                                            |
-| `src/repo.rs`          | git: the file list, snapshots, diffs                               |
+| `src/repo.rs`, `src/repo/` | git: the file list, snapshots, bounded commands, diffs         |
 | `src/anchor.rs`        | Finding a note's lines again in the file as it is now              |
-| `src/highlight.rs`     | Syntax colors                                                      |
+| `src/highlight.rs`     | Syntax colors (single-file & batched) with a shared watchdog       |
 | `src/definitions.rs`   | Go to definition: an index of where each name is defined           |
 | `src/agents.rs`        | Detecting the agents on the `PATH`                                 |
+| `src/sandbox.rs`       | macOS Seatbelt wrapper for untrusted fork-PR checkouts             |
 | `src/settings.rs`      | Settings and `settings.json`                                       |
 | `src/analysis.rs`, `src/analysis/` | Diagrams of the repository: prompts, checks, updates   |
-| `src/hub.rs`, `src/hub/` | The Hub: monitored repositories, GitHub sync, scoring, events    |
+| `src/hub.rs`, `src/hub/` | The Hub: monitored repositories, cache, sync, scoring, events    |
+| `src/plans.rs`         | Hub Planning Mode sessions, Judge reviews, and `plans.json`        |
 | `src/autopilot.rs`     | Autopilot: what the Hub's events start without a click             |
 | `src/lane.rs`          | Pipeline lanes and the agents each stage runs                      |
-| `src/github.rs`        | `gh`: issues, pull requests, checks and reviews                    |
+| `src/github.rs`, `src/github/` | `gh`: issues, pull requests, checks and reviews            |
 | `src/memory.rs`, `src/memory/` | Team memory through `hippius-mem`                          |
 | `src/usage.rs`, `src/usage/` | Tokens, cost and quota, Postil's and the agents' own         |
 | `src/standards.rs`, `src/skills.rs` | The engineering standards and skills in agent prompts |
-| `src/dictation.rs`     | On-device dictation (another `unsafe` module)                      |
+| `src/dictation.rs`     | On-device dictation (optional `dictation` feature, `unsafe` module) |
 | `src/limits.rs`        | Raises the open-file limit agents inherit (another `unsafe` module) |
 | `src/menu.rs`, `src/dialog.rs` | The menu bar and the Open Folder dialog                    |
-| `ui/`                  | The page: plain HTML, CSS and JavaScript modules, no build step    |
+| `ui/`, `ui/styles/`    | The page: plain HTML, modular CSS partials, and ES modules         |
 | `tests/`               | The fake ACP agent, and the command-line, window and page tests    |
 | `scripts/bundle.sh`    | Builds `Postil.app`                                                |
 | `scripts/install.sh`   | Builds `Postil.app` and installs it in `/Applications`             |

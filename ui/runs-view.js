@@ -26,12 +26,7 @@ import {
   webUrl,
 } from "./dom.js";
 import { laneLabel } from "./hub.js";
-import {
-  fillInlineMarkdown,
-  fillMarkdown,
-  labeledMarkdown,
-  markdownView,
-} from "./markdown-view.js";
+import { fillInlineMarkdown, fillMarkdown, markdownView } from "./markdown-view.js";
 import { shortPlace } from "./note-place.js";
 import { notesPanel } from "./notes-panel.js";
 import { prReviewPanel } from "./pr-review-panel.js";
@@ -39,10 +34,7 @@ import { keptQuestion } from "./question-form.js";
 import { collectPrPipelines } from "./reviews-overview.js";
 import { MAX_LIVE } from "./run-store.js";
 import {
-  CHECK_MARKS,
-  CHECK_WORDS,
   elapsed,
-  evidence,
   foldRun,
   hasBeforeSnapshot,
   iconKind,
@@ -50,23 +42,20 @@ import {
   openPermission,
   statusLine,
   statusWord,
-  stepKey,
-  toolMark,
-  toolRow,
 } from "./run.js";
+import { checkTone, pipelineStatusLabel, prNumberOf, pullWorkText } from "./runs-overview.js";
+import { buildFindingsSectionView, formatFindingsFixPrompt } from "./runs-view-findings.js";
 import {
-  checkTone,
-  findingPlace,
-  pipelineStatusLabel,
-  prNumberOf,
-  pullWorkText,
-} from "./runs-overview.js";
+  buildChecksList,
+  buildPlanList,
+  buildTurnSection,
+  formatClearDoneToast,
+  formatFreedBytes,
+} from "./runs-view-turns.js";
 import { reviewCandidates } from "./settings.js";
 import {
   noteStatus,
   pipelineSummary,
-  planProgress,
-  replyShown,
   reportOf,
   reviewKey,
   reviewOf,
@@ -94,31 +83,6 @@ const FILTERS = [
   { id: "reviews", label: "Reviews" },
   { id: "completed", label: "Completed" },
 ];
-
-function formatFreedBytes(bytes) {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "";
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${bytes} B`;
-}
-
-function formatClearDoneToast(report) {
-  const items = (report?.removedPipelines ?? 0) + (report?.removedThreads ?? 0);
-  const runsRemoved = report?.removedRuns ?? 0;
-  const freed = formatFreedBytes(report?.freedBytes ?? 0);
-  const kept = report?.keptUnapplied ?? 0;
-  const keptSuffix = kept > 0 ? ` · ${kept} with unapplied changes kept` : "";
-  if (items === 0 && runsRemoved === 0) {
-    return kept > 0
-      ? `No safe done items to clear · ${kept} with unapplied changes kept.`
-      : "No done items to clear.";
-  }
-  const what =
-    items > 0
-      ? `${items} done ${items === 1 ? "item" : "items"}`
-      : `${runsRemoved} finished ${runsRemoved === 1 ? "log" : "logs"}`;
-  return `Cleared ${what}${freed ? ` (${freed} freed)` : ""}${keptSuffix}.`;
-}
 
 export function runsView({
   viewEl,
@@ -826,68 +790,6 @@ export function runsView({
     return grid;
   }
 
-  function findingVerdictTone(word) {
-    const lower = String(word ?? "").toLowerCase();
-    if (lower.includes("fix") || lower.includes("resolv") || lower.includes("accept")) {
-      return "done";
-    }
-    if (
-      lower.includes("dismiss") ||
-      lower.includes("reject") ||
-      lower.includes("skip") ||
-      lower.includes("false")
-    ) {
-      return "muted";
-    }
-    return "attention";
-  }
-
-  function findingSelectionFor(scopeKey, findings) {
-    const ids = findings.map((f) => f.id);
-    const actionable = findings
-      .filter((f) => {
-        if (!f.verdict?.word) return true;
-        return findingVerdictTone(f.verdict.word) === "attention";
-      })
-      .map((f) => f.id);
-    const defaultIds = actionable.length > 0 ? actionable : ids;
-    let st = ui.findingSelection.get(scopeKey);
-    if (!st) {
-      st = { known: new Set(ids), selected: new Set(defaultIds) };
-      ui.findingSelection.set(scopeKey, st);
-      return st.selected;
-    }
-    const idSet = new Set(ids);
-    for (const id of st.selected) {
-      if (!idSet.has(id)) st.selected.delete(id);
-    }
-    for (const f of findings) {
-      if (!st.known.has(f.id)) {
-        st.known.add(f.id);
-        if (!f.verdict?.word || findingVerdictTone(f.verdict.word) === "attention") {
-          st.selected.add(f.id);
-        }
-      }
-    }
-    return st.selected;
-  }
-
-  function formatFindingsFixPrompt(findings) {
-    const header =
-      findings.length === 1
-        ? "Please fix the following review finding:"
-        : `Please fix the following ${findings.length} review findings:`;
-    const blocks = findings.map((f) => {
-      const where = findingPlace(f);
-      const lines = [`### ${f.id} · \`${where}\``, f.text.trim()];
-      if (f.fix?.trim()) {
-        lines.push(`> [!TIP]\n> **Suggested fix:** ${f.fix.trim()}`);
-      }
-      return lines.join("\n\n");
-    });
-    return `${header}\n\n${blocks.join("\n\n---\n\n")}`;
-  }
-
   async function sendFindingsForFix(scopeKey, findings, fixTarget) {
     if (!findings.length || ui.fixingFindings.has(scopeKey)) return;
     ui.fixingFindings.add(scopeKey);
@@ -917,187 +819,19 @@ export function runsView({
     findings,
     { scopeKey = "findings", allowCreateNote = true, fixTarget = null } = {},
   ) {
-    const findSec = el("section", "runs-detail-section work-findings-section");
-    const secHead = el("div", "work-section-head");
-    const titleWrap = el("div", "work-section-title-group");
-    titleWrap.append(
-      el("div", "hub-subhead", "Findings"),
-      el("span", "work-count-pill", String(findings.length)),
-    );
-    secHead.append(titleWrap);
-
-    const selected =
-      fixTarget && findings.length > 0 ? findingSelectionFor(scopeKey, findings) : null;
-    const fixing = ui.fixingFindings.has(scopeKey);
-    const fixDisabled = Boolean(fixing || fixTarget?.busy);
-    let toggleAllBtn = null;
-    let fixAllBtn = null;
-
-    const chosenFindings = () => (selected ? findings.filter((f) => selected.has(f.id)) : findings);
-
-    const syncFixControls = () => {
-      if (!selected) return;
-      const n = chosenFindings().length;
-      if (toggleAllBtn) {
-        toggleAllBtn.textContent = n === findings.length ? "Deselect all" : "Select all";
-      }
-      if (fixAllBtn) {
-        if (fixing) {
-          fixAllBtn.textContent = "Sending…";
-        } else if (n === findings.length) {
-          fixAllBtn.textContent =
-            findings.length === 1 ? "Fix Finding" : `Fix All Findings (${findings.length})`;
-        } else {
-          fixAllBtn.textContent = `Fix Selected (${n})`;
-        }
-        fixAllBtn.disabled = fixDisabled || n === 0;
-      }
-    };
-
-    if (findings.length > 0) {
-      const stats = el("div", "work-findings-stats");
-      const counts = new Map();
-      for (const f of findings) {
-        const w = f.verdict?.word;
-        if (w) counts.set(w, (counts.get(w) ?? 0) + 1);
-      }
-      for (const [word, count] of counts) {
-        stats.append(
-          el(
-            "span",
-            `work-verdict-pill tone-${findingVerdictTone(word)}`,
-            `${count} ${word.toLowerCase()}`,
-          ),
-        );
-      }
-      if (fixTarget && selected) {
-        if (findings.length > 1) {
-          toggleAllBtn = el("button", "button work-finding-btn");
-          toggleAllBtn.type = "button";
-          toggleAllBtn.disabled = fixDisabled;
-          toggleAllBtn.addEventListener("click", () => {
-            const selectAll = chosenFindings().length < findings.length;
-            for (const f of findings) {
-              if (selectAll) selected.add(f.id);
-              else selected.delete(f.id);
-            }
-            redrawDetail();
-          });
-          stats.append(toggleAllBtn);
-        }
-        fixAllBtn = el("button", "button primary work-finding-btn");
-        fixAllBtn.type = "button";
-        fixAllBtn.title = fixTarget.canFollowUp
-          ? "Send selected findings to the agent on this branch to fix"
-          : "Create notes for selected findings and start a fix run";
-        fixAllBtn.addEventListener("click", () => {
-          const chosen = chosenFindings();
-          if (chosen.length > 0) void sendFindingsForFix(scopeKey, chosen, fixTarget);
-        });
-        stats.append(fixAllBtn);
-        syncFixControls();
-      }
-      if (stats.childNodes.length > 0) secHead.append(stats);
-    }
-    findSec.append(secHead);
-
-    if (findings.length === 0) {
-      findSec.append(el("p", "empty work-empty-inline", "No issues raised."));
-      return findSec;
-    }
-    const list = el("div", "runs-findings-list work-findings-list");
-    for (const f of findings) {
-      const verdictTone = f.verdict?.word ? findingVerdictTone(f.verdict.word) : "attention";
-      const isSelected = !selected || selected.has(f.id);
-      const card = el(
-        "article",
-        `runs-finding-card tone-${verdictTone}${isSelected ? "" : " is-excluded"}`,
-      );
-
-      const head = el("div", "runs-finding-head");
-      const meta = el("div", "runs-finding-meta");
-      if (selected) {
-        const cb = postilCheckbox({
-          checked: isSelected,
-          disabled: fixDisabled,
-          ariaLabel: `Select finding ${f.id} to fix`,
-          onChange: (checked) => {
-            if (checked) selected.add(f.id);
-            else selected.delete(f.id);
-            card.classList.toggle("is-excluded", !checked);
-            syncFixControls();
-          },
-        });
-        meta.append(cb);
-      }
-      meta.append(el("span", "run-id work-finding-id", f.id));
-
-      const placeText = findingPlace(f);
-      if (f.path) {
-        const placeBtn = el("button", "runs-finding-where is-link", placeText);
-        placeBtn.type = "button";
-        placeBtn.title = `Open ${placeText} in Code`;
-        placeBtn.addEventListener("click", () => openFile(f.path, f.line ?? null));
-        meta.append(placeBtn);
-      } else {
-        meta.append(el("span", "runs-finding-where", placeText));
-      }
-
-      if (f.verdict?.word) {
-        meta.append(el("span", `work-verdict-pill tone-${verdictTone}`, f.verdict.word));
-      }
-
-      const actions = el("div", "runs-finding-actions");
-      if (f.memory) {
-        const memBtn = el("button", "button work-finding-btn", `Memory ${f.memory}`);
-        memBtn.type = "button";
-        memBtn.addEventListener("click", () => openMemory(f.memory));
-        actions.append(memBtn);
-      }
-      if (f.path) {
-        const openBtn = el("button", "button work-finding-btn", "Open in Code");
-        openBtn.type = "button";
-        openBtn.addEventListener("click", () => openFile(f.path, f.line ?? null));
-        actions.append(openBtn);
-        if (allowCreateNote) {
-          const noteBtn = el("button", "button work-finding-btn", "Create Note");
-          noteBtn.type = "button";
-          noteBtn.addEventListener("click", async () => {
-            noteBtn.disabled = true;
-            const err = await createNoteFromFinding(f);
-            if (err) {
-              onError(err);
-              noteBtn.disabled = false;
-            }
-          });
-          actions.append(noteBtn);
-        }
-      }
-
-      head.append(meta);
-      if (actions.childNodes.length > 0) head.append(actions);
-
-      const body = el("div", "runs-finding-body");
-      body.append(markdownView(f.text, "hub-prose"));
-
-      card.append(head, body);
-      if (f.fix) {
-        const fixWrap = el("div", "work-finding-fix");
-        fixWrap.append(labeledMarkdown("Suggested fix", f.fix, "hub-prose"));
-        card.append(fixWrap);
-      }
-      if (f.verdict?.text) {
-        const judgeFoot = el("div", "work-finding-judge");
-        judgeFoot.append(
-          el("span", "work-finding-judge-label", "Judge"),
-          fillInlineMarkdown(el("span", "work-finding-judge-text"), f.verdict.text),
-        );
-        card.append(judgeFoot);
-      }
-      list.append(card);
-    }
-    findSec.append(list);
-    return findSec;
+    return buildFindingsSectionView(findings, {
+      scopeKey,
+      allowCreateNote,
+      fixTarget,
+      selectionMap: ui.findingSelection,
+      fixingFindings: ui.fixingFindings,
+      redrawDetail,
+      sendFindingsForFix,
+      openFile,
+      openMemory,
+      createNoteFromFinding,
+      onError,
+    });
   }
 
   function renderPipelineDetail(pipeline, knownViews = []) {
@@ -2752,141 +2486,15 @@ export function runsView({
   }
 
   function planList(latest) {
-    const { plan } = foldRun(latest.entries);
-    if (!plan?.length) return null;
-    const progress = planProgress(latest);
-    const planSec = el("section", "runs-detail-section");
-    planSec.append(
-      el("div", "hub-subhead", progress ? `Plan (${progress.done}/${progress.total})` : "Plan"),
-    );
-    const list = el("div", "runs-plan-list");
-    for (const step of plan) {
-      const item = el("div", `runs-plan-step status-${step.status}`);
-      const icon =
-        step.status === "completed"
-          ? "resolved"
-          : step.status === "in_progress"
-            ? "working"
-            : "pending";
-      item.append(statusIcon(icon), fillInlineMarkdown(el("span"), step.content));
-      list.append(item);
-    }
-    planSec.append(list);
-    return planSec;
+    return buildPlanList(latest);
   }
 
   function checksList(turn, labelled) {
-    const report = reportOf(turn)?.report;
-    if (!report?.checks?.length) return null;
-    const checks = evidence(report, foldRun(turn.entries).items);
-    const checksSec = el("section", "runs-detail-section");
-    const of = labelled ? ` · ${turn.id}` : "";
-    checksSec.append(el("div", "hub-subhead", `Checks${of} (${checks.length})`));
-    const list = el("div", "runs-checks-list");
-    for (const check of checks) {
-      const row = el("div", "runs-check-row");
-      row.append(
-        el("span", `tool-state ${check.state}`, CHECK_MARKS[check.state] ?? "·"),
-        el("code", "runs-check-cmd", check.command),
-        el("span", "meta", CHECK_WORDS[check.state] ?? check.state),
-      );
-      list.append(row);
-    }
-    checksSec.append(list);
-    return checksSec;
+    return buildChecksList(turn, labelled);
   }
 
   function renderTurnSection(turn, index, summed, tab) {
-    const sec = el("section", "runs-detail-section runs-turn-section");
-    const head = el("div", "runs-turn-head");
-    head.append(
-      statusIcon(iconKind(turn)),
-      el(
-        "span",
-        "hub-subhead",
-        index === 0 ? `Turn 1 · ${turn.id}` : `Follow-up ${index} · ${turn.id}`,
-      ),
-      el("span", `run-entry-status tone-${statusLine(turn).tone}`, statusWord(turn)),
-    );
-    sec.append(head);
-
-    if (tab === "conversation") {
-      if (turn.followUp?.text) {
-        const promptCard = el("div", "work-prose-card hub-prose runs-followup-prompt");
-        fillMarkdown(promptCard, turn.followUp.text);
-        sec.append(promptCard);
-      }
-      let reply = replyShown(turn);
-      const live = isLive(turn);
-      const registerStream = (node, placeholder) => {
-        if (!live) return;
-        let current = node;
-        let raf = null;
-        ui.streamed.push(() => {
-          const now = replyShown(runs.byId(turn.id) ?? turn);
-          if (now === reply) return;
-          reply = now;
-          if (!reply?.trim()) return;
-          if (raf !== null) return;
-          raf = requestAnimationFrame(() => {
-            raf = null;
-            if (!current.isConnected) return;
-            if (placeholder) {
-              const prose = el("div", "work-prose-card hub-prose run-message runs-turn-reply");
-              current.replaceWith(prose);
-              current = prose;
-              placeholder = false;
-            }
-            fillMarkdown(current, reply);
-          });
-        });
-      };
-      if (reply?.trim()) {
-        const prose = el("div", "work-prose-card hub-prose run-message runs-turn-reply");
-        fillMarkdown(prose, reply);
-        registerStream(prose, false);
-        sec.append(prose);
-      } else if (turn.problem && !summed) {
-        sec.append(el("div", "hub-roster-error", turn.problem));
-      } else if (live) {
-        const waiting = el("div", "meta", "Working: Steps shows what it does.");
-        registerStream(waiting, true);
-        sec.append(waiting);
-      }
-      return sec;
-    }
-
-    const live = isLive(turn);
-    const tools = foldRun(turn.entries).items.filter((item) => item.type === "tool");
-    if (tools.length > 0) {
-      const toolList = el("div", "runs-tool-list");
-      const maxShown = 24;
-      const visibleTools = tools.length > maxShown ? tools.slice(-maxShown) : tools;
-      if (tools.length > maxShown) {
-        const more = el(
-          "button",
-          "runs-more-tools",
-          `Show all ${tools.length} steps in full dialog…`,
-        );
-        more.type = "button";
-        more.addEventListener("click", () => runs.openRun(turn.id));
-        toolList.append(more);
-      }
-      for (const item of visibleTools) {
-        const rowData = toolRow(item, live);
-        const btn = el("button", "runs-tool-row");
-        btn.type = "button";
-        btn.append(
-          el("span", `tool-state ${rowData.state}`, toolMark(rowData)),
-          el("span", "runs-tool-verb", rowData.verb),
-          el("span", "runs-tool-target", rowData.target),
-        );
-        btn.addEventListener("click", () => runs.openStep(turn.id, stepKey(item)));
-        toolList.append(btn);
-      }
-      sec.append(toolList);
-    }
-    return sec;
+    return buildTurnSection({ turn, index, summed, tab, runs, streamed: ui.streamed });
   }
 
   function renderFollowUpFooter(root, latest, busy) {

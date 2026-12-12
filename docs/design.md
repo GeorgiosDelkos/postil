@@ -1,6 +1,6 @@
 # Postil: design plan
 
-Status: 2026-12-09. The UI layer is decided (a system webview through wry, core in Rust).
+Status: 2026-12-12. The UI layer is decided (a system webview through wry, core in Rust).
 Milestones 0 to 6 are built; milestones 7 to 10 are in `docs/review-assist.md`. Section "Decisions" lists what is settled and what is still assumed.
 
 Mockups: https://claude.ai/code/artifact/68e1a720-a3d5-4d71-92d4-9acd76ea9d5e (private to the
@@ -20,17 +20,16 @@ An engineer opens a local repository, reads code, attaches notes to line ranges,
 collected notes to a coding agent over ACP, watches the agent work, and checks the resulting
 changes: in one fast native window.
 
-Everything below traces back to that sentence. The app is a reader with a notes tray and an agent
-panel. It is not an editor, not a terminal, and not a PR tool: it opens a draft pull request
-from a thread's branch and reads back only that pull request's state.
+Everything below traces back to that sentence. The app is a reader with a notes tray, an agent
+panel, and a multi-repo Hub for Issues, Planning Mode, and Pull Request diff review. It is not a
+text editor or an IDE: the engineer reads, plans, reviews, and ships while coding agents handle
+edits in isolated worktrees.
 
 ## Not in scope
 
-- Editing code by hand. The agent edits; the engineer reads and notes.
+- Editing code by hand. The agent edits; the engineer reads, notes, and reviews (with an "Open in
+  Editor" escape hatch for one-off tweaks).
 - A terminal, LSP, debugger, extensions, or plugin system.
-- Remote review, or reading anything back from GitHub beyond a pull request's state. Postil
-  opens a pull request from a thread's branch (section "Worktrees"); the owner moved that into
-  scope on 2026-11-24.
 - Two agents in one working tree. Each thread gets a worktree of its own (section
   "Worktrees", milestone 6), so threads run side by side.
 
@@ -46,11 +45,13 @@ from a thread's branch and reads back only that pull request's state.
    The file list's working-diff button shows every uncommitted change against `HEAD` (the
    index before the first commit) in the Changes view, from `GET /api/working-diff`, read and
    bounded as a run's diff is (section "The changes view").
-3. **Note.** Select lines (drag in the gutter, drag across the code text, or `v` then `j`/`k`),
+3. **Note.** Select lines (drag in the gutter, drag across the code text, or move with
+   `j`/`k`/`ArrowDown`/`ArrowUp`, `gg`/`G`, `Shift` extend, and `v` visual mode),
    press `c` or right-click and choose Add note, type, `Cmd-Enter`. The note composer opens
    under the selected lines, inside the code, so the eyes do not move. The right-click menu
    also copies the selection (code only, never the line numbers) and its `path:lines`
-   reference. `v`/`j`/`k` is not built yet.
+   reference. `Cmd-E` opens the MRU recent-files switcher; `Cmd-F` supports case-sensitive (`Aa`)
+   and regex (`.*`) search with inline match highlights in both Code and Changes views.
    A note can also be on a whole file or folder: right-click its row in the file list and
    choose Add Note (or press `c` on a focused row). A dialog takes the text and saves the note to
    the tray (`Save note` or `Cmd-Enter`, `Discard` or `Esc`), just like the inline composer, so
@@ -181,11 +182,14 @@ flowchart LR
 ```
 
 The boundary is narrow on purpose. The page asks for data with `fetch` on a custom URL scheme
-(`postil://`), which the Rust process answers; no network socket is opened. The one exception
-is the account quotas, which `/usr/bin/curl` fetches when the Usage dialog or the sidebar's
-quota strip asks: on the window's focus and as a run ends, cached 5 min (section "Usage"). Rust pushes
-streaming events (agent updates) into the page. The page holds no state that matters: reloading
-it loses nothing.
+(`postil://`), which the Rust process answers; no listening network socket is opened (responses
+carry a strict CSP and `X-Content-Type-Options: nosniff`, and webview navigation/new-window
+handlers pin the webview to `postil://localhost`). Outbound network traffic is limited to `gh`
+for GitHub Hub/PR operations, agent subprocesses speaking to their own providers, and read-only
+provider account quota probes via `/usr/bin/curl` when the Usage dialog or sidebar quota strip
+asks (never mutating external OAuth credential files or Keychain entries; welcome quotes stay
+strictly local). Rust pushes streaming events (agent updates) into the page. The page holds no
+state that matters: reloading it loses nothing.
 
 Text that came from a repository, an agent or GitHub reaches the page as text (`el` and
 `textContent`, never HTML), and a link's address only when it is a web one: Markdown links take
@@ -194,8 +198,10 @@ GitHub gave (a pull request, a CI check's log) goes through
 `webUrl` (`ui/dom.js`), so a `javascript:` one, which would run in the page and could reach
 every `api/` route, is no link.
 
-The frontend has no npm packages, no framework, and no build step: hand-written HTML, CSS, and
-JavaScript modules compiled into the binary with `include_str!`. The fonts are compiled in too.
+The frontend has no npm packages, no framework, and no build step: hand-written HTML, CSS (split
+across `ui/app.css` and `ui/styles/*.css`), and JavaScript ES modules compiled into the binary
+with `include_bytes!`. The fonts are compiled in too. In debug builds, setting `POSTIL_UI_DIR`
+loads assets straight from disk for fast frontend iteration without recompiling.
 
 Why threads and not async: the app has three slow things (disk, `git`, the agent pipes). Each
 maps to threads fed by a channel. The page's requests go to two pools of four page workers
@@ -211,40 +217,37 @@ one more moving part whose only job is to schedule a handful of tasks.
 |---|---|
 | `src/main.rs` | Argument parsing; calls the library. |
 | `src/shell.rs` | The window, the webview, the event loop, and the two pools of four page workers that answer the page. |
-| `src/site.rs` | The API the page calls over the URL scheme (`Site`), and the page's own files. |
-| `src/site/http.rs` | What every route shares: the page's files, `Reply`, the HTTP status each `Error` maps to, and the parsing of bodies and queries. |
-| `src/site/hub_routes.rs` | The part of `Site` that answers the Hub, lane, pipeline and pull-request review routes. |
-| `src/site/autopilot.rs` | The part of `Site` that runs Autopilot: an event's rules, the plans that wait, and the launch of a pipeline with its CI context. |
-| `src/repo.rs` | File listing, snapshots, and diffs by running the `git` binary. |
+| `src/site.rs`, `src/site/{http,cache,views,run_routes,hub_routes,plan_routes,autopilot}.rs` | The API the page calls over the URL scheme (`Site`), shared HTTP helpers and embedded page assets, file/highlight caches, run/Hub/plan route groups, and Autopilot orchestration. |
+| `src/repo.rs`, `src/repo/{git,diff}.rs` | File listing, snapshots, and diffs by running the `git` binary with bounded output and timeouts (`crate::child::run`). |
 | `src/notes.rs` | `Note`, anchoring, and reading and writing `review.json`. |
 | `src/anchor.rs` | `LineRange`, `Target` and `locate`: placing lines that move, for notes and the analysis. |
 | `src/analysis.rs` | The diagrams, checking an agent's citations, and reading and writing `analysis.json`. |
 | `src/analysis/prompt.rs`, `src/analysis/merge.rs`, `src/analysis/check.rs` | An analysis run's prompt, a reply merged into the diagrams within their caps, and its citations checked. |
 | `src/thread.rs` | Threads: their worktrees, branches, `threads.json`, and freeing them. |
 | `src/clone.rs` | One `clonefile(2)` call that clones a build folder: one of the crate's three `unsafe` modules. |
-| `src/dictation.rs` | Native on-device dictation (`SFSpeechRecognizer`, `AVAudioEngine` via objc2): the crate's second `unsafe` module. |
+| `src/dictation.rs` | Native on-device dictation (`SFSpeechRecognizer`, `AVAudioEngine` via objc2, gated behind the default `dictation` Cargo feature): the crate's second `unsafe` module. |
 | `src/limits.rs` | Raises the open-file limit the agents inherit as Postil starts (`getrlimit(2)`, `setrlimit(2)`): the crate's third `unsafe` module. |
+| `src/sandbox.rs` | macOS Seatbelt (`sandbox-exec`) wrapper for untrusted fork-PR checkouts, blocking host credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`) and restricting writes to the worktree and temp/cache paths. |
 | `src/recent.rs` | The recent projects, `~/.config/postil/recent.json`, for the welcome screen. |
 | `src/layout.rs`, `ui/panes.js` | The pane widths (the file list, the tray, the map), `~/.config/postil/layout.json`, and the rules for dragging and fitting them. |
 | `src/settings.rs` | The settings, `~/.config/postil/settings.json`, and their rules. |
 | `src/agents.rs` | The agent catalog, the login shell's `PATH`, and finding installed agents. |
-| `src/child.rs` | Running a program to its end (`gh`, a quota probe, a `hippius-mem` command): in a process group of its own, its output read within a cap, held to a time limit, after which the whole group is killed. |
+| `src/child.rs` | Running a program to its end (`git`, `gh`, a quota probe, a `hippius-mem` command): in a process group of its own, its output read within a cap, held to a time limit, after which the whole group is killed. |
 | `src/sync.rs` | `lock`, the one way a `Mutex` is locked: a poisoned one is taken as it is, and why that is safe is said on each `Mutex` field. |
-| `src/memory.rs`, `src/memory/client.rs` | Team memory: finding hippius-mem, `doctor` and the trial vault's set up, on threads of their own; the MCP client of its server, which the thread named `memory` alone calls (the Hub runs `hippius-mem recall` as a command instead). A reply naming no request (an error with a null id, a line over 16 MiB) fails the request waiting, not after its deadline. |
+| `src/memory.rs`, `src/memory/{client,helpers}.rs` | Team memory: finding hippius-mem, `doctor` and the trial vault's set up, on threads of their own; the MCP client of its server, which the thread named `memory` alone calls (Hub recall tries the persistent MCP server first and falls back to the `hippius-mem` CLI when unavailable). A reply naming no request (an error with a null id, a line over 16 MiB) fails the request waiting, not after its deadline. |
 | `ui/memory.js`, `ui/memory-tab.js`, `ui/memory-dialog.js` | Team memory on the page: its rules and polling, the tray's Memory tab and the run dialog's Memory section, and a memory's dialog. |
-| `src/files.rs` | Atomic file writes and the configuration directory. |
+| `src/files.rs` | Atomic `fsync` file writes, cross-process locks, versioned loading with forward-compatible migration (`load_versioned_migrating`), and the configuration directory. |
 | `src/dialog.rs` | The native Open Folder dialog (`NSOpenPanel` through objc2, no new crates). |
 | `src/menu.rs` | The macOS menu bar through `muda`; its commands run in the page. |
 | `scripts/bundle.sh` | Builds `target/release/Postil.app` with the icon from `assets/`. |
 | `src/acp/wire.rs` | Serde types for the ACP messages the app sends and receives. |
-| `src/acp/connection.rs` | Spawning an agent, the reader thread, requests, notifications. |
-| `src/run.rs` | Runs: the prompt, the agent kept between runs. |
-| `src/run/ending.rs`, `src/run/prompts.rs` | Ending a thread, an ask or an analysis thread, and the text of the prompts a run sends. |
-| `src/run/log.rs` | The run log: a run in memory and its file on disk. |
-| `src/usage/ledger.rs`, `src/usage/quota.rs` | The usage ledger (`usage.jsonl`) and its totals; the providers' account quotas, probed on demand. |
-| `src/highlight.rs` | tree-sitter highlighting: a file becomes lines of styled tokens. A file over 2 MB, or one that takes over 1.5 s to color (a minified script, whose names the JavaScript grammar resolves in quadratic time), comes back as plain lines. The 1.5 s count the parse: a watchdog sets the highlighter's cancellation flag at the budget, which cuts short the parse and the name resolution between events, and the clock is also read every 256 events. |
-| `src/definitions.rs` | Jump to definition: an index from a name to where it is defined, built from the grammars' tags queries on a thread per open project (`index-definitions`), which parses a pass of eight or more files on up to eight scoped threads. |
-| `ui/index.html`, `ui/app.css`, `ui/app.js` | The page. `app.css` holds the two palettes as CSS variables; `app.js` holds the page's state and wires the views. |
+| `src/acp/connection.rs` | Spawning an agent (wrapped in `sandbox.rs` for untrusted checkouts), the reader thread, requests, notifications. |
+| `src/run.rs`, `src/run/{start,events,slots,ending,prompts}.rs` | Runs: launching worktrees, live ACP event folding, slot lifecycle, ending threads, and prompts. |
+| `src/run/log.rs`, `src/run/log/storage.rs` | The run log: a run in memory and its JSONL storage on disk. |
+| `src/usage/ledger.rs`, `src/usage/quota.rs` | The usage ledger (`usage.jsonl`) and its totals; the providers' account quotas, probed read-only on demand. |
+| `src/highlight.rs` | tree-sitter highlighting: single-file and batched (`POST /api/highlight/batch`) coloring with a shared lazy watchdog thread (1.5 s budget) and `HighlightCache`. |
+| `src/definitions.rs` | Jump to definition: an index from a name to where it is defined, built from the grammars' tags queries on a thread per open project (`index-definitions`), using the shared watchdog budget. |
+| `ui/index.html`, `ui/app.css`, `ui/styles/*.css`, `ui/app.js`, `ui/app-mru.js` | The page. `app.css` holds the two palettes, base chrome, and consolidated reduced-motion rules; `ui/styles/` holds feature partials; `app.js` wires the views and `app-mru.js` drives the `⌘E` recent-files switcher. |
 | `ui/code-view.js`, `ui/file-list.js`, `ui/notes-tray.js`, `ui/context-menu.js`, `ui/welcome.js`, `ui/welcome-quotes.js`, `ui/dividers.js` | One view each: the code pane with its selection, composer, and the map's stripes and chips, the file tree, the tray's notes and the send step, the right-click menu, the welcome screen and daily quotes, the pane dividers. |
 | `ui/dom.js`, `ui/dialog-parts.js`, `ui/question-form.js` | Helpers the views share: `el()`, icons, the toast and two-click delete; the parts both dialogs draw; the question form. |
 | `ui/settings.js`, `ui/settings-controls.js`, `ui/settings-dialog.js` | The settings dialog: its rules (tested with `node --test`), shared controls, and drawing. |
@@ -253,7 +256,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `ui/markdown.js`, `ui/markdown-view.js` | The Markdown and safe HTML subset an agent, a teammate or GitHub wrote. `markdown.js` reads it into blocks (tested with `node --test`): headings, nested lists and tasks, fenced code, tables, quotes and alerts, `<details>`, safe inline and block HTML (`<b>`, `<i>`, `<kbd>`, `<mark>`, `<table>`, `<ul>`/`<ol>`, `<h1>`–`<h6>`, `<a>`, `<img>`, etc. — never `innerHTML`, unsafe tags and URLs remain escaped text), and inline marks one inside another. `markdown-view.js` builds the elements (`fillMarkdown`), and every view that shows such text draws it through that inside unified rich prose cards (`.hub-insp-desc` / `.work-prose-card`): Hub descriptions, prompts, follow-ups, replies, findings, questions, thoughts, plans, notes, comments. A fenced block in a language the app has a grammar for is colored as the code pane colors a file, through `POST /api/highlight` once the block has settled, and a path that names a file of the repository (a link's address, or inline code such as `src/a.rs:12`) is a button that opens it in the code pane. |
 | `ui/status.js`, `ui/note-dialog.js` | Each note's status from its run (tested with `node --test`), and the note detail dialog. |
 | `ui/usage.js`, `ui/usage-dialog.js` | The Usage dialog: its formatting rules (tested with `node --test`) and its drawing. |
-| `ui/diagram.js`, `ui/diagram-view.js` | The map: its rules (layout through dagre, a node's state, search, pan and zoom arithmetic, the stripes and chips a file shows (`fileMarks`, `innermost`) and the node of a code line, tested with `node --test`), and the SVG, the keyboard, the node's dialog and following the code pane's line. |
+| `ui/diagram.js`, `ui/diagram-svg.js`, `ui/diagram-view.js` | The map: its rules (layout through dagre, a node's state, search, pan and zoom arithmetic, the stripes and chips a file shows (`fileMarks`, `innermost`) and the node of a code line, tested with `node --test`), pure SVG primitives, and the interactive canvas, keyboard, and node dialog. |
 | `ui/vendor/dagre.min.js` | `@dagrejs/dagre`, the map's layout, vendored with `dagre.LICENSE` and loaded by a script element when the map first opens or a Markdown flowchart is first drawn. |
 | `ui/definitions.js`, `ui/definitions-dialog.js` | Jump to definition: the name under a click and the history of places (tested with `node --test`), and the list a name defined more than once opens. |
 | `src/lib.rs` | The library's entry: the modules, and `run`, which `main.rs` calls. |
@@ -261,23 +264,23 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/disk.rs`, `src/run/room.rs` | The free space on a volume, and keeping the threads' worktrees in bounds ("Keeping the disk in bounds"). |
 | `src/folders.rs` | The file list's open folders, `<git dir>/postil/folders.json`. |
 | `src/review.rs`, `src/report.rs` | Reviews: the reviewer chain's prompts and the findings read from a reply ("Reviews"); the author's report read from a run's reply. |
-| `src/run/pull.rs`, `src/github.rs` | A thread's pull request: opening, pushing, readying and merging it, fixing its CI and answering its review comments, through `gh`. |
+| `src/run/pull.rs`, `src/github.rs`, `src/github/reviews.rs` | A thread's pull request: opening, pushing, readying and merging it, fixing its CI and answering its review comments, through `gh`. |
 | `src/run/pipeline.rs`, `src/lane.rs` | Lane pipelines: the stages of an issue's or a pull request's work, the agents and models each stage gets from the capability tiers, the Plan Gate, and `pipelines.json`. |
-| `src/hub.rs`, `src/hub/events.rs`, `src/autopilot.rs` | The Hub and Autopilot ("The Hub and Autopilot"): monitored repositories, the sync scheduler, events, and the rules that launch pipelines. |
+| `src/hub.rs`, `src/hub/{cache,events}.rs`, `src/autopilot.rs` | The Hub and Autopilot ("The Hub and Autopilot"): monitored repositories, persistent cache, sync scheduler, events, and the rules that launch pipelines. |
 | `src/plans.rs`, `src/site/plan_routes.rs` | Hub Planning Mode: read-only planning sessions, structured plan/sub-issue parsing, Judge review, GitHub issue publishing, and `/api/plans*` routes. |
 | `src/standards.rs`, `src/skills.rs` | What every prompt that writes or judges code carries: the engineering standards block and the repository's guidance ("The prompt"); the agent's own skills to load, named from the commands the agent lists whose names are
 letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the same name, or from the built-in agent's own profile when it lists none within 150 ms of its session opening. |
 | `src/models.rs` | The models each agent offers, asked of the agent itself. |
-| `src/usage.rs`, `src/usage/scanner.rs` | Usage statistics combining the ledger, the quotas and the agents' own session transcripts on disk, which the scanner reads. |
+| `src/usage.rs`, `src/usage/scanner.rs`, `src/usage/scanner/parsers.rs` | Usage statistics combining the ledger, the quotas and the agents' own session transcripts on disk, cached across restarts in `usage-scan-cache.json`. |
 | `src/acp.rs` | The ACP client: starting an agent, opening a session, sending prompts and passing on what it reports, over `wire.rs` and `connection.rs`. |
 | `src/testing.rs` | Test helpers: temporary folders and named pipes. |
-| `ui/hub.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), the left-rail Repositories & Issues tree (`#hub-sidebar`), and the full-width middle inspector with its lane picker. |
-| `ui/plan-helpers.js`, `ui/plan-view.js` | Hub Planning Mode UI: pure Markdown/filtering helpers (tested with `node --test`), the left-rail plans list (`#plan-sidebar`), structured document preview/editor, sub-issue split controls, and collapsible Planner Thread. |
-| `ui/work-tree.js`, `ui/runs-overview.js`, `ui/runs-view.js`, `ui/pr-review-panel.js`, `ui/notes-panel.js`, `ui/plan-gate.js` | The unified Work view: its pure hierarchical Work Tree model (tested with `node --test`), inline stage/turn/peer-review/PR-submit/notes inspectors, and the pipelines store. |
+| `ui/hub.js`, `ui/hub-dialogs.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), New Issue modal, left-rail Repositories & Issues tree (`#hub-sidebar`), and the full-width middle inspector with its lane picker. |
+| `ui/plan-helpers.js`, `ui/plan-dialogs.js`, `ui/plan-view.js` | Hub Planning Mode UI: pure Markdown/filtering helpers (tested with `node --test`), New Plan modal, left-rail plans list (`#plan-sidebar`), structured document preview/editor, sub-issue split controls, and collapsible Planner Thread. |
+| `ui/work-tree.js`, `ui/runs-overview.js`, `ui/runs-view.js`, `ui/runs-view-findings.js`, `ui/runs-view-turns.js`, `ui/pr-review-panel.js`, `ui/notes-panel.js`, `ui/plan-gate.js` | The unified Work view: its pure hierarchical Work Tree model (tested with `node --test`), inline stage/turn/peer-review/PR-submit/notes inspectors, and the pipelines store. |
 | `ui/reviews-overview.js` | Pure PR diff comment, staleness pruning, and note-detail digest rules shared by the inline PR Review and Notes panels. |
 | `ui/run-store.js`, `ui/run-tab.js`, `ui/run-dialog.js` | Reading the runs and following the live ones; the tray's Run tab; a run's dialog. |
 | `ui/inbox.js` | The rail's inbox: the runs and pipelines as Needs you, Working and Done, and its summary under the file list. |
-| `ui/changes-view.js`, `ui/patch.js` | The changes view ("The changes view") and the unified diff it reads, with the intraline pairs (tested with `node --test`). |
+| `ui/changes-view.js`, `ui/diff-parts.js`, `ui/patch.js` | The changes view ("The changes view"), shared syntax-highlighted diff line rendering, and the unified diff parser with intraline pairs (tested with `node --test`). |
 | `ui/tree.js`, `ui/icons.js`, `ui/fuzzy.js` | The file tree's rows, the icon a row shows, and the fuzzy finder's ranking (tested with `node --test`). |
 | `ui/note-place.js`, `ui/path-note-dialog.js` | What a note is on and how the page names it; the dialog that writes a note on a file or folder. |
 | `ui/question.js` | An agent's question as a form: its fields, and the reply from what was chosen (tested with `node --test`). |
@@ -1528,9 +1531,10 @@ engineer turns on one by one.
   launched within the limits. Events that come while Autopilot is off are not acted on, then
   or later. Resuming wakes the scheduler, and the
   request that resumes never waits for a launch under way. Once the window closes, nothing
-  more is launched, and a sync that ends then neither fetches CI logs nor notifies. The queue
-  and the pause are the window's own, in memory: a restart starts unpaused, with nothing
-  queued, and what waited is planned again only by a new event for its item.
+  more is launched, and a sync that ends then neither fetches CI logs nor notifies. The pause
+  state is per-window, while queued pending launches, bounded deduplication keys (up to 5,000),
+  and per-item launch counts persist in `<config dir>/autopilot-state.json` so restarts and the
+  200-entry UI history cap never drop queued work or re-trigger already-launched items.
 - **On the page.** The Hub's Autopilot button counts the pipelines running in this window (the
   engineer's own too, as the limit does) and the launches waiting. While any wait, Autopilot is
   not paused and the window is shown, the page looks again every 10 seconds (less often after

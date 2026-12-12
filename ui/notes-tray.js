@@ -565,7 +565,9 @@ export function notesTray({
     if (tab !== "notes") closeSend();
     for (const [name, ids] of Object.entries(TABS)) {
       const chosen = name === tab;
-      $(ids.tab).setAttribute("aria-selected", String(chosen));
+      const tabEl = $(ids.tab);
+      tabEl.setAttribute("aria-selected", String(chosen));
+      tabEl.tabIndex = chosen ? 0 : -1;
       $(ids.panel).hidden = !chosen;
       $(ids.header).hidden = !chosen;
     }
@@ -576,6 +578,23 @@ export function notesTray({
   $("tab-notes").addEventListener("click", () => showTab("notes"));
   $("tab-run").addEventListener("click", () => showTab("run"));
   $("tab-memory").addEventListener("click", () => showTab("memory"));
+  const tabList = $("tab-notes").closest('[role="tablist"]');
+  tabList?.addEventListener("keydown", (event) => {
+    const visible = Object.entries(TABS).filter(([, ids]) => !$(ids.tab).hidden);
+    if (visible.length === 0) return;
+    const currentIdx = visible.findIndex(([name]) => name === state.tab);
+    let nextIdx = -1;
+    if (event.key === "ArrowRight") nextIdx = (currentIdx + 1) % visible.length;
+    else if (event.key === "ArrowLeft")
+      nextIdx = (currentIdx - 1 + visible.length) % visible.length;
+    else if (event.key === "Home") nextIdx = 0;
+    else if (event.key === "End") nextIdx = visible.length - 1;
+    if (nextIdx === -1) return;
+    event.preventDefault();
+    const [nextName, nextIds] = visible[nextIdx];
+    showTab(nextName);
+    $(nextIds.tab).focus();
+  });
   $("agent-status").addEventListener("click", () => {
     if (onAgentStatus) onAgentStatus();
     else showTab("run");

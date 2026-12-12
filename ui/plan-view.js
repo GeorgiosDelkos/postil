@@ -2,8 +2,8 @@
 // editorial Plan Document (Preview / Edit, Judge Critique, optional Sub-Issues), and
 // collapsible right-hand Planner Thread & Handoff workbench.
 
-import { dialogHeader } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
+import { openCreatePlanModal } from "./plan-dialogs.js";
 import {
   actOnSecondClick,
   agentLogoIcon,
@@ -114,6 +114,7 @@ export function planView({
     loadEpoch: 0,
     modelsSeq: 0,
     lastJson: null,
+    sidebarDigest: null,
     mainDigest: null,
     liveRefs: null,
     dom: null,
@@ -218,6 +219,8 @@ export function planView({
         syncPoll();
       } catch (error) {
         if (!background) onError?.(String(error?.message ?? error));
+        // Always reschedule polling after a transient error so active plans keep syncing.
+        syncPoll();
       } finally {
         ui.refreshing = false;
         ui.loadPromise = null;
@@ -246,6 +249,26 @@ export function planView({
       renderSidebar();
     });
 
+    function wireRovingGroup(container, itemSelector) {
+      container.addEventListener("keydown", (event) => {
+        const items = [...container.querySelectorAll(itemSelector)].filter((b) => !b.hidden);
+        if (items.length === 0) return;
+        const idx = items.indexOf(document.activeElement);
+        if (idx === -1) return;
+        let next = -1;
+        if (event.key === "ArrowRight" || event.key === "ArrowDown")
+          next = (idx + 1) % items.length;
+        else if (event.key === "ArrowLeft" || event.key === "ArrowUp")
+          next = (idx - 1 + items.length) % items.length;
+        else if (event.key === "Home") next = 0;
+        else if (event.key === "End") next = items.length - 1;
+        if (next === -1) return;
+        event.preventDefault();
+        items[next].click();
+        items[next].focus();
+      });
+    }
+
     const statusTabs = el("div", "plan-status-tabs");
     statusTabs.setAttribute("role", "radiogroup");
     statusTabs.setAttribute("aria-label", "Filter plans by status");
@@ -256,12 +279,14 @@ export function planView({
       btn.type = "button";
       btn.setAttribute("role", "radio");
       btn.setAttribute("aria-checked", String(ui.statusFilter === id));
+      btn.tabIndex = ui.statusFilter === id ? 0 : -1;
       const countEl = el("span", "plan-status-count", "0");
       btn.append(el("span", "", label), countEl);
       btn.addEventListener("click", () => {
         ui.statusFilter = id;
         for (const [key, b] of statusButtons) {
           b.setAttribute("aria-checked", String(key === id));
+          b.tabIndex = key === id ? 0 : -1;
         }
         renderSidebar();
       });
@@ -269,6 +294,7 @@ export function planView({
       statusCounts.set(id, countEl);
       statusTabs.append(btn);
     }
+    wireRovingGroup(statusTabs, '[role="radio"]');
 
     sideTop.append(searchInput, statusTabs);
     const sideList = el("div", "plan-side-list");
@@ -315,6 +341,7 @@ export function planView({
       renderMain();
     });
     modeTabs.append(previewTab, editTab);
+    wireRovingGroup(modeTabs, '[role="tab"]');
 
     const judgeBtn = el("button", "button hub-icon-btn plan-judge-btn");
     judgeBtn.type = "button";
@@ -374,6 +401,25 @@ export function planView({
       status: ui.statusFilter,
       query: ui.query,
     });
+    const sidebarDigest = JSON.stringify({
+      selectedId: ui.selectedId,
+      statusFilter: ui.statusFilter,
+      query: ui.query,
+      total: ui.plans.length,
+      items: filtered.map((p) => [
+        p.id,
+        p.repoName,
+        p.title,
+        p.status,
+        p.sourceIssue?.number ?? null,
+        p.updatedAt ?? 0,
+        p.document?.steps?.length ?? 0,
+        p.subIssues?.length ?? 0,
+      ]),
+    });
+    if (sidebarDigest === ui.sidebarDigest) return;
+    ui.sidebarDigest = sidebarDigest;
+    const savedScroll = sideList.scrollTop;
     if (!filtered.length) {
       const empty = el(
         "div",
@@ -439,7 +485,10 @@ export function planView({
       section.append(list);
       frag.append(section);
     }
-    sideList.replaceChildren(frag);
+    keepFocus(sideList, () => {
+      sideList.replaceChildren(frag);
+    });
+    sideList.scrollTop = savedScroll;
   }
 
   function initialEditDraft(plan) {
@@ -1508,166 +1557,24 @@ export function planView({
       return;
     }
     const initialRepo = (repoPath && repos.find((r) => r.path === repoPath)?.path) || repos[0].path;
-
-    let submitting = false;
-    const close = () => {
-      if (!submitting && createDialogEl.open) createDialogEl.close();
-    };
-
-    const header = dialogHeader({
-      title: "New Planning Session",
-      titleId: "plan-create-dialog-title",
-      where: "",
-      onClose: close,
-    });
-
-    const form = el("form", "hub-issue-form");
-    form.noValidate = true;
-
-    const repoWrap = el("label", "hub-issue-field");
-    const repoSelect = el("select", "select hub-issue-select");
-    for (const repo of repos) {
-      const opt = el("option", "", repo.branch ? `${repo.name} (${repo.branch})` : repo.name);
-      opt.value = repo.path;
-      if (repo.path === initialRepo) opt.selected = true;
-      repoSelect.append(opt);
-    }
-    repoWrap.append(el("span", "hub-issue-label", "Repository"), repoSelect);
-
-    const titleWrap = el("label", "hub-issue-field");
-    const titleInput = el("input", "field hub-issue-input");
-    titleInput.type = "text";
-    titleInput.autocomplete = "off";
-    titleInput.placeholder = "Short summary of what you want to plan…";
-    titleInput.value = title;
-    titleWrap.append(el("span", "hub-issue-label", "Plan Title"), titleInput);
-
-    const goalWrap = el("label", "hub-issue-field");
-    const goalInput = el("textarea", "field hub-issue-textarea");
-    goalInput.rows = 6;
-    goalInput.placeholder =
-      "Describe what you want to build, constraints, or questions for the Planner (Markdown supported)…";
-    goalInput.value = goal;
-    goalWrap.append(el("span", "hub-issue-label", "Goal & Constraints"), goalInput);
-
-    const labelsWrap = el("label", "hub-issue-field");
-    const labelsInput = el("input", "field hub-issue-input");
-    labelsInput.type = "text";
-    labelsInput.autocomplete = "off";
-    labelsInput.placeholder = "enhancement, architecture (optional, comma-separated)";
-    labelsInput.value = labels.join(", ");
-    labelsWrap.append(el("span", "hub-issue-label", "Labels"), labelsInput);
-
-    const autoStartRow = el("label", "plan-auto-start-row");
-    let autoStart = true;
-    const autoCb = postilCheckbox({
-      checked: true,
-      ariaLabel: "Start Planner immediately",
-      onChange: (checked) => {
-        autoStart = checked;
-      },
-    });
-    autoStartRow.append(
-      autoCb,
-      el("span", "", "Start read-only Planner immediately to explore repo & draft plan"),
-    );
-
-    const errorEl = el("div", "hub-issue-error");
-    errorEl.setAttribute("role", "alert");
-    errorEl.hidden = true;
-
-    const footer = el("footer", "hub-issue-foot");
-    const hint = el("span", "hub-issue-shortcut", "⌘↵ to create");
-    const actions = el("div", "hub-issue-actions");
-    const cancelBtn = el("button", "button", "Cancel");
-    cancelBtn.type = "button";
-    cancelBtn.addEventListener("click", close);
-    const submitBtn = el("button", "button primary hub-icon-btn");
-    submitBtn.type = "submit";
-    const submitLabel = el("span", "", "Create Plan");
-    submitBtn.append(uiIcon("plus"), submitLabel);
-    actions.append(cancelBtn, submitBtn);
-    footer.append(hint, actions);
-
-    const setBusy = (busy) => {
-      submitting = busy;
-      repoSelect.disabled = busy;
-      titleInput.disabled = busy;
-      goalInput.disabled = busy;
-      labelsInput.disabled = busy;
-      autoCb.disabled = busy;
-      cancelBtn.disabled = busy;
-      submitBtn.disabled = busy;
-      submitLabel.textContent = busy ? "Creating…" : "Create Plan";
-    };
-
-    const submit = async () => {
-      if (submitting) return;
-      const chosenPath = repoSelect.value;
-      const chosenRepo = repos.find((r) => r.path === chosenPath);
-      const planTitle = titleInput.value.trim();
-      const planGoal = goalInput.value.trim();
-      if (!planTitle) {
-        errorEl.textContent = "Please enter a plan title.";
-        errorEl.hidden = false;
-        titleInput.focus();
-        return;
-      }
-      errorEl.hidden = true;
-      setBusy(true);
-      try {
-        const created = await fetchJson("api/plans", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            repoPath: chosenPath,
-            repoName: chosenRepo?.name ?? "",
-            title: planTitle,
-            goal: planGoal,
-            labels: parseIssueLabels(labelsInput.value),
-          }),
-        });
-        submitting = false;
-        createDialogEl.close();
+    openCreatePlanModal({
+      dialog: createDialogEl,
+      repos,
+      initialRepo,
+      title,
+      goal,
+      labels,
+      fetchJson,
+      onCreated(created, initialPrompt) {
         upsertPlan(created);
         ui.selectedId = created.id;
         ui.editorMode = "preview";
         render();
-        if (autoStart) {
-          const initialPrompt = planGoal
-            ? `${planGoal}\n\n${PLAN_QUICK_ACTIONS[0].prompt}`
-            : PLAN_QUICK_ACTIONS[0].prompt;
+        if (initialPrompt) {
           void sendTurn(created, initialPrompt);
         }
-      } catch (error) {
-        errorEl.textContent = String(error?.message ?? error);
-        errorEl.hidden = false;
-        setBusy(false);
-      }
-    };
-
-    form.addEventListener("submit", (event) => {
-      event.preventDefault();
-      void submit();
+      },
     });
-    form.addEventListener("keydown", (event) => {
-      if (isComposing(event)) return;
-      if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-        event.preventDefault();
-        void submit();
-      }
-    });
-
-    form.append(repoWrap, titleWrap, goalWrap, labelsWrap, autoStartRow, errorEl, footer);
-    createDialogEl.replaceChildren(header, form);
-    createDialogEl.onclick = (event) => {
-      if (event.target === createDialogEl) close();
-    };
-    createDialogEl.oncancel = (event) => {
-      if (submitting) event.preventDefault();
-    };
-    createDialogEl.showModal();
-    titleInput.focus();
   }
 
   async function openForIssue(item) {

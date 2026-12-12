@@ -5,11 +5,21 @@ import test from "node:test";
 import { HUB_DIVIDER_GAP } from "./hub.js";
 import { GAP } from "./panes.js";
 
-// app.css as the page loads it, with its comments removed so prose cannot match.
-const css = readFileSync(new URL("app.css", import.meta.url), "utf8").replaceAll(
-  /\/\*[\s\S]*?\*\//g,
-  "",
-);
+// All stylesheets as ui/index.html loads them in cascade order, with comments stripped so prose
+// cannot match.
+const STYLESHEETS = [
+  "app.css",
+  "styles/dialogs.css",
+  "styles/runs.css",
+  "styles/changes.css",
+  "styles/map.css",
+  "styles/hub.css",
+  "styles/work.css",
+  "styles/plan.css",
+];
+const css = STYLESHEETS.map((file) => readFileSync(new URL(file, import.meta.url), "utf8"))
+  .join("\n")
+  .replaceAll(/\/\*[\s\S]*?\*\//g, "");
 
 // The text between `opening` and the first line after it that is `closing`.
 function block(opening, closing) {

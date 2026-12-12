@@ -222,6 +222,68 @@ function inTurn(task) {
   });
 }
 
+// Pending blocks queued for the next batched `POST api/highlight/batch` round trip.
+const BATCH_MAX = 24;
+const BATCH_WAIT_MS = 16;
+let batchQueue = [];
+let batchTimer = null;
+
+function rememberColored(key, lines, size) {
+  colored.set(key, { lines, size });
+  coloredSize += size;
+  for (const [oldest, entry] of colored) {
+    if (coloredSize <= COLORED_KEPT) break;
+    colored.delete(oldest);
+    coloredSize -= entry.size;
+  }
+}
+
+function flushHighlightBatch() {
+  batchTimer = null;
+  while (batchQueue.length > 0) {
+    const chunk = batchQueue.splice(0, BATCH_MAX);
+    void inTurn(async () => {
+      try {
+        if (chunk.length === 1) {
+          const [item] = chunk;
+          const response = await fetch("api/highlight", {
+            method: "POST",
+            body: JSON.stringify({ language: item.language, text: item.text }),
+          });
+          if (!response.ok) {
+            item.resolve(null);
+            return;
+          }
+          const { lines } = await response.json();
+          if (lines) rememberColored(item.key, lines, item.text.length);
+          item.resolve(lines ?? null);
+          return;
+        }
+        const response = await fetch("api/highlight/batch", {
+          method: "POST",
+          body: JSON.stringify({
+            blocks: chunk.map(({ language, text }) => ({ language, text })),
+          }),
+        });
+        if (!response.ok) {
+          for (const item of chunk) item.resolve(null);
+          return;
+        }
+        const { results } = await response.json();
+        chunk.forEach((item, index) => {
+          const lines = results?.[index]?.lines ?? null;
+          if (lines) rememberColored(item.key, lines, item.text.length);
+          item.resolve(lines);
+        });
+      } catch {
+        for (const item of chunk) item.resolve(null);
+      } finally {
+        for (const item of chunk) coloring.delete(item.key);
+      }
+    });
+  }
+}
+
 // The lines of `text` in `language`, each a list of `[class, text]` tokens (src/highlight.rs),
 // or null when they could not be had.
 async function coloredLines(key, language, text) {
@@ -234,26 +296,16 @@ async function coloredLines(key, language, text) {
   }
   let asked = coloring.get(key);
   if (!asked) {
-    asked = inTurn(async () => {
-      try {
-        const response = await fetch("api/highlight", {
-          method: "POST",
-          body: JSON.stringify({ language, text }),
-        });
-        if (!response.ok) return null;
-        const { lines } = await response.json();
-        colored.set(key, { lines, size: text.length });
-        coloredSize += text.length;
-        for (const [oldest, { size }] of colored) {
-          if (coloredSize <= COLORED_KEPT) break;
-          colored.delete(oldest);
-          coloredSize -= size;
+    asked = new Promise((resolve) => {
+      batchQueue.push({ key, language, text, resolve });
+      if (batchQueue.length >= BATCH_MAX) {
+        if (batchTimer !== null) {
+          clearTimeout(batchTimer);
+          batchTimer = null;
         }
-        return lines;
-      } catch {
-        return null;
-      } finally {
-        coloring.delete(key);
+        flushHighlightBatch();
+      } else if (batchTimer === null) {
+        batchTimer = setTimeout(flushHighlightBatch, BATCH_WAIT_MS);
       }
     });
     coloring.set(key, asked);
