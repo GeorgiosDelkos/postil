@@ -31,41 +31,63 @@ struct LaunchRoom {
 
 impl Site {
     /// What Autopilot needs of `gh` for `events`, asked before its lock is taken, as closing
-    /// the window waits on that lock and must not wait for `gh`: the signed-in user (returned,
-    /// for the CI-fix rule), and the failed job's log of each CI fix the events launch, which
-    /// the launch then reads from the Hub.
+    /// the window waits on that lock and must not wait for `gh`: the signed-in user per GitHub
+    /// host (for authorship-gated rules), and the failed job's log of each CI fix the events
+    /// launch, which the launch then reads from the Hub.
     fn ask_gh_before_launching(
         &self,
         events: &[crate::hub::HubEvent],
         items: &[HubItem],
         ap: &crate::settings::AutopilotSettings,
-    ) -> Option<String> {
-        if !ap.auto_fix_my_failing_ci {
-            return None;
+    ) -> std::collections::HashMap<String, String> {
+        let needs_user = ap.auto_fix_my_failing_ci
+            || ap
+                .auto_implement_label
+                .as_deref()
+                .is_some_and(|label| !label.trim().is_empty());
+        let mut users = std::collections::HashMap::new();
+        if !needs_user {
+            return users;
         }
-        let gh_user = items.first().and_then(|it| {
-            let host = crate::github::url_host(&it.url)?;
-            self.autopilot
-                .cached_gh_user(&self.agents, Path::new(&it.repo_path), host)
-        });
-        for event in events {
+        let mut seen_hosts = HashSet::new();
+        for item in items {
             if self.is_closing() {
                 break;
             }
-            let Some(item) = items
-                .iter()
-                .find(|i| i.kind == event.kind && i.number == event.number)
-            else {
+            let Some(host) = crate::github::url_host(&item.url) else {
                 continue;
             };
-            if let Some(RuleMatch::Launch(plan)) =
-                autopilot::evaluate_event(event, item, ap, gh_user.as_deref())
-                && plan.writable_pr
+            if !seen_hosts.insert(host.to_owned()) {
+                continue;
+            }
+            if let Some(login) =
+                self.autopilot
+                    .cached_gh_user(&self.agents, Path::new(&item.repo_path), host)
             {
-                autopilot::fetch_ci_failure_excerpt_sync(&self.agents, &self.hub, item);
+                users.insert(host.to_owned(), login);
             }
         }
-        gh_user
+        if ap.auto_fix_my_failing_ci {
+            for event in events {
+                if self.is_closing() {
+                    break;
+                }
+                let Some(item) = items
+                    .iter()
+                    .find(|i| i.kind == event.kind && i.number == event.number)
+                else {
+                    continue;
+                };
+                let user = crate::github::url_host(&item.url).and_then(|h| users.get(h));
+                if let Some(RuleMatch::Launch(plan)) =
+                    autopilot::evaluate_event(event, item, ap, user.map(String::as_str))
+                    && plan.writable_pr
+                {
+                    autopilot::fetch_ci_failure_excerpt_sync(&self.agents, &self.hub, item);
+                }
+            }
+        }
+        users
     }
 
     pub(super) fn process_autopilot_events(
@@ -81,7 +103,7 @@ impl Site {
         if !ap.enabled || events.is_empty() {
             return;
         }
-        let gh_user = self.ask_gh_before_launching(events, items, ap);
+        let gh_users = self.ask_gh_before_launching(events, items, ap);
         let _guard = lock(&self.autopilot_lock);
         if self.is_closing() {
             return;
@@ -106,7 +128,9 @@ impl Site {
             else {
                 continue;
             };
-            let Some(matched) = autopilot::evaluate_event(event, item, ap, gh_user.as_deref())
+            let gh_user = crate::github::url_host(&item.url).and_then(|h| gh_users.get(h));
+            let Some(matched) =
+                autopilot::evaluate_event(event, item, ap, gh_user.map(String::as_str))
             else {
                 continue;
             };
@@ -177,15 +201,40 @@ impl Site {
     /// rule matched while Autopilot was paused. Nothing is retried while it is off or paused.
     /// Returns whether plans still wait and Autopilot is on to retry them; also when they
     /// wait behind a launch under way, which this does not wait for.
-    pub(super) fn drain_pending_autopilot(&self) -> bool {
-        // A queued CI fix's signed-in user, asked before the lock (see
-        // `process_autopilot_events`): the retry below then reads it from the cache.
-        for (repo, host) in self.autopilot.pending_ci_fix_hosts() {
+    /// Pre-fetches signed-in GitHub users and missing CI failure excerpts for queued Autopilot
+    /// plans before taking `autopilot_lock`. Returns `false` if the window is closing.
+    fn prefetch_pending_autopilot_context(&self) -> bool {
+        for (repo, host) in self.autopilot.pending_authorship_hosts() {
             if self.is_closing() {
                 return false;
             }
             self.autopilot
                 .cached_gh_user(&self.agents, Path::new(&repo), &host);
+        }
+        for queued in self.autopilot.pending_ci_items() {
+            if self.is_closing() {
+                return false;
+            }
+            let current = self
+                .hub
+                .find_item(&queued.repo_path, queued.kind, queued.number)
+                .unwrap_or(queued);
+            autopilot::fetch_ci_failure_excerpt_sync(&self.agents, &self.hub, &current);
+        }
+        true
+    }
+
+    pub(super) fn drain_pending_autopilot(&self) -> bool {
+        if self.is_closing() {
+            return false;
+        }
+        // Skip spawning `gh` pre-fetch subprocesses when Autopilot is disabled or paused.
+        let initial_settings = self.current_settings();
+        if !initial_settings.autopilot().enabled || self.autopilot.is_paused() {
+            return false;
+        }
+        if !self.prefetch_pending_autopilot_context() {
+            return false;
         }
         // Not waited for: a launch under way holds it while `gh` fetches a pull request, and
         // this runs on the Hub's scheduler thread, which would start no sync meanwhile. What
@@ -235,16 +284,25 @@ impl Site {
                     continue;
                 }
             };
-            // A CI fix queued until the signed-in user was known: asked again before the lock
-            // (at most every few minutes, `cached_gh_user`), read here from what that found,
-            // and queued again while it is still not.
-            if entry.plan.rule == autopilot::AutopilotRule::FixFailingCi {
+            // Authorship-gated plans queued until the signed-in user was known: asked again before
+            // the lock (at most every few minutes, `cached_gh_user`), read here from what that
+            // found, and queued again while it is still not.
+            if matches!(
+                entry.plan.rule,
+                autopilot::AutopilotRule::FixFailingCi
+                    | autopilot::AutopilotRule::ImplementEasyIssue
+            ) {
                 let me = crate::github::url_host(&item.url)
                     .and_then(|host| self.autopilot.known_gh_user(host));
                 match autopilot::authorship(&item, me.as_deref()) {
                     autopilot::Authorship::Mine => {}
                     autopilot::Authorship::Theirs => {
-                        self.autopilot.record(&item, autopilot::not_my_pr(&item));
+                        let skip = if entry.plan.rule == autopilot::AutopilotRule::FixFailingCi {
+                            autopilot::not_my_pr(&item)
+                        } else {
+                            autopilot::not_my_issue(&item)
+                        };
+                        self.autopilot.record(&item, skip);
                         changed = true;
                         continue;
                     }
@@ -330,13 +388,33 @@ impl Site {
                 .quota_pause_threshold_percent
                 .clamp(10, 100),
         );
-        let (agent, used_pct) = self.quotas.cached_max_used_percent(&agents)?;
-        (used_pct >= threshold).then(|| {
-            (
+        match self.quotas.check_gate(&agents, threshold) {
+            crate::usage::quota::QuotaGate::Allowed => None,
+            crate::usage::quota::QuotaGate::OverLimit {
+                agent,
+                used_percent,
+            } => Some((
                 AutopilotOutcome::DeferredQuota,
-                format!("Deferred: {agent} quota at {used_pct:.0}% (limit {threshold:.0}%)"),
-            )
-        })
+                format!("Deferred: {agent} quota at {used_percent:.0}% (limit {threshold:.0}%)"),
+            )),
+            crate::usage::quota::QuotaGate::NeedsRefresh(stale) => {
+                if let Some(search_path) = self.agents.path() {
+                    let stale_refs: Vec<&str> = stale.iter().map(String::as_str).collect();
+                    drop(self.quotas.query(
+                        &stale_refs,
+                        &search_path,
+                        crate::usage::quota::QuotaFetch::Cached,
+                    ));
+                }
+                Some((
+                    AutopilotOutcome::DeferredQuota,
+                    format!(
+                        "Deferred: waiting for fresh quota check ({})",
+                        stale.join(", ")
+                    ),
+                ))
+            }
+        }
     }
 
     /// The room for the launches of one batch, as the pipelines stand now.

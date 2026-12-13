@@ -670,6 +670,18 @@ impl Site {
         }
         let repo = self.repo()?;
         let path = pr_drafts_file(&repo, request.number);
+        let _held = crate::files::lock(&path.with_extension("lock")).map_err(|error| {
+            let source = match error {
+                std::fs::TryLockError::WouldBlock => {
+                    std::io::Error::new(std::io::ErrorKind::WouldBlock, "PR drafts lock is busy")
+                }
+                std::fs::TryLockError::Error(err) => err,
+            };
+            Error::WritePrDrafts {
+                path: path.clone(),
+                source,
+            }
+        })?;
         // Not written over: what a newer Postil saved, this one could not read back.
         if crate::files::is_newer_version(&path, PR_DRAFTS_VERSION) {
             return Err(Error::NewerPrDrafts {
@@ -680,7 +692,7 @@ impl Site {
             version: PR_DRAFTS_VERSION,
             comments: request.comments,
         };
-        crate::files::save_json_relaxed(&path, &stored)
+        crate::files::save_json(&path, &stored)
             .map_err(|source| Error::WritePrDrafts { path, source })?;
         Ok(to_json(&stored.comments))
     }
@@ -689,6 +701,18 @@ impl Site {
         let number = parse_pr_number_query(query)?;
         let repo = self.repo()?;
         let path = pr_drafts_file(&repo, number);
+        let _held = crate::files::lock(&path.with_extension("lock")).map_err(|error| {
+            let source = match error {
+                std::fs::TryLockError::WouldBlock => {
+                    std::io::Error::new(std::io::ErrorKind::WouldBlock, "PR drafts lock is busy")
+                }
+                std::fs::TryLockError::Error(err) => err,
+            };
+            Error::WritePrDrafts {
+                path: path.clone(),
+                source,
+            }
+        })?;
         if crate::files::is_newer_version(&path, PR_DRAFTS_VERSION) {
             return Err(Error::NewerPrDrafts { number });
         }

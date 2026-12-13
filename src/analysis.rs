@@ -202,8 +202,15 @@ pub(crate) fn load(file: &Path) -> Result<Option<Analysis>> {
 
     let stored = match parse_versioned::<AnalysisFile>(json.as_bytes(), VERSION) {
         Ok(stored) => stored,
-        // Another version reads as absent, and the next analysis writes over it.
-        Err(Versioned::Other(_)) => return Ok(None),
+        // A newer build's analysis is refused so this build never overwrites it; an older version
+        // is backed up as `.unreadable` and read as absent so the next analysis regenerates it.
+        Err(Versioned::Other(stored)) if stored > VERSION => {
+            return Err(invalid(files::other_version(stored, VERSION)));
+        }
+        Err(Versioned::Other(_)) => {
+            files::keep_unreadable(file, json.as_bytes());
+            return Ok(None);
+        }
         Err(Versioned::Parse(error)) => return Err(parse_error(error)),
     };
     check_graph(&stored.diagrams).map_err(invalid)?;

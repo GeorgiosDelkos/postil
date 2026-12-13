@@ -1,0 +1,711 @@
+//! ACP event delivery, turn completion, read-only guards, and analysis/review finalization.
+
+use std::path::Path;
+use std::sync::{Arc, Weak};
+
+use serde_json::Value;
+
+use super::{Chain, Held, Runner, Slot, Slots};
+use crate::acp::{
+    Agent, Event, McpServer, PermissionKind, PermissionOption, StopReason, ToolKind, TurnEnd,
+};
+use crate::agents::AgentChoice;
+use crate::analysis;
+use crate::error::{Error, Result, error_chain};
+use crate::memory::RunMemory;
+use crate::notes::Prompt;
+use crate::report;
+use crate::review::{self, Diff, Finding, Stage};
+use crate::run::log::{Entry, Header, Point, Run, run_number};
+use crate::run::prompts::prompt_blocks;
+use crate::settings::TeamMemory;
+use crate::thread::{self, Thread};
+
+/// The number of the run id `id` (`R7`), for a request that names a run.
+///
+/// # Errors
+///
+/// [`Error::BadRequest`] when `id` is not `R` and a number.
+pub(super) fn checked_run_number(id: &str) -> Result<u64> {
+    run_number(id)
+        .ok_or_else(|| Error::BadRequest(format!("run id {id:?}: expected R and a number")))
+}
+
+/// Whether a run's agent is to start once its worktree is ready ([`Runner::make_for`]).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Readiness {
+    Ready,
+    /// Stopped, or the project closed, while the worktree was made.
+    Stopped,
+    /// The worktree could not be made: why, as its pipeline's stage says it.
+    Failed(String),
+}
+
+/// An agent's event, on its reader thread: recorded in the current run unless the agent
+/// was let go. An agent that exited, or whose turn failed, is let go: the next send starts a
+/// fresh one, since a failed turn can mean a broken session (an adapter whose backend died,
+/// a sign-in that expired), and a lost conversation costs less than a stuck one.
+#[expect(
+    clippy::too_many_lines,
+    reason = "coordinates slot inspection, lock-free read-only undo, turn finish, and logging"
+)]
+pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: Event) {
+    let Some(runner) = runner.upgrade() else {
+        return;
+    };
+    let ended_well = matches!(
+        event,
+        Event::TurnEnded(TurnEnd::Stopped {
+            reason: StopReason::EndTurn,
+            ..
+        })
+    );
+    let ends_turn = matches!(event, Event::TurnEnded(_) | Event::Exited { .. });
+    // Each of these ends the turn too.
+    let ends_agent = matches!(
+        event,
+        Event::Exited { .. } | Event::TurnEnded(TurnEnd::Failed(_))
+    );
+    let (
+        run,
+        thread,
+        root_path,
+        responder,
+        read_only,
+        stage,
+        analyzing,
+        drafting,
+        planning,
+        should_undo,
+    ) = {
+        let mut slots = runner.slots();
+        if slots.let_go(id, generation) {
+            return;
+        }
+        let slot = slots.by_thread.get_mut(id).expect("let_go found the slot");
+        // Avoid cloning the entire `Thread` (6+ Strings) on every streamed token chunk; only
+        // clone it when the turn ends and snapshots/undo/cleanup need the full record.
+        let root_path = slot.thread.path.clone();
+        let thread = ends_turn.then(|| slot.thread.clone());
+        let (review, read_only_thread, analyzing, drafting, planning) =
+            slot.run
+                .as_ref()
+                .map_or((None, false, false, false, false), |run| {
+                    let state = run.state();
+                    (
+                        state.header.review.clone(),
+                        state.header.read_only,
+                        state.header.analysis.is_some(),
+                        state.header.remember.is_some(),
+                        state.header.plan.is_some(),
+                    )
+                });
+        // From the run's header, which never changes: a Stop that ends the chain does not lift
+        // it for the rest of the proposer's turn.
+        let read_only = read_only_thread || review.as_ref().is_some_and(|stage| !stage.judges());
+        // The review stage this run is, while its review goes on.
+        let stage = review.filter(|stage| {
+            slot.chain
+                .as_ref()
+                .is_some_and(|chain| chain.stage == *stage)
+        });
+        let responder = if matches!(event, Event::Permission(_)) {
+            match &slot.agent {
+                Held::Ready { agent, .. } => Some(agent.permission_responder()),
+                Held::None | Held::Starting(_) => None,
+            }
+        } else {
+            None
+        };
+        // A stage that does not end well ends its review.
+        if ends_turn && !ended_well && stage.is_some() {
+            slot.chain = None;
+        }
+        let run = slot.run.clone();
+        let should_undo =
+            ends_turn && read_only && run.as_deref().is_some_and(|run| run.state().live());
+        (
+            run,
+            thread,
+            root_path,
+            responder,
+            read_only,
+            stage,
+            analyzing,
+            drafting,
+            planning,
+            should_undo,
+        )
+    };
+    // Answer permissions outside `runner.slots()` so a slow or stalled agent connection never
+    // blocks other live runs; still answered before the request is logged.
+    let answer = auto_answer(responder.as_ref(), &event, read_only);
+    // Run `undo_read_only` outside `runner.slots()` so 4-6 synchronous git subprocesses never
+    // stall concurrent API requests or other live agents. The run is still live and still holds
+    // its thread lock file, so no other run can enter the worktree before `Entry::Ended` is logged.
+    let undone = match (&run, &thread) {
+        (Some(run), Some(thread)) if should_undo => undo_read_only(&runner, run, thread),
+        _ => None,
+    };
+    // An analysis that changed files stores nothing: its tree is not the one it was given.
+    let edited = undone.is_some();
+    let (released, next) = if ends_turn {
+        let Some(finished) = finish_turn_slot(
+            &runner,
+            id,
+            generation,
+            ends_agent,
+            ended_well,
+            analyzing,
+            drafting || planning,
+            stage.as_ref(),
+            run.as_ref(),
+            undone,
+        ) else {
+            return;
+        };
+        finished
+    } else {
+        (Held::None, None)
+    };
+    if let Some(run) = &run {
+        // The agent names files in the worktree it works in.
+        let root = root_path.as_path();
+        // Before the end is logged, so a reader that sees the end sees what the run changed,
+        // and its report. The thread is held exactly when the turn ends.
+        if let Some(thread) = &thread {
+            runner.record_end_snapshot(run, thread);
+        }
+        // Read before the end is logged, which releases the thread's lock: the worktree is
+        // still the run's.
+        let before_end = match (&thread, ended_well && !edited) {
+            (Some(thread), true) if analyzing => finish_analysis(&runner, run, thread),
+            (_, true) => report_entry(run, root),
+            (_, false) => None,
+        };
+        if let Some(ids) = run.record_event(event, before_end, answer, root) {
+            runner.mark_sent(run, &ids);
+        }
+        if ends_turn && let Some(thread) = &thread {
+            runner.forget_deleted_ask(run, thread);
+        }
+    }
+    // Dropped outside the lock: dropping an agent waits for its process to be reaped.
+    drop(released);
+    if ends_turn && let (Some(run), Some(thread)) = (&run, &thread) {
+        runner.end_analysis_thread(run, thread);
+        runner.finish_plan_run(run);
+    }
+    (runner.notify)();
+    if let Some(ended) = next {
+        #[cfg(test)]
+        runner.pass_next_stage_gate();
+        runner.advance(id, &ended);
+    } else if ends_turn
+        && let Some(ended) = &run
+        && !runner.slots().closed
+    {
+        runner.advance_pipeline(id, ended, ended_well && !edited);
+    }
+}
+
+/// Releases the slot's agent if needed and decides whether a review chain advances to its next
+/// stage, as the turn ends, under `runner.slots()` after any read-only undo has finished outside
+/// the lock.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper split out of `on_event` to keep `on_event` readable"
+)]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "mirrors the turn-end flags already computed in `on_event`"
+)]
+fn finish_turn_slot(
+    runner: &Runner,
+    id: &str,
+    generation: u64,
+    ends_agent: bool,
+    ended_well: bool,
+    analyzing: bool,
+    drafting: bool,
+    stage: Option<&Stage>,
+    run: Option<&Arc<Run>>,
+    undone: Option<String>,
+) -> Option<(Held, Option<Arc<Run>>)> {
+    let mut slots = runner.slots();
+    if slots.let_go(id, generation) {
+        return None;
+    }
+    let slot = slots.by_thread.get_mut(id).expect("let_go found the slot");
+    // An analysis's agent goes with its turn: its thread ends with the run. So does a memory
+    // draft's: the draft is the slot's run now, so no turn could reuse its agent.
+    let released = if ends_agent || analyzing || drafting {
+        slot.release()
+    } else {
+        Held::None
+    };
+    // Re-verify `slot.chain` under the lock: a non-forced `Runner::cancel()` during unlocked
+    // `undo_read_only` may have cleared `slot.chain` without releasing the slot.
+    let stage = stage.filter(|stage| {
+        slot.chain
+            .as_ref()
+            .is_some_and(|chain| chain.stage == **stage)
+    });
+    // Decided under the lock, before the stage's end is logged: a reader that sees the end
+    // sees the decision, and no Stop or new review can replace the chain meanwhile. The
+    // next stage starts once the end is logged.
+    let next = match (stage, run) {
+        (Some(stage), Some(run)) if ended_well => {
+            decide(slot, run, stage, undone).then(|| Arc::clone(run))
+        }
+        (_, Some(run)) => {
+            // No findings are logged for this end: the run says it, in its log, before the
+            // end.
+            if let Some(text) = undone {
+                run.record(Entry::Undone { text });
+            }
+            None
+        }
+        _ => None,
+    };
+    Some((released, next))
+}
+
+/// Ends review stage `stage` of `run`, whose turn ended well in `thread`'s worktree, and decides
+/// whether the review goes on: true when the next stage is to start, else false, the chain
+/// then cleared. A proposer's findings are logged here, before the end, while the run still
+/// takes entries.
+fn decide(slot: &mut Slot, run: &Run, stage: &Stage, undone: Option<String>) -> bool {
+    let none = review::MemoryBlock::default();
+    let (found, memories) = slot.chain.as_ref().map_or((0, &none), |chain| {
+        (chain.findings.len(), &chain.work.memories)
+    });
+    let findings = end_stage(run, stage, found, memories, undone);
+    let goes = match (findings, slot.chain.as_mut()) {
+        (Some(findings), Some(chain)) => goes_on(chain, findings),
+        _ => false,
+    };
+    if !goes {
+        slot.chain = None;
+    }
+    goes
+}
+
+/// Answers `event` when it is a permission request to `held`, a ready agent, as Postil does on
+/// the engineer's behalf (docs/design.md, "Runs", decided with the owner on 2026-11-23: only a
+/// question stops for the engineer), and returns the entry that logs the answer. A run that
+/// may only read (a proposing reviewer's, a memory draft's, or one in a thread that only
+/// reads) is kept so: only its reads, searches and thinking are allowed (`Fetch` is rejected to
+/// prevent exfiltrating local files while processing untrusted text). `None` for
+/// any other event, when no option fits, or when a Stop already answered the request (and
+/// logged that) or the agent is gone; the run then shows the request open until it ends.
+fn auto_answer(
+    responder: Option<&crate::acp::PermissionResponder>,
+    event: &Event,
+    read_only: bool,
+) -> Option<Entry> {
+    let (Event::Permission(request), Some(responder)) = (event, responder) else {
+        return None;
+    };
+    let call = &request.tool_call;
+    let reads = is_read_only_tool_call(call.kind, call.title.as_deref(), call.raw_input.as_ref());
+    // Once, else always. With neither offered the request waits for the engineer.
+    let kinds = if read_only && !reads {
+        [PermissionKind::RejectOnce, PermissionKind::RejectAlways]
+    } else {
+        [PermissionKind::AllowOnce, PermissionKind::AllowAlways]
+    };
+    let option = first_option(&request.options, kinds)?;
+    responder.answer_permission(request.number, &option).ok()?;
+    Some(Entry::Answer {
+        request: request.number,
+        option: Some(option),
+    })
+}
+
+/// Whether an ACP tool permission request is read-only and safe to allow during read-only runs
+/// (proposing reviewers, memory drafts, read threads). ACP adapters classify MCP tools as
+/// [`ToolKind::Other`], so read-only `hippius-mem` tools are allowlisted by name while mutating
+/// memory tools and all other `Other` tools remain rejected. `taste` reads and writes by its
+/// `action`, which the name does not say: it is allowed only when `input`, the call's own
+/// arguments, names an action that reads. A call that does not show its arguments is not known
+/// to be one, and is rejected.
+pub(super) fn is_read_only_tool_call(
+    kind: Option<ToolKind>,
+    title: Option<&str>,
+    input: Option<&Value>,
+) -> bool {
+    if matches!(
+        kind,
+        Some(ToolKind::Read | ToolKind::Search | ToolKind::Think)
+    ) {
+        return true;
+    }
+    if !matches!(kind, None | Some(ToolKind::Other)) {
+        return false;
+    }
+    let Some(title) = title.map(str::trim) else {
+        return false;
+    };
+    let lower = title.to_ascii_lowercase();
+    let suffix = lower
+        .strip_prefix("mcp__")
+        .or_else(|| lower.strip_prefix("mcp:"))
+        .or_else(|| lower.strip_prefix("mcp/"))
+        .unwrap_or(&lower);
+    let rest = suffix
+        .strip_prefix("hippius-mem")
+        .or_else(|| suffix.strip_prefix("hippius_mem"));
+    let mem_tool = rest.and_then(|after| {
+        after
+            .strip_prefix("__")
+            .or_else(|| after.strip_prefix(':'))
+            .or_else(|| after.strip_prefix('/'))
+            .or_else(|| after.strip_prefix('.'))
+    });
+    match mem_tool {
+        Some("recall" | "get" | "brief" | "history") => true,
+        // `append`, `remove`, `set`, `accept` and the rest change the team's taste, or this
+        // machine's, at once.
+        Some("taste") => input
+            .and_then(|input| input.get("action"))
+            .and_then(Value::as_str)
+            .is_some_and(|action| matches!(action, "list" | "get" | "consolidate" | "proposals")),
+        _ => false,
+    }
+}
+
+/// Moves `chain` to its next stage, given the findings of the stage that ended. Returns
+/// whether there is one to start: not past the last reviewer, and not a judge with nothing
+/// to judge.
+fn goes_on(chain: &mut Chain, findings: Vec<Finding>) -> bool {
+    chain.findings.extend(findings);
+    chain.stage.reviewer += 1;
+    chain.stage.reviewer <= chain.stage.reviewers
+        && !(chain.stage.judges() && chain.findings.is_empty())
+}
+
+/// Ends review stage `stage` of `run`, whose turn ended well, before its end is logged: a
+/// proposer's findings are read from its reply (numbered after the `found` before it, a memory
+/// kept only when `memories`, the stage's block, held it) and logged. `undone` says why the
+/// proposer's edits were put back ([`undo_read_only`]), if it made any. Returns the findings for
+/// the next stage; `None` when the review ends here: this was the judge, or a proposer changed
+/// files.
+fn end_stage(
+    run: &Run,
+    stage: &Stage,
+    found: usize,
+    memories: &review::MemoryBlock,
+    undone: Option<String>,
+) -> Option<Vec<Finding>> {
+    if stage.judges() {
+        return None;
+    }
+    let reply = run.state().reply();
+    let (findings, problem) = match review::findings_in(&reply, found + 1, memories) {
+        Ok(findings) => (findings, None),
+        Err(problem) => (Vec::new(), Some(problem)),
+    };
+    // Edits end the review, so no judge takes a changed tree for the reviewed one.
+    let edited = undone.is_some();
+    run.record(Entry::Findings {
+        findings: findings.clone(),
+        problem: undone.or(problem),
+    });
+    (!edited).then_some(findings)
+}
+
+/// [`undo_read_only`] for a run a forced Stop or a close ends, whose end the agent does not
+/// report: only while it is live, and the run logs what was undone.
+pub(super) fn undo_if_live(runner: &Runner, run: &Run, thread: &Thread) {
+    if !run.state().live() {
+        return;
+    }
+    if let Some(text) = undo_read_only(runner, run, thread) {
+        run.record(Entry::Undone { text });
+    }
+}
+
+/// When `run` may only read (a proposing reviewer's, a memory draft's in any thread, or any run
+/// of a thread that only reads) and changed `thread`'s worktree, puts the worktree back to the
+/// thread's branch at its tip ([`Repo::reset_to`], ignored files kept) and returns what the run
+/// says about it; `None` for any other run, or one that changed nothing. Called however the
+/// turn ends, a Stop and a close included: edits left there would be taken in by the next run's
+/// commit, and by Apply with it.
+///
+/// Such a run may only read, but an agent that edits without asking is not stopped by the
+/// permission rule. An edit made through a command reports no diff, one it committed leaves
+/// no change, and one on another branch leaves `HEAD` anywhere, so the worktree is asked for
+/// all three: a change, another branch checked out, or the branch moved. A worktree that
+/// cannot be asked counts as changed. Runs git in the worktree, opened by [`thread::open`]:
+/// `status`, `branch`, `rev-parse`, and the reset when needed.
+pub(super) fn undo_read_only(runner: &Runner, run: &Run, thread: &Thread) -> Option<String> {
+    // The turn's end and a forced Stop or a close may both ask: one at a time.
+    run.wait_while(|state| state.undo_busy).undo_busy = true;
+    let undone = undo_read_only_now(runner, run, thread);
+    run.git_ended(|state| state.undo_busy = false);
+    undone
+}
+
+/// [`undo_read_only`], once no other caller undoes in the worktree.
+fn undo_read_only_now(runner: &Runner, run: &Run, thread: &Thread) -> Option<String> {
+    // Who changed files: a proposing reviewer, by its place in the review, or the agent of a
+    // read-only run: a run of a thread that only reads, or a memory draft in any thread.
+    let reviewer = {
+        let state = run.state();
+        match &state.header.review {
+            Some(stage) if !stage.judges() => Some(stage.reviewer),
+            _ if state.header.read_only => None,
+            _ => return None,
+        }
+    };
+    let home = runner.home.as_deref()?;
+    let said = |undone: String| {
+        Some(match reviewer {
+            Some(reviewer) => format!(
+                "reviewer {reviewer} changed files, though it may only read: {undone}, and \
+                 the review stops here"
+            ),
+            None => format!("the agent changed files, though it may only read: {undone}"),
+        })
+    };
+    let tree = match thread::open(&runner.repo, home, thread) {
+        Ok(tree) => tree,
+        Err(error) => {
+            return said(format!(
+                "its worktree could not be opened: {}",
+                error_chain(&error)
+            ));
+        }
+    };
+    let moved = (|| {
+        Ok::<_, Error>(
+            !tree.changed()?.is_empty()
+                || tree.branch()? != thread.branch
+                || tree.head()?.as_deref() != Some(thread.tip.as_str()),
+        )
+    })()
+    .unwrap_or(true);
+    if !moved && !run.state().has_completed_diffs() {
+        return None;
+    }
+    match tree.reset_to(&thread.branch, &thread.tip) {
+        Ok(()) => said("its changes were undone".to_owned()),
+        Err(error) => said(format!(
+            "its changes could not be undone: {}",
+            error_chain(&error)
+        )),
+    }
+}
+
+/// The id of the first of `options` of the first kind in `kinds` that has one; `None` when
+/// none of `options` is of any of them.
+fn first_option(options: &[PermissionOption], kinds: [PermissionKind; 2]) -> Option<String> {
+    kinds
+        .into_iter()
+        .find_map(|kind| options.iter().find(|option| option.kind == kind))
+        .map(|option| option.option_id.clone())
+}
+
+/// The agent `slots` keep for the thread `first` when it ran `followed`, the slot's run, and
+/// still runs: the one a follow-up or a memory draft of `followed` goes on with. An evicted
+/// thread's agent, kept in another window, worked in a worktree that is gone. The kept agent
+/// goes on with its own choice, model included, whatever the settings now say: a slot changed
+/// since must not drop the conversation or switch its model (decided 2026-11-26). Only a fresh
+/// agent takes the settings' choice.
+pub(super) fn kept_agent(
+    slots: &Slots,
+    first: &str,
+    evicted: bool,
+    followed: &Arc<Run>,
+) -> Option<Kept> {
+    slots
+        .by_thread
+        .get(first)
+        .filter(|_| !evicted)
+        .filter(|slot| {
+            slot.run
+                .as_ref()
+                .is_some_and(|run| Arc::ptr_eq(run, followed))
+        })
+        .and_then(|slot| match &slot.agent {
+            // The slot's run is `followed`, and the caller names the agent from that run, so
+            // the kept agent is always the run's own agent: only whether it still runs is
+            // checked.
+            Held::Ready {
+                choice,
+                agent,
+                memory,
+            } if agent.is_alive() => Some(Kept {
+                choice: choice.clone(),
+                memory: *memory,
+            }),
+            Held::Ready { .. } | Held::Starting(_) | Held::None => None,
+        })
+}
+
+/// A thread's kept agent, as [`kept_agent`] finds it: its choice, and whether its session got
+/// hippius-mem's server.
+pub(super) struct Kept {
+    pub(super) choice: AgentChoice,
+    pub(super) memory: TeamMemory,
+}
+
+/// The entry that logs the author's report of `run`, a turn that ended well, read from its
+/// reply in `root` (`report::read`); `None` for a review stage, which logs findings instead,
+/// and for a run that only reads, which was asked for none. The caller logs it with the run's
+/// end, under one hold of the run: a forced stop or a close that ends the run first takes
+/// neither. Asks the file system whether each step's path exists, so it is never called under
+/// the `Slots` lock.
+fn report_entry(run: &Run, root: &Path) -> Option<Entry> {
+    let reply = {
+        let state = run.state();
+        // A run that a forced stop or a close ended takes no entry: no file is read for it.
+        if state.header.review.is_some() || state.header.read_only || !state.live() {
+            return None;
+        }
+        state.reply()
+    };
+    Some(match report::read(&reply, root) {
+        Ok(report) => Entry::Report { report },
+        Err(problem) => Entry::NoReport { problem },
+    })
+}
+
+/// Merges the reply of `run`, an analysis whose turn ended well in `thread`'s worktree, into
+/// the analysis ([`analysis::merge`]), and returns the entry that says why nothing was stored,
+/// if nothing was; `None` once stored, and for a run that is not an analysis or whose end a
+/// forced stop or a close claimed first ([`Run::claim_end`]). Its own claim keeps those from
+/// ending the run, and so from freeing the worktree, while it reads there. The caller logs it
+/// with the run's end, while the run still holds its thread's lock, so no window starts a run
+/// in the worktree meanwhile. Reads every cited file in the worktree and takes `analysis.lock`, so
+/// it is never called under the `Slots` lock.
+fn finish_analysis(runner: &Runner, run: &Run, thread: &Thread) -> Option<Entry> {
+    let (asked, id, reply) = {
+        let state = run.state();
+        (
+            state.header.analysis.clone()?,
+            state.header.id.clone(),
+            state.reply(),
+        )
+    };
+    // A forced Stop or a close that claimed the end first ends the run: nothing is stored.
+    if !run.claim_end() {
+        return None;
+    }
+    #[cfg(test)]
+    runner.pass_merge_gate();
+    // A run has a thread only with a home: `thread::plan` refuses one without.
+    let home = runner.home.as_deref()?;
+    let problem = match thread::open(&runner.repo, home, thread) {
+        Ok(tree) => analysis::merge(&runner.repo, &tree, &id, &asked, &reply).err()?,
+        Err(error) => format!(
+            "its worktree could not be opened, so nothing was stored: {}",
+            error_chain(&error)
+        ),
+    };
+    Some(Entry::NoAnalysis { problem })
+}
+
+/// Says on `run` that no snapshot was taken, and why: the run goes on, without its changes
+/// view ([`Runner::commit_worktree`] says what became of the work).
+pub(super) fn no_snapshot(run: &Run, error: &Error) {
+    run.state().problem.get_or_insert(format!(
+        "no snapshot of the files was taken: {}",
+        error_chain(error)
+    ));
+}
+
+/// The message of the commit a snapshot at `point` makes for the run `header` describes: what
+/// was asked, so the branch reads as the thread's history. A commit before a run takes only
+/// what was left in the worktree since the last one (a commit that failed, or a hand edit).
+pub(super) fn commit_message(
+    header: &Header,
+    point: Point,
+    pipeline_label: Option<&str>,
+) -> String {
+    let id = &header.id;
+    if point == Point::Before {
+        return format!("Postil: work left in the worktree before {id}");
+    }
+    match (&header.review, &header.follow_up) {
+        (Some(stage), _) => format!(
+            "Postil {id}: reviewer {} of {} on {}",
+            stage.reviewer, stage.reviewers, stage.of
+        ),
+        (None, Some(follow_up)) => format!(
+            "Postil {id}: follow-up of {}\n\n{}\n",
+            follow_up.of,
+            follow_up.text.trim_end()
+        ),
+        (None, None) => {
+            if let Some(label) = pipeline_label {
+                format!("Postil {id}: {label}\n")
+            } else {
+                format!(
+                    "Postil {id}: notes {}\n\n{}\n",
+                    header.notes.join(", "),
+                    header.prompt.trim_end()
+                )
+            }
+        }
+    }
+}
+
+/// The files `diffs` edit, each once, in the order first edited.
+pub(super) fn edited_files(diffs: &[Diff]) -> Vec<String> {
+    let mut files: Vec<String> = Vec::new();
+    for diff in diffs {
+        if !files.contains(&diff.path) {
+            files.push(diff.path.clone());
+        }
+    }
+    files
+}
+
+/// Sends the prompt to a running agent. Its notes are marked sent once the agent shows it
+/// took the turn ([`Run::record_event`]).
+///
+/// A kept agent can send an update for its previous turn after replying to it. One that
+/// arrives after this prompt was sent counts as the sign, though the agent may not have
+/// read the prompt yet: ACP's updates carry no turn, so the two cannot be told apart.
+/// The risk is accepted. The reader reads each line as the agent writes it, and a send
+/// takes a request from the page, so only an update the agent holds back after its reply
+/// can land here.
+///
+/// The prompt links files in `root`, the worktree the agent works in.
+pub(super) fn begin(agent: &Agent, run: &Run, ids: &[String], prompt: &Prompt, root: &Path) {
+    run.set_model(agent.model());
+    if !ids.is_empty() {
+        run.state().unmarked = Some(ids.to_vec());
+    }
+    let blocks = prompt_blocks(prompt, root);
+    if let Err(error) = agent.prompt(&blocks) {
+        return run.record(Entry::Failed {
+            error: error_chain(&error),
+        });
+    }
+    run.record(Entry::Started);
+}
+
+/// The MCP servers `memory` gives `run`'s agent. A notice that it gives none goes on `run` at
+/// once, so a run that then fails to start says it too: the notice is given once
+/// ([`Memory::for_run`]), unless the run has one already ([`first_memory_notice`]).
+pub(super) fn mcp_servers(run: &Run, memory: RunMemory) -> Vec<McpServer> {
+    match memory {
+        RunMemory::Server(server) => vec![server],
+        RunMemory::None { notice } => {
+            if let Some(notice) = notice {
+                first_memory_notice(run, notice);
+            }
+            Vec::new()
+        }
+    }
+}
+
+/// Gives `run` the memory notice `notice` unless it has one: the first stays. A review's
+/// recall that failed comes before the start finds no server or the agent refuses it, and says
+/// why the review has no memories.
+pub(super) fn first_memory_notice(run: &Run, notice: String) {
+    run.state().memory_notice.get_or_insert(notice);
+}

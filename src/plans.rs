@@ -5,16 +5,16 @@
 //! draft, refine, and switch across plans for any monitored Hub repository without changing the
 //! open workspace.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::{Error, Result};
-use crate::files::{self, Stored, load_versioned, save_json};
+use crate::files::{self, Stored, load_versioned_migrating, save_json};
 use crate::lane::{PlanDocument, PlanJudgeResult, PlanStep, parse_plan};
 use crate::memory::HubMemoryHit;
 use crate::sync::lock;
@@ -22,6 +22,18 @@ use crate::usage::now_secs;
 
 const PLANS_VERSION: u32 = 1;
 const MAX_PLANS: usize = 200;
+
+/// Upgrades older `plans.json` schemas (`1 <= version < PLANS_VERSION`) into [`PlansFile`].
+/// Additive fields on [`PlanSession`] already use `#[serde(default)]`, so future minor version
+/// bumps can migrate in place without dropping saved planning sessions.
+fn migrate_plans_file(version: u32, mut raw: serde_json::Value) -> Option<PlansFile> {
+    if version == 0 || version >= PLANS_VERSION {
+        return None;
+    }
+    raw.as_object_mut()?
+        .insert("version".to_owned(), serde_json::Value::from(PLANS_VERSION));
+    serde_json::from_value(raw).ok()
+}
 
 /// Deserializes any present JSON value (including explicit `null`) into `Some(value)` so
 /// `Option<Option<T>>` distinguishes omitted fields (`None`) from explicit `null` (`Some(None)`).
@@ -288,6 +300,8 @@ pub(crate) struct PlanManager {
     newer: bool,
     /// Plan IDs currently publishing to GitHub (prevents duplicate concurrent publishes).
     publishing: Mutex<HashSet<String>>,
+    /// Plan IDs deleted by this process so cross-window merge-on-save does not resurrect them.
+    deleted_ids: Mutex<HashSet<String>>,
     /// Monotonic counter for unique pre-launch placeholder tokens (`pending:<n>`).
     launch_seq: AtomicU64,
 }
@@ -298,16 +312,16 @@ impl PlanManager {
         let mut newer = false;
         let mut loaded = file
             .as_deref()
-            .and_then(
-                |path| match load_versioned::<PlansFile>(path, PLANS_VERSION) {
+            .and_then(|path| {
+                match load_versioned_migrating(path, PLANS_VERSION, migrate_plans_file) {
                     Stored::Current(parsed) => Some(parsed),
                     Stored::Newer => {
                         newer = true;
                         None
                     }
                     Stored::Nothing => None,
-                },
-            )
+                }
+            })
             .unwrap_or_default();
         // Clamp `next_id` above any existing `P<n>` id so hand-edits never collide.
         let max_existing = loaded
@@ -333,6 +347,7 @@ impl PlanManager {
             state: Mutex::new(loaded),
             newer,
             publishing: Mutex::new(HashSet::new()),
+            deleted_ids: Mutex::new(HashSet::new()),
             launch_seq: AtomicU64::new(1),
         }
     }
@@ -394,6 +409,23 @@ impl PlanManager {
             return Err(Error::BadRequest("plan title cannot be empty".to_owned()));
         }
         let mut state = lock(&self.state);
+        // Hold `plans.lock` across disk-merge, ID allocation, and write so two Postil windows
+        // creating plans simultaneously never allocate the same `P<n>` ID.
+        let file_guard = if self.newer {
+            None
+        } else {
+            self.file
+                .as_deref()
+                .and_then(|path| files::lock(&path.with_extension("lock")).ok())
+        };
+        let mut can_save = file_guard.is_some();
+        if can_save
+            && let Some(path) = self.file.as_deref()
+            && !self.merge_disk_into(&mut state, path)
+        {
+            // Disk holds a newer Postil version; still create in memory without overwriting disk.
+            can_save = false;
+        }
         if let Some(src) = &input.source_issue
             && let Some(existing) = state.plans.iter().find(|p| {
                 p.repo_path == repo_path
@@ -441,7 +473,10 @@ impl PlanManager {
         };
         state.plans.push(plan.clone());
         prune_plans(&mut state.plans);
-        self.save_locked(&state);
+        if can_save && let Some(path) = self.file.as_deref() {
+            drop(save_json(path, &*state));
+        }
+        drop(file_guard);
         Ok(plan)
     }
 
@@ -494,7 +529,7 @@ impl PlanManager {
         }
         plan.updated_at = now_secs();
         let updated = plan.clone();
-        self.save_locked(&state);
+        self.save_locked(&mut state);
         Ok(updated)
     }
 
@@ -521,7 +556,8 @@ impl PlanManager {
             )));
         }
         state.plans.remove(pos);
-        self.save_locked(&state);
+        lock(&self.deleted_ids).insert(id.to_owned());
+        self.save_locked(&mut state);
         drop(state);
         drop(publishing);
         Ok(())
@@ -572,7 +608,7 @@ impl PlanManager {
         plan.last_error = None;
         plan.updated_at = now;
         let snapshot = plan.clone();
-        self.save_locked(&state);
+        self.save_locked(&mut state);
         Ok(snapshot)
     }
 
@@ -592,7 +628,7 @@ impl PlanManager {
         if plan.active_run_id.as_deref() == Some(launch_token) {
             plan.active_run_id = Some(run_id.to_owned());
             let out = plan.clone();
-            self.save_locked(&state);
+            self.save_locked(&mut state);
             return (Some(out), true);
         }
         (Some(plan.clone()), false)
@@ -677,7 +713,7 @@ impl PlanManager {
         plan.status = settled_status(plan);
         plan.updated_at = now;
         let out = plan.clone();
-        self.save_locked(&state);
+        self.save_locked(&mut state);
         Some(out)
     }
 
@@ -700,7 +736,7 @@ impl PlanManager {
         plan.status = settled_status(plan);
         plan.updated_at = now_secs();
         let out = plan.clone();
-        self.save_locked(&state);
+        self.save_locked(&mut state);
         Ok((out, prev))
     }
 
@@ -723,7 +759,7 @@ impl PlanManager {
         plan.status = settled_status(plan);
         plan.updated_at = now_secs();
         let out = plan.clone();
-        self.save_locked(&state);
+        self.save_locked(&mut state);
         Some(out)
     }
 
@@ -743,7 +779,7 @@ impl PlanManager {
             }
         }
         if changed {
-            self.save_locked(&state);
+            self.save_locked(&mut state);
         }
     }
 
@@ -783,21 +819,59 @@ impl PlanManager {
         plan.last_error = None;
         plan.updated_at = now_secs();
         let out = plan.clone();
-        self.save_locked(&state);
+        self.save_locked(&mut state);
         Ok(out)
     }
 
-    fn save_locked(&self, state: &PlansFile) {
+    /// Merges any plans written to `path` by another Postil window into `state` (advancing
+    /// `state.next_id` so IDs never collide). Returns `false` if `path` holds a newer Postil
+    /// format version that must not be overwritten.
+    fn merge_disk_into(&self, state: &mut PlansFile, path: &Path) -> bool {
+        match load_versioned_migrating(path, PLANS_VERSION, migrate_plans_file) {
+            Stored::Newer => return false,
+            Stored::Current(disk) => {
+                state.next_id = state.next_id.max(disk.next_id);
+                let deleted = lock(&self.deleted_ids);
+                for disk_plan in disk.plans {
+                    if deleted.contains(&disk_plan.id) {
+                        continue;
+                    }
+                    if let Some(existing) = state.plans.iter_mut().find(|p| p.id == disk_plan.id) {
+                        if disk_plan.updated_at > existing.updated_at {
+                            *existing = disk_plan;
+                        }
+                    } else {
+                        state.plans.push(disk_plan);
+                    }
+                }
+                state.plans.sort_by_key(|p| std::cmp::Reverse(p.updated_at));
+                state.plans.truncate(MAX_PLANS);
+                let max_existing = state
+                    .plans
+                    .iter()
+                    .filter_map(|p| p.id.strip_prefix('P').and_then(|n| n.parse::<u64>().ok()))
+                    .max()
+                    .unwrap_or(0);
+                state.next_id = state.next_id.max(max_existing.saturating_add(1));
+            }
+            Stored::Nothing => {}
+        }
+        true
+    }
+
+    fn save_locked(&self, state: &mut PlansFile) {
         if self.newer {
             return;
         }
         let Some(path) = self.file.as_deref() else {
             return;
         };
-        if files::is_newer_version(path, PLANS_VERSION) {
+        let Ok(_guard) = files::lock(&path.with_extension("lock")) else {
+            return;
+        };
+        if !self.merge_disk_into(state, path) {
             return;
         }
-        let _guard = files::lock(&path.with_extension("lock")).ok();
         drop(save_json(path, state));
     }
 }
@@ -1372,10 +1446,12 @@ pub(crate) fn format_plan_as_issue_body(
 }
 
 /// Formats one child [`PlanSubIssue`] as a GitHub issue body linking back to its parent issue.
+/// Local dependency ids present in `resolved_deps` are rendered as GitHub `#<number>` links.
 pub(crate) fn format_sub_issue_body(
     parent_number: Option<u64>,
     parent_title: &str,
     sub: &PlanSubIssue,
+    resolved_deps: &HashMap<String, u64>,
 ) -> String {
     let mut out = String::new();
     if let Some(num) = parent_number {
@@ -1387,9 +1463,18 @@ pub(crate) fn format_sub_issue_body(
         out.push_str("\n\n");
     }
     if !sub.depends_on.is_empty() {
+        let deps: Vec<String> = sub
+            .depends_on
+            .iter()
+            .map(|dep| {
+                resolved_deps
+                    .get(dep)
+                    .map_or_else(|| dep.clone(), |num| format!("#{num}"))
+            })
+            .collect();
         push_line(
             &mut out,
-            format_args!("**Depends on:** {}\n", sub.depends_on.join(", ")),
+            format_args!("**Depends on:** {}\n", deps.join(", ")),
         );
     }
     if !sub.steps.is_empty() {
@@ -1407,346 +1492,4 @@ pub(crate) fn format_sub_issue_body(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_plan_and_sub_issues_from_conversational_reply() {
-        let reply = "Here is the architectural plan after inspecting `src/site.rs`.\n\n\
-            ```json\n\
-            {\n\
-              \"summary\": \"Add Planning Mode on the Hub\",\n\
-              \"approach\": \"Reuse read-only Runner and PlanDocument\",\n\
-              \"steps\": [{\"path\": \"src/plans.rs\", \"change\": \"Add PlanManager\"}],\n\
-              \"invariants\": [\"Read-only exploration never edits files\"],\n\
-              \"risks\": [\"Concurrent turns on same plan\"],\n\
-              \"tests\": [\"Unit tests for persistence and parser\"],\n\
-              \"subIssues\": [\n\
-                {\"id\": \"S1\", \"title\": \"Backend plan storage\", \"summary\": \"Add plans.json\"}\n\
-              ]\n\
-            }\n\
-            ```";
-        let parsed = parse_plan_turn_reply(reply);
-        assert!(parsed.prose.contains("inspecting `src/site.rs`"));
-        assert!(!parsed.prose.contains("\"summary\""));
-        let doc = parsed.document.expect("document parsed");
-        assert_eq!(doc.summary, "Add Planning Mode on the Hub");
-        assert_eq!(doc.steps.len(), 1);
-        let subs = parsed.sub_issues.expect("sub issues parsed");
-        assert_eq!(subs.len(), 1);
-        assert_eq!(subs[0].id, "S1");
-        assert_eq!(subs[0].title, "Backend plan storage");
-    }
-
-    #[test]
-    fn manager_persists_creates_updates_and_deduplicates_source_issue() {
-        let tmp = std::env::temp_dir().join(format!("postil-plans-test-{}.json", now_secs()));
-        drop(std::fs::remove_file(&tmp));
-        let mgr = PlanManager::new(Some(tmp.clone()));
-        let created = mgr
-            .create(CreatePlanInput {
-                repo_path: "/tmp/demo".to_owned(),
-                repo_name: "demo".to_owned(),
-                title: "Add planning mode".to_owned(),
-                goal: "Plan before PR".to_owned(),
-                labels: vec!["enhancement".to_owned(), "Enhancement".to_owned()],
-                source_issue: Some(LinkedIssue {
-                    number: 42,
-                    title: "Add planning mode".to_owned(),
-                    url: "https://github.com/org/demo/issues/42".to_owned(),
-                    role: Some("source".to_owned()),
-                }),
-                agent: None,
-                model: None,
-            })
-            .unwrap();
-        assert_eq!(created.id, "P1");
-        assert_eq!(created.labels, vec!["enhancement"]);
-
-        // Re-creating for the same source issue returns the existing session.
-        let dup = mgr
-            .create(CreatePlanInput {
-                repo_path: "/tmp/demo".to_owned(),
-                repo_name: "demo".to_owned(),
-                title: "Different title".to_owned(),
-                goal: String::new(),
-                labels: vec![],
-                source_issue: Some(LinkedIssue {
-                    number: 42,
-                    title: "Add planning mode".to_owned(),
-                    url: "https://github.com/org/demo/issues/42".to_owned(),
-                    role: Some("source".to_owned()),
-                }),
-                agent: None,
-                model: None,
-            })
-            .unwrap();
-        assert_eq!(dup.id, "P1");
-
-        // Reload from disk.
-        let reloaded = PlanManager::new(Some(tmp.clone()));
-        assert_eq!(reloaded.list().len(), 1);
-        assert_eq!(reloaded.get("P1").unwrap().title, "Add planning mode");
-        drop(std::fs::remove_file(&tmp));
-    }
-
-    #[test]
-    fn formats_plan_as_github_issue_markdown_with_alerts_and_children() {
-        let mgr = PlanManager::new(None);
-        let mut plan = mgr
-            .create(CreatePlanInput {
-                repo_path: "/tmp/demo".to_owned(),
-                repo_name: "demo".to_owned(),
-                title: "Plan feature".to_owned(),
-                goal: String::new(),
-                labels: vec![],
-                source_issue: None,
-                agent: None,
-                model: None,
-            })
-            .unwrap();
-        plan.document = Some(PlanDocument {
-            summary: "Build X cleanly.".to_owned(),
-            approach: "Modular approach.".to_owned(),
-            steps: vec![PlanStep {
-                path: Some("src/x.rs".to_owned()),
-                change: "Implement X".to_owned(),
-            }],
-            invariants: vec!["Never mutate on read".to_owned()],
-            risks: vec!["Timeout on slow repos".to_owned()],
-            tests: vec!["cargo test".to_owned()],
-        });
-        let md = format_plan_as_issue_body(
-            &plan,
-            &[(
-                "Child 1".to_owned(),
-                101,
-                "https://github.com/org/demo/issues/101".to_owned(),
-            )],
-        );
-        assert!(md.contains("## Summary"));
-        assert!(md.contains("- [ ] `src/x.rs` — Implement X"));
-        assert!(md.contains("> [!IMPORTANT]"));
-        assert!(md.contains("> [!WARNING]"));
-        assert!(md.contains("- [ ] #101 — Child 1"));
-    }
-
-    #[test]
-    fn gates_publish_until_plan_is_complete_and_flags_empty_reply_errors() {
-        let mgr = PlanManager::new(None);
-        let plan = mgr
-            .create(CreatePlanInput {
-                repo_path: "/tmp/demo".to_owned(),
-                repo_name: "demo".to_owned(),
-                title: "Orchestrator".to_owned(),
-                goal: "Single orchestrator".to_owned(),
-                labels: vec![],
-                source_issue: None,
-                agent: None,
-                model: None,
-            })
-            .unwrap();
-        assert!(!plan.is_ready_to_publish());
-
-        let prompt = planning_turn_prompt(
-            &plan,
-            "Draft plan",
-            &[],
-            &["src/run.rs".to_owned(), "src/site.rs".to_owned()],
-            false,
-        );
-        assert!(prompt.contains("CRITICAL READ-ONLY TOOL RULE"));
-        assert!(prompt.contains("- `src/run.rs`"));
-
-        let tok = mgr.next_launch_token();
-        mgr.begin_run(BeginPlanRun {
-            id: &plan.id,
-            role: PlanTurnRole::Planner,
-            prompt: "Draft plan",
-            run_id: tok.clone(),
-            agent: Some("Antigravity"),
-            model: None,
-        })
-        .unwrap();
-        let (_, bound) = mgr.bind_active_run_id(&plan.id, &tok, "R1");
-        assert!(bound);
-        let after_empty = mgr
-            .finish_run(FinishPlanRun {
-                id: &plan.id,
-                run_id: "R1",
-                launch_token: &tok,
-                role: PlanTurnRole::Planner,
-                ok: true,
-                reply: "   ",
-                error: None,
-                agent: Some("Antigravity".to_owned()),
-                model: None,
-            })
-            .unwrap();
-        assert!(after_empty.last_error.is_some());
-        assert!(!after_empty.is_ready_to_publish());
-
-        // Stale completion from an old run must not clobber a newer active run.
-        let tok2 = mgr.next_launch_token();
-        mgr.begin_run(BeginPlanRun {
-            id: &plan.id,
-            role: PlanTurnRole::Planner,
-            prompt: "Second try",
-            run_id: tok2.clone(),
-            agent: Some("Antigravity"),
-            model: None,
-        })
-        .unwrap();
-        assert!(
-            mgr.finish_run(FinishPlanRun {
-                id: &plan.id,
-                run_id: "R1",
-                launch_token: &tok,
-                role: PlanTurnRole::Planner,
-                ok: true,
-                reply: "stale reply",
-                error: None,
-                agent: None,
-                model: None,
-            })
-            .is_none()
-        );
-        assert_eq!(mgr.get(&plan.id).unwrap().status, PlanStatus::Running);
-        drop(mgr.take_active_run(&plan.id).unwrap());
-
-        let updated = mgr
-            .update(UpdatePlanPatch {
-                id: plan.id.clone(),
-                title: None,
-                goal: None,
-                labels: None,
-                status: None,
-                document: Some(Some(PlanDocument {
-                    summary: "Build orchestrator.".to_owned(),
-                    approach: "Use single coordinator.".to_owned(),
-                    steps: vec![],
-                    invariants: vec![],
-                    risks: vec![],
-                    tests: vec![],
-                })),
-                sub_issues: None,
-                accepted_proposals: None,
-                agent: None,
-                model: None,
-            })
-            .unwrap();
-        assert!(updated.is_ready_to_publish());
-    }
-
-    #[test]
-    fn explicit_json_null_clears_optional_plan_fields() {
-        let mgr = PlanManager::new(None);
-        let plan = mgr
-            .create(CreatePlanInput {
-                repo_path: "/tmp/demo".to_owned(),
-                repo_name: "demo".to_owned(),
-                title: "Clearable".to_owned(),
-                goal: String::new(),
-                labels: vec![],
-                source_issue: None,
-                agent: Some("Claude".to_owned()),
-                model: Some("opus".to_owned()),
-            })
-            .unwrap();
-        mgr.update(UpdatePlanPatch {
-            id: plan.id.clone(),
-            title: None,
-            goal: None,
-            labels: None,
-            status: None,
-            document: Some(Some(PlanDocument {
-                summary: "Has doc.".to_owned(),
-                approach: "Approach.".to_owned(),
-                steps: vec![],
-                invariants: vec![],
-                risks: vec![],
-                tests: vec![],
-            })),
-            sub_issues: None,
-            accepted_proposals: None,
-            agent: None,
-            model: None,
-        })
-        .unwrap();
-        let clear_patch: UpdatePlanPatch = serde_json::from_str(&format!(
-            "{{\"id\":\"{}\",\"document\":null,\"agent\":null,\"model\":null}}",
-            plan.id
-        ))
-        .unwrap();
-        assert_eq!(clear_patch.document, Some(None));
-        assert_eq!(clear_patch.agent, Some(None));
-        assert_eq!(clear_patch.model, Some(None));
-        let cleared = mgr.update(clear_patch).unwrap();
-        assert!(cleared.document.is_none());
-        assert!(cleared.agent.is_none());
-        assert!(cleared.model.is_none());
-        assert!(!cleared.is_ready_to_publish());
-        assert_eq!(cleared.status, PlanStatus::Drafting);
-    }
-
-    #[test]
-    fn unrelated_trailing_json_does_not_shadow_plan_or_get_stripped() {
-        let only_example = "Here is an example API response:\n\n```json\n{\"ok\": true}\n```";
-        let parsed = parse_plan_turn_reply(only_example);
-        assert!(parsed.document.is_none());
-        assert!(parsed.sub_issues.is_none());
-        assert!(
-            parsed.prose.contains("\"ok\": true"),
-            "unrelated example JSON must stay in prose"
-        );
-
-        let plan_then_example = "Plan updated.\n\n```json\n{\"summary\":\"Add auth\",\"approach\":\"JWT\"}\n```\n\nExample token:\n\n```json\n{\"sub\":\"123\"}\n```";
-        let parsed2 = parse_plan_turn_reply(plan_then_example);
-        assert_eq!(
-            parsed2.document.as_ref().map(|d| d.summary.as_str()),
-            Some("Add auth")
-        );
-        assert!(parsed2.prose.contains("\"sub\":\"123\""));
-    }
-
-    #[test]
-    fn delete_blocked_during_publish_and_active_run_transitions_are_guarded() {
-        let mgr = PlanManager::new(None);
-        let plan = mgr
-            .create(CreatePlanInput {
-                repo_path: "/tmp/demo".to_owned(),
-                repo_name: "demo".to_owned(),
-                title: "Guarded".to_owned(),
-                goal: String::new(),
-                labels: vec![],
-                source_issue: None,
-                agent: None,
-                model: None,
-            })
-            .unwrap();
-        let guard = mgr.reserve_publish(&plan.id).unwrap();
-        assert!(mgr.delete(&plan.id).is_err());
-        drop(guard);
-
-        let token = mgr.next_launch_token();
-        mgr.begin_run(BeginPlanRun {
-            id: &plan.id,
-            role: PlanTurnRole::Planner,
-            run_id: token.clone(),
-            prompt: "draft",
-            agent: None,
-            model: None,
-        })
-        .unwrap();
-        // Wrong expected token must not clobber active run.
-        let kept = mgr
-            .clear_active_run_if(&plan.id, "pending:wrong", Some("err".to_owned()))
-            .unwrap();
-        assert_eq!(kept.active_run_id.as_deref(), Some(token.as_str()));
-
-        // Atomic take_active_run returns and clears the active run id.
-        let (stopped, prev) = mgr.take_active_run(&plan.id).unwrap();
-        assert_eq!(prev.as_deref(), Some(token.as_str()));
-        assert!(stopped.active_run_id.is_none());
-    }
-}
+mod tests;

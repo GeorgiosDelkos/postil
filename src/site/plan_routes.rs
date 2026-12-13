@@ -448,7 +448,7 @@ impl Site {
                 .cloned()
                 .collect();
             if !selected_subs.is_empty() || (has_included && !has_parent) {
-                return self.publish_plan_split(&plan, &selected_subs, has_parent, use_memory);
+                return self.publish_plan_split(&plan, &selected_subs, use_memory);
             }
             if has_included {
                 return Err(Error::BadRequest(
@@ -490,15 +490,53 @@ impl Site {
         })))
     }
 
+    fn ensure_split_parent(
+        &self,
+        plan: &PlanSession,
+        all_children: &[(String, u64, String)],
+        use_memory: bool,
+        published: &mut Vec<LinkedIssue>,
+    ) -> Result<Option<u64>> {
+        if let Some(existing) = plan
+            .published_issues
+            .iter()
+            .find(|i| i.role.as_deref() == Some("parent"))
+        {
+            return Ok(Some(existing.number));
+        }
+        let initial_parent_body = format_plan_as_issue_body(plan, all_children);
+        let parent = self.hub.create_issue(
+            &plan.repo_path,
+            &NewIssue {
+                title: &plan.title,
+                body: &initial_parent_body,
+                labels: &plan.labels,
+            },
+            use_memory,
+        )?;
+        let parent_link = LinkedIssue {
+            number: parent.number,
+            title: parent.title,
+            url: parent.url,
+            role: Some("parent".to_owned()),
+        };
+        published.push(parent_link.clone());
+        // Persist immediately so a partial failure mid-loop reuses this parent on retry.
+        drop(
+            self.plans
+                .record_published(&plan.id, vec![parent_link], &[]),
+        );
+        Ok(Some(parent.number))
+    }
+
     fn publish_plan_split(
         &self,
         plan: &PlanSession,
         selected_subs: &[PlanSubIssue],
-        has_parent: bool,
         use_memory: bool,
     ) -> Result<Vec<u8>> {
         // Seed with already-published included sub-issues so retries after partial failure still
-        // include every child in the parent tracking issue checklist.
+        // include every child in the parent tracking issue checklist and resolve dependencies.
         let mut all_children: Vec<(String, u64, String)> = plan
             .sub_issues
             .iter()
@@ -511,11 +549,21 @@ impl Site {
                 Some((sub.title.clone(), number, url))
             })
             .collect();
+        let mut resolved_deps: std::collections::HashMap<String, u64> = plan
+            .sub_issues
+            .iter()
+            .filter_map(|sub| Some((sub.id.clone(), sub.issue_number?)))
+            .collect();
         let mut sub_links: Vec<(String, u64, String)> = Vec::new();
         let mut published: Vec<LinkedIssue> = Vec::new();
 
+        // Create the parent tracking issue first so every child links back (`Part of #<num>`),
+        // then update the parent's body with the full child checklist once children exist.
+        let parent_number =
+            self.ensure_split_parent(plan, &all_children, use_memory, &mut published)?;
+
         for sub in selected_subs {
-            let child_body = format_sub_issue_body(None, &plan.title, sub);
+            let child_body = format_sub_issue_body(parent_number, &plan.title, sub, &resolved_deps);
             let mut child_labels = sub.labels.clone();
             if child_labels.is_empty() {
                 child_labels.clone_from(&plan.labels);
@@ -529,6 +577,7 @@ impl Site {
                 },
                 use_memory,
             )?;
+            resolved_deps.insert(sub.id.clone(), created.number);
             all_children.push((sub.title.clone(), created.number, created.url.clone()));
             let child_link = LinkedIssue {
                 number: created.number,
@@ -548,26 +597,18 @@ impl Site {
             ));
         }
 
-        if !has_parent {
-            let parent_body = format_plan_as_issue_body(plan, &all_children);
-            let parent = self.hub.create_issue(
-                &plan.repo_path,
-                &NewIssue {
-                    title: &plan.title,
-                    body: &parent_body,
-                    labels: &plan.labels,
-                },
-                use_memory,
-            )?;
-            published.insert(
-                0,
-                LinkedIssue {
-                    number: parent.number,
-                    title: parent.title,
-                    url: parent.url,
-                    role: Some("parent".to_owned()),
-                },
-            );
+        if let Some(parent_num) = parent_number
+            && !all_children.is_empty()
+            && let Ok((gh, search_path)) = self.gh()
+        {
+            let final_parent_body = format_plan_as_issue_body(plan, &all_children);
+            drop(github::edit_issue_body(
+                &gh,
+                Path::new(&plan.repo_path),
+                &search_path,
+                parent_num,
+                &final_parent_body,
+            ));
         }
         let updated = self
             .plans
@@ -581,6 +622,15 @@ impl Site {
     }
 
     fn publish_plan_single(&self, plan: &PlanSession, use_memory: bool) -> Result<Vec<u8>> {
+        if plan
+            .published_issues
+            .iter()
+            .any(|i| i.role.as_deref() == Some("issue"))
+        {
+            return Err(Error::BadRequest(
+                "this planning session has already been published as a GitHub issue".to_owned(),
+            ));
+        }
         let issue_body = format_plan_as_issue_body(plan, &[]);
         let created = self.hub.create_issue(
             &plan.repo_path,

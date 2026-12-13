@@ -1,0 +1,585 @@
+//! Background start thread for a run: worktree setup, agent spawn, memory recall, and commits.
+
+use std::collections::HashSet;
+use std::sync::{Arc, MutexGuard};
+
+use super::events::{
+    Readiness, begin, commit_message, first_memory_notice, mcp_servers, no_snapshot, on_event,
+};
+use super::{
+    AVAILABLE_COMMANDS_GRACE, Held, MAX_REVIEW_QUERY_PATHS, Pending, ReviewSnapshots, Runner,
+    START_TIMEOUT, Slot, Slots, Worktree,
+};
+use crate::acp::{Agent, AvailableCommand, Launch, Opened, StopReason};
+use crate::error::{Error, Result, error_chain};
+use crate::notes;
+use crate::repo::Repo;
+use crate::review;
+use crate::run::log::{Entry, Point, Run, remove_thread_lock};
+use crate::run::prompts::notes_asked;
+use crate::settings::TeamMemory;
+use crate::skills::{self, SkillAccess, SkillTask};
+use crate::standards;
+use crate::thread::{self, Mode, State, Thread};
+
+impl Runner {
+    /// Starts the agent on its own thread, then sends the prompt, unless the agent was let go
+    /// meanwhile (the run cancelled, the project closed). A new thread's worktree is made
+    /// there first ([`thread::make`]), which takes as long as a checkout.
+    ///
+    /// The agent's session gets team memory when the run asks for it and hippius-mem is Ready
+    /// ([`Memory::for_run`], which may wait for a check). Its prompt of notes has the line about
+    /// team memory exactly when the session got the server, whether or not it was built with
+    /// it ([`Prompt::for_memory`]); when it got none, the run's dialog says why, once. A review's
+    /// first stage with team memory on recalls the review's memories first
+    /// ([`Runner::recall_for_review`]).
+    ///
+    /// # Errors
+    ///
+    /// The system's error when that thread cannot be spawned; the caller records it in the
+    /// run.
+    pub(super) fn start(self: &Arc<Self>, pending: Pending) -> std::io::Result<()> {
+        let runner = Arc::clone(self);
+        let (cleaner, run, thread) = (
+            Arc::clone(self),
+            Arc::clone(&pending.run),
+            pending.thread.clone(),
+        );
+        let start_agent = move || {
+            let mut pending = pending;
+            let generation = pending.generation;
+            let id = pending.thread.id.clone();
+            let run_id = pending.run.state().header.id.clone();
+            if !runner.readied(&mut pending, &run_id) {
+                return (runner.notify)();
+            }
+            let failed = |error: &Error| {
+                let msg = error_chain(error);
+                pending.run.record(Entry::Failed { error: msg.clone() });
+                runner.fail_pipeline_run(&id, &run_id, msg);
+            };
+            // Blocks until the login shell has said where programs are, a few seconds at most
+            // and only once per app.
+            let search_path = runner.agents.wait();
+            let servers = mcp_servers(&pending.run, runner.memory.for_run(pending.memory));
+            if runner.slots().let_go(&id, generation) {
+                return;
+            }
+            let launch = Launch {
+                command: &pending.agent.command,
+                cwd: &pending.thread.path,
+                search_path: &search_path,
+                mcp_servers: &servers,
+                timeout: START_TIMEOUT,
+                untrusted_checkout: pending.untrusted_checkout,
+            };
+            // Weak: the runner owns the agent, whose reader thread owns this callback.
+            let events = Arc::downgrade(&runner);
+            let thread = id.clone();
+            let spawned = Agent::spawn(&launch, move |event| {
+                on_event(&events, &thread, generation, event);
+            });
+            let starting = match spawned {
+                Ok(starting) => starting,
+                Err(error) => {
+                    if !runner.slots().let_go(&id, generation) {
+                        failed(&error);
+                    }
+                    return (runner.notify)();
+                }
+            };
+
+            // Stoppable from here on; a cancel or close that came first wins, and dropping
+            // `starting` stops it.
+            {
+                let mut slots = runner.slots();
+                if slots.let_go(&id, generation) {
+                    return;
+                }
+                let slot = slots.by_thread.get_mut(&id).expect("let_go found the slot");
+                slot.agent = Held::Starting(starting.stopper());
+            }
+            let opened = starting.open_session(pending.agent.model.as_deref());
+            let available_commands = match (&opened, pending.skill_task) {
+                (Ok(opened), Some(_)) => opened
+                    .agent
+                    .wait_available_commands(AVAILABLE_COMMANDS_GRACE),
+                _ => None,
+            };
+
+            let mut slots = runner.slots();
+            if slots.let_go(&id, generation) {
+                // The run already says why. An agent that started after all is stopped by
+                // dropping it, after the lock: dropping it waits for its process.
+                drop(slots);
+                drop(opened);
+                return;
+            }
+            let slot = slots.by_thread.get_mut(&id).expect("let_go found the slot");
+            match opened {
+                Err(error) => {
+                    slot.agent = Held::None;
+                    drop(slots);
+                    failed(&error);
+                }
+                Ok(opened) => {
+                    Self::finish_opened_session(
+                        slot,
+                        pending,
+                        opened,
+                        !servers.is_empty(),
+                        available_commands.as_deref(),
+                    );
+                    drop(slots);
+                }
+            }
+            (runner.notify)();
+        };
+        let start = move || {
+            start_agent();
+            // Every slots guard is dropped by now. A run that ended here (its worktree could not
+            // be made, a Stop came while it was, its agent did not start) ends a deleted ask's
+            // thread as an agent's last event does; one that goes on returns at once.
+            cleaner.forget_deleted_ask(&run, &thread);
+            let closed = cleaner.slots().closed;
+            cleaner.finish_aborted_run(&run, &thread, closed);
+        };
+        std::thread::Builder::new()
+            .name("agent-start".to_owned())
+            .spawn(start)
+            .map(drop)
+    }
+
+    /// Starts a newly opened ACP session on `slot`, recording any team-memory refusal notice.
+    fn finish_opened_session(
+        slot: &mut Slot,
+        pending: Pending,
+        opened: Opened,
+        had_servers: bool,
+        available_commands: Option<&[AvailableCommand]>,
+    ) {
+        let Opened {
+            agent,
+            servers_refused,
+        } = opened;
+        let given = if had_servers && servers_refused.is_none() {
+            TeamMemory::On
+        } else {
+            TeamMemory::Off
+        };
+        if let Some(refused) = servers_refused {
+            first_memory_notice(
+                &pending.run,
+                format!("team memory was not given: {refused}"),
+            );
+        }
+        let mut prompt = pending.prompt.for_memory(given);
+        if let (Some((task, access)), Some(available)) = (pending.skill_task, available_commands) {
+            let updated = skills::directive(&pending.agent.name, task, access, Some(available));
+            prompt.text = skills::replace_directive(&prompt.text, updated.as_deref());
+        }
+        begin(
+            &agent,
+            &pending.run,
+            &pending.ids,
+            &prompt,
+            &pending.thread.path,
+        );
+        slot.agent = Held::Ready {
+            choice: pending.agent,
+            agent,
+            memory: given,
+        };
+    }
+
+    /// Makes the worktree of `pending`'s new or evicted thread on its start thread, once the
+    /// disk has room for it ([`Runner::free_disk`]), then marks the slot done making. Returns
+    /// whether the agent is to start: not when the worktree could not be made, nor when the run
+    /// was stopped or the project closed meanwhile; the run then ends here, saying why, and
+    /// with it the thread's lock.
+    fn make_for(&self, pending: &Pending) -> Readiness {
+        let id = &pending.thread.id;
+        let made = self.make_worktree(pending);
+        let (gone, closed) = {
+            let mut slots = self.slots();
+            if let Some(slot) = slots.by_thread.get_mut(id) {
+                slot.making = false;
+                // A remade worktree is on its branch's commit, which a commit the engineer
+                // made there before the eviction moved past the recorded tip: a proposer's
+                // undo goes back to it.
+                if let Ok(Some(tip)) = &made {
+                    slot.thread.tip.clone_from(tip);
+                    slot.thread.state = State::Open;
+                }
+            }
+            (slots.let_go(id, pending.generation), slots.closed)
+        };
+        if gone {
+            pending.run.record(if closed {
+                Entry::Failed {
+                    error: "stopped: Postil closed the project while it ran".to_owned(),
+                }
+            } else {
+                Entry::Ended {
+                    reason: StopReason::Cancelled,
+                }
+            });
+            return Readiness::Stopped;
+        }
+        let tip = match made {
+            Ok(tip) => tip,
+            Err(error) => {
+                let error = error_chain(&error);
+                pending.run.record(Entry::Failed {
+                    error: error.clone(),
+                });
+                return Readiness::Failed(format!("its worktree could not be made: {error}"));
+            }
+        };
+        let before = match (&pending.worktree, tip) {
+            // A new thread's run is a run of notes, which takes snapshots unless its thread
+            // only reads: the one before is the commit the worktree was made at.
+            (Worktree::Make { snapshot }, _) => snapshot.then(|| pending.thread.fork.clone()),
+            (Worktree::Remake { snapshot }, tip) => tip.filter(|_| *snapshot),
+            (Worktree::Made, _) => None,
+        };
+        if let Some(before) = before {
+            pending.run.record_snapshot(Point::Before, before);
+        }
+        Readiness::Ready
+    }
+
+    /// Ends `run`, a follow-up or a memory draft for the thread's kept agent, which ended, or
+    /// whose thread another window evicted, after it was chosen, lets go of `slots`, and
+    /// returns the error to answer with. Its prompt was written for that agent, which knows
+    /// the thread so far: a fresh one given it would start from a bare line. Sent again, it
+    /// goes to a fresh agent, told the thread.
+    pub(super) fn kept_agent_lost(&self, run: &Run, slots: MutexGuard<'_, Slots>) -> Error {
+        let error = Error::BadRequest(
+            "the thread's agent ended, or another window made room in its place, before this \
+             reached it: send it again, to a new agent told the thread so far"
+                .to_owned(),
+        );
+        run.record(Entry::Failed {
+            error: error.to_string(),
+        });
+        drop(slots);
+        (self.notify)();
+        error
+    }
+
+    /// [`Runner::ready_for_agent`], and whether the agent is to start. When it is not, the
+    /// pipeline whose stage run `run_id` is stops, when the run was stopped or the project
+    /// closed meanwhile, as the Stop or the close would have it, or fails, saying why.
+    fn readied(&self, pending: &mut Pending, run_id: &str) -> bool {
+        match self.ready_for_agent(pending) {
+            Readiness::Ready => true,
+            Readiness::Stopped => {
+                self.stop_running_pipeline(&pending.thread.id);
+                false
+            }
+            Readiness::Failed(error) => {
+                self.fail_pipeline_run(&pending.thread.id, run_id, error);
+                false
+            }
+        }
+    }
+
+    /// Readies `pending` on its start thread, before its agent starts: makes its worktree when
+    /// it is still to be made ([`Runner::make_for`]), then, for a review's first stage with
+    /// team memory on, recalls the review's memories ([`Runner::recall_for_review`]). Returns
+    /// whether the agent is to start, as `make_for` does.
+    fn ready_for_agent(&self, pending: &mut Pending) -> Readiness {
+        if !matches!(pending.worktree, Worktree::Made) {
+            let ready = self.make_for(pending);
+            if ready != Readiness::Ready {
+                return ready;
+            }
+        }
+        if let Some(snapshots) = pending.review_recall.take()
+            && (pending.memory == TeamMemory::On
+                || (pending.memory == TeamMemory::Auto && self.memory.is_ready()))
+        {
+            self.recall_for_review(pending, &snapshots);
+        }
+        Readiness::Ready
+    }
+
+    /// Recalls the team memories the review whose first stage is `pending` checks the work
+    /// against (docs/review-assist.md, "Review checks against memory"), for the reviewed run's
+    /// prompt and each path it changed: its edits' diffs, then the paths that differ between its
+    /// `snapshots`, which a command's edits are among. The chain keeps them for every stage, and
+    /// the stage's prompt is built again with them. When none can be read, the stage runs as it
+    /// was, and says why as its run's memory notice, never as its problem: the run did not fail.
+    ///
+    /// Runs on the stage's start thread, with no lock held while git runs and while it waits
+    /// for hippius-mem ([`Memory::recall_review`], up to 30 s). A Stop meanwhile lets the stage
+    /// go, and the memories are dropped.
+    fn recall_for_review(&self, pending: &mut Pending, snapshots: &ReviewSnapshots) {
+        let id = &pending.thread.id;
+        let (asked, files) = {
+            let slots = self.slots();
+            if slots.let_go(id, pending.generation) {
+                return;
+            }
+            let Some(chain) = slots.by_thread.get(id).and_then(|slot| slot.chain.as_ref()) else {
+                return;
+            };
+            (
+                notes_asked(&chain.work.prompt).trim().to_owned(),
+                chain.files.clone(),
+            )
+        };
+        let found = self
+            .review_queries(asked, files, snapshots)
+            .and_then(|queries| {
+                self.memory
+                    .recall_review(self.repo.root(), self.repo.memory_name(), queries)
+            });
+        let block = match found {
+            Ok(found) => review::MemoryBlock::new(found),
+            Err(why) => {
+                pending.run.state().memory_notice =
+                    Some(format!("team memory could not be checked: {why}"));
+                return;
+            }
+        };
+        if block.is_empty() {
+            return;
+        }
+        let work = {
+            let mut slots = self.slots();
+            if slots.let_go(id, pending.generation) {
+                return;
+            }
+            let Some(chain) = slots
+                .by_thread
+                .get_mut(id)
+                .and_then(|slot| slot.chain.as_mut())
+            else {
+                return;
+            };
+            // Only the first stage recalls (`Runner::review`), and the first of a chain proposes.
+            debug_assert!(
+                !chain.stage.judges(),
+                "a review's memories are recalled for its first stage, which proposes"
+            );
+            chain.work.memories = block;
+            chain.work.clone()
+        };
+        let base = review::propose_prompt(&work);
+        let guidance = standards::RepoGuidance::discover(self.repo.root());
+        let with_standards =
+            standards::attach_to_prompt(&base, standards::Role::ReviewPropose, &guidance);
+        pending.prompt.text = skills::apply_to_prompt(
+            &with_standards,
+            &pending.agent.name,
+            SkillTask::Review,
+            SkillAccess::ReadOnly,
+            None,
+        );
+    }
+
+    /// What a review recalls for: the reviewed run's notes as asked (`asked`, left out when
+    /// empty), then each path it changed once, `files` (its edits' diffs) first, then the
+    /// paths that differ between its snapshots: a command's edits, which report no diff to
+    /// Postil, are among them. A renamed file is its old path and its new one.
+    ///
+    /// # Errors
+    ///
+    /// Why the paths that differ between `snapshots` could not be read ([`Repo::changed_paths`]).
+    fn review_queries(
+        &self,
+        asked: String,
+        files: Vec<String>,
+        snapshots: &ReviewSnapshots,
+    ) -> std::result::Result<Vec<String>, String> {
+        let mut seen: HashSet<String> = files.iter().cloned().collect();
+        let mut paths = files;
+        paths.truncate(MAX_REVIEW_QUERY_PATHS);
+        if paths.len() < MAX_REVIEW_QUERY_PATHS
+            && let (Some(before), Some(after)) = (&snapshots.before, &snapshots.after)
+            && before != after
+        {
+            let changed = self.repo.changed_paths(before, after).map_err(|error| {
+                format!(
+                    "the reviewed run's changed paths could not be read: {}",
+                    error_chain(&error)
+                )
+            })?;
+            for changed in changed {
+                if paths.len() >= MAX_REVIEW_QUERY_PATHS {
+                    break;
+                }
+                if seen.insert(changed.path.clone()) {
+                    paths.push(changed.path);
+                }
+            }
+        }
+        let mut queries = Vec::with_capacity(paths.len() + 1);
+        if !asked.is_empty() {
+            queries.push(asked);
+        }
+        queries.extend(paths);
+        Ok(queries)
+    }
+
+    /// Takes new thread `id`, whose worktree will not be made, out of the record, and removes
+    /// its lock file, which no record then names: nothing would ever forget it. A record that
+    /// cannot be changed stays as it was; the run says why the thread failed. The caller's run
+    /// still holds the thread's lock: a window that took it meanwhile would lock the file
+    /// being removed, and a third one a new file, both working in the thread.
+    pub(super) fn drop_new_thread(&self, id: &str) {
+        drop(thread::remove(&self.repo, &[id.to_owned()]));
+        remove_thread_lock(&self.repo.runs_dir(), id);
+    }
+
+    /// Makes the worktree of `pending`'s new or evicted thread ([`thread::make`]) once the disk
+    /// has room for it ([`Runner::free_disk`]), and records in the thread what it was not
+    /// given; a record that cannot be written loses that list only. Returns, for an evicted
+    /// thread, the commit its branch is at, which becomes its tip.
+    ///
+    /// A new thread whose worktree cannot be made goes from the record, and the branch
+    /// `git worktree add` made for it with it ([`thread::make`]). An evicted
+    /// thread is marked open only once its worktree is made: a quit between the two leaves it
+    /// evicted with its worktree, which its next run takes back, and one whose worktree cannot
+    /// be made stays evicted.
+    pub(super) fn make_worktree(&self, pending: &Pending) -> Result<Option<String>> {
+        #[cfg(test)]
+        self.pass_making_gate();
+        let thread = &pending.thread;
+        let remake = matches!(pending.worktree, Worktree::Remake { .. });
+        let mark =
+            |state: State| thread::update(&self.repo, &thread.id, |stored| stored.state = state);
+        // A remade thread is marked open once its worktree is there: a quit between the two
+        // leaves it evicted with its worktree, which its next run takes back
+        // ([`Runner::open_thread`]), never open with none.
+        let made = self
+            .free_disk(&thread.id)
+            .and_then(|()| thread::make(&self.repo, thread))
+            .and_then(|skipped| {
+                if remake {
+                    mark(State::Open)?;
+                }
+                Ok(skipped)
+            });
+        let skipped = match made {
+            Ok(skipped) => skipped,
+            Err(error) => {
+                if !remake {
+                    self.drop_new_thread(&thread.id);
+                }
+                return Err(error);
+            }
+        };
+        // A remade worktree replaces the list its first one left.
+        if remake || !skipped.is_empty() {
+            drop(thread::update(&self.repo, &thread.id, |stored| {
+                stored.skipped = skipped;
+            }));
+        }
+        if !remake {
+            return Ok(None);
+        }
+        // Commits nothing in a fresh checkout: reads the commit it is at, and records it as the
+        // tip, as every run of an open thread starts ([`Runner::place`]).
+        self.commit_worktree(&pending.run, thread, Point::Before, None)
+            .map(Some)
+    }
+
+    /// Commits everything in `thread`'s worktree for `run` at `point` ([`Repo::commit_all`])
+    /// and returns the commit the worktree is then at, which becomes the thread's tip: a
+    /// snapshot is a commit on the thread's branch. Before a run too, since a commit of work
+    /// left in the worktree moves the branch, and a run that then never starts takes no
+    /// snapshot after it. `opened` is the worktree when the caller opened it already
+    /// ([`Runner::place`]): the record's write then marks the thread's latest run as now too.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoHome`]; as [`thread::open`]; the errors of [`Repo::commit_all`], the work then
+    /// left uncommitted in the worktree; and of [`thread::update`], the commit then made but the
+    /// record's tip left behind it.
+    pub(super) fn commit_worktree(
+        &self,
+        run: &Run,
+        thread: &Thread,
+        point: Point,
+        opened: Option<Repo>,
+    ) -> Result<String> {
+        let header = run.state().header.clone();
+        let pipeline_label = self.pipeline_commit_label(&header.id);
+        let message = commit_message(&header, point, pipeline_label.as_deref());
+        let touch_last_run = matches!(point, Point::Before) && opened.is_some();
+        let repo = if let Some(repo) = opened {
+            repo
+        } else {
+            let home = self.home.as_deref().ok_or(Error::NoHome)?;
+            thread::open(&self.repo, home, thread)?
+        };
+        let commit = repo.commit_all(&message)?;
+        thread::update(&self.repo, &thread.id, |stored| {
+            stored.tip.clone_from(&commit);
+            if touch_last_run {
+                stored.last_run = thread::now();
+            }
+        })?;
+        Ok(commit)
+    }
+
+    /// Records the snapshot after `run`, in `thread`, as its turn ends: only while it is live,
+    /// has the one before and not yet one after, so an agent that exits after its run ended
+    /// adds none. The first caller claims it under the run's state, so a forced Stop and the
+    /// turn's end arriving together commit once; the other waits for that commit, so the run
+    /// it then ends has its snapshot, and lets go of its worktree only once git is done.
+    pub(super) fn record_end_snapshot(&self, run: &Run, thread: &Thread) {
+        let wanted = {
+            // One that another caller takes is waited for: the run is ended after it.
+            let mut state = run.wait_while(|state| state.after_busy);
+            let wanted = state.live()
+                && !state.after_claimed
+                && state.snapshot(Point::Before).is_some()
+                && state.snapshot(Point::After).is_none();
+            state.after_claimed |= wanted;
+            state.after_busy = wanted;
+            wanted
+        };
+        if wanted {
+            match self.commit_worktree(run, thread, Point::After, None) {
+                Ok(commit) => run.record_snapshot(Point::After, commit),
+                Err(error) => no_snapshot(run, &error),
+            }
+            run.git_ended(|state| state.after_busy = false);
+        }
+    }
+
+    /// Writes a new thread in `mode` for run `run`'s record, starting at commit `fork` and named
+    /// from `title`.
+    pub(super) fn new_thread(
+        &self,
+        run: &Run,
+        fork: &str,
+        title: &str,
+        mode: Mode,
+    ) -> Result<Thread> {
+        let id = run.state().header.id.clone();
+        let mut thread = thread::plan(&self.repo, self.home.as_deref(), &id, fork, title)?;
+        thread.mode = mode;
+        thread::add(&self.repo, &thread)?;
+        Ok(thread)
+    }
+
+    /// Marks the notes `ids` sent in `run`. A note that cannot be marked would be sent again
+    /// by mistake later, so the run says so.
+    pub(super) fn mark_sent(&self, run: &Run, ids: &[String]) {
+        let (id, prompt) = {
+            let state = run.state();
+            (state.header.id.clone(), state.header.prompt.clone())
+        };
+        if let Err(error) = notes::mark_sent(&self.repo, ids, &id, &prompt) {
+            run.state().problem.get_or_insert(format!(
+                "the notes were sent but could not be marked sent: {}",
+                error_chain(&error)
+            ));
+        }
+    }
+}

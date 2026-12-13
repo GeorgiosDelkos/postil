@@ -48,7 +48,9 @@
 mod connection;
 mod wire;
 
-pub(crate) use crate::acp::connection::{Agent, Event, Launch, Opened, Stopper, TurnEnd};
+pub(crate) use crate::acp::connection::{
+    Agent, Event, Launch, Opened, PermissionResponder, Stopper, TurnEnd,
+};
 pub(crate) use crate::acp::wire::{
     AUTH_REQUIRED, AvailableCommand, ContentBlock, ElicitationReply, EnvVariable, Location,
     METHOD_NOT_FOUND, McpServer, ModelOption, PermissionKind, PermissionOption, PlanEntryStatus,

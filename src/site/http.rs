@@ -6,7 +6,9 @@ use std::borrow::Cow;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use wry::http::header::CONTENT_TYPE;
+use wry::http::header::{
+    CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS,
+};
 use wry::http::{Method, Request, Response, StatusCode};
 
 use crate::error::{Error, Result, error_chain};
@@ -232,7 +234,15 @@ pub(super) fn json_or_error(body: Result<Vec<u8>>) -> Reply {
     }
 }
 
+/// Strict CSP for the bundled `WebView` document: blocks remote scripts, frames, and plugins.
+const PAGE_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+    img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; \
+    base-uri 'none'; frame-ancestors 'none'";
+
 /// The page's own file at `path` (`PAGE`), if it is one.
+///
+/// In debug builds, setting `POSTIL_UI_DIR` to the checkout's `ui/` folder loads assets straight
+/// from disk so frontend edits take effect on reload without rebuilding Rust.
 pub(crate) fn page_asset(path: &str) -> Option<Reply> {
     if path.starts_with("/api/") {
         return None;
@@ -245,13 +255,42 @@ pub(crate) fn page_asset(path: &str) -> Option<Reply> {
     PAGE.iter()
         .find(|(served, ..)| *served == path)
         .map(|&(_, kind, body)| {
-            Response::builder()
+            #[cfg(debug_assertions)]
+            let (content, effective_cache): (Cow<'static, [u8]>, &str) =
+                if let Some(disk_bytes) = dev_ui_asset(path) {
+                    (Cow::Owned(disk_bytes), "no-store")
+                } else {
+                    (Cow::Borrowed(body), cache_control)
+                };
+            #[cfg(not(debug_assertions))]
+            let (content, effective_cache): (Cow<'static, [u8]>, &str) =
+                (Cow::Borrowed(body), cache_control);
+            let mut builder = Response::builder()
                 .status(StatusCode::OK)
                 .header(CONTENT_TYPE, kind)
-                .header(wry::http::header::CACHE_CONTROL, cache_control)
-                .body(Cow::Borrowed(body))
-                .expect("a status code and two static headers always make a valid response")
+                .header(CACHE_CONTROL, effective_cache)
+                .header(X_CONTENT_TYPE_OPTIONS, "nosniff");
+            if path == "/" {
+                builder = builder.header(CONTENT_SECURITY_POLICY, PAGE_CSP);
+            }
+            builder
+                .body(content)
+                .expect("a status code and static headers always make a valid response")
         })
+}
+
+#[cfg(debug_assertions)]
+fn dev_ui_asset(path: &str) -> Option<Vec<u8>> {
+    let dir = std::env::var_os("POSTIL_UI_DIR")?;
+    let rel = if path == "/" {
+        "index.html"
+    } else {
+        path.strip_prefix('/')?
+    };
+    if rel.contains("..") {
+        return None;
+    }
+    std::fs::read(std::path::Path::new(&dir).join(rel)).ok()
 }
 
 /// A reply with `status`, `content_type` and `body`.
@@ -263,8 +302,9 @@ pub(crate) fn reply(
     Response::builder()
         .status(status)
         .header(CONTENT_TYPE, content_type)
+        .header(X_CONTENT_TYPE_OPTIONS, "nosniff")
         .body(body.into())
-        .expect("a status code and one static header always make a valid response")
+        .expect("a status code and static headers always make a valid response")
 }
 
 /// The reply of a route that takes the one method `takes`: what `answer` gives, as

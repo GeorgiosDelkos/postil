@@ -1,0 +1,412 @@
+//! HTTP route handlers for `/api/run*`, `/api/runs`, `/api/thread*`, and `/api/layout`.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use wry::http::Method;
+
+use super::Site;
+use super::http::{
+    Reply, bad_request, json_or_error, not_allowed, not_found, on, parse_body, query_value, to_json,
+};
+use super::views::{
+    AddressPrCommentsBody, AnswerPermission, AnswerQuestion, ApplyThreadBody, AskRun, CancelRun,
+    FixThreadCiBody, FollowRun, LayoutLimits, LayoutView, MergeThreadPrBody, PreviewView,
+    ReviewRun, SendRun, ThreadBody, UncommittedView,
+};
+use crate::agents;
+use crate::error::{Error, Result, error_chain};
+use crate::layout::{self, Layout, RawLayout};
+use crate::repo::Repo;
+use crate::run::{Ending, Runner};
+
+impl Site {
+    /// The replies to `/api/thread` and the routes under it, as [`Site::respond`] gives them:
+    /// a thread's record, and ending it.
+    pub(super) fn respond_thread(
+        &self,
+        path: &str,
+        method: &Method,
+        query: &str,
+        body: &[u8],
+    ) -> Reply {
+        match path {
+            "/api/thread" => match *method {
+                Method::GET => match query_value(query, "id") {
+                    Some(id) => json_or_error(
+                        self.runner()
+                            .and_then(|runner| runner.thread_view(&id))
+                            .map(|thread| to_json(&thread)),
+                    ),
+                    None => bad_request("expected ?id=<the thread's first run>"),
+                },
+                _ => not_allowed("GET ?id=R1"),
+            },
+            "/api/thread/apply" => on(method, &Method::POST, "POST", || self.apply_thread(body)),
+            "/api/thread/discard" => on(method, &Method::POST, "POST", || {
+                self.on_thread(body, |runner, thread| {
+                    runner.end_thread(thread, Ending::Discard)
+                })
+            }),
+            "/api/thread/pr" => on(method, &Method::POST, "POST", || {
+                self.on_thread(body, Runner::open_pull_request)
+            }),
+            "/api/thread/pr/state" => on(method, &Method::POST, "POST", || {
+                self.on_thread(body, Runner::check_pull_request)
+            }),
+            "/api/thread/pr/push" => on(method, &Method::POST, "POST", || {
+                self.on_thread(body, Runner::push_pull_request)
+            }),
+            "/api/thread/pr/ready" => on(method, &Method::POST, "POST", || {
+                self.on_thread(body, Runner::ready_pull_request)
+            }),
+            "/api/thread/pr/merge" => on(method, &Method::POST, "POST", || {
+                self.merge_pull_request(body)
+            }),
+            "/api/thread/fix-ci" => on(method, &Method::POST, "POST", || {
+                self.fix_pull_request_ci(body)
+            }),
+            "/api/thread/address-comments" => on(method, &Method::POST, "POST", || {
+                self.address_pr_comments(body)
+            }),
+            _ => not_found(),
+        }
+    }
+
+    /// The replies to `/api/run` and the routes under it, as [`Site::respond`] gives them.
+    pub(super) fn respond_run(
+        &self,
+        path: &str,
+        method: &Method,
+        query: &str,
+        body: &[u8],
+    ) -> Reply {
+        match path {
+            "/api/run" => match *method {
+                Method::GET => json_or_error(self.run_view(query)),
+                Method::POST => json_or_error(self.send_run(body)),
+                _ => not_allowed(
+                    "GET the latest run (?after=<entries seen>) or one run (?id=R1), or POST a \
+                     new one",
+                ),
+            },
+            "/api/run/preview" => match *method {
+                Method::GET => match query_value(query, "notes") {
+                    Some(ids) => {
+                        let agent = query_value(query, "agent");
+                        json_or_error(self.preview_run(&ids, agent.as_deref()))
+                    }
+                    None => bad_request("expected ?notes=N1,N2"),
+                },
+                _ => not_allowed("GET ?notes=N1,N2"),
+            },
+            "/api/run/changes" => on(method, &Method::GET, "GET", || self.changes(query)),
+            "/api/run/cancel" => on(method, &Method::POST, "POST", || self.cancel_run(body)),
+            "/api/run/permission" => on(method, &Method::POST, "POST", || {
+                self.answer_permission(body)
+            }),
+            "/api/run/question" => on(method, &Method::POST, "POST", || self.answer_question(body)),
+            "/api/run/review" => on(method, &Method::POST, "POST", || self.review_run(body)),
+            "/api/run/follow" => on(method, &Method::POST, "POST", || self.follow_up(body)),
+            "/api/run/ask" => on(method, &Method::POST, "POST {\"note\": {...}}", || {
+                self.ask(body)
+            }),
+            "/api/run/uncommitted" => on(
+                method,
+                &Method::GET,
+                "GET, with ?file=<path> for a file",
+                || self.uncommitted(query),
+            ),
+            _ => not_found(),
+        }
+    }
+
+    /// The reply to `GET /api/layout`: the pane widths and their limits.
+    pub(super) fn layout(&self) -> Vec<u8> {
+        let layout = self
+            .layout_file
+            .as_deref()
+            .map_or_else(Layout::default, layout::load);
+        to_json(&LayoutView {
+            layout,
+            defaults: Layout::default(),
+            limits: LayoutLimits {
+                sidebar: [*layout::SIDEBAR.start(), *layout::SIDEBAR.end()],
+                tray: [*layout::TRAY.start(), *layout::TRAY.end()],
+                map: [*layout::MAP.start(), *layout::MAP.end()],
+            },
+        })
+    }
+
+    /// The reply to `PUT /api/layout`: saves the widths in the body and answers `{}`; the
+    /// page already holds what it sent.
+    pub(super) fn save_layout(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let layout: RawLayout = serde_json::from_slice(body)
+            .map_err(|error| Error::BadRequest(format!("unreadable layout: {error}")))?;
+        let file = self.layout_file.as_deref().ok_or(Error::NoHome)?;
+        // Checked here, not by serde: a serde error would carry a line and column and the
+        // "unreadable layout" prefix, and the page shows this message as it is.
+        let layout = Layout::try_from(layout).map_err(Error::BadRequest)?;
+        layout::save(file, &layout)?;
+        Ok(b"{}".to_vec())
+    }
+
+    /// The open project's repository and its runner, read together: two separate reads could
+    /// straddle a switch of project and pair one project's repository with another's runner.
+    pub(super) fn repo_and_runner(&self) -> Result<(Arc<Repo>, Arc<Runner>)> {
+        self.open_project(|project| (Arc::clone(&project.repo), Arc::clone(&project.runner)))
+    }
+
+    /// Where `gh` is, and the search path it runs with; waits for the agent scan.
+    pub(super) fn gh(&self) -> Result<(PathBuf, OsString)> {
+        let search_path = self.agents.wait();
+        let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
+        Ok((gh, search_path))
+    }
+
+    /// The open project's runner.
+    pub(super) fn runner(&self) -> Result<Arc<Runner>> {
+        self.open_project(|project| Arc::clone(&project.runner))
+    }
+
+    /// The reply to `GET /api/runs`: every run's id, the live ones with their threads, and a
+    /// lightweight summary `index` for building the sidebar's Work Tree without fetching full logs.
+    pub(super) fn runs(&self) -> Result<Vec<u8>> {
+        let runner = self.runner()?;
+        let index = runner.index()?;
+        let ids: Vec<&str> = index.iter().map(|entry| entry.id.as_str()).collect();
+        let live: Vec<_> = runner
+            .live()
+            .into_iter()
+            .map(|(id, thread)| serde_json::json!({ "id": id, "thread": thread }))
+            .collect();
+        Ok(to_json(&serde_json::json!({
+            "runs": ids,
+            "live": live,
+            "index": index,
+        })))
+    }
+
+    /// The reply to `GET /api/run`: with `?id=R2`, that run, else the latest run, or `null`
+    /// when the project has none; either with its entries from number `?after=` on, without
+    /// its notes and prompt unless that is 0.
+    fn run_view(&self, query: &str) -> Result<Vec<u8>> {
+        let runner = self.runner()?;
+        let after = after_of(query)?;
+        match query_value(query, "id") {
+            Some(id) => Ok(to_json(&runner.view_of(&id, after)?)),
+            None => Ok(to_json(&runner.view(after)?)),
+        }
+    }
+
+    /// The reply to `POST /api/run/cancel`: stops the run in the body, and answers `{}`.
+    fn cancel_run(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: CancelRun = parse_body(body, Error::BadRequest)?;
+        self.runner()?.cancel(&request.run)?;
+        Ok(b"{}".to_vec())
+    }
+
+    /// The reply to `GET /api/run/changes?from=R1&to=R3`: what runs `from` to `to` changed
+    /// (`Runner::changes`). `to` is `from` when left out.
+    fn changes(&self, query: &str) -> Result<Vec<u8>> {
+        let from = query_value(query, "from")
+            .ok_or_else(|| Error::BadRequest("expected ?from=<run id>".to_owned()))?;
+        let to = query_value(query, "to").unwrap_or_else(|| from.clone());
+        Ok(to_json(&self.runner()?.changes(&from, &to)?))
+    }
+
+    /// The reply to `POST /api/run`: sends the notes in the body to the agent, and answers
+    /// `{}`. The page fetches the run (`GET /api/run`), as after every change.
+    fn send_run(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: SendRun = parse_body(body, Error::BadRequest)?;
+        let settings = self.current_settings();
+        let agent = match &request.agent {
+            Some(name) => settings.chosen_agent(name)?,
+            None => settings.default_agent()?,
+        };
+        self.runner()?
+            .send(agent, &request.notes, settings.team_memory())?;
+        Ok(b"{}".to_vec())
+    }
+
+    /// The reply to `POST /api/run/ask` `{"note": {...}}`: asks the question in the body, a new
+    /// note as `POST /api/notes` takes one, of the settings' agent, and returns every note, the
+    /// ask last (`Runner::ask`). The page fetches the run, as after a send.
+    fn ask(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: AskRun = parse_body(body, Error::InvalidNote)?;
+        let settings = self.current_settings();
+        let agent = settings.default_agent()?;
+        let review = self
+            .runner()?
+            .ask(agent, request.note, settings.team_memory())?;
+        Ok(to_json(&review))
+    }
+
+    /// The reply to `GET /api/run/uncommitted`, with `?file=<path>` for an ask on a file: the
+    /// engineer's changes since the last commit, which a new thread does not see, and whether
+    /// the file is among them, as the send step's preview says for its notes.
+    fn uncommitted(&self, query: &str) -> Result<Vec<u8>> {
+        let files: Vec<String> = query_value(query, "file").into_iter().collect();
+        // Answers no-project as the other run routes do, before reading the working tree.
+        let repo = self.repo()?;
+        Ok(to_json(&uncommitted_among(&repo, &files)))
+    }
+
+    /// The reply to `GET /api/run/preview?notes=N1,N2[&agent=Claude]`.
+    fn preview_run(&self, ids: &str, requested_agent: Option<&str>) -> Result<Vec<u8>> {
+        let ids: Vec<String> = ids.split(',').map(str::to_owned).collect();
+        let settings = self.current_settings();
+        let memory = settings.team_memory();
+        let agent = requested_agent
+            .filter(|name| !name.trim().is_empty())
+            .and_then(|name| settings.chosen_agent(name).ok())
+            .or_else(|| settings.default_agent().ok())
+            .map(|choice| choice.name);
+        // One project's runner and repository: the prompt's files are looked up in the tree
+        // they were read from, even if the project is switched meanwhile.
+        let (repo, runner) = self.repo_and_runner()?;
+        let prompt = runner.preview(&ids, memory, agent.as_deref())?;
+        let uncommitted = uncommitted_among(&repo, &prompt.files);
+        Ok(to_json(&PreviewView {
+            prompt: prompt.text,
+            files: prompt.files,
+            uncommitted,
+        }))
+    }
+
+    /// The reply to `POST /api/run/permission`.
+    fn answer_permission(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let answer: AnswerPermission = parse_body(body, Error::BadRequest)?;
+        self.runner()?
+            .answer(&answer.run, answer.request, &answer.option)?;
+        Ok(b"{}".to_vec())
+    }
+
+    /// The reply to `POST /api/run/review`: starts the reviewers the body picks on the run, or
+    /// the settings' when it picks none, in order, and answers `{}`.
+    fn review_run(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let review: ReviewRun = parse_body(body, Error::BadRequest)?;
+        // Loaded once, so every reviewer is checked against the same revision of the file.
+        let settings = self.current_settings();
+        let reviewers = match &review.reviewers {
+            Some(slots) if slots.is_empty() => {
+                return Err(Error::BadRequest("pick at least one reviewer".to_owned()));
+            }
+            Some(slots) => settings.slot_choices(slots)?,
+            None => settings.reviewer_choices()?,
+        };
+        self.runner()?
+            .review(&review.of, reviewers, settings.team_memory())?;
+        Ok(b"{}".to_vec())
+    }
+
+    /// The reply to `POST /api/run/follow`: sends the engineer's follow-up to the agent that
+    /// ran the run it follows, and answers `{}`. The settings' choice for that agent is used
+    /// only when a fresh agent starts; a kept one goes on with its own (`Runner::follow_up`).
+    fn follow_up(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let follow: FollowRun = parse_body(body, Error::BadRequest)?;
+        let runner = self.runner()?;
+        let settings = self.current_settings();
+        let agent = settings.chosen_agent(&runner.agent_of(&follow.of)?)?;
+        runner.follow_up(&follow.of, agent, &follow.text, settings.team_memory())?;
+        Ok(b"{}".to_vec())
+    }
+
+    /// The reply to `POST /api/thread/apply`: applies the thread in the body to the working
+    /// tree, three-way if the body asks, and answers `{}`.
+    fn apply_thread(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: ApplyThreadBody = parse_body(body, Error::BadRequest)?;
+        let ending = if request.three_way {
+            Ending::ApplyThreeWay
+        } else {
+            Ending::Apply
+        };
+        self.runner()?.end_thread(&request.thread, ending)?;
+        Ok(b"{}".to_vec())
+    }
+
+    /// The reply to the `POST` routes under `/api/thread` whose body is the thread alone
+    /// (`discard`, `pr`, `pr/state`, `pr/push`, `pr/ready`): does `act` on that thread with the
+    /// open project's runner, and answers `{}`. A pull request's work is only started, and goes
+    /// on after the reply: `GET /api/thread` shows it.
+    fn on_thread(&self, body: &[u8], act: fn(&Arc<Runner>, &str) -> Result<()>) -> Result<Vec<u8>> {
+        let request: ThreadBody = parse_body(body, Error::BadRequest)?;
+        act(&self.runner()?, &request.thread)?;
+        Ok(b"{}".to_vec())
+    }
+
+    fn merge_pull_request(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: MergeThreadPrBody = parse_body(body, Error::BadRequest)?;
+        self.runner()?
+            .merge_pull_request(&request.thread, request.method, request.cleanup)?;
+        Ok(b"{}".to_vec())
+    }
+
+    fn fix_pull_request_ci(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: FixThreadCiBody = parse_body(body, Error::BadRequest)?;
+        let settings = self.current_settings();
+        self.runner()?
+            .fix_pull_request_ci(&request.thread, &request.latest_run, &settings)?;
+        Ok(b"{}".to_vec())
+    }
+
+    fn address_pr_comments(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: AddressPrCommentsBody = parse_body(body, Error::BadRequest)?;
+        let settings = self.current_settings();
+        self.runner()?
+            .address_pr_comments(&request.latest_run, &request.comments, &settings)?;
+        Ok(b"{}".to_vec())
+    }
+
+    /// The reply to `POST /api/run/question`.
+    fn answer_question(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let answer: AnswerQuestion = parse_body(body, Error::BadRequest)?;
+        self.runner()?
+            .reply(&answer.run, answer.request, answer.content)?;
+        Ok(b"{}".to_vec())
+    }
+}
+
+/// The `after` of `GET /api/run?after=N`: the number of entries the page has; 0 without it.
+fn after_of(query: &str) -> Result<usize> {
+    query_value(query, "after").map_or(Ok(0), |after| {
+        after.parse().map_err(|_| {
+            Error::BadRequest(format!("after={after:?}: expected a number of entries"))
+        })
+    })
+}
+
+/// The engineer's changes since the last commit, and which of `files` are among them.
+fn uncommitted_among(repo: &Repo, files: &[String]) -> UncommittedView {
+    // One `git status` each time the send step reads the prompt or an ask opens, on the
+    // request thread: as long as `git status` in a terminal ([`Repo::uncommitted`]). One
+    // that fails costs the warning, not the prompt or the question.
+    let (entries, uncommitted_error) = match repo.uncommitted() {
+        Ok(entries) => (Some(entries), None),
+        Err(error) => (None, Some(error_chain(&error))),
+    };
+    // A rename's source too: a noted file renamed away is in the agent's copy as it was.
+    let uncommitted_paths: Vec<&String> = entries
+        .iter()
+        .flatten()
+        .flat_map(|(path, source)| std::iter::once(path).chain(source))
+        .collect();
+    // A path ending in `/` is an untracked folder: every noted file in it is one the
+    // agent's copy lacks.
+    let is_uncommitted = |file: &String| {
+        uncommitted_paths
+            .iter()
+            .any(|path| *path == file || (path.ends_with('/') && file.starts_with(*path)))
+    };
+    let uncommitted_noted = files
+        .iter()
+        .filter(|file| is_uncommitted(file))
+        .cloned()
+        .collect();
+    UncommittedView {
+        uncommitted: entries.as_ref().map(Vec::len),
+        uncommitted_noted,
+        uncommitted_error,
+    }
+}

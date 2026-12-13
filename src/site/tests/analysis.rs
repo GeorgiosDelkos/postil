@@ -402,7 +402,8 @@ fn an_unreadable_analysis_is_reported_and_kept() {
     assert!(file.is_dir());
 }
 
-/// A file of another version is no analysis to the page, and the next save writes over it.
+/// An older analysis version is absent to the page and replaced on save; a newer version is
+/// reported as unreadable and left untouched.
 #[test]
 fn an_analysis_of_another_version_is_absent() {
     let repo = TempRepo::new("analysis-other-version");
@@ -413,15 +414,20 @@ fn an_analysis_of_another_version_is_absent() {
     fs::write(&good, with("", "")).unwrap();
     let analysis = crate::analysis::load(&good).unwrap().unwrap();
     let _lock = crate::analysis::lock(&file).unwrap();
-    for other in [
-        r#"{"version": 7, "later": "abc1234", "diagrams": []}"#,
-        r#"{"version": 5, "lastDiagram": 0, "diagrams": []}"#,
-    ] {
-        fs::write(&file, other).unwrap();
-        let (status, reply) = get(&site, ANALYSIS);
-        assert_eq!(status, StatusCode::OK, "{reply}");
-        assert_eq!(reply, "null", "{other}");
-    }
+
+    let newer = r#"{"version": 7, "later": "abc1234", "diagrams": []}"#;
+    fs::write(&file, newer).unwrap();
+    let (status, reply) = get(&site, ANALYSIS);
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{reply}");
+    assert!(reply.contains("version 7"), "{reply}");
+    assert!(crate::analysis::save(&file, &analysis).is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), newer);
+
+    let older = r#"{"version": 5, "lastDiagram": 0, "diagrams": []}"#;
+    fs::write(&file, older).unwrap();
+    let (status, reply) = get(&site, ANALYSIS);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply, "null", "{older}");
 
     crate::analysis::save(&file, &analysis).unwrap();
     assert!(crate::analysis::load(&file).unwrap().is_some());

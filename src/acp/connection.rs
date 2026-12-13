@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -62,6 +62,10 @@ pub(crate) struct Launch<'a> {
     /// How long each start-up request (`initialize`, `session/new`, and
     /// `session/set_config_option` when a model is set) may take.
     pub(crate) timeout: Duration,
+    /// True when `cwd` holds an untrusted checkout (e.g., a GitHub PR head): sets
+    /// `CLAUDE_CODE_SAFE_MODE=1` so the agent CLI skips project hooks, `.mcp.json` servers, and
+    /// auto-loaded repo instructions inside that checkout.
+    pub(crate) untrusted_checkout: bool,
 }
 
 /// What the agent reports, in the order it reported it. Delivered on the agent's reader
@@ -489,6 +493,15 @@ impl Agent {
         Ok(open.into_keys().collect())
     }
 
+    /// Returns a lightweight cloneable handle that can answer permission requests without
+    /// borrowing `Agent` (or holding `Runner::slots`).
+    pub(crate) fn permission_responder(&self) -> PermissionResponder {
+        PermissionResponder {
+            outbox: self.process.outbox.clone(),
+            shared: Arc::clone(&self.process.shared),
+        }
+    }
+
     /// Answers the permission request numbered `number` with the option `option_id`, one the
     /// agent offered.
     ///
@@ -498,31 +511,12 @@ impl Agent {
     /// cancelled); [`Error::BadRequest`] when the agent did not offer `option_id`, and the
     /// request stays open; [`Error::AgentExited`] when the process is gone.
     pub(crate) fn answer_permission(&self, number: usize, option_id: &str) -> Result<()> {
-        let id = {
-            let mut state = self.process.state();
-            let Some(Open {
-                kind: Kind::Permission { offered },
-                ..
-            }) = state.requests.get(&number)
-            else {
-                return Err(Error::NoSuchRequest);
-            };
-            if !offered.iter().any(|offered| offered == option_id) {
-                return Err(Error::BadRequest(format!(
-                    "the agent did not offer the answer {option_id:?}"
-                )));
-            }
-            state
-                .requests
-                .remove(&number)
-                .expect("checked to be open above")
-                .id
-        };
-        let result = PermissionResult {
-            outcome: PermissionOutcome::Selected { option_id },
-        };
-        self.process
-            .send_reply(response(&id, Outcome::Result(result)))
+        answer_permission_shared(
+            &self.process.shared,
+            &self.process.outbox,
+            number,
+            option_id,
+        )
     }
 
     /// Answers the question numbered `number` with `reply`: the form's values, or a skip.
@@ -581,6 +575,77 @@ fn cancelled(open: &Open) -> String {
         }
         Kind::Question => response(&open.id, Outcome::Result(ElicitationReply::Cancel)),
     }
+}
+
+/// Lightweight handle for answering an agent's permission request outside `Runner::slots`.
+#[derive(Clone)]
+pub(crate) struct PermissionResponder {
+    outbox: Sender<Outgoing>,
+    shared: Arc<Shared>,
+}
+
+impl std::fmt::Debug for PermissionResponder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PermissionResponder")
+            .field("shared", &self.shared)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PermissionResponder {
+    /// Answers the permission request numbered `number` with `option_id`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Agent::answer_permission`].
+    pub(crate) fn answer_permission(&self, number: usize, option_id: &str) -> Result<()> {
+        answer_permission_shared(&self.shared, &self.outbox, number, option_id)
+    }
+}
+
+fn answer_permission_shared(
+    shared: &Arc<Shared>,
+    outbox: &Sender<Outgoing>,
+    number: usize,
+    option_id: &str,
+) -> Result<()> {
+    let id = {
+        let mut state = lock(&shared.state);
+        let Some(Open {
+            kind: Kind::Permission { offered },
+            ..
+        }) = state.requests.get(&number)
+        else {
+            return Err(Error::NoSuchRequest);
+        };
+        if !offered.iter().any(|offered| offered == option_id) {
+            return Err(Error::BadRequest(format!(
+                "the agent did not offer the answer {option_id:?}"
+            )));
+        }
+        state
+            .requests
+            .remove(&number)
+            .expect("checked to be open above")
+            .id
+    };
+    let result = PermissionResult {
+        outcome: PermissionOutcome::Selected { option_id },
+    };
+    let line = response(&id, Outcome::Result(result));
+    if lock(&shared.state).gone {
+        return Err(Error::AgentExited {
+            stderr: tail_text(&lock(&shared.stderr)),
+        });
+    }
+    outbox
+        .send(Outgoing {
+            line,
+            kind: Line::Reply,
+        })
+        .map_err(|_| Error::AgentExited {
+            stderr: tail_text(&lock(&shared.stderr)),
+        })
 }
 
 /// The agent's process and what the threads around it share.
@@ -740,8 +805,9 @@ impl Process {
                 program: program.to_owned(),
             }
         })?;
-        let mut child = Command::new(path)
-            .args(words)
+        let mut command =
+            crate::sandbox::agent_command(&path, words, launch.cwd, launch.untrusted_checkout);
+        command
             .current_dir(launch.cwd)
             // The agent starts programs of its own by name (`npx` runs `node`), so it gets the
             // path its program was found on.
@@ -758,12 +824,16 @@ impl Process {
             .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|source| Error::StartAgent {
-                command: launch.command.to_owned(),
-                source,
-            })?;
+            .stderr(Stdio::piped());
+        if launch.untrusted_checkout {
+            // Untrusted PR checkouts can contain `.claude/settings.json` hooks or `.mcp.json`
+            // servers that execute outside ACP permission prompts on `session/new`.
+            command.env("CLAUDE_CODE_SAFE_MODE", "1");
+        }
+        let mut child = command.spawn().map_err(|source| Error::StartAgent {
+            command: launch.command.to_owned(),
+            source,
+        })?;
 
         let shared = Arc::new(Shared::default());
         let stdin = child.stdin.take().expect("stdin was piped");
@@ -1609,907 +1679,4 @@ fn excerpt(line: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-    use std::sync::mpsc::Receiver;
-
-    use super::*;
-    use crate::acp::wire::{
-        Location, PermissionKind, PlanEntry, PlanEntryStatus, ToolCall, ToolCallContent,
-        ToolCallStatus, ToolKind,
-    };
-    use crate::testing::{TempDir, make_fifo, read_fifo};
-
-    /// Long enough for Node to start on a loaded machine; a test that waits this long has
-    /// failed (it bounds a hang, it times nothing).
-    const WAIT: Duration = Duration::from_secs(20);
-
-    fn fake_agent() -> PathBuf {
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-agent.mjs");
-        assert!(
-            !script.to_string_lossy().contains(char::is_whitespace),
-            "agent commands are split on whitespace, so the checkout path cannot hold any"
-        );
-        script
-    }
-
-    fn command(scenario: &str) -> String {
-        format!("node {} {scenario}", fake_agent().display())
-    }
-
-    /// Starts the fake agent in `scenario`, with its events on the returned channel.
-    fn start(scenario: &str) -> Result<(Agent, Receiver<Event>)> {
-        start_command(&command(scenario), WAIT)
-    }
-
-    fn start_command(command: &str, timeout: Duration) -> Result<(Agent, Receiver<Event>)> {
-        let (sender, events) = mpsc::channel();
-        let search_path = std::env::var_os("PATH").expect("PATH is set");
-        let launch = Launch {
-            command,
-            cwd: Path::new(env!("CARGO_MANIFEST_DIR")),
-            search_path: &search_path,
-            mcp_servers: &[],
-            timeout,
-        };
-        let agent = Agent::spawn(&launch, move |event| drop(sender.send(event)))?
-            .open_session(None)?
-            .agent;
-        Ok((agent, events))
-    }
-
-    fn next(events: &Receiver<Event>) -> Event {
-        events
-            .recv_timeout(WAIT)
-            .expect("the agent sends another event")
-    }
-
-    /// The text of the next event, which must be a message chunk.
-    fn said(events: &Receiver<Event>) -> String {
-        match next(events) {
-            Event::Update(SessionUpdate::AgentMessageChunk {
-                content: ContentBlock::Text { text },
-                ..
-            }) => text,
-            other => panic!("expected a message, got {other:?}"),
-        }
-    }
-
-    /// A path in the checkout, the fake agent's working directory, as agents report paths.
-    fn in_checkout(path: &str) -> String {
-        format!("{}/{path}", env!("CARGO_MANIFEST_DIR"))
-    }
-
-    fn text(text: &str) -> ContentBlock {
-        ContentBlock::Text {
-            text: text.to_owned(),
-        }
-    }
-
-    fn assert_turn_usage(events: &Receiver<Event>) {
-        assert!(matches!(
-            next(events),
-            Event::Update(SessionUpdate::UsageUpdate {
-                used: Some(10),
-                size: Some(100),
-                cost: Some(_),
-            })
-        ));
-    }
-
-    fn assert_turn_ended_with_usage(events: &Receiver<Event>) {
-        let Event::TurnEnded(TurnEnd::Stopped {
-            reason: StopReason::EndTurn,
-            usage: Some(usage),
-            cost: None,
-        }) = next(events)
-        else {
-            panic!("expected end_turn with usage");
-        };
-        assert_eq!(
-            (usage.input_tokens, usage.output_tokens, usage.total_tokens),
-            (Some(120), Some(30), Some(160))
-        );
-    }
-
-    #[test]
-    fn a_turn_delivers_every_update_in_order_and_ends_with_the_stop_reason() {
-        let (agent, events) = start("turn").unwrap();
-        assert_eq!(agent.model(), Some("m"));
-        let link = ContentBlock::ResourceLink {
-            uri: "file:///repo/src/a.rs".to_owned(),
-            name: "src/a.rs".to_owned(),
-        };
-        agent.prompt(&[text("fix N1"), link]).unwrap();
-
-        assert_eq!(said(&events), "got fix N1 | file:///repo/src/a.rs");
-        assert_eq!(said(&events), "prompt 1");
-        assert_turn_usage(&events);
-        assert_eq!(said(&events), "fs answered -32601");
-        assert_eq!(
-            next(&events),
-            Event::Update(SessionUpdate::AgentThoughtChunk {
-                content: text("hmm")
-            })
-        );
-        assert_eq!(
-            next(&events),
-            Event::Update(SessionUpdate::ToolCall(ToolCall {
-                tool_call_id: "t1".to_owned(),
-                title: "Edit src/a.rs".to_owned(),
-                kind: ToolKind::Edit,
-                status: ToolCallStatus::Pending,
-                content: Vec::new(),
-                locations: vec![Location {
-                    path: in_checkout("src/a.rs"),
-                    line: Some(3)
-                }],
-                raw_input: None,
-                raw_output: None,
-            }))
-        );
-        // A kind newer than the pinned schema reads as Other instead of losing the call.
-        let Event::Update(SessionUpdate::ToolCall(call)) = next(&events) else {
-            panic!("expected the second tool call");
-        };
-        assert_eq!(
-            (call.tool_call_id.as_str(), call.kind),
-            ("t2", ToolKind::Other)
-        );
-
-        let Event::Permission(request) = next(&events) else {
-            panic!("expected a permission request");
-        };
-        assert_eq!(request.tool_call.tool_call_id, "t1");
-        let kinds: Vec<_> = request.options.iter().map(|option| option.kind).collect();
-        assert_eq!(
-            kinds,
-            [
-                PermissionKind::AllowOnce,
-                PermissionKind::AllowAlways,
-                PermissionKind::RejectOnce
-            ]
-        );
-        agent.answer_permission(request.number, "always").unwrap();
-        assert_eq!(said(&events), "chose always");
-        assert!(
-            matches!(
-                agent.answer_permission(request.number, "once"),
-                Err(Error::NoSuchRequest)
-            ),
-            "a request is answered once"
-        );
-
-        let Event::Update(SessionUpdate::ToolCallUpdate(done)) = next(&events) else {
-            panic!("expected the tool call's update");
-        };
-        assert_eq!(done.status, Some(ToolCallStatus::Completed));
-        assert_eq!(
-            done.content,
-            Some(vec![ToolCallContent::Diff {
-                path: in_checkout("src/a.rs"),
-                old_text: Some("a".to_owned()),
-                new_text: "b".to_owned(),
-            }])
-        );
-        assert_eq!(done.title, None, "fields the update leaves out stay unset");
-        assert_eq!(
-            next(&events),
-            Event::Update(SessionUpdate::Plan {
-                entries: vec![PlanEntry {
-                    content: "Fix N1".to_owned(),
-                    status: PlanEntryStatus::Completed,
-                }]
-            })
-        );
-        assert_turn_ended_with_usage(&events);
-
-        // The session stays open for the next prompt.
-        agent.prompt(&[text("again")]).unwrap();
-        assert_eq!(said(&events), "got again");
-        assert_eq!(
-            said(&events),
-            "prompt 2",
-            "the same process, so the same session"
-        );
-    }
-
-    #[test]
-    fn a_cancel_after_the_turn_ended_leaves_the_next_turn_s_requests_alone() {
-        let (agent, events) = start("turn").unwrap();
-        agent.prompt(&[text("x")]).unwrap();
-        loop {
-            match next(&events) {
-                Event::Permission(request) => {
-                    agent.answer_permission(request.number, "once").unwrap();
-                }
-                Event::TurnEnded(_) => break,
-                _ => {}
-            }
-        }
-        assert_eq!(agent.cancel().unwrap(), Vec::<usize>::new());
-
-        agent.prompt(&[text("y")]).unwrap();
-        let request = loop {
-            if let Event::Permission(request) = next(&events) {
-                break request;
-            }
-        };
-        assert_eq!(request.number, 1, "numbers count on across turns");
-        agent.answer_permission(request.number, "once").unwrap();
-    }
-
-    #[test]
-    fn an_answer_the_agent_did_not_offer_is_refused_and_the_request_stays_open() {
-        let (agent, events) = start("turn").unwrap();
-        agent.prompt(&[text("x")]).unwrap();
-        let request = loop {
-            if let Event::Permission(request) = next(&events) {
-                break request;
-            }
-        };
-        assert!(matches!(
-            agent.answer_permission(request.number, "yes please"),
-            Err(Error::BadRequest(_))
-        ));
-        agent.answer_permission(request.number, "no").unwrap();
-        assert_eq!(said(&events), "chose no");
-    }
-
-    #[test]
-    fn cancel_answers_open_requests_cancelled_and_the_turn_ends_cancelled() {
-        let (agent, events) = start("cancel").unwrap();
-        agent.prompt(&[text("x")]).unwrap();
-        assert_eq!(said(&events), "got x");
-        said(&events);
-        let Event::Question(question) = next(&events) else {
-            panic!("expected a question");
-        };
-
-        assert!(
-            matches!(agent.prompt(&[text("y")]), Err(Error::TurnRunning)),
-            "one turn at a time"
-        );
-        assert_eq!(agent.cancel().unwrap(), [question.number]);
-        assert_eq!(said(&events), "question cancel");
-        // Asked while the cancel is under way: answered at once, and never an event.
-        assert_eq!(said(&events), "late permission cancelled");
-        assert_eq!(said(&events), "late question cancel");
-        assert_eq!(
-            next(&events),
-            Event::TurnEnded(TurnEnd::Stopped {
-                reason: StopReason::Cancelled,
-                usage: None,
-                cost: None,
-            })
-        );
-        assert!(matches!(
-            agent.answer_question(question.number, &ElicitationReply::Decline),
-            Err(Error::NoSuchRequest)
-        ));
-    }
-
-    #[test]
-    fn unreadable_messages_are_reported_and_the_turn_goes_on() {
-        let (agent, events) = start("garbage").unwrap();
-        agent.prompt(&[text("x")]).unwrap();
-        assert_eq!(said(&events), "got x");
-        said(&events);
-        for expected in [
-            "a line that is not JSON-RPC",
-            "a message with neither an id nor a method",
-            "an unreadable session update",
-            "an unreadable permission request",
-        ] {
-            match next(&events) {
-                Event::Unreadable(problem) => assert!(problem.starts_with(expected), "{problem}"),
-                other => panic!("expected {expected:?}, got {other:?}"),
-            }
-        }
-        assert_eq!(said(&events), "bad permission answered -32602");
-        assert_eq!(
-            next(&events),
-            Event::TurnEnded(TurnEnd::Stopped {
-                reason: StopReason::EndTurn,
-                usage: None,
-                cost: None,
-            })
-        );
-    }
-
-    #[test]
-    fn odd_text_and_ids_on_the_wire_are_read_as_far_as_they_can_be_and_said() {
-        let (agent, events) = start("wire-oddities").unwrap();
-        agent.prompt(&[text("x")]).unwrap();
-        said(&events);
-        said(&events);
-        // Cut in the middle of an emoji: the half is replaced, and the message kept.
-        assert_eq!(said(&events), "cut \u{FFFD}");
-        // Not UTF-8: replaced too, and the run says so.
-        match next(&events) {
-            Event::Unreadable(problem) => {
-                assert!(problem.starts_with("bytes that are not UTF-8"), "{problem}");
-            }
-            other => panic!("expected the bytes said, got {other:?}"),
-        }
-        assert_eq!(said(&events), "caf\u{FFFD}");
-        // More of them in the same turn are not said again.
-        assert_eq!(said(&events), "th\u{FFFD}");
-        // A reply to a request already answered is dropped; one to an id never used, or
-        // the next one not used yet, is said.
-        for expected in ["999", "the next id"] {
-            match next(&events) {
-                Event::Unreadable(problem) => assert!(
-                    problem.starts_with("a reply to no request of Postil's (id ")
-                        && (expected != "999" || problem.ends_with("(id 999)")),
-                    "{expected}: {problem}"
-                ),
-                other => panic!("expected the reply said, got {other:?}"),
-            }
-        }
-        // The prompt's id echoed as a string still ends its turn.
-        assert_eq!(
-            next(&events),
-            Event::TurnEnded(TurnEnd::Stopped {
-                reason: StopReason::EndTurn,
-                usage: None,
-                cost: None,
-            })
-        );
-    }
-
-    #[test]
-    fn a_reply_id_is_the_app_s_request_number_however_it_is_written() {
-        for (id, number) in [
-            (serde_json::json!(3), Some(3)),
-            (serde_json::json!(3.0), Some(3)),
-            (serde_json::json!("3"), Some(3)),
-            (serde_json::json!(3.5), None),
-            (serde_json::json!(-1), None),
-            (serde_json::json!(-1.0), None),
-            (serde_json::json!(""), None),
-            (serde_json::json!("3a"), None),
-            (serde_json::json!("+3"), None),
-            (
-                serde_json::json!(9_007_199_254_740_991.0),
-                Some(9_007_199_254_740_991),
-            ),
-            (serde_json::json!(9_007_199_254_740_992.0), None),
-            (serde_json::json!(null), None),
-            (serde_json::json!([3]), None),
-        ] {
-            assert_eq!(request_number(&id), number, "{id}");
-        }
-    }
-
-    #[test]
-    fn lone_surrogate_escapes_are_mended_and_everything_else_is_left_alone() {
-        for (line, mended) in [
-            (r#""a\ud83d""#, r#""a\uFFFD""#),
-            (r#""\udc00b""#, r#""\uFFFDb""#),
-            (r#""\ud83d\ude00""#, r#""\ud83d\ude00""#),
-            (r#""\ud83d\u0041""#, r#""\uFFFD\u0041""#),
-            // Past a pair, or a lone half, further in: each is read where it is.
-            (r#""ab\ud83d\ude00\ud83d""#, r#""ab\ud83d\ude00\uFFFD""#),
-            (r#""ab\ud83dc\udc00""#, r#""ab\uFFFDc\uFFFD""#),
-            // A low half's digits after a `u` that is text, not an escape: no pair.
-            (r#""\ud83dxudc00""#, r#""\uFFFDxudc00""#),
-            (r#""\\ud83d""#, r#""\\ud83d""#),
-            (r#""\\\ud83d""#, r#""\\\uFFFD""#),
-            (r#""é\ud83dé""#, r#""é\uFFFDé""#),
-            (r#""\u00e9\ud8""#, r#""\u00e9\ud8""#),
-            ("plain", "plain"),
-        ] {
-            assert_eq!(mend_lone_surrogates(line), mended, "{line}");
-        }
-        let parsed: String =
-            serde_json::from_str(&mend_lone_surrogates(r#""cut \ud83d""#)).unwrap();
-        assert_eq!(parsed, "cut \u{FFFD}");
-    }
-
-    #[test]
-    fn an_error_answering_a_cancelled_prompt_ends_the_turn_cancelled() {
-        let (agent, events) = start("cancel-error").unwrap();
-        agent.prompt(&[text("x")]).unwrap();
-        said(&events);
-        said(&events);
-        assert_eq!(agent.cancel().unwrap(), Vec::<usize>::new());
-        assert_eq!(
-            next(&events),
-            Event::TurnEnded(TurnEnd::Stopped {
-                reason: StopReason::Cancelled,
-                usage: None,
-                cost: None,
-            })
-        );
-    }
-
-    #[test]
-    fn a_request_between_turns_is_answered_cancelled_and_never_shown() {
-        let (agent, events) = start("between-turns").unwrap();
-        agent.prompt(&[text("x")]).unwrap();
-        said(&events);
-        said(&events);
-        assert!(matches!(next(&events), Event::TurnEnded(_)));
-        // The request and an update came before this, and no event of either.
-        match next(&events) {
-            Event::Unreadable(problem) => assert!(problem.contains("not json"), "{problem}"),
-            other => panic!("expected the marker line, got {other:?}"),
-        }
-        agent.prompt(&[text("y")]).unwrap();
-        said(&events);
-        said(&events);
-        assert_eq!(said(&events), "between turns: cancelled");
-        assert!(matches!(next(&events), Event::TurnEnded(_)));
-    }
-
-    #[test]
-    fn a_second_request_with_an_open_id_is_refused_and_the_first_stays_open() {
-        let (agent, events) = start("same-id").unwrap();
-        agent.prompt(&[text("x")]).unwrap();
-        assert_eq!(said(&events), "got x");
-        assert_eq!(said(&events), "prompt 1");
-        let first = match next(&events) {
-            Event::Permission(first) => first,
-            other => panic!("expected the first request, got {other:?}"),
-        };
-        match next(&events) {
-            Event::Unreadable(problem) => {
-                assert!(
-                    problem.contains("second request with the open id 500"),
-                    "{problem}"
-                );
-            }
-            other => panic!("expected the refusal, got {other:?}"),
-        }
-        assert_eq!(said(&events), "the second: -32600");
-        assert!(matches!(next(&events), Event::TurnEnded(_)));
-        drop(first);
-    }
-
-    #[test]
-    fn a_refused_prompt_ends_the_turn_with_the_agent_s_message() {
-        let (agent, events) = start("refuse-prompt").unwrap();
-        agent.prompt(&[text("x")]).unwrap();
-        said(&events);
-        said(&events);
-        assert_eq!(
-            next(&events),
-            Event::TurnEnded(TurnEnd::Failed(
-                "the agent refused session/prompt: model overloaded (-32603)".to_owned()
-            ))
-        );
-    }
-
-    #[test]
-    fn a_repository_path_that_is_not_utf8_is_refused_before_an_agent_starts() {
-        use std::os::unix::ffi::OsStrExt as _;
-        let search_path = std::env::var_os("PATH").expect("PATH is set");
-        let launch = Launch {
-            // Not there: an agent started would fail as not found.
-            command: "postil-no-such-agent",
-            cwd: Path::new(OsStr::from_bytes(b"/tmp/caf\xe9")),
-            search_path: &search_path,
-            mcp_servers: &[],
-            timeout: WAIT,
-        };
-        let error = Agent::spawn(&launch, drop).unwrap_err().to_string();
-        assert!(error.contains("is not UTF-8"), "{error}");
-    }
-
-    #[test]
-    fn a_request_or_a_reply_too_long_to_read_is_answered_all_the_same() {
-        let (agent, events) = start("long-request").unwrap();
-        agent.prompt(&[text("x")]).unwrap();
-        said(&events);
-        said(&events);
-        assert!(matches!(next(&events), Event::Unreadable(problem)
-            if problem.starts_with("a line longer than 1048576 bytes, skipped")));
-        assert_eq!(said(&events), format!("answered {}", wire::INVALID_REQUEST));
-        assert!(matches!(
-            next(&events),
-            Event::TurnEnded(TurnEnd::Stopped { .. })
-        ));
-
-        let (agent, events) = start("long-reply").unwrap();
-        agent.prompt(&[text("x")]).unwrap();
-        said(&events);
-        said(&events);
-        assert!(matches!(next(&events), Event::Unreadable(_)));
-        assert!(
-            matches!(next(&events), Event::TurnEnded(TurnEnd::Failed(why))
-                if why.contains("a line longer than 1048576 bytes, skipped")),
-        );
-    }
-
-    #[test]
-    fn an_error_with_a_null_id_ends_the_turn_it_can_only_answer() {
-        let (agent, events) = start("null-id-error").unwrap();
-        agent.prompt(&[text("x")]).unwrap();
-        said(&events);
-        said(&events);
-        assert_eq!(
-            next(&events),
-            Event::TurnEnded(TurnEnd::Failed(
-                "the agent refused session/prompt: Parse error (-32700)".to_owned()
-            ))
-        );
-        // The session goes on: the next prompt is answered as usual.
-        assert!(!matches!(
-            agent.prompt(&[text("y")]),
-            Err(Error::TurnRunning)
-        ));
-    }
-
-    #[test]
-    fn an_error_with_a_null_id_after_an_answer_leaves_the_turn_running() {
-        let (agent, events) = start("null-id-after-answer").unwrap();
-        agent.prompt(&[text("x")]).unwrap();
-        said(&events);
-        said(&events);
-        let Event::Permission(request) = next(&events) else {
-            panic!("expected a permission request");
-        };
-        agent.answer_permission(request.number, "once").unwrap();
-        // The error may answer the app's answer, not the prompt: reported, and the turn goes on.
-        let Event::Unreadable(what) = next(&events) else {
-            panic!("expected the error reported as unreadable");
-        };
-        assert!(what.starts_with("an error answering no request"), "{what}");
-        assert_eq!(said(&events), "still working");
-        assert!(matches!(
-            next(&events),
-            Event::TurnEnded(TurnEnd::Stopped { .. })
-        ));
-    }
-
-    #[test]
-    fn an_error_with_a_null_id_after_a_turn_end_cancel_leaves_the_next_turn_running() {
-        let (agent, events) = start("null-id-after-turn-end").unwrap();
-        agent.prompt(&[text("x")]).unwrap();
-        said(&events);
-        said(&events);
-        assert!(matches!(next(&events), Event::Permission(_)));
-        assert!(matches!(
-            next(&events),
-            Event::TurnEnded(TurnEnd::Stopped { .. })
-        ));
-        // The turn's end answered the open request `cancelled`, a line that gets no answer:
-        // the next prompt does not stand alone, so the error may be that line's.
-        agent.prompt(&[text("y")]).unwrap();
-        said(&events);
-        said(&events);
-        let Event::Unreadable(what) = next(&events) else {
-            panic!("expected the error reported as unreadable");
-        };
-        assert!(what.starts_with("an error answering no request"), "{what}");
-        assert_eq!(said(&events), "still working");
-        assert!(matches!(
-            next(&events),
-            Event::TurnEnded(TurnEnd::Stopped { .. })
-        ));
-    }
-
-    #[test]
-    fn an_error_with_a_null_id_after_a_reply_between_turns_leaves_the_next_turn_running() {
-        let (agent, events) = start("null-id-after-reply-between-turns").unwrap();
-        agent.prompt(&[text("x")]).unwrap();
-        said(&events);
-        said(&events);
-        assert!(matches!(next(&events), Event::TurnEnded(_)));
-        let Event::Unreadable(marker) = next(&events) else {
-            panic!("expected the marker line");
-        };
-        assert!(marker.contains("not json"), "{marker}");
-        // The app answered the request between turns: the next prompt does not stand alone.
-        agent.prompt(&[text("y")]).unwrap();
-        said(&events);
-        said(&events);
-        let what = match next(&events) {
-            Event::Unreadable(what) => what,
-            other => panic!("expected the error reported as unreadable, got {other:?}"),
-        };
-        assert!(what.starts_with("an error answering no request"), "{what}");
-        assert_eq!(said(&events), "still working");
-        assert!(matches!(
-            next(&events),
-            Event::TurnEnded(TurnEnd::Stopped { .. })
-        ));
-    }
-
-    /// The writer's count of what the agent has read, line by line: a line that gets no answer
-    /// spoils the next prompt's standing alone unless the agent read it before a turn ended.
-    #[test]
-    fn a_prompt_stands_alone_only_once_every_unanswered_line_was_read() {
-        let mut state = State::default();
-        state.wrote(Line::Prompt);
-        assert_eq!(state.last_written, Written::Prompt, "the first prompt");
-        state.wrote(Line::Request);
-        assert_eq!(state.last_written, Written::Other);
-        // A permission answered mid-turn: read before the turn's end, which waited on it.
-        state.wrote(Line::Reply);
-        state.turn_ended();
-        state.wrote(Line::Prompt);
-        assert_eq!(state.last_written, Written::Prompt, "the answer was read");
-        // A cancel written as the turn ended, past its prompt: the agent may not have read it.
-        state.wrote(Line::Unanswered);
-        state.turn_ended();
-        state.wrote(Line::Prompt);
-        assert_eq!(
-            state.last_written,
-            Written::Other,
-            "the cancel crossed the end"
-        );
-        // Once that prompt's turn ends, the cancel before it was read.
-        state.turn_ended();
-        state.wrote(Line::Prompt);
-        assert_eq!(state.last_written, Written::Prompt);
-    }
-
-    #[test]
-    fn an_error_reply_of_another_shape_still_ends_the_turn() {
-        let (agent, events) = start("odd-error").unwrap();
-        agent.prompt(&[text("x")]).unwrap();
-        said(&events);
-        said(&events);
-        assert_eq!(
-            next(&events),
-            Event::TurnEnded(TurnEnd::Failed(
-                "the agent refused session/prompt: no code here (0)".to_owned()
-            ))
-        );
-    }
-
-    #[test]
-    fn an_agent_that_exits_mid_turn_reports_its_last_words_and_calls_fail() {
-        let (agent, events) = start("exit-mid-turn").unwrap();
-        agent.prompt(&[text("x")]).unwrap();
-        said(&events);
-        said(&events);
-        assert_eq!(
-            next(&events),
-            Event::Exited {
-                stderr: "panicked at the model".to_owned()
-            }
-        );
-        // Twice: a prompt to a gone agent must not leave a turn behind that makes the next
-        // one fail as "a turn is running".
-        for attempt in ["y", "z"] {
-            match agent.prompt(&[text(attempt)]) {
-                Err(Error::AgentExited { stderr }) => assert_eq!(stderr, "panicked at the model"),
-                other => panic!("{attempt}: expected AgentExited, got {other:?}"),
-            }
-        }
-    }
-
-    #[test]
-    fn start_up_failures_name_the_step_and_the_fix() {
-        let silent = start_command(&command("silent"), Duration::from_millis(300));
-        assert!(
-            matches!(
-                silent,
-                Err(Error::AgentSilent {
-                    step: "initialize",
-                    ..
-                })
-            ),
-            "{silent:?}"
-        );
-
-        let unreadable = start("no-session-id").unwrap_err().to_string();
-        assert!(
-            unreadable.contains("unreadable reply to session/new"),
-            "{unreadable}"
-        );
-
-        let version = start("version-2").unwrap_err().to_string();
-        assert!(version.contains("speaks ACP version 2"), "{version}");
-    }
-
-    #[test]
-    fn dropping_the_agent_ends_its_process_group_and_its_events() {
-        let pid_file = std::env::temp_dir().join(format!("postil-acp-{}", std::process::id()));
-        let command = format!("{} {}", command("spawns-child"), pid_file.display());
-        let (agent, events) = start_command(&command, WAIT).unwrap();
-        let pid = std::fs::read_to_string(&pid_file).unwrap();
-        drop(std::fs::remove_file(&pid_file));
-        let alive = || {
-            Command::new("/bin/kill")
-                .args(["-0", &pid])
-                .stderr(Stdio::null())
-                .status()
-                .unwrap()
-                .success()
-        };
-        assert!(alive(), "the grandchild runs while the agent does");
-
-        drop(agent);
-        assert!(!alive(), "the grandchild went with the agent");
-        // The reader ends without reporting an exit the app caused itself.
-        assert!(matches!(
-            events.recv_timeout(WAIT),
-            Err(RecvTimeoutError::Disconnected)
-        ));
-    }
-
-    #[test]
-    fn only_the_end_of_standard_error_is_kept() {
-        let tail = Mutex::new(Vec::new());
-        let long = "x".repeat(STDERR_TAIL) + "the end";
-        keep_tail(long.as_bytes(), &tail);
-        let kept = tail.into_inner().unwrap();
-        assert_eq!(kept.len(), STDERR_TAIL);
-        assert!(kept.ends_with(b"the end"));
-    }
-
-    #[test]
-    fn standard_error_is_read_on_after_an_interrupted_read_but_not_after_a_failed_one() {
-        // A signal on a real pipe cannot be timed into a read, so the read is made to fail.
-        let interrupted = std::io::Error::from(ErrorKind::Interrupted);
-        let stderr = Read::chain(
-            Read::chain(&b"before "[..], FailsOnce(Some(interrupted))),
-            &b"after"[..],
-        );
-        let tail = Mutex::new(Vec::new());
-        keep_tail(stderr, &tail);
-        assert_eq!(tail.into_inner().unwrap(), b"before after");
-
-        // Any other error ends the reading: retrying it could spin forever on a broken pipe.
-        let broken = std::io::Error::from(ErrorKind::BrokenPipe);
-        let stderr = Read::chain(
-            Read::chain(&b"before "[..], FailsOnce(Some(broken))),
-            &b"after"[..],
-        );
-        let tail = Mutex::new(Vec::new());
-        keep_tail(stderr, &tail);
-        assert_eq!(tail.into_inner().unwrap(), b"before ");
-    }
-
-    /// A reader whose first read fails with its error, and whose later reads end the input.
-    struct FailsOnce(Option<std::io::Error>);
-
-    impl Read for FailsOnce {
-        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-            self.0.take().map_or(Ok(0), Err)
-        }
-    }
-
-    #[test]
-    fn long_lines_are_cut_on_a_character_boundary_in_messages() {
-        let line = "é".repeat(300);
-        let cut = excerpt(&line);
-        assert_eq!(cut, format!("{}...", "é".repeat(200)));
-        assert_eq!(excerpt("  short \n"), "short");
-    }
-
-    #[test]
-    fn a_starting_agent_can_be_stopped_from_another_thread() {
-        let dir = TempDir::new("acp-silent");
-        let pid_file = dir.path().join("silent.pid");
-        make_fifo(&pid_file);
-        let search_path = std::env::var_os("PATH").expect("PATH is set");
-        let command = format!("{} {}", command("silent"), pid_file.display());
-        let launch = Launch {
-            command: &command,
-            cwd: Path::new(env!("CARGO_MANIFEST_DIR")),
-            search_path: &search_path,
-            mcp_servers: &[],
-            // Far longer than the test: only the stop can end the wait.
-            timeout: Duration::from_secs(600),
-        };
-        let starting = Agent::spawn(&launch, |_| {}).unwrap();
-        let stopper = starting.stopper();
-        let opening = thread::spawn(move || starting.open_session(None));
-
-        // The agent writes its pid once it runs; then it never answers.
-        let pid = read_fifo(&pid_file, WAIT);
-        stopper.stop();
-        assert!(matches!(
-            opening.join().unwrap(),
-            Err(Error::AgentExited { .. })
-        ));
-        let alive = Command::new("/bin/kill")
-            .args(["-0", &pid])
-            .stderr(Stdio::null())
-            .status()
-            .unwrap()
-            .success();
-        assert!(!alive, "the stopped agent is gone");
-        stopper.stop();
-    }
-
-    /// JSON-RPC matches a reply to its request by id, so the ids of one connection must all
-    /// differ, whatever order the app's requests come in.
-    #[test]
-    fn every_request_of_a_connection_gets_an_id_of_its_own() {
-        let mut state = State::default();
-        let (caller, _replies) = mpsc::sync_channel(1);
-        let call = state.register(caller).unwrap();
-        let turn = state.new_id().unwrap();
-        let next = state.new_id().unwrap();
-        assert!(
-            call != turn && turn != next && call != next,
-            "{call} {turn} {next}"
-        );
-    }
-
-    #[test]
-    fn an_agent_that_exited_is_not_alive() {
-        let (agent, events) = start("exit-after-turn").unwrap();
-        assert!(agent.is_alive());
-        agent.prompt(&[text("x")]).unwrap();
-        loop {
-            if let Event::Exited { .. } = next(&events) {
-                break;
-            }
-        }
-        assert!(!agent.is_alive());
-    }
-
-    #[test]
-    fn an_agent_that_closes_its_input_and_runs_on_is_ended_with_its_turn() {
-        let (agent, events) = start("close-stdin").unwrap();
-        // Queued at once; the writer's write then fails.
-        agent.prompt(&[text("x")]).unwrap();
-        // Rarely, under load, the agent's input is not closed yet when that write is made: it
-        // is taken into the pipe, and no reply ever comes. The next write fails; the cancel the
-        // engineer would press is that write.
-        let exited = events
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap_or_else(|_| {
-                drop(agent.cancel());
-                next(&events)
-            });
-        // Nothing can reach the agent any more, so it is ended: its output ends, and so does
-        // the turn, which no reply would ever end.
-        assert!(matches!(exited, Event::Exited { .. }), "{exited:?}");
-        assert!(!agent.is_alive(), "the runner starts a fresh agent");
-        assert!(
-            matches!(agent.prompt(&[text("y")]), Err(Error::AgentExited { .. })),
-            "exited, not a turn still running"
-        );
-    }
-
-    /// A real agent answers a prompt over a real session. Ignored unless asked for, with
-    /// `POSTIL_REAL_AGENT` holding an agent's command (one of `agents::BUILT_IN`), because it
-    /// needs the agent installed and signed in, and spends a turn of its model:
-    /// `POSTIL_REAL_AGENT='grok agent stdio' cargo test real_agent -- --ignored`.
-    #[test]
-    #[ignore = "needs a signed-in agent's command in POSTIL_REAL_AGENT"]
-    fn a_real_agent_answers_a_prompt() {
-        let command = std::env::var("POSTIL_REAL_AGENT").expect("POSTIL_REAL_AGENT is set");
-        let (agent, events) = start_command(&command, Duration::from_secs(120)).unwrap();
-        agent
-            .prompt(&[text(
-                "Reply with the single word pong. Do not use any tools.",
-            )])
-            .unwrap();
-        let mut reply = String::new();
-        let end = loop {
-            match events.recv_timeout(Duration::from_secs(300)).unwrap() {
-                Event::Update(SessionUpdate::AgentMessageChunk {
-                    content: ContentBlock::Text { text },
-                    ..
-                }) => reply.push_str(&text),
-                Event::TurnEnded(end) => break end,
-                Event::Exited { stderr } => panic!("the agent exited: {stderr}"),
-                Event::Update(_)
-                | Event::Permission(_)
-                | Event::Question(_)
-                | Event::Withdrawn { .. }
-                | Event::Unreadable(_) => {}
-            }
-        };
-        assert!(
-            matches!(
-                end,
-                TurnEnd::Stopped {
-                    reason: StopReason::EndTurn,
-                    ..
-                }
-            ),
-            "{end:?}: {reply}"
-        );
-        assert!(reply.to_lowercase().contains("pong"), "{reply}");
-    }
-}
+mod tests;

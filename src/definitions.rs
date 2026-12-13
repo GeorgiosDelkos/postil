@@ -768,8 +768,12 @@ fn parse_symbols(
     }
 
     let configuration = grammar.configuration();
-    let Ok((tags, _)) = context.generate_tags(configuration, source.as_bytes(), None) else {
-        // Only a cancelled parse fails, and none is cancelled.
+    // Bound each file's symbol parse with the shared tree-sitter watchdog so pathological or
+    // minified files never stall the background definitions indexer indefinitely.
+    let cancel = crate::highlight::Cancel::after(std::time::Duration::from_secs(15));
+    let Ok((tags, _)) =
+        context.generate_tags(configuration, source.as_bytes(), Some(cancel.flag()))
+    else {
         return Some(Vec::new());
     };
     let mut symbols = Vec::new();

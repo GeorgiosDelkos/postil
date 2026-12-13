@@ -158,6 +158,15 @@ impl Runner {
         if over > 0 {
             return Err(Error::TooManyWorktrees { cap, kept });
         }
+        // If this repository has no more idle worktrees to evict and the shared volume is still
+        // below `FLOOR`, ask the Site to reclaim build folders / idle worktrees from sibling
+        // pooled repositories on the same volume.
+        if short() {
+            let reclaimer = crate::sync::lock(&self.space_reclaimer).clone();
+            if let Some(reclaim) = reclaimer {
+                reclaim(self.repo.root());
+            }
+        }
         match self.free_space(home) {
             Some(free) if free < FLOOR => Err(Error::DiskFull {
                 free,
@@ -166,6 +175,48 @@ impl Runner {
             }),
             _ => Ok(()),
         }
+    }
+
+    /// Evicts build folders and idle worktrees belonging to this repository on behalf of another
+    /// repository on the same volume that dropped below [`FLOOR`]. Returns whether the volume now
+    /// has at least [`FLOOR`] free (or space could not be measured).
+    pub(crate) fn evict_idle_for_space(&self) -> bool {
+        let Some(home) = self.home.as_deref() else {
+            return true;
+        };
+        let short = || self.free_space(home).is_some_and(|free| free < FLOOR);
+        if !short() {
+            return true;
+        }
+        let Ok(all) = thread::all(&self.repo) else {
+            return !short();
+        };
+        let mut idle: Vec<Thread> = all
+            .into_iter()
+            .filter(|t| t.state == State::Open && t.path.is_dir())
+            .collect();
+        idle.sort_by_key(|t| t.last_run);
+        for other in idle {
+            if !short() {
+                return true;
+            }
+            if let Taken::Idle { thread, lock } = self.take_idle(home, &other) {
+                let trashed = thread::trash_build_folders(&self.repo, home, &thread);
+                drop(lock);
+                trashed.into_iter().flatten().for_each(Trashed::delete_now);
+                if !short() {
+                    return true;
+                }
+            }
+            if let Taken::Idle { thread, lock } = self.take_idle(home, &other) {
+                let evicted = self.evict(home, &thread);
+                drop(lock);
+                if let Ok(Some(trashed)) = evicted {
+                    trashed.delete_now();
+                }
+            }
+        }
+        !short()
     }
 
     /// Thread `other`, taken for eviction when it is idle: not busy in this window (a review

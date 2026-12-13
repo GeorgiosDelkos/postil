@@ -70,44 +70,55 @@
 //! page is told about every change through `notify`, and fetches what it has not seen.
 
 mod ending;
+mod events;
 mod log;
 pub(crate) mod pipeline;
 mod prompts;
 mod pull;
 mod room;
+mod slots;
+mod start;
 
 pub(crate) use ending::Ending;
 #[cfg(test)]
+use events::is_read_only_tool_call;
+use events::{begin, checked_run_number, edited_files, kept_agent, no_snapshot, undo_if_live};
+#[cfg(test)]
 pub(crate) use room::{FLOOR, TestDisk};
+pub(crate) use slots::StartedUpdate;
+use slots::{
+    Chain, Content, Conversation, Created, Held, NewRun, Pending, Place, ReviewSnapshots, Slot,
+    Slots, Worktree, analysis_under_way,
+};
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::acp::{
-    Agent, AvailableCommand, ElicitationReply, Event, Launch, McpServer, Opened, PermissionKind,
-    PermissionOption, StopReason, Stopper, ToolKind, TurnEnd,
-};
+#[cfg(test)]
+use crate::acp::ToolKind;
+use crate::acp::{ElicitationReply, StopReason};
 use crate::agents::{self, AgentChoice, Scanner};
 use crate::analysis::{self, AnalysisJob, CommitId, Plan, Planned};
 use crate::error::{Error, Result, error_chain};
-use crate::memory::{Memory, RunMemory};
+use crate::memory::Memory;
 use crate::notes::{self, NewNote, Prompt, Review};
 use crate::repo::Repo;
 use crate::report;
-use crate::review::{self, Diff, Finding, Stage, Work};
+#[cfg(test)]
+use crate::review::Work;
+use crate::review::{self, Stage};
 use crate::run::log::{
-    Changes, Entry, FollowUp, Header, InThread, MAX_LIVE, Opening, Origin, Point, Remember, Run,
-    RunIndexEntry, RunView, read_header, read_summary, remove_thread_lock, run_number, run_numbers,
-    unreadable_summary,
+    Changes, Entry, FollowUp, Opening, Origin, Point, Remember, Run, RunIndexEntry, RunView,
+    read_header, read_summary, remove_thread_lock, run_number, run_numbers, unreadable_summary,
 };
 use crate::run::prompts::{
-    draft_ask, edited_once, fresh_draft, fresh_follow_up, notes_asked, prompt_blocks, thread_files,
+    draft_ask, edited_once, fresh_draft, fresh_follow_up, notes_asked, thread_files,
 };
 use crate::settings::TeamMemory;
 use crate::skills::{self, SkillAccess, SkillTask};
@@ -242,6 +253,9 @@ pub(crate) struct PlanRunRequest {
     pub(crate) on_done: PlanFinishCallback,
 }
 
+/// Callback asking sibling pooled repositories to evict idle worktrees when disk space is low.
+pub(crate) type SpaceReclaimer = Arc<dyn Fn(&Path) + Send + Sync>;
+
 pub(crate) struct Runner {
     repo: Arc<Repo>,
     agents: Scanner,
@@ -270,6 +284,12 @@ pub(crate) struct Runner {
     pull_work: Mutex<HashMap<String, pull::PullWork>>,
     /// Persisted Lane pipelines (`Easy`, `Middle`, `Hard`), keyed by root thread id.
     pipelines: Mutex<HashMap<String, pipeline::PipelineRun>>,
+    /// Last `FileStamp` of `pipelines.json` loaded or written by this runner, so saves skip
+    /// rereading and fingerprinting 200 pipelines when no other process modified the file.
+    pipelines_stamp: Mutex<Option<crate::repo::FileStamp>>,
+    /// Optional Site-level callback asking sibling pooled repositories to evict idle worktrees
+    /// when this repository's volume stays below `room::FLOOR` after exhausting its own.
+    space_reclaimer: Mutex<Option<SpaceReclaimer>>,
     /// The pipelines file's run ids, each with its pipeline's, as read at the stamp kept with
     /// them ([`Runner::thread_of_pipeline_run`]): a run of no pipeline here is looked up in
     /// the file, and is asked about on every view of its thread.
@@ -305,417 +325,6 @@ pub(crate) struct Runner {
     test_disk: Mutex<room::TestDisk>,
 }
 
-/// What a runner holds now: a slot per thread this window ran in.
-#[derive(Debug, Default)]
-struct Slots {
-    /// By thread id, its first run's.
-    by_thread: HashMap<String, Slot>,
-    /// This window's latest run, which `GET api/run` follows.
-    latest: Option<Arc<Run>>,
-    /// Counts launches, to tell which kept agent was used least recently ([`Slot::used`]).
-    launches: u64,
-    /// Set when the project closed: an agent that finishes starting afterwards is stopped.
-    closed: bool,
-}
-
-/// One thread's runs in this window, and the agent kept between them.
-#[derive(Debug)]
-struct Slot {
-    agent: Held,
-    /// Counts the agents this slot let go. An agent's events and its start carry the number
-    /// it was started with: when it differs, the agent was replaced, stopped, or its run
-    /// cancelled, and what it reports is dropped.
-    generation: u64,
-    /// The thread's latest run in this window.
-    run: Option<Arc<Run>>,
-    /// The thread, as read at its latest launch: the agent's working directory is its
-    /// worktree.
-    thread: Thread,
-    /// Whether the start thread is making the thread's worktree (`git worktree add`, the
-    /// clones), from the launch until it is made or fails. Git writes the worktree meanwhile,
-    /// so a commit, a run or an ending there could act on a half-made checkout: the slot counts
-    /// as busy, and the run stays live, holding the thread's lock, past a Stop or a close,
-    /// until the start thread ends it. Making cannot be cut short.
-    making: bool,
-    /// Whether `Runner::advance` is preparing the next review stage outside `self.slots()`:
-    /// keeps `Slot::busy()` true so `seal_if_idle`, `end_thread`, or concurrent turns cannot
-    /// race with the stage transition.
-    advancing: bool,
-    /// [`Slots::launches`] at the slot's latest launch.
-    used: u64,
-    /// The review under way, while its stages run one after another; cleared when a stage
-    /// does not end well or reports edits it may not make, when the engineer stops it, by a
-    /// send, when the project closes, and when the last stage ends; `advance` takes it to
-    /// start the next stage. From a stage's end until `advance` starts the next one, `stage`
-    /// is the stage to start, not the slot's run's: a late event from the ended agent no
-    /// longer ends the review.
-    chain: Option<Chain>,
-}
-
-/// A review under way (`review.rs`): the stage now running, the reviewers, what they review,
-/// and the findings proposed so far. Its `Debug` counts the findings: their text quotes code.
-struct Chain {
-    stage: Stage,
-    reviewers: Vec<AgentChoice>,
-    work: Work,
-    /// The reviewed run's notes: a review run carries them, so it goes with them when the
-    /// last is deleted.
-    notes: Vec<String>,
-    /// The files the reviewed run changed, linked in each reviewer's prompt.
-    files: Vec<String>,
-    findings: Vec<Finding>,
-    /// Whether each stage's agent gets team memory, as the settings said when the review began.
-    memory: TeamMemory,
-}
-
-impl fmt::Debug for Chain {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Chain")
-            .field("stage", &self.stage)
-            .field("reviewers", &self.reviewers)
-            .field("work", &self.work)
-            .field("findings", &self.findings.len())
-            .finish_non_exhaustive()
-    }
-}
-
-/// The runner's agent: none, one starting, or one ready and kept between runs.
-#[derive(Debug, Default)]
-enum Held {
-    #[default]
-    None,
-    /// Its process runs and its session is being opened, on the start thread.
-    Starting(Stopper),
-    /// Its session is open; it is kept for the next run while it is the one chosen.
-    Ready {
-        choice: AgentChoice,
-        agent: Agent,
-        /// Whether its session got hippius-mem's server: a memory draft never goes to it then
-        /// (`Runner::draft`).
-        memory: TeamMemory,
-    },
-}
-
-impl Slots {
-    /// Whether the agent started in thread `thread` as number `generation` was let go
-    /// meanwhile: replaced, stopped, its thread ended, or the project closed.
-    fn let_go(&self, thread: &str, generation: u64) -> bool {
-        self.closed
-            || self
-                .by_thread
-                .get(thread)
-                .is_none_or(|slot| slot.generation != generation)
-    }
-
-    /// The slot whose latest run is `run` (`R2`), if that run is live.
-    fn live_slot(&mut self, run: &str) -> Option<&mut Slot> {
-        self.by_thread.values_mut().find(|slot| {
-            slot.run.as_ref().is_some_and(|own| {
-                let state = own.state();
-                state.live() && state.header.id == run
-            })
-        })
-    }
-
-    /// Refuses a send of the notes `ids` while a live run of this window carries one of them,
-    /// naming the first such note and its run.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::BadRequest`] saying which note is in which run.
-    fn refuse_carried(&self, ids: &[String]) -> Result<()> {
-        let carried = self
-            .by_thread
-            .values()
-            .filter_map(|slot| slot.run.as_ref())
-            .find_map(|run| {
-                let state = run.state();
-                let note = ids.iter().find(|id| state.header.notes.contains(id))?;
-                state.live().then(|| {
-                    Error::BadRequest(format!(
-                        "{note} is in {}, which is under way: wait for it, or stop it",
-                        state.header.id
-                    ))
-                })
-            });
-        carried.map_or(Ok(()), Err)
-    }
-
-    /// The live run of notes of this window started most recently, if any: the latest run once
-    /// the one before is gone. An analysis run and a memory draft are never the latest: the Run
-    /// tab lists runs of notes.
-    fn newest_live(&self) -> Option<Arc<Run>> {
-        self.by_thread
-            .values()
-            .filter_map(|slot| slot.run.as_ref())
-            .filter(|run| {
-                let state = run.state();
-                state.live()
-                    && state.header.analysis.is_none()
-                    && state.header.remember.is_none()
-                    && state.header.plan.is_none()
-            })
-            .max_by_key(|run| run_number(&run.state().header.id))
-            .cloned()
-    }
-
-    /// Whether any thread of this window is busy ([`Slot::busy`]).
-    fn busy(&self) -> bool {
-        self.by_thread.values().any(Slot::busy)
-    }
-
-    /// Whether an analysis run of this window is under way, or its worktree is being made.
-    fn analyzing(&self) -> bool {
-        self.by_thread.values().any(|slot| {
-            slot.run.as_ref().is_some_and(|run| {
-                let state = run.state();
-                state.header.analysis.is_some() && (state.live() || slot.making)
-            })
-        })
-    }
-
-    /// Whether `thread` holds a live ready agent matching `choice`.
-    fn has_live_agent(&self, thread: &str, choice: &AgentChoice) -> bool {
-        self.by_thread.get(thread).is_some_and(|slot| {
-            let Held::Ready {
-                choice: kept,
-                agent: live,
-                ..
-            } = &slot.agent
-            else {
-                return false;
-            };
-            kept == choice && live.is_alive()
-        })
-    }
-
-    /// Before a fresh agent starts in `thread`, lets go of the agent of the idle slot used
-    /// least recently when the other threads hold `MAX_LIVE - 1` agents or more, so this
-    /// window holds at most [`MAX_LIVE`]: an idle agent is a process of a few hundred MB kept
-    /// only for its thread's next follow-up, which a fresh agent can take with the
-    /// conversation so far. Runs in other windows hold no agent here, so only this window's
-    /// are counted. A busy slot keeps its agent: a review between two stages is busy with no
-    /// live run, so the window can hold one agent more until a later launch.
-    #[must_use = "drop the released agent after the slots' lock: dropping it waits for its process"]
-    fn make_room(&mut self, thread: &str) -> Held {
-        let others = self
-            .by_thread
-            .iter()
-            .filter(|(id, slot)| id.as_str() != thread && !matches!(slot.agent, Held::None))
-            .count();
-        if others < MAX_LIVE - 1 {
-            return Held::None;
-        }
-        self.by_thread
-            .iter_mut()
-            .filter(|(id, slot)| {
-                id.as_str() != thread && !slot.busy() && !matches!(slot.agent, Held::None)
-            })
-            .min_by_key(|(_, slot)| slot.used)
-            .map_or(Held::None, |(_, slot)| slot.release())
-    }
-}
-
-impl Slot {
-    fn new(thread: Thread) -> Self {
-        Self {
-            agent: Held::None,
-            generation: 0,
-            run: None,
-            thread,
-            making: false,
-            advancing: false,
-            used: 0,
-            chain: None,
-        }
-    }
-
-    /// Lets the agent go: a starting one is stopped here, under the caller's lock (that waits
-    /// for `/bin/kill`, milliseconds), and anything either would still report is dropped. The
-    /// caller drops the returned agent after releasing the slots' lock, which stops a ready
-    /// one.
-    #[must_use = "drop the released agent after the slots' lock: dropping it waits for its process"]
-    fn release(&mut self) -> Held {
-        if let Held::Starting(stopper) = &self.agent {
-            stopper.stop();
-        }
-        self.generation += 1;
-        std::mem::take(&mut self.agent)
-    }
-
-    /// [`Runner::busy`]: a run under way, a review between two stages, or a worktree being
-    /// made.
-    fn busy(&self) -> bool {
-        if self.making || self.advancing {
-            return true;
-        }
-        let Some(run) = &self.run else {
-            return false;
-        };
-        let state = run.state();
-        // Between two stages `decide` has moved the chain on to the next one, so it names
-        // another stage than the run that ended. A stage whose agent failed to start ended
-        // with the chain still on it: no stage follows that one.
-        state.live()
-            || self
-                .chain
-                .as_ref()
-                .is_some_and(|chain| state.header.review.as_ref() != Some(&chain.stage))
-    }
-}
-
-/// How [`Runner::analyze_checked`] answered.
-#[derive(Debug)]
-pub(crate) enum StartedUpdate {
-    /// Run `run` started, and `checked` moved to the commit it starts from, which people know
-    /// by `commit`, its short id.
-    Started { run: String, commit: String },
-    /// Another window moved `checked` first, and started the update there.
-    AlreadyChecked,
-    /// The run could not start, for the reason given; `checked` stays, so the next check tries
-    /// again.
-    Blocked(String),
-}
-
-/// The refusal of an analysis run while one of this window is under way.
-fn analysis_under_way() -> Error {
-    Error::AnalysisRefused(
-        "an analysis of this window is under way: wait for it, or stop it".to_owned(),
-    )
-}
-
-/// A send that waits for its agent to start.
-#[derive(Debug)]
-struct Pending {
-    agent: AgentChoice,
-    run: Arc<Run>,
-    ids: Vec<String>,
-    prompt: Prompt,
-    /// Whether the agent gets team memory. The prompt was built with the line about it when
-    /// hippius-mem was Ready as the run was sent ([`Runner::prompt_memory`]); the start gives
-    /// the line to an agent that got the server, and only to it.
-    memory: TeamMemory,
-    generation: u64,
-    /// The thread the agent works in.
-    thread: Thread,
-    worktree: Worktree,
-    /// For a review's first stage, the reviewed run's snapshots: its start recalls the team
-    /// memories for the review ([`Runner::recall_for_review`]).
-    review_recall: Option<ReviewSnapshots>,
-    /// Workflow task and access mode for reconciling skill directives against live ACP commands.
-    skill_task: Option<(SkillTask, SkillAccess)>,
-}
-
-/// The snapshots taken before and after a reviewed run, when it has them: the paths that
-/// differ between them are the ones it changed, a command's edits included.
-#[derive(Debug)]
-struct ReviewSnapshots {
-    before: Option<String>,
-    after: Option<String>,
-}
-
-/// Whether a run's worktree is still to be made, on the start thread, before its agent.
-#[derive(Debug)]
-enum Worktree {
-    /// A new thread's, on a new branch: a worktree that cannot be made takes the thread out
-    /// of the record. The run records the fork commit as its snapshot before when `snapshot`
-    /// (its thread works).
-    Make {
-        snapshot: bool,
-    },
-    /// An evicted thread's, again from its branch. The run records the commit it starts from
-    /// as its snapshot before when `snapshot` (it may change files).
-    Remake {
-        snapshot: bool,
-    },
-    Made,
-}
-
-/// A run for [`Runner::launch`] to start. What it carries and sends, its [`Content`], is
-/// passed beside it: an ask's exists only once the run has its place.
-#[derive(Debug)]
-struct NewRun {
-    agent: AgentChoice,
-    origin: Origin,
-    conversation: Conversation,
-    /// Whether a fresh agent gets team memory; a kept one has the session it had.
-    memory: TeamMemory,
-    /// The review the run is a stage of, which becomes the one under way; `None` ends the
-    /// review under way, if any.
-    review: Option<Chain>,
-    /// As [`Pending::review_recall`].
-    review_recall: Option<ReviewSnapshots>,
-    /// Forces this individual stage to run read-only even inside a `Mode::Work` thread (e.g.,
-    /// Hard Lane Planner / Plan Judge / Reviewers).
-    stage_read_only: bool,
-    /// Workflow task and access mode for reconciling skill directives against live ACP commands.
-    skill_task: Option<(SkillTask, SkillAccess)>,
-    place: Place,
-}
-
-/// The notes a launched run carries, in its header (it goes with the last of them), and the
-/// prompt it sends.
-#[derive(Debug)]
-struct Content {
-    notes: Vec<String>,
-    prompt: Prompt,
-}
-
-/// A run whose log [`Runner::create_run`] made: the prompt it sends, and the notes it marks
-/// sent once its agent takes the turn.
-#[derive(Debug)]
-struct Created {
-    run: Arc<Run>,
-    prompt: Prompt,
-    marks: Vec<String>,
-}
-
-/// Which thread a launched run works in.
-#[derive(Debug)]
-enum Place {
-    /// A new thread in `mode`, started at commit `fork` and named from `title`, its first
-    /// note's text.
-    New {
-        fork: String,
-        title: String,
-        mode: Mode,
-    },
-    /// The open thread with this record's id, whose worktree is on disk: read again by
-    /// `launch` once it holds the thread's lock, as ending a thread does, so another window
-    /// cannot end or forget it in between. Only its mode, which never changes, is taken from
-    /// this record.
-    Open(Box<Thread>),
-}
-
-impl Place {
-    /// The mode of the thread the run works in.
-    fn mode(&self) -> Mode {
-        match self {
-            Self::New { mode, .. } => *mode,
-            Self::Open(thread) => thread.mode,
-        }
-    }
-
-    /// The thread whose lock the run takes ([`Run::create`]).
-    fn in_thread(&self) -> InThread<'_> {
-        match self {
-            Self::New { .. } => InThread::New,
-            Self::Open(thread) => InThread::Open(&thread.id),
-        }
-    }
-}
-
-/// Which agent a launched run goes to.
-#[derive(Debug)]
-enum Conversation {
-    /// The kept agent, whose conversation the run continues, when it is the run's agent and
-    /// alive; otherwise a fresh one. A follow-up checks the same, under the same lock, to
-    /// choose its prompt.
-    Kept,
-    /// A fresh agent, which replaces the kept one.
-    Fresh,
-}
-
 impl Runner {
     #[expect(
         clippy::too_many_arguments,
@@ -743,7 +352,8 @@ impl Runner {
             // No thread: the folders stay until the next open, which is no harm.
             drop(swept);
         }
-        let pipelines = pipeline::load_pipelines(&repo.pipelines_file());
+        let pipelines_file = repo.pipelines_file();
+        let (pipelines, pipelines_stamp) = pipeline::load_pipelines_with_stamp(&pipelines_file);
         Arc::new(Self {
             repo,
             agents,
@@ -758,6 +368,8 @@ impl Runner {
             latest_on_disk: Mutex::new(None),
             pull_work: Mutex::default(),
             pipelines: Mutex::new(pipelines),
+            pipelines_stamp: Mutex::new(pipelines_stamp),
+            space_reclaimer: Mutex::new(None),
             pipeline_runs_on_disk: Mutex::new(None),
             owner: Mutex::new(None),
             starting_pipelines: Mutex::new(HashSet::new()),
@@ -772,6 +384,12 @@ impl Runner {
             #[cfg(test)]
             test_disk: Mutex::default(),
         })
+    }
+
+    /// Wires a Site-level callback invoked when this repository exhausts its own idle worktrees
+    /// while the shared volume is still below `room::FLOOR`.
+    pub(crate) fn set_space_reclaimer(&self, reclaimer: Arc<dyn Fn(&Path) + Send + Sync>) {
+        *lock(&self.space_reclaimer) = Some(reclaimer);
     }
 
     /// The prompt the notes `ids` make, as the agent will receive it: its text and the files
@@ -857,6 +475,8 @@ impl Runner {
             review_recall: None,
             stage_read_only: false,
             skill_task: Some((SkillTask::Implement, SkillAccess::ReadWrite)),
+            untrusted_checkout: false,
+            reserve_notes: ids.to_vec(),
             place: Place::New {
                 fork,
                 title,
@@ -907,6 +527,8 @@ impl Runner {
             review_recall: None,
             stage_read_only: false,
             skill_task: None,
+            untrusted_checkout: false,
+            reserve_notes: Vec::new(),
             place: Place::New {
                 fork,
                 title,
@@ -958,6 +580,8 @@ impl Runner {
             review_recall: None,
             stage_read_only: true,
             skill_task: None,
+            untrusted_checkout: false,
+            reserve_notes: Vec::new(),
             place: Place::New {
                 fork,
                 title: req.title,
@@ -1226,6 +850,8 @@ impl Runner {
             review_recall: None,
             stage_read_only: false,
             skill_task: None,
+            untrusted_checkout: false,
+            reserve_notes: Vec::new(),
             place: Place::New {
                 fork: fork.as_str().to_owned(),
                 title,
@@ -1433,6 +1059,8 @@ impl Runner {
             review_recall: None,
             stage_read_only: false,
             skill_task: None,
+            untrusted_checkout: self.is_pr_thread(&record.id),
+            reserve_notes: Vec::new(),
             place: Place::Open(Box::new(record)),
         };
         let of_owned = of.to_owned();
@@ -1444,6 +1072,14 @@ impl Runner {
             }
             Ok(Content { notes, prompt })
         })
+    }
+
+    /// Returns whether `thread_id` belongs to a pull-request pipeline whose checkout should be
+    /// treated as untrusted (Seatbelt sandbox + safe mode).
+    fn is_pr_thread(&self, thread_id: &str) -> bool {
+        lock(&self.pipelines)
+            .get(thread_id)
+            .is_some_and(|pipeline| pipeline.kind == crate::lane::WorkKind::PullRequest)
     }
 
     /// The latest turn of the thread that starts with run `first`, the run a note was sent in:
@@ -1571,6 +1207,8 @@ impl Runner {
             review_recall: None,
             stage_read_only: false,
             skill_task: None,
+            untrusted_checkout: self.is_pr_thread(&record.id),
+            reserve_notes: Vec::new(),
             place: Place::Open(Box::new(record)),
         };
         let mut id = None;
@@ -1823,6 +1461,7 @@ impl Runner {
                 files: chain.files.clone(),
             },
         };
+        let untrusted_checkout = self.is_pr_thread(&record.id);
         let new = NewRun {
             agent: reviewer,
             memory: chain.memory,
@@ -1833,6 +1472,8 @@ impl Runner {
             review_recall: snapshots,
             stage_read_only: false,
             skill_task: Some((SkillTask::Review, access)),
+            untrusted_checkout,
+            reserve_notes: Vec::new(),
         };
         let mut slots = self.slots();
         if let Some((thread, ended)) = advancing {
@@ -1925,7 +1566,7 @@ impl Runner {
     /// too.
     #[expect(
         clippy::too_many_lines,
-        reason = "keeps run creation, thread placement, and agent spawn in one linear transaction"
+        reason = "keeps slot reservation, lock-free run creation/placement, and agent spawn in one linear transaction"
     )]
     fn launch(
         self: &Arc<Self>,
@@ -1933,12 +1574,54 @@ impl Runner {
         new: NewRun,
         content: impl FnOnce(&str) -> Result<Content>,
     ) -> Result<()> {
+        struct LaunchReservation<'a> {
+            runner: &'a Runner,
+            open_thread: Option<(String, bool)>,
+            analysis: bool,
+            notes: Vec<String>,
+            active: bool,
+        }
+        impl LaunchReservation<'_> {
+            fn clear_under(&mut self, slots: &mut Slots) {
+                if !self.active {
+                    return;
+                }
+                self.active = false;
+                if let Some((thread_id, inserted_placeholder)) = &self.open_thread {
+                    if *inserted_placeholder {
+                        let remove = slots.by_thread.get(thread_id).is_some_and(|slot| {
+                            slot.run.is_none() && matches!(slot.agent, Held::None)
+                        });
+                        if remove {
+                            slots.by_thread.remove(thread_id);
+                        } else if let Some(slot) = slots.by_thread.get_mut(thread_id) {
+                            slot.launching = false;
+                        }
+                    } else if let Some(slot) = slots.by_thread.get_mut(thread_id) {
+                        slot.launching = false;
+                    }
+                }
+                if self.analysis {
+                    slots.launching_analysis = false;
+                }
+                for note in &self.notes {
+                    slots.launching_notes.remove(note);
+                }
+            }
+        }
+        impl Drop for LaunchReservation<'_> {
+            fn drop(&mut self) {
+                if self.active {
+                    let mut slots = self.runner.slots();
+                    self.clear_under(&mut slots);
+                }
+            }
+        }
+
         if slots.closed {
             return Err(Error::Closing("the project"));
         }
-        // A worktree still being made counts as a run under way: its agent has not started.
-        // Between two review stages the chain has been taken by `advance`, which launches the
-        // next one, so the thread is not busy for it.
+        // A worktree still being made or a launch in flight counts as busy.
         if let Place::Open(thread) = &new.place
             && slots.by_thread.get(&thread.id).is_some_and(Slot::busy)
         {
@@ -1953,8 +1636,46 @@ impl Runner {
             review_recall,
             stage_read_only,
             skill_task,
+            untrusted_checkout,
+            reserve_notes,
             place,
         } = new;
+        let is_analysis = matches!(origin, Origin::Analysis(_));
+        if is_analysis && slots.analyzing() {
+            return Err(analysis_under_way());
+        }
+        let open_thread = if let Place::Open(thread) = &place {
+            if let Some(slot) = slots.by_thread.get_mut(&thread.id) {
+                slot.launching = true;
+                Some((thread.id.clone(), false))
+            } else {
+                let mut placeholder = Slot::new((**thread).clone());
+                placeholder.launching = true;
+                slots.by_thread.insert(thread.id.clone(), placeholder);
+                Some((thread.id.clone(), true))
+            }
+        } else {
+            None
+        };
+        if is_analysis {
+            slots.launching_analysis = true;
+        }
+        for note in &reserve_notes {
+            slots.launching_notes.insert(note.clone());
+        }
+        let mut reservation = LaunchReservation {
+            runner: self,
+            open_thread,
+            analysis: is_analysis,
+            notes: reserve_notes,
+            active: true,
+        };
+        // Release `slots` before `create_run` (`runs/active.lock`, `hold_thread_lock`,
+        // `review.lock`, `pipelines.lock`) and `place` (`git commit`, `threads.lock`) so
+        // blocking I/O never stalls other live agents and `slots` is never held across
+        // `hold_thread_lock` (preserving `hold_thread_lock -> slots` order everywhere).
+        drop(slots);
+
         let snapshot = place.mode() == Mode::Work
             && !stage_read_only
             && !matches!(&origin, Origin::Review(stage) if !stage.judges())
@@ -1976,7 +1697,24 @@ impl Runner {
             }
         };
 
+        let mut slots = self.slots();
+        reservation.clear_under(&mut slots);
         let id = thread.id.clone();
+        let new_thread = matches!(worktree, Worktree::Make { .. });
+        if slots.closed {
+            if new_thread {
+                self.drop_new_thread(&id);
+            }
+            let error = Error::Closing("the project");
+            let msg = error_chain(&error);
+            run.record(Entry::Failed { error: msg.clone() });
+            let run_id = run.state().header.id.clone();
+            drop(slots);
+            self.fail_pipeline_run(&id, &run_id, msg);
+            self.finish_plan_run(&run);
+            (self.notify)();
+            return Err(error);
+        }
         // Only in a worktree on disk: a follow-up chose the kept agent before it held the
         // thread's lock, and another window may have evicted the thread since. Its worktree is
         // then made again on the start thread, which a reused agent would skip.
@@ -2003,7 +1741,6 @@ impl Runner {
             .entry(id.clone())
             .or_insert_with(|| Slot::new(thread.clone()));
         slot.chain = review;
-        let new_thread = matches!(worktree, Worktree::Make { .. });
         slot.making = !matches!(worktree, Worktree::Made);
         let prev_session_cost = reuse.then(|| slot.run.as_deref()?.session_cost()).flatten();
         slot.run = Some(Arc::clone(&run));
@@ -2013,7 +1750,7 @@ impl Runner {
         {
             run.set_cost_baseline(prev_session_cost);
             begin(kept, &run, &marks, &prompt, &thread.path);
-            (Held::None, false)
+            (Held::None, None)
         } else {
             // The thread's agent kept from its last run, if any, is stopped when this is
             // dropped.
@@ -2029,8 +1766,9 @@ impl Runner {
                 worktree,
                 review_recall,
                 skill_task,
+                untrusted_checkout,
             };
-            let mut start_failed = false;
+            let mut start_failed = None;
             if let Err(error) = self.start(pending) {
                 // No thread will make the worktree: the thread goes, as one whose worktree
                 // could not be made does, before the failure ends the run and with it the
@@ -2042,8 +1780,7 @@ impl Runner {
                 let msg = format!("cannot start a thread for the agent: {error}");
                 run.record(Entry::Failed { error: msg.clone() });
                 let run_id = run.state().header.id.clone();
-                self.fail_pipeline_run(&id, &run_id, msg);
-                start_failed = true;
+                start_failed = Some((run_id, msg));
             }
             (replaced, start_failed)
         };
@@ -2051,7 +1788,8 @@ impl Runner {
         // Dropping an agent waits for its process to be reaped.
         drop(replaced);
         drop(evicted);
-        if start_failed {
+        if let Some((run_id, msg)) = start_failed {
+            self.fail_pipeline_run(&id, &run_id, msg);
             self.finish_plan_run(&run);
         }
         (self.notify)();
@@ -2790,555 +2528,6 @@ impl Runner {
             repo: self.repo.root().to_string_lossy().into_owned(),
         })
     }
-
-    /// Starts the agent on its own thread, then sends the prompt, unless the agent was let go
-    /// meanwhile (the run cancelled, the project closed). A new thread's worktree is made
-    /// there first ([`thread::make`]), which takes as long as a checkout.
-    ///
-    /// The agent's session gets team memory when the run asks for it and hippius-mem is Ready
-    /// ([`Memory::for_run`], which may wait for a check). Its prompt of notes has the line about
-    /// team memory exactly when the session got the server, whether or not it was built with
-    /// it ([`Prompt::for_memory`]); when it got none, the run's dialog says why, once. A review's
-    /// first stage with team memory on recalls the review's memories first
-    /// ([`Runner::recall_for_review`]).
-    ///
-    /// # Errors
-    ///
-    /// The system's error when that thread cannot be spawned; the caller records it in the
-    /// run.
-    fn start(self: &Arc<Self>, pending: Pending) -> std::io::Result<()> {
-        let runner = Arc::clone(self);
-        let (cleaner, run, thread) = (
-            Arc::clone(self),
-            Arc::clone(&pending.run),
-            pending.thread.clone(),
-        );
-        let start_agent = move || {
-            let mut pending = pending;
-            let generation = pending.generation;
-            let id = pending.thread.id.clone();
-            let run_id = pending.run.state().header.id.clone();
-            if !runner.readied(&mut pending, &run_id) {
-                return (runner.notify)();
-            }
-            let failed = |error: &Error| {
-                let msg = error_chain(error);
-                pending.run.record(Entry::Failed { error: msg.clone() });
-                runner.fail_pipeline_run(&id, &run_id, msg);
-            };
-            // Blocks until the login shell has said where programs are, a few seconds at most
-            // and only once per app.
-            let search_path = runner.agents.wait();
-            let servers = mcp_servers(&pending.run, runner.memory.for_run(pending.memory));
-            if runner.slots().let_go(&id, generation) {
-                return;
-            }
-            let launch = Launch {
-                command: &pending.agent.command,
-                cwd: &pending.thread.path,
-                search_path: &search_path,
-                mcp_servers: &servers,
-                timeout: START_TIMEOUT,
-            };
-            // Weak: the runner owns the agent, whose reader thread owns this callback.
-            let events = Arc::downgrade(&runner);
-            let thread = id.clone();
-            let spawned = Agent::spawn(&launch, move |event| {
-                on_event(&events, &thread, generation, event);
-            });
-            let starting = match spawned {
-                Ok(starting) => starting,
-                Err(error) => {
-                    if !runner.slots().let_go(&id, generation) {
-                        failed(&error);
-                    }
-                    return (runner.notify)();
-                }
-            };
-
-            // Stoppable from here on; a cancel or close that came first wins, and dropping
-            // `starting` stops it.
-            {
-                let mut slots = runner.slots();
-                if slots.let_go(&id, generation) {
-                    return;
-                }
-                let slot = slots.by_thread.get_mut(&id).expect("let_go found the slot");
-                slot.agent = Held::Starting(starting.stopper());
-            }
-            let opened = starting.open_session(pending.agent.model.as_deref());
-            let available_commands = match (&opened, pending.skill_task) {
-                (Ok(opened), Some(_)) => opened
-                    .agent
-                    .wait_available_commands(AVAILABLE_COMMANDS_GRACE),
-                _ => None,
-            };
-
-            let mut slots = runner.slots();
-            if slots.let_go(&id, generation) {
-                // The run already says why. An agent that started after all is stopped by
-                // dropping it, after the lock: dropping it waits for its process.
-                drop(slots);
-                drop(opened);
-                return;
-            }
-            let slot = slots.by_thread.get_mut(&id).expect("let_go found the slot");
-            match opened {
-                Err(error) => {
-                    slot.agent = Held::None;
-                    failed(&error);
-                }
-                Ok(opened) => {
-                    Self::finish_opened_session(
-                        slot,
-                        pending,
-                        opened,
-                        !servers.is_empty(),
-                        available_commands.as_deref(),
-                    );
-                }
-            }
-            drop(slots);
-            (runner.notify)();
-        };
-        let start = move || {
-            start_agent();
-            // Every slots guard is dropped by now. A run that ended here (its worktree could not
-            // be made, a Stop came while it was, its agent did not start) ends a deleted ask's
-            // thread as an agent's last event does; one that goes on returns at once.
-            cleaner.forget_deleted_ask(&run, &thread);
-            let closed = cleaner.slots().closed;
-            cleaner.finish_aborted_run(&run, &thread, closed);
-        };
-        std::thread::Builder::new()
-            .name("agent-start".to_owned())
-            .spawn(start)
-            .map(drop)
-    }
-
-    /// Starts a newly opened ACP session on `slot`, recording any team-memory refusal notice.
-    fn finish_opened_session(
-        slot: &mut Slot,
-        pending: Pending,
-        opened: Opened,
-        had_servers: bool,
-        available_commands: Option<&[AvailableCommand]>,
-    ) {
-        let Opened {
-            agent,
-            servers_refused,
-        } = opened;
-        let given = if had_servers && servers_refused.is_none() {
-            TeamMemory::On
-        } else {
-            TeamMemory::Off
-        };
-        if let Some(refused) = servers_refused {
-            first_memory_notice(
-                &pending.run,
-                format!("team memory was not given: {refused}"),
-            );
-        }
-        let mut prompt = pending.prompt.for_memory(given);
-        if let (Some((task, access)), Some(available)) = (pending.skill_task, available_commands) {
-            let updated = skills::directive(&pending.agent.name, task, access, Some(available));
-            prompt.text = skills::replace_directive(&prompt.text, updated.as_deref());
-        }
-        begin(
-            &agent,
-            &pending.run,
-            &pending.ids,
-            &prompt,
-            &pending.thread.path,
-        );
-        slot.agent = Held::Ready {
-            choice: pending.agent,
-            agent,
-            memory: given,
-        };
-    }
-
-    /// Makes the worktree of `pending`'s new or evicted thread on its start thread, once the
-    /// disk has room for it ([`Runner::free_disk`]), then marks the slot done making. Returns
-    /// whether the agent is to start: not when the worktree could not be made, nor when the run
-    /// was stopped or the project closed meanwhile; the run then ends here, saying why, and
-    /// with it the thread's lock.
-    fn make_for(&self, pending: &Pending) -> Readiness {
-        let id = &pending.thread.id;
-        let made = self.make_worktree(pending);
-        let (gone, closed) = {
-            let mut slots = self.slots();
-            if let Some(slot) = slots.by_thread.get_mut(id) {
-                slot.making = false;
-                // A remade worktree is on its branch's commit, which a commit the engineer
-                // made there before the eviction moved past the recorded tip: a proposer's
-                // undo goes back to it.
-                if let Ok(Some(tip)) = &made {
-                    slot.thread.tip.clone_from(tip);
-                    slot.thread.state = State::Open;
-                }
-            }
-            (slots.let_go(id, pending.generation), slots.closed)
-        };
-        if gone {
-            pending.run.record(if closed {
-                Entry::Failed {
-                    error: "stopped: Postil closed the project while it ran".to_owned(),
-                }
-            } else {
-                Entry::Ended {
-                    reason: StopReason::Cancelled,
-                }
-            });
-            return Readiness::Stopped;
-        }
-        let tip = match made {
-            Ok(tip) => tip,
-            Err(error) => {
-                let error = error_chain(&error);
-                pending.run.record(Entry::Failed {
-                    error: error.clone(),
-                });
-                return Readiness::Failed(format!("its worktree could not be made: {error}"));
-            }
-        };
-        let before = match (&pending.worktree, tip) {
-            // A new thread's run is a run of notes, which takes snapshots unless its thread
-            // only reads: the one before is the commit the worktree was made at.
-            (Worktree::Make { snapshot }, _) => snapshot.then(|| pending.thread.fork.clone()),
-            (Worktree::Remake { snapshot }, tip) => tip.filter(|_| *snapshot),
-            (Worktree::Made, _) => None,
-        };
-        if let Some(before) = before {
-            pending.run.record_snapshot(Point::Before, before);
-        }
-        Readiness::Ready
-    }
-
-    /// Ends `run`, a follow-up or a memory draft for the thread's kept agent, which ended, or
-    /// whose thread another window evicted, after it was chosen, lets go of `slots`, and
-    /// returns the error to answer with. Its prompt was written for that agent, which knows
-    /// the thread so far: a fresh one given it would start from a bare line. Sent again, it
-    /// goes to a fresh agent, told the thread.
-    fn kept_agent_lost(&self, run: &Run, slots: MutexGuard<'_, Slots>) -> Error {
-        let error = Error::BadRequest(
-            "the thread's agent ended, or another window made room in its place, before this \
-             reached it: send it again, to a new agent told the thread so far"
-                .to_owned(),
-        );
-        run.record(Entry::Failed {
-            error: error.to_string(),
-        });
-        drop(slots);
-        (self.notify)();
-        error
-    }
-
-    /// [`Runner::ready_for_agent`], and whether the agent is to start. When it is not, the
-    /// pipeline whose stage run `run_id` is stops, when the run was stopped or the project
-    /// closed meanwhile, as the Stop or the close would have it, or fails, saying why.
-    fn readied(&self, pending: &mut Pending, run_id: &str) -> bool {
-        match self.ready_for_agent(pending) {
-            Readiness::Ready => true,
-            Readiness::Stopped => {
-                self.stop_running_pipeline(&pending.thread.id);
-                false
-            }
-            Readiness::Failed(error) => {
-                self.fail_pipeline_run(&pending.thread.id, run_id, error);
-                false
-            }
-        }
-    }
-
-    /// Readies `pending` on its start thread, before its agent starts: makes its worktree when
-    /// it is still to be made ([`Runner::make_for`]), then, for a review's first stage with
-    /// team memory on, recalls the review's memories ([`Runner::recall_for_review`]). Returns
-    /// whether the agent is to start, as `make_for` does.
-    fn ready_for_agent(&self, pending: &mut Pending) -> Readiness {
-        if !matches!(pending.worktree, Worktree::Made) {
-            let ready = self.make_for(pending);
-            if ready != Readiness::Ready {
-                return ready;
-            }
-        }
-        if let Some(snapshots) = pending.review_recall.take()
-            && (pending.memory == TeamMemory::On
-                || (pending.memory == TeamMemory::Auto && self.memory.is_ready()))
-        {
-            self.recall_for_review(pending, &snapshots);
-        }
-        Readiness::Ready
-    }
-
-    /// Recalls the team memories the review whose first stage is `pending` checks the work
-    /// against (docs/review-assist.md, "Review checks against memory"), for the reviewed run's
-    /// prompt and each path it changed: its edits' diffs, then the paths that differ between its
-    /// `snapshots`, which a command's edits are among. The chain keeps them for every stage, and
-    /// the stage's prompt is built again with them. When none can be read, the stage runs as it
-    /// was, and says why as its run's memory notice, never as its problem: the run did not fail.
-    ///
-    /// Runs on the stage's start thread, with no lock held while git runs and while it waits
-    /// for hippius-mem ([`Memory::recall_review`], up to 30 s). A Stop meanwhile lets the stage
-    /// go, and the memories are dropped.
-    fn recall_for_review(&self, pending: &mut Pending, snapshots: &ReviewSnapshots) {
-        let id = &pending.thread.id;
-        let (asked, files) = {
-            let slots = self.slots();
-            if slots.let_go(id, pending.generation) {
-                return;
-            }
-            let Some(chain) = slots.by_thread.get(id).and_then(|slot| slot.chain.as_ref()) else {
-                return;
-            };
-            (
-                notes_asked(&chain.work.prompt).trim().to_owned(),
-                chain.files.clone(),
-            )
-        };
-        let found = self
-            .review_queries(asked, files, snapshots)
-            .and_then(|queries| self.memory.recall_review(self.repo.root(), queries));
-        let block = match found {
-            Ok(found) => review::MemoryBlock::new(found),
-            Err(why) => {
-                pending.run.state().memory_notice =
-                    Some(format!("team memory could not be checked: {why}"));
-                return;
-            }
-        };
-        if block.is_empty() {
-            return;
-        }
-        let work = {
-            let mut slots = self.slots();
-            if slots.let_go(id, pending.generation) {
-                return;
-            }
-            let Some(chain) = slots
-                .by_thread
-                .get_mut(id)
-                .and_then(|slot| slot.chain.as_mut())
-            else {
-                return;
-            };
-            // Only the first stage recalls (`Runner::review`), and the first of a chain proposes.
-            debug_assert!(
-                !chain.stage.judges(),
-                "a review's memories are recalled for its first stage, which proposes"
-            );
-            chain.work.memories = block;
-            chain.work.clone()
-        };
-        let base = review::propose_prompt(&work);
-        let guidance = standards::RepoGuidance::discover(self.repo.root());
-        let with_standards =
-            standards::attach_to_prompt(&base, standards::Role::ReviewPropose, &guidance);
-        pending.prompt.text = skills::apply_to_prompt(
-            &with_standards,
-            &pending.agent.name,
-            SkillTask::Review,
-            SkillAccess::ReadOnly,
-            None,
-        );
-    }
-
-    /// What a review recalls for: the reviewed run's notes as asked (`asked`, left out when
-    /// empty), then each path it changed once, `files` (its edits' diffs) first, then the
-    /// paths that differ between its snapshots: a command's edits, which report no diff to
-    /// Postil, are among them. A renamed file is its old path and its new one.
-    ///
-    /// # Errors
-    ///
-    /// Why the paths that differ between `snapshots` could not be read ([`Repo::changed_paths`]).
-    fn review_queries(
-        &self,
-        asked: String,
-        files: Vec<String>,
-        snapshots: &ReviewSnapshots,
-    ) -> std::result::Result<Vec<String>, String> {
-        let mut seen: HashSet<String> = files.iter().cloned().collect();
-        let mut paths = files;
-        paths.truncate(MAX_REVIEW_QUERY_PATHS);
-        if paths.len() < MAX_REVIEW_QUERY_PATHS
-            && let (Some(before), Some(after)) = (&snapshots.before, &snapshots.after)
-            && before != after
-        {
-            let changed = self.repo.changed_paths(before, after).map_err(|error| {
-                format!(
-                    "the reviewed run's changed paths could not be read: {}",
-                    error_chain(&error)
-                )
-            })?;
-            for changed in changed {
-                if paths.len() >= MAX_REVIEW_QUERY_PATHS {
-                    break;
-                }
-                if seen.insert(changed.path.clone()) {
-                    paths.push(changed.path);
-                }
-            }
-        }
-        let mut queries = Vec::with_capacity(paths.len() + 1);
-        if !asked.is_empty() {
-            queries.push(asked);
-        }
-        queries.extend(paths);
-        Ok(queries)
-    }
-
-    /// Takes new thread `id`, whose worktree will not be made, out of the record, and removes
-    /// its lock file, which no record then names: nothing would ever forget it. A record that
-    /// cannot be changed stays as it was; the run says why the thread failed. The caller's run
-    /// still holds the thread's lock: a window that took it meanwhile would lock the file
-    /// being removed, and a third one a new file, both working in the thread.
-    fn drop_new_thread(&self, id: &str) {
-        drop(thread::remove(&self.repo, &[id.to_owned()]));
-        remove_thread_lock(&self.repo.runs_dir(), id);
-    }
-
-    /// Makes the worktree of `pending`'s new or evicted thread ([`thread::make`]) once the disk
-    /// has room for it ([`Runner::free_disk`]), and records in the thread what it was not
-    /// given; a record that cannot be written loses that list only. Returns, for an evicted
-    /// thread, the commit its branch is at, which becomes its tip.
-    ///
-    /// A new thread whose worktree cannot be made goes from the record, and the branch
-    /// `git worktree add` made for it with it ([`thread::make`]). An evicted
-    /// thread is marked open only once its worktree is made: a quit between the two leaves it
-    /// evicted with its worktree, which its next run takes back, and one whose worktree cannot
-    /// be made stays evicted.
-    fn make_worktree(&self, pending: &Pending) -> Result<Option<String>> {
-        #[cfg(test)]
-        self.pass_making_gate();
-        let thread = &pending.thread;
-        let remake = matches!(pending.worktree, Worktree::Remake { .. });
-        let mark =
-            |state: State| thread::update(&self.repo, &thread.id, |stored| stored.state = state);
-        // A remade thread is marked open once its worktree is there: a quit between the two
-        // leaves it evicted with its worktree, which its next run takes back
-        // ([`Runner::open_thread`]), never open with none.
-        let made = self
-            .free_disk(&thread.id)
-            .and_then(|()| thread::make(&self.repo, thread))
-            .and_then(|skipped| {
-                if remake {
-                    mark(State::Open)?;
-                }
-                Ok(skipped)
-            });
-        let skipped = match made {
-            Ok(skipped) => skipped,
-            Err(error) => {
-                if !remake {
-                    self.drop_new_thread(&thread.id);
-                }
-                return Err(error);
-            }
-        };
-        // A remade worktree replaces the list its first one left.
-        if remake || !skipped.is_empty() {
-            drop(thread::update(&self.repo, &thread.id, |stored| {
-                stored.skipped = skipped;
-            }));
-        }
-        if !remake {
-            return Ok(None);
-        }
-        // Commits nothing in a fresh checkout: reads the commit it is at, and records it as the
-        // tip, as every run of an open thread starts ([`Runner::place`]).
-        self.commit_worktree(&pending.run, thread, Point::Before, None)
-            .map(Some)
-    }
-
-    /// Commits everything in `thread`'s worktree for `run` at `point` ([`Repo::commit_all`])
-    /// and returns the commit the worktree is then at, which becomes the thread's tip: a
-    /// snapshot is a commit on the thread's branch. Before a run too, since a commit of work
-    /// left in the worktree moves the branch, and a run that then never starts takes no
-    /// snapshot after it. `opened` is the worktree when the caller opened it already
-    /// ([`Runner::place`]): the record's write then marks the thread's latest run as now too.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::NoHome`]; as [`thread::open`]; the errors of [`Repo::commit_all`], the work then
-    /// left uncommitted in the worktree; and of [`thread::update`], the commit then made but the
-    /// record's tip left behind it.
-    fn commit_worktree(
-        &self,
-        run: &Run,
-        thread: &Thread,
-        point: Point,
-        opened: Option<Repo>,
-    ) -> Result<String> {
-        let header = run.state().header.clone();
-        let pipeline_label = self.pipeline_commit_label(&header.id);
-        let message = commit_message(&header, point, pipeline_label.as_deref());
-        let touch_last_run = matches!(point, Point::Before) && opened.is_some();
-        let repo = if let Some(repo) = opened {
-            repo
-        } else {
-            let home = self.home.as_deref().ok_or(Error::NoHome)?;
-            thread::open(&self.repo, home, thread)?
-        };
-        let commit = repo.commit_all(&message)?;
-        thread::update(&self.repo, &thread.id, |stored| {
-            stored.tip.clone_from(&commit);
-            if touch_last_run {
-                stored.last_run = thread::now();
-            }
-        })?;
-        Ok(commit)
-    }
-
-    /// Records the snapshot after `run`, in `thread`, as its turn ends: only while it is live,
-    /// has the one before and not yet one after, so an agent that exits after its run ended
-    /// adds none. The first caller claims it under the run's state, so a forced Stop and the
-    /// turn's end arriving together commit once; the other waits for that commit, so the run
-    /// it then ends has its snapshot, and lets go of its worktree only once git is done.
-    fn record_end_snapshot(&self, run: &Run, thread: &Thread) {
-        let wanted = {
-            // One that another caller takes is waited for: the run is ended after it.
-            let mut state = run.wait_while(|state| state.after_busy);
-            let wanted = state.live()
-                && !state.after_claimed
-                && state.snapshot(Point::Before).is_some()
-                && state.snapshot(Point::After).is_none();
-            state.after_claimed |= wanted;
-            state.after_busy = wanted;
-            wanted
-        };
-        if wanted {
-            match self.commit_worktree(run, thread, Point::After, None) {
-                Ok(commit) => run.record_snapshot(Point::After, commit),
-                Err(error) => no_snapshot(run, &error),
-            }
-            run.git_ended(|state| state.after_busy = false);
-        }
-    }
-
-    /// Writes a new thread in `mode` for run `run`'s record, starting at commit `fork` and named
-    /// from `title`.
-    fn new_thread(&self, run: &Run, fork: &str, title: &str, mode: Mode) -> Result<Thread> {
-        let id = run.state().header.id.clone();
-        let mut thread = thread::plan(&self.repo, self.home.as_deref(), &id, fork, title)?;
-        thread.mode = mode;
-        thread::add(&self.repo, &thread)?;
-        Ok(thread)
-    }
-
-    /// Marks the notes `ids` sent in `run`. A note that cannot be marked would be sent again
-    /// by mistake later, so the run says so.
-    fn mark_sent(&self, run: &Run, ids: &[String]) {
-        let (id, prompt) = {
-            let state = run.state();
-            (state.header.id.clone(), state.header.prompt.clone())
-        };
-        if let Err(error) = notes::mark_sent(&self.repo, ids, &id, &prompt) {
-            run.state().problem.get_or_insert(format!(
-                "the notes were sent but could not be marked sent: {}",
-                error_chain(&error)
-            ));
-        }
-    }
 }
 
 /// The gate of [`Runner::hold_merge`]: what releases the merge, and where it says it is held.
@@ -3441,772 +2630,5 @@ impl fmt::Debug for Runner {
     }
 }
 
-/// The number of the run id `id` (`R7`), for a request that names a run.
-///
-/// # Errors
-///
-/// [`Error::BadRequest`] when `id` is not `R` and a number.
-fn checked_run_number(id: &str) -> Result<u64> {
-    run_number(id)
-        .ok_or_else(|| Error::BadRequest(format!("run id {id:?}: expected R and a number")))
-}
-
-/// Whether a run's agent is to start once its worktree is ready ([`Runner::make_for`]).
-#[derive(Debug, PartialEq, Eq)]
-enum Readiness {
-    Ready,
-    /// Stopped, or the project closed, while the worktree was made.
-    Stopped,
-    /// The worktree could not be made: why, as its pipeline's stage says it.
-    Failed(String),
-}
-
-/// An agent's event, on its reader thread: recorded in the current run unless the agent
-/// was let go. An agent that exited, or whose turn failed, is let go: the next send starts a
-/// fresh one, since a failed turn can mean a broken session (an adapter whose backend died,
-/// a sign-in that expired), and a lost conversation costs less than a stuck one.
-#[expect(
-    clippy::too_many_lines,
-    reason = "coordinates slot inspection, lock-free read-only undo, turn finish, and logging"
-)]
-fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: Event) {
-    let Some(runner) = runner.upgrade() else {
-        return;
-    };
-    let ended_well = matches!(
-        event,
-        Event::TurnEnded(TurnEnd::Stopped {
-            reason: StopReason::EndTurn,
-            ..
-        })
-    );
-    let ends_turn = matches!(event, Event::TurnEnded(_) | Event::Exited { .. });
-    // Each of these ends the turn too.
-    let ends_agent = matches!(
-        event,
-        Event::Exited { .. } | Event::TurnEnded(TurnEnd::Failed(_))
-    );
-    let (run, thread, root_path, answer, stage, analyzing, drafting, planning, should_undo) = {
-        let mut slots = runner.slots();
-        if slots.let_go(id, generation) {
-            return;
-        }
-        let slot = slots.by_thread.get_mut(id).expect("let_go found the slot");
-        // Avoid cloning the entire `Thread` (6+ Strings) on every streamed token chunk; only
-        // clone it when the turn ends and snapshots/undo/cleanup need the full record.
-        let root_path = slot.thread.path.clone();
-        let thread = ends_turn.then(|| slot.thread.clone());
-        let (review, read_only_thread, analyzing, drafting, planning) =
-            slot.run
-                .as_ref()
-                .map_or((None, false, false, false, false), |run| {
-                    let state = run.state();
-                    (
-                        state.header.review.clone(),
-                        state.header.read_only,
-                        state.header.analysis.is_some(),
-                        state.header.remember.is_some(),
-                        state.header.plan.is_some(),
-                    )
-                });
-        // Answered before the request is logged, and logged with it at once: a page that read
-        // the request alone would show the run waiting for the engineer.
-        // From the run's header, which never changes: a Stop that ends the chain does not lift
-        // it for the rest of the proposer's turn.
-        let read_only = read_only_thread || review.as_ref().is_some_and(|stage| !stage.judges());
-        // The review stage this run is, while its review goes on.
-        let stage = review.filter(|stage| {
-            slot.chain
-                .as_ref()
-                .is_some_and(|chain| chain.stage == *stage)
-        });
-        let answer = auto_answer(&slot.agent, &event, read_only);
-        // A stage that does not end well ends its review.
-        if ends_turn && !ended_well && stage.is_some() {
-            slot.chain = None;
-        }
-        let run = slot.run.clone();
-        let should_undo =
-            ends_turn && read_only && run.as_deref().is_some_and(|run| run.state().live());
-        (
-            run,
-            thread,
-            root_path,
-            answer,
-            stage,
-            analyzing,
-            drafting,
-            planning,
-            should_undo,
-        )
-    };
-    // Run `undo_read_only` outside `runner.slots()` so 4-6 synchronous git subprocesses never
-    // stall concurrent API requests or other live agents. The run is still live and still holds
-    // its thread lock file, so no other run can enter the worktree before `Entry::Ended` is logged.
-    let undone = match (&run, &thread) {
-        (Some(run), Some(thread)) if should_undo => undo_read_only(&runner, run, thread),
-        _ => None,
-    };
-    // An analysis that changed files stores nothing: its tree is not the one it was given.
-    let edited = undone.is_some();
-    let (released, next) = if ends_turn {
-        let Some(finished) = finish_turn_slot(
-            &runner,
-            id,
-            generation,
-            ends_agent,
-            ended_well,
-            analyzing,
-            drafting || planning,
-            stage.as_ref(),
-            run.as_ref(),
-            undone,
-        ) else {
-            return;
-        };
-        finished
-    } else {
-        (Held::None, None)
-    };
-    if let Some(run) = &run {
-        // The agent names files in the worktree it works in.
-        let root = root_path.as_path();
-        // Before the end is logged, so a reader that sees the end sees what the run changed,
-        // and its report. The thread is held exactly when the turn ends.
-        if let Some(thread) = &thread {
-            runner.record_end_snapshot(run, thread);
-        }
-        // Read before the end is logged, which releases the thread's lock: the worktree is
-        // still the run's.
-        let before_end = match (&thread, ended_well && !edited) {
-            (Some(thread), true) if analyzing => finish_analysis(&runner, run, thread),
-            (_, true) => report_entry(run, root),
-            (_, false) => None,
-        };
-        if let Some(ids) = run.record_event(event, before_end, answer, root) {
-            runner.mark_sent(run, &ids);
-        }
-        if ends_turn && let Some(thread) = &thread {
-            runner.forget_deleted_ask(run, thread);
-        }
-    }
-    // Dropped outside the lock: dropping an agent waits for its process to be reaped.
-    drop(released);
-    if ends_turn && let (Some(run), Some(thread)) = (&run, &thread) {
-        runner.end_analysis_thread(run, thread);
-        runner.finish_plan_run(run);
-    }
-    (runner.notify)();
-    if let Some(ended) = next {
-        #[cfg(test)]
-        runner.pass_next_stage_gate();
-        runner.advance(id, &ended);
-    } else if ends_turn
-        && let Some(ended) = &run
-        && !runner.slots().closed
-    {
-        runner.advance_pipeline(id, ended, ended_well && !edited);
-    }
-}
-
-/// Releases the slot's agent if needed and decides whether a review chain advances to its next
-/// stage, as the turn ends, under `runner.slots()` after any read-only undo has finished outside
-/// the lock.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal helper split out of `on_event` to keep `on_event` readable"
-)]
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "mirrors the turn-end flags already computed in `on_event`"
-)]
-fn finish_turn_slot(
-    runner: &Runner,
-    id: &str,
-    generation: u64,
-    ends_agent: bool,
-    ended_well: bool,
-    analyzing: bool,
-    drafting: bool,
-    stage: Option<&Stage>,
-    run: Option<&Arc<Run>>,
-    undone: Option<String>,
-) -> Option<(Held, Option<Arc<Run>>)> {
-    let mut slots = runner.slots();
-    if slots.let_go(id, generation) {
-        return None;
-    }
-    let slot = slots.by_thread.get_mut(id).expect("let_go found the slot");
-    // An analysis's agent goes with its turn: its thread ends with the run. So does a memory
-    // draft's: the draft is the slot's run now, so no turn could reuse its agent.
-    let released = if ends_agent || analyzing || drafting {
-        slot.release()
-    } else {
-        Held::None
-    };
-    // Re-verify `slot.chain` under the lock: a non-forced `Runner::cancel()` during unlocked
-    // `undo_read_only` may have cleared `slot.chain` without releasing the slot.
-    let stage = stage.filter(|stage| {
-        slot.chain
-            .as_ref()
-            .is_some_and(|chain| chain.stage == **stage)
-    });
-    // Decided under the lock, before the stage's end is logged: a reader that sees the end
-    // sees the decision, and no Stop or new review can replace the chain meanwhile. The
-    // next stage starts once the end is logged.
-    let next = match (stage, run) {
-        (Some(stage), Some(run)) if ended_well => {
-            decide(slot, run, stage, undone).then(|| Arc::clone(run))
-        }
-        (_, Some(run)) => {
-            // No findings are logged for this end: the run says it, in its log, before the
-            // end.
-            if let Some(text) = undone {
-                run.record(Entry::Undone { text });
-            }
-            None
-        }
-        _ => None,
-    };
-    Some((released, next))
-}
-
-/// Ends review stage `stage` of `run`, whose turn ended well in `thread`'s worktree, and decides
-/// whether the review goes on: true when the next stage is to start, else false, the chain
-/// then cleared. A proposer's findings are logged here, before the end, while the run still
-/// takes entries.
-fn decide(slot: &mut Slot, run: &Run, stage: &Stage, undone: Option<String>) -> bool {
-    let none = review::MemoryBlock::default();
-    let (found, memories) = slot.chain.as_ref().map_or((0, &none), |chain| {
-        (chain.findings.len(), &chain.work.memories)
-    });
-    let findings = end_stage(run, stage, found, memories, undone);
-    let goes = match (findings, slot.chain.as_mut()) {
-        (Some(findings), Some(chain)) => goes_on(chain, findings),
-        _ => false,
-    };
-    if !goes {
-        slot.chain = None;
-    }
-    goes
-}
-
-/// Answers `event` when it is a permission request to `held`, a ready agent, as Postil does on
-/// the engineer's behalf (docs/design.md, "Runs", decided with the owner on 2026-11-23: only a
-/// question stops for the engineer), and returns the entry that logs the answer. A run that
-/// may only read (a proposing reviewer's, a memory draft's, or one in a thread that only
-/// reads) is kept so: only its reads, searches, fetches and thinking are allowed. `None` for
-/// any other event, when no option fits, or when a Stop already answered the request (and
-/// logged that) or the agent is gone; the run then shows the request open until it ends.
-fn auto_answer(held: &Held, event: &Event, read_only: bool) -> Option<Entry> {
-    let (Event::Permission(request), Held::Ready { agent, .. }) = (event, held) else {
-        return None;
-    };
-    let call = &request.tool_call;
-    let reads = is_read_only_tool_call(call.kind, call.title.as_deref(), call.raw_input.as_ref());
-    // Once, else always. With neither offered the request waits for the engineer.
-    let kinds = if read_only && !reads {
-        [PermissionKind::RejectOnce, PermissionKind::RejectAlways]
-    } else {
-        [PermissionKind::AllowOnce, PermissionKind::AllowAlways]
-    };
-    let option = first_option(&request.options, kinds)?;
-    agent.answer_permission(request.number, &option).ok()?;
-    Some(Entry::Answer {
-        request: request.number,
-        option: Some(option),
-    })
-}
-
-/// Whether an ACP tool permission request is read-only and safe to allow during read-only runs
-/// (proposing reviewers, memory drafts, read threads). ACP adapters classify MCP tools as
-/// [`ToolKind::Other`], so read-only `hippius-mem` tools are allowlisted by name while mutating
-/// memory tools and all other `Other` tools remain rejected. `taste` reads and writes by its
-/// `action`, which the name does not say: it is allowed only when `input`, the call's own
-/// arguments, names an action that reads. A call that does not show its arguments is not known
-/// to be one, and is rejected.
-fn is_read_only_tool_call(
-    kind: Option<ToolKind>,
-    title: Option<&str>,
-    input: Option<&Value>,
-) -> bool {
-    if matches!(
-        kind,
-        Some(ToolKind::Read | ToolKind::Search | ToolKind::Fetch | ToolKind::Think)
-    ) {
-        return true;
-    }
-    if !matches!(kind, None | Some(ToolKind::Other)) {
-        return false;
-    }
-    let Some(title) = title.map(str::trim) else {
-        return false;
-    };
-    let lower = title.to_ascii_lowercase();
-    let suffix = lower
-        .strip_prefix("mcp__")
-        .or_else(|| lower.strip_prefix("mcp:"))
-        .or_else(|| lower.strip_prefix("mcp/"))
-        .unwrap_or(&lower);
-    let rest = suffix
-        .strip_prefix("hippius-mem")
-        .or_else(|| suffix.strip_prefix("hippius_mem"));
-    let mem_tool = rest.and_then(|after| {
-        after
-            .strip_prefix("__")
-            .or_else(|| after.strip_prefix(':'))
-            .or_else(|| after.strip_prefix('/'))
-            .or_else(|| after.strip_prefix('.'))
-    });
-    match mem_tool {
-        Some("recall" | "get" | "brief" | "history") => true,
-        // `append`, `remove`, `set`, `accept` and the rest change the team's taste, or this
-        // machine's, at once.
-        Some("taste") => input
-            .and_then(|input| input.get("action"))
-            .and_then(Value::as_str)
-            .is_some_and(|action| matches!(action, "list" | "get" | "consolidate" | "proposals")),
-        _ => false,
-    }
-}
-
-/// Moves `chain` to its next stage, given the findings of the stage that ended. Returns
-/// whether there is one to start: not past the last reviewer, and not a judge with nothing
-/// to judge.
-fn goes_on(chain: &mut Chain, findings: Vec<Finding>) -> bool {
-    chain.findings.extend(findings);
-    chain.stage.reviewer += 1;
-    chain.stage.reviewer <= chain.stage.reviewers
-        && !(chain.stage.judges() && chain.findings.is_empty())
-}
-
-/// Ends review stage `stage` of `run`, whose turn ended well, before its end is logged: a
-/// proposer's findings are read from its reply (numbered after the `found` before it, a memory
-/// kept only when `memories`, the stage's block, held it) and logged. `undone` says why the
-/// proposer's edits were put back ([`undo_read_only`]), if it made any. Returns the findings for
-/// the next stage; `None` when the review ends here: this was the judge, or a proposer changed
-/// files.
-fn end_stage(
-    run: &Run,
-    stage: &Stage,
-    found: usize,
-    memories: &review::MemoryBlock,
-    undone: Option<String>,
-) -> Option<Vec<Finding>> {
-    if stage.judges() {
-        return None;
-    }
-    let reply = run.state().reply();
-    let (findings, problem) = match review::findings_in(&reply, found + 1, memories) {
-        Ok(findings) => (findings, None),
-        Err(problem) => (Vec::new(), Some(problem)),
-    };
-    // Edits end the review, so no judge takes a changed tree for the reviewed one.
-    let edited = undone.is_some();
-    run.record(Entry::Findings {
-        findings: findings.clone(),
-        problem: undone.or(problem),
-    });
-    (!edited).then_some(findings)
-}
-
-/// [`undo_read_only`] for a run a forced Stop or a close ends, whose end the agent does not
-/// report: only while it is live, and the run logs what was undone.
-fn undo_if_live(runner: &Runner, run: &Run, thread: &Thread) {
-    if !run.state().live() {
-        return;
-    }
-    if let Some(text) = undo_read_only(runner, run, thread) {
-        run.record(Entry::Undone { text });
-    }
-}
-
-/// When `run` may only read (a proposing reviewer's, a memory draft's in any thread, or any run
-/// of a thread that only reads) and changed `thread`'s worktree, puts the worktree back to the
-/// thread's branch at its tip ([`Repo::reset_to`], ignored files kept) and returns what the run
-/// says about it; `None` for any other run, or one that changed nothing. Called however the
-/// turn ends, a Stop and a close included: edits left there would be taken in by the next run's
-/// commit, and by Apply with it.
-///
-/// Such a run may only read, but an agent that edits without asking is not stopped by the
-/// permission rule. An edit made through a command reports no diff, one it committed leaves
-/// no change, and one on another branch leaves `HEAD` anywhere, so the worktree is asked for
-/// all three: a change, another branch checked out, or the branch moved. A worktree that
-/// cannot be asked counts as changed. Runs git in the worktree, opened by [`thread::open`]:
-/// `status`, `branch`, `rev-parse`, and the reset when needed.
-fn undo_read_only(runner: &Runner, run: &Run, thread: &Thread) -> Option<String> {
-    // The turn's end and a forced Stop or a close may both ask: one at a time.
-    run.wait_while(|state| state.undo_busy).undo_busy = true;
-    let undone = undo_read_only_now(runner, run, thread);
-    run.git_ended(|state| state.undo_busy = false);
-    undone
-}
-
-/// [`undo_read_only`], once no other caller undoes in the worktree.
-fn undo_read_only_now(runner: &Runner, run: &Run, thread: &Thread) -> Option<String> {
-    // Who changed files: a proposing reviewer, by its place in the review, or the agent of a
-    // read-only run: a run of a thread that only reads, or a memory draft in any thread.
-    let reviewer = {
-        let state = run.state();
-        match &state.header.review {
-            Some(stage) if !stage.judges() => Some(stage.reviewer),
-            _ if state.header.read_only => None,
-            _ => return None,
-        }
-    };
-    let home = runner.home.as_deref()?;
-    let said = |undone: String| {
-        Some(match reviewer {
-            Some(reviewer) => format!(
-                "reviewer {reviewer} changed files, though it may only read: {undone}, and \
-                 the review stops here"
-            ),
-            None => format!("the agent changed files, though it may only read: {undone}"),
-        })
-    };
-    let tree = match thread::open(&runner.repo, home, thread) {
-        Ok(tree) => tree,
-        Err(error) => {
-            return said(format!(
-                "its worktree could not be opened: {}",
-                error_chain(&error)
-            ));
-        }
-    };
-    let moved = (|| {
-        Ok::<_, Error>(
-            !tree.changed()?.is_empty()
-                || tree.branch()? != thread.branch
-                || tree.head()?.as_deref() != Some(thread.tip.as_str()),
-        )
-    })()
-    .unwrap_or(true);
-    if !moved && !run.state().has_completed_diffs() {
-        return None;
-    }
-    match tree.reset_to(&thread.branch, &thread.tip) {
-        Ok(()) => said("its changes were undone".to_owned()),
-        Err(error) => said(format!(
-            "its changes could not be undone: {}",
-            error_chain(&error)
-        )),
-    }
-}
-
-/// The id of the first of `options` of the first kind in `kinds` that has one; `None` when
-/// none of `options` is of any of them.
-fn first_option(options: &[PermissionOption], kinds: [PermissionKind; 2]) -> Option<String> {
-    kinds
-        .into_iter()
-        .find_map(|kind| options.iter().find(|option| option.kind == kind))
-        .map(|option| option.option_id.clone())
-}
-
-/// The agent `slots` keep for the thread `first` when it ran `followed`, the slot's run, and
-/// still runs: the one a follow-up or a memory draft of `followed` goes on with. An evicted
-/// thread's agent, kept in another window, worked in a worktree that is gone. The kept agent
-/// goes on with its own choice, model included, whatever the settings now say: a slot changed
-/// since must not drop the conversation or switch its model (decided 2026-11-26). Only a fresh
-/// agent takes the settings' choice.
-fn kept_agent(slots: &Slots, first: &str, evicted: bool, followed: &Arc<Run>) -> Option<Kept> {
-    slots
-        .by_thread
-        .get(first)
-        .filter(|_| !evicted)
-        .filter(|slot| {
-            slot.run
-                .as_ref()
-                .is_some_and(|run| Arc::ptr_eq(run, followed))
-        })
-        .and_then(|slot| match &slot.agent {
-            // The slot's run is `followed`, and the caller names the agent from that run, so
-            // the kept agent is always the run's own agent: only whether it still runs is
-            // checked.
-            Held::Ready {
-                choice,
-                agent,
-                memory,
-            } if agent.is_alive() => Some(Kept {
-                choice: choice.clone(),
-                memory: *memory,
-            }),
-            Held::Ready { .. } | Held::Starting(_) | Held::None => None,
-        })
-}
-
-/// A thread's kept agent, as [`kept_agent`] finds it: its choice, and whether its session got
-/// hippius-mem's server.
-struct Kept {
-    choice: AgentChoice,
-    memory: TeamMemory,
-}
-
-/// The entry that logs the author's report of `run`, a turn that ended well, read from its
-/// reply in `root` (`report::read`); `None` for a review stage, which logs findings instead,
-/// and for a run that only reads, which was asked for none. The caller logs it with the run's
-/// end, under one hold of the run: a forced stop or a close that ends the run first takes
-/// neither. Asks the file system whether each step's path exists, so it is never called under
-/// the `Slots` lock.
-fn report_entry(run: &Run, root: &Path) -> Option<Entry> {
-    let reply = {
-        let state = run.state();
-        // A run that a forced stop or a close ended takes no entry: no file is read for it.
-        if state.header.review.is_some() || state.header.read_only || !state.live() {
-            return None;
-        }
-        state.reply()
-    };
-    Some(match report::read(&reply, root) {
-        Ok(report) => Entry::Report { report },
-        Err(problem) => Entry::NoReport { problem },
-    })
-}
-
-/// Merges the reply of `run`, an analysis whose turn ended well in `thread`'s worktree, into
-/// the analysis ([`analysis::merge`]), and returns the entry that says why nothing was stored,
-/// if nothing was; `None` once stored, and for a run that is not an analysis or whose end a
-/// forced stop or a close claimed first ([`Run::claim_end`]). Its own claim keeps those from
-/// ending the run, and so from freeing the worktree, while it reads there. The caller logs it
-/// with the run's end, while the run still holds its thread's lock, so no window starts a run
-/// in the worktree meanwhile. Reads every cited file in the worktree and takes `analysis.lock`, so
-/// it is never called under the `Slots` lock.
-fn finish_analysis(runner: &Runner, run: &Run, thread: &Thread) -> Option<Entry> {
-    let (asked, id, reply) = {
-        let state = run.state();
-        (
-            state.header.analysis.clone()?,
-            state.header.id.clone(),
-            state.reply(),
-        )
-    };
-    // A forced Stop or a close that claimed the end first ends the run: nothing is stored.
-    if !run.claim_end() {
-        return None;
-    }
-    #[cfg(test)]
-    runner.pass_merge_gate();
-    // A run has a thread only with a home: `thread::plan` refuses one without.
-    let home = runner.home.as_deref()?;
-    let problem = match thread::open(&runner.repo, home, thread) {
-        Ok(tree) => analysis::merge(&runner.repo, &tree, &id, &asked, &reply).err()?,
-        Err(error) => format!(
-            "its worktree could not be opened, so nothing was stored: {}",
-            error_chain(&error)
-        ),
-    };
-    Some(Entry::NoAnalysis { problem })
-}
-
-/// Says on `run` that no snapshot was taken, and why: the run goes on, without its changes
-/// view ([`Runner::commit_worktree`] says what became of the work).
-fn no_snapshot(run: &Run, error: &Error) {
-    run.state().problem.get_or_insert(format!(
-        "no snapshot of the files was taken: {}",
-        error_chain(error)
-    ));
-}
-
-/// The message of the commit a snapshot at `point` makes for the run `header` describes: what
-/// was asked, so the branch reads as the thread's history. A commit before a run takes only
-/// what was left in the worktree since the last one (a commit that failed, or a hand edit).
-fn commit_message(header: &Header, point: Point, pipeline_label: Option<&str>) -> String {
-    let id = &header.id;
-    if point == Point::Before {
-        return format!("Postil: work left in the worktree before {id}");
-    }
-    match (&header.review, &header.follow_up) {
-        (Some(stage), _) => format!(
-            "Postil {id}: reviewer {} of {} on {}",
-            stage.reviewer, stage.reviewers, stage.of
-        ),
-        (None, Some(follow_up)) => format!(
-            "Postil {id}: follow-up of {}\n\n{}\n",
-            follow_up.of,
-            follow_up.text.trim_end()
-        ),
-        (None, None) => {
-            if let Some(label) = pipeline_label {
-                format!("Postil {id}: {label}\n")
-            } else {
-                format!(
-                    "Postil {id}: notes {}\n\n{}\n",
-                    header.notes.join(", "),
-                    header.prompt.trim_end()
-                )
-            }
-        }
-    }
-}
-
-/// The files `diffs` edit, each once, in the order first edited.
-fn edited_files(diffs: &[Diff]) -> Vec<String> {
-    let mut files: Vec<String> = Vec::new();
-    for diff in diffs {
-        if !files.contains(&diff.path) {
-            files.push(diff.path.clone());
-        }
-    }
-    files
-}
-
-/// Sends the prompt to a running agent. Its notes are marked sent once the agent shows it
-/// took the turn ([`Run::record_event`]).
-///
-/// A kept agent can send an update for its previous turn after replying to it. One that
-/// arrives after this prompt was sent counts as the sign, though the agent may not have
-/// read the prompt yet: ACP's updates carry no turn, so the two cannot be told apart.
-/// The risk is accepted. The reader reads each line as the agent writes it, and a send
-/// takes a request from the page, so only an update the agent holds back after its reply
-/// can land here.
-///
-/// The prompt links files in `root`, the worktree the agent works in.
-fn begin(agent: &Agent, run: &Run, ids: &[String], prompt: &Prompt, root: &Path) {
-    run.set_model(agent.model());
-    if !ids.is_empty() {
-        run.state().unmarked = Some(ids.to_vec());
-    }
-    let blocks = prompt_blocks(prompt, root);
-    if let Err(error) = agent.prompt(&blocks) {
-        return run.record(Entry::Failed {
-            error: error_chain(&error),
-        });
-    }
-    run.record(Entry::Started);
-}
-
-/// The MCP servers `memory` gives `run`'s agent. A notice that it gives none goes on `run` at
-/// once, so a run that then fails to start says it too: the notice is given once
-/// ([`Memory::for_run`]), unless the run has one already ([`first_memory_notice`]).
-fn mcp_servers(run: &Run, memory: RunMemory) -> Vec<McpServer> {
-    match memory {
-        RunMemory::Server(server) => vec![server],
-        RunMemory::None { notice } => {
-            if let Some(notice) = notice {
-                first_memory_notice(run, notice);
-            }
-            Vec::new()
-        }
-    }
-}
-
-/// Gives `run` the memory notice `notice` unless it has one: the first stays. A review's
-/// recall that failed comes before the start finds no server or the agent refuses it, and says
-/// why the review has no memories.
-fn first_memory_notice(run: &Run, notice: String) {
-    run.state().memory_notice.get_or_insert(notice);
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_chain_s_debug_output_counts_its_findings_and_never_shows_their_text() {
-        let chain = Chain {
-            stage: Stage {
-                of: "R1".to_owned(),
-                reviewer: 2,
-                reviewers: 2,
-            },
-            reviewers: Vec::new(),
-            work: Work {
-                prompt: "secret note".to_owned(),
-                reply: "secret reply".to_owned(),
-                diffs: Vec::new(),
-                report: None,
-                memories: review::MemoryBlock::new(vec![review::MemoryNote {
-                    id: "mem_01A".to_owned(),
-                    kind: "gotcha".to_owned(),
-                    author: "5CrAuthor".to_owned(),
-                    summary: "secret summary".to_owned(),
-                    body: "secret body".to_owned(),
-                }]),
-            },
-            notes: vec!["N1".to_owned()],
-            files: Vec::new(),
-            findings: vec![Finding {
-                id: "F1".to_owned(),
-                note: None,
-                path: None,
-                line: None,
-                text: "secret finding".to_owned(),
-                fix: Some("secret fix".to_owned()),
-                memory: Some("mem_01A".to_owned()),
-            }],
-            memory: TeamMemory::Off,
-        };
-        let shown = format!("{chain:?}");
-        assert!(
-            shown.contains("reviewer: 2") && shown.contains("findings: 1"),
-            "{shown}"
-        );
-        assert!(!shown.contains("secret"), "{shown}");
-    }
-
-    #[test]
-    fn is_read_only_tool_call_allows_read_only_hippius_mem_and_rejects_writes() {
-        let reads = |kind, title| is_read_only_tool_call(kind, title, None);
-        assert!(reads(Some(ToolKind::Read), None));
-        for allowed in [
-            "hippius-mem__recall",
-            "mcp__hippius-mem__get",
-            "hippius-mem__history",
-            "hippius-mem:recall",
-            "mcp:hippius-mem/get",
-            "Hippius-Mem.History",
-        ] {
-            assert!(reads(Some(ToolKind::Other), Some(allowed)), "{allowed}");
-        }
-        assert!(reads(None, Some("hippius_mem__brief")));
-        // Mutating hippius-mem tools and non-memory Other/Edit/Execute tools stay rejected.
-        for rejected in [
-            "hippius-mem__remember",
-            "hippius-mem__edit",
-            "hippius-mem__forget",
-            "hippius-mem__link",
-            "hippius-mem__reconcile",
-            "hippius-mem__redact",
-            "hippius-mem__refresh",
-            "use_tool",
-            "bash",
-        ] {
-            assert!(
-                !reads(Some(ToolKind::Other), Some(rejected)),
-                "must stay rejected: {rejected}"
-            );
-        }
-        assert!(!reads(Some(ToolKind::Edit), Some("hippius-mem__recall")));
-    }
-
-    /// One tool reads and writes taste: a run that may only read is let through for the
-    /// actions that read, and never for one that writes or does not say.
-    #[test]
-    fn a_read_only_run_reads_taste_and_never_writes_it() {
-        let taste = |input: Option<Value>| {
-            is_read_only_tool_call(
-                Some(ToolKind::Other),
-                Some("mcp__hippius-mem__taste"),
-                input.as_ref(),
-            )
-        };
-        for action in ["list", "get", "consolidate", "proposals"] {
-            assert!(
-                taste(Some(serde_json::json!({ "action": action }))),
-                "{action}"
-            );
-        }
-        for action in ["append", "remove", "set", "accept", "deny", "adopt", "GET"] {
-            let input = serde_json::json!({ "action": action, "topic": "rust", "rule": "r" });
-            assert!(!taste(Some(input)), "must stay rejected: {action}");
-        }
-        assert!(!taste(None), "no arguments shown");
-        assert!(!taste(Some(serde_json::json!({ "topic": "rust" }))));
-        assert!(!taste(Some(serde_json::json!({ "action": 1 }))));
-        // The arguments of a tool that only reads are not asked.
-        assert!(is_read_only_tool_call(
-            Some(ToolKind::Other),
-            Some("hippius-mem__recall"),
-            Some(&serde_json::json!({ "action": "append" })),
-        ));
-    }
-}
+mod tests;
