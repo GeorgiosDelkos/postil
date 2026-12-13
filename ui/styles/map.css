@@ -29,8 +29,8 @@
 
 /* The room between the change map's way back and the counts, cut with an ellipsis when short. */
 .map-crumbs {
-  flex: 1;
-  min-width: 0;
+  flex: 1 0 56px;
+  min-width: 56px;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -76,7 +76,10 @@
 }
 
 .map-counts {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
