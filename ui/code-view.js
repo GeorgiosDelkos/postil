@@ -96,10 +96,13 @@ export function codeView({
   parkEl.hidden = true;
   rowsEl.after(parkEl);
 
-  // The reply to `api/file`: { ok, body }, the body a file view or the reason it failed.
+  let lastFileRaw = null;
+
+  // The reply to `api/file`: { ok, body, raw }, the body a file view or the reason it failed.
   async function fetchFile(path) {
     const response = await fetch(`api/file?path=${encodeURIComponent(path)}`);
-    return { ok: response.ok, body: response.ok ? await response.json() : await response.text() };
+    const raw = await response.text();
+    return { ok: response.ok, body: response.ok ? JSON.parse(raw) : raw, raw };
   }
 
   // Opens `path` in the code pane. Returns whether it was shown: not when a draft note would
@@ -125,7 +128,7 @@ export function codeView({
     return outcome;
   }
 
-  async function readAndShow(path, { onlyFound }) {
+  async function readAndShow(path, { onlyFound, recordHistory = true }) {
     if (state.composer?.text.trim()) {
       state.composer.node.querySelector("textarea").focus();
       return "held";
@@ -163,7 +166,12 @@ export function codeView({
       renderCode({ force: true });
       return "missing";
     }
+    const leftPlace =
+      recordHistory && !stepping && state.file && state.file.path !== path ? currentPlace() : null;
     showFile(path, reply, { keepView: false });
+    if (leftPlace && state.file) {
+      history.jump(leftPlace, { path: state.file.path, line: 1, scrollTop: 0, selection: null });
+    }
     onFileOpened();
     return "shown";
   }
@@ -177,9 +185,13 @@ export function codeView({
     const selected = Math.max(state.selection?.anchor ?? 0, state.selection?.head ?? 0);
     if (!keepView || selected >= lines) {
       state.selection = null;
+      visualMode = false;
     }
+    const unchanged =
+      keepView && previous === path && reply.ok && reply.raw != null && reply.raw === lastFileRaw;
     if (reply.ok) {
       state.file = reply.body;
+      lastFileRaw = reply.raw ?? null;
       codeEmptyEl.hidden = true;
       // The gutter fits the file's largest line number, and at least three digits so short
       // files keep one width.
@@ -187,6 +199,7 @@ export function codeView({
       rowsEl.style.setProperty("--gutter-digits", String(digits));
     } else {
       state.file = null;
+      lastFileRaw = null;
       codeEmptyEl.hidden = false;
       codeEmptyEl.textContent = reply.body;
     }
@@ -201,7 +214,11 @@ export function codeView({
       codeEl.scrollTop = 0;
       held = null;
     }
-    renderCode({ force: true });
+    if (unchanged) {
+      redecorateRows();
+    } else {
+      renderCode({ force: true });
+    }
     onActiveLine();
     // The matches found in the lines shown before are another file's, or this one's before
     // its lines moved: found again, and from where the find was when the file is the same.
@@ -440,6 +457,69 @@ export function codeView({
     return row;
   }
 
+  // Highlights inline find-in-file substring matches inside `.ln > .c` without dropping syntax
+  // color tokens. When `findRegex` is null, restores the original token spans if previously marked.
+  function applyFindHighlight(row, index) {
+    const codeSpan = row.querySelector(".c");
+    if (!codeSpan) return;
+    const active = !findBar.hidden && findMatcher !== null;
+    const isCurrent = active && findMatches[findIndex] === index + 1;
+    const key = active ? `${findQueryKey}:${isCurrent ? 1 : 0}` : "";
+    if ((codeSpan.dataset.findKey ?? "") === key) return;
+    codeSpan.dataset.findKey = key;
+    const tokens = state.file?.lines[index];
+    if (!tokens) return;
+    codeSpan.replaceChildren();
+    if (!active) {
+      appendTokens(codeSpan, tokens);
+      return;
+    }
+    const text = lineText(tokens);
+    findMatcher.lastIndex = 0;
+    const ranges = [];
+    let m;
+    while ((m = findMatcher.exec(text)) !== null) {
+      if (m[0].length === 0) {
+        findMatcher.lastIndex += 1;
+        if (findMatcher.lastIndex > text.length) break;
+        continue;
+      }
+      ranges.push([m.index, m.index + m[0].length]);
+      if (ranges.length >= 200) break;
+    }
+    if (ranges.length === 0) {
+      appendTokens(codeSpan, tokens);
+      return;
+    }
+    let pos = 0;
+    let r = 0;
+    for (const [cls, slice] of tokens) {
+      let local = 0;
+      while (local < slice.length) {
+        const abs = pos + local;
+        while (r < ranges.length && ranges[r][1] <= abs) r += 1;
+        const hit = r < ranges.length && ranges[r][0] <= abs && abs < ranges[r][1];
+        const endAbs = hit
+          ? Math.min(pos + slice.length, ranges[r][1])
+          : r < ranges.length
+            ? Math.min(pos + slice.length, ranges[r][0])
+            : pos + slice.length;
+        const part = slice.slice(local, endAbs - pos);
+        if (hit) {
+          const mark = el("mark", isCurrent ? "find-hit current" : "find-hit", part);
+          if (cls) mark.classList.add(cls);
+          codeSpan.append(mark);
+        } else if (cls) {
+          codeSpan.append(el("span", cls, part));
+        } else {
+          codeSpan.append(part);
+        }
+        local = endAbs - pos;
+      }
+      pos += slice.length;
+    }
+  }
+
   // Applies selection, map and note styling to a row. Called for new rows and again when the
   // selection, the notes or the analysis change, so those changes do not rebuild the rows.
   function decorateRow(row, index) {
@@ -447,6 +527,7 @@ export function codeView({
     row.classList.toggle("jumped", jumped?.path === state.file?.path && jumped.index === index);
     const onMap = mapped?.path === state.file?.path && mapped.start <= index && index <= mapped.end;
     row.classList.toggle("mapped", onMap);
+    applyFindHighlight(row, index);
 
     // The stripe and chip are replaced only when their key changes, as the remark below is.
     const mark = state.mapMarkers ? (state.markByLine.get(index) ?? null) : null;
@@ -669,6 +750,8 @@ export function codeView({
       jumpFromPoint(event.clientX, event.clientY);
       return;
     }
+    // Gutter click/drag always exits keyboard visual mode.
+    visualMode = false;
     if (event.button !== 0 || event.target.classList.contains("n") || state.composer) return;
     textDrag = { lines: null };
   });
@@ -680,18 +763,24 @@ export function codeView({
     const line = lineOfEvent(event);
     const mark = state.markByLine.get(line);
     const noteMark = state.noteMarkByLine.get(line);
-    if (event.target.closest(".map-stripe")) openMapNode(mark.diagramId, mark.nodeId);
-    else if (event.target.closest(".map-chip")) openMapNode(mark.chip.diagramId, mark.chip.nodeId);
-    else if (event.target.closest(".map-chip-more")) {
+    if (event.target.closest(".map-stripe")) {
+      if (mark) openMapNode(mark.diagramId, mark.nodeId);
+    } else if (event.target.closest(".map-chip")) {
+      if (mark?.chip) openMapNode(mark.chip.diagramId, mark.chip.nodeId);
+    } else if (event.target.closest(".map-chip-more")) {
+      if (!mark?.chip?.others) return;
       const others = mark.chip.others.map((other) => ({
         label: other.label,
         detail: other.diagramTitle,
         run: () => openMapNode(other.diagramId, other.nodeId),
       }));
       menu.open(event.clientX, event.clientY, others);
-    } else if (event.target.closest(".note-stripe")) openNote(noteMark.noteId);
-    else if (event.target.closest(".note-chip")) openNote(noteMark.chip.noteId);
-    else if (event.target.closest(".note-chip-more")) {
+    } else if (event.target.closest(".note-stripe")) {
+      if (noteMark) openNote(noteMark.noteId);
+    } else if (event.target.closest(".note-chip")) {
+      if (noteMark?.chip) openNote(noteMark.chip.noteId);
+    } else if (event.target.closest(".note-chip-more")) {
+      if (!noteMark?.chip?.others) return;
       const others = noteMark.chip.others.map((other) => ({
         label: other.noteId,
         detail: other.body,
@@ -722,6 +811,7 @@ export function codeView({
     const lines = currentDragLines(textDrag.lines);
     textDrag = null;
     if (state.composer) return;
+    visualMode = false;
     state.selection = lines ? { anchor: lines.start, head: lines.end } : null;
     redecorateRows();
   });
@@ -764,6 +854,7 @@ export function codeView({
   }
 
   function clearSelection() {
+    visualMode = false;
     state.selection = null;
     redecorateRows();
   }
@@ -942,7 +1033,8 @@ export function codeView({
   let stepping = false;
 
   // The name under the point (`x`, `y`) in the code, with its 0-based line: `{ name, line }`,
-  // or null on none, or on a string, keyword or comment.
+  // or null on none, or on a string, keyword or comment. Walks `.c` text nodes so identifiers
+  // split by `<mark class="find-hit">` resolve whole.
   function nameAtPoint(x, y) {
     const caret = document.caretRangeFromPoint(x, y);
     const node = caret?.startContainer;
@@ -950,14 +1042,40 @@ export function codeView({
     const token = node.parentElement;
     const cell = token?.closest(".c");
     if (!cell || !rowsEl.contains(cell)) return null;
-    if (token !== cell && NO_DEFINITION.has(token.className)) return null;
-    const found = nameAt(node.data, caret.startOffset);
+    if (token !== cell && [...token.classList].some((cls) => NO_DEFINITION.has(cls))) return null;
+    const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+    let totalOffset = 0;
+    let foundNode = false;
+    for (let cur = walker.nextNode(); cur; cur = walker.nextNode()) {
+      if (cur === node) {
+        totalOffset += caret.startOffset;
+        foundNode = true;
+        break;
+      }
+      totalOffset += cur.data.length;
+    }
+    if (!foundNode) return null;
+    const fullText = cell.textContent ?? "";
+    const found = nameAt(fullText, totalOffset);
     if (!found) return null;
     // Past a line's end, WebKit puts the caret after its last character: only a point on
     // the name itself counts.
     const range = document.createRange();
-    range.setStart(node, found.start);
-    range.setEnd(node, found.end);
+    const spanWalker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+    let pos = 0;
+    let startSet = false;
+    for (let cur = spanWalker.nextNode(); cur; cur = spanWalker.nextNode()) {
+      const next = pos + cur.data.length;
+      if (!startSet && found.start <= next) {
+        range.setStart(cur, found.start - pos);
+        startSet = true;
+      }
+      if (startSet && found.end <= next) {
+        range.setEnd(cur, found.end - pos);
+        break;
+      }
+      pos = next;
+    }
     const box = range.getBoundingClientRect();
     if (x < box.left || x > box.right || y < box.top || y > box.bottom) return null;
     return { name: found.name, line: Number(cell.closest(".ln").dataset.line) };
@@ -1047,7 +1165,7 @@ export function codeView({
   // another open overtook this one), as `jumpHistory().step` takes.
   async function showPlace(place) {
     if (state.file?.path !== place.path) {
-      const opened = await openFileFor(place.path, { onlyFound: true });
+      const opened = await openFileFor(place.path, { onlyFound: true, recordHistory: false });
       if (opened === "held") return "superseded";
       if (opened !== "shown") return opened;
     }
@@ -1091,17 +1209,89 @@ export function codeView({
     }
   }
 
+  // ---- Keyboard line navigation & visual selection (j/k, arrows, v, gg/G) ------------------
+  let visualMode = false;
+  let lastGAt = 0;
+
+  function moveCursor(targetLine, extend) {
+    const max = lineCount() - 1;
+    if (max < 0) return;
+    const clamped = Math.max(0, Math.min(max, targetLine));
+    if (extend && state.selection) {
+      state.selection = { anchor: state.selection.anchor, head: clamped };
+    } else {
+      state.selection = { anchor: clamped, head: clamped };
+    }
+    jumped = null;
+    const top = lineTop(clamped);
+    const bottom = top + lineHeight;
+    if (top < codeEl.scrollTop + lineHeight) {
+      codeEl.scrollTop = Math.max(0, top - lineHeight * 2);
+    } else if (bottom > codeEl.scrollTop + codeEl.clientHeight - lineHeight) {
+      codeEl.scrollTop = bottom - codeEl.clientHeight + lineHeight * 2;
+    }
+    redecorateRows();
+    onActiveLine();
+  }
+
+  codeEl.addEventListener("keydown", (event) => {
+    if (isComposing(event) || state.composer || !state.file) return;
+    if (event.target.matches("input, textarea, select, [contenteditable]")) return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    const max = lineCount() - 1;
+    if (max < 0) return;
+    if (event.key !== "g" || event.shiftKey) lastGAt = 0;
+    const currentLine = state.selection ? state.selection.head : activeLine();
+    if (event.key === "j" || event.key === "J" || event.key === "ArrowDown") {
+      event.preventDefault();
+      moveCursor(currentLine + 1, event.shiftKey || visualMode);
+    } else if (event.key === "k" || event.key === "K" || event.key === "ArrowUp") {
+      event.preventDefault();
+      moveCursor(currentLine - 1, event.shiftKey || visualMode);
+    } else if (event.key === "v" && !event.shiftKey) {
+      event.preventDefault();
+      visualMode = !visualMode;
+      if (visualMode && !state.selection) {
+        moveCursor(currentLine, false);
+      }
+    } else if (event.key === "G") {
+      event.preventDefault();
+      moveCursor(max, visualMode);
+    } else if (event.key === "g" && !event.shiftKey) {
+      const now = Date.now();
+      if (now - lastGAt < 500) {
+        lastGAt = 0;
+        event.preventDefault();
+        moveCursor(0, visualMode);
+      } else {
+        lastGAt = now;
+      }
+    }
+  });
+
   // ---- Find in file (Cmd-F) and go to line (Cmd-G) -----------------------------------------
   //
-  // The bar above the code: what is typed is looked for in the open file's lines, case ignored,
-  // and `:` then a number goes to that line.
+  // The bar above the code: what is typed is looked for in the open file's lines (with optional
+  // case-sensitive and regex toggles), and `:` then a number goes to that line.
 
   const findBar = $("code-find-bar");
   const findInput = $("code-find-input");
   const findCount = $("code-find-count");
+  const findCaseBtn = $("code-find-case");
+  const findRegexBtn = $("code-find-regex");
   // The 1-based lines that match, and which of them the pane shows.
   let findMatches = [];
   let findIndex = 0;
+  let findCaseSensitive = false;
+  let findUseRegex = false;
+  let findMatcher = null;
+  let findQueryKey = "";
+
+  function buildFindRegex(raw) {
+    if (!raw || raw.startsWith(":")) return null;
+    const source = findUseRegex ? raw : raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(source, findCaseSensitive ? "g" : "gi");
+  }
 
   // Finds what the box holds in the open file. `keep`: the file was read again (a refresh),
   // and the engineer is still where they were: the find goes on from the match at or after the
@@ -1111,8 +1301,11 @@ export function codeView({
     const was = keep ? findMatches[findIndex] : undefined;
     findMatches = [];
     findIndex = 0;
+    findMatcher = null;
+    findQueryKey = `${findCaseSensitive ? 1 : 0}:${findUseRegex ? 1 : 0}:${raw}`;
     if (!state.file || !raw) {
       findCount.textContent = "";
+      redecorateRows();
       return;
     }
     if (raw.startsWith(":")) {
@@ -1124,12 +1317,27 @@ export function codeView({
       } else {
         findCount.textContent = `1–${max}`;
       }
+      redecorateRows();
       return;
     }
-    const needle = raw.toLowerCase();
-    const lines = searchableLines(state.file.lines);
-    for (let index = 0; index < lines.length; index += 1) {
-      if (lines[index].includes(needle)) findMatches.push(index + 1);
+    try {
+      findMatcher = buildFindRegex(raw);
+    } catch {
+      findCount.textContent = "Invalid regex";
+      redecorateRows();
+      return;
+    }
+    if (!findCaseSensitive && !findUseRegex) {
+      const needle = raw.toLowerCase();
+      const lines = searchableLines(state.file.lines);
+      for (let index = 0; index < lines.length; index += 1) {
+        if (lines[index].includes(needle)) findMatches.push(index + 1);
+      }
+    } else {
+      for (let index = 0; index < state.file.lines.length; index += 1) {
+        findMatcher.lastIndex = 0;
+        if (findMatcher.test(lineText(state.file.lines[index]))) findMatches.push(index + 1);
+      }
     }
     if (was !== undefined && findMatches.length > 0) {
       const at = findMatches.findIndex((line) => line >= was);
@@ -1138,6 +1346,7 @@ export function codeView({
     findCount.textContent = findMatches.length
       ? `${findIndex + 1} / ${findMatches.length}`
       : "0 matches";
+    redecorateRows();
   }
 
   // Shows the match `delta` after the one shown (0 for that one), wrapping round.
@@ -1164,9 +1373,26 @@ export function codeView({
   function closeFind() {
     if (findBar.hidden) return false;
     findBar.hidden = true;
+    findMatcher = null;
+    redecorateRows();
     codeEl.focus();
     return true;
   }
+
+  findCaseBtn?.addEventListener("click", () => {
+    findCaseSensitive = !findCaseSensitive;
+    findCaseBtn.setAttribute("aria-pressed", String(findCaseSensitive));
+    findInFile({ keep: true });
+    if (findMatches.length > 0 && !findInput.value.startsWith(":")) stepFind(0);
+    findInput.focus();
+  });
+  findRegexBtn?.addEventListener("click", () => {
+    findUseRegex = !findUseRegex;
+    findRegexBtn.setAttribute("aria-pressed", String(findUseRegex));
+    findInFile({ keep: true });
+    if (findMatches.length > 0 && !findInput.value.startsWith(":")) stepFind(0);
+    findInput.focus();
+  });
 
   findInput.addEventListener("input", () => {
     findInFile();
@@ -1290,6 +1516,7 @@ export function codeView({
     }
     state.composer = null;
     state.selection = null;
+    visualMode = false;
     renderCode({ force: true });
     onActiveLine();
     onComposerClosed();

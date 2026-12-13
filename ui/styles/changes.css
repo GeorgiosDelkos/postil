@@ -1,0 +1,1119 @@
+/* The changes view: what runs changed, over the open file (ui/changes-view.js). */
+.changes-view {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: auto;
+  padding: var(--pane-pad) var(--pane-pad) 24px;
+  background: var(--surface);
+  outline: none;
+  container-type: inline-size;
+}
+
+/* The scrolling panes take focus so the keyboard scrolls them. After a key, focus on one is
+   drawn inside its edge; after the pointer, nothing is (ui/app.js sets `keyboard-input`).
+   The ring's bottom corners follow the pane's (10 px less its 1 px border), which would
+   otherwise cut them. */
+body.keyboard-input .code:focus-visible,
+body.keyboard-input .prompt-preview:focus-visible,
+body.keyboard-input .changes-view:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: 0 0 calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px);
+}
+
+.changes-notice {
+  margin-bottom: 12px;
+  color: var(--text-muted);
+  font-size: var(--fs-md);
+}
+
+.changes-file {
+  margin-bottom: 16px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.changes-file-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 var(--card-pad-x);
+  background: var(--raised);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-sm);
+  min-height: 38px;
+}
+
+.changes-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.changes-status {
+  color: var(--text-muted);
+}
+
+.changes-status.added {
+  color: var(--added);
+}
+
+.changes-status.deleted {
+  color: var(--removed);
+}
+
+.changes-stats {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+.changes-hunk {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 12px;
+  color: var(--text-muted);
+  font: var(--fs-xs)/1.6 var(--font-mono);
+}
+
+.changes-line {
+  display: grid;
+  grid-template-columns: 4ch 4ch 2ch 1fr;
+  font: var(--code-font-size)/1.6 var(--font-mono);
+  contain: layout style;
+}
+
+.changes-line.add {
+  background: var(--added-wash);
+}
+
+.changes-line.del {
+  background: var(--removed-wash);
+}
+
+.changes-number {
+  padding-right: 8px;
+  color: var(--text-muted);
+  text-align: right;
+  padding: 0 8px 0 0;
+}
+
+button.changes-number {
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+  line-height: inherit;
+}
+
+button.changes-number:hover,
+button.changes-number:focus-visible {
+  color: var(--accent);
+  outline: none;
+}
+
+.changes-sign {
+  color: var(--text-muted);
+}
+
+.changes-line.add .changes-sign {
+  color: var(--added);
+}
+
+.changes-line.del .changes-sign {
+  color: var(--removed);
+}
+
+.changes-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.changes-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 12px 8px calc(10ch + 12px);
+}
+
+.changes-more {
+  margin: 8px 12px 10px;
+}
+
+/* The changes view's order and rating controls, in the pane's header beside the counts. */
+.meta:has(.segmented) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.meta .segmented {
+  font-family: "Geist", system-ui, sans-serif;
+}
+
+/* One step of the walkthrough: what the author says, then the hunks its lines overlap. */
+.changes-step {
+  margin-bottom: 22px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border);
+}
+
+.changes-step[aria-current="step"] {
+  border-left-color: var(--accent);
+}
+
+.changes-step-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: var(--fs-md);
+}
+
+.changes-step-number {
+  flex: none;
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.changes-step-head .changes-path {
+  color: var(--text-muted);
+}
+
+.changes-why {
+  margin-bottom: 8px;
+  color: var(--text-soft);
+  font-size: var(--fs-md);
+}
+
+.changes-step .changes-file {
+  margin-bottom: 10px;
+}
+
+.changes-hunk-header {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A folded `mechanical` hunk: one line with its counts, opened by a click. */
+button.changes-fold {
+  width: 100%;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.changes-fold:hover,
+button.changes-fold:focus-visible {
+  background: var(--hover);
+  outline: none;
+}
+
+.changes-risk {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+.changes-risk.eyes {
+  border-color: var(--attention-border);
+  color: var(--attention);
+}
+
+.changes-loose {
+  padding-left: 0;
+  margin-bottom: 10px;
+}
+
+.changes-finding {
+  border-color: var(--attention-border);
+}
+
+.changes-finding-verdict {
+  flex: 1;
+  color: var(--attention);
+}
+
+/* Editing a note's text in its dialog. */
+.note-dialog-label .note-dialog-edit {
+  margin-left: auto;
+}
+
+.note-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.note-edit-input {
+  font-size: var(--fs-md);
+}
+
+.note-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* The dialog for a note on a whole file or folder: one text box, so narrower than a note's
+   detail. */
+.note-dialog.path-note {
+  width: min(var(--dialog-narrow), 100vw - 48px);
+}
+
+.path-note-input {
+  resize: vertical;
+}
+
+/* The list a name with several definitions opens (ui/definitions-dialog.js). */
+.note-dialog.definitions-dialog {
+  width: min(var(--dialog-narrow), 100vw - 48px);
+}
+
+.definitions-list {
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.definition-card {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 8px var(--card-pad-x);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.definition-card:hover,
+.definition-card:focus-visible {
+  background: var(--hover);
+  border-color: var(--accent);
+  outline: none;
+}
+
+.definition-kind {
+  flex: none;
+  min-width: 64px;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.definition-place {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font: var(--fs-sm) var(--font-mono);
+}
+
+/* Focus mode: the code alone, centered at a readable width (Cmd-\). */
+/* The side columns shrink rather than leave the grid, so the change can be eased; they keep
+   what centers the code column at 1100 px (1120 px with the two gaps). */
+body.focus-mode {
+  grid-template-columns:
+    max(0px, (100% - 1120px) / 2)
+    minmax(0, 1fr)
+    max(0px, (100% - 1120px) / 2);
+  /* The rail is hidden; the code starts below the window buttons. */
+  padding: var(--titlebar-height) 0 var(--gap) 0;
+}
+
+body.focus-mode > .left-rail,
+body.focus-mode > .tray {
+  visibility: hidden;
+  opacity: 0;
+  overflow: hidden;
+}
+
+body.focus-mode > .divider,
+body.focus-mode .map-pane {
+  display: none;
+}
+
+/* Side panes fade in 160 ms (docs/design.md, "Motion"). The grid layout snaps once instead of
+   transitioning `grid-template-columns` or `padding`, avoiding per-frame reflow and ResizeObserver
+   storms. */
+body.panes-moving > .left-rail,
+body.panes-moving > .tray,
+body.panes-moving .sidebar {
+  overflow: hidden;
+  transition: opacity 160ms ease-out;
+}
+
+/* Visibility is eased only on the way out, so the panes stay seen while they fade. On the way
+   in it turns at once: WebKit keeps an element unfocusable while its visibility eases from
+   hidden, and Cmd-P focuses the filter as focus mode or collapsed files ends. */
+body.panes-moving.focus-mode > .left-rail,
+body.panes-moving.focus-mode > .tray,
+body.panes-moving.files-collapsed .sidebar {
+  transition:
+    opacity 160ms ease-out,
+    visibility 160ms;
+}
+
+body.focus-mode .focus-pill {
+  display: inline-flex;
+}
+
+/* Room under the last lines, so the pill covers none of them. */
+body.focus-mode .code {
+  padding-bottom: 56px;
+}
+
+/* Shown only in focus mode. */
+.focus-pill {
+  display: none;
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 3;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  box-shadow: var(--shadow-small);
+  cursor: pointer;
+  height: var(--control);
+}
+
+.focus-pill:disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.focus-pill:not(:disabled):hover {
+  border-color: var(--accent);
+}
+
+/* Dialogs, the toast, and the views over the code come in short and end still (docs/design.md,
+   "Motion"). */
+.note-dialog[open],
+.settings[open],
+.wizard[open] {
+  animation: dialog-in 120ms ease-out;
+}
+
+.note-dialog[open]::backdrop,
+.settings[open]::backdrop,
+.wizard[open]::backdrop {
+  animation: fade-in 120ms ease-out;
+}
+
+.toast:not([hidden]) {
+  animation: toast-in 120ms ease-out;
+}
+
+.changes-view:not([hidden]),
+.prompt-preview:not([hidden]) {
+  animation: fade-in 120ms ease-out;
+}
+
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px);
+  }
+}
+
+/* Usage strip, live quota popover, and Usage report dialog. */
+
+.quota-strip {
+  width: 100%;
+  /* One grid for every row, so the bars share a column and the values another. */
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 28px auto;
+  align-items: center;
+  gap: 5px 8px;
+  margin-bottom: 0;
+  padding: 8px 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-soft);
+  font: inherit;
+  text-align: left;
+}
+
+.quota-strip:hover,
+.quota-strip:focus-visible,
+.quota-strip[aria-expanded="true"] {
+  background: var(--hover);
+  border-color: var(--border-strong);
+  color: var(--text-strong);
+  outline: none;
+}
+
+.quota-strip-row {
+  display: contents;
+}
+
+.quota-strip-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--text-strong);
+}
+
+.quota-strip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quota-mini-track {
+  display: block;
+  width: 20px;
+  height: 3.5px;
+  background: var(--canvas);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.quota-mini-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.quota-mini-fill.tone-warn {
+  background: var(--note);
+}
+
+.quota-mini-fill.tone-critical {
+  background: var(--attention);
+}
+
+.quota-strip-bar {
+  display: flex;
+}
+
+.quota-strip-bar .quota-mini-track {
+  width: 100%;
+}
+
+.quota-strip-text {
+  text-align: right;
+  font: 500 var(--fs-xs) var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+/* Crosses the minmax(0, 1fr) name column, so the grid gives its width to no track. */
+.quota-strip-row.is-credits {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.quota-popover {
+  position: fixed;
+  z-index: 12;
+  width: 316px;
+  max-height: min(460px, 100vh - 24px);
+  display: flex;
+  flex-direction: column;
+  background: color-mix(in srgb, var(--raised) 96%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-menu);
+  color: var(--text);
+  outline: none;
+  overflow: hidden;
+}
+
+.quota-popover:not([hidden]) {
+  animation: fade-in 100ms ease-out;
+}
+
+.quota-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 6px 0 var(--pane-pad);
+  border-bottom: 1px solid var(--border);
+  min-height: var(--header-height);
+}
+
+.quota-popover-title {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.quota-popover-btn {
+  height: var(--control-sm);
+  padding: 0 8px;
+}
+
+.quota-popover-body {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.quota-popover-agent {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+}
+
+.quota-popover-agent + .quota-popover-agent {
+  border-top: 1px solid var(--border);
+}
+
+.quota-popover-agent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.quota-popover-agent-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.quota-popover-windows {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.quota-popover-win {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.quota-popover-win-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--fs-sm);
+}
+
+.quota-popover-win-meta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  flex: none;
+}
+
+.quota-popover-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--card);
+}
+
+.quota-popover-summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--fs-xs) var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.usage-warn-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--note);
+  box-shadow: 0 0 0 1.5px var(--pill-bg);
+}
+
+.usage-warn-dot.is-critical {
+  background: var(--attention);
+}
+
+.usage-dialog {
+  width: min(var(--dialog-standard), 100vw - 48px);
+}
+
+.usage-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.usage-header-actions .dialog-close {
+  margin-left: 2px;
+}
+
+.usage-toolbar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px var(--dialog-pad);
+  border-bottom: 1px solid var(--border);
+}
+
+.usage-toolbar .segment {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-body {
+  padding: var(--dialog-pad);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.usage-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  padding: var(--card-pad-y) var(--card-pad-x);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.usage-stat {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.usage-stat-value {
+  font: 600 var(--fs-md) var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-strong);
+}
+
+.usage-stat-label {
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+.usage-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.usage-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: var(--card-pad-x);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.usage-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.usage-card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.usage-agent-name {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.usage-card-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.usage-pill {
+  color: var(--text-muted);
+}
+
+.usage-pill.enabled {
+  color: var(--accent);
+  border-color: var(--border-strong);
+}
+
+.usage-pill.plan {
+  background: var(--raised);
+  color: var(--text-soft);
+}
+
+.usage-sub {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.usage-sub + .usage-sub {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.usage-note {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+.usage-note code {
+  padding: 1px 5px;
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  color: var(--text);
+  font: var(--fs-xs) var(--font-mono);
+}
+
+.usage-note.is-error {
+  color: var(--attention);
+}
+
+.quota-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.quota-row {
+  display: grid;
+  grid-template-columns: minmax(110px, 1.3fr) minmax(80px, 1.5fr) 40px minmax(88px, auto);
+  align-items: center;
+  gap: 10px;
+  font-size: var(--fs-sm);
+}
+
+.quota-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-soft);
+}
+
+.quota-track {
+  height: 6px;
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.quota-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.quota-fill.tone-warn {
+  background: var(--note);
+}
+
+.quota-fill.tone-critical {
+  background: var(--attention);
+}
+
+.quota-pct {
+  text-align: right;
+  font: 500 var(--fs-xs) var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-strong);
+}
+
+.quota-reset {
+  text-align: right;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.quota-credit {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 2px;
+  font-size: var(--fs-sm);
+}
+
+.quota-credit-value {
+  font: var(--fs-xs) var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-strong);
+}
+
+.usage-models {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.usage-model-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 2fr) 44px 68px 60px 64px;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  font-size: var(--fs-sm);
+}
+
+.usage-model-head {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 4px;
+  margin-bottom: 2px;
+}
+
+.usage-col-model {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-strong);
+}
+
+.usage-model-head .usage-col-model {
+  font-family: inherit;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.usage-col-num {
+  text-align: right;
+  font: var(--fs-xs) var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-soft);
+}
+
+.usage-model-head .usage-col-num {
+  font-family: inherit;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.usage-empty {
+  padding: 20px 16px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.usage-empty-title {
+  margin: 0 0 4px;
+  font-weight: 500;
+  color: var(--text-strong);
+}
+
+.usage-footer-hint {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Team memory: the tray's Memory tab and a memory's dialog (memory-tab.js, memory-dialog.js) */
+
+.memory-header {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.memory-status {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Guesses: shown, dimmed, under their own label. */
+.memory-weak {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  opacity: 0.6;
+}
+
+.memory-history {
+  margin: 0;
+  padding-left: 18px;
+  font-size: var(--fs-md);
+  line-height: 19px;
+  color: var(--text-soft);
+}
+
+/* The Remember dialog (memory-dialog.js, `rememberDialog`): a team memory drafted from a
+   note, edited and saved by the engineer. */
+.remember-check {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.remember-fields {
+  display: flex;
+  gap: 16px;
+}
+
+.remember-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+.remember-body {
+  min-height: 140px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.remember-count {
+  font-family: var(--font-mono);
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.remember-count.failed {
+  color: var(--removed);
+}
+
+/* On a note remembered: opens the memory. */
+.remembered-chip {
+  height: var(--control-sm);
+  margin-left: auto;
+  margin-right: 6px;
+  padding: 0 8px;
+  font-size: var(--fs-sm);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+/* Inline find-in-file and find-in-diff highlights and toggle controls. */
+.code-find-toggle[aria-pressed="true"] {
+  background: var(--selection);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+mark.find-hit {
+  background: var(--note-wash);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+mark.find-hit.current {
+  background: var(--selection);
+  outline: 1px solid var(--accent);
+}
+
+.changes-find-bar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  margin: -8px -12px 10px;
+}
+
+.changes-find-match {
+  outline: 1px solid var(--accent-border);
+  background: var(--selection);
+}
+
+.changes-find-match.current {
+  outline: 1px solid var(--accent);
+}
+
+.changes-hunk-block[aria-current="step"] > .changes-hunk {
+  border-left: 3px solid var(--accent);
+}
+
+/* Narrow diff panes automatically stack Split diff rows into unified vertical order so code
+   never clips horizontally. */
+@container (max-width: 720px) {
+  .changes-split-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .changes-split-cell.empty {
+    display: none;
+  }
+}

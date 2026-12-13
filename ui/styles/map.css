@@ -1,0 +1,1167 @@
+/* The map (docs/review-assist.md, "What the engineer sees"; ui/diagram-view.js): the diagrams
+   in the code pane, left of the code. Drawn as SVG at fixed sizes in CSS px (ui/diagram.js), so
+   the code's font size never moves a node. */
+
+.map-pane {
+  flex: none;
+  width: var(--map-width, 400px);
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+}
+
+/* A window too narrow for both shows the map alone, across the code pane (ui/panes.js). */
+.code-pane.map-full > .map-pane {
+  width: auto;
+  flex: 1;
+  border-right: 0;
+}
+
+.code-pane.map-full > .code-column {
+  display: none;
+}
+
+.map-header {
+  gap: 8px;
+}
+
+/* The room between the change map's way back and the counts, cut with an ellipsis when short. */
+.map-crumbs {
+  flex: 1 0 56px;
+  min-width: 56px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.map-crumbs b {
+  font-weight: 600;
+  color: var(--text-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.map-crumb-sep {
+  flex: none;
+  color: var(--text-muted);
+  opacity: 0.6;
+}
+
+.map-crumb {
+  min-width: 0;
+  padding: 2px 5px;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition:
+    background-color 80ms linear,
+    color 80ms linear;
+}
+
+.map-crumb:hover {
+  background: var(--hover);
+  color: var(--text-strong);
+}
+
+.map-crumb:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.map-counts {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.map-dropped {
+  color: var(--attention);
+}
+
+.map-tools {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px var(--pane-pad);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+/* Borderless underline tabs matching the app's unified navigation & filter strip. */
+.map-kinds {
+  flex: none;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+}
+
+.map-kind {
+  height: 28px;
+  padding: 0 10px;
+  margin-bottom: -1px;
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    color 140ms ease,
+    border-bottom-color 140ms ease;
+}
+
+.map-kind:hover {
+  color: var(--text-strong);
+}
+
+.map-kind:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.map-kind[aria-pressed="true"] {
+  background: transparent;
+  box-shadow: none;
+  border-bottom-color: var(--accent);
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.map-search {
+  flex: 1;
+  min-width: 120px;
+}
+
+.map-top {
+  min-width: 0;
+  max-width: 180px;
+}
+
+/* The Flows list: the box that asks for a flow, then a row per flow. */
+.map-flows {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+}
+
+.map-flow-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+
+.map-flow-question {
+  flex: 1;
+  min-width: 120px;
+}
+
+.map-flow-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 40%;
+  padding: 0 4px 0 8px;
+  height: 24px;
+  background: var(--map-wash);
+  border: 1px solid color-mix(in srgb, var(--map) 45%, var(--border));
+  border-radius: var(--radius-sm);
+  color: var(--text-strong);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+
+/* The label gives way to the ×, which stays whole. */
+.map-flow-chip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.map-flow-chip-clear {
+  flex: none;
+}
+
+.map-flow-chip-clear,
+.map-flow-delete {
+  padding: 0 5px;
+  height: 20px;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-xs);
+  color: var(--text-muted);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    background-color 80ms linear,
+    color 80ms linear;
+}
+
+.map-flow-chip-clear:hover,
+.map-flow-delete:hover {
+  background: var(--hover);
+  color: var(--text-strong);
+}
+
+.map-flow-problem {
+  margin: 0;
+  color: var(--attention);
+  font-size: var(--fs-sm);
+}
+
+.map-flow-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 124px;
+  overflow-y: auto;
+}
+
+.map-flow-list:empty {
+  display: none;
+}
+
+.map-flow-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 2px;
+  border-radius: var(--radius-sm);
+  transition: background-color 80ms linear;
+}
+
+.map-flow-item:hover {
+  background: var(--hover);
+}
+
+.map-flow-item:has(.map-flow-open[aria-current="true"]) {
+  background: var(--hover);
+}
+
+.map-flow-open {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  background: none;
+  border: 0;
+  color: var(--text-soft);
+  font: inherit;
+  font-size: var(--fs-md);
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.map-flow-open[aria-current="true"] {
+  color: var(--text-strong);
+  font-weight: 500;
+}
+
+/* The first click of Delete arms it, as a note card's does. */
+.map-flow-item.confirming .map-flow-delete {
+  color: var(--attention);
+}
+
+/* Not on the map: the files added since the diagram's run that no node covers. */
+.map-unmapped {
+  flex: none;
+  padding: 7px 12px;
+  background: var(--note-wash);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-sm);
+}
+
+.map-unmapped-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+  color: var(--note);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.map-unmapped-title::-webkit-details-marker {
+  display: none;
+}
+
+.map-unmapped-title::before {
+  content: "";
+  border-left: 4px solid currentColor;
+  border-top: 3.5px solid transparent;
+  border-bottom: 3.5px solid transparent;
+  transition: transform 80ms linear;
+}
+
+.map-unmapped[open] > .map-unmapped-title::before {
+  transform: rotate(90deg);
+}
+
+.map-unmapped-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 160px;
+  margin-top: 6px;
+  overflow-y: auto;
+}
+
+.map-unmapped-file {
+  padding: 3px 8px;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--text-soft);
+  font: inherit;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition:
+    background-color 80ms linear,
+    color 80ms linear;
+}
+
+.map-unmapped-file:hover {
+  background: var(--hover);
+  color: var(--text-strong);
+}
+
+.map-unmapped-more,
+.map-unmapped-note {
+  margin: 4px 0 0 8px;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
+.map-run {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-sm);
+}
+
+.map-run-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--map);
+  animation: map-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes map-pulse {
+  0%,
+  100% {
+    opacity: 0.4;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.map-run .button {
+  height: var(--control-sm);
+  padding: 0 8px;
+}
+
+.map-run-status {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-soft);
+}
+
+.map-run-problem {
+  color: var(--attention);
+}
+
+.map-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+  outline: none;
+  background: color-mix(in srgb, var(--canvas) 45%, var(--surface));
+}
+
+.map-body:has(.map-canvas) {
+  cursor: grab;
+  background-image: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--border) 72%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: 24px 24px;
+}
+
+.map-body.panning {
+  cursor: grabbing;
+}
+
+.map-card {
+  margin: auto;
+  width: min(320px, 100% - 32px);
+  padding: var(--dialog-pad);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text-soft);
+  font-size: var(--fs-md);
+  line-height: 1.55;
+  cursor: default;
+  user-select: text;
+}
+
+.map-card p {
+  margin: 0;
+}
+
+.map-empty-glyph {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: var(--map);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.85;
+}
+
+.map-empty-title {
+  margin: 0;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.map-empty-note {
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
+.map-analyze {
+  margin-top: 2px;
+}
+
+.map-error p {
+  color: var(--attention);
+  overflow-wrap: anywhere;
+}
+
+.map-canvas {
+  display: block;
+  flex: 1;
+  width: 100%;
+  height: 100%;
+}
+
+/* Floating zoom/fit pill, styled after .focus-pill. */
+.map-zoom {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  background: color-mix(in srgb, var(--surface) 90%, transparent);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-small);
+  cursor: default;
+}
+
+.map-zoom-btn {
+  min-width: 24px;
+  height: 22px;
+  padding: 0 6px;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--fs-md);
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color 80ms linear,
+    color 80ms linear;
+}
+
+.map-zoom-btn:hover {
+  background: var(--hover);
+  color: var(--text-strong);
+}
+
+.map-zoom-btn:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.map-zoom-fit {
+  min-width: 42px;
+  font: var(--fs-xs) var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Quiet floating legend in the bottom-left corner, mirroring .map-zoom. */
+.map-legend {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 2;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 148px);
+  padding: 5px 10px;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-small);
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  pointer-events: none;
+}
+
+.map-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.map-legend-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 3px;
+  flex: none;
+}
+
+.map-legend-item.kind-component .map-legend-swatch {
+  background: var(--accent);
+}
+
+.map-legend-item.kind-store .map-legend-swatch {
+  background: var(--syntax-type);
+}
+
+.map-legend-item.kind-external .map-legend-swatch {
+  background: color-mix(in srgb, var(--syntax-keyword) 20%, transparent);
+  border: 1.25px dashed var(--syntax-keyword);
+}
+
+.map-legend-item.kind-boundary .map-legend-swatch {
+  background: color-mix(in srgb, var(--card) 70%, transparent);
+  border: 1.25px dashed var(--border-strong);
+}
+
+.map-legend-item.kind-touched .map-legend-swatch {
+  background: var(--added);
+}
+
+.map-legend-item.kind-near .map-legend-swatch {
+  background: transparent;
+  border: 1.5px solid var(--added);
+}
+
+/* Boundaries: soft translucent zones with a clickable header pill at the top-left. */
+.map-group-box {
+  fill: color-mix(in srgb, var(--card) 56%, transparent);
+  stroke: color-mix(in srgb, var(--border-strong) 58%, var(--border));
+  stroke-width: 1;
+  stroke-dasharray: 5 4;
+  transition:
+    fill 120ms ease,
+    stroke 120ms ease;
+}
+
+.map-group-head {
+  cursor: pointer;
+  outline: none;
+  transition: opacity 120ms ease;
+}
+
+.map-group-head.dimmed {
+  opacity: 0.56;
+}
+
+.map-group-head-bg {
+  fill: color-mix(in srgb, var(--surface) 92%, var(--raised));
+  stroke: var(--border);
+  stroke-width: 1;
+  transition:
+    fill 120ms ease,
+    stroke 120ms ease;
+}
+
+.map-group-dot {
+  fill: var(--text-muted);
+  opacity: 0.72;
+  transition:
+    fill 120ms ease,
+    opacity 120ms ease;
+}
+
+.map-group-label {
+  fill: var(--text-soft);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.015em;
+  transition: fill 120ms ease;
+}
+
+.map-group-head:hover .map-group-head-bg {
+  fill: var(--hover);
+  stroke: var(--border-strong);
+}
+
+.map-group-head:hover .map-group-label {
+  fill: var(--text-strong);
+}
+
+.map-group-head:hover .map-group-dot {
+  fill: var(--accent);
+  opacity: 1;
+}
+
+/* A search match, or the boundary of the code pane's line; before the selection, as for cards. */
+.map-group-head.ringed .map-group-head-bg {
+  stroke: var(--accent);
+}
+
+.map-group-head.ringed .map-group-label,
+.map-group-head.ringed .map-group-dot {
+  fill: var(--accent);
+  opacity: 1;
+}
+
+.map-group-head.selected .map-group-head-bg,
+.map-group-head:focus-visible .map-group-head-bg {
+  fill: color-mix(in srgb, var(--map) 10%, var(--surface));
+  stroke: var(--map);
+}
+
+.map-group-head.selected .map-group-label,
+.map-group-head.selected .map-group-dot,
+.map-group-head:focus-visible .map-group-label,
+.map-group-head:focus-visible .map-group-dot {
+  fill: var(--map);
+  opacity: 1;
+}
+
+/* Edges: soft curves by default, crisp on hover or when tracing a selected/hovered node. */
+.map-edge {
+  transition: opacity 120ms ease;
+}
+
+.map-edge.dimmed {
+  opacity: 0.22;
+}
+
+.map-edge-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 12;
+  cursor: pointer;
+}
+
+.map-edge-line {
+  fill: none;
+  stroke: color-mix(in srgb, var(--text-muted) 56%, var(--border-strong));
+  stroke-width: 1.45;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.85;
+  pointer-events: none;
+  transition:
+    stroke 120ms ease,
+    stroke-width 120ms ease,
+    opacity 120ms ease;
+}
+
+.map-edge.connected .map-edge-line {
+  stroke: var(--accent);
+  stroke-width: 1.9;
+  opacity: 1;
+}
+
+.map-edge.connected-selected .map-edge-line {
+  stroke: var(--map);
+  stroke-width: 1.9;
+  opacity: 1;
+}
+
+.map-arrow {
+  fill: color-mix(in srgb, var(--text-muted) 56%, var(--border-strong));
+}
+
+.map-arrow-accent {
+  fill: var(--accent);
+}
+
+.map-arrow-map {
+  fill: var(--map);
+}
+
+.map-edge-label {
+  pointer-events: none;
+}
+
+.map-edge-label-bg {
+  fill: color-mix(in srgb, var(--surface) 92%, var(--raised));
+  stroke: color-mix(in srgb, var(--border-strong) 68%, var(--border));
+  stroke-width: 1;
+  transition:
+    fill 120ms ease,
+    stroke 120ms ease;
+}
+
+.map-edge-label-text {
+  fill: var(--text-soft);
+  font-size: 10.5px;
+  font-weight: 500;
+  text-anchor: middle;
+  transition: fill 120ms ease;
+}
+
+.map-edge.connected .map-edge-label-bg {
+  fill: var(--raised);
+  stroke: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+
+.map-edge.connected .map-edge-label-text {
+  fill: var(--text-strong);
+}
+
+.map-edge.connected-selected .map-edge-label-bg {
+  stroke: color-mix(in srgb, var(--map) 55%, var(--border));
+}
+
+/* Node cards: soft elevated surfaces with subtle semantic accents per kind. */
+.map-node {
+  cursor: pointer;
+  outline: none;
+  transition: opacity 120ms ease;
+}
+
+.map-node.dimmed {
+  opacity: 0.56;
+}
+
+/* When searching, softly dim non-matching cards so matches stand out immediately. */
+.map-canvas.map-searching .map-node:not(.matched):not(.selected) {
+  opacity: 0.38;
+}
+
+.map-node-box {
+  fill: var(--raised);
+  stroke: color-mix(in srgb, var(--border-strong) 75%, var(--border));
+  stroke-width: 1;
+  transition:
+    fill 120ms ease,
+    stroke 120ms ease,
+    stroke-width 120ms ease;
+}
+
+.map-node-accent {
+  fill: color-mix(in srgb, var(--accent) 72%, var(--border));
+  transition: fill 120ms ease;
+}
+
+.map-node-icon-bg {
+  fill: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  transition: fill 120ms ease;
+}
+
+.map-node-icon {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.35;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: stroke 120ms ease;
+}
+
+/* Data stores: soft muted teal tint and cylinder icon. */
+.map-node.kind-store .map-node-box {
+  fill: color-mix(in srgb, var(--syntax-type) 5%, var(--raised));
+  stroke: color-mix(in srgb, var(--syntax-type) 24%, var(--border));
+}
+
+.map-node.kind-store .map-node-accent {
+  fill: color-mix(in srgb, var(--syntax-type) 78%, var(--border));
+}
+
+.map-node.kind-store .map-node-icon-bg {
+  fill: color-mix(in srgb, var(--syntax-type) 13%, var(--surface));
+}
+
+.map-node.kind-store .map-node-icon {
+  stroke: var(--syntax-type);
+}
+
+/* External services: soft dashed border, slightly recessed surface, muted lavender icon. */
+.map-node.kind-external .map-node-box {
+  fill: color-mix(in srgb, var(--surface) 74%, var(--raised));
+  stroke: color-mix(in srgb, var(--syntax-keyword) 32%, var(--border));
+  stroke-dasharray: 4 3;
+}
+
+.map-node.kind-external .map-node-accent {
+  fill: color-mix(in srgb, var(--syntax-keyword) 70%, var(--border));
+}
+
+.map-node.kind-external .map-node-icon-bg {
+  fill: color-mix(in srgb, var(--syntax-keyword) 12%, var(--surface));
+}
+
+.map-node.kind-external .map-node-icon {
+  stroke: var(--syntax-keyword);
+}
+
+/* Childless boundary drawn as a card. */
+.map-node.kind-boundary .map-node-accent {
+  fill: var(--border-strong);
+}
+
+.map-node.kind-boundary .map-node-icon-bg {
+  fill: color-mix(in srgb, var(--text-muted) 12%, var(--surface));
+}
+
+.map-node.kind-boundary .map-node-icon {
+  stroke: var(--text-muted);
+}
+
+.map-node-label {
+  fill: var(--text-strong);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+}
+
+.map-node-summary {
+  fill: color-mix(in srgb, var(--text-soft) 72%, var(--text-muted));
+  font-size: var(--fs-xs);
+}
+
+.map-node-deeper-bg {
+  fill: color-mix(in srgb, var(--hover) 72%, var(--surface));
+  stroke: var(--border);
+  stroke-width: 1;
+  transition:
+    fill 120ms ease,
+    stroke 120ms ease;
+}
+
+.map-node-deeper {
+  fill: var(--text-muted);
+  font-size: var(--fs-md);
+  font-weight: 600;
+  text-anchor: middle;
+  transition: fill 120ms ease;
+}
+
+.map-node.neighbor .map-node-box {
+  stroke: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+}
+
+.map-node:hover .map-node-box {
+  fill: var(--hover);
+  stroke: var(--border-strong);
+}
+
+.map-node:hover .map-node-deeper-bg {
+  fill: var(--raised);
+  stroke: var(--border-strong);
+}
+
+.map-node:hover .map-node-deeper {
+  fill: var(--text-strong);
+}
+
+/* The agent's citation never matched the code: the card says so and is drawn dashed. */
+.map-node.unverified .map-node-box {
+  stroke: var(--border-strong);
+  stroke-dasharray: 4 3;
+}
+
+.map-node.unverified .map-node-accent {
+  fill: var(--attention);
+}
+
+.map-node.unverified .map-node-summary {
+  fill: var(--attention);
+}
+
+.map-node.outdated .map-node-summary {
+  fill: var(--note);
+}
+
+.map-node.outdated .map-node-accent {
+  fill: var(--note);
+}
+
+/* Its code moved or went since the analysis: dashed in the note color, which Update fixes. A
+   boundary is marked as a card is. */
+.map-node.outdated .map-node-box,
+.map-group.outdated .map-group-box {
+  stroke: var(--note);
+  stroke-dasharray: 4 3;
+}
+
+.map-group.unverified .map-group-box {
+  stroke: var(--border-strong);
+  stroke-dasharray: 4 3;
+}
+
+/* A flow's step number badge, before the label. */
+.map-node-step-bg {
+  fill: var(--map-wash);
+  stroke: color-mix(in srgb, var(--map) 42%, var(--border));
+  stroke-width: 1;
+}
+
+.map-node-step {
+  fill: var(--map);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-anchor: middle;
+}
+
+/* A change map's touched node: filled with the added color mixed into the card's own, opaque, so
+   the edges drawn behind cards do not show through, and light enough that the label
+   and summary keep their contrast in both palettes. */
+.map-node.touched .map-node-box {
+  fill: color-mix(in srgb, var(--added) 15%, var(--raised));
+  stroke: var(--added);
+  stroke-width: 1.5;
+}
+
+.map-node.touched:hover .map-node-box {
+  fill: color-mix(in srgb, var(--added) 20%, var(--hover));
+}
+
+.map-node.touched .map-node-accent {
+  fill: var(--added);
+}
+
+/* One edge from a touched node: outlined only. Before the ring and the selection, which win. */
+.map-node.near .map-node-box,
+.map-group.near .map-group-box {
+  stroke: var(--added);
+  stroke-width: 1.5;
+}
+
+.map-group.touched .map-group-box {
+  fill: color-mix(in srgb, var(--added) 10%, var(--card));
+  stroke: var(--added);
+  stroke-width: 1.5;
+}
+
+/* A search match, or the node of the code pane's line. */
+.map-node.ringed .map-node-box {
+  fill: color-mix(in srgb, var(--accent) 8%, var(--raised));
+  stroke: var(--accent);
+  stroke-width: 1.75;
+}
+
+/* After the ring: the selected node shows as selected when a search also matches it. */
+.map-node.selected .map-node-box {
+  fill: color-mix(in srgb, var(--map) 10%, var(--raised));
+  stroke: var(--map);
+  stroke-width: 1.75;
+}
+
+.map-node.selected .map-node-accent {
+  fill: var(--map);
+}
+
+.map-node:focus-visible .map-node-box,
+body.keyboard-input .map-node:focus .map-node-box {
+  stroke: var(--map);
+  stroke-width: 2;
+}
+
+/* Analyze deeper and Trace from here, in a node's dialog. */
+.node-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.node-show,
+.node-deeper {
+  align-self: flex-start;
+}
+
+.node-detail {
+  user-select: text;
+}
+
+.node-anchors,
+.node-edges,
+.node-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.node-anchor,
+.node-edge-node,
+.node-edge-code {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 4px 8px;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font: var(--fs-sm) var(--font-mono);
+  text-align: left;
+  cursor: pointer;
+}
+
+.node-anchor:hover:not(:disabled),
+.node-edge-node:hover,
+.node-edge-code:hover {
+  background: var(--hover);
+}
+
+.node-anchor:disabled {
+  cursor: default;
+}
+
+.node-anchor-place {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.node-anchor-state {
+  color: var(--attention);
+  font-family: "Geist", system-ui, sans-serif;
+}
+
+.node-anchor.outdated .node-anchor-state {
+  color: var(--note);
+}
+
+.node-edge {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.node-edge-node {
+  font-family: "Geist", system-ui, sans-serif;
+  font-size: var(--fs-md);
+}
+
+.node-edge-label {
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+.node-edge-code {
+  color: var(--text-muted);
+}
+
+/* Dictation widget (ui/dictation.js, docs/review-assist.md, "Dictation"). */
+.dictation-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  color: var(--text-muted);
+}
+
+.dictation-btn:hover {
+  color: var(--text);
+}
+
+.dictation-btn.recording {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.dictation-btn.stopping {
+  opacity: 0.7;
+}
+
+.dictation-icon {
+  display: block;
+  flex-shrink: 0;
+}
+
+.dictation-meter {
+  display: none;
+  width: 6px;
+  height: 12px;
+  border-radius: 3px;
+  background: var(--accent);
+  transform-origin: bottom center;
+  transform: scaleY(calc(0.25 + var(--level, 0) * 0.75));
+  transition: transform 60ms linear;
+}
+
+.dictation-btn.recording .dictation-meter {
+  display: inline-block;
+}
+
+.dictation-field,
+.question-input-wrap {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.dictation-field > .field,
+.question-input-wrap > .field {
+  flex: 1;
+  min-width: 0;
+}

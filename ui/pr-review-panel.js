@@ -2,6 +2,7 @@
 // clickable line numbers for persisted manual comments, editable/checkable agent findings,
 // eligible open margin notes, GitHub verdict selector, and review submission.
 
+import { highlightDiffContainer, languageForPath, renderDiffText } from "./diff-parts.js";
 import {
   el,
   focusUnlessTyping,
@@ -445,7 +446,7 @@ export function prReviewPanel({ state, openFileAtLine, onPrSubmitted, onRedraw }
         oldCell,
         newCell,
         el("span", "changes-sign", prefix),
-        el("span", "changes-text", line.text),
+        renderDiffText(line.text, null, languageForPath(filePath)),
       );
       return { row, lineNum, side };
     }
@@ -500,6 +501,7 @@ export function prReviewPanel({ state, openFileAtLine, onPrSubmitted, onRedraw }
           view.expandedFiles.add(file.path);
           moreBtn.remove();
           appendHunks(fileBox, file, idx, Number.POSITIVE_INFINITY);
+          highlightDiffContainer(fileBox);
         });
         fileBox.append(moreBtn);
       }
@@ -550,6 +552,7 @@ export function prReviewPanel({ state, openFileAtLine, onPrSubmitted, onRedraw }
             view.expandedFiles.add(file.path);
             expandBtn.remove();
             appendHunks(fileBox, file, 0, Number.POSITIVE_INFINITY);
+            highlightDiffContainer(fileBox);
           });
           fileBox.append(expandBtn);
         } else {
@@ -559,6 +562,7 @@ export function prReviewPanel({ state, openFileAtLine, onPrSubmitted, onRedraw }
       }
       sec.append(fileBox);
     }
+    highlightDiffContainer(sec);
 
     if (diffState.draftComments.length > 0) {
       const draftsWrap = el("div", "runs-findings-list work-findings-list");

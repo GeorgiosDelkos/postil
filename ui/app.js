@@ -6,6 +6,7 @@
 // a copy only to draw it, and fetches it again whenever it may have changed: at start, after
 // saving, and when the window regains focus.
 
+import { createMruSwitcher } from "./app-mru.js";
 import { runBench } from "./bench.js";
 import { changesView } from "./changes-view.js";
 import { codeView } from "./code-view.js";
@@ -207,7 +208,10 @@ const code = codeView({
   },
   // The ask's card shows its run, as a note sent alone does.
   onAsked: () => runs.sync(),
-  onFileOpened: () => memory.fileOpened(),
+  onFileOpened: () => {
+    mru.record(state.file?.path);
+    memory.fileOpened();
+  },
 });
 
 // The settings' reviewers, each as its dialogs name it.
@@ -1403,6 +1407,16 @@ function followRun(run, previous, { liveEnded } = {}) {
   tray.render();
 }
 
+// ---- MRU Recent-Files Switcher (Cmd-E) ----------------------------------------------------
+const mru = createMruSwitcher({
+  state,
+  openFile: (path) => code.openFile(path),
+  beforeOpen: () => {
+    hideViews();
+    welcome.hide();
+  },
+});
+
 // ---- Input --------------------------------------------------------------------------------
 
 window.addEventListener("keydown", (event) => {
@@ -1443,6 +1457,11 @@ window.addEventListener("keydown", (event) => {
     files.openSearch();
     return;
   }
+  if (event.metaKey && !event.shiftKey && event.key?.toLowerCase() === "e" && state.projectOpen) {
+    event.preventDefault();
+    mru.open();
+    return;
+  }
   if (welcome.isShown()) {
     if (event.key === "Escape" && state.projectOpen) welcome.hide();
     return;
@@ -1478,9 +1497,14 @@ window.addEventListener("keydown", (event) => {
     return;
   }
 
-  // Cmd-F finds in the open file, and Cmd-G goes to one of its lines (code-view.js, `openFind`).
+  // Cmd-F finds in the open file (or open diff), and Cmd-G goes to one of its lines.
   // A `keydown` a script made, not a key, has no `key`: it is no command, and must not throw.
   const find = { f: "", g: ":" }[event.key?.toLowerCase()];
+  if (event.metaKey && !event.shiftKey && find === "" && changes.isOpen() && !state.send) {
+    event.preventDefault();
+    changes.openFind();
+    return;
+  }
   if (
     event.metaKey &&
     !event.shiftKey &&
@@ -1517,7 +1541,7 @@ window.addEventListener("keydown", (event) => {
   const runKeys = !typing && !state.composer && state.tab === "run" && !inFocus();
   if (runKeys && runs.keydown(event)) return;
   if (event.key === "Escape") {
-    if (code.closeFind()) {
+    if (code.closeFind() || changes.closeFind()) {
       event.preventDefault();
       return;
     }
