@@ -128,6 +128,14 @@ pub(super) fn carry_sync_state(prev: &[HubItem], items: &mut [HubItem], use_memo
             *item = re_score_item(item.clone(), old.memories.clone(), &components);
             item.memories_checked = true;
         }
+        // Carry forward the latest background AI issue evaluation so a GitHub sync never wipes
+        // the agent's priority/relevance assessment before a fresh evaluation replaces it.
+        if item.kind == WorkKind::Issue
+            && item.ai_evaluation.is_none()
+            && let Some(eval) = &old.ai_evaluation
+        {
+            item.apply_ai_evaluation(eval.clone());
+        }
     }
 }
 

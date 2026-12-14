@@ -1448,6 +1448,65 @@ fn an_excerpt_stored_while_a_sync_fetched_survives_the_sync() {
 }
 
 #[test]
+fn carry_sync_state_preserves_background_ai_issue_evaluation_across_syncs() {
+    let mut prev = evaluate_issue(
+        "/tmp/r",
+        "postil",
+        crate::github::GhIssue {
+            number: 12,
+            title: "Old bug".to_owned(),
+            body: "Details".to_owned(),
+            url: "https://github.com/o/r/issues/12".to_owned(),
+            labels: vec!["bug".to_owned()],
+            assignees: Vec::new(),
+            author: "alice".to_owned(),
+            created_at: "2026-11-01T00:00:00Z".to_owned(),
+            updated_at: "2026-11-01T00:00:00Z".to_owned(),
+        },
+        Vec::new(),
+        &[],
+    );
+    prev.apply_ai_evaluation(crate::hub::IssueEvaluation {
+        evaluated_at: 999,
+        repo_head: Some("abc".to_owned()),
+        issue_revision: "2026-11-01T00:00:00Z".to_owned(),
+        agent: "Claude · haiku".to_owned(),
+        relevance: crate::hub::IssueRelevance::PossiblyFixed,
+        summary: "Already fixed in commit abc".to_owned(),
+        considerations: vec!["Check test coverage".to_owned()],
+        priority: Priority::P3,
+        priority_score: 12,
+        priority_reason: "Likely already fixed".to_owned(),
+        recommended_lane: crate::lane::Lane::Easy,
+        lane_reason: "Only close check needed".to_owned(),
+    });
+    let mut fetched = vec![evaluate_issue(
+        "/tmp/r",
+        "postil",
+        crate::github::GhIssue {
+            number: 12,
+            title: "Old bug".to_owned(),
+            body: "Details".to_owned(),
+            url: "https://github.com/o/r/issues/12".to_owned(),
+            labels: vec!["bug".to_owned()],
+            assignees: Vec::new(),
+            author: "alice".to_owned(),
+            created_at: "2026-11-01T00:00:00Z".to_owned(),
+            updated_at: "2026-11-01T00:00:00Z".to_owned(),
+        },
+        Vec::new(),
+        &[],
+    )];
+    carry_sync_state(&[prev], &mut fetched, false);
+    assert_eq!(fetched[0].priority, Priority::P3);
+    assert_eq!(fetched[0].priority_score, 12);
+    assert_eq!(
+        fetched[0].ai_evaluation.as_ref().map(|e| e.relevance),
+        Some(crate::hub::IssueRelevance::PossiblyFixed)
+    );
+}
+
+#[test]
 fn a_failing_run_s_log_tail_is_fetched_once_and_kept_for_its_head() {
     let fake = Fake::new("hub-ci-fetch");
     fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);

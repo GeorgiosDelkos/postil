@@ -395,6 +395,7 @@ export function hubView({
     // A pipeline this app runs tells of its every change (`hubChanged`); one another Postil
     // runs tells this one nothing, so the Hub is read again for it.
     const runsElsewhere = Boolean(ui.data?.items?.some((item) => item.pipeline?.runsElsewhere));
+    const aiEvaluating = Boolean(ui.data?.items?.some((item) => item.aiEvaluating));
     const scanning = Boolean(ui.data?.ghScanning);
     // Launches Autopilot put off (no free slot, or a quota window) start on the server's own
     // clock: a slow poll shows them start.
@@ -404,12 +405,12 @@ export function hubView({
       ui.autopilot?.enabled &&
       !ui.autopilot.paused &&
       ui.autopilot.pendingCount > 0;
-    if (ui.shown && (ui.data?.syncing || runsElsewhere || scanning || deferred)) {
+    if (ui.shown && (ui.data?.syncing || runsElsewhere || aiEvaluating || scanning || deferred)) {
       const base = scanning
         ? 400
         : ui.data?.syncing
           ? POLL_SYNC_MS
-          : runsElsewhere
+          : runsElsewhere || aiEvaluating
             ? 1500
             : POLL_DEFERRED_MS;
       const delay = Math.min(base * 2 ** Math.min(ui.pollFailures, 5), 15000);
@@ -526,6 +527,35 @@ export function hubView({
     choose(item, getSettingsView?.() ?? null);
     retryFailedPreview();
     render();
+    void autoEvaluateIfStale(item);
+  }
+
+  /**
+   * Asks the backend to queue a read-only background AI evaluation when the opened issue's
+   * cached evaluation is missing or past the freshness timer (independent of Autopilot).
+   */
+  async function autoEvaluateIfStale(item) {
+    if (!item || item.kind !== "issue" || item.aiEvaluating) return;
+    const key = itemKey(item);
+    try {
+      const updated = await fetchJson("api/hub/evaluate", {
+        method: "POST",
+        body: JSON.stringify({
+          repo: item.repoPath,
+          kind: item.kind,
+          number: item.number,
+          force: false,
+        }),
+      });
+      if (ui.data?.items) {
+        const idx = ui.data.items.findIndex((each) => itemKey(each) === key);
+        if (idx >= 0) ui.data.items[idx] = updated;
+      }
+      syncPoll();
+      if (ui.selectedKey === key) render();
+    } catch {
+      // Background auto-evaluation is best-effort; never interrupt opening an issue.
+    }
   }
 
   async function fetchStagePreview(lane, kind, writablePr = false) {
@@ -985,7 +1015,10 @@ export function hubView({
     const selected = activeItem(items);
     if (selected) {
       const key = itemKey(selected);
-      if (ui.selectedKey !== key) choose(selected, settingsView);
+      if (ui.selectedKey !== key) {
+        choose(selected, settingsView);
+        void autoEvaluateIfStale(selected);
+      }
       const lane = ui.chosenLane ?? selected.recommendedLane;
       if (!isPipelineActive(selected.pipeline)) {
         void fetchStagePreview(
@@ -1364,6 +1397,21 @@ export function hubView({
                 const decBadge = el("span", "hub-tree-live tone-attention");
                 decBadge.append(el("span", "inbox-dot tone-attention"), el("span", "", "Decision"));
                 topLine.append(decBadge);
+              } else if (item.aiEvaluating) {
+                const evalBadge = el("span", "hub-tree-live tone-muted");
+                evalBadge.append(el("span", "hub-run-spinner"), el("span", "", "Eval"));
+                topLine.append(evalBadge);
+              } else if (
+                item.aiEvaluation?.relevance === "possiblyFixed" ||
+                item.aiEvaluation?.relevance === "irrelevant"
+              ) {
+                topLine.append(
+                  el(
+                    "span",
+                    "hub-tree-prio tone-muted",
+                    item.aiEvaluation.relevance === "possiblyFixed" ? "Fixed?" : "Stale",
+                  ),
+                );
               } else {
                 topLine.append(el("span", `hub-tree-prio tone-${prioMeta.tone}`, item.priority));
               }
@@ -1669,13 +1717,16 @@ export function hubView({
     const evalBtn = el("button", "button hub-icon-btn hub-eval-refresh");
     evalBtn.type = "button";
     evalBtn.dataset.focusKey = "evaluate";
-    evalBtn.disabled = ui.evaluating || activePipe;
+    evalBtn.disabled = ui.evaluating || Boolean(item.aiEvaluating) || activePipe;
     evalBtn.title = activePipe
       ? `Locked while ${pipe.id} is in progress`
-      : "Re-evaluate priority & lane with hippius-mem";
+      : item.kind === "issue"
+        ? "Re-evaluate relevance, priority & lane with a read-only AI agent"
+        : "Re-evaluate priority & lane with hippius-mem";
+    const evalBusy = ui.evaluating || Boolean(item.aiEvaluating);
     evalBtn.append(
-      uiIcon("refresh", ui.evaluating ? "spinning" : ""),
-      el("span", "", ui.evaluating ? "Evaluating…" : "Re-evaluate"),
+      uiIcon("refresh", evalBusy ? "spinning" : ""),
+      el("span", "", evalBusy ? "Evaluating…" : "Re-evaluate"),
     );
     evalBtn.addEventListener("click", () => void reEvaluate(item));
     evalHead.append(evalBtn);
@@ -1691,6 +1742,40 @@ export function hubView({
     evalTop.append(el("span", "hub-insp-text", sentenceCase(item.priorityReason)), scoreWrap);
     evalCard.append(evalTop);
     if (item.laneReason) evalCard.append(el("p", "hub-insp-hint", item.laneReason));
+
+    const aiEval = item.aiEvaluation ?? null;
+    if (aiEval) {
+      const relMeta = {
+        relevant: ["Relevant", "tone-done"],
+        possiblyFixed: ["Possibly fixed", "tone-attention"],
+        irrelevant: ["Irrelevant", "tone-muted"],
+        needsRescoping: ["Needs rescoping", "tone-note"],
+      }[aiEval.relevance] ?? [aiEval.relevance, "tone-muted"];
+      const aiRow = el("div", "hub-ai-eval-head");
+      aiRow.append(
+        el("span", `hub-ai-rel ${relMeta[1]}`, relMeta[0]),
+        el(
+          "span",
+          "hub-ai-eval-meta",
+          `Evaluated by ${aiEval.agent} · ${formatAge(aiEval.evaluatedAt)}`,
+        ),
+      );
+      evalCard.append(aiRow);
+      if (aiEval.summary) {
+        evalCard.append(el("p", "hub-ai-eval-summary", aiEval.summary));
+      }
+      if (aiEval.considerations?.length) {
+        const list = el("ul", "hub-ai-considerations");
+        for (const note of aiEval.considerations) {
+          list.append(el("li", "", note));
+        }
+        evalCard.append(list);
+      }
+    } else if (item.aiEvaluating) {
+      evalCard.append(
+        el("p", "hub-insp-hint", "Evaluating relevance & priority against the repository…"),
+      );
+    }
     triageSec.append(evalHead, evalCard);
     wbBody.append(triageSec);
 

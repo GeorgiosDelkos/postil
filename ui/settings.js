@@ -62,7 +62,12 @@ export function tiersOf(settings) {
 }
 
 export function lanesOf(settings) {
-  return settings.lanes ?? { hardHumanGate: true, autoTriage: true };
+  return {
+    hardHumanGate: true,
+    autoTriage: true,
+    issueEvalIntervalHours: 24,
+    ...settings?.lanes,
+  };
 }
 
 // `tiers` with the slots of each tier put through `change`.
@@ -359,6 +364,15 @@ export function setHardHumanGate(settings, enabled) {
 // Toggles whether the Hub runs automatic cached triage on synced items.
 export function setAutoTriage(settings, enabled) {
   return { settings: { ...settings, lanes: { ...lanesOf(settings), autoTriage: enabled } } };
+}
+
+export function setIssueEvalIntervalHours(settings, hours) {
+  return {
+    settings: {
+      ...settings,
+      lanes: { ...lanesOf(settings), issueEvalIntervalHours: hours },
+    },
+  };
 }
 
 const DEFAULT_AUTOPILOT = {

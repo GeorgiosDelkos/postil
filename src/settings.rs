@@ -126,6 +126,9 @@ pub(crate) struct LaneSettings {
     pub(crate) hard_human_gate: bool,
     /// Whether the Hub automatically runs cached Tier-1 AI triage on newly synced items.
     pub(crate) auto_triage: bool,
+    /// Hours before a background AI issue evaluation is considered stale and refreshed (1 to 168;
+    /// 24 by default). Runs regardless of Autopilot state.
+    pub(crate) issue_eval_interval_hours: u16,
 }
 
 impl Default for LaneSettings {
@@ -133,6 +136,7 @@ impl Default for LaneSettings {
         Self {
             hard_human_gate: true,
             auto_triage: true,
+            issue_eval_interval_hours: 24,
         }
     }
 }
@@ -340,6 +344,21 @@ impl Settings {
         }
     }
 
+    /// The read-only agent used for background Hub issue evaluation: first enabled slot in the
+    /// Fast tier, falling back to [`Self::analyzer`] (which falls back to the default agent).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] when no enabled agent is configured.
+    pub(crate) fn issue_evaluator(&self) -> Result<AgentChoice> {
+        for slot in &self.0.model_tiers.fast {
+            if let Ok(choice) = self.slot_choice(slot) {
+                return Ok(choice);
+            }
+        }
+        self.analyzer()
+    }
+
     /// The reviewers, in order, each with its command and model.
     ///
     /// # Errors
@@ -465,6 +484,12 @@ impl TryFrom<RawSettings> for Settings {
         }
         raw.check_custom_agents()?;
         raw.check_choices()?;
+        if !(1..=168).contains(&raw.lanes.issue_eval_interval_hours) {
+            return Err(format!(
+                "lanes issueEvalIntervalHours must be 1 to 168, not {}",
+                raw.lanes.issue_eval_interval_hours
+            ));
+        }
         if !(30..=3600).contains(&raw.autopilot.sync_interval_secs) {
             return Err(format!(
                 "autopilot syncIntervalSecs must be 30 to 3600, not {}",
@@ -865,7 +890,8 @@ mod tests {
     },
     "lanes": {
       "hardHumanGate": true,
-      "autoTriage": true
+      "autoTriage": true,
+      "issueEvalIntervalHours": 24
     },
     "autopilot": {
       "enabled": false,
@@ -887,5 +913,60 @@ mod tests {
 }
 "#;
         assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+    }
+
+    #[test]
+    fn issue_evaluator_prefers_fast_tier_then_analyzer_then_default_agent() {
+        let with_fast: RawSettings = serde_json::from_value(serde_json::json!({
+            "enabledAgents": ["Claude", "Codex"],
+            "agent": { "name": "Claude", "model": "opus" },
+            "analyzer": { "name": "Claude", "model": "sonnet" },
+            "modelTiers": {
+                "fast": [{ "name": "Codex", "model": "mini" }],
+                "standard": [],
+                "frontier": []
+            }
+        }))
+        .unwrap();
+        let fast = Settings::try_from(with_fast)
+            .unwrap()
+            .issue_evaluator()
+            .unwrap();
+        assert_eq!(
+            (fast.name.as_str(), fast.model.as_deref()),
+            ("Codex", Some("mini"))
+        );
+
+        let with_analyzer: RawSettings = serde_json::from_value(serde_json::json!({
+            "enabledAgents": ["Claude"],
+            "agent": { "name": "Claude", "model": "opus" },
+            "analyzer": { "name": "Claude", "model": "sonnet" },
+            "modelTiers": { "fast": [], "standard": [], "frontier": [] }
+        }))
+        .unwrap();
+        let analyzer = Settings::try_from(with_analyzer)
+            .unwrap()
+            .issue_evaluator()
+            .unwrap();
+        assert_eq!(
+            (analyzer.name.as_str(), analyzer.model.as_deref()),
+            ("Claude", Some("sonnet"))
+        );
+
+        let default_only: RawSettings = serde_json::from_value(serde_json::json!({
+            "enabledAgents": ["Claude"],
+            "agent": { "name": "Claude", "model": "opus" },
+            "analyzer": null,
+            "modelTiers": { "fast": [], "standard": [], "frontier": [] }
+        }))
+        .unwrap();
+        let fallback = Settings::try_from(default_only)
+            .unwrap()
+            .issue_evaluator()
+            .unwrap();
+        assert_eq!(
+            (fallback.name.as_str(), fallback.model.as_deref()),
+            ("Claude", Some("opus"))
+        );
     }
 }

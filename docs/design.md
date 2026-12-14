@@ -1449,6 +1449,17 @@ engineer turns on one by one.
   or changed item is ranked with what `hippius-mem` recalls for it (3 memories, four items at a
   time). A repository's first sync asks only for its 15 highest-scoring items, and a failed
   recall leaves the rest to the next sync.
+- **Background AI issue evaluation.** Independent of Autopilot (`src/hub/eval.rs`), when
+  `lanes.autoTriage` is on Postil continuously evaluates open issues in the background using a
+  strictly read-only agent (Fast tier, falling back to Analyzer then Default agent, inside macOS
+  Seatbelt containment with only read/search permissions). An issue's evaluation is refreshed when
+  it is missing, older than `lanes.issueEvalIntervalHours` (1 to 168 h, 24 by default), or
+  invalidated by a new repository `HEAD` commit or updated issue revision. At most one evaluation
+  runs at a time (respecting provider quota and a 30 s background cooldown, with 15 min backoff on
+  failure); opening a stale issue on the Hub jumps it to the front of the queue via
+  `POST /api/hub/evaluate` (`force: false`), and clicking Re-evaluate forces a fresh pass. The
+  agent reports current relevance (`relevant`, `possiblyFixed`, `irrelevant`, `needsRescoping`),
+  priority, lane, summary, and considerations, cached in `hub-cache.json` and carried across syncs.
 - **A new snapshot** is compared with the last one, item by item, and the differences become
   events. The first sync of a repository makes none: everything would be new. Nor does the
   first after it is added again: its last snapshot shows at once, but what changed while it

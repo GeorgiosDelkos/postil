@@ -280,6 +280,8 @@ pub(crate) struct Site {
     plans: Arc<PlanManager>,
     /// Guarded multi-repo Autopilot engine & audit trail (`autopilot.rs`).
     autopilot: AutopilotManager,
+    /// Background read-only AI issue evaluator (`hub/eval.rs`), independent of Autopilot.
+    issue_eval: crate::hub::eval::IssueEvaluator,
     /// Serializes `process_autopilot_events` and `drain_pending_autopilot` across the Hub's
     /// sync threads and the page's workers, so the global and per-repo caps cannot be raced.
     /// Held across a launch, which may fetch a pull request with `gh` and open a worktree:
@@ -392,6 +394,7 @@ impl Site {
             hub,
             plans,
             autopilot,
+            issue_eval: crate::hub::eval::IssueEvaluator::new(),
             autopilot_lock: Mutex::new(()),
             closing: AtomicBool::new(false),
             agents,
@@ -444,9 +447,11 @@ impl Site {
                 })
             }),
             Arc::new(move || {
-                weak_tick
-                    .upgrade()
-                    .is_some_and(|site| site.drain_pending_autopilot())
+                weak_tick.upgrade().is_some_and(|site| {
+                    let pending_ap = site.drain_pending_autopilot();
+                    let active_eval = site.tick_issue_evaluations();
+                    pending_ap || active_eval
+                })
             }),
         );
     }
@@ -467,6 +472,127 @@ impl Site {
             events,
             items,
         );
+        // Trigger a background issue evaluation check regardless of Autopilot state.
+        if self.tick_issue_evaluations() {
+            self.hub.wake_scheduler();
+        }
+    }
+
+    /// Resolves the read-only agent for background Hub issue evaluation (`Fast` tier -> Analyzer
+    /// -> Default), returning `None` when none is configured or its executable is not installed.
+    pub(super) fn issue_eval_agent(
+        &self,
+        settings: &Settings,
+    ) -> Option<crate::agents::AgentChoice> {
+        let choice = settings.issue_evaluator().ok()?;
+        let program = choice.command.split_whitespace().next()?;
+        if let Some(path) = self.agents.path()
+            && agents::find_program(program, &path).is_none()
+        {
+            return None;
+        }
+        Some(choice)
+    }
+
+    /// Reads the current `HEAD` commit OID for `repo_path` via the fast cached repo handle.
+    pub(super) fn repo_head_for(&self, repo_path: &str) -> Option<String> {
+        if let Ok(open) = self.repo()
+            && open.root() == Path::new(repo_path)
+        {
+            return open.head().ok().flatten();
+        }
+        let repo = self
+            .hub
+            .cached_repo(repo_path)
+            .or_else(|| Repo::open(Path::new(repo_path)).ok().map(Arc::new))?;
+        repo.head().ok().flatten()
+    }
+
+    /// Runs one tick of the background issue evaluator (independent of Autopilot on/off): picks
+    /// the next stale open issue across selected repos when idle and below quota. Returns `true`
+    /// while evaluations remain active so the scheduler re-checks after cooldown.
+    pub(super) fn tick_issue_evaluations(&self) -> bool {
+        if self.is_closing() {
+            return false;
+        }
+        let settings = self.current_settings();
+        if !settings.lanes().auto_triage {
+            return false;
+        }
+        let Some(agent) = self.issue_eval_agent(&settings) else {
+            return false;
+        };
+        let threshold = f64::from(
+            settings
+                .autopilot()
+                .quota_pause_threshold_percent
+                .clamp(10, 100),
+        );
+        if matches!(
+            self.quotas.check_gate(&[agent.name.as_str()], threshold),
+            crate::usage::quota::QuotaGate::OverLimit { .. }
+        ) {
+            return false;
+        }
+        let items = self.hub.open_issues_for_eval();
+        if items.is_empty() {
+            return self.issue_eval.has_active();
+        }
+        let mut repo_heads = std::collections::HashMap::new();
+        for item in &items {
+            repo_heads
+                .entry(item.repo_path.clone())
+                .or_insert_with(|| self.repo_head_for(&item.repo_path));
+        }
+        let interval_secs = u64::from(settings.lanes().issue_eval_interval_hours) * 3600;
+        self.issue_eval.enqueue_background_if_idle(
+            &items,
+            &repo_heads,
+            interval_secs,
+            crate::hub::eval::EvalContext {
+                agent,
+                hub: self.hub.clone(),
+                agents: self.agents.clone(),
+                notify: Arc::clone(&self.signals.hub),
+            },
+        )
+    }
+
+    /// Enqueues an urgent background AI evaluation for `item` when it is stale (or unconditionally
+    /// when `force` is `true`). Returns `true` if queued or already evaluating.
+    pub(super) fn request_issue_evaluation(&self, item: &crate::hub::HubItem, force: bool) -> bool {
+        if self.is_closing() || item.kind != crate::lane::WorkKind::Issue {
+            return false;
+        }
+        let settings = self.current_settings();
+        let Some(agent) = self.issue_eval_agent(&settings) else {
+            return false;
+        };
+        if !force {
+            if !settings.lanes().auto_triage {
+                return false;
+            }
+            let head = self.repo_head_for(&item.repo_path);
+            let interval_secs = u64::from(settings.lanes().issue_eval_interval_hours) * 3600;
+            if !crate::hub::eval::is_evaluation_stale(
+                item,
+                head.as_deref(),
+                interval_secs,
+                crate::usage::now_secs(),
+            ) {
+                return false;
+            }
+        }
+        self.issue_eval.enqueue_urgent(
+            item.clone(),
+            crate::hub::eval::EvalContext {
+                agent,
+                hub: self.hub.clone(),
+                agents: self.agents.clone(),
+                notify: Arc::clone(&self.signals.hub),
+            },
+            force,
+        )
     }
 
     /// Returns a live [`Runner`] for `path` (reusing the open project or a background project, or
@@ -2171,6 +2297,7 @@ impl Site {
         // Close projects, model probes, and the memory server in parallel so slow git snapshots
         // on one project never exhaust `QUIT_WAIT` before other processes are reaped.
         std::thread::scope(|scope| {
+            scope.spawn(|| self.issue_eval.close());
             scope.spawn(|| self.models.close());
             scope.spawn(|| self.memory.close());
             for project in projects {

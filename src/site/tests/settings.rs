@@ -32,6 +32,7 @@ fn custom_settings() -> serde_json::Value {
         "lanes": {
             "hardHumanGate": true,
             "autoTriage": true,
+            "issueEvalIntervalHours": 24,
         },
         "autopilot": {
             "enabled": false,
@@ -56,6 +57,7 @@ fn settings_start_as_the_defaults_and_saved_ones_survive_a_restart() {
     assert_eq!(view["settings"]["theme"], "system");
     assert_eq!(view["settings"]["codeFontSize"], 13);
     assert_eq!(view["settings"]["tabWidth"], 4);
+    assert_eq!(view["settings"]["lanes"]["issueEvalIntervalHours"], 24);
     assert_eq!(view["settings"]["autopilot"]["syncIntervalSecs"], 600);
     assert_eq!(view["problem"], serde_json::Value::Null);
     assert_eq!(view["firstRun"], true);
@@ -127,6 +129,17 @@ fn a_tier_slot_must_be_enabled_and_autopilot_s_numbers_in_range() {
                 serde_json::json!({ "maxConcurrentPipelines": 5 }),
             ),
             "maxConcurrentPipelines must be 1 to 4, not 5",
+        ),
+        (
+            with("lanes", serde_json::json!({ "issueEvalIntervalHours": 0 })),
+            "issueEvalIntervalHours must be 1 to 168, not 0",
+        ),
+        (
+            with(
+                "lanes",
+                serde_json::json!({ "issueEvalIntervalHours": 169 }),
+            ),
+            "issueEvalIntervalHours must be 1 to 168, not 169",
         ),
         (
             with(

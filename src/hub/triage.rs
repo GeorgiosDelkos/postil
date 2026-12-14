@@ -53,6 +53,8 @@ pub(crate) fn evaluate_issue(
         settled_checks: None,
         created_here: false,
         pipeline: None,
+        ai_evaluation: None,
+        ai_evaluating: false,
     };
     re_score_item(base, memories, components)
 }
@@ -107,6 +109,8 @@ pub(crate) fn evaluate_pr(
         settled_checks,
         created_here: false,
         pipeline: None,
+        ai_evaluation: None,
+        ai_evaluating: false,
     };
     re_score_item(base, memories, components)
 }
