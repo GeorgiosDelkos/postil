@@ -262,12 +262,14 @@ export function resetHubPane(layout, defaults = HUB_PANE_DEFAULTS) {
 }
 
 // Pure Workbench lane selection state machine (`chosenLane`, `baseLane`, `laneCustomized`,
-// `customStages`, `prMode`), kept here so `node --test` tests every transition directly.
+// `baseLaneCustomized`, `customStages`, `prMode`), kept here so `node --test` tests every
+// transition directly.
 export function initialLaneState(recommendedLane) {
   return {
     chosenLane: recommendedLane,
     baseLane: recommendedLane,
     laneCustomized: false,
+    baseLaneCustomized: false,
     customStages: null,
     prMode: "review",
   };
@@ -294,7 +296,22 @@ export function selectLaneOption(state, candidate, recommendedLane, previewStage
     chosenLane: candidate,
     baseLane: candidate,
     laneCustomized: true,
+    baseLaneCustomized: true,
     customStages: null,
+  };
+}
+
+export function editCustomStage(state, currentStages, index, patch, recommendedLane) {
+  const baseLane =
+    state.chosenLane !== "custom"
+      ? (state.chosenLane ?? recommendedLane ?? "middle")
+      : (state.baseLane ?? recommendedLane ?? "middle");
+  return {
+    ...state,
+    chosenLane: "custom",
+    baseLane,
+    laneCustomized: true,
+    customStages: applyStageOverride(currentStages, index, patch),
   };
 }
 
@@ -310,13 +327,27 @@ export function syncRecommendedLane(state, recommendedLane) {
   };
 }
 
+// Adopts a refreshed recommendation after an explicit Re-evaluate click while keeping `prMode`.
+export function reEvaluatedLaneState(state, recommendedLane) {
+  return {
+    ...state,
+    chosenLane: recommendedLane,
+    baseLane: recommendedLane,
+    laneCustomized: false,
+    baseLaneCustomized: false,
+    customStages: null,
+  };
+}
+
 export function resetCustomLane(state, recommendedLane) {
   const target = state.baseLane ?? recommendedLane;
+  const keepLocked = Boolean(state.baseLaneCustomized) || target !== recommendedLane;
   return {
     ...state,
     chosenLane: target,
     baseLane: target,
-    laneCustomized: target !== recommendedLane,
+    laneCustomized: keepLocked,
+    baseLaneCustomized: keepLocked,
     customStages: null,
   };
 }
@@ -325,11 +356,17 @@ export function switchPrMode(state, nextMode, recommendedLane) {
   if (state.prMode === nextMode) return state;
   const exitingCustom = state.chosenLane === "custom";
   const nextLane = exitingCustom ? (state.baseLane ?? recommendedLane) : state.chosenLane;
+  const nextBase = exitingCustom ? nextLane : (state.baseLane ?? recommendedLane);
+  const keepLocked = exitingCustom
+    ? Boolean(state.baseLaneCustomized) || nextLane !== recommendedLane
+    : Boolean(state.laneCustomized);
   return {
     ...state,
     prMode: nextMode,
     chosenLane: nextLane,
+    baseLane: nextBase,
     customStages: null,
-    laneCustomized: exitingCustom ? nextLane !== recommendedLane : state.laneCustomized,
+    laneCustomized: keepLocked,
+    baseLaneCustomized: exitingCustom ? keepLocked : Boolean(state.baseLaneCustomized),
   };
 }

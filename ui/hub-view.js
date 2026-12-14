@@ -23,8 +23,8 @@ import {
   AUTO_SYNC_INTERVAL_MS,
   LANES,
   PRIORITY_META,
-  applyStageOverride,
   countItemsByKind,
+  editCustomStage,
   filterHubItems,
   formatAge,
   initialLaneState,
@@ -32,6 +32,7 @@ import {
   keepMarkedReady,
   laneLabel,
   laneSummary,
+  reEvaluatedLaneState,
   resetCustomLane,
   selectLaneOption,
   switchPrMode,
@@ -71,11 +72,13 @@ function sentenceCase(text) {
   return text[0].toUpperCase() + text.slice(1);
 }
 
-// Whether `lane`, run with `stages`, has a Plan Judge stage, which the Plan Gate follows.
-function hasPlanJudge(lane, stages) {
-  return (
-    lane === "hard" || (lane === "custom" && Boolean(stages?.some((s) => s.kind === "planJudge")))
-  );
+// Whether `lane`, run with `stages` (falling back to `baseLane` while custom stages load), has a
+// Plan Judge stage, which the Plan Gate follows.
+function hasPlanJudge(lane, stages, baseLane = null) {
+  if (lane === "hard") return true;
+  if (lane !== "custom") return false;
+  if (stages) return stages.some((s) => s.kind === "planJudge");
+  return baseLane === "hard";
 }
 
 // "gate" or "running": how an active pipeline `pipe` is toned.
@@ -130,11 +133,14 @@ export function hubView({
     chosenLane: null,
     baseLane: null,
     laneCustomized: false,
+    baseLaneCustomized: false,
+    laneEditSeq: 0,
     prMode: "review",
     customStages: null,
     humanGate: true,
     stagePreview: null,
     stagePreviewKey: null,
+    stagePreviewSeq: 0,
     stagePreviewError: null,
     evaluatingKey: null,
     // Item keys with an automatic `force: false` staleness check currently in flight.
@@ -514,19 +520,21 @@ export function hubView({
     return items.find((item) => itemKey(item) === ui.selectedKey) ?? items[0];
   }
 
-  function applyLaneState(next) {
+  function applyLaneState(next, { userEdit = false } = {}) {
     ui.chosenLane = next.chosenLane;
     ui.baseLane = next.baseLane;
     ui.laneCustomized = next.laneCustomized;
+    ui.baseLaneCustomized = next.baseLaneCustomized;
     ui.customStages = next.customStages;
     ui.prMode = next.prMode;
+    if (userEdit) ui.laneEditSeq += 1;
   }
 
   // Makes `item` the one inspected, with its recommended lane and the settings' gate. The
   // stage preview is kept: it is read by lane and kind (`fetchStagePreview`), not by item.
   function choose(item, settingsView) {
     ui.selectedKey = itemKey(item);
-    applyLaneState(initialLaneState(item.recommendedLane));
+    applyLaneState(initialLaneState(item.recommendedLane), { userEdit: true });
     ui.humanGate = settingsView?.settings?.lanes?.hardHumanGate ?? true;
   }
 
@@ -537,7 +545,10 @@ export function hubView({
   }
 
   function selectItem(item) {
-    choose(item, getSettingsView?.() ?? null);
+    const key = itemKey(item);
+    if (ui.selectedKey !== key) {
+      choose(item, getSettingsView?.() ?? null);
+    }
     retryFailedPreview();
     render();
     void autoEvaluateIfStale(item);
@@ -594,6 +605,7 @@ export function hubView({
     // keeps the answer, and one that failed is asked for again once its key is cleared
     // (`retryFailedPreview`, `invalidateStages`).
     if (ui.stagePreviewKey === key) return;
+    const seq = ++ui.stagePreviewSeq;
     ui.stagePreviewKey = key;
     ui.stagePreview = null;
     ui.stagePreviewError = null;
@@ -602,11 +614,11 @@ export function hubView({
       const reply = await fetchJson(
         `api/lanes/preview?lane=${encodeURIComponent(previewLane)}&kind=${encodeURIComponent(kind)}${extra}`,
       );
-      if (ui.stagePreviewKey !== key) return;
+      if (seq !== ui.stagePreviewSeq || ui.stagePreviewKey !== key) return;
       ui.stagePreview = reply;
       render();
     } catch (error) {
-      if (ui.stagePreviewKey !== key) return;
+      if (seq !== ui.stagePreviewSeq || ui.stagePreviewKey !== key) return;
       ui.stagePreviewError = String(error.message ?? error);
       render();
     }
@@ -617,21 +629,17 @@ export function hubView({
     return ui.stagePreview?.stages ?? null;
   }
 
-  function editStage(index, patch) {
+  function editStage(index, patch, recommendedLane = null) {
     const current = activeStages();
     if (!current || index < 0 || index >= current.length) return;
-    if (ui.chosenLane !== "custom") {
-      ui.baseLane = ui.chosenLane ?? "middle";
-    }
-    ui.customStages = applyStageOverride(current, index, patch);
-    ui.chosenLane = "custom";
-    ui.laneCustomized = true;
+    applyLaneState(editCustomStage(ui, current, index, patch, recommendedLane), { userEdit: true });
     render();
   }
 
   async function reEvaluate(item) {
     const targetKey = itemKey(item);
     if (ui.evaluatingKey === targetKey) return;
+    const editSeq = ui.laneEditSeq;
     ui.evaluatingKey = targetKey;
     render();
     try {
@@ -655,11 +663,9 @@ export function hubView({
       // nothing now, and the poll it would have scheduled is scheduled here.
       ui.loadSeq += 1;
       syncPoll();
-      if (ui.selectedKey === targetKey) {
-        ui.chosenLane = updated.recommendedLane;
-        ui.baseLane = updated.recommendedLane;
-        ui.laneCustomized = false;
-        ui.customStages = null;
+      if (ui.selectedKey === targetKey && ui.laneEditSeq === editSeq) {
+        applyLaneState(reEvaluatedLaneState(ui, updated.recommendedLane));
+        retryFailedPreview();
       }
     } catch (error) {
       onError(String(error.message ?? error));
@@ -673,13 +679,13 @@ export function hubView({
    * Starts `lane` on `item`. A writable PR run is told its failing CI by the server, as the Hub
    * read it, apart from `extraInstructions`, which are the engineer's.
    */
-  async function startSelected(item, lane, extraInstructions = null) {
+  async function startSelected(item, lane, extraInstructions = null, { writablePr = null } = {}) {
     if (ui.launching) return;
     ui.launching = true;
     render();
     try {
       const stages = activeStages();
-      const writablePr = item.kind === "pullRequest" && ui.prMode === "fix";
+      const isWritablePr = writablePr ?? (item.kind === "pullRequest" && ui.prMode === "fix");
       const payload = {
         repoPath: item.repoPath,
         lane,
@@ -692,9 +698,9 @@ export function hubView({
         baseBranch: item.baseRef,
         headBranch: item.headRef,
         headOid: item.headOid ?? null,
-        humanGate: hasPlanJudge(lane, stages) ? ui.humanGate : false,
+        humanGate: hasPlanJudge(lane, stages, ui.baseLane) ? ui.humanGate : false,
         memories: item.memories ?? [],
-        writablePr,
+        writablePr: isWritablePr,
         isDraft: item.kind === "pullRequest" ? Boolean(item.isDraft) : null,
       };
       if (extraInstructions) {
@@ -1688,11 +1694,11 @@ export function hubView({
         fixCiBtn.type = "button";
         fixCiBtn.disabled = ui.launching;
         fixCiBtn.addEventListener("click", () => {
-          ui.prMode = "fix";
           void startSelected(
             item,
             "easy",
             `Fix the failing CI checks on PR #${item.number}, and verify locally with tests and lints so the PR is ready to merge.`,
+            { writablePr: true },
           );
         });
         quickBar.append(fixCiBtn);
@@ -1947,7 +1953,7 @@ export function hubView({
           opt.setAttribute("aria-pressed", String(active));
           opt.addEventListener("click", () => {
             if (ui.prMode === m.id) return;
-            applyLaneState(switchPrMode(ui, m.id, item.recommendedLane));
+            applyLaneState(switchPrMode(ui, m.id, item.recommendedLane), { userEdit: true });
             retryFailedPreview();
             render();
           });
@@ -1975,6 +1981,7 @@ export function hubView({
         opt.addEventListener("click", () => {
           applyLaneState(
             selectLaneOption(ui, candidate, item.recommendedLane, ui.stagePreview?.stages ?? null),
+            { userEdit: true },
           );
           if (candidate !== "custom") retryFailedPreview();
           render();
@@ -2024,7 +2031,7 @@ export function hubView({
           resetBtn.dataset.focusKey = "roster-reset";
           resetBtn.title = `Reset to ${laneLabel(ui.baseLane ?? item.recommendedLane)} Lane defaults`;
           resetBtn.addEventListener("click", () => {
-            applyLaneState(resetCustomLane(ui, item.recommendedLane));
+            applyLaneState(resetCustomLane(ui, item.recommendedLane), { userEdit: true });
             render();
           });
           rosterHead.append(resetBtn);
@@ -2049,7 +2056,7 @@ export function hubView({
             `Agent for ${st.label}`,
             agentChoices.map((name) => [name, name]),
             st.agent,
-            (chosen) => editStage(idx, { agent: chosen, model: null }),
+            (chosen) => editStage(idx, { agent: chosen, model: null }, item.recommendedLane),
           );
           const agentCell = el("span", "slot-agent hub-stage-agent");
           const logo = agentLogoIcon(st.agent);
@@ -2060,7 +2067,7 @@ export function hubView({
             `hub-stage-${idx}-model`,
             { name: st.agent, model: st.model ?? null },
             models.models[st.agent],
-            (chosen) => editStage(idx, { model: chosen }),
+            (chosen) => editStage(idx, { model: chosen }, item.recommendedLane),
           );
 
           controlsRow.append(agentCell, modelCell);
@@ -2075,7 +2082,10 @@ export function hubView({
         );
       }
 
-      if (hasPlanJudge(lane, stages) && (item.kind === "issue" || ui.prMode === "fix")) {
+      if (
+        hasPlanJudge(lane, stages, ui.baseLane) &&
+        (item.kind === "issue" || ui.prMode === "fix")
+      ) {
         const gateRow = el("div", "hub-gate-toggle");
         const gateSwitch = toggleSwitch(
           "hub-hard-human-gate",
@@ -2241,6 +2251,7 @@ export function hubView({
       await mutateRepo({ action: "add", path });
     },
     invalidateStages() {
+      ui.stagePreviewSeq += 1;
       ui.stagePreviewKey = null;
       models.reset();
       if (ui.shown) {
