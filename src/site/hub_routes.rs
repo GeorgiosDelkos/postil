@@ -61,6 +61,10 @@ struct HubRepoRequest {
     selected: Option<bool>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// The body of `POST /api/hub/evaluate`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -68,6 +72,11 @@ struct HubEvaluateRequest {
     repo: String,
     kind: WorkKind,
     number: u64,
+    /// When `true` (default, manual Re-evaluate click), refreshes team memory synchronously and
+    /// forces a fresh background AI evaluation. When `false` (automatic check on opening an
+    /// issue), only queues a background AI evaluation if the cached one is missing or stale.
+    #[serde(default = "default_true")]
+    force: bool,
 }
 
 /// The body of `POST /api/hub/issues`.
@@ -172,6 +181,11 @@ impl Site {
     fn hub_view(&self) -> crate::hub::HubView {
         let mut view = self.hub.view();
         self.attach_hub_pipelines(&mut view.items);
+        for item in &mut view.items {
+            if item.kind == WorkKind::Issue {
+                item.ai_evaluating = self.issue_eval.is_evaluating(&item.repo_path, item.number);
+            }
+        }
         view
     }
 
@@ -270,11 +284,26 @@ impl Site {
 
     fn hub_evaluate(&self, body: &[u8]) -> Result<Vec<u8>> {
         let request: HubEvaluateRequest = parse_body(body, Error::BadRequest)?;
-        let settings = self.current_settings();
-        let use_memory = settings.team_memory().resolve(self.memory.is_ready());
-        let mut item =
+        let mut item = if request.force {
+            let settings = self.current_settings();
+            let use_memory = settings.team_memory().resolve(self.memory.is_ready());
             self.hub
-                .evaluate_item(&request.repo, request.kind, request.number, use_memory)?;
+                .evaluate_item(&request.repo, request.kind, request.number, use_memory)?
+        } else {
+            self.hub
+                .find_item(&request.repo, request.kind, request.number)
+                .ok_or_else(|| {
+                    Error::BadRequest(format!(
+                        "item #{} not found in {}",
+                        request.number, request.repo
+                    ))
+                })?
+        };
+        if item.kind == WorkKind::Issue {
+            let queued = self.request_issue_evaluation(&item, request.force);
+            item.ai_evaluating =
+                queued || self.issue_eval.is_evaluating(&item.repo_path, item.number);
+        }
         self.attach_hub_pipelines(std::slice::from_mut(&mut item));
         Ok(to_json(&item))
     }

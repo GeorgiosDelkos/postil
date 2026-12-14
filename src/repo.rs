@@ -991,6 +991,33 @@ impl Repo {
         self.ref_commit("HEAD")
     }
 
+    /// Up to `limit` recent commit summaries from `HEAD` (`<short-sha> <YYYY-MM-DD> <subject>`),
+    /// returning an empty list in an unborn or unreadable repository.
+    pub(crate) fn recent_commits(&self, limit: usize) -> Vec<String> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let max = limit.to_string();
+        let Ok(out) = git(
+            &self.root,
+            &[
+                "log",
+                "-n",
+                &max,
+                "--date=short",
+                "--format=%h %ad %s",
+                "HEAD",
+            ],
+        ) else {
+            return Vec::new();
+        };
+        out.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// Fast path for [`Self::head`]: resolves a loose ref or detached commit OID directly from
     /// `.git/HEAD` without spawning a `git` subprocess. Returns `None` for packed refs or unborn
     /// branches so the caller falls back to `git rev-parse`.

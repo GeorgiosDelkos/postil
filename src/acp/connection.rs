@@ -62,10 +62,11 @@ pub(crate) struct Launch<'a> {
     /// How long each start-up request (`initialize`, `session/new`, and
     /// `session/set_config_option` when a model is set) may take.
     pub(crate) timeout: Duration,
-    /// True when `cwd` holds an untrusted checkout (e.g., a GitHub PR head): sets
-    /// `CLAUDE_CODE_SAFE_MODE=1` so the agent CLI skips project hooks, `.mcp.json` servers, and
-    /// auto-loaded repo instructions inside that checkout.
-    pub(crate) untrusted_checkout: bool,
+    /// OS-level Seatbelt sandbox mode (`UntrustedWorktree` for PR checkouts, `ReadOnly` for
+    /// background Hub issue evaluation). Any sandboxed mode also sets `CLAUDE_CODE_SAFE_MODE=1`
+    /// so the agent CLI skips project hooks, `.mcp.json` servers, and auto-loaded repo
+    /// instructions inside the checkout.
+    pub(crate) sandbox: crate::sandbox::SandboxMode,
 }
 
 /// What the agent reports, in the order it reported it. Delivered on the agent's reader
@@ -526,25 +527,7 @@ impl Agent {
     /// [`Error::NoSuchRequest`] when no such question is open (it was answered, withdrawn,
     /// or cancelled); [`Error::AgentExited`] when the process is gone.
     pub(crate) fn answer_question(&self, number: usize, reply: &ElicitationReply) -> Result<()> {
-        let id = {
-            let mut state = self.process.state();
-            if !matches!(
-                state.requests.get(&number),
-                Some(Open {
-                    kind: Kind::Question,
-                    ..
-                })
-            ) {
-                return Err(Error::NoSuchRequest);
-            }
-            state
-                .requests
-                .remove(&number)
-                .expect("checked to be open above")
-                .id
-        };
-        self.process
-            .send_reply(response(&id, Outcome::Result(reply)))
+        answer_question_shared(&self.process.shared, &self.process.outbox, number, reply)
     }
 }
 
@@ -601,6 +584,92 @@ impl PermissionResponder {
     pub(crate) fn answer_permission(&self, number: usize, option_id: &str) -> Result<()> {
         answer_permission_shared(&self.shared, &self.outbox, number, option_id)
     }
+
+    /// Cancels an open permission request when no suitable option (e.g. a reject choice) was
+    /// offered by the agent.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoSuchRequest`] or [`Error::AgentExited`].
+    pub(crate) fn cancel_permission(&self, number: usize) -> Result<()> {
+        let id = {
+            let mut state = lock(&self.shared.state);
+            if !matches!(
+                state.requests.get(&number),
+                Some(Open {
+                    kind: Kind::Permission { .. },
+                    ..
+                })
+            ) {
+                return Err(Error::NoSuchRequest);
+            }
+            state
+                .requests
+                .remove(&number)
+                .expect("checked to be open above")
+                .id
+        };
+        let result = PermissionResult {
+            outcome: PermissionOutcome::Cancelled,
+        };
+        send_reply_shared(
+            &self.shared,
+            &self.outbox,
+            response(&id, Outcome::Result(result)),
+        )
+    }
+
+    /// Answers an open elicitation question outside `Runner::slots` (e.g., declining in a
+    /// non-interactive read-only evaluation).
+    ///
+    /// # Errors
+    ///
+    /// As [`Agent::answer_question`].
+    pub(crate) fn answer_question(&self, number: usize, reply: &ElicitationReply) -> Result<()> {
+        answer_question_shared(&self.shared, &self.outbox, number, reply)
+    }
+}
+
+fn send_reply_shared(shared: &Arc<Shared>, outbox: &Sender<Outgoing>, line: String) -> Result<()> {
+    if lock(&shared.state).gone {
+        return Err(Error::AgentExited {
+            stderr: tail_text(&lock(&shared.stderr)),
+        });
+    }
+    outbox
+        .send(Outgoing {
+            line,
+            kind: Line::Reply,
+        })
+        .map_err(|_| Error::AgentExited {
+            stderr: tail_text(&lock(&shared.stderr)),
+        })
+}
+
+fn answer_question_shared(
+    shared: &Arc<Shared>,
+    outbox: &Sender<Outgoing>,
+    number: usize,
+    reply: &ElicitationReply,
+) -> Result<()> {
+    let id = {
+        let mut state = lock(&shared.state);
+        if !matches!(
+            state.requests.get(&number),
+            Some(Open {
+                kind: Kind::Question,
+                ..
+            })
+        ) {
+            return Err(Error::NoSuchRequest);
+        }
+        state
+            .requests
+            .remove(&number)
+            .expect("checked to be open above")
+            .id
+    };
+    send_reply_shared(shared, outbox, response(&id, Outcome::Result(reply)))
 }
 
 fn answer_permission_shared(
@@ -632,20 +701,7 @@ fn answer_permission_shared(
     let result = PermissionResult {
         outcome: PermissionOutcome::Selected { option_id },
     };
-    let line = response(&id, Outcome::Result(result));
-    if lock(&shared.state).gone {
-        return Err(Error::AgentExited {
-            stderr: tail_text(&lock(&shared.stderr)),
-        });
-    }
-    outbox
-        .send(Outgoing {
-            line,
-            kind: Line::Reply,
-        })
-        .map_err(|_| Error::AgentExited {
-            stderr: tail_text(&lock(&shared.stderr)),
-        })
+    send_reply_shared(shared, outbox, response(&id, Outcome::Result(result)))
 }
 
 /// The agent's process and what the threads around it share.
@@ -805,8 +861,7 @@ impl Process {
                 program: program.to_owned(),
             }
         })?;
-        let mut command =
-            crate::sandbox::agent_command(&path, words, launch.cwd, launch.untrusted_checkout);
+        let mut command = crate::sandbox::agent_command(&path, words, launch.cwd, launch.sandbox);
         command
             .current_dir(launch.cwd)
             // The agent starts programs of its own by name (`npx` runs `node`), so it gets the
@@ -825,9 +880,9 @@ impl Process {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if launch.untrusted_checkout {
-            // Untrusted PR checkouts can contain `.claude/settings.json` hooks or `.mcp.json`
-            // servers that execute outside ACP permission prompts on `session/new`.
+        if launch.sandbox != crate::sandbox::SandboxMode::None {
+            // Untrusted or read-only checkouts can contain `.claude/settings.json` hooks or
+            // `.mcp.json` servers that execute outside ACP permission prompts on `session/new`.
             command.env("CLAUDE_CODE_SAFE_MODE", "1");
         }
         let mut child = command.spawn().map_err(|source| Error::StartAgent {
@@ -923,11 +978,6 @@ impl Process {
     /// Queues a cancel, or a reply that answers a request `cancelled`, for the writer thread.
     fn send(&self, line: String) -> Result<()> {
         self.send_line(line, Line::Unanswered)
-    }
-
-    /// Queues a reply to a request the agent waits on for the writer thread.
-    fn send_reply(&self, line: String) -> Result<()> {
-        self.send_line(line, Line::Reply)
     }
 
     /// Queues a turn's prompt: unlike any other message, it leaves an answer that names no

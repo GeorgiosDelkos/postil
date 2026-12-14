@@ -55,6 +55,7 @@ import {
   setAgentMemory,
   autopilotOf,
   setAutoTriage,
+  setIssueEvalIntervalHours,
   updateAutopilot,
   setEnabled,
   setHardHumanGate,
@@ -699,6 +700,21 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       () => save(setAutoTriage(ui.view.settings, !lanes.autoTriage)),
       { label: "Auto-triage Hub queue", disabled: locked() },
     );
+    const evalInterval = selectBox(
+      "issue-eval-interval",
+      "Issue re-evaluation interval",
+      [
+        ["1", "Every 1 hour"],
+        ["6", "Every 6 hours"],
+        ["12", "Every 12 hours"],
+        ["24", "Every 24 hours"],
+        ["72", "Every 3 days"],
+        ["168", "Every 7 days"],
+      ],
+      String(lanes.issueEvalIntervalHours ?? 24),
+      (value) => save(setIssueEvalIntervalHours(ui.view.settings, Number(value) || 24)),
+      { disabled: locked() || !lanes.autoTriage },
+    );
     return settingSection(
       "Execution lanes & Hub",
       el(
@@ -714,8 +730,13 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       ),
       settingRow(
         "Automatic Hub priority triage",
-        "Analyze monitored repositories with hippius-mem on sync (cached per revision)",
+        "Continuously evaluate open issues in the background with a read-only agent (runs even with Autopilot off)",
         triage,
+      ),
+      settingRow(
+        "Issue re-evaluation interval",
+        "Refresh an open issue's AI evaluation after this time (or sooner if new commits land)",
+        evalInterval,
       ),
     );
   }

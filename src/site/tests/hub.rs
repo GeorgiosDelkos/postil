@@ -2028,3 +2028,51 @@ fn a_plan_that_joins_the_queue_with_nothing_recorded_nudges_the_hub() {
     assert!(hubs.load(Ordering::SeqCst) > before, "one more plan waits");
     drop(blocker);
 }
+
+#[test]
+fn hub_evaluate_respects_freshness_on_open_regardless_of_autopilot() {
+    let repo = TempRepo::new("hub-eval-fresh");
+    repo.write("a.txt", "hello\n");
+    repo.commit();
+    let site = repo.empty_site();
+    let repo_path = repo.root.to_string_lossy().into_owned();
+    let head = Repo::open(&repo.root).unwrap().head().unwrap();
+
+    // Autopilot stays OFF by default.
+    assert!(!site.current_settings().autopilot().enabled);
+
+    let mut fresh = sample_auto_issue(&repo_path, 401, "Already evaluated issue");
+    fresh.apply_ai_evaluation(crate::hub::IssueEvaluation {
+        evaluated_at: crate::usage::now_secs(),
+        repo_head: head,
+        issue_revision: fresh.revision.clone(),
+        agent: "Claude · haiku".to_owned(),
+        relevance: crate::hub::IssueRelevance::PossiblyFixed,
+        summary: "Fixed recently.".to_owned(),
+        considerations: vec!["Check tests".to_owned()],
+        priority: crate::hub::Priority::P3,
+        priority_score: 15,
+        priority_reason: "Likely fixed".to_owned(),
+        recommended_lane: crate::lane::Lane::Easy,
+        lane_reason: "Close check".to_owned(),
+    });
+    site.hub.seed_snapshot(&repo_path, vec![fresh]);
+
+    // Opening a fresh issue (`force: false`) returns its cached AI evaluation without queuing.
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/hub/evaluate",
+        &serde_json::json!({
+            "repo": repo_path,
+            "kind": "issue",
+            "number": 401,
+            "force": false,
+        })
+        .to_string(),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(reply["aiEvaluation"]["relevance"], "possiblyFixed");
+    assert_eq!(reply["priority"], "P3");
+    assert_eq!(reply["aiEvaluating"], serde_json::Value::Null);
+}

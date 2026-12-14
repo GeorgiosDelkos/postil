@@ -24,6 +24,7 @@ import {
   setAnalyzerModel,
   setAgentMemory,
   setAutoTriage,
+  setIssueEvalIntervalHours,
   updateAutopilot,
   setEnabled,
   setHardHumanGate,
@@ -345,6 +346,9 @@ test("capability tier slots validate enabled agents, block disabling, and suppor
   assert.equal(gated.lanes.hardHumanGate, false);
   const triaged = setAutoTriage(gated, false).settings;
   assert.equal(triaged.lanes.autoTriage, false);
+  assert.equal(triaged.lanes.issueEvalIntervalHours, 24);
+  const spaced = setIssueEvalIntervalHours(triaged, 6).settings;
+  assert.equal(spaced.lanes.issueEvalIntervalHours, 6);
 
   assert.equal(autopilotOf({}).syncIntervalSecs, 600);
 

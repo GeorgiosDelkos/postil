@@ -866,7 +866,7 @@ fn is_github_merge_api_arg(arg: &str) -> bool {
 /// `action`, which the name does not say: it is allowed only when `input`, the call's own
 /// arguments, names an action that reads. A call that does not show its arguments is not known
 /// to be one, and is rejected.
-pub(super) fn is_read_only_tool_call(
+pub(crate) fn is_read_only_tool_call(
     kind: Option<ToolKind>,
     title: Option<&str>,
     input: Option<&Value>,

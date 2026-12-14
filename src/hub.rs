@@ -1,6 +1,7 @@
 //! Multi-repo Agentic Developer Hub: monitored repositories (`hub.json`), background GitHub
 //! issue/PR sync, `hippius-mem` recall enrichment, and cached priority/lane triage.
 
+pub(crate) mod eval;
 pub(crate) mod events;
 mod pipelines;
 mod triage;
@@ -161,6 +162,75 @@ pub(crate) struct HubItem {
     /// Active or most recent lane pipeline working on this item (populated dynamically on view).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pipeline: Option<HubPipelineSummary>,
+    /// Latest background read-only AI agent evaluation of this issue against the live repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ai_evaluation: Option<IssueEvaluation>,
+    /// True while a background AI evaluation is currently running for this item (never persisted).
+    #[serde(
+        skip_deserializing,
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub(crate) ai_evaluating: bool,
+}
+
+impl HubItem {
+    /// Applies a completed background AI evaluation onto this item's priority, score, and lane.
+    pub(crate) fn apply_ai_evaluation(&mut self, eval: IssueEvaluation) {
+        self.priority = eval.priority;
+        self.priority_score = eval.priority_score;
+        self.priority_reason.clone_from(&eval.priority_reason);
+        self.recommended_lane = eval.recommended_lane;
+        self.lane_reason.clone_from(&eval.lane_reason);
+        self.ai_evaluation = Some(eval);
+    }
+}
+
+/// Relevance assessment produced by a background read-only AI issue evaluation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum IssueRelevance {
+    /// Still valid and actionable against the current codebase.
+    Relevant,
+    /// Appears already fixed or superseded by recent code changes.
+    PossiblyFixed,
+    /// Appears obsolete or no longer applicable to the current codebase.
+    Irrelevant,
+    /// Scope or requirements shifted — needs re-scoping or a human decision.
+    NeedsRescoping,
+}
+
+/// Cached result of a read-only background AI agent evaluating an open issue against the repo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct IssueEvaluation {
+    /// Unix timestamp (seconds) when this evaluation completed.
+    pub(crate) evaluated_at: u64,
+    /// Repository `HEAD` commit OID at evaluation time (changes mark the evaluation stale).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) repo_head: Option<String>,
+    /// Issue `revision` (`updated_at`) when evaluated.
+    #[serde(default)]
+    pub(crate) issue_revision: String,
+    /// Agent/model label that produced this evaluation (e.g. `"Claude · haiku"`).
+    pub(crate) agent: String,
+    /// Whether the issue is still relevant, possibly already fixed, irrelevant, or needs rescoping.
+    pub(crate) relevance: IssueRelevance,
+    /// Concise summary of current codebase relevance and status.
+    pub(crate) summary: String,
+    /// Concrete new considerations, related files/commits, or blockers found in the repo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) considerations: Vec<String>,
+    /// Priority rating determined by the agent (`P0`..`P3`).
+    pub(crate) priority: Priority,
+    /// Numeric priority score (`0..=100`).
+    pub(crate) priority_score: u8,
+    /// Concise rationale for the priority rating.
+    pub(crate) priority_reason: String,
+    /// Recommended execution lane (`easy` / `middle` / `hard`).
+    pub(crate) recommended_lane: Lane,
+    /// Concise rationale for the lane recommendation.
+    pub(crate) lane_reason: String,
 }
 
 /// A pull request's checks as they last settled ([`HubItem::settled_checks`]).
@@ -1205,6 +1275,71 @@ impl HubManager {
     pub(crate) fn sync_repo(&self, path: &str, use_memory: bool) {
         self.follow_file();
         self.sync_paths(vec![path.to_owned()], use_memory, true);
+    }
+
+    /// Stores a completed background AI evaluation on an open issue when its revision still
+    /// matches `eval.issue_revision`, updates its priority/lane, persists the repo cache, and
+    /// notifies the UI. Returns `Applied` when stored or `SupersededOrMissing` when the issue was
+    /// closed or updated on GitHub while the evaluation was in flight.
+    pub(crate) fn set_ai_evaluation(
+        &self,
+        repo_path: &str,
+        number: u64,
+        eval: IssueEvaluation,
+    ) -> eval::AiEvalApply {
+        let canonical = canonical_or_raw(repo_path);
+        let writing = lock(&self.cache_writes);
+        let (key_used, to_save) = {
+            let mut inner = lock(&self.inner);
+            let Some(key) = inner.state_key(&canonical, repo_path).map(str::to_owned) else {
+                return eval::AiEvalApply::SupersededOrMissing;
+            };
+            let mut applied = false;
+            let snapshot = inner.by_path.get_mut(&key).and_then(|state| {
+                if let Some(slot) = state
+                    .items
+                    .iter_mut()
+                    .find(|i| i.kind == WorkKind::Issue && i.number == number)
+                    && slot.revision == eval.issue_revision
+                {
+                    slot.apply_ai_evaluation(eval);
+                    applied = true;
+                }
+                applied.then(|| state.cache_snapshot()).flatten()
+            });
+            (applied.then_some(key), snapshot)
+        };
+        let Some(key_used) = key_used else {
+            return eval::AiEvalApply::SupersededOrMissing;
+        };
+        // Reuse the cached repository handle rather than spawning `git` under `cache_writes`.
+        if let Some((ts, items_snapshot, etag)) = to_save
+            && let Some(repo) = self.cached_repo(&key_used)
+        {
+            save_repo_cache(&repo, ts, &items_snapshot, etag);
+        }
+        drop(writing);
+        (self.notify)();
+        eval::AiEvalApply::Applied
+    }
+
+    /// Returns all currently cached open issues across selected monitored repositories.
+    pub(crate) fn open_issues_for_eval(&self) -> Vec<HubItem> {
+        let inner = lock(&self.inner);
+        let mut out = Vec::new();
+        for repo in &inner.repos {
+            if !repo.selected {
+                continue;
+            }
+            if let Some(state) = inner.by_path.get(&repo.path) {
+                for item in &state.items {
+                    if item.kind == WorkKind::Issue {
+                        out.push(item.clone());
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Re-evaluates a single item with fresh `hippius-mem` recall and architecture map matching.

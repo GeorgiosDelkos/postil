@@ -57,21 +57,40 @@ const DENIED_HOME_CONFIG_FILES: &[&str] = &[
 #[cfg(any(target_os = "macos", test))]
 const DENIED_HOME_CONFIG_DIRS: &[&str] = &[".claude/hooks", ".claude/commands", ".claude/agents"];
 
+/// Containment mode for [`agent_command`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SandboxMode {
+    /// No Seatbelt wrapper (trusted local runs).
+    None,
+    /// Untrusted PR worktree: blocks credential reads and persistent home config writes, while
+    /// allowing writes to `cwd` (and linked worktree git metadata excluding hooks/config).
+    UntrustedWorktree,
+    /// Strictly read-only repository inspection (background Hub issue evaluation): blocks
+    /// credential reads, persistent home config writes, and all writes to `cwd` and git metadata.
+    ReadOnly,
+}
+
+impl SandboxMode {
+    /// Selects `UntrustedWorktree` when `untrusted` is true and `None` otherwise.
+    pub(crate) const fn for_untrusted(untrusted: bool) -> Self {
+        if untrusted {
+            Self::UntrustedWorktree
+        } else {
+            Self::None
+        }
+    }
+}
+
 /// Builds a `Command` that executes `program` with `args`, wrapping it in macOS Seatbelt
-/// (`sandbox-exec`) when `untrusted_checkout` is true, `/usr/bin/sandbox-exec` exists, and
+/// (`sandbox-exec`) when `mode != SandboxMode::None`, `/usr/bin/sandbox-exec` exists, and
 /// sandboxing is not disabled (`POSTIL_NO_SANDBOX` or `#[cfg(test)]`).
-pub(crate) fn agent_command<I, S>(
-    program: &Path,
-    args: I,
-    cwd: &Path,
-    untrusted_checkout: bool,
-) -> Command
+pub(crate) fn agent_command<I, S>(program: &Path, args: I, cwd: &Path, mode: SandboxMode) -> Command
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
     #[cfg(all(target_os = "macos", not(test)))]
-    if untrusted_checkout
+    if mode != SandboxMode::None
         && std::env::var_os("POSTIL_NO_SANDBOX").is_none()
         && Path::new(SANDBOX_EXEC).is_file()
     {
@@ -81,7 +100,12 @@ where
         let tmpdir = std::env::var_os("TMPDIR")
             .filter(|t| !t.is_empty())
             .map(PathBuf::from);
-        let profile = build_profile(cwd, home.as_deref(), tmpdir.as_deref());
+        let profile = build_profile(
+            cwd,
+            home.as_deref(),
+            tmpdir.as_deref(),
+            mode == SandboxMode::ReadOnly,
+        );
         let mut command = Command::new(SANDBOX_EXEC);
         command.arg("-p").arg(profile).arg("--").arg(program);
         command.args(args);
@@ -89,7 +113,7 @@ where
     }
 
     #[cfg(not(all(target_os = "macos", not(test))))]
-    let _ = (cwd, untrusted_checkout);
+    let _ = (cwd, mode);
 
     let mut command = Command::new(program);
     command.args(args);
@@ -100,56 +124,66 @@ where
 ///
 /// Policy (Seatbelt applies last-match precedence):
 /// - Default allow for reads, Mach IPC, dyld shared cache, and network (agents call LLM APIs),
-/// - Deny all filesystem writes except `worktree`, linked worktree git metadata (excluding
-///   hooks/config), temporary directories, `/dev`, and agent runtime cache folders under `home`,
+/// - Deny all filesystem writes except temporary directories, `/dev`, agent runtime caches under
+///   `home`, and — unless `read_only_worktree` is true — `worktree` and linked worktree git
+///   metadata (excluding hooks/config). When `read_only_worktree` is true, `worktree` is
+///   explicitly denied even if it lives under `/tmp` or `tmpdir`,
 /// - Explicitly deny writing persistent agent config/hook paths under `home`,
 /// - Explicitly deny reading credential stores under `home` (both raw and canonicalized paths to
 ///   block symlink bypasses).
 #[cfg(any(target_os = "macos", test))]
-fn build_profile(worktree: &Path, home: Option<&Path>, tmpdir: Option<&Path>) -> String {
+fn build_profile(
+    worktree: &Path,
+    home: Option<&Path>,
+    tmpdir: Option<&Path>,
+    read_only_worktree: bool,
+) -> String {
     let mut lines = vec![
         "(version 1)".to_owned(),
         "(allow default)".to_owned(),
-        // Block filesystem writes everywhere first, then carve out worktree + temp + caches.
+        // Block filesystem writes everywhere first, then carve out permitted paths.
         "(deny file-write* (subpath \"/\"))".to_owned(),
         "(allow file-write* (subpath \"/dev\"))".to_owned(),
         "(allow file-write* (subpath \"/tmp\"))".to_owned(),
         "(allow file-write* (subpath \"/private/tmp\"))".to_owned(),
         "(allow file-write* (subpath \"/private/var/folders\"))".to_owned(),
-        format!(
-            "(allow file-write* (subpath \"{}\"))",
-            sbpl_escape(&canonical_or_raw(worktree))
-        ),
     ];
 
-    // If `worktree` is a linked git worktree, allow git index/object/ref updates while keeping
-    // repository hooks and config immutable so a malicious agent cannot plant git hooks.
-    if let Some((gitdir, commondir)) = linked_worktree_git_dirs(worktree) {
+    if !read_only_worktree {
         lines.push(format!(
             "(allow file-write* (subpath \"{}\"))",
-            sbpl_escape(&canonical_or_raw(&gitdir))
+            sbpl_escape(&canonical_or_raw(worktree))
         ));
-        if let Some(common) = &commondir {
-            let common_real = canonical_or_raw(common);
-            for sub in ["objects", "refs", "logs"] {
-                let target = Path::new(&common_real).join(sub);
-                lines.push(format!(
-                    "(allow file-write* (subpath \"{}\"))",
-                    sbpl_escape(&target.to_string_lossy())
-                ));
+
+        // If `worktree` is a linked git worktree, allow git index/object/ref updates while keeping
+        // repository hooks and config immutable so a malicious agent cannot plant git hooks.
+        if let Some((gitdir, commondir)) = linked_worktree_git_dirs(worktree) {
+            lines.push(format!(
+                "(allow file-write* (subpath \"{}\"))",
+                sbpl_escape(&canonical_or_raw(&gitdir))
+            ));
+            if let Some(common) = &commondir {
+                let common_real = canonical_or_raw(common);
+                for sub in ["objects", "refs", "logs"] {
+                    let target = Path::new(&common_real).join(sub);
+                    lines.push(format!(
+                        "(allow file-write* (subpath \"{}\"))",
+                        sbpl_escape(&target.to_string_lossy())
+                    ));
+                }
+                for file in ["packed-refs", "packed-refs.lock"] {
+                    let target = Path::new(&common_real).join(file);
+                    lines.push(format!(
+                        "(allow file-write* (literal \"{}\"))",
+                        sbpl_escape(&target.to_string_lossy())
+                    ));
+                }
+                push_deny_rule(&mut lines, "file-write*", "subpath", &common.join("hooks"));
+                push_deny_rule(&mut lines, "file-write*", "literal", &common.join("config"));
             }
-            for file in ["packed-refs", "packed-refs.lock"] {
-                let target = Path::new(&common_real).join(file);
-                lines.push(format!(
-                    "(allow file-write* (literal \"{}\"))",
-                    sbpl_escape(&target.to_string_lossy())
-                ));
-            }
-            push_deny_rule(&mut lines, "file-write*", "subpath", &common.join("hooks"));
-            push_deny_rule(&mut lines, "file-write*", "literal", &common.join("config"));
+            push_deny_rule(&mut lines, "file-write*", "subpath", &gitdir.join("hooks"));
+            push_deny_rule(&mut lines, "file-write*", "literal", &gitdir.join("config"));
         }
-        push_deny_rule(&mut lines, "file-write*", "subpath", &gitdir.join("hooks"));
-        push_deny_rule(&mut lines, "file-write*", "literal", &gitdir.join("config"));
     }
 
     if let Some(tmp) = tmpdir {
@@ -157,6 +191,12 @@ fn build_profile(worktree: &Path, home: Option<&Path>, tmpdir: Option<&Path>) ->
             "(allow file-write* (subpath \"{}\"))",
             sbpl_escape(&canonical_or_raw(tmp))
         ));
+    }
+
+    if read_only_worktree {
+        // Re-deny writes to the repository after `/tmp` and `tmpdir` allow rules so even a repo
+        // checked out inside a temporary directory stays strictly read-only.
+        push_deny_rule(&mut lines, "file-write*", "subpath", worktree);
     }
 
     if let Some(home) = home {
@@ -291,6 +331,7 @@ mod tests {
             Path::new("/Users/dev/.postil/worktrees/pr-42"),
             Some(Path::new("/Users/dev")),
             Some(Path::new("/var/folders/ab/tmp")),
+            false,
         );
         assert!(profile.starts_with("(version 1)\n(allow default)\n"));
         assert!(profile.contains("(deny file-write* (subpath \"/\"))"));
@@ -328,12 +369,37 @@ mod tests {
         .unwrap();
         std::fs::write(wt_gitdir.join("commondir"), "../..\n").unwrap();
 
-        let profile = build_profile(&worktree, None, None);
+        let profile = build_profile(&worktree, None, None, false);
         assert!(profile.contains("worktrees/pr-1"));
         assert!(profile.contains("/objects\""));
         assert!(profile.contains("(deny file-write* (subpath "));
         assert!(profile.contains("/hooks\""));
         assert!(profile.contains("/config\""));
+    }
+
+    #[test]
+    fn seatbelt_read_only_profile_blocks_worktree_and_git_writes() {
+        let dir = crate::testing::TempDir::new("sandbox-readonly");
+        let repo = dir.path().join("live-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+
+        let profile = build_profile(&repo, Some(Path::new("/Users/dev")), Some(dir.path()), true);
+        let repo_real = canonical_or_raw(&repo);
+        assert!(
+            !profile.contains(&format!("(allow file-write* (subpath \"{repo_real}\"))")),
+            "read-only profile must never allow writes to the repository: {profile}"
+        );
+        let allow_tmp = profile
+            .find("(allow file-write* (subpath \"/tmp\"))")
+            .unwrap();
+        let deny_repo = profile
+            .find(&format!("(deny file-write* (subpath \"{repo_real}\"))"))
+            .unwrap();
+        assert!(
+            deny_repo > allow_tmp,
+            "read-only worktree deny must come after temp dir allow rules"
+        );
+        assert!(profile.contains("(deny file-read* (subpath \"/Users/dev/.ssh\"))"));
     }
 
     #[test]

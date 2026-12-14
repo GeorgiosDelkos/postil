@@ -2916,6 +2916,70 @@ button.hub-chip:hover {
   font-size: var(--fs-xs);
 }
 
+.hub-ai-eval-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-xs);
+}
+
+.hub-ai-rel {
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+}
+
+.hub-ai-rel.tone-done {
+  color: var(--added);
+  border-color: var(--added);
+}
+
+.hub-ai-rel.tone-attention {
+  color: var(--attention);
+  border-color: var(--attention);
+}
+
+.hub-ai-rel.tone-note {
+  color: var(--note);
+  border-color: var(--note);
+}
+
+.hub-ai-rel.tone-muted {
+  color: var(--text-muted);
+}
+
+.hub-ai-eval-meta {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+.hub-ai-eval-summary {
+  margin: 6px 0 0;
+  font-size: var(--fs-xs);
+  color: var(--text);
+  line-height: 1.45;
+}
+
+.hub-ai-considerations {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  font-size: var(--fs-xs);
+  color: var(--text-soft);
+  line-height: 1.45;
+}
+
+.hub-ai-considerations li + li {
+  margin-top: 2px;
+}
+
 .hub-stage-list {
   display: flex;
   flex-direction: column;
