@@ -178,11 +178,37 @@ test("pull request work under way is said in words, and nothing else is", () => 
 
 test("a pipeline's status and its pull request's number are read the same in every view", () => {
   assert.equal(pipelineStatusLabel("awaitingGate"), "Plan Gate");
+  assert.equal(pipelineStatusLabel("needsDecision"), "Needs Decision");
   assert.equal(pipelineStatusLabel("stopped"), "Stopped");
   assert.equal(pipelineStatusLabel("unknown"), "unknown");
   assert.equal(prNumberOf("https://github.com/o/r/pull/128"), "128");
   assert.equal(prNumberOf("https://github.com/o/r/issues/7"), null);
   assert.equal(prNumberOf(undefined), null);
+});
+
+test("needsDecision pipelines surface in attention items and filters without counting as active", () => {
+  const decisionPipeline = makePipeline("P9", {
+    status: "needsDecision",
+    title: "Ambiguous sync rule",
+    decision: {
+      reason: "Two valid sync behaviors",
+      questions: ["Which default?"],
+      options: ["A", "B"],
+    },
+  });
+  const items = collectAttentionItems({ pipelines: [decisionPipeline] });
+  assert.equal(items.length, 1);
+  assert.equal(items[0].kind, "decision");
+  assert.equal(items[0].pipelineId, "P9");
+
+  assert.equal(
+    filterRunsAndPipelines({ pipelines: [decisionPipeline], filter: "attention" }).pipelines.length,
+    1,
+  );
+  assert.equal(
+    filterRunsAndPipelines({ pipelines: [decisionPipeline], filter: "completed" }).pipelines.length,
+    0,
+  );
 });
 
 test("a turn's worst claimed check is read from its report, and none without one", () => {

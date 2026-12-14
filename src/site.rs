@@ -432,7 +432,7 @@ impl Site {
             Arc::new(move || {
                 weak_interval
                     .upgrade()
-                    .map_or(std::time::Duration::from_secs(120), |site| {
+                    .map_or(std::time::Duration::from_secs(600), |site| {
                         std::time::Duration::from_secs(
                             site.current_settings().autopilot().sync_interval_secs,
                         )

@@ -172,8 +172,12 @@ impl Site {
                 // be checked again and launched once Autopilot is resumed
                 // (`drain_pending_autopilot`), not lost.
                 RuleMatch::Launch(plan) if self.autopilot.is_paused() => {
-                    self.autopilot.enqueue_pending(item.clone(), plan);
-                    changed = true;
+                    if !self.autopilot.has_launched_revision(item, plan.rule)
+                        && !self.autopilot.already_launched_for_item(item, plan.rule)
+                    {
+                        self.autopilot.enqueue_pending(item.clone(), plan);
+                        changed = true;
+                    }
                 }
                 RuleMatch::Launch(plan) => {
                     if self.try_launch_autopilot(item, &plan, &settings, &mut room) {
@@ -441,7 +445,9 @@ impl Site {
         settings: &Settings,
         room: &mut LaunchRoom,
     ) -> bool {
-        if self.autopilot.has_launched_revision(item, plan.rule) {
+        if self.autopilot.has_launched_revision(item, plan.rule)
+            || self.autopilot.already_launched_for_item(item, plan.rule)
+        {
             return false;
         }
         let record_outcome = |outcome: AutopilotOutcome, detail: String, pipeline_id| {

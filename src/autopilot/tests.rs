@@ -859,3 +859,139 @@ fn the_pending_queue_says_whether_anything_waits_until_it_is_taken() {
     );
     assert_eq!(mgr.view(true, 0).entries.len(), 1, "nothing dropped");
 }
+
+#[test]
+fn conflicting_prs_and_decision_labels_are_skipped_by_writable_rules() {
+    let settings = AutopilotSettings {
+        enabled: true,
+        auto_fix_my_failing_ci: true,
+        auto_implement_label: Some("postil:auto".to_owned()),
+        ..AutopilotSettings::default()
+    };
+
+    let mut conflicting = sample_pr("alice", &[], false);
+    conflicting.mergeable = Some("CONFLICTING".to_owned());
+    assert!(matches!(
+        evaluate_event(
+            &sample_event(&conflicting, HubEventKind::PrCiFailed),
+            &conflicting,
+            &settings,
+            Some("alice"),
+        ),
+        Some(RuleMatch::Skip {
+            rule: AutopilotRule::FixFailingCi,
+            outcome: AutopilotOutcome::SkippedConflictingPr,
+            ..
+        })
+    ));
+
+    let decision_pr = sample_pr("alice", &["needs-decision"], false);
+    assert!(matches!(
+        evaluate_event(
+            &sample_event(&decision_pr, HubEventKind::PrCiFailed),
+            &decision_pr,
+            &settings,
+            Some("alice"),
+        ),
+        Some(RuleMatch::Skip {
+            rule: AutopilotRule::FixFailingCi,
+            outcome: AutopilotOutcome::SkippedNeedsDecision,
+            ..
+        })
+    ));
+
+    // Even without forcing recommended_lane = Easy, a real evaluated issue carrying both
+    // the auto-implement label and a decision label records `SkippedNeedsDecision`.
+    let decision_issue = sample_issue("Fix typo in tooltip", &["postil:auto", "typo", "question"]);
+    assert_ne!(decision_issue.recommended_lane, Lane::Easy);
+    assert!(matches!(
+        evaluate_event(
+            &sample_event(&decision_issue, HubEventKind::IssueOpened),
+            &decision_issue,
+            &settings,
+            Some("alice"),
+        ),
+        Some(RuleMatch::Skip {
+            rule: AutopilotRule::ImplementEasyIssue,
+            outcome: AutopilotOutcome::SkippedNeedsDecision,
+            ..
+        })
+    ));
+
+    // A queued CI fix drops if the PR later develops merge conflicts or gains a decision label.
+    let mut pr_now = sample_pr("alice", &[], false);
+    pr_now.settled_checks = Some(crate::hub::SettledChecks {
+        state: "failing".to_owned(),
+        head_oid: pr_now.head_oid.clone(),
+    });
+    let queued_ci = PendingAutopilot {
+        item: pr_now.clone(),
+        plan: plan(AutopilotRule::FixFailingCi),
+    };
+    assert!(pending_still_applies(&queued_ci, &pr_now, &settings));
+    pr_now.mergeable = Some("CONFLICTING".to_owned());
+    assert!(!pending_still_applies(&queued_ci, &pr_now, &settings));
+    pr_now.mergeable = Some("MERGEABLE".to_owned());
+    pr_now.labels.push("rfc".to_owned());
+    assert!(!pending_still_applies(&queued_ci, &pr_now, &settings));
+}
+
+#[test]
+fn plan_issue_triggers_on_upgrade_update_and_is_capped_at_once_per_issue() {
+    let settings = AutopilotSettings {
+        enabled: true,
+        auto_plan_high_priority_issues: true,
+        ..AutopilotSettings::default()
+    };
+    let upgraded = sample_issue("Regression in cache", &["p1", "bug"]);
+    assert_eq!(upgraded.priority, Priority::P1);
+    assert!(matches!(
+        evaluate_event(
+            &sample_event(&upgraded, HubEventKind::IssueUpdated),
+            &upgraded,
+            &settings,
+            None,
+        ),
+        Some(RuleMatch::Launch(AutopilotPlan {
+            rule: AutopilotRule::PlanIssue,
+            lane: Lane::Hard,
+            human_gate: true,
+            ..
+        }))
+    ));
+
+    let mgr = AutopilotManager::new(None);
+    assert!(!mgr.already_launched_for_item(&upgraded, AutopilotRule::PlanIssue));
+    mgr.record(
+        &upgraded,
+        AutopilotRecord {
+            rule: AutopilotRule::PlanIssue,
+            outcome: AutopilotOutcome::Launched,
+            detail: "planned".to_owned(),
+            pipeline_id: Some("R1".to_owned()),
+        },
+    );
+    // Even on a brand-new revision (e.g. a later comment), already_launched_for_item prevents
+    // re-planning.
+    let mut commented = upgraded;
+    commented.revision = "2026-12-14T12:00:00Z".to_owned();
+    assert!(!mgr.has_launched_revision(&commented, AutopilotRule::PlanIssue));
+    assert!(mgr.already_launched_for_item(&commented, AutopilotRule::PlanIssue));
+
+    // ImplementEasyIssue is also capped at once per issue across later comments/edits.
+    let easy = sample_issue("Fix typo in tooltip", &["postil:auto", "typo"]);
+    assert!(!mgr.already_launched_for_item(&easy, AutopilotRule::ImplementEasyIssue));
+    mgr.record(
+        &easy,
+        AutopilotRecord {
+            rule: AutopilotRule::ImplementEasyIssue,
+            outcome: AutopilotOutcome::Launched,
+            detail: "implemented".to_owned(),
+            pipeline_id: Some("R2".to_owned()),
+        },
+    );
+    let mut commented_easy = easy;
+    commented_easy.revision = "2026-12-14T13:00:00Z".to_owned();
+    assert!(!mgr.has_launched_revision(&commented_easy, AutopilotRule::ImplementEasyIssue));
+    assert!(mgr.already_launched_for_item(&commented_easy, AutopilotRule::ImplementEasyIssue));
+}

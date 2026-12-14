@@ -116,6 +116,18 @@ pub(crate) struct ResolvedStage {
     pub(crate) choice: AgentChoice,
 }
 
+/// Structured escalation returned when an Implement agent determines an issue or CI failure
+/// requires a human decision rather than a trivial autonomous fix.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DecisionRequest {
+    pub(crate) reason: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub(crate) questions: Vec<String>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub(crate) options: Vec<String>,
+}
+
 /// Structured implementation plan produced by Stage 1 (`Plan`) in Hard Lane.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -695,7 +707,22 @@ pub(crate) fn issue_implement_prompt(
     }
     write_implement_inputs(&mut text, inputs);
     text.push_str(
-        "Implement the solution, run the relevant checks and tests, and summarize what you did.\n\n",
+        "Only implement changes directly if the fix is trivial, unambiguous, and self-contained. \
+         If the issue or CI failure requires a product, UX, API, security, or architectural \
+         decision, is underspecified with multiple valid approaches, involves merge conflicts, or \
+         appears to be a flaky/external CI infrastructure error, do NOT edit or create any files: \
+         stop and end your reply with one JSON object in a code block fenced as json with the \
+         fields: needsDecision (true), reason (concise explanation of why human judgment is \
+         needed), questions (array of specific questions for the engineer), and options (array of \
+         viable options with brief tradeoffs).\n\n\
+         Otherwise, implement the solution cleanly. For any code change beyond pure docs, \
+         comments, or typos, write or update focused tests covering the change, and run the \
+         relevant checks and tests until they pass. Never weaken, skip, or delete existing \
+         assertions just to make tests or CI pass (if a failing test reveals a genuine behavior \
+         or spec conflict, stop and return needsDecision instead). Summarize what you did. Never \
+         merge any pull request or branch (do not run `gh pr merge`, `git merge`, or merge into a \
+         base/default branch): leave all pull requests and branches open for the engineer to \
+         review and merge.\n\n",
     );
     text.push_str(report::ASK);
     text
@@ -775,7 +802,8 @@ pub(crate) fn pr_review_prompt(
 ) -> String {
     let mut text = String::from(
         "You are reviewing a GitHub Pull Request in this repository. Do not change any files: \
-         you may only read and search.\n\n",
+         you may only read and search. Never merge, approve, or post directly to GitHub — leave \
+         the pull request open for the engineer.\n\n",
     );
     write_task_header(&mut text, task);
     if !memories.is_empty() {
@@ -798,7 +826,9 @@ pub(crate) fn pr_review_prompt(
     write_pr_diff(&mut text, task);
     text.push_str(
         "Review this pull request thoroughly for bugs, edge cases, regressions, security or \
-         concurrency issues, missing tests, and violations of team memory.\n\n",
+         concurrency issues, missing tests, and violations of team memory. Separate mechanical \
+         bugs/defects from product, API, or architectural choices that require the engineer's \
+         judgment: prefix any finding that requires a human decision with `[Decision] `.\n\n",
     );
     let fields = if memories.is_empty() {
         "finding (what is wrong) and fix (what to change)"
@@ -825,7 +855,8 @@ pub(crate) fn pr_synthesis_prompt(
     let mut text = String::from(
         "You are the Synthesis Judge for a GitHub Pull Request review. Earlier independent \
          reviewers proposed the findings below. Do not edit any files: you may only read and \
-         search.\n\n",
+         search. Never merge, approve, or post directly to GitHub — leave the pull request open \
+         for the engineer.\n\n",
     );
     write_task_header(&mut text, task);
     if !memories.is_empty() {
@@ -845,8 +876,11 @@ pub(crate) fn pr_synthesis_prompt(
     text.push_str(
         "Verify each proposed finding against the actual code and diff: drop false positives or \
          nitpicks, deduplicate overlaps, and keep only real, actionable issues. Write one verdict \
-         line per finding (`F1: accepted - ...` or `F2: rejected - ...`), then conclude with a \
-         concise overall PR recommendation (Approve / Request Changes / Comment).\n",
+         line per finding (`F1: accepted - ...` or `F2: rejected - ...`), then conclude with two \
+         short sections:\n\
+         1. **Decisions for you**: list any product, API, architecture, or scope choices that need \
+         the engineer's judgment (or `None.` if every accepted finding is purely mechanical).\n\
+         2. **Overall PR recommendation**: Approve / Request Changes / Comment.\n",
     );
     text
 }
@@ -923,6 +957,45 @@ where
     T: Deserialize<'de> + Default,
 {
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawDecisionRequest {
+    #[serde(alias = "needs_decision")]
+    needs_decision: bool,
+    #[serde(default, deserialize_with = "null_as_default")]
+    reason: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    questions: Vec<String>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    options: Vec<String>,
+}
+
+/// Parses a [`DecisionRequest`] when an Implement agent escalates an ambiguous or non-trivial
+/// task back to the engineer instead of guessing. Returns `None` for normal implementation
+/// replies (including replies whose JSON block is a report rather than a decision escalation).
+pub(crate) fn parse_decision_request(reply: &str) -> Option<DecisionRequest> {
+    let raw: RawDecisionRequest = crate::review::last_json_block(reply).ok()?;
+    if !raw.needs_decision {
+        return None;
+    }
+    let reason = raw.reason.trim().to_owned();
+    if reason.is_empty() {
+        return None;
+    }
+    let clean = |items: Vec<String>| -> Vec<String> {
+        items
+            .into_iter()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+    Some(DecisionRequest {
+        reason,
+        questions: clean(raw.questions),
+        options: clean(raw.options),
+    })
 }
 
 #[derive(Deserialize)]

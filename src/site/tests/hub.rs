@@ -1185,12 +1185,30 @@ fn draining_drops_a_deferred_item_that_is_gone_or_has_moved_on() {
             .is_empty()
     );
 
-    // #201 again, at a new revision: its pipeline has ended, and holds back no new one.
-    let mut again = running;
+    // #201 again, at a new revision: ImplementEasyIssue is capped at once per issue, so a comment
+    // or edit never re-launches it.
+    let mut again = running.clone();
     again.revision = format!("{}-again", again.revision);
     site.process_autopilot_events(
         &[sample_opened_event("ev-201-again", &again)],
         std::slice::from_ref(&again),
+    );
+    assert_eq!(
+        runner_b.pipelines().len(),
+        1,
+        "once-per-issue cap prevents re-implementing #201: {}",
+        get_json(&site, AUTOPILOT)
+    );
+
+    // A fresh issue #205 in the same repo launches cleanly: #201's ended pipeline holds back no
+    // new one.
+    let mut fresh = running;
+    fresh.number = 205;
+    fresh.title = "Fix typo in footer".to_owned();
+    fresh.revision = "2026-12-01T11:00:00Z".to_owned();
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-205", &fresh)],
+        std::slice::from_ref(&fresh),
     );
     assert_eq!(
         runner_b.pipelines().len(),

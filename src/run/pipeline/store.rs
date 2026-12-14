@@ -573,7 +573,8 @@ fn save_pipelines_dropping_with_stamp(
     // superseded by it, and Autopilot reviews each push, so it counts as any other.
     let mut finished = 0usize;
     let mut pruned: Vec<String> = Vec::new();
-    let mut unposted: HashSet<u64> = HashSet::new();
+    let mut unposted_reviews: HashSet<u64> = HashSet::new();
+    let mut pending_decisions: HashSet<(WorkKind, u64)> = HashSet::new();
     pipelines.retain(|p| {
         if p.status.is_active() {
             return true;
@@ -582,7 +583,11 @@ fn save_pipelines_dropping_with_stamp(
             && !p.writable_pr
             && p.status == PipelineStatus::Completed
             && p.pr_review_submitted.is_none();
-        if unposted_review && unposted.insert(p.number) {
+        if unposted_review && unposted_reviews.insert(p.number) {
+            return true;
+        }
+        if p.status == PipelineStatus::NeedsDecision && pending_decisions.insert((p.kind, p.number))
+        {
             return true;
         }
         finished += 1;

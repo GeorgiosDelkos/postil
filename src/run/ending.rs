@@ -146,6 +146,14 @@ impl Runner {
             // The thread is Applied or Discarded and can never run again: clean up its lock file
             // while still holding `_lock` so `live_threads` does not scan dead lock files.
             remove_thread_lock(&self.repo.runs_dir(), id);
+            self.resolve_decision_status(
+                id,
+                if applying {
+                    crate::run::pipeline::PipelineStatus::Completed
+                } else {
+                    crate::run::pipeline::PipelineStatus::Stopped
+                },
+            );
         }
         (self.notify)();
         ended

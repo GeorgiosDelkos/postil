@@ -1315,11 +1315,14 @@ export function hubView({
               const prioMeta = PRIORITY_META[item.priority] ?? PRIORITY_META.P2;
               const pipe = item.pipeline ?? null;
               const activePipe = isPipelineActive(pipe);
+              const needsDecision = !activePipe && pipe?.status === "needsDecision";
               const stateClass = activePipe
                 ? pipe.status === "awaitingGate"
                   ? " is-gate"
                   : " is-working"
-                : "";
+                : needsDecision
+                  ? " is-gate"
+                  : "";
               const btn = el(
                 "button",
                 `inbox-sub-row hub-tree-item hub-card${stateClass}${isSelected ? " selected" : ""}`,
@@ -1357,6 +1360,10 @@ export function hubView({
                   el("span", "", pipe.status === "awaitingGate" ? "Gate" : "Live"),
                 );
                 topLine.append(liveBadge);
+              } else if (needsDecision) {
+                const decBadge = el("span", "hub-tree-live tone-attention");
+                decBadge.append(el("span", "inbox-dot tone-attention"), el("span", "", "Decision"));
+                topLine.append(decBadge);
               } else {
                 topLine.append(el("span", `hub-tree-prio tone-${prioMeta.tone}`, item.priority));
               }
@@ -1516,7 +1523,9 @@ export function hubView({
       const pr = pipe.pullRequest;
       const prNum = prNumberOf(pr?.url);
       let summaryText = `${laneLabel(pipe.lane)} Lane · ${pipelineStatusLabel(pipe.status)}`;
-      if (pr) {
+      if (pipe.status === "needsDecision") {
+        summaryText = `${laneLabel(pipe.lane)} Lane · Needs your decision`;
+      } else if (pr) {
         const draftSuffix = pr.state === "open" && pr.isDraft ? " · draft" : "";
         summaryText = `${laneLabel(pipe.lane)} Lane · ${prNum ? `PR #${prNum}` : "PR"} (${pr.state}${draftSuffix})`;
       } else if (
@@ -1537,10 +1546,12 @@ export function hubView({
         prLink.rel = "noopener noreferrer";
         lastText.append(prLink);
       }
+      const needsDecisionCallout = pipe.status === "needsDecision";
       const readyForAction =
-        pipe.status === "completed" &&
-        ((item.kind === "issue" && !pr && pipe.threadState === "open") ||
-          (item.kind === "pullRequest" && !pipe.writablePr && !pipe.prReviewSubmitted));
+        needsDecisionCallout ||
+        (pipe.status === "completed" &&
+          ((item.kind === "issue" && !pr && pipe.threadState === "open") ||
+            (item.kind === "pullRequest" && !pipe.writablePr && !pipe.prReviewSubmitted)));
       const viewBtn = el(
         "button",
         readyForAction
@@ -1548,8 +1559,9 @@ export function hubView({
           : "button hub-icon-btn hub-eval-refresh",
       );
       viewBtn.type = "button";
-      const btnLabel =
-        readyForAction && item.kind === "issue"
+      const btnLabel = needsDecisionCallout
+        ? "Answer Decision"
+        : readyForAction && item.kind === "issue"
           ? "Review & Open PR"
           : readyForAction && item.kind === "pullRequest"
             ? "Review & Submit"

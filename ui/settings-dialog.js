@@ -739,9 +739,12 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         ["120", "Every 2 min"],
         ["300", "Every 5 min"],
         ["600", "Every 10 min"],
+        ["900", "Every 15 min"],
+        ["1800", "Every 30 min"],
+        ["3600", "Every 60 min"],
       ],
       String(ap.syncIntervalSecs),
-      (value) => patch({ syncIntervalSecs: Number(value) || 120 }),
+      (value) => patch({ syncIntervalSecs: Number(value) || 600 }),
       { disabled: locked() },
     );
 
@@ -827,7 +830,8 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         "p",
         "settings-hint",
         "Background sync runs continuously in Rust across monitored repos. Enable Autopilot rules " +
-          "to automatically prepare reviews, plans, or guarded fixes with concurrency and quota limits.",
+          "to automatically prepare reviews, plans, or guarded fixes with concurrency and quota limits. " +
+          "Autopilot never merges PRs or branches — everything stays open for you to review and merge.",
       ),
       settingRow(
         "Background sync interval",

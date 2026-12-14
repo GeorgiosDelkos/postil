@@ -858,6 +858,7 @@ export function runsView({
       pipeline.stages,
       pipeline.plan,
       pipeline.planJudge,
+      pipeline.decision ?? null,
       pipeline.findings,
       pipeline.prReviewSubmitted,
       ui.gateBusy,
@@ -930,7 +931,7 @@ export function runsView({
       record &&
       record.mode !== "read" &&
       (record.state === "open" || record.state === "evicted") &&
-      pipeline.status === "completed";
+      (pipeline.status === "completed" || pipeline.status === "needsDecision");
     if (canFollowUp) {
       detailFooter.hidden = false;
       renderFollowUpFooter(root, latest, busyReason);
@@ -957,6 +958,10 @@ export function runsView({
 
     if (pipeline.status === "awaitingGate") {
       sections.push(renderInlinePlanGate(pipeline));
+    }
+
+    if (pipeline.status === "needsDecision" && pipeline.decision) {
+      sections.push(buildDecisionSection(pipeline.decision));
     }
 
     if (pipeline.findings?.length) {
@@ -1128,6 +1133,31 @@ export function runsView({
     detailBody.replaceChildren(...sections);
   }
 
+  function buildDecisionSection(decision) {
+    const decSec = el("section", "runs-detail-section");
+    decSec.append(el("div", "hub-subhead", "Decision Needed"));
+    const card = el("div", "work-prose-card hub-prose");
+    if (decision.reason) {
+      const reasonEl = el("div", "hub-prose");
+      fillMarkdown(reasonEl, decision.reason);
+      card.append(reasonEl);
+    }
+    if (decision.questions?.length) {
+      card.append(el("div", "plan-verdict", "Questions for you"));
+      const qList = el("ul", "plan-steps");
+      for (const q of decision.questions) qList.append(el("li", "", q));
+      card.append(qList);
+    }
+    if (decision.options?.length) {
+      card.append(el("div", "plan-verdict", "Options"));
+      const oList = el("ul", "plan-steps");
+      for (const opt of decision.options) oList.append(el("li", "", opt));
+      card.append(oList);
+    }
+    decSec.append(card);
+    return decSec;
+  }
+
   function renderPipelineRunDetail(pipeline, knownViews) {
     const { detailHeader, detailBody, detailFooter } = ui.dom;
     const record = runs.thread(pipeline.id);
@@ -1149,6 +1179,7 @@ export function runsView({
       "pipeline-run",
       pipeline.id,
       pipeline.status,
+      pipeline.decision ?? null,
       pipeline.implementRunId ?? null,
       implStages,
       record?.state ?? null,
@@ -1183,7 +1214,7 @@ export function runsView({
       record &&
       record.mode !== "read" &&
       (record.state === "open" || record.state === "evicted") &&
-      pipeline.status === "completed";
+      (pipeline.status === "completed" || pipeline.status === "needsDecision");
     if (canFollowUp) {
       detailFooter.hidden = false;
       renderFollowUpFooter(root, latest, busyReason);
@@ -1192,6 +1223,9 @@ export function runsView({
     }
 
     const sections = [];
+    if (pipeline.status === "needsDecision" && pipeline.decision) {
+      sections.push(buildDecisionSection(pipeline.decision));
+    }
     if (implStages.length > 0) {
       const sec = el("section", "runs-detail-section");
       sec.append(

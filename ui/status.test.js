@@ -779,6 +779,8 @@ test("a pipeline's summary has a segment per stage and names the stage under way
   const bare = (status) => pipelineSummary({ status, currentStage: 0, stages: [], findings: [] });
   assert.equal(bare("running").progress, null);
   assert.equal(bare("awaitingGate").progress, null);
+  assert.equal(bare("needsDecision").tone, "attention");
+  assert.equal(bare("needsDecision").text, "Needs your decision");
   assert.equal(bare("failed").progress, 1);
   assert.equal(bare("completed").progress, 1);
 });

@@ -17,8 +17,8 @@ use crate::error::{Error, Result, error_chain};
 use crate::files::{self, Stored, load_versioned};
 use crate::github::{self, PrReviewComment, PrReviewVerdict};
 use crate::lane::{
-    self, Lane, PlanDocument, PlanJudgeResult, PlanProposal, ResolvedStage, StageKind, TaskContext,
-    WorkKind,
+    self, DecisionRequest, Lane, PlanDocument, PlanJudgeResult, PlanProposal, ResolvedStage,
+    StageKind, TaskContext, WorkKind,
 };
 use crate::memory::{HubMemoryHit, HubRecallRequest};
 use crate::notes::Prompt;
@@ -47,6 +47,8 @@ const MAX_FINISHED_PIPELINES: usize = 200;
 pub(crate) enum PipelineStatus {
     Running,
     AwaitingGate,
+    /// An agent stopped without guessing because the issue or CI failure requires a human decision.
+    NeedsDecision,
     Completed,
     Failed,
     Stopped,
@@ -62,6 +64,7 @@ impl PipelineStatus {
         match self {
             Self::Running => "running",
             Self::AwaitingGate => "awaiting plan approval",
+            Self::NeedsDecision => "needs your decision",
             Self::Completed => "completed",
             Self::Failed => "failed",
             Self::Stopped => "stopped",
@@ -157,6 +160,9 @@ pub(crate) struct PipelineRun {
     pub(crate) implement_run_id: Option<String>,
     /// Superseded run IDs (e.g. from prior Plan Gate revisions) kept so their logs aren't purged.
     pub(crate) history_run_ids: Vec<String>,
+    /// Structured escalation when an Implement agent stopped to ask the engineer for a decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) decision: Option<DecisionRequest>,
     pub(crate) pr_review_submitted: Option<PrSubmitted>,
     /// True when a `PullRequest` pipeline runs in writable "Fix & Ready" mode on the PR's head
     /// branch rather than read-only review mode.
@@ -404,6 +410,7 @@ use store::{
 enum StageOutcome {
     Continue,
     PauseAtGate,
+    NeedsDecision,
     Failed,
 }
 
@@ -461,7 +468,12 @@ fn apply_stage_output(
         },
         StageKind::Implement => {
             pipeline.implement_run_id = Some(ended_id.to_owned());
-            StageOutcome::Continue
+            if let Some(req) = lane::parse_decision_request(reply_text) {
+                pipeline.decision = Some(req);
+                StageOutcome::NeedsDecision
+            } else {
+                StageOutcome::Continue
+            }
         }
         StageKind::ReviewPropose => {
             let mem_block = pipeline.memory_block();
@@ -749,6 +761,53 @@ impl Runner {
     /// Returns one pipeline by its root thread id.
     pub(crate) fn pipeline(&self, id: &str) -> Option<PipelineRun> {
         lock(&self.pipelines).get(id).cloned()
+    }
+
+    /// Whether thread `id` belongs to a Hub/Autopilot pipeline, in this window's memory or on disk
+    /// (so another window's pipeline thread keeps merge protection on follow-ups too).
+    pub(super) fn is_pipeline(&self, id: &str) -> bool {
+        lock(&self.pipelines).contains_key(id)
+            || self
+                .with_runs_on_disk(|owners| owners.contains_key(id))
+                .unwrap_or(false)
+    }
+
+    /// Whether `run_id` is an active `Implement` stage of `thread_id`, or a follow-up turn on a
+    /// `NeedsDecision` pipeline, so speculative edits can be reverted if the reply escalates with
+    /// `needsDecision: true`.
+    pub(super) fn may_escalate_decision(&self, thread_id: &str, run_id: &str) -> bool {
+        let map = lock(&self.pipelines);
+        let Some(pipeline) = map.get(thread_id) else {
+            return false;
+        };
+        match pipeline.status {
+            PipelineStatus::Running => {
+                pipeline
+                    .stages
+                    .get(pipeline.current_stage)
+                    .is_some_and(|stage| {
+                        stage.kind == StageKind::Implement
+                            && stage.run_id.as_deref() == Some(run_id)
+                    })
+            }
+            PipelineStatus::NeedsDecision => pipeline.implement_run_id.as_deref() != Some(run_id),
+            _ => false,
+        }
+    }
+
+    /// Transitions a `NeedsDecision` pipeline out of attention when the engineer applies,
+    /// opens a PR from, or discards its thread.
+    pub(super) fn resolve_decision_status(&self, thread_id: &str, next: PipelineStatus) {
+        let mut map = lock(&self.pipelines);
+        if let Some(pipeline) = map.get_mut(thread_id)
+            && pipeline.status == PipelineStatus::NeedsDecision
+        {
+            pipeline.status = next;
+            pipeline.decision = None;
+            self.persist_pipelines(&mut map);
+            drop(map);
+            self.pipeline_changed();
+        }
     }
 
     /// Run ids owned by any pipeline, this window's and those the file holds, which another
@@ -1114,6 +1173,7 @@ impl Runner {
             memories,
             implement_run_id: None,
             history_run_ids: Vec::new(),
+            decision: None,
             pr_review_submitted: None,
             writable_pr,
             owner_pid: Some(self.claim_owner()?),
@@ -1924,7 +1984,7 @@ impl Runner {
                 && !pipeline.writable_pr
                 && pipeline.status == PipelineStatus::Completed
                 && pipeline.pr_review_submitted.is_none();
-            if unposted_review {
+            if unposted_review || pipeline.status == PipelineStatus::NeedsDecision {
                 continue;
             }
             if threads
@@ -1961,6 +2021,7 @@ impl Runner {
                 && pipeline.pr_review_submitted.is_none();
             if pipeline.status.is_active()
                 || unposted_review
+                || pipeline.status == PipelineStatus::NeedsDecision
                 || pipeline
                     .owner_pid
                     .is_some_and(|pid| other_owner_alive(&file, pid))
@@ -2058,12 +2119,29 @@ impl Runner {
 
         let step = {
             let mut map = lock(&self.pipelines);
-            let Some(pipeline) = map
-                .get_mut(thread_id)
-                .filter(|pipeline| pipeline.status == PipelineStatus::Running)
-            else {
+            let Some(pipeline) = map.get_mut(thread_id) else {
                 return;
             };
+            // A follow-up turn on an escalated `NeedsDecision` pipeline: either update the
+            // decision card if the agent escalated again, or mark the pipeline completed once the
+            // engineer's answer was carried out.
+            if pipeline.status == PipelineStatus::NeedsDecision {
+                if ended_well && pipeline.implement_run_id.as_deref() != Some(ended_id.as_str()) {
+                    if let Some(req) = lane::parse_decision_request(&reply_text) {
+                        pipeline.decision = Some(req);
+                    } else {
+                        pipeline.decision = None;
+                        pipeline.status = PipelineStatus::Completed;
+                    }
+                    self.persist_pipelines(&mut map);
+                    drop(map);
+                    self.pipeline_changed();
+                }
+                return;
+            }
+            if pipeline.status != PipelineStatus::Running {
+                return;
+            }
             let current = pipeline.current_stage;
             if pipeline
                 .stages
@@ -2091,6 +2169,14 @@ impl Runner {
                 StageOutcome::PauseAtGate => {
                     pipeline.stages[current].status = StageStatus::Completed;
                     pipeline.status = PipelineStatus::AwaitingGate;
+                    Step::Rest
+                }
+                StageOutcome::NeedsDecision => {
+                    pipeline.stages[current].status = StageStatus::Completed;
+                    for later in &mut pipeline.stages[current + 1..] {
+                        later.status = StageStatus::Skipped;
+                    }
+                    pipeline.status = PipelineStatus::NeedsDecision;
                     Step::Rest
                 }
                 StageOutcome::Continue => {

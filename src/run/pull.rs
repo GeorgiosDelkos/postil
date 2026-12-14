@@ -203,6 +203,12 @@ impl Runner {
                     target_ref: None,
                 });
             });
+            if recorded.is_ok() {
+                runner.resolve_decision_status(
+                    &thread_id,
+                    crate::run::pipeline::PipelineStatus::Completed,
+                );
+            }
             // Opened, so the next Open would find it: the engineer needs its URL now.
             recorded.map_err(|error| Error::GitHub {
                 command: "gh pr create".to_owned(),

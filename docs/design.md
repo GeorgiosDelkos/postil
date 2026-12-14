@@ -1395,7 +1395,7 @@ engineer turns on one by one.
   numbers new ones on from the highest kept, so no id repeats one stored. Each window makes
   its own events from its own syncs, and the last to save is what the next start reads.
 - **The sync** runs on a scheduler thread of its own, at the interval the settings give
-  (`autopilot.syncIntervalSecs`, 30 to 3600 s, 120 by default), four repositories at a time,
+  (`autopilot.syncIntervalSecs`, 30 to 3600 s, 600 by default), four repositories at a time,
   counted across the scheduler's syncs, Sync all and the sync a newly added repository starts.
   A sync holds its place only while it fetches and stores: it gives the place back and tells
   the page before its events are handled (the CI log read, notifications, Autopilot).
@@ -1486,15 +1486,30 @@ engineer turns on one by one.
   on, which is off by default, as is each rule. Rules act only on events:
   - review a pull request when it is opened, pushed to or marked ready, and is not a draft,
     read-only, in the Easy or Middle lane as the Hub recommends;
-  - plan a P0 or P1 issue when it is opened, in the Hard lane, stopping at its Plan Gate for
-    the engineer;
-  - implement an issue opened with the label the engineer names, when the Hub recommends the
-    Easy lane; this rule wins over planning;
-  - fix the failing CI of a pull request the signed-in `gh` user wrote, the only rule that
-    pushes.
+  - plan a P0 or P1 issue when it is opened or upgraded to P0/P1, in the Hard lane, stopping at
+    its Plan Gate for the engineer (capped at one automatic plan per issue so later comments never
+    re-plan it);
+  - implement an issue opened or updated with the label the engineer names, when the Hub
+    recommends the Easy lane (excluding issues with decision/discussion signals or empty,
+    underspecified bodies); this rule wins over planning;
+  - fix the failing CI of a pull request the signed-in `gh` user wrote, skipping conflicted PRs
+    and PRs carrying decision labels — the only rule that writes to a PR's branch.
 
-  An issue labelled after it was opened is not picked up. An item with a label from the ignore
-  list is passed over, and so is a revision a rule has already launched for. A CI fix while
+  Writable pipeline stages only implement trivial, unambiguous fixes (and write/run tests for
+  every code change without weakening existing assertions); when an issue or CI failure requires
+  human judgment, the agent stops without editing files and returns a structured `needsDecision`
+  escalation that transitions the pipeline to `needsDecision` (surfaced in "Needs you" without
+  holding a concurrency slot). PR reviews separate mechanical findings from `[Decision]` items and
+  summarize decisions for the engineer separately from the overall recommendation.
+
+  Autopilot never merges any pull request or branch: Postil only merges on an explicit user click,
+  pipeline prompts forbid merging, and the permission gate rejects merge commands (`gh pr merge`,
+  `git merge`, GitHub merge API calls, and merge MCP tools) on pipeline runs so every PR stays open
+  for the engineer to review and merge.
+
+  Both issue rules (`PlanIssue` and `ImplementEasyIssue`) launch at most once per issue, so later
+  comments or edits never re-plan or re-implement an already-handled issue. An item with a label
+  from the ignore list is passed over, and so is a revision a rule has already launched for. A CI fix while
   the signed-in user cannot be read (offline, or before `gh auth login`) waits in the queue,
   asked again at most every 5 minutes, rather than be passed over as someone else's. A user
   read stands for 30 minutes, then `gh` is asked again: after a `gh auth switch`, the fixes

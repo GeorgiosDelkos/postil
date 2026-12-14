@@ -10,10 +10,10 @@ export const PRIORITY_META = {
 
 export const LANES = ["easy", "middle", "hard", "custom"];
 
-// The backend's default sync interval (2 minutes, `syncIntervalSecs` in settings). The Rust
+// The backend's default sync interval (10 minutes, `syncIntervalSecs` in settings). The Rust
 // scheduler syncs; the page only names the interval in the Sync button's tooltip, and uses this
 // until the settings have loaded.
-export const AUTO_SYNC_INTERVAL_MS = 120_000;
+export const AUTO_SYNC_INTERVAL_MS = 600_000;
 
 // Parses a comma-separated labels input into a deduplicated list of trimmed label names.
 export function parseIssueLabels(raw) {

@@ -139,7 +139,8 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
     };
     // Answer permissions outside `runner.slots()` so a slow or stalled agent connection never
     // blocks other live runs; still answered before the request is logged.
-    let answer = auto_answer(responder.as_ref(), &event, read_only);
+    let forbid_merge = matches!(event, Event::Permission(_)) && runner.is_pipeline(id);
+    let answer = auto_answer(responder.as_ref(), &event, read_only, forbid_merge);
     // Run `undo_read_only` outside `runner.slots()` so 4-6 synchronous git subprocesses never
     // stall concurrent API requests or other live agents. The run is still live and still holds
     // its thread lock file, so no other run can enter the worktree before `Entry::Ended` is logged.
@@ -147,6 +148,24 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         (Some(run), Some(thread)) if should_undo => undo_read_only(&runner, run, thread),
         _ => None,
     };
+    // If a writable Implement stage (or decision follow-up) ended cleanly with a `needsDecision`
+    // escalation, revert any speculative worktree edits before `record_end_snapshot` commits them
+    // so the branch stays clean while awaiting the engineer's choice.
+    if ends_turn
+        && ended_well
+        && !read_only
+        && let (Some(run), Some(thread)) = (&run, &thread)
+    {
+        let (run_id, reply) = {
+            let state = run.state();
+            (state.header.id.clone(), state.reply())
+        };
+        if runner.may_escalate_decision(id, &run_id)
+            && crate::lane::parse_decision_request(&reply).is_some()
+        {
+            undo_speculative_decision_edits(&runner, run, thread);
+        }
+    }
     // An analysis that changed files stores nothing: its tree is not the one it was given.
     let edited = undone.is_some();
     let (released, next) = if ends_turn {
@@ -296,31 +315,548 @@ fn decide(slot: &mut Slot, run: &Run, stage: &Stage, undone: Option<String>) -> 
 /// question stops for the engineer), and returns the entry that logs the answer. A run that
 /// may only read (a proposing reviewer's, a memory draft's, or one in a thread that only
 /// reads) is kept so: only its reads, searches and thinking are allowed (`Fetch` is rejected to
-/// prevent exfiltrating local files while processing untrusted text). `None` for
+/// prevent exfiltrating local files while processing untrusted text). When `forbid_merge` is set
+/// (all Hub/Autopilot pipelines), any tool call that attempts to merge a pull request or branch
+/// (`gh pr merge`, `git merge`, GitHub merge API calls, or merge MCP tools) is always rejected
+/// so PRs and branches remain open for the engineer to merge. `None` for
 /// any other event, when no option fits, or when a Stop already answered the request (and
 /// logged that) or the agent is gone; the run then shows the request open until it ends.
 fn auto_answer(
     responder: Option<&crate::acp::PermissionResponder>,
     event: &Event,
     read_only: bool,
+    forbid_merge: bool,
 ) -> Option<Entry> {
     let (Event::Permission(request), Some(responder)) = (event, responder) else {
         return None;
     };
     let call = &request.tool_call;
-    let reads = is_read_only_tool_call(call.kind, call.title.as_deref(), call.raw_input.as_ref());
-    // Once, else always. With neither offered the request waits for the engineer.
-    let kinds = if read_only && !reads {
-        [PermissionKind::RejectOnce, PermissionKind::RejectAlways]
-    } else {
-        [PermissionKind::AllowOnce, PermissionKind::AllowAlways]
-    };
+    let kinds = permission_kinds(
+        call.kind,
+        call.title.as_deref(),
+        call.raw_input.as_ref(),
+        read_only,
+        forbid_merge,
+    );
     let option = first_option(&request.options, kinds)?;
     responder.answer_permission(request.number, &option).ok()?;
     Some(Entry::Answer {
         request: request.number,
         option: Some(option),
     })
+}
+
+/// Picks the preferred permission response kinds (`Reject*` vs `Allow*`) for an ACP tool call.
+pub(super) fn permission_kinds(
+    kind: Option<ToolKind>,
+    title: Option<&str>,
+    input: Option<&Value>,
+    read_only: bool,
+    forbid_merge: bool,
+) -> [PermissionKind; 2] {
+    let reads = is_read_only_tool_call(kind, title, input);
+    let blocked_merge = forbid_merge && is_merge_tool_call(kind, title, input);
+    // Once, else always. With neither offered the request waits for the engineer.
+    if blocked_merge || (read_only && !reads) {
+        [PermissionKind::RejectOnce, PermissionKind::RejectAlways]
+    } else {
+        [PermissionKind::AllowOnce, PermissionKind::AllowAlways]
+    }
+}
+
+/// Whether an ACP tool permission request attempts to merge a pull request or git branch
+/// (e.g. `gh pr merge`, `git merge`, GitHub merge API calls, or a merge MCP tool). Read-only
+/// git inspection commands like `git merge-base` and `git merge-tree`, file edits, and normal
+/// build/test commands return `false`.
+pub(super) fn is_merge_tool_call(
+    kind: Option<ToolKind>,
+    title: Option<&str>,
+    input: Option<&Value>,
+) -> bool {
+    if matches!(
+        kind,
+        Some(
+            ToolKind::Read
+                | ToolKind::Search
+                | ToolKind::Think
+                | ToolKind::Edit
+                | ToolKind::Delete
+                | ToolKind::Move
+                | ToolKind::SwitchMode
+        )
+    ) {
+        return false;
+    }
+
+    if let Some(title) = title
+        && matches!(kind, None | Some(ToolKind::Other))
+        && is_merge_mcp_tool(title)
+    {
+        return true;
+    }
+
+    if let Some(input) = input {
+        if let Some(url) = input.get("url").and_then(Value::as_str)
+            && is_github_merge_api_arg(url)
+        {
+            return true;
+        }
+        let extra_args: Vec<String> = ["args", "argv"]
+            .into_iter()
+            .find_map(|key| input.get(key).and_then(Value::as_array))
+            .map_or_default(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            });
+
+        for key in ["command", "cmd", "script"] {
+            if let Some(val) = input.get(key) {
+                if let Some(text) = val.as_str() {
+                    if command_attempts_merge(text) {
+                        return true;
+                    }
+                    if !extra_args.is_empty() {
+                        let mut combined = tokenize_shell_segment(text);
+                        combined.extend(extra_args.iter().cloned());
+                        if tokens_attempt_merge(&combined, 0) {
+                            return true;
+                        }
+                    }
+                }
+                if let Some(arr) = val.as_array() {
+                    let mut tokens: Vec<String> = arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect();
+                    tokens.extend(extra_args.iter().cloned());
+                    if !tokens.is_empty() && tokens_attempt_merge(&tokens, 0) {
+                        return true;
+                    }
+                }
+            }
+        }
+        if !extra_args.is_empty() && tokens_attempt_merge(&extra_args, 0) {
+            return true;
+        }
+    }
+
+    if kind == Some(ToolKind::Execute)
+        && let Some(title) = title
+    {
+        let trimmed = title.trim();
+        let candidate = trimmed
+            .strip_prefix("Run ")
+            .or_else(|| trimmed.strip_prefix("Run: "))
+            .or_else(|| trimmed.strip_prefix("run "))
+            .or_else(|| trimmed.strip_prefix("Execute "))
+            .unwrap_or(trimmed);
+        if command_attempts_merge(candidate) {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn is_merge_mcp_tool(title: &str) -> bool {
+    let lower = title.trim().to_ascii_lowercase();
+    let tail = lower.rsplit([':', '/', '.']).next().unwrap_or(&lower);
+    let tool = tail.rsplit("__").next().unwrap_or(tail);
+    matches!(
+        tool,
+        "merge_pull_request"
+            | "merge-pull-request"
+            | "mergepullrequest"
+            | "merge_pr"
+            | "merge-pr"
+            | "mergepr"
+            | "merge_branch"
+            | "merge-branch"
+            | "enable_pull_request_auto_merge"
+            | "enable_auto_merge"
+            | "auto_merge_pr"
+    )
+}
+
+fn command_attempts_merge(command: &str) -> bool {
+    command_attempts_merge_depth(command, 0)
+}
+
+fn command_attempts_merge_depth(command: &str, depth: usize) -> bool {
+    if depth > 4 {
+        return false;
+    }
+    for segment in split_shell_segments(command) {
+        let tokens = tokenize_shell_segment(&segment);
+        if tokens_attempt_merge(&tokens, depth) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Splits a shell command into statements on unquoted separators (`;`, `|`, `&`, `\n`, `(`, `)`,
+/// `{`, `}`), and extracts inner bodies of `$(...)` and backtick substitutions (even inside double
+/// quotes) so nested compound commands like `echo "$(echo ok && gh pr merge 1)"` are split too.
+fn split_shell_segments(command: &str) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut current = String::new();
+    // Quote state stack: bottom entry is the top-level shell; each `$(` pushes a fresh unquoted
+    // subshell frame so double-quoting the outer `"$(...)"` does not hide `;`/`&&`/`|` inside it.
+    let mut frames: Vec<(bool, bool)> = vec![(false, false)]; // (in_single, in_double)
+    let mut in_backtick = false;
+    let mut escaped = false;
+    let mut chars = command.chars().peekable();
+
+    let flush = |segments: &mut Vec<String>, current: &mut String| {
+        if current.trim().is_empty() {
+            current.clear();
+        } else {
+            segments.push(std::mem::take(current));
+        }
+    };
+
+    while let Some(ch) = chars.next() {
+        let (in_single, in_double) = frames.last_mut().expect("at least one frame");
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && !*in_single {
+            current.push(ch);
+            escaped = true;
+            continue;
+        }
+        if ch == '\'' && !*in_double {
+            *in_single = !*in_single;
+            current.push(ch);
+            continue;
+        }
+        if ch == '"' && !*in_single {
+            *in_double = !*in_double;
+            current.push(ch);
+            continue;
+        }
+        if !*in_single && ch == '$' && chars.peek() == Some(&'(') {
+            chars.next();
+            flush(&mut segments, &mut current);
+            frames.push((false, false));
+            continue;
+        }
+        if !*in_single && ch == '`' {
+            flush(&mut segments, &mut current);
+            if in_backtick {
+                in_backtick = false;
+                if frames.len() > 1 {
+                    frames.pop();
+                }
+            } else {
+                in_backtick = true;
+                frames.push((false, false));
+            }
+            continue;
+        }
+        if !*in_single && !*in_double {
+            if ch == ')' {
+                flush(&mut segments, &mut current);
+                if frames.len() > 1 {
+                    frames.pop();
+                }
+                continue;
+            }
+            if matches!(ch, ';' | '|' | '&' | '\n' | '\r' | '(' | '{' | '}') {
+                flush(&mut segments, &mut current);
+                continue;
+            }
+        }
+        current.push(ch);
+    }
+    flush(&mut segments, &mut current);
+    segments
+}
+
+fn tokenize_shell_segment(segment: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut has_token = false;
+
+    for ch in segment.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            has_token = true;
+            continue;
+        }
+        if ch == '\\' && !in_single {
+            escaped = true;
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            has_token = true;
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            has_token = true;
+            continue;
+        }
+        if !in_single && !in_double && ch.is_whitespace() {
+            if has_token {
+                tokens.push(std::mem::take(&mut current));
+                has_token = false;
+            }
+            continue;
+        }
+        current.push(ch);
+        has_token = true;
+    }
+    if has_token {
+        tokens.push(current);
+    }
+    tokens
+}
+
+fn is_env_assignment(token: &str) -> bool {
+    let Some((name, _)) = token.split_once('=') else {
+        return false;
+    };
+    !name.is_empty()
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && !name.as_bytes()[0].is_ascii_digit()
+}
+
+fn exe_basename(token: &str) -> &str {
+    token.rsplit(['/', '\\']).next().unwrap_or(token)
+}
+
+enum WrapperAction {
+    Advance(usize),
+    Matched(bool),
+    Stop,
+}
+
+fn step_shell_wrapper(tokens: &[String], idx: usize, depth: usize) -> WrapperAction {
+    let tok = tokens[idx].as_str();
+    if is_env_assignment(tok)
+        || matches!(
+            tok,
+            "!" | "then" | "do" | "else" | "elif" | "if" | "while" | "until" | "(" | "{"
+        )
+    {
+        return WrapperAction::Advance(idx + 1);
+    }
+    let bin = exe_basename(tok);
+    match bin {
+        "command" | "builtin" | "nohup" | "time" => {
+            let mut next = idx + 1;
+            while next < tokens.len() && tokens[next].starts_with('-') {
+                next += 1;
+            }
+            WrapperAction::Advance(next)
+        }
+        "exec" => {
+            let mut next = idx + 1;
+            while next < tokens.len() && tokens[next].starts_with('-') {
+                next += if tokens[next] == "-a" { 2 } else { 1 };
+            }
+            WrapperAction::Advance(next)
+        }
+        "eval" => {
+            let joined = tokens[idx + 1..].join(" ");
+            WrapperAction::Matched(command_attempts_merge_depth(&joined, depth + 1))
+        }
+        "env" => {
+            let mut next = idx + 1;
+            while next < tokens.len() {
+                let flag = tokens[next].as_str();
+                if matches!(flag, "-S" | "--split-string") {
+                    if let Some(script) = tokens.get(next + 1)
+                        && command_attempts_merge_depth(script, depth + 1)
+                    {
+                        return WrapperAction::Matched(true);
+                    }
+                    next += 2;
+                } else if matches!(flag, "-u" | "--unset" | "-C" | "--chdir") {
+                    next += 2;
+                } else if flag.starts_with('-') || is_env_assignment(flag) {
+                    next += 1;
+                } else {
+                    break;
+                }
+            }
+            WrapperAction::Advance(next)
+        }
+        "sudo" => {
+            let mut next = idx + 1;
+            while next < tokens.len() {
+                let flag = tokens[next].as_str();
+                if matches!(
+                    flag,
+                    "-u" | "-g" | "-h" | "-p" | "-C" | "-T" | "-D" | "-r" | "-t"
+                ) {
+                    next += 2;
+                } else if flag.starts_with('-') || is_env_assignment(flag) {
+                    next += 1;
+                } else {
+                    break;
+                }
+            }
+            WrapperAction::Advance(next)
+        }
+        "timeout" => {
+            let mut next = idx + 1;
+            while next < tokens.len() && tokens[next].starts_with('-') {
+                let flag = tokens[next].as_str();
+                next += if matches!(flag, "-k" | "--kill-after" | "-s" | "--signal") {
+                    2
+                } else {
+                    1
+                };
+            }
+            if next < tokens.len() {
+                next += 1;
+            }
+            WrapperAction::Advance(next)
+        }
+        "sh" | "bash" | "zsh" | "dash" => {
+            WrapperAction::Matched(shell_dash_c_attempts_merge(&tokens[idx + 1..], depth))
+        }
+        _ => WrapperAction::Stop,
+    }
+}
+
+fn shell_dash_c_attempts_merge(args: &[String], depth: usize) -> bool {
+    let mut sub = 0;
+    let mut saw_c = false;
+    while sub < args.len() {
+        let arg = args[sub].as_str();
+        if arg == "--" {
+            sub += 1;
+            break;
+        }
+        if arg == "-c" || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains('c')) {
+            saw_c = true;
+            sub += 1;
+            continue;
+        }
+        if arg.starts_with('-') {
+            sub += 1;
+            continue;
+        }
+        break;
+    }
+    saw_c
+        && args
+            .get(sub)
+            .is_some_and(|script| command_attempts_merge_depth(script, depth + 1))
+}
+
+fn tokens_attempt_merge(tokens: &[String], depth: usize) -> bool {
+    if depth > 4 || tokens.is_empty() {
+        return false;
+    }
+    let mut idx = 0;
+    while idx < tokens.len() {
+        match step_shell_wrapper(tokens, idx, depth) {
+            WrapperAction::Advance(next) => idx = next,
+            WrapperAction::Matched(matched) => return matched,
+            WrapperAction::Stop => break,
+        }
+    }
+
+    let Some(first) = tokens.get(idx) else {
+        return false;
+    };
+    let bin = exe_basename(first).to_ascii_lowercase();
+    let rest = &tokens[idx + 1..];
+    match bin.as_str() {
+        "git" => git_tokens_attempt_merge(rest),
+        "gh" => gh_tokens_attempt_merge(rest),
+        "curl" | "http" | "wget" => rest.iter().any(|t| is_github_merge_api_arg(t)),
+        _ => false,
+    }
+}
+
+fn git_tokens_attempt_merge(args: &[String]) -> bool {
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if matches!(
+            arg,
+            "-C" | "-c"
+                | "--git-dir"
+                | "--work-tree"
+                | "--namespace"
+                | "--super-prefix"
+                | "--config-env"
+        ) {
+            i += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        return arg.eq_ignore_ascii_case("merge");
+    }
+    false
+}
+
+fn gh_tokens_attempt_merge(args: &[String]) -> bool {
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if matches!(arg, "-R" | "--repo" | "-H" | "--hostname") {
+            i += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        if arg.eq_ignore_ascii_case("pr") {
+            let mut j = i + 1;
+            while j < args.len() {
+                let sub = args[j].as_str();
+                if matches!(sub, "-R" | "--repo" | "-H" | "--hostname") {
+                    j += 2;
+                    continue;
+                }
+                if sub.starts_with('-') {
+                    j += 1;
+                    continue;
+                }
+                return sub.eq_ignore_ascii_case("merge");
+            }
+            return false;
+        }
+        if arg.eq_ignore_ascii_case("api") {
+            return args[i + 1..].iter().any(|t| is_github_merge_api_arg(t));
+        }
+        return false;
+    }
+    false
+}
+
+fn is_github_merge_api_arg(arg: &str) -> bool {
+    let lower = arg.to_ascii_lowercase();
+    if lower.contains("mergepullrequest") || lower.contains("enablepullrequestautomerge") {
+        return true;
+    }
+    let path = lower
+        .split('?')
+        .next()
+        .unwrap_or(&lower)
+        .trim_end_matches('/');
+    (path.contains("/pulls/") && path.ends_with("/merge")) || path.ends_with("/merges")
 }
 
 /// Whether an ACP tool permission request is read-only and safe to allow during read-only runs
@@ -496,6 +1032,28 @@ fn undo_read_only_now(runner: &Runner, run: &Run, thread: &Thread) -> Option<Str
             error_chain(&error)
         )),
     }
+}
+
+/// Resets any speculative edits an agent made before returning `needsDecision: true` so the
+/// branch stays clean at `thread.tip` until the engineer decides how to proceed.
+fn undo_speculative_decision_edits(runner: &Runner, run: &Run, thread: &Thread) {
+    run.wait_while(|state| state.undo_busy).undo_busy = true;
+    if let Some(home) = runner.home.as_deref()
+        && let Ok(tree) = thread::open(&runner.repo, home, thread)
+    {
+        let dirty = (|| {
+            Ok::<_, Error>(
+                !tree.changed()?.is_empty()
+                    || tree.branch()? != thread.branch
+                    || tree.head()?.as_deref() != Some(thread.tip.as_str()),
+            )
+        })()
+        .unwrap_or(false);
+        if dirty {
+            drop(tree.reset_to(&thread.branch, &thread.tip));
+        }
+    }
+    run.git_ended(|state| state.undo_busy = false);
 }
 
 /// The id of the first of `options` of the first kind in `kinds` that has one; `None` when

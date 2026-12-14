@@ -694,3 +694,97 @@ fn with_no_tiers_the_pool_is_the_agent_then_each_other_reviewer_once() {
         ]
     );
 }
+
+#[test]
+fn pipeline_prompts_explicitly_forbid_merging_prs_or_branches() {
+    let task = TaskContext {
+        kind: WorkKind::Issue,
+        number: 7,
+        title: "Fix bug".to_owned(),
+        body: "Details".to_owned(),
+        url: "https://github.com/o/r/issues/7".to_owned(),
+        labels: Vec::new(),
+        base_branch: Some("main".to_owned()),
+        head_branch: Some("fix/7".to_owned()),
+        diff: None,
+    };
+    let impl_prompt = issue_implement_prompt(
+        &task,
+        &MemoryBlock::default(),
+        &ImplementInputs {
+            plan: None,
+            accepted_proposals: &[],
+            extra_instructions: None,
+            ci_context: None,
+            with_team_memory_hint: false,
+        },
+    );
+    assert!(
+        impl_prompt.contains("Never merge any pull request or branch"),
+        "{impl_prompt}"
+    );
+
+    let pr_task = TaskContext {
+        kind: WorkKind::PullRequest,
+        ..task
+    };
+    let review_prompt = pr_review_prompt(&pr_task, &MemoryBlock::default(), None);
+    assert!(review_prompt.contains("Never merge"), "{review_prompt}");
+
+    let synth_prompt = pr_synthesis_prompt(&pr_task, &MemoryBlock::default(), &[]);
+    assert!(synth_prompt.contains("Never merge"), "{synth_prompt}");
+    assert!(
+        impl_prompt.contains("write or update focused tests")
+            && impl_prompt.contains("Never weaken, skip, or delete existing assertions")
+            && impl_prompt.contains("needsDecision"),
+        "{impl_prompt}"
+    );
+    assert!(review_prompt.contains("[Decision]"), "{review_prompt}");
+    assert!(synth_prompt.contains("Decisions for you"), "{synth_prompt}");
+}
+
+#[test]
+fn parse_decision_request_extracts_escalation_even_before_a_trailing_report_block() {
+    let reply = r#"This issue requires a product choice before editing code.
+
+```json
+{
+  "needsDecision": true,
+  "reason": "Two incompatible retention policies are possible.",
+  "questions": ["Keep deleted items for 7 days or purge immediately?"],
+  "options": ["Option A: soft-delete for 7 days", "Option B: hard-delete immediately"]
+}
+```
+
+```json
+{"steps": [], "checks": []}
+```
+"#;
+    let req = parse_decision_request(reply).expect("decision request parsed");
+    assert_eq!(
+        req.reason,
+        "Two incompatible retention policies are possible."
+    );
+    assert_eq!(
+        req.questions,
+        vec!["Keep deleted items for 7 days or purge immediately?"]
+    );
+    assert_eq!(
+        req.options,
+        vec![
+            "Option A: soft-delete for 7 days",
+            "Option B: hard-delete immediately"
+        ]
+    );
+
+    // Normal report-only reply or needsDecision: false returns None.
+    assert!(parse_decision_request("Done.\n```json\n{\"steps\":[],\"checks\":[]}\n```").is_none());
+    assert!(
+        parse_decision_request("```json\n{\"needsDecision\": false, \"reason\": \"none\"}\n```")
+            .is_none()
+    );
+    assert!(
+        parse_decision_request("```json\n{\"needsDecision\": true, \"reason\": \"   \"}\n```")
+            .is_none()
+    );
+}

@@ -757,6 +757,7 @@ export function pipelineSummary(pipeline) {
   const STATUS = {
     running: ["busy", "Working"],
     awaitingGate: ["attention", "Waiting for your approval"],
+    needsDecision: ["attention", "Needs your decision"],
     completed: ["done", "Completed"],
     failed: ["failed", "Failed"],
     stopped: ["idle", "Stopped"],

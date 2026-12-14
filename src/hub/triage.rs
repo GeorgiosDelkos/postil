@@ -207,6 +207,7 @@ pub(super) fn re_score_item(
         &memories,
         &affected_components,
         &title_lower,
+        &haystack,
         &labels_lower,
     );
 
@@ -397,6 +398,74 @@ fn score_pr_signals(item: &HubItem, reasons: &mut Vec<String>) -> i32 {
     delta
 }
 
+/// Canonical labels signaling an item requires a human decision rather than autonomous writes.
+/// Matched exactly (trimmed, ASCII case-insensitive) so component labels like `area/design` or
+/// `design-system` are not falsely treated as open design decisions.
+pub(crate) const DECISION_LABELS: &[&str] = &[
+    "question",
+    "discussion",
+    "needs-decision",
+    "needs decision",
+    "proposal",
+    "design",
+    "rfc",
+    "needs-info",
+    "needs info",
+    "needs-triage",
+    "spike",
+];
+
+/// Returns the first label in `labels` that names a human-decision signal ([`DECISION_LABELS`]).
+pub(crate) fn decision_label_match(labels: &[String]) -> Option<String> {
+    labels
+        .iter()
+        .find(|label| {
+            let trimmed = label.trim();
+            !trimmed.is_empty()
+                && DECISION_LABELS
+                    .iter()
+                    .any(|needle| needle.eq_ignore_ascii_case(trimmed))
+        })
+        .cloned()
+}
+
+fn has_decision_signal(labels: &[String], title_lower: &str, haystack: &str) -> bool {
+    decision_label_match(labels).is_some()
+        || has_any_word(
+            haystack,
+            &[
+                "should we",
+                "open question",
+                "needs decision",
+                "which approach",
+                "option a",
+                "option 1",
+                "tradeoff",
+                "trade-off",
+                "brainstorm",
+            ],
+        )
+        || title_lower.starts_with("rfc:")
+        || title_lower.starts_with("proposal:")
+        || title_lower.trim_end().ends_with('?')
+}
+
+/// True when an issue has almost no description and its title does not name a self-contained
+/// typo/wording tweak, making it too underspecified for blind Easy-lane automation.
+fn is_underspecified_issue(item: &HubItem, title_lower: &str) -> bool {
+    if item.kind != WorkKind::Issue {
+        return false;
+    }
+    let body_non_ws = item.body.chars().filter(|c| !c.is_whitespace()).count();
+    if body_non_ws >= 20 {
+        return false;
+    }
+    !has_any_word(
+        title_lower,
+        &["typo", "tooltip", "readme", "comment only", "wording"],
+    )
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "internal helper split out of `re_score_item` to keep both functions concise"
@@ -408,6 +477,7 @@ fn recommend_lane(
     memories: &[HubMemoryHit],
     affected_components: &[String],
     title_lower: &str,
+    haystack: &str,
     labels_lower: &[String],
 ) -> (Lane, String) {
     let churn = item.additions.saturating_add(item.deletions);
@@ -418,6 +488,8 @@ fn recommend_lane(
         || (priority != Priority::P3 && (arch_signal || priority == Priority::P0));
 
     let easy_signal = !hard_signal
+        && !has_decision_signal(&item.labels, title_lower, haystack)
+        && !is_underspecified_issue(item, title_lower)
         && !matches!(priority, Priority::P0 | Priority::P1)
         && (has_any(
             labels_lower,
@@ -656,5 +728,48 @@ mod tests {
         };
         let eval_pr = evaluate_pr("/tmp/r", "postil", large_docs_pr, Vec::new(), &[]);
         assert_eq!(eval_pr.recommended_lane, Lane::Hard);
+    }
+
+    #[test]
+    fn decision_signals_and_underspecified_issues_are_never_recommended_for_easy_lane() {
+        let mut question_labeled =
+            sample_issue(95, "Rename config field", &["chore", "needs-decision"]);
+        question_labeled.body =
+            "Rename the config key in settings.rs and update all callers.".to_owned();
+        let eval_labeled = evaluate_issue("/tmp/r", "postil", question_labeled, Vec::new(), &[]);
+        assert_eq!(eval_labeled.recommended_lane, Lane::Middle);
+
+        let mut open_q = sample_issue(96, "Update settings default", &["good first issue"]);
+        open_q.body =
+            "Should we default to 10 minutes or 15 minutes for background sync?".to_owned();
+        let eval_q = evaluate_issue("/tmp/r", "postil", open_q, Vec::new(), &[]);
+        assert_eq!(eval_q.recommended_lane, Lane::Middle);
+
+        let vague = sample_issue(97, "Clean up error messages", &["chore"]);
+        let eval_vague = evaluate_issue("/tmp/r", "postil", vague, Vec::new(), &[]);
+        assert_eq!(eval_vague.recommended_lane, Lane::Middle);
+
+        let mut concrete = sample_issue(
+            98,
+            "Add missing CLI flag description",
+            &["good first issue"],
+        );
+        concrete.body =
+            "Document the `--json` flag in `src/cli.rs` help text and add a unit test.".to_owned();
+        let eval_concrete = evaluate_issue("/tmp/r", "postil", concrete, Vec::new(), &[]);
+        assert_eq!(eval_concrete.recommended_lane, Lane::Easy);
+
+        // Component labels containing "design" (like area/design or design-system) must not
+        // falsely count as open design decisions.
+        let mut component_labeled = sample_issue(
+            99,
+            "Fix button padding token",
+            &["good first issue", "area/design", "design-system"],
+        );
+        component_labeled.body =
+            "Update `--btn-pad` from 6px to 8px in `ui/app.css` and update the snapshot test."
+                .to_owned();
+        let eval_comp = evaluate_issue("/tmp/r", "postil", component_labeled, Vec::new(), &[]);
+        assert_eq!(eval_comp.recommended_lane, Lane::Easy);
     }
 }
