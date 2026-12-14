@@ -304,6 +304,33 @@ describe("tree flattening, breadcrumbs, and keyboard navigation", () => {
     assert.equal(badge.attentionCount, 2);
     assert.equal(badge.openNotesCount, 1);
 
+    // A needsDecision pipeline sits in Needs you when idle, and moves to Working while its
+    // follow-up is actively running.
+    const decisionPipe = issuePipeline({
+      id: "R30",
+      status: "needsDecision",
+      stages: [{ index: 0, kind: "implement", label: "Implementer", status: "completed", runId: "R30" }],
+    });
+    const idleTree = buildWorkTree({ pipelines: [decisionPipe] });
+    assert.equal(idleTree.needsYou.length, 1);
+    assert.equal(idleTree.needsYou[0].sub, "Issue #142 · Needs Decision");
+
+    const busyTree = buildWorkTree({
+      pipelines: [decisionPipe],
+      knownViews: [
+        { id: "R31", status: "running", followUp: { of: "R30", text: "Use option A" }, entries: [] },
+      ],
+    });
+    assert.equal(busyTree.needsYou.length, 0);
+    assert.equal(busyTree.working.length, 1);
+    assert.equal(
+      workBadgeState({
+        pipelines: [decisionPipe],
+        liveRuns: [{ id: "R31", status: "running", followUp: { of: "R30", text: "Use option A" }, entries: [] }],
+      }).attentionCount,
+      0,
+    );
+
     // stepTreeKey skips disabled pending stage nodes when stepping vertically.
     const mixed = [
       { node: { key: "a", disabled: false }, hasChildren: false, expanded: false },

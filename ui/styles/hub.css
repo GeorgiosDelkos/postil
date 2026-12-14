@@ -3227,6 +3227,10 @@ button.hub-chip:hover {
   border-left-color: var(--added);
 }
 
+.hub-last-run.status-needsDecision {
+  border-left-color: var(--note);
+}
+
 .hub-last-run.status-failed {
   border-left-color: var(--removed);
 }

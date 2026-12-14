@@ -363,7 +363,7 @@ function buildPipelineNode(pipeline, runMap, childrenByParent) {
     isReadOnlyPr && pipeline.status === "completed" && !pipeline.prReviewSubmitted;
   const needsYou =
     pipeline.status === "awaitingGate" ||
-    pipeline.status === "needsDecision" ||
+    (pipeline.status === "needsDecision" && !liveFollowUp) ||
     Boolean(waitingRun) ||
     pendingPrSubmit;
   const working = !needsYou && (isPipelineActive(pipeline) || Boolean(liveFollowUp));
@@ -603,8 +603,9 @@ function buildPipelineNode(pipeline, runMap, childrenByParent) {
 
   let sub;
   if (pipeline.status === "awaitingGate") sub = `${kindWord} · Plan Gate`;
-  else if (pipeline.status === "needsDecision") sub = `${kindWord} · Needs Decision`;
-  else if (waitingRun) sub = `${kindWord} · Needs you`;
+  else if (pipeline.status === "needsDecision" && !liveFollowUp) {
+    sub = `${kindWord} · Needs Decision`;
+  } else if (waitingRun) sub = `${kindWord} · Needs you`;
   else if (pendingPrSubmit) sub = `${kindWord} · Ready to submit`;
   else if (working) sub = `${kindWord} · Working`;
   else sub = `${kindWord} · ${pipelineStatusLabel(pipeline.status)}`;
@@ -1129,7 +1130,16 @@ export function workBadgeState({ pipelines = [], liveRuns = [], notes = [] }) {
       !(p.stages ?? []).some((s) => s.runId && liveRunIds.has(s.runId)),
   ).length;
   const awaitingGate = pipelines.filter(
-    (p) => p.status === "awaitingGate" || p.status === "needsDecision",
+    (p) =>
+      p.status === "awaitingGate" ||
+      (p.status === "needsDecision" &&
+        !workLiveRuns.some(
+          (r) =>
+            r.thread === p.id ||
+            r.id === p.id ||
+            r.followUp?.of === p.id ||
+            (p.stages ?? []).some((s) => s.runId && r.followUp?.of === s.runId),
+        )),
   ).length;
   const pendingPrs = pipelines.filter(
     (p) =>

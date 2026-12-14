@@ -1,4 +1,5 @@
 use super::*;
+use crate::acp::PermissionKind;
 use crate::review::Finding;
 
 #[test]
@@ -136,13 +137,28 @@ fn is_merge_tool_call_blocks_pr_and_git_merges_and_allows_safe_commands() {
         "git --no-pager merge feat/x",
         "env FOO=1 /usr/bin/git merge main",
         "bash -c 'git merge origin/main'",
+        "bash -c -- 'gh pr merge 42'",
+        "bash -ce 'gh pr merge 42'",
+        "(gh pr merge 42)",
+        "{ gh pr merge 42; }",
+        "if true; then gh pr merge 42; fi",
+        "for x in 1; do gh pr merge 42; done",
+        "! gh pr merge 42",
+        "echo \"$(echo ok && gh pr merge 42)\"",
+        "exec gh pr merge 42",
+        "exec -a mygh gh pr merge 42",
+        "eval 'gh pr merge 42'",
+        "env -u GITHUB_TOKEN gh pr merge 42",
+        "sudo -u root git merge main",
+        "timeout -s KILL 30 gh pr merge 42",
         "echo $(gh pr merge 12)",
         "curl -X PUT https://api.github.com/repos/owner/repo/pulls/12/merge",
     ] {
         assert!(exec(blocked), "must block merge command: {blocked}");
     }
 
-    // Also caught when an adapter puts the command in the execute title or argv array.
+    // Also caught when an adapter puts the command in the execute title, splits command+args,
+    // or uses Fetch against a GitHub merge endpoint.
     assert!(is_merge_tool_call(
         Some(ToolKind::Execute),
         Some("Run gh pr merge 12"),
@@ -152,6 +168,16 @@ fn is_merge_tool_call_blocks_pr_and_git_merges_and_allows_safe_commands() {
         Some(ToolKind::Execute),
         None,
         Some(&serde_json::json!({ "argv": ["git", "-C", ".", "merge", "main"] })),
+    ));
+    assert!(is_merge_tool_call(
+        Some(ToolKind::Execute),
+        None,
+        Some(&serde_json::json!({ "command": "gh", "args": ["pr", "merge", "42"] })),
+    ));
+    assert!(is_merge_tool_call(
+        Some(ToolKind::Fetch),
+        Some("fetch"),
+        Some(&serde_json::json!({ "url": "https://api.github.com/repos/o/r/pulls/12/merge" })),
     ));
     for mcp in [
         "mcp__github__merge_pull_request",
@@ -191,4 +217,41 @@ fn is_merge_tool_call_blocks_pr_and_git_merges_and_allows_safe_commands() {
         Some("merge_pull_request"),
         None,
     ));
+}
+
+#[test]
+fn permission_kinds_rejects_merge_calls_when_forbid_merge_is_set() {
+    let merge_input = serde_json::json!({ "command": "gh pr merge 42" });
+    assert_eq!(
+        permission_kinds(
+            Some(ToolKind::Execute),
+            Some("Bash"),
+            Some(&merge_input),
+            false,
+            true,
+        ),
+        [PermissionKind::RejectOnce, PermissionKind::RejectAlways]
+    );
+    let safe_input = serde_json::json!({ "command": "cargo test" });
+    assert_eq!(
+        permission_kinds(
+            Some(ToolKind::Execute),
+            Some("Bash"),
+            Some(&safe_input),
+            false,
+            true,
+        ),
+        [PermissionKind::AllowOnce, PermissionKind::AllowAlways]
+    );
+    // When forbid_merge is false (non-pipeline manual thread), read-write allows normally.
+    assert_eq!(
+        permission_kinds(
+            Some(ToolKind::Execute),
+            Some("Bash"),
+            Some(&merge_input),
+            false,
+            false,
+        ),
+        [PermissionKind::AllowOnce, PermissionKind::AllowAlways]
+    );
 }

@@ -398,38 +398,54 @@ fn score_pr_signals(item: &HubItem, reasons: &mut Vec<String>) -> i32 {
     delta
 }
 
-fn has_decision_signal(labels_lower: &[String], title_lower: &str, haystack: &str) -> bool {
-    has_any(
-        labels_lower,
-        &[
-            "question",
-            "discussion",
-            "needs-decision",
-            "needs decision",
-            "decision",
-            "proposal",
-            "design",
-            "rfc",
-            "needs-info",
-            "needs info",
-            "triage",
-            "investigate",
-            "spike",
-        ],
-    ) || has_any_word(
-        haystack,
-        &[
-            "should we",
-            "open question",
-            "needs decision",
-            "which approach",
-            "option a",
-            "option 1",
-            "tradeoff",
-            "trade-off",
-            "brainstorm",
-        ],
-    ) || title_lower.starts_with("rfc:")
+/// Canonical labels signaling an item requires a human decision rather than autonomous writes.
+/// Matched exactly (trimmed, ASCII case-insensitive) so component labels like `area/design` or
+/// `design-system` are not falsely treated as open design decisions.
+pub(crate) const DECISION_LABELS: &[&str] = &[
+    "question",
+    "discussion",
+    "needs-decision",
+    "needs decision",
+    "proposal",
+    "design",
+    "rfc",
+    "needs-info",
+    "needs info",
+    "needs-triage",
+    "spike",
+];
+
+/// Returns the first label in `labels` that names a human-decision signal ([`DECISION_LABELS`]).
+pub(crate) fn decision_label_match(labels: &[String]) -> Option<String> {
+    labels
+        .iter()
+        .find(|label| {
+            let trimmed = label.trim();
+            !trimmed.is_empty()
+                && DECISION_LABELS
+                    .iter()
+                    .any(|needle| needle.eq_ignore_ascii_case(trimmed))
+        })
+        .cloned()
+}
+
+fn has_decision_signal(labels: &[String], title_lower: &str, haystack: &str) -> bool {
+    decision_label_match(labels).is_some()
+        || has_any_word(
+            haystack,
+            &[
+                "should we",
+                "open question",
+                "needs decision",
+                "which approach",
+                "option a",
+                "option 1",
+                "tradeoff",
+                "trade-off",
+                "brainstorm",
+            ],
+        )
+        || title_lower.starts_with("rfc:")
         || title_lower.starts_with("proposal:")
         || title_lower.trim_end().ends_with('?')
 }
@@ -472,7 +488,7 @@ fn recommend_lane(
         || (priority != Priority::P3 && (arch_signal || priority == Priority::P0));
 
     let easy_signal = !hard_signal
-        && !has_decision_signal(labels_lower, title_lower, haystack)
+        && !has_decision_signal(&item.labels, title_lower, haystack)
         && !is_underspecified_issue(item, title_lower)
         && !matches!(priority, Priority::P0 | Priority::P1)
         && (has_any(
@@ -743,5 +759,18 @@ mod tests {
                 .to_owned();
         let eval_concrete = evaluate_issue("/tmp/r", "postil", concrete, Vec::new(), &[]);
         assert_eq!(eval_concrete.recommended_lane, Lane::Easy);
+
+        // Component labels containing "design" (like area/design or design-system) must not
+        // falsely count as open design decisions.
+        let mut component_labeled = sample_issue(
+            99,
+            "Fix button padding token",
+            &["good first issue", "area/design", "design-system"],
+        );
+        component_labeled.body =
+            "Update `--btn-pad` from 6px to 8px in `ui/app.css` and update the snapshot test."
+                .to_owned();
+        let eval_comp = evaluate_issue("/tmp/r", "postil", component_labeled, Vec::new(), &[]);
+        assert_eq!(eval_comp.recommended_lane, Lane::Easy);
     }
 }

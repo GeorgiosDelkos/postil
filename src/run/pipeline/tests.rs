@@ -2075,3 +2075,91 @@ fn implement_stage_decision_escalation_stops_pipeline_without_holding_active_slo
     assert_eq!(normal_outcome, StageOutcome::Continue);
     assert!(normal.decision.is_none());
 }
+
+#[test]
+fn store_pruning_keeps_both_unposted_pr_review_and_needs_decision_with_same_number() {
+    let dir = TempDir::new("store-prune-decision");
+    let file = dir.path().join("pipelines.json");
+    let mut map = HashMap::new();
+
+    // Oldest pair sharing PR number #7: one unposted read-only review + one writable NeedsDecision.
+    let mut review = sample("R1", WorkKind::PullRequest, PipelineStatus::Completed, &[]);
+    review.number = 7;
+    review.created_at = 1;
+    map.insert(review.id.clone(), review);
+
+    let mut decision = sample("R2", WorkKind::PullRequest, PipelineStatus::NeedsDecision, &[]);
+    decision.number = 7;
+    decision.writable_pr = true;
+    decision.created_at = 2;
+    decision.decision = Some(crate::lane::DecisionRequest {
+        reason: "Spec mismatch".to_owned(),
+        questions: vec!["Which behavior?".to_owned()],
+        options: Vec::new(),
+    });
+    map.insert(decision.id.clone(), decision);
+
+    // Fill past MAX_FINISHED_PIPELINES with newer completed issue pipelines.
+    for i in 0..(MAX_FINISHED_PIPELINES + 5) {
+        let mut p = sample(
+            &format!("R{}", i + 10),
+            WorkKind::Issue,
+            PipelineStatus::Completed,
+            &[],
+        );
+        p.number = (i + 100) as u64;
+        p.created_at = (i + 10) as u64;
+        map.insert(p.id.clone(), p);
+    }
+
+    assert!(save_pipelines(&file, &mut map));
+    assert!(map.contains_key("R1"), "unposted PR review #7 kept");
+    assert!(map.contains_key("R2"), "NeedsDecision PR #7 kept");
+}
+
+#[test]
+fn needs_decision_is_preserved_by_clear_done_and_exits_on_resolution() {
+    let dir = TempDir::new("needs-decision-lifecycle");
+    let runner = runner(&dir);
+    let mut escalated = sample("R1", WorkKind::Issue, PipelineStatus::NeedsDecision, &[]);
+    escalated.decision = Some(crate::lane::DecisionRequest {
+        reason: "Needs choice".to_owned(),
+        questions: vec!["A or B?".to_owned()],
+        options: vec!["A".to_owned(), "B".to_owned()],
+    });
+    {
+        let mut map = lock(&runner.pipelines);
+        map.insert("R1".to_owned(), escalated);
+        runner.persist_pipelines(&mut map);
+    }
+
+    // Bulk Clear Done must not touch NeedsDecision pipelines.
+    let (candidates, _) = runner.done_pipeline_candidates(
+        &HashMap::new(),
+        &HashSet::new(),
+        &HashSet::new(),
+    );
+    assert!(candidates.is_empty(), "NeedsDecision preserved by Clear Done");
+
+    // Resolving via Apply/PR-open transitions to Completed and clears decision.
+    runner.resolve_decision_status("R1", PipelineStatus::Completed);
+    let resolved = runner.pipeline("R1").unwrap();
+    assert_eq!(resolved.status, PipelineStatus::Completed);
+    assert!(resolved.decision.is_none());
+
+    // Resolving via Discard transitions to Stopped and clears decision.
+    {
+        let mut map = lock(&runner.pipelines);
+        let p = map.get_mut("R1").unwrap();
+        p.status = PipelineStatus::NeedsDecision;
+        p.decision = Some(crate::lane::DecisionRequest {
+            reason: "Another question".to_owned(),
+            questions: Vec::new(),
+            options: Vec::new(),
+        });
+    }
+    runner.resolve_decision_status("R1", PipelineStatus::Stopped);
+    let discarded = runner.pipeline("R1").unwrap();
+    assert_eq!(discarded.status, PipelineStatus::Stopped);
+    assert!(discarded.decision.is_none());
+}

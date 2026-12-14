@@ -763,9 +763,51 @@ impl Runner {
         lock(&self.pipelines).get(id).cloned()
     }
 
-    /// Whether thread `id` belongs to a Hub/Autopilot pipeline.
+    /// Whether thread `id` belongs to a Hub/Autopilot pipeline, in this window's memory or on disk
+    /// (so another window's pipeline thread keeps merge protection on follow-ups too).
     pub(super) fn is_pipeline(&self, id: &str) -> bool {
         lock(&self.pipelines).contains_key(id)
+            || self
+                .with_runs_on_disk(|owners| owners.contains_key(id))
+                .unwrap_or(false)
+    }
+
+    /// Whether `run_id` is an active `Implement` stage of `thread_id`, or a follow-up turn on a
+    /// `NeedsDecision` pipeline, so speculative edits can be reverted if the reply escalates with
+    /// `needsDecision: true`.
+    pub(super) fn may_escalate_decision(&self, thread_id: &str, run_id: &str) -> bool {
+        let map = lock(&self.pipelines);
+        let Some(pipeline) = map.get(thread_id) else {
+            return false;
+        };
+        match pipeline.status {
+            PipelineStatus::Running => pipeline
+                .stages
+                .get(pipeline.current_stage)
+                .is_some_and(|stage| {
+                    stage.kind == StageKind::Implement
+                        && stage.run_id.as_deref() == Some(run_id)
+                }),
+            PipelineStatus::NeedsDecision => {
+                pipeline.implement_run_id.as_deref() != Some(run_id)
+            }
+            _ => false,
+        }
+    }
+
+    /// Transitions a `NeedsDecision` pipeline out of attention when the engineer applies,
+    /// opens a PR from, or discards its thread.
+    pub(super) fn resolve_decision_status(&self, thread_id: &str, next: PipelineStatus) {
+        let mut map = lock(&self.pipelines);
+        if let Some(pipeline) = map.get_mut(thread_id)
+            && pipeline.status == PipelineStatus::NeedsDecision
+        {
+            pipeline.status = next;
+            pipeline.decision = None;
+            self.persist_pipelines(&mut map);
+            drop(map);
+            self.pipeline_changed();
+        }
     }
 
     /// Run ids owned by any pipeline, this window's and those the file holds, which another
@@ -2077,12 +2119,29 @@ impl Runner {
 
         let step = {
             let mut map = lock(&self.pipelines);
-            let Some(pipeline) = map
-                .get_mut(thread_id)
-                .filter(|pipeline| pipeline.status == PipelineStatus::Running)
-            else {
+            let Some(pipeline) = map.get_mut(thread_id) else {
                 return;
             };
+            // A follow-up turn on an escalated `NeedsDecision` pipeline: either update the
+            // decision card if the agent escalated again, or mark the pipeline completed once the
+            // engineer's answer was carried out.
+            if pipeline.status == PipelineStatus::NeedsDecision {
+                if ended_well && pipeline.implement_run_id.as_deref() != Some(ended_id.as_str()) {
+                    if let Some(req) = lane::parse_decision_request(&reply_text) {
+                        pipeline.decision = Some(req);
+                    } else {
+                        pipeline.decision = None;
+                        pipeline.status = PipelineStatus::Completed;
+                    }
+                    self.persist_pipelines(&mut map);
+                    drop(map);
+                    self.pipeline_changed();
+                }
+                return;
+            }
+            if pipeline.status != PipelineStatus::Running {
+                return;
+            }
             let current = pipeline.current_stage;
             if pipeline
                 .stages

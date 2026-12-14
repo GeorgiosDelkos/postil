@@ -1507,8 +1507,9 @@ engineer turns on one by one.
   `git merge`, GitHub merge API calls, and merge MCP tools) on pipeline runs so every PR stays open
   for the engineer to review and merge.
 
-  An issue labelled after it was opened is not picked up. An item with a label from the ignore
-  list is passed over, and so is a revision a rule has already launched for. A CI fix while
+  Both issue rules (`PlanIssue` and `ImplementEasyIssue`) launch at most once per issue, so later
+  comments or edits never re-plan or re-implement an already-handled issue. An item with a label
+  from the ignore list is passed over, and so is a revision a rule has already launched for. A CI fix while
   the signed-in user cannot be read (offline, or before `gh auth login`) waits in the queue,
   asked again at most every 5 minutes, rather than be passed over as someone else's. A user
   read stands for 30 minutes, then `gh` is asked again: after a `gh auth switch`, the fixes

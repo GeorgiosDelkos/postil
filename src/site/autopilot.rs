@@ -173,7 +173,7 @@ impl Site {
                 // (`drain_pending_autopilot`), not lost.
                 RuleMatch::Launch(plan) if self.autopilot.is_paused() => {
                     if !self.autopilot.has_launched_revision(item, plan.rule)
-                        && !self.autopilot.already_planned(item, plan.rule)
+                        && !self.autopilot.already_launched_for_item(item, plan.rule)
                     {
                         self.autopilot.enqueue_pending(item.clone(), plan);
                         changed = true;
@@ -446,7 +446,7 @@ impl Site {
         room: &mut LaunchRoom,
     ) -> bool {
         if self.autopilot.has_launched_revision(item, plan.rule)
-            || self.autopilot.already_planned(item, plan.rule)
+            || self.autopilot.already_launched_for_item(item, plan.rule)
         {
             return false;
         }

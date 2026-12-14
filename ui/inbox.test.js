@@ -66,6 +66,9 @@ test("Done puts a run that just ended before older pipelines", () => {
 test("a pipeline's status reads as Runs words it", () => {
   const { done } = groupInbox({ pipelines: [pipeline("R2", "stopped")] });
   assert.equal(done[0].sub, "PR #7 · Stopped");
+  const { needsYou } = groupInbox({ pipelines: [pipeline("R3", "needsDecision")] });
+  assert.equal(needsYou.length, 1);
+  assert.equal(needsYou[0].sub, "PR #7 · Needs Decision");
 });
 
 test("a thread still loading is left out; one that could not be read says so", () => {

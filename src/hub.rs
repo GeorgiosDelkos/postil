@@ -18,7 +18,7 @@ pub(crate) use pipelines::{
     HubPipelineSummary, PipelineBrief, attach_pipelines_with_repos, index_best_pipeline_briefs,
 };
 use triage::re_score_item;
-pub(crate) use triage::{evaluate_issue, evaluate_pr};
+pub(crate) use triage::{decision_label_match, evaluate_issue, evaluate_pr};
 
 use crate::agents::{self, Scanner};
 use crate::error::{Error, Result, error_chain};
