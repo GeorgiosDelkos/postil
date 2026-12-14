@@ -463,10 +463,7 @@ pub(super) fn is_merge_tool_call(
 
 fn is_merge_mcp_tool(title: &str) -> bool {
     let lower = title.trim().to_ascii_lowercase();
-    let tail = lower
-        .rsplit([':', '/', '.'])
-        .next()
-        .unwrap_or(&lower);
+    let tail = lower.rsplit([':', '/', '.']).next().unwrap_or(&lower);
     let tool = tail.rsplit("__").next().unwrap_or(tail);
     matches!(
         tool,
@@ -632,9 +629,7 @@ fn is_env_assignment(token: &str) -> bool {
         return false;
     };
     !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         && !name.as_bytes()[0].is_ascii_digit()
 }
 
@@ -856,7 +851,11 @@ fn is_github_merge_api_arg(arg: &str) -> bool {
     if lower.contains("mergepullrequest") || lower.contains("enablepullrequestautomerge") {
         return true;
     }
-    let path = lower.split('?').next().unwrap_or(&lower).trim_end_matches('/');
+    let path = lower
+        .split('?')
+        .next()
+        .unwrap_or(&lower)
+        .trim_end_matches('/');
     (path.contains("/pulls/") && path.ends_with("/merge")) || path.ends_with("/merges")
 }
 

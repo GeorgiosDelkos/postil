@@ -1362,10 +1362,7 @@ export function hubView({
                 topLine.append(liveBadge);
               } else if (needsDecision) {
                 const decBadge = el("span", "hub-tree-live tone-attention");
-                decBadge.append(
-                  el("span", "inbox-dot tone-attention"),
-                  el("span", "", "Decision"),
-                );
+                decBadge.append(el("span", "inbox-dot tone-attention"), el("span", "", "Decision"));
                 topLine.append(decBadge);
               } else {
                 topLine.append(el("span", `hub-tree-prio tone-${prioMeta.tone}`, item.priority));

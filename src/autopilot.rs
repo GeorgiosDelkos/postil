@@ -958,10 +958,7 @@ fn evaluate_ci_failed(
         return RuleMatch::Skip {
             rule: AutopilotRule::FixFailingCi,
             outcome: AutopilotOutcome::SkippedConflictingPr,
-            detail: format!(
-                "PR #{} has merge conflicts — resolve manually",
-                item.number
-            ),
+            detail: format!("PR #{} has merge conflicts — resolve manually", item.number),
         };
     }
     let plan = AutopilotPlan {

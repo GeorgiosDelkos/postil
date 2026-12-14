@@ -781,16 +781,16 @@ impl Runner {
             return false;
         };
         match pipeline.status {
-            PipelineStatus::Running => pipeline
-                .stages
-                .get(pipeline.current_stage)
-                .is_some_and(|stage| {
-                    stage.kind == StageKind::Implement
-                        && stage.run_id.as_deref() == Some(run_id)
-                }),
-            PipelineStatus::NeedsDecision => {
-                pipeline.implement_run_id.as_deref() != Some(run_id)
+            PipelineStatus::Running => {
+                pipeline
+                    .stages
+                    .get(pipeline.current_stage)
+                    .is_some_and(|stage| {
+                        stage.kind == StageKind::Implement
+                            && stage.run_id.as_deref() == Some(run_id)
+                    })
             }
+            PipelineStatus::NeedsDecision => pipeline.implement_run_id.as_deref() != Some(run_id),
             _ => false,
         }
     }

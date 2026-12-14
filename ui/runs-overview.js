@@ -205,7 +205,10 @@ export function filterRunsAndPipelines({
     ) {
       return false;
     }
-    if (filter === "completed" && (isPipelineActive(pipeline) || pipeline.status === "needsDecision")) {
+    if (
+      filter === "completed" &&
+      (isPipelineActive(pipeline) || pipeline.status === "needsDecision")
+    ) {
       return false;
     }
     if (!needle) return true;

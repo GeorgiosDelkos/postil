@@ -2088,7 +2088,12 @@ fn store_pruning_keeps_both_unposted_pr_review_and_needs_decision_with_same_numb
     review.created_at = 1;
     map.insert(review.id.clone(), review);
 
-    let mut decision = sample("R2", WorkKind::PullRequest, PipelineStatus::NeedsDecision, &[]);
+    let mut decision = sample(
+        "R2",
+        WorkKind::PullRequest,
+        PipelineStatus::NeedsDecision,
+        &[],
+    );
     decision.number = 7;
     decision.writable_pr = true;
     decision.created_at = 2;
@@ -2134,12 +2139,12 @@ fn needs_decision_is_preserved_by_clear_done_and_exits_on_resolution() {
     }
 
     // Bulk Clear Done must not touch NeedsDecision pipelines.
-    let (candidates, _) = runner.done_pipeline_candidates(
-        &HashMap::new(),
-        &HashSet::new(),
-        &HashSet::new(),
+    let (candidates, _) =
+        runner.done_pipeline_candidates(&HashMap::new(), &HashSet::new(), &HashSet::new());
+    assert!(
+        candidates.is_empty(),
+        "NeedsDecision preserved by Clear Done"
     );
-    assert!(candidates.is_empty(), "NeedsDecision preserved by Clear Done");
 
     // Resolving via Apply/PR-open transitions to Completed and clears decision.
     runner.resolve_decision_status("R1", PipelineStatus::Completed);

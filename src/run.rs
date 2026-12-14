@@ -80,9 +80,9 @@ mod slots;
 mod start;
 
 pub(crate) use ending::Ending;
+use events::{begin, checked_run_number, edited_files, kept_agent, no_snapshot, undo_if_live};
 #[cfg(test)]
 use events::{is_merge_tool_call, is_read_only_tool_call, permission_kinds};
-use events::{begin, checked_run_number, edited_files, kept_agent, no_snapshot, undo_if_live};
 #[cfg(test)]
 pub(crate) use room::{FLOOR, TestDisk};
 pub(crate) use slots::StartedUpdate;

@@ -309,7 +309,9 @@ describe("tree flattening, breadcrumbs, and keyboard navigation", () => {
     const decisionPipe = issuePipeline({
       id: "R30",
       status: "needsDecision",
-      stages: [{ index: 0, kind: "implement", label: "Implementer", status: "completed", runId: "R30" }],
+      stages: [
+        { index: 0, kind: "implement", label: "Implementer", status: "completed", runId: "R30" },
+      ],
     });
     const idleTree = buildWorkTree({ pipelines: [decisionPipe] });
     assert.equal(idleTree.needsYou.length, 1);
@@ -318,7 +320,12 @@ describe("tree flattening, breadcrumbs, and keyboard navigation", () => {
     const busyTree = buildWorkTree({
       pipelines: [decisionPipe],
       knownViews: [
-        { id: "R31", status: "running", followUp: { of: "R30", text: "Use option A" }, entries: [] },
+        {
+          id: "R31",
+          status: "running",
+          followUp: { of: "R30", text: "Use option A" },
+          entries: [],
+        },
       ],
     });
     assert.equal(busyTree.needsYou.length, 0);
@@ -326,7 +333,14 @@ describe("tree flattening, breadcrumbs, and keyboard navigation", () => {
     assert.equal(
       workBadgeState({
         pipelines: [decisionPipe],
-        liveRuns: [{ id: "R31", status: "running", followUp: { of: "R30", text: "Use option A" }, entries: [] }],
+        liveRuns: [
+          {
+            id: "R31",
+            status: "running",
+            followUp: { of: "R30", text: "Use option A" },
+            entries: [],
+          },
+        ],
       }).attentionCount,
       0,
     );

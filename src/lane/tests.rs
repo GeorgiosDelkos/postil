@@ -719,7 +719,10 @@ fn pipeline_prompts_explicitly_forbid_merging_prs_or_branches() {
             with_team_memory_hint: false,
         },
     );
-    assert!(impl_prompt.contains("Never merge any pull request or branch"), "{impl_prompt}");
+    assert!(
+        impl_prompt.contains("Never merge any pull request or branch"),
+        "{impl_prompt}"
+    );
 
     let pr_task = TaskContext {
         kind: WorkKind::PullRequest,
@@ -758,7 +761,10 @@ fn parse_decision_request_extracts_escalation_even_before_a_trailing_report_bloc
 ```
 "#;
     let req = parse_decision_request(reply).expect("decision request parsed");
-    assert_eq!(req.reason, "Two incompatible retention policies are possible.");
+    assert_eq!(
+        req.reason,
+        "Two incompatible retention policies are possible."
+    );
     assert_eq!(
         req.questions,
         vec!["Keep deleted items for 7 days or purge immediately?"]
@@ -774,10 +780,8 @@ fn parse_decision_request_extracts_escalation_even_before_a_trailing_report_bloc
     // Normal report-only reply or needsDecision: false returns None.
     assert!(parse_decision_request("Done.\n```json\n{\"steps\":[],\"checks\":[]}\n```").is_none());
     assert!(
-        parse_decision_request(
-            "```json\n{\"needsDecision\": false, \"reason\": \"none\"}\n```"
-        )
-        .is_none()
+        parse_decision_request("```json\n{\"needsDecision\": false, \"reason\": \"none\"}\n```")
+            .is_none()
     );
     assert!(
         parse_decision_request("```json\n{\"needsDecision\": true, \"reason\": \"   \"}\n```")

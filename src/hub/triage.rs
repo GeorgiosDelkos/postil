@@ -732,20 +732,16 @@ mod tests {
 
     #[test]
     fn decision_signals_and_underspecified_issues_are_never_recommended_for_easy_lane() {
-        let mut question_labeled = sample_issue(
-            95,
-            "Rename config field",
-            &["chore", "needs-decision"],
-        );
+        let mut question_labeled =
+            sample_issue(95, "Rename config field", &["chore", "needs-decision"]);
         question_labeled.body =
             "Rename the config key in settings.rs and update all callers.".to_owned();
-        let eval_labeled =
-            evaluate_issue("/tmp/r", "postil", question_labeled, Vec::new(), &[]);
+        let eval_labeled = evaluate_issue("/tmp/r", "postil", question_labeled, Vec::new(), &[]);
         assert_eq!(eval_labeled.recommended_lane, Lane::Middle);
 
         let mut open_q = sample_issue(96, "Update settings default", &["good first issue"]);
-        open_q.body = "Should we default to 10 minutes or 15 minutes for background sync?"
-            .to_owned();
+        open_q.body =
+            "Should we default to 10 minutes or 15 minutes for background sync?".to_owned();
         let eval_q = evaluate_issue("/tmp/r", "postil", open_q, Vec::new(), &[]);
         assert_eq!(eval_q.recommended_lane, Lane::Middle);
 
@@ -753,10 +749,13 @@ mod tests {
         let eval_vague = evaluate_issue("/tmp/r", "postil", vague, Vec::new(), &[]);
         assert_eq!(eval_vague.recommended_lane, Lane::Middle);
 
-        let mut concrete = sample_issue(98, "Add missing CLI flag description", &["good first issue"]);
+        let mut concrete = sample_issue(
+            98,
+            "Add missing CLI flag description",
+            &["good first issue"],
+        );
         concrete.body =
-            "Document the `--json` flag in `src/cli.rs` help text and add a unit test."
-                .to_owned();
+            "Document the `--json` flag in `src/cli.rs` help text and add a unit test.".to_owned();
         let eval_concrete = evaluate_issue("/tmp/r", "postil", concrete, Vec::new(), &[]);
         assert_eq!(eval_concrete.recommended_lane, Lane::Easy);
 
