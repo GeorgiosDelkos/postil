@@ -2980,6 +2980,28 @@ button.hub-chip:hover {
   margin-top: 2px;
 }
 
+.hub-ai-eval-progress {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.hub-ai-eval-error {
+  margin: 8px 0 0;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--removed-border);
+  background: var(--removed-wash);
+  font-size: var(--fs-xs);
+  color: var(--removed);
+  line-height: 1.4;
+}
+
 .hub-stage-list {
   display: flex;
   flex-direction: column;

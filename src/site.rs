@@ -564,19 +564,37 @@ impl Site {
         )
     }
 
-    /// Enqueues an urgent background AI evaluation for `item` when it is stale (or unconditionally
-    /// when `force` is `true`). Returns `true` if queued or already evaluating.
-    pub(super) fn request_issue_evaluation(&self, item: &crate::hub::HubItem, force: bool) -> bool {
-        if self.is_closing() || item.kind != crate::lane::WorkKind::Issue {
-            return false;
+    /// Enqueues an urgent background AI evaluation for `item`.
+    ///
+    /// When `force` is `false` (automatic check on opening an issue), only stale open issues below
+    /// quota are queued and missing agents return `Ok(false)` silently. When `force` is `true`
+    /// (manual **Re-evaluate** click), works for both issues and pull requests and returns
+    /// [`Error::BadRequest`] when no enabled & installed AI agent is available.
+    pub(super) fn request_issue_evaluation(
+        &self,
+        item: &crate::hub::HubItem,
+        force: bool,
+    ) -> Result<bool> {
+        if self.is_closing() {
+            return Ok(false);
+        }
+        if !force && item.kind != crate::lane::WorkKind::Issue {
+            return Ok(false);
         }
         let settings = self.current_settings();
         let Some(agent) = self.issue_eval_agent(&settings) else {
-            return false;
+            if force {
+                return Err(Error::BadRequest(
+                    "No enabled and installed AI agent is available to re-evaluate this item. \
+                     Configure an agent in Settings → Agents."
+                        .to_owned(),
+                ));
+            }
+            return Ok(false);
         };
         if !force {
             if !settings.lanes().auto_triage || self.issue_eval_over_quota(&settings, &agent.name) {
-                return false;
+                return Ok(false);
             }
             let head = self.repo_head_for(&item.repo_path);
             let interval_secs = u64::from(settings.lanes().issue_eval_interval_hours) * 3600;
@@ -586,10 +604,10 @@ impl Site {
                 interval_secs,
                 crate::usage::now_secs(),
             ) {
-                return false;
+                return Ok(false);
             }
         }
-        self.issue_eval.enqueue_urgent(
+        Ok(self.issue_eval.enqueue_urgent(
             item.clone(),
             crate::hub::eval::EvalContext {
                 agent,
@@ -598,7 +616,7 @@ impl Site {
                 notify: Arc::clone(&self.signals.hub),
             },
             force,
-        )
+        ))
     }
 
     /// Returns a live [`Runner`] for `path` (reusing the open project or a background project, or

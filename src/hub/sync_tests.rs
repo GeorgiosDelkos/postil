@@ -1813,7 +1813,8 @@ fn ai_evaluation_respects_revision_across_sync_set_and_cache_reload() {
     let mut wrong_rev = eval_rev1.clone();
     wrong_rev.issue_revision = "2026-12-09T00:00:00Z".to_owned();
     assert_eq!(
-        fake.hub.set_ai_evaluation(&fake.repo, 12, wrong_rev),
+        fake.hub
+            .set_ai_evaluation(&fake.repo, WorkKind::Issue, 12, wrong_rev),
         eval::AiEvalApply::SupersededOrMissing
     );
     assert!(
@@ -1827,7 +1828,7 @@ fn ai_evaluation_respects_revision_across_sync_set_and_cache_reload() {
     // Matching revision applies and persists to hub-cache.json.
     assert_eq!(
         fake.hub
-            .set_ai_evaluation(&fake.repo, 12, eval_rev1.clone()),
+            .set_ai_evaluation(&fake.repo, WorkKind::Issue, 12, eval_rev1.clone()),
         eval::AiEvalApply::Applied
     );
     let stored = fake.hub.find_item(&fake.repo, WorkKind::Issue, 12).unwrap();

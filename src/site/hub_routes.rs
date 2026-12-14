@@ -182,9 +182,15 @@ impl Site {
         let mut view = self.hub.view();
         self.attach_hub_pipelines(&mut view.items);
         for item in &mut view.items {
-            if item.kind == WorkKind::Issue {
-                item.ai_evaluating = self.issue_eval.is_evaluating(&item.repo_path, item.number);
-            }
+            item.ai_evaluating =
+                self.issue_eval
+                    .is_evaluating(&item.repo_path, item.kind, item.number);
+            item.ai_eval_error = if item.ai_evaluating {
+                None
+            } else {
+                self.issue_eval
+                    .error_for(&item.repo_path, item.kind, item.number)
+            };
         }
         view
     }
@@ -299,11 +305,17 @@ impl Site {
                     ))
                 })?
         };
-        if item.kind == WorkKind::Issue {
-            let queued = self.request_issue_evaluation(&item, request.force);
-            item.ai_evaluating =
-                queued || self.issue_eval.is_evaluating(&item.repo_path, item.number);
-        }
+        let queued = self.request_issue_evaluation(&item, request.force)?;
+        item.ai_evaluating = queued
+            || self
+                .issue_eval
+                .is_evaluating(&item.repo_path, item.kind, item.number);
+        item.ai_eval_error = if item.ai_evaluating {
+            None
+        } else {
+            self.issue_eval
+                .error_for(&item.repo_path, item.kind, item.number)
+        };
         self.attach_hub_pipelines(std::slice::from_mut(&mut item));
         Ok(to_json(&item))
     }

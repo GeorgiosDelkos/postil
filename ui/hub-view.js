@@ -1749,9 +1749,7 @@ export function hubView({
     evalBtn.disabled = ui.evaluating || Boolean(item.aiEvaluating) || activePipe;
     evalBtn.title = activePipe
       ? `Locked while ${pipe.id} is in progress`
-      : item.kind === "issue"
-        ? "Re-evaluate relevance, priority & lane with a read-only AI agent"
-        : "Re-evaluate priority & lane with hippius-mem";
+      : "Re-evaluate relevance, priority & lane with a read-only AI agent";
     const evalBusy = ui.evaluating || Boolean(item.aiEvaluating);
     evalBtn.append(
       uiIcon("refresh", evalBusy ? "spinning" : ""),
@@ -1800,10 +1798,23 @@ export function hubView({
         }
         evalCard.append(list);
       }
-    } else if (item.aiEvaluating) {
-      evalCard.append(
-        el("p", "hub-insp-hint", "Evaluating relevance & priority against the repository…"),
+    }
+    if (item.aiEvaluating) {
+      const progress = el("div", "hub-ai-eval-progress");
+      progress.append(
+        uiIcon("refresh", "hub-meta-icon spinning"),
+        el(
+          "span",
+          "",
+          aiEval
+            ? "Re-evaluating relevance & priority against the repository…"
+            : "Evaluating relevance & priority against the repository…",
+        ),
       );
+      evalCard.append(progress);
+    } else if (item.aiEvalError) {
+      const errRow = el("p", "hub-ai-eval-error", `Last AI evaluation failed: ${item.aiEvalError}`);
+      evalCard.append(errRow);
     }
     triageSec.append(evalHead, evalCard);
     wbBody.append(triageSec);

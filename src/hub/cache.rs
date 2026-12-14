@@ -128,12 +128,10 @@ pub(super) fn carry_sync_state(prev: &[HubItem], items: &mut [HubItem], use_memo
             *item = re_score_item(item.clone(), old.memories.clone(), &components);
             item.memories_checked = true;
         }
-        // Carry forward the latest background AI issue evaluation at the same revision so a
-        // GitHub sync never wipes it before the freshness timer re-runs; when the issue's
-        // revision changed on GitHub, let fresh heuristic triage take effect immediately and
-        // leave `ai_evaluation` empty so the evaluator prioritizes the updated revision.
-        if item.kind == WorkKind::Issue
-            && item.ai_evaluation.is_none()
+        // Carry forward the latest background AI evaluation at the same revision so a GitHub sync
+        // never wipes it before the next evaluation; when the item's revision changed on GitHub,
+        // let fresh heuristic triage take effect immediately and leave `ai_evaluation` empty.
+        if item.ai_evaluation.is_none()
             && let Some(eval) = &old.ai_evaluation
             && eval.issue_revision == item.revision
         {

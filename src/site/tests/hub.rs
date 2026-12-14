@@ -2075,4 +2075,23 @@ fn hub_evaluate_respects_freshness_on_open_regardless_of_autopilot() {
     assert_eq!(reply["aiEvaluation"]["relevance"], "possiblyFixed");
     assert_eq!(reply["priority"], "P3");
     assert_eq!(reply["aiEvaluating"], serde_json::Value::Null);
+
+    // Forced manual Re-evaluate (`force: true`) returns 400 when no installed agent is available,
+    // instead of silently succeeding with nothing happening.
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/hub/evaluate",
+        &serde_json::json!({
+            "repo": repo_path,
+            "kind": "issue",
+            "number": 401,
+            "force": true,
+        })
+        .to_string(),
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body.contains("No enabled and installed AI agent"),
+        "expected actionable error message, got: {body}"
+    );
 }
