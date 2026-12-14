@@ -371,13 +371,18 @@ fn read_into(pipe: &mut impl Read, held: &Mutex<Held>, keep: Keep) {
 /// killed at its timeout, and the command would run on). A process
 /// that left the group (`setsid`, as daemons do) is out of reach. The leader is not reaped
 /// until after this call, so its pid, and with it the group id, cannot have been reused.
+///
+/// Returns without signalling when `leader` cannot be a child's process group: `0` would
+/// signal this process's own group, `1` every process the user owns, and values past
+/// `i32::MAX` overflow `pid_t`.
+///
 /// `/bin/kill` with a negative id signals the group; it fails when the group is already
 /// gone, which is fine. Run as a command because signalling a group from Rust needs `libc`
 /// and `unsafe`.
 pub(crate) fn kill_group(leader: u32) {
-    // `-0` is this process's own group and `-1` every process the user owns: no child of ours
-    // has either id.
-    if leader <= 1 {
+    // `-0` is this process's own group, `-1` every process the user owns, and anything past
+    // `i32::MAX` overflows `pid_t`: no child of ours has such an id.
+    if leader <= 1 || i32::try_from(leader).is_err() {
         return;
     }
     let killed = Command::new("/bin/kill")
@@ -391,7 +396,73 @@ pub(crate) fn kill_group(leader: u32) {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead as _, BufReader};
+
     use super::*;
+
+    #[test]
+    fn kill_group_ignores_invalid_group_leaders_without_signalling() {
+        // Spawn a child in our own process group so we also assert the group stays alive.
+        let mut sibling = Command::new("/bin/sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+
+        // `0` would signal this process's own group (killing the test runner), `1` every
+        // process the user owns, and values past `i32::MAX` overflow `pid_t`.
+        kill_group(0);
+        kill_group(1);
+        kill_group(u32::try_from(i32::MAX).unwrap() + 1);
+        kill_group(u32::MAX);
+
+        assert!(
+            sibling.try_wait().unwrap().is_none(),
+            "our process group must not be signalled"
+        );
+        drop(sibling.kill());
+        drop(sibling.wait());
+    }
+
+    #[test]
+    fn kill_group_ends_a_child_and_its_descendants_in_its_group() {
+        let mut child = Command::new("/bin/sh")
+            .process_group(0)
+            .args(["-c", "sleep 30 & echo $!; wait"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut pid_line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut pid_line)
+            .unwrap();
+        let grandchild_pid: u32 = pid_line
+            .trim()
+            .parse()
+            .expect("shell must print numeric grandchild pid");
+
+        kill_group(child.id());
+        let status = child.wait().unwrap();
+        assert!(!status.success(), "killed group leader must not succeed");
+
+        let alive = || {
+            Command::new("/bin/kill")
+                .args(["-0", &grandchild_pid.to_string()])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while alive() {
+            assert!(Instant::now() < deadline, "grandchild still runs");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 
     #[test]
     fn a_tail_read_keeps_the_last_bytes_and_says_whether_there_were_more() {

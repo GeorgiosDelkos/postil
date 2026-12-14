@@ -295,7 +295,7 @@ cargo mutants --in-diff /tmp/pr.diff
 
 `.cargo/mutants.toml` leaves out the mutants no such run can catch, each with its reason: the
 window's own code, which only `tests/window.rs` reaches, and one equivalent mutant. It also
-leaves out the guard in `kill_group` (`src/agents.rs`), whose mutants are never run: one
+leaves out the guard in `kill_group` (`src/child.rs`), whose mutants are never run: one
 would signal the test's own process group, or every process the user owns.
 
 CI runs formatting (on Linux), clippy and the tests (on macOS) for every pull request that is
