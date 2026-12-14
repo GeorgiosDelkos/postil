@@ -1277,20 +1277,22 @@ impl HubManager {
         self.sync_paths(vec![path.to_owned()], use_memory, true);
     }
 
-    /// Stores a completed background AI evaluation on an open issue, updates its priority/lane,
-    /// persists the repo cache, and notifies the UI. Returns `true` when the item was still open.
+    /// Stores a completed background AI evaluation on an open issue when its revision still
+    /// matches `eval.issue_revision`, updates its priority/lane, persists the repo cache, and
+    /// notifies the UI. Returns `Applied` when stored or `SupersededOrMissing` when the issue was
+    /// closed or updated on GitHub while the evaluation was in flight.
     pub(crate) fn set_ai_evaluation(
         &self,
         repo_path: &str,
         number: u64,
         eval: IssueEvaluation,
-    ) -> bool {
+    ) -> eval::AiEvalApply {
         let canonical = canonical_or_raw(repo_path);
         let writing = lock(&self.cache_writes);
         let (key_used, to_save) = {
             let mut inner = lock(&self.inner);
             let Some(key) = inner.state_key(&canonical, repo_path).map(str::to_owned) else {
-                return false;
+                return eval::AiEvalApply::SupersededOrMissing;
             };
             let mut applied = false;
             let snapshot = inner.by_path.get_mut(&key).and_then(|state| {
@@ -1298,6 +1300,7 @@ impl HubManager {
                     .items
                     .iter_mut()
                     .find(|i| i.kind == WorkKind::Issue && i.number == number)
+                    && slot.revision == eval.issue_revision
                 {
                     slot.apply_ai_evaluation(eval);
                     applied = true;
@@ -1307,16 +1310,17 @@ impl HubManager {
             (applied.then_some(key), snapshot)
         };
         let Some(key_used) = key_used else {
-            return false;
+            return eval::AiEvalApply::SupersededOrMissing;
         };
+        // Reuse the cached repository handle rather than spawning `git` under `cache_writes`.
         if let Some((ts, items_snapshot, etag)) = to_save
-            && let Ok(repo) = self.open_repo(&key_used)
+            && let Some(repo) = self.cached_repo(&key_used)
         {
             save_repo_cache(&repo, ts, &items_snapshot, etag);
         }
         drop(writing);
         (self.notify)();
-        true
+        eval::AiEvalApply::Applied
     }
 
     /// Returns all currently cached open issues across selected monitored repositories.

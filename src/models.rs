@@ -303,7 +303,7 @@ fn probe_models(command: &str, search_path: &OsStr, started: &dyn Fn(Stopper)) -
         search_path,
         mcp_servers: &[],
         timeout: PROBE_TIMEOUT,
-        untrusted_checkout: false,
+        sandbox: crate::sandbox::SandboxMode::None,
     };
     // The session's events (an agent may announce its commands) are not needed.
     let starting = match Agent::spawn(&launch, drop) {

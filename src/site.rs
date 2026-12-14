@@ -478,20 +478,35 @@ impl Site {
         }
     }
 
-    /// Resolves the read-only agent for background Hub issue evaluation (`Fast` tier -> Analyzer
-    /// -> Default), returning `None` when none is configured or its executable is not installed.
+    /// Resolves the first installed read-only agent for background Hub issue evaluation (`Fast`
+    /// tier slots in order -> Analyzer -> Default), returning `None` when none is available.
     pub(super) fn issue_eval_agent(
         &self,
         settings: &Settings,
     ) -> Option<crate::agents::AgentChoice> {
-        let choice = settings.issue_evaluator().ok()?;
-        let program = choice.command.split_whitespace().next()?;
-        if let Some(path) = self.agents.path()
-            && agents::find_program(program, &path).is_none()
-        {
-            return None;
-        }
-        Some(choice)
+        let candidates = settings.issue_evaluator_candidates();
+        let path = self.agents.path();
+        candidates.into_iter().find(|choice| {
+            let Some(program) = choice.command.split_whitespace().next() else {
+                return false;
+            };
+            path.as_ref()
+                .is_none_or(|p| agents::find_program(program, p).is_some())
+        })
+    }
+
+    /// True when `agent_name`'s provider is currently over the configured quota pause threshold.
+    fn issue_eval_over_quota(&self, settings: &Settings, agent_name: &str) -> bool {
+        let threshold = f64::from(
+            settings
+                .autopilot()
+                .quota_pause_threshold_percent
+                .clamp(10, 100),
+        );
+        matches!(
+            self.quotas.check_gate(&[agent_name], threshold),
+            crate::usage::quota::QuotaGate::OverLimit { .. }
+        )
     }
 
     /// Reads the current `HEAD` commit OID for `repo_path` via the fast cached repo handle.
@@ -510,7 +525,7 @@ impl Site {
 
     /// Runs one tick of the background issue evaluator (independent of Autopilot on/off): picks
     /// the next stale open issue across selected repos when idle and below quota. Returns `true`
-    /// while evaluations remain active so the scheduler re-checks after cooldown.
+    /// while evaluations remain active or stale issues wait on cooldown so the scheduler re-checks.
     pub(super) fn tick_issue_evaluations(&self) -> bool {
         if self.is_closing() {
             return false;
@@ -522,16 +537,7 @@ impl Site {
         let Some(agent) = self.issue_eval_agent(&settings) else {
             return false;
         };
-        let threshold = f64::from(
-            settings
-                .autopilot()
-                .quota_pause_threshold_percent
-                .clamp(10, 100),
-        );
-        if matches!(
-            self.quotas.check_gate(&[agent.name.as_str()], threshold),
-            crate::usage::quota::QuotaGate::OverLimit { .. }
-        ) {
+        if self.issue_eval_over_quota(&settings, &agent.name) {
             return false;
         }
         let items = self.hub.open_issues_for_eval();
@@ -569,7 +575,7 @@ impl Site {
             return false;
         };
         if !force {
-            if !settings.lanes().auto_triage {
+            if !settings.lanes().auto_triage || self.issue_eval_over_quota(&settings, &agent.name) {
                 return false;
             }
             let head = self.repo_head_for(&item.repo_path);

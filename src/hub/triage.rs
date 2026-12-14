@@ -231,6 +231,21 @@ pub(super) fn re_score_item(
     item.lane_reason = lane_reason;
     item.memories = memories;
     item.affected_components = affected_components;
+    preserve_matching_ai_evaluation(item)
+}
+
+/// Keeps an existing AI evaluation's priority/lane intact across cache reloads and memory-only
+/// refreshes when it still matches `item.revision`, or drops it if the issue moved on.
+fn preserve_matching_ai_evaluation(mut item: HubItem) -> HubItem {
+    if item.kind == WorkKind::Issue
+        && let Some(eval) = item.ai_evaluation.clone()
+    {
+        if eval.issue_revision == item.revision {
+            item.apply_ai_evaluation(eval);
+        } else {
+            item.ai_evaluation = None;
+        }
+    }
     item
 }
 

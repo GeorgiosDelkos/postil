@@ -1769,3 +1769,112 @@ fn the_scheduler_syncs_a_selected_repository_when_woken_and_ends_when_stopped() 
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+#[test]
+fn ai_evaluation_respects_revision_across_sync_set_and_cache_reload() {
+    let fake = Fake::new("hub-ai-eval-revision");
+    let repo = Repo::open(Path::new(&fake.repo)).unwrap();
+    let issue_rev1 = evaluate_issue(
+        &fake.repo,
+        "repo",
+        github::GhIssue {
+            number: 12,
+            title: "Crash in parser".to_owned(),
+            body: "Segfaults on bad input.".to_owned(),
+            url: "https://github.com/o/r/issues/12".to_owned(),
+            labels: vec!["bug".to_owned()],
+            assignees: Vec::new(),
+            author: "alice".to_owned(),
+            created_at: "2026-12-01T00:00:00Z".to_owned(),
+            updated_at: "2026-12-01T00:00:00Z".to_owned(),
+        },
+        Vec::new(),
+        &[],
+    );
+    fake.hub.seed_snapshot(&fake.repo, vec![issue_rev1.clone()]);
+    fake.hub.open_repo(&fake.repo).unwrap();
+
+    let eval_rev1 = IssueEvaluation {
+        evaluated_at: 1_000,
+        repo_head: repo.head().ok().flatten(),
+        issue_revision: issue_rev1.revision.clone(),
+        agent: "Claude · haiku".to_owned(),
+        relevance: IssueRelevance::PossiblyFixed,
+        summary: "Already addressed in recent commit.".to_owned(),
+        considerations: vec!["Check tests".to_owned()],
+        priority: Priority::P3,
+        priority_score: 12,
+        priority_reason: "Likely already fixed".to_owned(),
+        recommended_lane: Lane::Easy,
+        lane_reason: "Only verification needed".to_owned(),
+    };
+
+    // Stale revision is rejected by set_ai_evaluation.
+    let mut wrong_rev = eval_rev1.clone();
+    wrong_rev.issue_revision = "2026-12-09T00:00:00Z".to_owned();
+    assert_eq!(
+        fake.hub.set_ai_evaluation(&fake.repo, 12, wrong_rev),
+        eval::AiEvalApply::SupersededOrMissing
+    );
+    assert!(
+        fake.hub
+            .find_item(&fake.repo, WorkKind::Issue, 12)
+            .unwrap()
+            .ai_evaluation
+            .is_none()
+    );
+
+    // Matching revision applies and persists to hub-cache.json.
+    assert_eq!(
+        fake.hub
+            .set_ai_evaluation(&fake.repo, 12, eval_rev1.clone()),
+        eval::AiEvalApply::Applied
+    );
+    let stored = fake.hub.find_item(&fake.repo, WorkKind::Issue, 12).unwrap();
+    assert_eq!(stored.priority, Priority::P3);
+    assert_eq!(stored.priority_score, 12);
+    assert_eq!(stored.recommended_lane, Lane::Easy);
+
+    // Manual memory refresh (`evaluate_item`) keeps matching AI priority/lane consistent.
+    let refreshed = fake
+        .hub
+        .evaluate_item(&fake.repo, WorkKind::Issue, 12, false)
+        .unwrap();
+    assert_eq!(refreshed.priority, Priority::P3);
+    assert_eq!(refreshed.priority_score, 12);
+    assert_eq!(refreshed.recommended_lane, Lane::Easy);
+    assert!(refreshed.ai_evaluation.is_some());
+
+    // Reloading `hub-cache.json` after a restart preserves AI priority/lane.
+    let reloaded = cache::load_repo_cache(&repo).expect("cache written");
+    assert_eq!(reloaded.items.len(), 1);
+    assert_eq!(reloaded.items[0].priority, Priority::P3);
+    assert_eq!(reloaded.items[0].priority_score, 12);
+    assert_eq!(reloaded.items[0].recommended_lane, Lane::Easy);
+    assert!(reloaded.items[0].ai_evaluation.is_some());
+
+    // When a sync brings a newer GitHub revision (`rev-2`), `carry_sync_state` does NOT overwrite
+    // the new revision's heuristic priority/lane with the old revision's AI evaluation.
+    let issue_rev2 = evaluate_issue(
+        &fake.repo,
+        "repo",
+        github::GhIssue {
+            number: 12,
+            title: "P0 production outage crash".to_owned(),
+            body: "Urgent regression in prod.".to_owned(),
+            url: "https://github.com/o/r/issues/12".to_owned(),
+            labels: vec!["p0".to_owned(), "bug".to_owned()],
+            assignees: Vec::new(),
+            author: "alice".to_owned(),
+            created_at: "2026-12-01T00:00:00Z".to_owned(),
+            updated_at: "2026-12-12T00:00:00Z".to_owned(),
+        },
+        Vec::new(),
+        &[],
+    );
+    let mut synced = vec![issue_rev2.clone()];
+    cache::carry_sync_state(&[stored], &mut synced, false);
+    assert!(synced[0].ai_evaluation.is_none());
+    assert_eq!(synced[0].priority, issue_rev2.priority);
+    assert_eq!(synced[0].priority_score, issue_rev2.priority_score);
+}

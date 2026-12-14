@@ -344,19 +344,31 @@ impl Settings {
         }
     }
 
-    /// The read-only agent used for background Hub issue evaluation: first enabled slot in the
-    /// Fast tier, falling back to [`Self::analyzer`] (which falls back to the default agent).
-    ///
-    /// # Errors
-    ///
-    /// [`Error::BadRequest`] when no enabled agent is configured.
-    pub(crate) fn issue_evaluator(&self) -> Result<AgentChoice> {
+    /// Ordered candidate agents for background read-only Hub issue evaluation: every enabled
+    /// `Fast` capability-tier slot first, then the Analyzer, then the default agent, deduplicated
+    /// by `(name, model)`.
+    pub(crate) fn issue_evaluator_candidates(&self) -> Vec<AgentChoice> {
+        let mut out = Vec::new();
+        let mut push_unique = |choice: AgentChoice| {
+            if !out
+                .iter()
+                .any(|c: &AgentChoice| c.name == choice.name && c.model == choice.model)
+            {
+                out.push(choice);
+            }
+        };
         for slot in &self.0.model_tiers.fast {
             if let Ok(choice) = self.slot_choice(slot) {
-                return Ok(choice);
+                push_unique(choice);
             }
         }
-        self.analyzer()
+        if let Ok(choice) = self.analyzer() {
+            push_unique(choice);
+        }
+        if let Ok(choice) = self.default_agent() {
+            push_unique(choice);
+        }
+        out
     }
 
     /// The reviewers, in order, each with its command and model.
@@ -928,13 +940,19 @@ mod tests {
             }
         }))
         .unwrap();
-        let fast = Settings::try_from(with_fast)
-            .unwrap()
-            .issue_evaluator()
-            .unwrap();
+        let settings = Settings::try_from(with_fast).unwrap();
+        let candidates: Vec<_> = settings
+            .issue_evaluator_candidates()
+            .into_iter()
+            .map(|c| (c.name, c.model))
+            .collect();
         assert_eq!(
-            (fast.name.as_str(), fast.model.as_deref()),
-            ("Codex", Some("mini"))
+            candidates,
+            vec![
+                ("Codex".to_owned(), Some("mini".to_owned())),
+                ("Claude".to_owned(), Some("sonnet".to_owned())),
+                ("Claude".to_owned(), Some("opus".to_owned())),
+            ]
         );
 
         let with_analyzer: RawSettings = serde_json::from_value(serde_json::json!({
@@ -946,10 +964,9 @@ mod tests {
         .unwrap();
         let analyzer = Settings::try_from(with_analyzer)
             .unwrap()
-            .issue_evaluator()
-            .unwrap();
+            .issue_evaluator_candidates();
         assert_eq!(
-            (analyzer.name.as_str(), analyzer.model.as_deref()),
+            (analyzer[0].name.as_str(), analyzer[0].model.as_deref()),
             ("Claude", Some("sonnet"))
         );
 
@@ -962,10 +979,9 @@ mod tests {
         .unwrap();
         let fallback = Settings::try_from(default_only)
             .unwrap()
-            .issue_evaluator()
-            .unwrap();
+            .issue_evaluator_candidates();
         assert_eq!(
-            (fallback.name.as_str(), fallback.model.as_deref()),
+            (fallback[0].name.as_str(), fallback[0].model.as_deref()),
             ("Claude", Some("opus"))
         );
     }

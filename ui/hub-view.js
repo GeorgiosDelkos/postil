@@ -131,6 +131,8 @@ export function hubView({
     stagePreviewKey: null,
     stagePreviewError: null,
     evaluating: false,
+    // Item keys with an automatic `force: false` staleness check currently in flight.
+    autoEvaluating: new Set(),
     launching: false,
     pollTimer: null,
     // Background loads failed in a row: the poll waits longer after each.
@@ -537,6 +539,9 @@ export function hubView({
   async function autoEvaluateIfStale(item) {
     if (!item || item.kind !== "issue" || item.aiEvaluating) return;
     const key = itemKey(item);
+    if (ui.autoEvaluating.has(key)) return;
+    ui.autoEvaluating.add(key);
+    const seq = ui.loadSeq;
     try {
       const updated = await fetchJson("api/hub/evaluate", {
         method: "POST",
@@ -549,12 +554,23 @@ export function hubView({
       });
       if (ui.data?.items) {
         const idx = ui.data.items.findIndex((each) => itemKey(each) === key);
-        if (idx >= 0) ui.data.items[idx] = updated;
+        if (idx >= 0) {
+          if (seq === ui.loadSeq) {
+            ui.data.items[idx] = updated;
+          } else if (updated.aiEvaluating) {
+            ui.data.items[idx] = { ...ui.data.items[idx], aiEvaluating: true };
+          }
+          // Invalidate cached raw Hub JSON so a subsequent background poll sees state changes
+          // (including when an evaluation fails without mutating the cached issue fields).
+          ui.lastHubText = null;
+        }
       }
       syncPoll();
-      if (ui.selectedKey === key) render();
+      render();
     } catch {
       // Background auto-evaluation is best-effort; never interrupt opening an issue.
+    } finally {
+      ui.autoEvaluating.delete(key);
     }
   }
 
@@ -613,11 +629,15 @@ export function hubView({
           repo: item.repoPath,
           kind: item.kind,
           number: item.number,
+          force: true,
         }),
       });
       if (ui.data?.items) {
         const idx = ui.data.items.findIndex((each) => itemKey(each) === itemKey(updated));
-        if (idx >= 0) ui.data.items[idx] = updated;
+        if (idx >= 0) {
+          ui.data.items[idx] = updated;
+          ui.lastHubText = null;
+        }
       }
       // A load asked before this answer may hold the item as it was scored before: it draws
       // nothing now, and the poll it would have scheduled is scheduled here.
@@ -1018,6 +1038,15 @@ export function hubView({
       if (ui.selectedKey !== key) {
         choose(selected, settingsView);
         void autoEvaluateIfStale(selected);
+      } else if (
+        ui.chosenLane === ui.baseLane &&
+        ui.customStages === null &&
+        selected.recommendedLane !== ui.baseLane
+      ) {
+        // Follow updated backend recommendation (e.g. after background AI evaluation finishes)
+        // as long as the engineer has not manually overridden the lane.
+        ui.chosenLane = selected.recommendedLane;
+        ui.baseLane = selected.recommendedLane;
       }
       const lane = ui.chosenLane ?? selected.recommendedLane;
       if (!isPipelineActive(selected.pipeline)) {
@@ -1752,13 +1781,13 @@ export function hubView({
         needsRescoping: ["Needs rescoping", "tone-note"],
       }[aiEval.relevance] ?? [aiEval.relevance, "tone-muted"];
       const aiRow = el("div", "hub-ai-eval-head");
+      const metaParts = [
+        aiEval.agent ? `Evaluated by ${aiEval.agent}` : null,
+        formatAge(aiEval.evaluatedAt) || null,
+      ].filter(Boolean);
       aiRow.append(
         el("span", `hub-ai-rel ${relMeta[1]}`, relMeta[0]),
-        el(
-          "span",
-          "hub-ai-eval-meta",
-          `Evaluated by ${aiEval.agent} · ${formatAge(aiEval.evaluatedAt)}`,
-        ),
+        el("span", "hub-ai-eval-meta", metaParts.join(" · ")),
       );
       evalCard.append(aiRow);
       if (aiEval.summary) {
