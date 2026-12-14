@@ -363,7 +363,7 @@ export function setAutoTriage(settings, enabled) {
 
 const DEFAULT_AUTOPILOT = {
   enabled: false,
-  syncIntervalSecs: 120,
+  syncIntervalSecs: 600,
   notifications: "highSignal",
   maxConcurrentPipelines: 2,
   quotaPauseThresholdPercent: 80,

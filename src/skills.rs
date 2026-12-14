@@ -255,9 +255,9 @@ pub(crate) fn directive(
         }
         (SkillTask::PrReview, _) => format!(
             "Load and apply the review methodology from your {list} {noun}. \
-             Do NOT edit any files (`--fix`) and do NOT post comments or reviews directly to \
-             GitHub (`--comment`, `--submit`, `--approve`, or pending reviews): return your \
-             findings strictly in the format required below."
+             Do NOT edit any files (`--fix`), do NOT merge any pull request, and do NOT post \
+             comments or reviews directly to GitHub (`--comment`, `--submit`, `--approve`, or \
+             pending reviews): return your findings strictly in the format required below."
         ),
         (SkillTask::Review, SkillAccess::ReadOnly) => format!(
             "Load and apply the review methodology from your {list} {noun}. \

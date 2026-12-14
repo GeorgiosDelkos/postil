@@ -57,6 +57,7 @@ fn sample(id: &str, kind: WorkKind, status: PipelineStatus, stages: &[StageKind]
         memories: Vec::new(),
         implement_run_id: None,
         history_run_ids: Vec::new(),
+        decision: None,
         pr_review_submitted: None,
         writable_pr: false,
         owner_pid: Some(std::process::id()),
@@ -1816,6 +1817,7 @@ fn a_save_moves_a_pr_diff_to_its_own_file_and_it_is_read_from_there() {
         memories: Vec::new(),
         implement_run_id: None,
         history_run_ids: Vec::new(),
+        decision: None,
         pr_review_submitted: None,
         writable_pr: false,
         owner_pid: None,
@@ -2042,4 +2044,34 @@ fn clear_done_work_sweeps_safe_done_items_and_orphans_while_preserving_active_an
         );
         assert!(crate::thread::find(&runner.repo, gone).unwrap().is_none());
     }
+}
+
+#[test]
+fn implement_stage_decision_escalation_stops_pipeline_without_holding_active_slot() {
+    let stages = [
+        StageKind::Implement,
+        StageKind::ReviewPropose,
+        StageKind::ReviewJudge,
+    ];
+    let mut pipeline = sample("R1", WorkKind::Issue, PipelineStatus::Running, &stages);
+    let reply = "Needs your call.\n```json\n{\"needsDecision\":true,\"reason\":\"Ambiguous API contract\",\"questions\":[\"Return 400 or 422?\"],\"options\":[\"400\",\"422\"]}\n```";
+    let outcome = apply_stage_output(&mut pipeline, 0, "R1", reply);
+    assert_eq!(outcome, StageOutcome::NeedsDecision);
+    let decision = pipeline.decision.as_ref().expect("decision recorded");
+    assert_eq!(decision.reason, "Ambiguous API contract");
+    assert_eq!(decision.questions, vec!["Return 400 or 422?"]);
+    assert_eq!(decision.options, vec!["400", "422"]);
+    assert!(!PipelineStatus::NeedsDecision.is_active());
+    assert_eq!(PipelineStatus::NeedsDecision.label(), "needs your decision");
+
+    // Normal implement reply continues to the next stage as usual.
+    let mut normal = sample("R2", WorkKind::Issue, PipelineStatus::Running, &stages);
+    let normal_outcome = apply_stage_output(
+        &mut normal,
+        0,
+        "R2",
+        "Fixed and added tests.\n```json\n{\"steps\":[],\"checks\":[]}\n```",
+    );
+    assert_eq!(normal_outcome, StageOutcome::Continue);
+    assert!(normal.decision.is_none());
 }

@@ -455,6 +455,7 @@ mod tests {
             memories: Vec::new(),
             implement_run_id: None,
             history_run_ids: Vec::new(),
+            decision: None,
             pr_review_submitted: None,
             writable_pr: false,
             owner_pid: Some(std::process::id()),

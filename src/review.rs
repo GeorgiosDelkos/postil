@@ -308,7 +308,10 @@ pub(crate) fn judge_prompt(work: &Work, findings: &[Finding]) -> String {
         "You are the last reviewer of work another coding agent did in this repository. \
          Earlier reviewers, who could not change files, proposed the findings below. Judge \
          each against the code as it is now: accept it when it is right and worth fixing, and \
-         make the change; reject it when it is wrong or not worth it. Change nothing else.\n\n",
+         make the change (adding or updating tests covering the fix and verifying they pass; \
+         never weaken or delete existing assertions just to make tests pass); reject it when it \
+         is wrong or not worth it. Change nothing else, and never merge any pull request or \
+         branch.\n\n",
     );
     context(&mut text, work);
     text.push_str("The findings:\n\n");

@@ -112,3 +112,83 @@ fn a_read_only_run_reads_taste_and_never_writes_it() {
         Some(&serde_json::json!({ "action": "append" })),
     ));
 }
+
+#[test]
+fn is_merge_tool_call_blocks_pr_and_git_merges_and_allows_safe_commands() {
+    let exec = |cmd: &str| {
+        is_merge_tool_call(
+            Some(ToolKind::Execute),
+            Some("Bash"),
+            Some(&serde_json::json!({ "command": cmd })),
+        )
+    };
+    for blocked in [
+        "gh pr merge 42",
+        "gh pr merge --squash --auto 42",
+        "gh -R owner/repo pr merge 42",
+        "/opt/homebrew/bin/gh pr merge 7",
+        "echo done && gh pr merge 7",
+        "gh api -X PUT repos/owner/repo/pulls/7/merge",
+        "gh api repos/owner/repo/merges -f base=main -f head=feat",
+        "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
+        "git merge main",
+        "git -C /tmp/worktree merge origin/main",
+        "git --no-pager merge feat/x",
+        "env FOO=1 /usr/bin/git merge main",
+        "bash -c 'git merge origin/main'",
+        "echo $(gh pr merge 12)",
+        "curl -X PUT https://api.github.com/repos/owner/repo/pulls/12/merge",
+    ] {
+        assert!(exec(blocked), "must block merge command: {blocked}");
+    }
+
+    // Also caught when an adapter puts the command in the execute title or argv array.
+    assert!(is_merge_tool_call(
+        Some(ToolKind::Execute),
+        Some("Run gh pr merge 12"),
+        None,
+    ));
+    assert!(is_merge_tool_call(
+        Some(ToolKind::Execute),
+        None,
+        Some(&serde_json::json!({ "argv": ["git", "-C", ".", "merge", "main"] })),
+    ));
+    for mcp in [
+        "mcp__github__merge_pull_request",
+        "github:merge_pr",
+        "merge-pull-request",
+        "mcp__gh__enable_pull_request_auto_merge",
+    ] {
+        assert!(
+            is_merge_tool_call(Some(ToolKind::Other), Some(mcp), None),
+            "must block merge MCP tool: {mcp}"
+        );
+    }
+
+    for allowed in [
+        "git merge-base main HEAD",
+        "git merge-tree main HEAD",
+        "git status",
+        "git diff origin/main...HEAD",
+        "git commit -m 'fix git merge conflict handling'",
+        "gh pr view 42",
+        "gh pr diff 42",
+        "gh pr checks 42",
+        "cargo test merge_pull_request",
+        "echo 'gh pr merge 42'",
+    ] {
+        assert!(!exec(allowed), "must allow non-merge command: {allowed}");
+    }
+
+    // Editing or reading files with "merge" in the name or content is never blocked.
+    assert!(!is_merge_tool_call(
+        Some(ToolKind::Edit),
+        Some("src/merge.rs"),
+        Some(&serde_json::json!({ "command": "git merge main" })),
+    ));
+    assert!(!is_merge_tool_call(
+        Some(ToolKind::Read),
+        Some("merge_pull_request"),
+        None,
+    ));
+}

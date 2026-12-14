@@ -26,6 +26,7 @@ export function isPipelineActive(pipeline) {
 const PIPELINE_STATUS_LABELS = {
   running: "Working",
   awaitingGate: "Plan Gate",
+  needsDecision: "Needs Decision",
   completed: "Completed",
   failed: "Failed",
   stopped: "Stopped",
@@ -73,6 +74,15 @@ export function collectAttentionItems({ liveRuns = [], pipelines = [] }) {
         key: `gate:${pipeline.id}`,
         pipelineId: pipeline.id,
         pipeline,
+        title: `${pipeline.kind === "pullRequest" ? "PR" : "Issue"} #${pipeline.number}: ${pipeline.title}`,
+      });
+    } else if (pipeline.status === "needsDecision") {
+      items.push({
+        kind: "decision",
+        key: `decision:${pipeline.id}`,
+        pipelineId: pipeline.id,
+        pipeline,
+        decision: pipeline.decision ?? null,
         title: `${pipeline.kind === "pullRequest" ? "PR" : "Issue"} #${pipeline.number}: ${pipeline.title}`,
       });
     }
@@ -188,8 +198,16 @@ export function filterRunsAndPipelines({
 
   const matchesPipeline = (pipeline) => {
     if (filter === "live" && pipeline.status !== "running") return false;
-    if (filter === "attention" && pipeline.status !== "awaitingGate") return false;
-    if (filter === "completed" && isPipelineActive(pipeline)) return false;
+    if (
+      filter === "attention" &&
+      pipeline.status !== "awaitingGate" &&
+      pipeline.status !== "needsDecision"
+    ) {
+      return false;
+    }
+    if (filter === "completed" && (isPipelineActive(pipeline) || pipeline.status === "needsDecision")) {
+      return false;
+    }
     if (!needle) return true;
     const haystack = [
       pipeline.id,

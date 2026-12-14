@@ -858,6 +858,7 @@ export function runsView({
       pipeline.stages,
       pipeline.plan,
       pipeline.planJudge,
+      pipeline.decision ?? null,
       pipeline.findings,
       pipeline.prReviewSubmitted,
       ui.gateBusy,
@@ -930,7 +931,7 @@ export function runsView({
       record &&
       record.mode !== "read" &&
       (record.state === "open" || record.state === "evicted") &&
-      pipeline.status === "completed";
+      (pipeline.status === "completed" || pipeline.status === "needsDecision");
     if (canFollowUp) {
       detailFooter.hidden = false;
       renderFollowUpFooter(root, latest, busyReason);
@@ -957,6 +958,31 @@ export function runsView({
 
     if (pipeline.status === "awaitingGate") {
       sections.push(renderInlinePlanGate(pipeline));
+    }
+
+    if (pipeline.status === "needsDecision" && pipeline.decision) {
+      const decSec = el("section", "runs-detail-section");
+      decSec.append(el("div", "hub-subhead", "Decision Needed"));
+      const card = el("div", "work-prose-card hub-prose");
+      if (pipeline.decision.reason) {
+        const reasonEl = el("div", "hub-prose");
+        fillMarkdown(reasonEl, pipeline.decision.reason);
+        card.append(reasonEl);
+      }
+      if (pipeline.decision.questions?.length) {
+        card.append(el("div", "plan-verdict", "Questions for you"));
+        const qList = el("ul", "plan-steps");
+        for (const q of pipeline.decision.questions) qList.append(el("li", "", q));
+        card.append(qList);
+      }
+      if (pipeline.decision.options?.length) {
+        card.append(el("div", "plan-verdict", "Options"));
+        const oList = el("ul", "plan-steps");
+        for (const opt of pipeline.decision.options) oList.append(el("li", "", opt));
+        card.append(oList);
+      }
+      decSec.append(card);
+      sections.push(decSec);
     }
 
     if (pipeline.findings?.length) {
@@ -1183,7 +1209,7 @@ export function runsView({
       record &&
       record.mode !== "read" &&
       (record.state === "open" || record.state === "evicted") &&
-      pipeline.status === "completed";
+      (pipeline.status === "completed" || pipeline.status === "needsDecision");
     if (canFollowUp) {
       detailFooter.hidden = false;
       renderFollowUpFooter(root, latest, busyReason);

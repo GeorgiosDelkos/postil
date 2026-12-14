@@ -582,7 +582,9 @@ fn save_pipelines_dropping_with_stamp(
             && !p.writable_pr
             && p.status == PipelineStatus::Completed
             && p.pr_review_submitted.is_none();
-        if unposted_review && unposted.insert(p.number) {
+        if (unposted_review || p.status == PipelineStatus::NeedsDecision)
+            && unposted.insert(p.number)
+        {
             return true;
         }
         finished += 1;

@@ -56,6 +56,7 @@ fn settings_start_as_the_defaults_and_saved_ones_survive_a_restart() {
     assert_eq!(view["settings"]["theme"], "system");
     assert_eq!(view["settings"]["codeFontSize"], 13);
     assert_eq!(view["settings"]["tabWidth"], 4);
+    assert_eq!(view["settings"]["autopilot"]["syncIntervalSecs"], 600);
     assert_eq!(view["problem"], serde_json::Value::Null);
     assert_eq!(view["firstRun"], true);
     assert_eq!(view["file"], file.to_str().unwrap());

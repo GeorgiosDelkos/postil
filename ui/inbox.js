@@ -34,6 +34,8 @@ export function groupInbox({ pipelines = [], threads = [], everything = false })
     };
     if (pipeline.status === "awaitingGate") {
       needsYou.push({ ...item, tone: "attention", sub: `${item.sub} · Plan Gate` });
+    } else if (pipeline.status === "needsDecision") {
+      needsYou.push({ ...item, tone: "attention", sub: `${item.sub} · Needs Decision` });
     } else if (isPipelineActive(pipeline)) {
       working.push({ ...item, tone: "live", sub: `${item.sub} · Working` });
     } else {

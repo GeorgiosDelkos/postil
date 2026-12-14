@@ -72,6 +72,10 @@ pub(crate) enum AutopilotOutcome {
     SkippedNotMyPr,
     SkippedNotMyIssue,
     SkippedForkPr,
+    /// Skipped because the item carries a label signaling a human decision is needed.
+    SkippedNeedsDecision,
+    /// Skipped because the PR has merge conflicts that require human resolution.
+    SkippedConflictingPr,
     /// A deferred plan let go of before it launched: its item is gone or no longer calls for
     /// it, or its repository is no longer monitored.
     DroppedPending,
@@ -159,6 +163,8 @@ pub(crate) fn pending_still_applies(
         AutopilotRule::FixFailingCi => {
             settings.auto_fix_my_failing_ci
                 && same_commit
+                && decision_label_match(now).is_none()
+                && !is_conflicting_pr(now)
                 && now.settled_checks.as_ref().is_some_and(|settled| {
                     settled.state == "failing" && settled.head_oid == now.head_oid
                 })
@@ -166,7 +172,9 @@ pub(crate) fn pending_still_applies(
         AutopilotRule::ReviewPr => {
             settings.auto_review_prs && same_commit && !now.is_draft && !now.is_fork
         }
-        AutopilotRule::ImplementEasyIssue => matches_implement_label(now, settings).is_some(),
+        AutopilotRule::ImplementEasyIssue => {
+            decision_label_match(now).is_none() && matches_implement_label(now, settings).is_some()
+        }
         AutopilotRule::PlanIssue => {
             settings.auto_plan_high_priority_issues
                 && matches!(now.priority, Priority::P0 | Priority::P1)
@@ -462,6 +470,12 @@ impl AutopilotManager {
         };
         let from_state = state.launch_counts.get(&count_key).copied().unwrap_or(0);
         from_entries.max(from_state)
+    }
+
+    /// True when `rule` is a once-per-item rule (`PlanIssue`) that has already launched for
+    /// `item` at any revision, so later comments/updates on the same P0/P1 issue never re-plan it.
+    pub(crate) fn already_planned(&self, item: &HubItem, rule: AutopilotRule) -> bool {
+        rule == AutopilotRule::PlanIssue && self.launches_for(item, rule) >= 1
     }
 
     /// Why `rule` may not launch for `item` again, however new its revision: a pull request's
@@ -904,49 +918,74 @@ pub(crate) fn evaluate_event(
         HubEventKind::PrCiFailed
             if settings.auto_fix_my_failing_ci && item.kind == WorkKind::PullRequest =>
         {
-            if let Some(label) = ignored {
-                return Some(RuleMatch::Skip {
-                    rule: AutopilotRule::FixFailingCi,
-                    outcome: AutopilotOutcome::SkippedIgnoredLabel,
-                    detail: format!("Suppressed by label `{label}`"),
-                });
-            }
-            let plan = AutopilotPlan {
-                rule: AutopilotRule::FixFailingCi,
-                lane: Lane::Middle,
-                writable_pr: true,
-                human_gate: false,
-                reason: format!("CI failed on your PR #{}", item.number),
-            };
-            Some(match authorship(item, current_user) {
-                Authorship::Mine => RuleMatch::Launch(plan),
-                Authorship::Theirs => {
-                    let AutopilotRecord {
-                        rule,
-                        outcome,
-                        detail,
-                        ..
-                    } = not_my_pr(item);
-                    RuleMatch::Skip {
-                        rule,
-                        outcome,
-                        detail,
-                    }
-                }
-                Authorship::Unknown => RuleMatch::Defer {
-                    plan,
-                    outcome: AutopilotOutcome::DeferredUnknownUser,
-                    detail: "Deferred: the signed-in GitHub user is not known yet".to_owned(),
-                },
-            })
+            Some(evaluate_ci_failed(item, ignored, current_user))
         }
-        HubEventKind::IssueOpened if item.kind == WorkKind::Issue => {
-            evaluate_issue_event(item, settings, ignored, current_user, true)
-        }
-        HubEventKind::IssueUpdated if item.kind == WorkKind::Issue => {
-            evaluate_issue_event(item, settings, ignored, current_user, false)
+        HubEventKind::IssueOpened | HubEventKind::IssueUpdated if item.kind == WorkKind::Issue => {
+            evaluate_issue_event(item, settings, ignored, current_user)
         }
         _ => None,
+    }
+}
+
+fn evaluate_ci_failed(
+    item: &HubItem,
+    ignored: Option<String>,
+    current_user: Option<&str>,
+) -> RuleMatch {
+    if let Some(label) = ignored {
+        return RuleMatch::Skip {
+            rule: AutopilotRule::FixFailingCi,
+            outcome: AutopilotOutcome::SkippedIgnoredLabel,
+            detail: format!("Suppressed by label `{label}`"),
+        };
+    }
+    if let Some(label) = decision_label_match(item) {
+        return RuleMatch::Skip {
+            rule: AutopilotRule::FixFailingCi,
+            outcome: AutopilotOutcome::SkippedNeedsDecision,
+            detail: format!(
+                "PR #{} carries decision label `{label}` — handle manually",
+                item.number
+            ),
+        };
+    }
+    if is_conflicting_pr(item) {
+        return RuleMatch::Skip {
+            rule: AutopilotRule::FixFailingCi,
+            outcome: AutopilotOutcome::SkippedConflictingPr,
+            detail: format!(
+                "PR #{} has merge conflicts — resolve manually",
+                item.number
+            ),
+        };
+    }
+    let plan = AutopilotPlan {
+        rule: AutopilotRule::FixFailingCi,
+        lane: Lane::Middle,
+        writable_pr: true,
+        human_gate: false,
+        reason: format!("CI failed on your PR #{}", item.number),
+    };
+    match authorship(item, current_user) {
+        Authorship::Mine => RuleMatch::Launch(plan),
+        Authorship::Theirs => {
+            let AutopilotRecord {
+                rule,
+                outcome,
+                detail,
+                ..
+            } = not_my_pr(item);
+            RuleMatch::Skip {
+                rule,
+                outcome,
+                detail,
+            }
+        }
+        Authorship::Unknown => RuleMatch::Defer {
+            plan,
+            outcome: AutopilotOutcome::DeferredUnknownUser,
+            detail: "Deferred: the signed-in GitHub user is not known yet".to_owned(),
+        },
     }
 }
 
@@ -969,7 +1008,6 @@ fn evaluate_issue_event(
     settings: &AutopilotSettings,
     ignored: Option<String>,
     current_user: Option<&str>,
-    is_opened: bool,
 ) -> Option<RuleMatch> {
     if let Some(target_label) = matches_implement_label(item, settings) {
         if let Some(label) = ignored {
@@ -977,6 +1015,16 @@ fn evaluate_issue_event(
                 rule: AutopilotRule::ImplementEasyIssue,
                 outcome: AutopilotOutcome::SkippedIgnoredLabel,
                 detail: format!("Suppressed by label `{label}`"),
+            });
+        }
+        if let Some(label) = decision_label_match(item) {
+            return Some(RuleMatch::Skip {
+                rule: AutopilotRule::ImplementEasyIssue,
+                outcome: AutopilotOutcome::SkippedNeedsDecision,
+                detail: format!(
+                    "Issue #{} carries decision label `{label}` — left for your decision",
+                    item.number
+                ),
             });
         }
         let plan = AutopilotPlan {
@@ -1009,8 +1057,7 @@ fn evaluate_issue_event(
         });
     }
 
-    if is_opened
-        && settings.auto_plan_high_priority_issues
+    if settings.auto_plan_high_priority_issues
         && matches!(item.priority, Priority::P0 | Priority::P1)
     {
         if let Some(label) = ignored {
@@ -1026,13 +1073,46 @@ fn evaluate_issue_event(
             writable_pr: false,
             human_gate: true,
             reason: format!(
-                "New {:?} issue #{} — planning up to Human Plan Gate",
+                "{:?} issue #{} — planning up to Human Plan Gate",
                 item.priority, item.number
             ),
         }));
     }
 
     None
+}
+
+/// Labels indicating an issue or PR needs a human decision rather than autonomous code writes.
+const DECISION_LABELS: &[&str] = &[
+    "question",
+    "discussion",
+    "needs-decision",
+    "needs decision",
+    "proposal",
+    "design",
+    "rfc",
+    "needs-info",
+    "needs info",
+    "spike",
+];
+
+fn decision_label_match(item: &HubItem) -> Option<String> {
+    item.labels
+        .iter()
+        .find(|label| {
+            let label = label.trim();
+            !label.is_empty()
+                && DECISION_LABELS
+                    .iter()
+                    .any(|needle| needle.eq_ignore_ascii_case(label))
+        })
+        .cloned()
+}
+
+fn is_conflicting_pr(item: &HubItem) -> bool {
+    item.mergeable
+        .as_deref()
+        .is_some_and(|m| m.eq_ignore_ascii_case("CONFLICTING"))
 }
 
 /// The first of `item`'s labels that `ignore_labels` names, whatever its case and the blanks

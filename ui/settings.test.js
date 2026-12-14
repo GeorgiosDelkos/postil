@@ -6,6 +6,7 @@ import {
   addTierSlot,
   agentRows,
   agentState,
+  autopilotOf,
   codeMetrics,
   formatSlot,
   canSetUp,
@@ -344,6 +345,8 @@ test("capability tier slots validate enabled agents, block disabling, and suppor
   assert.equal(gated.lanes.hardHumanGate, false);
   const triaged = setAutoTriage(gated, false).settings;
   assert.equal(triaged.lanes.autoTriage, false);
+
+  assert.equal(autopilotOf({}).syncIntervalSecs, 600);
 
   const ap = updateAutopilot(settings(), {
     enabled: true,

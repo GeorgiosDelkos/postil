@@ -184,7 +184,7 @@ impl Default for AutopilotSettings {
     fn default() -> Self {
         Self {
             enabled: false,
-            sync_interval_secs: 120,
+            sync_interval_secs: 600,
             notifications: NotificationLevel::HighSignal,
             max_concurrent_pipelines: 2,
             quota_pause_threshold_percent: 80,
@@ -869,7 +869,7 @@ mod tests {
     },
     "autopilot": {
       "enabled": false,
-      "syncIntervalSecs": 120,
+      "syncIntervalSecs": 600,
       "notifications": "highSignal",
       "maxConcurrentPipelines": 2,
       "quotaPauseThresholdPercent": 80,
