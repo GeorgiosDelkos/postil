@@ -47,7 +47,7 @@ const EVAL_START_TIMEOUT: Duration = Duration::from_secs(30);
 const EVAL_TURN_TIMEOUT: Duration = Duration::from_secs(90);
 /// Minimum spacing between automatic background timer evaluations (never delays user-opened ones).
 const BACKGROUND_COOLDOWN_SECS: u64 = 30;
-/// Backoff after a failed evaluation for the same `(repo, number)` before the timer retries it.
+/// Backoff after a failed evaluation for the same `(repo, kind, number)` before retrying.
 const FAILURE_BACKOFF_SECS: u64 = 15 * 60;
 /// Cap on accumulated agent reply bytes read into memory.
 const MAX_REPLY_BYTES: usize = 128 * 1024;
@@ -190,7 +190,67 @@ fields:\n\
 - recommendedLane: \"easy\" | \"middle\" | \"hard\"\n\
 - laneReason: one concise line explaining the lane recommendation\n";
 
-fn append_pr_metadata(text: &mut String, item: &HubItem) {
+fn strip_ansi_escapes(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                // CSI sequence: ESC [ ... <final byte 0x40..=0x7E>
+                Some('[') => {
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                // OSC sequence: ESC ] ... BEL or ST (ESC \)
+                Some(']') => {
+                    chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || (next == '\x1b' && chars.peek() == Some(&'\\')) {
+                            if next == '\x1b' {
+                                chars.next();
+                            }
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Sanitizes an evaluation failure reason for display in the Hub UI: strips ANSI escapes, keeps
+/// only the first non-empty line, collapses whitespace, and bounds length.
+fn sanitize_eval_error(raw: &str) -> String {
+    let cleaned = strip_ansi_escapes(raw);
+    let first_line = cleaned
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("evaluation failed");
+    truncate_bytes(&review::one_line(first_line), MAX_NOTE_BYTES, "…")
+}
+
+fn summarize_agent_exit(stderr: &str) -> String {
+    let cleaned = strip_ansi_escapes(stderr);
+    let first_line = cleaned.lines().map(str::trim).find(|line| !line.is_empty());
+    match first_line {
+        Some(line) => format!("agent exited: {line}"),
+        None => "agent exited unexpectedly".to_owned(),
+    }
+}
+
+fn append_pr_metadata(text: &mut String, item: &HubItem, local_branch: Option<&str>) {
     let head = item.head_ref.as_deref().unwrap_or("head");
     let base = item.base_ref.as_deref().unwrap_or("base");
     writeln!(
@@ -205,11 +265,15 @@ fn append_pr_metadata(text: &mut String, item: &HubItem) {
     )
     .expect("writing to String cannot fail");
     let status_parts: Vec<String> = [
-        item.checks_state.as_deref().map(|c| format!("CI: {c}")),
+        item.checks_state
+            .as_deref()
+            .map(|c| format!("CI: {}", review::one_line(c))),
         item.review_decision
             .as_deref()
-            .map(|r| format!("Review: {r}")),
-        item.mergeable.as_deref().map(|m| format!("Mergeable: {m}")),
+            .map(|r| format!("Review: {}", review::one_line(r))),
+        item.mergeable
+            .as_deref()
+            .map(|m| format!("Mergeable: {}", review::one_line(m))),
     ]
     .into_iter()
     .flatten()
@@ -217,6 +281,39 @@ fn append_pr_metadata(text: &mut String, item: &HubItem) {
     if !status_parts.is_empty() {
         writeln!(text, "Status: {}", status_parts.join(" · "))
             .expect("writing to String cannot fail");
+    }
+    match (local_branch, item.head_ref.as_deref()) {
+        (Some(local), Some(pr_head)) if local == pr_head => {
+            writeln!(
+                text,
+                "Local checkout note: the working tree is currently on this PR's own branch \
+                 (`{}`). Commits on HEAD are this PR's own unmerged work — do NOT mark it \
+                 `possiblyFixed` just because its changes are present locally.",
+                review::one_line(local)
+            )
+            .expect("writing to String cannot fail");
+        }
+        (Some(local), _) => {
+            writeln!(
+                text,
+                "Local checkout note: the working tree is on `{}` (not the PR branch `{}`), so \
+                 the PR diff is not applied locally. Inspect the target codebase to assess \
+                 whether `{}` already superseded it, its urgency/risk, and the best review lane.",
+                review::one_line(local),
+                review::one_line(head),
+                review::one_line(base),
+            )
+            .expect("writing to String cannot fail");
+        }
+        (None, _) => {
+            writeln!(
+                text,
+                "Local checkout note: the working tree is on a detached HEAD, so the PR diff may \
+                 not be applied locally. Assess relevance against `{}` and current code.",
+                review::one_line(base),
+            )
+            .expect("writing to String cannot fail");
+        }
     }
 }
 
@@ -226,6 +323,7 @@ pub(crate) fn build_issue_eval_prompt(
     item: &HubItem,
     recent_commits: &[String],
     components: &[String],
+    local_branch: Option<&str>,
 ) -> String {
     let (kind_title, kind_lower) = match item.kind {
         WorkKind::Issue => ("GitHub Issue", "issue"),
@@ -245,7 +343,7 @@ pub(crate) fn build_issue_eval_prompt(
     )
     .expect("writing to String cannot fail");
     if item.kind == WorkKind::PullRequest {
-        append_pr_metadata(&mut text, item);
+        append_pr_metadata(&mut text, item, local_branch);
     }
     if !item.labels.is_empty() {
         let labels: Vec<String> = item.labels.iter().map(|l| review::one_line(l)).collect();
@@ -505,28 +603,73 @@ impl IssueEvaluator {
         }
     }
 
-    /// True when `(repo_path, kind, number)` is currently running or queued for evaluation.
-    pub(crate) fn is_evaluating(&self, repo_path: &str, kind: WorkKind, number: u64) -> bool {
+    /// Stamps `ai_evaluating` and non-expired `ai_eval_error` on every item in one lock pass.
+    pub(crate) fn stamp_items(&self, items: &mut [HubItem]) {
+        if items.is_empty() {
+            return;
+        }
+        let now = now_secs();
         let state = lock(&self.state);
-        let matches = |key: &EvalKey| key.0 == repo_path && key.1 == kind && key.2 == number;
-        state.running.as_ref().is_some_and(matches)
-            || state.urgent.iter().any(|j| {
-                j.item.repo_path == repo_path && j.item.kind == kind && j.item.number == number
-            })
-            || state.background.as_ref().is_some_and(|j| {
-                j.item.repo_path == repo_path && j.item.kind == kind && j.item.number == number
-            })
+        let has_errors = !state.errors.is_empty();
+        for item in items {
+            let busy = state.running.as_ref().is_some_and(|key| {
+                key.0 == item.repo_path && key.1 == item.kind && key.2 == item.number
+            }) || state.urgent.iter().any(|j| {
+                j.item.repo_path == item.repo_path
+                    && j.item.kind == item.kind
+                    && j.item.number == item.number
+            }) || state.background.as_ref().is_some_and(|j| {
+                j.item.repo_path == item.repo_path
+                    && j.item.kind == item.kind
+                    && j.item.number == item.number
+            });
+            item.ai_evaluating = busy;
+            item.ai_eval_error = if busy || !has_errors {
+                None
+            } else {
+                let key = (item.repo_path.clone(), item.kind, item.number);
+                state
+                    .failed_until
+                    .get(&key)
+                    .is_some_and(|&until| until > now)
+                    .then(|| state.errors.get(&key).cloned())
+                    .flatten()
+            };
+        }
+    }
+
+    /// Removes all queued jobs, backoff timers, and cached error messages for a removed repo.
+    pub(crate) fn clear_repo(&self, repo_path: &str) {
+        let canonical = std::fs::canonicalize(repo_path)
+            .ok()
+            .and_then(|p| p.to_str().map(str::to_owned));
+        let matches_repo = |path: &str| path == repo_path || canonical.as_deref() == Some(path);
+        let mut state = lock(&self.state);
+        state.urgent.retain(|j| !matches_repo(&j.item.repo_path));
+        if state
+            .background
+            .as_ref()
+            .is_some_and(|j| matches_repo(&j.item.repo_path))
+        {
+            state.background = None;
+        }
+        state.failed_until.retain(|k, _| !matches_repo(&k.0));
+        state.errors.retain(|k, _| !matches_repo(&k.0));
     }
 
     /// Returns the last non-expired evaluation failure reason for `(repo_path, kind, number)`.
+    #[cfg(test)]
     pub(crate) fn error_for(&self, repo_path: &str, kind: WorkKind, number: u64) -> Option<String> {
         let now = now_secs();
         let state = lock(&self.state);
+        if state.errors.is_empty() {
+            return None;
+        }
         let key = (repo_path.to_owned(), kind, number);
         if state
             .failed_until
             .get(&key)
-            .is_some_and(|&until| until <= now)
+            .is_none_or(|&until| until <= now)
         {
             return None;
         }
@@ -742,7 +885,7 @@ fn worker_loop(
                         guard
                             .failed_until
                             .insert(key.clone(), now + FAILURE_BACKOFF_SECS);
-                        guard.errors.insert(key, reason);
+                        guard.errors.insert(key, sanitize_eval_error(&reason));
                     }
                 }
             }
@@ -766,9 +909,15 @@ fn run_single_evaluation(
         Err(err) => return EvalOutcome::Failed(format!("failed to open repo: {err}")),
     };
     let repo_head = repo.head().ok().flatten();
+    let local_branch = repo.branch().ok();
     let recent_commits = repo.recent_commits(RECENT_COMMITS_LIMIT);
     let components = analysis::node_labels(&repo);
-    let prompt_text = build_issue_eval_prompt(&job.item, &recent_commits, &components);
+    let prompt_text = build_issue_eval_prompt(
+        &job.item,
+        &recent_commits,
+        &components,
+        local_branch.as_deref(),
+    );
 
     let search_path = job.ctx.agents.wait();
     if closed.load(Ordering::Acquire) {
@@ -819,14 +968,16 @@ fn run_single_evaluation(
         return EvalOutcome::Failed(format!("failed to send prompt: {err}"));
     }
 
-    let (ok, reply) = wait_for_eval_turn(&reply_state, closed, &agent);
+    let (ok, reply, failure_reason) = wait_for_eval_turn(&reply_state, closed, &agent);
     *lock(active_stopper) = None;
     drop(agent);
     if closed.load(Ordering::Acquire) {
         return EvalOutcome::SupersededOrMissing;
     }
     if !ok {
-        return EvalOutcome::Failed("evaluation turn did not complete cleanly".to_owned());
+        return EvalOutcome::Failed(
+            failure_reason.unwrap_or_else(|| "evaluation turn did not complete cleanly".to_owned()),
+        );
     }
 
     let agent_label = match &job.ctx.agent.model {
@@ -858,6 +1009,7 @@ struct TurnCollector {
     reply: String,
     done: bool,
     ok: bool,
+    failure_reason: Option<String>,
 }
 
 fn handle_eval_event(
@@ -908,20 +1060,30 @@ fn handle_eval_event(
         Event::TurnEnded(end) => {
             let mut state = lock(&collector.0);
             state.done = true;
-            state.ok = matches!(
-                end,
+            match end {
                 crate::acp::TurnEnd::Stopped {
                     reason: StopReason::EndTurn,
                     ..
+                } => {
+                    state.ok = true;
                 }
-            );
+                crate::acp::TurnEnd::Stopped { reason, .. } => {
+                    state.ok = false;
+                    state.failure_reason = Some(format!("turn stopped early ({reason:?})"));
+                }
+                crate::acp::TurnEnd::Failed(message) => {
+                    state.ok = false;
+                    state.failure_reason = Some(message);
+                }
+            }
             collector.1.notify_all();
         }
-        Event::Exited { .. } => {
+        Event::Exited { stderr } => {
             let mut state = lock(&collector.0);
             if !state.done {
                 state.done = true;
                 state.ok = false;
+                state.failure_reason = Some(summarize_agent_exit(&stderr));
                 collector.1.notify_all();
             }
         }
@@ -945,20 +1107,27 @@ fn wait_for_eval_turn(
     collector: &Arc<(Mutex<TurnCollector>, Condvar)>,
     closed: &Arc<AtomicBool>,
     agent: &Agent,
-) -> (bool, String) {
+) -> (bool, String, Option<String>) {
     let deadline = Instant::now() + EVAL_TURN_TIMEOUT;
     let mut state = lock(&collector.0);
     while !state.done {
         if closed.load(Ordering::Acquire) {
             drop(state);
             drop(agent.cancel());
-            return (false, String::new());
+            return (false, String::new(), None);
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             drop(state);
             drop(agent.cancel());
-            return (false, String::new());
+            return (
+                false,
+                String::new(),
+                Some(format!(
+                    "evaluation timed out after {}s",
+                    EVAL_TURN_TIMEOUT.as_secs()
+                )),
+            );
         }
         let step = remaining.min(Duration::from_millis(500));
         let (guard, _) = collector
@@ -967,7 +1136,11 @@ fn wait_for_eval_turn(
             .unwrap_or_else(PoisonError::into_inner);
         state = guard;
     }
-    (state.ok, std::mem::take(&mut state.reply))
+    (
+        state.ok,
+        std::mem::take(&mut state.reply),
+        state.failure_reason.take(),
+    )
 }
 
 #[cfg(test)]
@@ -1121,6 +1294,7 @@ mod tests {
             &item,
             &["abc1234 2026-12-12 Fix lock ordering".to_owned()],
             &["Hub".to_owned()],
+            Some("main"),
         );
         assert!(prompt.contains("strictly read-only"), "{prompt}");
         assert!(
@@ -1134,7 +1308,7 @@ mod tests {
     fn prompt_truncates_huge_issue_body_on_char_boundary() {
         let mut item = sample_issue(43, "Huge log", "2026-12-10T00:00:00Z");
         item.body = "é".repeat(MAX_PROMPT_BODY_BYTES);
-        let prompt = build_issue_eval_prompt(&item, &[], &[]);
+        let prompt = build_issue_eval_prompt(&item, &[], &[], Some("main"));
         assert!(prompt.contains("...[truncated]"));
         assert!(prompt.len() < MAX_PROMPT_BODY_BYTES + 4096);
     }
@@ -1241,10 +1415,66 @@ mod tests {
         pr.deletions = 40;
         pr.changed_files = 4;
         pr.checks_state = Some("FAILURE".to_owned());
-        let prompt = build_issue_eval_prompt(&pr, &[], &[]);
-        assert!(prompt.contains("GitHub Pull Request #55"), "{prompt}");
-        assert!(prompt.contains("feat/cache -> main"), "{prompt}");
-        assert!(prompt.contains("CI: FAILURE"), "{prompt}");
+
+        // When local checkout is on `main`, warn that PR diff is not applied locally.
+        let on_main = build_issue_eval_prompt(&pr, &[], &[], Some("main"));
+        assert!(on_main.contains("GitHub Pull Request #55"), "{on_main}");
+        assert!(on_main.contains("feat/cache -> main"), "{on_main}");
+        assert!(on_main.contains("CI: FAILURE"), "{on_main}");
+        assert!(on_main.contains("not the PR branch"), "{on_main}");
+
+        // When checked out on `feat/cache`, warn not to mark the PR's own commits `possiblyFixed`.
+        let on_pr = build_issue_eval_prompt(&pr, &[], &[], Some("feat/cache"));
+        assert!(on_pr.contains("do NOT mark it `possiblyFixed`"), "{on_pr}");
+    }
+
+    #[test]
+    fn sanitize_eval_error_strips_ansi_takes_first_line_and_caps_length() {
+        let raw = "\n\x1b[31mError: token expired\x1b[0m\n  at stack (file.js:10)\n";
+        assert_eq!(sanitize_eval_error(raw), "Error: token expired");
+
+        let long = "a".repeat(MAX_NOTE_BYTES + 100);
+        let capped = sanitize_eval_error(&long);
+        assert!(capped.len() <= MAX_NOTE_BYTES);
+        assert!(capped.ends_with('…'));
+    }
+
+    #[test]
+    fn stamp_items_respects_expiry_and_clear_repo_purges_state() {
+        let eval = IssueEvaluator::new();
+        let mut issue = sample_issue(8, "Expired error", "t1");
+        let key = (issue.repo_path.clone(), issue.kind, issue.number);
+        let now = now_secs();
+        {
+            let mut state = lock(&eval.state);
+            state
+                .failed_until
+                .insert(key.clone(), now.saturating_sub(1));
+            state.errors.insert(key.clone(), "stale error".to_owned());
+        }
+        assert_eq!(
+            eval.error_for(&issue.repo_path, issue.kind, issue.number),
+            None
+        );
+        eval.stamp_items(std::slice::from_mut(&mut issue));
+        assert_eq!(issue.ai_eval_error, None);
+
+        // Active error is stamped onto items and purged by `clear_repo`.
+        {
+            let mut state = lock(&eval.state);
+            state.failed_until.insert(key.clone(), now + 600);
+            state.errors.insert(key, "rate limited".to_owned());
+        }
+        eval.stamp_items(std::slice::from_mut(&mut issue));
+        assert_eq!(issue.ai_eval_error.as_deref(), Some("rate limited"));
+
+        eval.clear_repo(&issue.repo_path);
+        assert_eq!(
+            eval.error_for(&issue.repo_path, issue.kind, issue.number),
+            None
+        );
+        eval.stamp_items(std::slice::from_mut(&mut issue));
+        assert_eq!(issue.ai_eval_error, None);
     }
 
     #[test]

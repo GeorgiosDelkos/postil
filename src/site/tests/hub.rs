@@ -2094,4 +2094,38 @@ fn hub_evaluate_respects_freshness_on_open_regardless_of_autopilot() {
         body.contains("No enabled and installed AI agent"),
         "expected actionable error message, got: {body}"
     );
+
+    // PR `force: false` stays silent (200 OK, not queued), while `force: true` fails fast with 400
+    // when no agent is installed.
+    let mut pr = sample_auto_issue(&repo_path, 402, "PR to evaluate");
+    pr.kind = WorkKind::PullRequest;
+    site.hub.seed_snapshot(&repo_path, vec![pr]);
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/hub/evaluate",
+        &serde_json::json!({
+            "repo": repo_path,
+            "kind": "pullRequest",
+            "number": 402,
+            "force": false,
+        })
+        .to_string(),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let pr_reply: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(pr_reply["aiEvaluating"], serde_json::Value::Null);
+
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/hub/evaluate",
+        &serde_json::json!({
+            "repo": repo_path,
+            "kind": "pullRequest",
+            "number": 402,
+            "force": true,
+        })
+        .to_string(),
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("No enabled and installed AI agent"), "{body}");
 }

@@ -162,7 +162,7 @@ pub(crate) struct HubItem {
     /// Active or most recent lane pipeline working on this item (populated dynamically on view).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pipeline: Option<HubPipelineSummary>,
-    /// Latest background read-only AI agent evaluation of this issue against the live repo.
+    /// Latest read-only AI agent evaluation of this item against the live repo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ai_evaluation: Option<IssueEvaluation>,
     /// True while a background AI evaluation is currently running for this item (never persisted).
@@ -203,7 +203,7 @@ pub(crate) enum IssueRelevance {
     NeedsRescoping,
 }
 
-/// Cached result of a read-only background AI agent evaluating an open issue against the repo.
+/// Cached result of a read-only AI agent evaluating an open Hub item against the repository.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct IssueEvaluation {
@@ -212,7 +212,7 @@ pub(crate) struct IssueEvaluation {
     /// Repository `HEAD` commit OID at evaluation time (changes mark the evaluation stale).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) repo_head: Option<String>,
-    /// Issue `revision` (`updated_at`) when evaluated.
+    /// Item `revision` (`updated_at` for issues, `updated_at:head_oid` for PRs) when evaluated.
     #[serde(default)]
     pub(crate) issue_revision: String,
     /// Agent/model label that produced this evaluation (e.g. `"Claude · haiku"`).

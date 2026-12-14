@@ -181,17 +181,7 @@ impl Site {
     fn hub_view(&self) -> crate::hub::HubView {
         let mut view = self.hub.view();
         self.attach_hub_pipelines(&mut view.items);
-        for item in &mut view.items {
-            item.ai_evaluating =
-                self.issue_eval
-                    .is_evaluating(&item.repo_path, item.kind, item.number);
-            item.ai_eval_error = if item.ai_evaluating {
-                None
-            } else {
-                self.issue_eval
-                    .error_for(&item.repo_path, item.kind, item.number)
-            };
-        }
+        self.issue_eval.stamp_items(&mut view.items);
         view
     }
 
@@ -276,7 +266,11 @@ impl Site {
                     triages_with_memory(&self.current_settings(), self.memory.is_ready());
                 self.hub.add_repo(Path::new(path), use_memory)?;
             }
-            "remove" => self.hub.remove_repo(path("remove")?),
+            "remove" => {
+                let target = path("remove")?;
+                self.hub.remove_repo(target);
+                self.issue_eval.clear_repo(target);
+            }
             "select" => self.hub.set_selected(path("select")?, selected),
             "selectAll" => self.hub.set_all_selected(selected),
             other => {
@@ -290,32 +284,33 @@ impl Site {
 
     fn hub_evaluate(&self, body: &[u8]) -> Result<Vec<u8>> {
         let request: HubEvaluateRequest = parse_body(body, Error::BadRequest)?;
-        let mut item = if request.force {
+        let (mut item, forced_agent) = if request.force {
+            // Fail fast before mutating cache or recalling memory when closing or unconfigured.
             let settings = self.current_settings();
+            let agent = self.require_forced_eval_agent(&settings)?;
             let use_memory = settings.team_memory().resolve(self.memory.is_ready());
-            self.hub
-                .evaluate_item(&request.repo, request.kind, request.number, use_memory)?
+            let item =
+                self.hub
+                    .evaluate_item(&request.repo, request.kind, request.number, use_memory)?;
+            (item, Some(agent))
         } else {
-            self.hub
+            let item = self
+                .hub
                 .find_item(&request.repo, request.kind, request.number)
                 .ok_or_else(|| {
                     Error::BadRequest(format!(
                         "item #{} not found in {}",
                         request.number, request.repo
                     ))
-                })?
+                })?;
+            (item, None)
         };
-        let queued = self.request_issue_evaluation(&item, request.force)?;
-        item.ai_evaluating = queued
-            || self
-                .issue_eval
-                .is_evaluating(&item.repo_path, item.kind, item.number);
-        item.ai_eval_error = if item.ai_evaluating {
-            None
-        } else {
-            self.issue_eval
-                .error_for(&item.repo_path, item.kind, item.number)
-        };
+        let queued = self.request_issue_evaluation(&item, forced_agent);
+        self.issue_eval.stamp_items(std::slice::from_mut(&mut item));
+        if queued {
+            item.ai_evaluating = true;
+            item.ai_eval_error = None;
+        }
         self.attach_hub_pipelines(std::slice::from_mut(&mut item));
         Ok(to_json(&item))
     }

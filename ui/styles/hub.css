@@ -3000,6 +3000,8 @@ button.hub-chip:hover {
   font-size: var(--fs-xs);
   color: var(--removed);
   line-height: 1.4;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .hub-stage-list {

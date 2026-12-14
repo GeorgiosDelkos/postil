@@ -564,37 +564,51 @@ impl Site {
         )
     }
 
+    /// Resolves the agent for a forced manual **Re-evaluate** click, failing fast with
+    /// [`Error::Closing`] during shutdown or [`Error::BadRequest`] when no enabled and installed
+    /// agent is available.
+    pub(super) fn require_forced_eval_agent(
+        &self,
+        settings: &Settings,
+    ) -> Result<crate::agents::AgentChoice> {
+        if self.is_closing() {
+            return Err(Error::Closing("the window"));
+        }
+        self.issue_eval_agent(settings).ok_or_else(|| {
+            Error::BadRequest(
+                "No enabled and installed AI agent is available to re-evaluate this item. \
+                 Configure an agent in Settings → Agents."
+                    .to_owned(),
+            )
+        })
+    }
+
     /// Enqueues an urgent background AI evaluation for `item`.
     ///
-    /// When `force` is `false` (automatic check on opening an issue), only stale open issues below
-    /// quota are queued and missing agents return `Ok(false)` silently. When `force` is `true`
-    /// (manual **Re-evaluate** click), works for both issues and pull requests and returns
-    /// [`Error::BadRequest`] when no enabled & installed AI agent is available.
+    /// When `forced_agent` is `Some(agent)` (manual **Re-evaluate** click), enqueues immediately
+    /// for both issues and pull requests and clears backoff. When `None` (automatic check on
+    /// opening an issue), only stale open issues below quota are queued silently.
     pub(super) fn request_issue_evaluation(
         &self,
         item: &crate::hub::HubItem,
-        force: bool,
-    ) -> Result<bool> {
+        forced_agent: Option<crate::agents::AgentChoice>,
+    ) -> bool {
         if self.is_closing() {
-            return Ok(false);
+            return false;
         }
-        if !force && item.kind != crate::lane::WorkKind::Issue {
-            return Ok(false);
-        }
-        let settings = self.current_settings();
-        let Some(agent) = self.issue_eval_agent(&settings) else {
-            if force {
-                return Err(Error::BadRequest(
-                    "No enabled and installed AI agent is available to re-evaluate this item. \
-                     Configure an agent in Settings → Agents."
-                        .to_owned(),
-                ));
+        let force = forced_agent.is_some();
+        let agent = if let Some(agent) = forced_agent {
+            agent
+        } else {
+            if item.kind != crate::lane::WorkKind::Issue {
+                return false;
             }
-            return Ok(false);
-        };
-        if !force {
+            let settings = self.current_settings();
+            let Some(agent) = self.issue_eval_agent(&settings) else {
+                return false;
+            };
             if !settings.lanes().auto_triage || self.issue_eval_over_quota(&settings, &agent.name) {
-                return Ok(false);
+                return false;
             }
             let head = self.repo_head_for(&item.repo_path);
             let interval_secs = u64::from(settings.lanes().issue_eval_interval_hours) * 3600;
@@ -604,10 +618,11 @@ impl Site {
                 interval_secs,
                 crate::usage::now_secs(),
             ) {
-                return Ok(false);
+                return false;
             }
-        }
-        Ok(self.issue_eval.enqueue_urgent(
+            agent
+        };
+        self.issue_eval.enqueue_urgent(
             item.clone(),
             crate::hub::eval::EvalContext {
                 agent,
@@ -616,7 +631,7 @@ impl Site {
                 notify: Arc::clone(&self.signals.hub),
             },
             force,
-        ))
+        )
     }
 
     /// Returns a live [`Runner`] for `path` (reusing the open project or a background project, or
