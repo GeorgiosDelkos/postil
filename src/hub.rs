@@ -162,7 +162,7 @@ pub(crate) struct HubItem {
     /// Active or most recent lane pipeline working on this item (populated dynamically on view).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pipeline: Option<HubPipelineSummary>,
-    /// Latest background read-only AI agent evaluation of this issue against the live repo.
+    /// Latest read-only AI agent evaluation of this item against the live repo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ai_evaluation: Option<IssueEvaluation>,
     /// True while a background AI evaluation is currently running for this item (never persisted).
@@ -172,6 +172,9 @@ pub(crate) struct HubItem {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub(crate) ai_evaluating: bool,
+    /// Last failure reason from an AI evaluation attempt for this item (never persisted).
+    #[serde(skip_deserializing, default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ai_eval_error: Option<String>,
 }
 
 impl HubItem {
@@ -200,7 +203,7 @@ pub(crate) enum IssueRelevance {
     NeedsRescoping,
 }
 
-/// Cached result of a read-only background AI agent evaluating an open issue against the repo.
+/// Cached result of a read-only AI agent evaluating an open Hub item against the repository.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct IssueEvaluation {
@@ -209,7 +212,7 @@ pub(crate) struct IssueEvaluation {
     /// Repository `HEAD` commit OID at evaluation time (changes mark the evaluation stale).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) repo_head: Option<String>,
-    /// Issue `revision` (`updated_at`) when evaluated.
+    /// Item `revision` (`updated_at` for issues, `updated_at:head_oid` for PRs) when evaluated.
     #[serde(default)]
     pub(crate) issue_revision: String,
     /// Agent/model label that produced this evaluation (e.g. `"Claude · haiku"`).
@@ -1277,13 +1280,14 @@ impl HubManager {
         self.sync_paths(vec![path.to_owned()], use_memory, true);
     }
 
-    /// Stores a completed background AI evaluation on an open issue when its revision still
+    /// Stores a completed background AI evaluation on an open item when its revision still
     /// matches `eval.issue_revision`, updates its priority/lane, persists the repo cache, and
-    /// notifies the UI. Returns `Applied` when stored or `SupersededOrMissing` when the issue was
+    /// notifies the UI. Returns `Applied` when stored or `SupersededOrMissing` when the item was
     /// closed or updated on GitHub while the evaluation was in flight.
     pub(crate) fn set_ai_evaluation(
         &self,
         repo_path: &str,
+        kind: WorkKind,
         number: u64,
         eval: IssueEvaluation,
     ) -> eval::AiEvalApply {
@@ -1299,7 +1303,7 @@ impl HubManager {
                 if let Some(slot) = state
                     .items
                     .iter_mut()
-                    .find(|i| i.kind == WorkKind::Issue && i.number == number)
+                    .find(|i| i.kind == kind && i.number == number)
                     && slot.revision == eval.issue_revision
                 {
                     slot.apply_ai_evaluation(eval);

@@ -1813,7 +1813,8 @@ fn ai_evaluation_respects_revision_across_sync_set_and_cache_reload() {
     let mut wrong_rev = eval_rev1.clone();
     wrong_rev.issue_revision = "2026-12-09T00:00:00Z".to_owned();
     assert_eq!(
-        fake.hub.set_ai_evaluation(&fake.repo, 12, wrong_rev),
+        fake.hub
+            .set_ai_evaluation(&fake.repo, WorkKind::Issue, 12, wrong_rev),
         eval::AiEvalApply::SupersededOrMissing
     );
     assert!(
@@ -1827,7 +1828,7 @@ fn ai_evaluation_respects_revision_across_sync_set_and_cache_reload() {
     // Matching revision applies and persists to hub-cache.json.
     assert_eq!(
         fake.hub
-            .set_ai_evaluation(&fake.repo, 12, eval_rev1.clone()),
+            .set_ai_evaluation(&fake.repo, WorkKind::Issue, 12, eval_rev1.clone()),
         eval::AiEvalApply::Applied
     );
     let stored = fake.hub.find_item(&fake.repo, WorkKind::Issue, 12).unwrap();
@@ -1877,4 +1878,70 @@ fn ai_evaluation_respects_revision_across_sync_set_and_cache_reload() {
     assert!(synced[0].ai_evaluation.is_none());
     assert_eq!(synced[0].priority, issue_rev2.priority);
     assert_eq!(synced[0].priority_score, issue_rev2.priority_score);
+}
+
+#[test]
+fn pr_ai_evaluation_is_dropped_when_ci_or_mergeable_status_changes() {
+    let fake = Fake::new("hub-pr-ai-eval-carry");
+    let make_pr = |checks_state: &str, mergeable: &str| {
+        evaluate_pr(
+            &fake.repo,
+            "repo",
+            github::GhPr {
+                number: 12,
+                title: "Add feature".to_owned(),
+                body: "Small clean PR.".to_owned(),
+                url: "https://github.com/o/r/pull/12".to_owned(),
+                labels: Vec::new(),
+                assignees: Vec::new(),
+                author: "alice".to_owned(),
+                head_ref: "feat/add".to_owned(),
+                head_oid: "aaa111".to_owned(),
+                base_ref: "main".to_owned(),
+                is_draft: false,
+                is_cross_repository: false,
+                mergeable: mergeable.to_owned(),
+                review_decision: String::new(),
+                checks_state: checks_state.to_owned(),
+                checks: Vec::new(),
+                additions: 20,
+                deletions: 5,
+                changed_files: 2,
+                created_at: "2026-12-01T00:00:00Z".to_owned(),
+                updated_at: "2026-12-01T00:00:00Z".to_owned(),
+            },
+            Vec::new(),
+            &[],
+        )
+    };
+
+    let mut prev_pr = make_pr("SUCCESS", "MERGEABLE");
+    prev_pr.apply_ai_evaluation(IssueEvaluation {
+        evaluated_at: 2_000,
+        repo_head: None,
+        issue_revision: prev_pr.revision.clone(),
+        agent: "Claude · haiku".to_owned(),
+        relevance: IssueRelevance::Relevant,
+        summary: "Clean small PR.".to_owned(),
+        considerations: Vec::new(),
+        priority: Priority::P3,
+        priority_score: 20,
+        priority_reason: "Low risk".to_owned(),
+        recommended_lane: Lane::Easy,
+        lane_reason: "Straightforward".to_owned(),
+    });
+
+    // Same revision + same status carries the PR evaluation forward.
+    let mut unchanged = vec![make_pr("SUCCESS", "MERGEABLE")];
+    cache::carry_sync_state(std::slice::from_ref(&prev_pr), &mut unchanged, false);
+    assert!(unchanged[0].ai_evaluation.is_some());
+    assert_eq!(unchanged[0].priority, Priority::P3);
+
+    // Same revision (`updated_at:head_oid`) but CI just failed: drop stale PR evaluation so fresh
+    // heuristic priority takes effect immediately.
+    let failing_fresh = make_pr("FAILURE", "MERGEABLE");
+    let mut synced = vec![failing_fresh.clone()];
+    cache::carry_sync_state(&[prev_pr], &mut synced, false);
+    assert!(synced[0].ai_evaluation.is_none());
+    assert_eq!(synced[0].priority_score, failing_fresh.priority_score);
 }

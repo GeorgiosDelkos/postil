@@ -55,6 +55,7 @@ pub(crate) fn evaluate_issue(
         pipeline: None,
         ai_evaluation: None,
         ai_evaluating: false,
+        ai_eval_error: None,
     };
     re_score_item(base, memories, components)
 }
@@ -111,6 +112,7 @@ pub(crate) fn evaluate_pr(
         pipeline: None,
         ai_evaluation: None,
         ai_evaluating: false,
+        ai_eval_error: None,
     };
     re_score_item(base, memories, components)
 }
@@ -235,11 +237,9 @@ pub(super) fn re_score_item(
 }
 
 /// Keeps an existing AI evaluation's priority/lane intact across cache reloads and memory-only
-/// refreshes when it still matches `item.revision`, or drops it if the issue moved on.
+/// refreshes when it still matches `item.revision`, or drops it if the item moved on.
 fn preserve_matching_ai_evaluation(mut item: HubItem) -> HubItem {
-    if item.kind == WorkKind::Issue
-        && let Some(eval) = item.ai_evaluation.clone()
-    {
+    if let Some(eval) = item.ai_evaluation.clone() {
         if eval.issue_revision == item.revision {
             item.apply_ai_evaluation(eval);
         } else {

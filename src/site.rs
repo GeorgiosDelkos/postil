@@ -564,17 +564,49 @@ impl Site {
         )
     }
 
-    /// Enqueues an urgent background AI evaluation for `item` when it is stale (or unconditionally
-    /// when `force` is `true`). Returns `true` if queued or already evaluating.
-    pub(super) fn request_issue_evaluation(&self, item: &crate::hub::HubItem, force: bool) -> bool {
-        if self.is_closing() || item.kind != crate::lane::WorkKind::Issue {
+    /// Resolves the agent for a forced manual **Re-evaluate** click, failing fast with
+    /// [`Error::Closing`] during shutdown or [`Error::BadRequest`] when no enabled and installed
+    /// agent is available.
+    pub(super) fn require_forced_eval_agent(
+        &self,
+        settings: &Settings,
+    ) -> Result<crate::agents::AgentChoice> {
+        if self.is_closing() {
+            return Err(Error::Closing("the window"));
+        }
+        self.issue_eval_agent(settings).ok_or_else(|| {
+            Error::BadRequest(
+                "No enabled and installed AI agent is available to re-evaluate this item. \
+                 Configure an agent in Settings → Agents."
+                    .to_owned(),
+            )
+        })
+    }
+
+    /// Enqueues an urgent background AI evaluation for `item`.
+    ///
+    /// When `forced_agent` is `Some(agent)` (manual **Re-evaluate** click), enqueues immediately
+    /// for both issues and pull requests and clears backoff. When `None` (automatic check on
+    /// opening an issue), only stale open issues below quota are queued silently.
+    pub(super) fn request_issue_evaluation(
+        &self,
+        item: &crate::hub::HubItem,
+        forced_agent: Option<crate::agents::AgentChoice>,
+    ) -> bool {
+        if self.is_closing() {
             return false;
         }
-        let settings = self.current_settings();
-        let Some(agent) = self.issue_eval_agent(&settings) else {
-            return false;
-        };
-        if !force {
+        let force = forced_agent.is_some();
+        let agent = if let Some(agent) = forced_agent {
+            agent
+        } else {
+            if item.kind != crate::lane::WorkKind::Issue {
+                return false;
+            }
+            let settings = self.current_settings();
+            let Some(agent) = self.issue_eval_agent(&settings) else {
+                return false;
+            };
             if !settings.lanes().auto_triage || self.issue_eval_over_quota(&settings, &agent.name) {
                 return false;
             }
@@ -588,7 +620,8 @@ impl Site {
             ) {
                 return false;
             }
-        }
+            agent
+        };
         self.issue_eval.enqueue_urgent(
             item.clone(),
             crate::hub::eval::EvalContext {

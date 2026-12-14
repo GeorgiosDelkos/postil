@@ -1452,14 +1452,18 @@ engineer turns on one by one.
 - **Background AI issue evaluation.** Independent of Autopilot (`src/hub/eval.rs`), when
   `lanes.autoTriage` is on Postil continuously evaluates open issues in the background using a
   strictly read-only agent (Fast tier, falling back to Analyzer then Default agent, inside macOS
-  Seatbelt containment with only read/search permissions). An issue's evaluation is refreshed when
-  it is missing, older than `lanes.issueEvalIntervalHours` (1 to 168 h, 24 by default), or
-  invalidated by a new repository `HEAD` commit or updated issue revision. At most one evaluation
-  runs at a time (respecting provider quota and a 30 s background cooldown, with 15 min backoff on
-  failure); opening a stale issue on the Hub jumps it to the front of the queue via
-  `POST /api/hub/evaluate` (`force: false`), and clicking Re-evaluate forces a fresh pass. The
-  agent reports current relevance (`relevant`, `possiblyFixed`, `irrelevant`, `needsRescoping`),
-  priority, lane, summary, and considerations, cached in `hub-cache.json` and carried across syncs.
+  Seatbelt read-only containment with only read/search permissions). An issue's evaluation is
+  refreshed when it is missing, older than `lanes.issueEvalIntervalHours` (1 to 168 h, 24 by
+  default), or invalidated by a new repository `HEAD` commit or updated issue revision. At most one
+  evaluation runs at a time (respecting provider quota and a 30 s background cooldown, with 15 min
+  backoff on failure); opening a stale issue on the Hub jumps it to the front of the queue via
+  `POST /api/hub/evaluate` (`force: false`). Clicking **Re-evaluate** (`force: true`) runs an
+  on-demand read-only evaluation for either an issue or a pull request (returning `400` when no
+  installed agent is configured), and surfaces live progress and per-item failure reasons
+  (`aiEvalError`) directly on the Triage card. The agent reports current relevance (`relevant`,
+  `possiblyFixed`, `irrelevant`, `needsRescoping`), priority, lane, summary, and considerations,
+  cached in `hub-cache.json` and carried across syncs while the revision (and PR CI/conflict/draft
+  status) stays unchanged.
 - **A new snapshot** is compared with the last one, item by item, and the differences become
   events. The first sync of a repository makes none: everything would be new. Nor does the
   first after it is added again: its last snapshot shows at once, but what changed while it

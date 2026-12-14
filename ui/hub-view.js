@@ -130,7 +130,7 @@ export function hubView({
     stagePreview: null,
     stagePreviewKey: null,
     stagePreviewError: null,
-    evaluating: false,
+    evaluatingKey: null,
     // Item keys with an automatic `force: false` staleness check currently in flight.
     autoEvaluating: new Set(),
     launching: false,
@@ -618,9 +618,9 @@ export function hubView({
   }
 
   async function reEvaluate(item) {
-    if (ui.evaluating) return;
     const targetKey = itemKey(item);
-    ui.evaluating = true;
+    if (ui.evaluatingKey === targetKey) return;
+    ui.evaluatingKey = targetKey;
     render();
     try {
       const updated = await fetchJson("api/hub/evaluate", {
@@ -651,7 +651,7 @@ export function hubView({
     } catch (error) {
       onError(String(error.message ?? error));
     } finally {
-      ui.evaluating = false;
+      if (ui.evaluatingKey === targetKey) ui.evaluatingKey = null;
       render();
     }
   }
@@ -1103,7 +1103,7 @@ export function hubView({
       ui.humanGate,
       ui.stagePreview,
       ui.stagePreviewError,
-      ui.evaluating,
+      ui.evaluatingKey,
       ui.launching,
       ui.modelsSeq,
       linkedPlanId,
@@ -1746,13 +1746,11 @@ export function hubView({
     const evalBtn = el("button", "button hub-icon-btn hub-eval-refresh");
     evalBtn.type = "button";
     evalBtn.dataset.focusKey = "evaluate";
-    evalBtn.disabled = ui.evaluating || Boolean(item.aiEvaluating) || activePipe;
+    const evalBusy = ui.evaluatingKey === itemKey(item) || Boolean(item.aiEvaluating);
+    evalBtn.disabled = evalBusy || activePipe;
     evalBtn.title = activePipe
       ? `Locked while ${pipe.id} is in progress`
-      : item.kind === "issue"
-        ? "Re-evaluate relevance, priority & lane with a read-only AI agent"
-        : "Re-evaluate priority & lane with hippius-mem";
-    const evalBusy = ui.evaluating || Boolean(item.aiEvaluating);
+      : "Re-evaluate relevance, priority & lane with a read-only AI agent";
     evalBtn.append(
       uiIcon("refresh", evalBusy ? "spinning" : ""),
       el("span", "", evalBusy ? "Evaluating…" : "Re-evaluate"),
@@ -1800,10 +1798,23 @@ export function hubView({
         }
         evalCard.append(list);
       }
-    } else if (item.aiEvaluating) {
-      evalCard.append(
-        el("p", "hub-insp-hint", "Evaluating relevance & priority against the repository…"),
+    }
+    if (item.aiEvaluating) {
+      const progress = el("div", "hub-ai-eval-progress");
+      progress.append(
+        uiIcon("refresh", "hub-meta-icon spinning"),
+        el(
+          "span",
+          "",
+          aiEval
+            ? "Re-evaluating relevance & priority against the repository…"
+            : "Evaluating relevance & priority against the repository…",
+        ),
       );
+      evalCard.append(progress);
+    } else if (item.aiEvalError) {
+      const errRow = el("p", "hub-ai-eval-error", `Last AI evaluation failed: ${item.aiEvalError}`);
+      evalCard.append(errRow);
     }
     triageSec.append(evalHead, evalCard);
     wbBody.append(triageSec);
