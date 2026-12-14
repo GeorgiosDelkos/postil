@@ -260,3 +260,76 @@ export function stepHubPane(layout, delta, shellWidth, limits = HUB_PANE_LIMITS)
 export function resetHubPane(layout, defaults = HUB_PANE_DEFAULTS) {
   return { ...layout, inspector: defaults.inspector };
 }
+
+// Pure Workbench lane selection state machine (`chosenLane`, `baseLane`, `laneCustomized`,
+// `customStages`, `prMode`), kept here so `node --test` tests every transition directly.
+export function initialLaneState(recommendedLane) {
+  return {
+    chosenLane: recommendedLane,
+    baseLane: recommendedLane,
+    laneCustomized: false,
+    customStages: null,
+    prMode: "review",
+  };
+}
+
+export function selectLaneOption(state, candidate, recommendedLane, previewStages = null) {
+  if (candidate === "custom") {
+    const customStages =
+      state.customStages ?? (previewStages ? previewStages.map((st) => ({ ...st })) : null);
+    const baseLane =
+      state.chosenLane !== "custom"
+        ? (state.chosenLane ?? recommendedLane)
+        : (state.baseLane ?? recommendedLane);
+    return {
+      ...state,
+      chosenLane: "custom",
+      baseLane,
+      laneCustomized: true,
+      customStages,
+    };
+  }
+  return {
+    ...state,
+    chosenLane: candidate,
+    baseLane: candidate,
+    laneCustomized: true,
+    customStages: null,
+  };
+}
+
+// Follows an updated backend `recommendedLane` (e.g. after background AI evaluation completes)
+// ONLY when the engineer has not manually picked a lane or customized stages.
+export function syncRecommendedLane(state, recommendedLane) {
+  if (state.laneCustomized || state.customStages !== null) return state;
+  if (state.chosenLane === recommendedLane && state.baseLane === recommendedLane) return state;
+  return {
+    ...state,
+    chosenLane: recommendedLane,
+    baseLane: recommendedLane,
+  };
+}
+
+export function resetCustomLane(state, recommendedLane) {
+  const target = state.baseLane ?? recommendedLane;
+  return {
+    ...state,
+    chosenLane: target,
+    baseLane: target,
+    laneCustomized: target !== recommendedLane,
+    customStages: null,
+  };
+}
+
+export function switchPrMode(state, nextMode, recommendedLane) {
+  if (state.prMode === nextMode) return state;
+  const exitingCustom = state.chosenLane === "custom";
+  const nextLane = exitingCustom ? (state.baseLane ?? recommendedLane) : state.chosenLane;
+  return {
+    ...state,
+    prMode: nextMode,
+    chosenLane: nextLane,
+    customStages: null,
+    laneCustomized: exitingCustom ? nextLane !== recommendedLane : state.laneCustomized,
+  };
+}

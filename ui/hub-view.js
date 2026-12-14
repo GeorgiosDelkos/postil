@@ -27,10 +27,15 @@ import {
   countItemsByKind,
   filterHubItems,
   formatAge,
+  initialLaneState,
   itemKey,
   keepMarkedReady,
   laneLabel,
   laneSummary,
+  resetCustomLane,
+  selectLaneOption,
+  switchPrMode,
+  syncRecommendedLane,
 } from "./hub.js";
 import {
   isFailingCheck,
@@ -124,6 +129,7 @@ export function hubView({
     selectedKey: null,
     chosenLane: null,
     baseLane: null,
+    laneCustomized: false,
     prMode: "review",
     customStages: null,
     humanGate: true,
@@ -508,14 +514,19 @@ export function hubView({
     return items.find((item) => itemKey(item) === ui.selectedKey) ?? items[0];
   }
 
+  function applyLaneState(next) {
+    ui.chosenLane = next.chosenLane;
+    ui.baseLane = next.baseLane;
+    ui.laneCustomized = next.laneCustomized;
+    ui.customStages = next.customStages;
+    ui.prMode = next.prMode;
+  }
+
   // Makes `item` the one inspected, with its recommended lane and the settings' gate. The
   // stage preview is kept: it is read by lane and kind (`fetchStagePreview`), not by item.
   function choose(item, settingsView) {
     ui.selectedKey = itemKey(item);
-    ui.chosenLane = item.recommendedLane;
-    ui.baseLane = item.recommendedLane;
-    ui.prMode = "review";
-    ui.customStages = null;
+    applyLaneState(initialLaneState(item.recommendedLane));
     ui.humanGate = settingsView?.settings?.lanes?.hardHumanGate ?? true;
   }
 
@@ -614,6 +625,7 @@ export function hubView({
     }
     ui.customStages = applyStageOverride(current, index, patch);
     ui.chosenLane = "custom";
+    ui.laneCustomized = true;
     render();
   }
 
@@ -646,6 +658,7 @@ export function hubView({
       if (ui.selectedKey === targetKey) {
         ui.chosenLane = updated.recommendedLane;
         ui.baseLane = updated.recommendedLane;
+        ui.laneCustomized = false;
         ui.customStages = null;
       }
     } catch (error) {
@@ -1038,15 +1051,10 @@ export function hubView({
       if (ui.selectedKey !== key) {
         choose(selected, settingsView);
         void autoEvaluateIfStale(selected);
-      } else if (
-        ui.chosenLane === ui.baseLane &&
-        ui.customStages === null &&
-        selected.recommendedLane !== ui.baseLane
-      ) {
+      } else {
         // Follow updated backend recommendation (e.g. after background AI evaluation finishes)
-        // as long as the engineer has not manually overridden the lane.
-        ui.chosenLane = selected.recommendedLane;
-        ui.baseLane = selected.recommendedLane;
+        // only when the engineer has not manually overridden the lane.
+        applyLaneState(syncRecommendedLane(ui, selected.recommendedLane));
       }
       const lane = ui.chosenLane ?? selected.recommendedLane;
       if (!isPipelineActive(selected.pipeline)) {
@@ -1939,8 +1947,8 @@ export function hubView({
           opt.setAttribute("aria-pressed", String(active));
           opt.addEventListener("click", () => {
             if (ui.prMode === m.id) return;
-            ui.prMode = m.id;
-            ui.customStages = null;
+            applyLaneState(switchPrMode(ui, m.id, item.recommendedLane));
+            retryFailedPreview();
             render();
           });
           modeGroup.append(opt);
@@ -1965,21 +1973,10 @@ export function hubView({
         opt.dataset.focusKey = `lane:${candidate}`;
         opt.setAttribute("aria-pressed", String(active));
         opt.addEventListener("click", () => {
-          if (candidate === "custom") {
-            if (!ui.customStages && ui.stagePreview?.stages) {
-              ui.customStages = ui.stagePreview.stages.map((st) => ({ ...st }));
-            }
-            if (ui.chosenLane !== "custom") {
-              ui.baseLane = ui.chosenLane ?? item.recommendedLane;
-            }
-            ui.chosenLane = "custom";
-            render();
-            return;
-          }
-          ui.chosenLane = candidate;
-          ui.baseLane = candidate;
-          ui.customStages = null;
-          retryFailedPreview();
+          applyLaneState(
+            selectLaneOption(ui, candidate, item.recommendedLane, ui.stagePreview?.stages ?? null),
+          );
+          if (candidate !== "custom") retryFailedPreview();
           render();
         });
         const head = el("div", "hub-lane-opt-head");
@@ -1994,7 +1991,9 @@ export function hubView({
           badge.title = "Recommended lane";
           head.append(badge);
         }
-        opt.append(head, el("div", "hub-lane-opt-desc", laneSummary(candidate, item.kind)));
+        const summaryKind =
+          item.kind === "pullRequest" && ui.prMode === "fix" ? "issue" : item.kind;
+        opt.append(head, el("div", "hub-lane-opt-desc", laneSummary(candidate, summaryKind)));
         laneGrid.append(opt);
       }
       laneSec.append(laneHead, laneGrid);
@@ -2025,8 +2024,7 @@ export function hubView({
           resetBtn.dataset.focusKey = "roster-reset";
           resetBtn.title = `Reset to ${laneLabel(ui.baseLane ?? item.recommendedLane)} Lane defaults`;
           resetBtn.addEventListener("click", () => {
-            ui.chosenLane = ui.baseLane ?? item.recommendedLane;
-            ui.customStages = null;
+            applyLaneState(resetCustomLane(ui, item.recommendedLane));
             render();
           });
           rosterHead.append(resetBtn);
