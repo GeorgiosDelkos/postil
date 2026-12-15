@@ -36,6 +36,9 @@ if [[ $# -eq 1 ]]; then
   esac
 fi
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
+if [[ "$target_dir" != /* ]]; then
+  target_dir="$root/$target_dir"
+fi
 app="${1:-$target_dir/release/Postil.app}"
 
 if [[ -z "${POSTIL_SIGN_IDENTITY:-}" ]]; then

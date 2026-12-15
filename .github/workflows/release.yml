@@ -213,6 +213,7 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: \
             -s -k "${keychain_password}" "${keychain}" > /dev/null
           # codesign finds the identity only in a keychain on the search list.
+          existing_raw="$(security list-keychains -d user)"
           existing=()
           while IFS= read -r line; do
             line="${line#"${line%%[![:space:]]*}"}"
@@ -220,8 +221,8 @@ jobs:
             line="${line#\"}"
             line="${line%\"}"
             [[ -n "${line}" ]] && existing+=("${line}")
-          done < <(security list-keychains -d user)
-          security list-keychains -d user -s "${keychain}" "${existing[@]}"
+          done <<< "${existing_raw}"
+          security list-keychains -d user -s "${keychain}" ${existing[@]+"${existing[@]}"}
           printf '%s\n' "${APPLE_API_KEY_P8}" > "${key}"
           xcrun notarytool store-credentials postil --key "${key}" --key-id "${APPLE_API_KEY}" \
             --issuer "${APPLE_API_ISSUER}" --keychain "${keychain}"

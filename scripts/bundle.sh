@@ -15,12 +15,27 @@ cargo build --release --locked
 # from its directory's.
 version="$(cargo pkgid | sed 's/.*[#@]//')"
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
+if [[ "$target_dir" != /* ]]; then
+  target_dir="$root/$target_dir"
+fi
 release_dir="$target_dir/release"
 
 # The bundle is staged on the same filesystem beside the target so the final swap is an atomic
-# rename(2) with rollback on failure, and cleaned up on exit.
+# rename(2) with rollback on failure, and cleaned up on exit or signal.
 work="$(mktemp -d "$release_dir/.postil-bundle.XXXXXX")"
-trap 'rm -rf "$work"' EXIT
+app="$release_dir/Postil.app"
+previous="$work/Postil.app.previous"
+had_previous=0
+swapped=0
+cleanup() {
+  if [[ "$had_previous" -eq 1 && "$swapped" -eq 0 && ! -e "$app" && ! -L "$app" && ( -e "$previous" || -L "$previous" ) ]]; then
+    mv "$previous" "$app" || true
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 staged="$work/Postil.app"
 mkdir -p "$staged/Contents/MacOS" "$staged/Contents/Resources/LICENSES"
 cp "$release_dir/postil" "$staged/Contents/MacOS/postil"
@@ -74,18 +89,11 @@ cat >"$staged/Contents/Info.plist" <<PLIST
 PLIST
 plutil -lint "$staged/Contents/Info.plist" >/dev/null
 
-app="$release_dir/Postil.app"
-previous="$work/Postil.app.previous"
-had_previous=0
 if [[ -e "$app" || -L "$app" ]]; then
   mv "$app" "$previous"
   had_previous=1
 fi
-if ! mv "$staged" "$app"; then
-  if [[ "$had_previous" -eq 1 && ( -e "$previous" || -L "$previous" ) ]]; then
-    mv "$previous" "$app" || true
-  fi
-  exit 1
-fi
+mv "$staged" "$app"
+swapped=1
 
 echo "built $app ($version)"

@@ -325,11 +325,11 @@ fn a_bare_binary_refuses_dictation_and_does_not_exit() {
     // Calling macOS Speech/AVAudio APIs directly would cause TCC to abort the process;
     // preflight_bundle must refuse cleanly with a message instead.
     let error = postil::preflight_bundle().expect_err("a bare binary has no Info.plist");
-    #[cfg(feature = "dictation")]
+    #[cfg(all(target_os = "macos", feature = "dictation"))]
     assert!(
         error.contains("Postil.app") || error.contains("Info.plist") || error.contains("macOS"),
         "{error}"
     );
-    #[cfg(not(feature = "dictation"))]
+    #[cfg(not(all(target_os = "macos", feature = "dictation")))]
     assert!(error.contains("unavailable"), "{error}");
 }

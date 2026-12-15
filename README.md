@@ -237,12 +237,13 @@ default).
 cargo fmt --check
 scripts/comment-width.sh             # Rust and JS comments within the formatters' 100 columns
 CARGO_BUILD_WARNINGS=deny cargo clippy --locked --all-targets --all-features
-CARGO_BUILD_WARNINGS=deny cargo clippy --locked --no-default-features
+CARGO_BUILD_WARNINGS=deny cargo clippy --locked --all-targets --no-default-features
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked --all-features
 cargo test --locked --all-features   # Rust tests, and the page's tests through Node
+cargo test --locked --no-default-features --test cli_errors
 node --test ui/*.test.js             # the page's tests alone
-npx --yes oxlint@1.93.0 --deny-warnings ui/ tests/e2e/ tests/fake-agent.mjs
-npx --yes oxfmt@0.78.0 --check 'ui/**/*.js' 'tests/e2e/**/*.js' tests/fake-agent.mjs
+npm_config_ignore_scripts=true npx --yes oxlint@1.93.0 --deny-warnings ui/ tests/e2e/ tests/fake-agent.mjs
+npm_config_ignore_scripts=true npx --yes oxfmt@0.78.0 --check 'ui/**/*.js' 'tests/e2e/**/*.js' tests/fake-agent.mjs
 shellcheck scripts/*.sh              # 0.11.0
 actionlint                           # 1.7.12
 zizmor --offline .github/workflows   # 1.29.0

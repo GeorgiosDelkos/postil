@@ -51,6 +51,9 @@ if [[ -n "${POSTIL_NOTARY_PROFILE:-}" && -z "${POSTIL_SIGN_IDENTITY:-}" ]]; then
 fi
 
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
+if [[ "$target_dir" != /* ]]; then
+  target_dir="$root/$target_dir"
+fi
 built_app="$target_dir/release/Postil.app"
 "$root/scripts/bundle.sh"
 if [[ -n "${POSTIL_SIGN_IDENTITY:-}" ]]; then

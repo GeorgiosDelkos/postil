@@ -1778,10 +1778,11 @@ or `~/.claude/.credentials.json`. The token goes to `/usr/bin/curl` on stdin (`-
 `--disable` so no `~/.curlrc` applies), never in its arguments; it is never logged or sent to
 the page. Postil treats Claude Code's credentials strictly read-only: it never refreshes OAuth
 tokens or writes back to macOS Keychain or `~/.claude/.credentials.json`, so it cannot race
-with Claude Code's own token rotation or sign Claude Code out. When the access token has
-expired (or the usage call returns 401), Postil re-reads the stored credentials once in case
-Claude Code refreshed them meanwhile; if still expired, it reports an error/re-login notice
-while keeping Autopilot's quota gate fail-closed until Claude Code refreshes the token. HTTP
+with Claude Code's own token rotation or sign Claude Code out. When a stored access token is
+already past expiry, Postil reports a re-login notice immediately; when the usage call returns
+HTTP 401 on a non-expired token, Postil re-reads the stored credentials once (retrying if the
+token changed while the request was in flight) before reporting a re-login notice. In both
+cases Autopilot's quota gate stays fail-closed until Claude Code refreshes the token. HTTP
 429 responses back off per token fingerprint so multiple windows or retries do not hammer the
 endpoint. The endpoint (Anthropic's
 `api/oauth/usage`) is the one Claude Code calls and is not documented, so Anthropic may change
