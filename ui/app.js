@@ -260,10 +260,9 @@ const runs = runPanel({
 async function openAtLine(path, line) {
   showCode();
   if (line && line >= 1) {
-    await code.showAnchor({ path, target: "lines", lines: { start: line, end: line } });
-  } else {
-    await code.openFile(path);
+    return code.showAnchor({ path, target: "lines", lines: { start: line, end: line } });
   }
+  return code.openFile(path);
 }
 
 // The file of the open repository a path in an agent's text names, or null (ui/markdown.js,
@@ -326,6 +325,7 @@ const tray = notesTray({
       return;
     }
     leaveFocus();
+    setTrayOpen(true);
     tray.showTab("run");
   },
 });
@@ -418,7 +418,10 @@ const noteDetail = noteDialog($("note-dialog"), {
   resolve: (note) => changeNote("resolve", note),
   editNote,
   reopen: (note) => changeNote("reopen", note),
-  showRun: () => tray.showTab("run"),
+  showRun: () => {
+    setTrayOpen(true);
+    tray.showTab("run");
+  },
   answerQuestion: (id, request, content) => runs.answerQuestion(id, request, content),
   reviewOf: (id) => reviewOf(id, runs.knownViews()),
   reviewers: reviewerNames,
@@ -600,7 +603,6 @@ const welcome = welcomeScreen({
 const PENDING_LANE_KEY = "postil:pendingLane";
 const PENDING_PIPELINE_KEY = "postil:pendingPipeline";
 const PENDING_VIEW_KEY = "postil.hub.pendingView";
-let hubPickPending = false;
 
 const pipelineGate = planGateView();
 
@@ -766,20 +768,10 @@ const hub = hubView({
     }
   },
   chooseFolderForHub: () => {
-    hubPickPending = true;
-    window.ipc?.postMessage("choose-folder");
+    window.ipc?.postMessage("choose-folder:hub");
   },
   launchLane: launchLaneForRepo,
   onError: showToast,
-});
-
-// Clear stale `hubPickPending` if the engineer cancelled the native folder picker and focus
-// returned to the window without `window.postil.openFolder` firing.
-window.addEventListener("focus", () => {
-  if (!hubPickPending) return;
-  setTimeout(() => {
-    hubPickPending = false;
-  }, 400);
 });
 
 // The rail's Work Tree (inbox.js), made once the Work view it reads from is.
@@ -825,11 +817,21 @@ async function saveNoteForFinding(finding) {
     }
     return { err: null, id: newestId(), place: `${finding.path}:${finding.line}` };
   }
-  const targetPath = finding.path || ".";
-  const targetKind = finding.path ? "file" : "folder";
-  const prefix = finding.path && finding.line ? `Line ${finding.line}: ` : "";
+  const targetPath = finding.path || state.file?.path || state.files?.[0] || null;
+  if (!targetPath) {
+    return {
+      err: "Open a repository with files before saving a whole-change finding as a note.",
+      id: null,
+    };
+  }
+  const targetKind = "file";
+  const prefix = finding.path
+    ? finding.line
+      ? `Line ${finding.line}: `
+      : ""
+    : "Whole-change finding: ";
   const err = await addPathNote(targetPath, targetKind, `${prefix}${noteBody}`);
-  return { err, id: err ? null : newestId(), place: targetPath };
+  return { err, id: err ? null : newestId(), place: finding.path || "whole change" };
 }
 
 async function createNoteFromFinding(finding) {
@@ -1008,7 +1010,6 @@ function showHub({ persist = true } = {}) {
 }
 
 function hideHub({ persist = true } = {}) {
-  hubPickPending = false;
   hub.hide();
   $("toggle-hub").setAttribute("aria-pressed", "false");
   pressWorkspace({ persist });
@@ -1017,7 +1018,6 @@ function hideHub({ persist = true } = {}) {
 function showPlan({ persist = true } = {}) {
   leaveFocus();
   welcome.hide();
-  hubPickPending = false;
   hub.hide();
   runsMain.hide();
   plan.show();
@@ -1040,7 +1040,6 @@ function showRuns({ persist = true } = {}) {
   }
   leaveFocus();
   welcome.hide();
-  hubPickPending = false;
   hub.hide();
   plan.hide();
   runsMain.show();
@@ -1301,8 +1300,9 @@ async function changeNote(action, note) {
 // open: as many runs as a repository may have are under way, or a draft note must be saved
 // first.
 function beforeSend() {
-  // The send step lives in the tray, which focus mode hides.
+  // The send step lives in the tray, which focus mode or a collapsed tray hides.
   leaveFocus();
+  setTrayOpen(true);
   if (runs.full()) {
     showToast("Three agents are already working: wait for one to end, or stop one.");
     return false;
@@ -1342,8 +1342,9 @@ function followRun(run, previous, { liveEnded } = {}) {
   // A run that needs the engineer comes to the front. One that starts does not: the send
   // step shows it (`sendNotes`), and a note sent alone from its card is followed on the card.
   if (run.status === "waiting" && previous?.status !== "waiting") {
-    // Focus mode hides the tray, where the request is: it gives way.
+    // Focus mode or a collapsed tray hides the request: both give way.
     leaveFocus();
+    setTrayOpen(true);
     tray.showTab("run");
   }
   // The agent edits files, and the notes are marked sent once it has the prompt: both are
@@ -1391,6 +1392,7 @@ const mru = createMruSwitcher({
   beforeOpen: () => {
     hideViews();
     welcome.hide();
+    showCode();
   },
 });
 
@@ -1512,8 +1514,8 @@ window.addEventListener("keydown", (event) => {
     if (!typing && !state.send && !changes.isOpen()) code.stepHistory(event.key === "[" ? -1 : 1);
     return;
   }
-  // `a`, Shift-`a` and `r` answer a permission request while the run shows; focus mode hides it.
-  const runKeys = !typing && !state.composer && state.tab === "run" && !inFocus();
+  // `a`, Shift-`a` and `r` answer a permission request only while the Run tab is visible.
+  const runKeys = !typing && !state.composer && state.tab === "run" && !inFocus() && trayOpen;
   if (runKeys && runs.keydown(event)) return;
   if (event.key === "Escape") {
     if (code.closeFind() || changes.closeFind()) {
@@ -1712,13 +1714,13 @@ async function runVoiceCommand(transcript) {
   }
 }
 
-function finishVoiceCommandSession() {
+function finishVoiceCommandSession({ execute = true } = {}) {
   if (voiceUnsub) {
     voiceUnsub();
     voiceUnsub = null;
   }
   if (holdMode === "command") holdMode = null;
-  if (!voiceHandled && voiceTranscript.trim()) {
+  if (execute && !voiceHandled && voiceTranscript.trim()) {
     voiceHandled = true;
     void runVoiceCommand(voiceTranscript);
   }
@@ -1754,13 +1756,13 @@ function startVoiceCommandSession() {
         showToast("Listening…");
       } else if (event.state === "denied" || event.state === "restricted") {
         if (event.message) showToast(event.message);
-        finishVoiceCommandSession();
+        finishVoiceCommandSession({ execute: false });
       } else if (event.state === "idle") {
         finishVoiceCommandSession();
       }
     } else if (event.type === "error") {
       if (event.message) showToast(event.message);
-      finishVoiceCommandSession();
+      finishVoiceCommandSession({ execute: false });
     }
   });
   const context = getDictationContext();
@@ -2086,14 +2088,14 @@ window.postil = {
   openFolder: (path) => {
     menu.close();
     liveQuotas.closePopover();
-    if (hubPickPending) {
-      hubPickPending = false;
-      void hub.addMonitoredRepo(path);
-      return;
-    }
     if (welcome.refuseWhileOpening()) return;
     hideViews();
     welcome.requestProject("api/open", path);
+  },
+  addHubFolder: (path) => {
+    menu.close();
+    liveQuotas.closePopover();
+    void hub.addMonitoredRepo(path);
   },
   menu: (command) => {
     // A click in the menu bar reaches the page as no event at all, so nothing else closes
@@ -2101,7 +2103,6 @@ window.postil = {
     menu.close();
     liveQuotas.closePopover();
     if (command === "open-folder") {
-      hubPickPending = false;
       welcome.chooseFolder();
     } else if (command === "switch-project") {
       hideViews({ persist: false });
@@ -2505,7 +2506,6 @@ const wizard = wizardDialog($("wizard"), {
     renderRailMemory(view?.memory);
   },
   openFolder: () => {
-    hubPickPending = false;
     welcome.chooseFolder();
   },
   canOpenFolder: () => !state.projectOpen,

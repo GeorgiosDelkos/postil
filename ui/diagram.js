@@ -165,24 +165,39 @@ function layoutWith(diagram, dagre) {
     const margins = container === null ? SPACING : { ...SPACING, marginx: 0, marginy: 0 };
     graph.setGraph({ rankdir: "TB", ...margins });
 
+    // Map raw node ids to opaque index keys (`n0`, `n1`, ...) so vendored dagre's plain `{}`
+    // graphlib tables can never be polluted by `__proto__`, `constructor`, or `toString` ids.
+    const dagreIds = new Map();
+    const dagreId = (raw) => {
+      let key = dagreIds.get(raw);
+      if (key === undefined) {
+        key = `n${dagreIds.size}`;
+        dagreIds.set(raw, key);
+      }
+      return key;
+    };
+
     for (const node of members) {
       if (parents.has(node.id)) {
         const sub = layoutLevel(node.id);
         subLayouts.set(node.id, sub);
-        graph.setNode(node.id, {
+        graph.setNode(dagreId(node.id), {
           width: Math.max(NODE_WIDTH, sub.width + GROUP_PAD * 2),
           height: Math.max(NODE_HEIGHT, sub.height + GROUP_HEADER + GROUP_PAD),
         });
       } else {
-        graph.setNode(node.id, { width: NODE_WIDTH, height: NODE_HEIGHT });
+        graph.setNode(dagreId(node.id), { width: NODE_WIDTH, height: NODE_HEIGHT });
       }
     }
 
     const laid = new Map();
     const lifted = new Set();
     for (const { edge, index, from, to } of edgesByContainer.get(container) ?? []) {
+      const v = dagreId(from);
+      const w = dagreId(to);
       if (from === edge.from && to === edge.to && card(from) && card(to)) {
-        laid.set(index, String(index));
+        const edgeName = `e${index}`;
+        laid.set(index, edgeName);
         const label = edge.label ? edge.label.trim() : "";
         const edgeAttr = label
           ? {
@@ -191,14 +206,14 @@ function layoutWith(diagram, dagre) {
               labelpos: "c",
             }
           : {};
-        graph.setEdge(from, to, edgeAttr, String(index));
+        graph.setEdge(v, w, edgeAttr, edgeName);
       } else {
         // Cross-boundary edge (or edge touching a boundary): add one proxy edge per ordered pair
         // so dagre ranks the boundaries and external nodes cleanly relative to each other.
-        const key = `${from}\0${to}`;
+        const key = `${v}\0${w}`;
         if (!lifted.has(key)) {
           lifted.add(key);
-          graph.setEdge(from, to, {}, `lift:${key}`);
+          graph.setEdge(v, w, {}, `lift${lifted.size}`);
         }
       }
     }
@@ -210,10 +225,12 @@ function layoutWith(diagram, dagre) {
       // when consecutive steps sit in different boundaries.
       const stepped = new Set();
       for (const { from, to } of flowSteps) {
-        const key = `${from}\0${to}`;
+        const v = dagreId(from);
+        const w = dagreId(to);
+        const key = `${v}\0${w}`;
         if (!stepped.has(key)) {
           stepped.add(key);
-          graph.setEdge(from, to, {}, `step:${key}`);
+          graph.setEdge(v, w, {}, `step${stepped.size}`);
         }
       }
     }
@@ -224,7 +241,7 @@ function layoutWith(diagram, dagre) {
     const routed = new Map();
     const labelPositions = new Map();
     for (const node of members) {
-      const box = graph.node(node.id);
+      const box = graph.node(dagreId(node.id));
       const x = box.x - box.width / 2;
       const y = box.y - box.height / 2;
       boxes.set(node.id, { x, y, width: box.width, height: box.height });
@@ -254,7 +271,7 @@ function layoutWith(diagram, dagre) {
 
     for (const [edgeIndex, name] of laid) {
       const edge = diagram.edges[edgeIndex];
-      const data = graph.edge({ v: edge.from, w: edge.to, name });
+      const data = graph.edge({ v: dagreId(edge.from), w: dagreId(edge.to), name });
       routed.set(edgeIndex, data.points);
       if (Number.isFinite(data.x) && Number.isFinite(data.y)) {
         labelPositions.set(edgeIndex, { x: data.x, y: data.y });

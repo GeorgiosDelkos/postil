@@ -65,12 +65,13 @@ function compareNatural(a, b) {
     ia += 1;
     ib += 1;
   }
-  if (ia < lenA) return 1;
-  if (ib < lenB) return -1;
+  if (ia < lenA) return a.charCodeAt(ia) >= 128 ? collator.compare(a, b) : 1;
+  if (ib < lenB) return b.charCodeAt(ib) >= 128 ? collator.compare(a, b) : -1;
   return 0;
 }
 
-const byName = (a, b) => compareNatural(a.name, b.name) || (a.name < b.name ? -1 : 1);
+const byName = (a, b) =>
+  compareNatural(a.name, b.name) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 
 // Builds the tree from repository paths, in any order. A folder is
 // { name, path, folders: [folder], files: [{ name, path }] }, children sorted by name; the

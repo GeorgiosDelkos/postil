@@ -22,19 +22,17 @@ export function findingVerdictTone(word) {
 
 export function findingSelectionFor(selectionMap, scopeKey, findings) {
   const ids = findings.map((f) => f.id);
-  const actionable = findings
-    .filter((f) => {
-      if (!f.verdict?.word) return true;
-      return findingVerdictTone(f.verdict.word) === "attention";
-    })
-    .map((f) => f.id);
+  const isActionable = (f) =>
+    !f.verdict?.word || findingVerdictTone(f.verdict.word) === "attention";
+  const actionable = findings.filter(isActionable).map((f) => f.id);
   const defaultIds = actionable.length > 0 ? actionable : ids;
   let st = selectionMap.get(scopeKey);
   if (!st) {
-    st = { known: new Set(ids), selected: new Set(defaultIds) };
+    st = { known: new Set(ids), selected: new Set(defaultIds), overridden: new Set() };
     selectionMap.set(scopeKey, st);
     return st.selected;
   }
+  if (!st.overridden) st.overridden = new Set();
   const idSet = new Set(ids);
   for (const id of st.selected) {
     if (!idSet.has(id)) st.selected.delete(id);
@@ -42,9 +40,10 @@ export function findingSelectionFor(selectionMap, scopeKey, findings) {
   for (const f of findings) {
     if (!st.known.has(f.id)) {
       st.known.add(f.id);
-      if (!f.verdict?.word || findingVerdictTone(f.verdict.word) === "attention") {
-        st.selected.add(f.id);
-      }
+      if (isActionable(f)) st.selected.add(f.id);
+    } else if (!st.overridden.has(f.id) && !isActionable(f)) {
+      // Auto-deselect findings the judge accepted/rejected unless the engineer toggled them.
+      st.selected.delete(f.id);
     }
   }
   return st.selected;
@@ -142,9 +141,11 @@ export function buildFindingsSectionView(
         toggleAllBtn.disabled = fixDisabled;
         toggleAllBtn.addEventListener("click", () => {
           const selectAll = chosenFindings().length < findings.length;
+          const st = selectionMap.get(scopeKey);
           for (const f of findings) {
             if (selectAll) selected.add(f.id);
             else selected.delete(f.id);
+            st?.overridden?.add(f.id);
           }
           redrawDetail();
         });
@@ -189,6 +190,7 @@ export function buildFindingsSectionView(
         onChange: (checked) => {
           if (checked) selected.add(f.id);
           else selected.delete(f.id);
+          selectionMap.get(scopeKey)?.overridden?.add(f.id);
           card.classList.toggle("is-excluded", !checked);
           syncFixControls();
         },

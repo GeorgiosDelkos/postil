@@ -6,7 +6,7 @@
 // costs nothing noticeable, and one drawing function is easier to keep right than updates by
 // hand. The control that had the focus gets it back by its `data-key`.
 
-import { asCloseButton, composingGate, el, isComposing, uiIcon } from "./dom.js";
+import { asCloseButton, composingGate, el, isComposing, showToast, uiIcon } from "./dom.js";
 import { memoryBackendSummary } from "./hub.js";
 import {
   SCAN_POLL_MS,
@@ -181,8 +181,10 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   }
 
   function fail(error) {
-    ui.error = String(error.message ?? error);
+    const message = String(error.message ?? error);
+    ui.error = message;
     ui.saved = false;
+    if (!dialogEl.open) showToast(message);
     render();
   }
 
@@ -200,11 +202,21 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       fail(new Error(next.error));
       return Promise.resolve(false);
     }
+    const preserveAutoMemory =
+      Boolean(ui.view?.agentMemoryAuto) &&
+      next.settings.agentMemory === ui.view.settings.agentMemory;
+    const wireSettings = preserveAutoMemory
+      ? { ...next.settings, agentMemory: null }
+      : next.settings;
     ui.error = null;
     ui.saved = false;
     ui.pending += 1;
     ui.saves += 1;
-    ui.view = { ...ui.view, settings: next.settings };
+    ui.view = {
+      ...ui.view,
+      settings: next.settings,
+      agentMemoryAuto: preserveAutoMemory,
+    };
     if (dialogEl.open) {
       models.request(next.settings);
       render();
@@ -213,7 +225,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       try {
         // The revision of the last reply: the file as this save expects to find it. A save
         // queued behind another gets the revision that one's reply brought.
-        const body = JSON.stringify({ revision: ui.view.revision, settings: next.settings });
+        const body = JSON.stringify({ revision: ui.view.revision, settings: wireSettings });
         const reply = await fetchSettingsJson("api/settings", { method: "PUT", body });
         ui.pending -= 1;
         ui.saved = ui.pending === 0;
@@ -559,6 +571,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   // page's rules are a first check only (a pasted name with an unusual space passes them).
   async function submitAgentForm() {
     const form = ui.form;
+    if (!form || form.submitting) return;
     const builtIn = ui.view.agents.filter((agent) => agent.builtIn).map((agent) => agent.name);
     const next = saveCustomAgent(ui.view.settings, form, form.previous, builtIn);
     if (next.error) {
@@ -566,12 +579,21 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       render();
       return;
     }
-    if (await save(next)) ui.form = null;
-    else {
-      form.error = ui.error;
-      ui.error = null;
-    }
+    form.submitting = true;
     render();
+    try {
+      const ok = await save(next);
+      if (ui.form !== form) return;
+      if (ok) {
+        ui.form = null;
+      } else {
+        form.error = ui.error;
+        ui.error = null;
+      }
+    } finally {
+      form.submitting = false;
+      render();
+    }
   }
 
   function chosenAgent() {

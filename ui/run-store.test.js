@@ -805,3 +805,37 @@ test("a thread changed by a pull request action is read again", async (t) => {
   await settle();
   assert.equal(store.thread("R1")?.state, "ended");
 });
+
+test("deleted live background run missing from api/runs is pruned without an error loop", async (t) => {
+  let exists = true;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.startsWith("api/runs")) {
+      return new Response(
+        JSON.stringify({
+          runs: exists ? ["R1"] : [],
+          live: exists ? [{ id: "R1", thread: "R1" }] : [],
+          index: [],
+        }),
+      );
+    }
+    if (url.startsWith("api/run?id=R1")) {
+      if (!exists) return new Response("gone", { status: 404 });
+      return new Response(JSON.stringify({ id: "R1", status: "running", entries: [] }));
+    }
+    return new Response("null");
+  });
+  const errors = [];
+  const store = runStore({
+    render() {},
+    onChange() {},
+    onLoaded() {},
+    onError: (msg) => errors.push(msg),
+  });
+  await store.sync();
+  assert.equal(store.liveRuns().length, 1);
+
+  exists = false;
+  await store.sync();
+  assert.equal(store.liveRuns().length, 0);
+  assert.deepEqual(errors, []);
+});

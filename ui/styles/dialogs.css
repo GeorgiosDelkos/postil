@@ -265,6 +265,7 @@
   white-space: nowrap;
   text-overflow: ellipsis;
   direction: rtl;
+  unicode-bidi: isolate;
   text-align: left;
   font: var(--fs-xs) var(--font-mono);
   user-select: text;

@@ -986,11 +986,16 @@ export function planView({
     head.append(titleWrap);
 
     const selected = proposalSetFor(plan);
-    if (judge.proposals?.length) {
-      const applyBtn = el("button", "button primary", "Apply Selected to Plan");
-      applyBtn.type = "button";
+    let applyBtn = null;
+    const syncApplyDisabled = () => {
+      if (!applyBtn) return;
       applyBtn.disabled =
         Boolean(plan.activeRunId) || ui.startingTurn.has(plan.id) || selected.size === 0;
+    };
+    if (judge.proposals?.length) {
+      applyBtn = el("button", "button primary", "Apply Selected to Plan");
+      applyBtn.type = "button";
+      syncApplyDisabled();
       applyBtn.addEventListener("click", () => {
         const chosen = judge.proposals.filter((p) => selected.has(p.id));
         if (!chosen.length) return;
@@ -1018,12 +1023,18 @@ export function planView({
           onChange: (checked) => {
             if (checked) selected.add(prop.id);
             else selected.delete(prop.id);
+            syncApplyDisabled();
+            const seq = (ui.proposalSeq?.get(plan.id) ?? 0) + 1;
+            if (!ui.proposalSeq) ui.proposalSeq = new Map();
+            ui.proposalSeq.set(plan.id, seq);
             void queuePlanPatch(plan.id, (latest) => {
               const next = new Set(latest.acceptedProposals ?? []);
               if (checked) next.add(prop.id);
               else next.delete(prop.id);
               return { acceptedProposals: [...next] };
             }).then((updated) => {
+              // Only sync optimistic state from the latest queued patch response.
+              if (ui.proposalSeq.get(plan.id) !== seq) return;
               if (!updated) {
                 ui.selectedProposals.delete(plan.id);
                 ui.mainDigest = null;
@@ -1263,7 +1274,11 @@ export function planView({
     head.append(el("div", "hub-subhead", "Planner Thread"));
     const settingsView = getSettingsView?.();
     const enabledAgents = settingsView?.settings?.enabledAgents ?? [];
-    const defaultAgent = settingsView?.settings?.defaultAgent ?? enabledAgents[0] ?? "";
+    const defaultAgent =
+      settingsView?.settings?.modelTiers?.frontier?.[0]?.name ??
+      settingsView?.settings?.agent?.name ??
+      enabledAgents[0] ??
+      "";
     const chosenAgent = plan.agent || defaultAgent;
     if (enabledAgents.length || chosenAgent) {
       const choices = enabledAgents.includes(chosenAgent)
@@ -1289,7 +1304,7 @@ export function planView({
         { name: chosenAgent, model: plan.model ?? null },
         models.models[chosenAgent],
         (nextModel) => {
-          void updatePlanPatch(plan.id, { model: nextModel ?? null });
+          void updatePlanPatch(plan.id, { agent: chosenAgent, model: nextModel ?? null });
         },
       );
       controlsRow.append(agentCell, modelCell);
@@ -1526,12 +1541,21 @@ export function planView({
     judgeBtn.hidden = true;
     threadToggleBtn.hidden = true;
 
-    const draft = ui.gateDrafts.get(pipe.id) ?? {
-      accepted: new Set((pipe.planJudge?.proposals ?? []).map((p) => p.id)),
-      extra: "",
-      feedback: "",
-    };
-    ui.gateDrafts.set(pipe.id, draft);
+    const currentPropIds = (pipe.planJudge?.proposals ?? []).map((p) => p.id);
+    const propKey = currentPropIds.join("\0");
+    let draft = ui.gateDrafts.get(pipe.id);
+    if (!draft) {
+      draft = {
+        propKey,
+        accepted: new Set(currentPropIds),
+        extra: "",
+        feedback: "",
+      };
+      ui.gateDrafts.set(pipe.id, draft);
+    } else if (draft.propKey !== propKey) {
+      draft.propKey = propKey;
+      draft.accepted = new Set(currentPropIds);
+    }
 
     const wrap = el("div", "plan-gate-unified");
     const head = el("div", "plan-doc-head");
@@ -1649,7 +1673,7 @@ export function planView({
       renderMain();
       try {
         await onGateDecision?.("revise", pipe.id, { feedback: draft.feedback.trim() });
-        draft.feedback = "";
+        ui.gateDrafts.delete(pipe.id);
       } catch (error) {
         onError?.(String(error?.message ?? error));
       } finally {
@@ -1664,8 +1688,9 @@ export function planView({
       ui.gateBusy = true;
       renderMain();
       try {
+        const validProps = new Set(currentPropIds);
         await onGateDecision?.("approve", pipe.id, {
-          acceptedProposals: [...draft.accepted],
+          acceptedProposals: [...draft.accepted].filter((id) => validProps.has(id)),
           extraInstructions: draft.extra.trim() || null,
         });
         ui.gateDrafts.delete(pipe.id);
@@ -1765,7 +1790,11 @@ export function planView({
     const { live: _live, ...structuralPlan } = plan;
     const settingsView = getSettingsView?.();
     const enabledAgents = settingsView?.settings?.enabledAgents ?? [];
-    const defaultAgent = settingsView?.settings?.defaultAgent ?? enabledAgents[0] ?? "";
+    const defaultAgent =
+      settingsView?.settings?.modelTiers?.frontier?.[0]?.name ??
+      settingsView?.settings?.agent?.name ??
+      enabledAgents[0] ??
+      "";
     const mainDigest = JSON.stringify([
       structuralPlan,
       ui.editorMode,
@@ -1797,8 +1826,12 @@ export function planView({
     }
     ui.mainDigest = mainDigest;
 
-    const prevDocScroll = stage.querySelector(".plan-doc-col")?.scrollTop ?? 0;
-    const prevThreadScroll = stage.querySelector(".plan-thread-body")?.scrollTop ?? 0;
+    const samePlan = ui.lastMainPlanId === plan.id;
+    ui.lastMainPlanId = plan.id;
+    const prevDocScroll = samePlan ? (stage.querySelector(".plan-doc-col")?.scrollTop ?? 0) : 0;
+    const prevThreadScroll = samePlan
+      ? (stage.querySelector(".plan-thread-body")?.scrollTop ?? 0)
+      : 0;
     keepFocus(stage, () => {
       const grid = el("div", "plan-workspace-grid");
       grid.append(renderDocumentPane(plan), renderThreadRail(plan));
@@ -1818,37 +1851,43 @@ export function planView({
   }
 
   async function openCreateDialog({ repoPath = null, title = "", goal = "", labels = [] } = {}) {
-    if (!createDialogEl) return;
-    await ensureMonitoredRepos?.();
-    const repos = (getMonitoredRepos?.() ?? []).filter((r) => r.exists !== false);
-    if (!repos.length) {
-      onError?.("Add at least one monitored repository in Hub Issues before starting a plan.");
-      return;
+    if (!createDialogEl || createDialogEl.open || ui.openingCreate) return;
+    ui.openingCreate = true;
+    try {
+      await ensureMonitoredRepos?.();
+      if (createDialogEl.open) return;
+      const repos = (getMonitoredRepos?.() ?? []).filter((r) => r.exists !== false);
+      if (!repos.length) {
+        onError?.("Add at least one monitored repository in Hub Issues before starting a plan.");
+        return;
+      }
+      const currentRoot = getCurrentRepoRoot?.();
+      const initialRepo =
+        (repoPath && repos.find((r) => r.path === repoPath)?.path) ||
+        (currentRoot && repos.find((r) => r.path === currentRoot)?.path) ||
+        repos[0].path;
+      openCreatePlanModal({
+        dialog: createDialogEl,
+        repos,
+        initialRepo,
+        title,
+        goal,
+        labels,
+        fetchJson,
+        onCreated(created, initialPrompt) {
+          upsertPlan(created);
+          ui.selectedGateId = null;
+          ui.selectedId = created.id;
+          ui.editorMode = "preview";
+          render();
+          if (initialPrompt) {
+            void sendTurn(created, initialPrompt);
+          }
+        },
+      });
+    } finally {
+      ui.openingCreate = false;
     }
-    const currentRoot = getCurrentRepoRoot?.();
-    const initialRepo =
-      (repoPath && repos.find((r) => r.path === repoPath)?.path) ||
-      (currentRoot && repos.find((r) => r.path === currentRoot)?.path) ||
-      repos[0].path;
-    openCreatePlanModal({
-      dialog: createDialogEl,
-      repos,
-      initialRepo,
-      title,
-      goal,
-      labels,
-      fetchJson,
-      onCreated(created, initialPrompt) {
-        upsertPlan(created);
-        ui.selectedGateId = null;
-        ui.selectedId = created.id;
-        ui.editorMode = "preview";
-        render();
-        if (initialPrompt) {
-          void sendTurn(created, initialPrompt);
-        }
-      },
-    });
   }
 
   async function openForIssue(item) {
@@ -1967,8 +2006,20 @@ export function planView({
       for (const [planId, text] of ui.promptDrafts) {
         if (String(text ?? "").trim() && ui.plans.some((p) => p.id === planId)) return true;
       }
+      const pendingGates = getPendingGates?.() ?? [];
+      for (const [pipeId, draft] of ui.gateDrafts) {
+        if (
+          pendingGates.some((g) => g.id === pipeId) &&
+          (String(draft?.extra ?? "").trim() || String(draft?.feedback ?? "").trim())
+        ) {
+          return true;
+        }
+      }
       for (const [key, text] of ui.subTitleDrafts) {
-        const [planId, subId] = key.split(":");
+        const sep = key.indexOf(":");
+        if (sep < 0) continue;
+        const planId = key.slice(0, sep);
+        const subId = key.slice(sep + 1);
         const sub = ui.plans.find((p) => p.id === planId)?.subIssues?.find((s) => s.id === subId);
         if (sub && String(text ?? "").trim() !== sub.title) return true;
       }
@@ -1996,8 +2047,24 @@ export function planView({
           return;
         }
       }
+      const pendingGates = getPendingGates?.() ?? [];
+      for (const [pipeId, draft] of ui.gateDrafts) {
+        if (!pendingGates.some((g) => g.id === pipeId)) continue;
+        const hasExtra = Boolean(String(draft?.extra ?? "").trim());
+        const hasFeedback = Boolean(String(draft?.feedback ?? "").trim());
+        if (hasExtra || hasFeedback) {
+          ui.selectedGateId = pipeId;
+          render();
+          const key = hasFeedback ? `gate-feedback:${pipeId}` : `gate-extra:${pipeId}`;
+          viewEl.querySelector(`[data-focus-key="${CSS.escape(key)}"]`)?.focus();
+          return;
+        }
+      }
       for (const [key, text] of ui.subTitleDrafts) {
-        const [planId, subId] = key.split(":");
+        const sep = key.indexOf(":");
+        if (sep < 0) continue;
+        const planId = key.slice(0, sep);
+        const subId = key.slice(sep + 1);
         const sub = ui.plans.find((p) => p.id === planId)?.subIssues?.find((s) => s.id === subId);
         if (sub && String(text ?? "").trim() !== sub.title) {
           ui.selectedGateId = null;

@@ -40,6 +40,8 @@ export function parsePatch(patch, tooLarge = []) {
       if (line.startsWith("new file mode")) file.status = "added";
       else if (line.startsWith("deleted file mode")) file.status = "deleted";
       else if (line.startsWith("Binary files ")) file.binary = true;
+      else if (line.startsWith("rename to ")) file.path = unquote(line.slice("rename to ".length));
+      else if (line.startsWith("copy to ")) file.path = unquote(line.slice("copy to ".length));
       else if (line.startsWith("+++ ") && line !== "+++ /dev/null")
         file.path = sidePath(line.slice(4), "b/");
       else if (line.startsWith("--- ") && file.status === "deleted")
@@ -80,18 +82,29 @@ export function parsePatch(patch, tooLarge = []) {
   return files;
 }
 
-// The path a `diff --git a/x b/x` line names: its second half. Renames are off (`--no-renames`),
-// so both halves name the same file; a path with spaces keeps them. A path git quotes (one
-// with a control character, a quote or a backslash: src/repo.rs turns quoting of other bytes
-// off) is quoted in both halves.
+// The path a `diff --git a/<old> b/<new>` line names: its second half. Handles equal-length
+// paths with spaces, unequal-length rename paths (as GitHub PR diffs emit), and quoted halves.
 function pathOf(line) {
   const rest = line.slice("diff --git ".length);
   if (rest.startsWith('"')) {
     const second = rest.slice(quotedEnd(rest) + 1).trimStart();
     return sidePath(second, "b/");
   }
-  const half = (rest.length - " ".length) / 2;
-  return rest.slice(half + " ".length + "b/".length);
+  const quotedB = rest.indexOf(' "b/');
+  if (quotedB >= 0) return sidePath(rest.slice(quotedB + 1), "b/");
+  const half = (rest.length - 1) / 2;
+  if (
+    Number.isInteger(half) &&
+    rest[half] === " " &&
+    rest.startsWith("a/") &&
+    rest.slice(half + 1, half + 3) === "b/" &&
+    rest.slice(2, half) === rest.slice(half + 3)
+  ) {
+    return rest.slice(half + 3);
+  }
+  const split = rest.lastIndexOf(" b/");
+  if (split >= 0) return rest.slice(split + 3);
+  return rest;
 }
 
 // A side's path from `a/x`, `b/x` or a quoted `"b/x"`, without its prefix.

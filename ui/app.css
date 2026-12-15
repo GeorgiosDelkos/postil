@@ -71,8 +71,8 @@
   --map: #d9a0c9;
   --map-wash: rgb(217 160 201 / 10%);
   --map-border: rgb(217 160 201 / 34%);
-  --attention: #d9a66b;
-  --attention-border: rgb(217 166 107 / 36%);
+  --attention: #e59956;
+  --attention-border: rgb(229 153 86 / 36%);
 
   --syntax-keyword: #c5a3d9;
   --syntax-function: #a9bfe0;
@@ -195,8 +195,8 @@
     --map: #a0457f;
     --map-wash: rgb(160 69 127 / 8%);
     --map-border: rgb(160 69 127 / 28%);
-    --attention: #a35f1c;
-    --attention-border: rgb(163 95 28 / 28%);
+    --attention: #bf5419;
+    --attention-border: rgb(191 84 25 / 28%);
 
     --syntax-keyword: #7d4e9e;
     --syntax-function: #3c5f9c;
@@ -253,15 +253,18 @@ body {
   cursor: default;
 }
 
-code,
-pre,
-kbd,
-samp,
 button,
 input,
 select,
 textarea {
   font-family: "Geist", system-ui, sans-serif;
+}
+
+code,
+pre,
+kbd,
+samp {
+  font-family: var(--font-mono);
 }
 
 .visually-hidden {
@@ -581,11 +584,18 @@ textarea.field {
   font-weight: 500;
 }
 
-.primary-nav > .activity-btn[aria-pressed="true"] {
+.primary-nav > .activity-btn:hover {
+  background: transparent;
+  color: var(--text-strong);
+}
+
+.primary-nav > .activity-btn[aria-pressed="true"],
+.primary-nav > .activity-btn[aria-pressed="true"]:hover {
   background: transparent;
   color: var(--text-strong);
   font-weight: 600;
   border-bottom-color: var(--accent);
+  box-shadow: none;
 }
 
 .code-map-toggle {

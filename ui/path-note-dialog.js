@@ -104,9 +104,9 @@ export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend, repo
     save.title = asks
       ? "Asks the default agent, which only reads, in a thread of its own."
       : "Keeps the note in the tray, to send when you choose.";
-    save.addEventListener("click", () => submit(input, why));
-
     const dictation = attachDictation(input);
+    save.addEventListener("click", () => submit(input, why, dictation));
+
     foot.append(
       el("span", "hint", "⌘↵ save"),
       el("span", "spacer"),
@@ -121,9 +121,12 @@ export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend, repo
   // Stores the note in the tray, or asks the question, and closes the dialog. A refusal is
   // shown in the dialog, which stays open with the text; when the dialog was closed while the
   // request ran, it is reported all the same, so the engineer does not take it as done.
-  async function submit(input, why) {
+  async function submit(input, why, dictation = null) {
     const current = writing;
     if (!current || current.saving) return;
+    const typed = input.value;
+    dictation?.cancel();
+    input.value = typed;
     const asks = current.intent === "ask";
     const text = input.value.trim();
     if (!text) {

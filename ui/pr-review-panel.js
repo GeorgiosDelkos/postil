@@ -48,6 +48,7 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
         draftsLoaded: false,
         draftsLoading: false,
         draftsError: null,
+        draftsVersion: 0,
         editingCommentIdx: null,
         editingCommentText: null,
         composer: null,
@@ -132,6 +133,7 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
     onRedraw();
     try {
       const query = `number=${encodeURIComponent(number)}&pipeline=${encodeURIComponent(pr.id)}`;
+      const draftsVersionBefore = drafts.draftsVersion;
       const [diffOutcome, draftOutcome] = await Promise.allSettled([
         needDiff ? fetch(`api/pr/diff?${query}`) : Promise.resolve(null),
         needDrafts
@@ -147,14 +149,16 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
           else st.detail = await diffRes.json();
         }
       }
-      if (needDrafts && !drafts.draftsLoaded) {
+      if (needDrafts && !drafts.draftsLoaded && drafts.draftsVersion === draftsVersionBefore) {
         if (draftOutcome.status === "rejected") {
           drafts.draftsError = String(draftOutcome.reason?.message ?? draftOutcome.reason);
         } else if (draftOutcome.value) {
           try {
             const saved = await savedDraftComments(draftOutcome.value);
-            drafts.draftComments = saved;
-            drafts.draftsLoaded = true;
+            if (!drafts.draftsLoaded && drafts.draftsVersion === draftsVersionBefore) {
+              drafts.draftComments = saved;
+              drafts.draftsLoaded = true;
+            }
           } catch (err) {
             drafts.draftsError = String(err?.message ?? err);
           }
@@ -211,6 +215,7 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
 
   function persistPrDraftComments(number, comments) {
     const st = prDiffStateFor(number);
+    st.draftsVersion += 1;
     st.draftComments = comments;
     onRedraw();
     st.saving = st.saving.then(() => saveDraftComments(number, st));
@@ -221,6 +226,8 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
     draft.summary = "";
     const diffState = prDiffs.get(number);
     if (!diffState || sent.length === 0) return;
+    diffState.editingCommentIdx = null;
+    diffState.editingCommentText = null;
     void persistPrDraftComments(number, draftsLeftAfterPost(diffState.draftComments, sent));
   }
 
@@ -423,6 +430,14 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
       addBtn.type = "button";
       addBtn.disabled = !area.value.trim();
       const submitComment = () => {
+        if (!diffState.draftsLoaded) {
+          showToast(
+            diffState.draftsError
+              ? "Retry loading saved PR comments before adding a new one."
+              : "Waiting for saved PR comments to finish loading…",
+          );
+          return;
+        }
         const body = (diffState.composer?.text ?? area.value).trim();
         if (!body) return;
         const commit = shownCommit(view.detail);
@@ -553,6 +568,14 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
     sec.addEventListener("click", (event) => {
       const btn = event.target.closest("button[data-comment-path]");
       if (!btn || !sec.contains(btn)) return;
+      if (!diffState.draftsLoaded) {
+        showToast(
+          diffState.draftsError
+            ? "Retry loading saved PR comments before adding a new one."
+            : "Waiting for saved PR comments to finish loading…",
+        );
+        return;
+      }
       if (holdsComment(diffState)) return;
       const path = btn.dataset.commentPath;
       const lineNum = Number(btn.dataset.commentLine);

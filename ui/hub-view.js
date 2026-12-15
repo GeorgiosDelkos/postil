@@ -1037,6 +1037,8 @@ export function hubView({
     const kindTotals = countItemsByKind(ui.data?.items);
     const topBarDigest = JSON.stringify([
       minuteBucket,
+      ui.eventsOpen,
+      ui.autopilotOpen,
       ui.autopilot !== null,
       ui.autopilot?.enabled ?? false,
       ui.autopilot?.paused ?? false,
@@ -1072,12 +1074,13 @@ export function hubView({
         ? (findPlanForIssue?.(selected.repoPath, selected.number)?.id ?? null)
         : null;
     const hasActiveFilters = Boolean(ui.query.trim()) || ui.priority !== "all" || ui.kind !== "all";
+    const hasRepos = (ui.data?.repos?.length ?? 0) > 0;
     const inspDigest = JSON.stringify([
       ui.chosenLane,
       ui.baseLane,
       ui.prMode,
       ui.rosterExpanded,
-      selected ? null : hasActiveFilters,
+      selected ? null : [hasRepos, Boolean(ui.data?.syncing), hasActiveFilters],
       [...ui.discarding],
       ui.customStages,
       ui.humanGate,
@@ -1114,8 +1117,15 @@ export function hubView({
     if (inspDigest !== ui.inspDigest || ageMoved) {
       ui.inspDigest = inspDigest;
       ui.inspMinute = minuteBucket;
-      const readScroll = dom.inspBody.querySelector(".hub-reading-col")?.scrollTop ?? 0;
-      const wbScroll = dom.inspBody.querySelector(".hub-workbench-body")?.scrollTop ?? 0;
+      const nextKey = selected ? itemKey(selected) : null;
+      const sameItem = nextKey !== null && nextKey === ui.lastInspKey;
+      ui.lastInspKey = nextKey;
+      const readScroll = sameItem
+        ? (dom.inspBody.querySelector(".hub-reading-col")?.scrollTop ?? 0)
+        : 0;
+      const wbScroll = sameItem
+        ? (dom.inspBody.querySelector(".hub-workbench-body")?.scrollTop ?? 0)
+        : 0;
       keepFocus(dom.inspBody, () => renderInspectorContent(dom, selected, settingsView));
       const nextRead = dom.inspBody.querySelector(".hub-reading-col");
       const nextWb = dom.inspBody.querySelector(".hub-workbench-body");
@@ -1372,6 +1382,7 @@ export function hubView({
           );
           row.addEventListener("click", () => {
             ui.eventsOpen = false;
+            renderTopBar(dom);
             void openEvent(ev);
           });
           list.append(row);
@@ -1917,7 +1928,10 @@ export function hubView({
       const memList = el("div", "hub-mem-list");
       for (const hit of item.memories) {
         const card = el("div", "hub-mem-hit");
-        card.append(el("span", "hub-mem-id", hit.id), fillInlineMarkdown(el("span"), hit.summary));
+        card.append(
+          el("span", "hub-mem-id", hit.id),
+          fillInlineMarkdown(el("span"), hit.summary, { files: false }),
+        );
         memList.append(card);
       }
       memSec.append(memList);

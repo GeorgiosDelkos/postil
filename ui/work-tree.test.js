@@ -345,4 +345,77 @@ describe("tree flattening, breadcrumbs, and keyboard navigation", () => {
     assert.deepEqual(stepTreeKey(mixed, "a", "ArrowDown"), { selectKey: "c" });
     assert.deepEqual(stepTreeKey(mixed, "c", "ArrowUp"), { selectKey: "a" });
   });
+
+  it("assigns tone 'failed' to failed pipelines and threads and tracks implementRunId follow-ups", () => {
+    const failedPipe = {
+      id: "R40",
+      kind: "issue",
+      number: 99,
+      title: "Broken build",
+      lane: "middle",
+      status: "failed",
+      implementRunId: "R40",
+      stages: [
+        { index: 0, kind: "implement", label: "Implement", status: "completed", runId: "R40" },
+        { index: 1, kind: "reviewPropose", label: "Review", status: "failed", runId: "R41" },
+      ],
+    };
+    const failedThread = {
+      id: "R50",
+      agent: "Claude",
+      status: "failed",
+      notes: ["N1"],
+      entries: [],
+    };
+    const tree = buildWorkTree({
+      pipelines: [failedPipe],
+      knownViews: [
+        failedThread,
+        { id: "R40", agent: "Claude", status: "ended", entries: [] },
+        { id: "R41", agent: "Grok", status: "failed", entries: [] },
+        { id: "R42", agent: "Claude", status: "running", followUp: { of: "R40" }, entries: [] },
+      ],
+    });
+    // R42 is a live follow-up attached to implementRunId (R40), so failedPipe moves into working.
+    assert.equal(tree.working.length, 1);
+    assert.equal(tree.working[0].key, "pipeline:R40");
+    // failedThread gets tone 'failed', populates counts.failed, and matches the 'failed' filter.
+    assert.equal(tree.counts.failed, 1);
+    const onlyFailed = buildWorkTree({
+      pipelines: [failedPipe],
+      knownViews: [failedThread],
+      filter: "failed",
+    });
+    assert.equal(onlyFailed.counts.failed, 2);
+    assert.equal(onlyFailed.done.length, 2);
+  });
+
+  it("marks Review sub-node Clean/resolved when reviewJudge is skipped on zero findings", () => {
+    const cleanPipe = {
+      id: "R60",
+      kind: "issue",
+      number: 100,
+      title: "Clean change",
+      lane: "middle",
+      status: "completed",
+      implementRunId: "R60",
+      findings: [],
+      stages: [
+        { index: 0, kind: "implement", label: "Implement", status: "completed", runId: "R60" },
+        { index: 1, kind: "reviewPropose", label: "Reviewer", status: "completed", runId: "R61" },
+        { index: 2, kind: "reviewJudge", label: "Judge", status: "skipped", runId: null },
+      ],
+    };
+    const tree = buildWorkTree({
+      pipelines: [cleanPipe],
+      knownViews: [
+        { id: "R60", agent: "Claude", status: "ended", entries: [] },
+        { id: "R61", agent: "Grok", status: "ended", entries: [] },
+      ],
+    });
+    const revNode = tree.done[0].children.find((c) => c.kind === "pipeline-review");
+    assert.ok(revNode);
+    assert.equal(revNode.badge, "Clean");
+    assert.equal(revNode.icon, "resolved");
+  });
 });

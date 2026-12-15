@@ -1524,6 +1524,17 @@ body.runs-mode > .divider {
   background: var(--removed-wash);
 }
 
+/* Narrow diff panes automatically stack Split diff rows into unified vertical order so code
+   never clips horizontally. Placed after `.changes-split-row` so equal-specificity rules win. */
+@container (max-width: 720px) {
+  .changes-split-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .changes-split-cell.empty {
+    display: none;
+  }
+}
+
 .changes-intraline {
   background: var(--selection);
   color: inherit;

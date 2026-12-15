@@ -63,9 +63,13 @@ export function normalize(transcript) {
 }
 
 // Strips a matched command prefix from `raw` while preserving original casing and punctuation
-// in the remaining tail (handling punctuation attached directly to the keyword, e.g. "Note:x").
+// in the remaining tail (handling leading quotes/punctuation and punctuation attached to keyword).
 function extractAfterPrefix(raw, prefixRe) {
-  return raw.trim().replace(prefixRe, "").trim();
+  let tail = raw.trim().replace(prefixRe, "").trim();
+  if (/^["']/.test(raw.trim()) && /["']$/.test(tail)) {
+    tail = tail.slice(0, -1).trim();
+  }
+  return tail;
 }
 
 // Matches a full utterance against the fixed voice command grammar and checks `context` so a
@@ -104,7 +108,10 @@ export function command(transcript, context = {}) {
   }
 
   if (norm.startsWith("note ")) {
-    const text = extractAfterPrefix(transcript, /^note\b[\s,.:;-]*/i);
+    const text = extractAfterPrefix(
+      transcript,
+      /^[.,!?;:"'()[\]{}\s]*note\b[\s.,!?;:"'()[\]{}-]*/i,
+    );
     if (!text) return null;
     return (
       blockedByDialog() ??
@@ -115,7 +122,7 @@ export function command(transcript, context = {}) {
   }
 
   if (norm.startsWith("ask ")) {
-    const text = extractAfterPrefix(transcript, /^ask\b[\s,.:;-]*/i);
+    const text = extractAfterPrefix(transcript, /^[.,!?;:"'()[\]{}\s]*ask\b[\s.,!?;:"'()[\]{}-]*/i);
     if (!text) return null;
     return (
       blockedByDialog() ??
@@ -138,7 +145,10 @@ export function command(transcript, context = {}) {
 
   // "Go to" or "goto": the name as said, its case and inner punctuation kept, for the index.
   if (norm.startsWith("go to ") || norm.startsWith("goto ")) {
-    const name = extractAfterPrefix(transcript, /^go\s*to\b[\s,.:;-]*/i)
+    const name = extractAfterPrefix(
+      transcript,
+      /^[.,!?;:"'()[\]{}\s]*go\s*to\b[\s.,!?;:"'()[\]{}-]*/i,
+    )
       .replace(TRAILING_PUNCT, "")
       .trim();
     if (!name) return null;

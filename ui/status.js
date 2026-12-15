@@ -109,12 +109,17 @@ function saidMapFor(entries) {
   return map;
 }
 
+function escapeRegExp(text) {
+  return String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 export function agentSaid(run, id) {
   if (SIMPLE_ID.test(id)) {
     return saidMapFor(run.entries).get(id) ?? null;
   }
+  const escaped = escapeRegExp(id);
   const line = new RegExp(
-    String.raw`^\s*(?:[-*+]|\d+[.)])?\s*(?:\*\*|__|\x60)?\[?${id}\]?(?:\*\*|__|\x60)?` +
+    String.raw`^\s*(?:[-*+]|\d+[.)])?\s*(?:\*\*|__|\x60)?\[?${escaped}\]?(?:\*\*|__|\x60)?` +
       String.raw`(?:\s*\([^)]*\))?\s*(?::\*\*|:__|[:.)\-–—])\s*(?:\*\*|__)?\s*(\S.*)$`,
   );
   let said = null;
@@ -148,7 +153,7 @@ export function noteHistory(note, run) {
       steps.push({ kind: "tool", ...toolRow(item, live) });
     }
   }
-  const named = new RegExp(String.raw`\b${note.id}\b`);
+  const named = new RegExp(String.raw`\b${escapeRegExp(note.id)}\b`);
   for (const step of plan ?? []) {
     if (named.test(step.content))
       steps.push({ kind: "step", text: step.content, status: step.status });

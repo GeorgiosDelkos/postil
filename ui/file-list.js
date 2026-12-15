@@ -115,6 +115,7 @@ export function fileList({
         if (seq !== searchSeq) return;
         if (!res.ok) throw new Error(await res.text());
         const data = await res.json();
+        if (seq !== searchSeq) return;
         searchResults = data.matches ?? [];
         searchError = null;
       } catch (error) {
@@ -721,6 +722,11 @@ export function fileList({
     } else if (event.key === "Enter") {
       // With no filter text there is no match.
       if (!filterEl.value.trim() && sidebarMode !== "changed") return;
+      if (filterFrame) {
+        cancelAnimationFrame(filterFrame);
+        filterFrame = 0;
+        renderFiles();
+      }
       const active = filesEl.querySelector(".file.active") ?? filesEl.querySelector(".file");
       const { line } = parseFilterNeedle(filterEl.value);
       // Focus moves to the code so the next `c` opens the composer instead of typing a letter.

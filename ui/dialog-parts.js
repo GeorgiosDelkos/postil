@@ -3,7 +3,7 @@
 // warning an ask shows, a list's filter pill and search box, a CI check's row and a
 // permission request's card.
 
-import { closeButton, el, webUrl } from "./dom.js";
+import { closeButton, el, isComposing, webUrl } from "./dom.js";
 import { keyFor, partLines, permissionKeys } from "./run.js";
 import { checkState, checkTone } from "./runs-overview.js";
 import { pickedReviewers } from "./settings.js";
@@ -57,7 +57,7 @@ export function searchBox({ placeholder, label, onQuery }) {
   input.setAttribute("aria-label", label);
   input.addEventListener("input", () => onQuery(input.value));
   input.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape") return;
+    if (isComposing(event) || event.key !== "Escape") return;
     event.preventDefault();
     event.stopPropagation();
     if (input.value) {
@@ -141,7 +141,9 @@ export function reviewSection(title, { reviewed, names, busy, start, hintClass }
   button.addEventListener("click", () => {
     // Once: a second click would only be refused, as a run is then under way.
     button.disabled = true;
-    start();
+    Promise.resolve(start()).finally(() => {
+      if (button.isConnected) button.disabled = false;
+    });
   });
   label.append(button);
   part.append(label);
@@ -172,8 +174,15 @@ export function reviewButton({ reviewed, candidates, pick, busy, start, redraw }
   button.addEventListener("click", () => {
     // Once: a second click would only be refused, as a run is then under way.
     button.disabled = true;
+    const wasOpen = pick.open;
     pick.open = false;
-    start(chosen.map((each) => each.slot));
+    if (wasOpen) redraw?.();
+    Promise.resolve(start(chosen.map((each) => each.slot))).finally(() => {
+      if (button.isConnected) {
+        button.disabled = false;
+        redraw?.();
+      }
+    });
   });
   const more = el("button", "button split-button-more", "▾");
   more.type = "button";

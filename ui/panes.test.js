@@ -150,3 +150,25 @@ test("a double-click resets one pane and leaves the others", () => {
   assert.deepEqual(reset(layout(400, 600, 700), defaults, "tray"), layout(400, 320, 700));
   assert.deepEqual(reset(layout(400, 600, 700), defaults, "map"), layout(400, 600, 400));
 });
+
+test("collapsed tray frees space for sidebar and map across narrow and wide windows", () => {
+  const trayClosed = { trayOpen: false };
+  const mapOnly = { mapOpen: true, trayOpen: false };
+  // With tray collapsed, narrow windows fit map+code side by side without going narrow as early.
+  assert.equal(fit(layout(248, 320), limits, 1000, mapOnly).narrow, false);
+  assert.equal(fit(layout(248, 320), limits, 1000, open).narrow, true);
+  // Sidebar can expand wider when tray is closed.
+  const fitted = fit(layout(480, 320), limits, 1000, trayClosed);
+  assert.equal(fitted.sidebar, 480);
+  // Dragging and stepping sidebar keep drawn width equal to saved width.
+  const dragged = drag(layout(248, 320), limits, "files", 420, 900, trayClosed);
+  assert.equal(fit(dragged, limits, 900, trayClosed).sidebar, dragged.sidebar);
+  const stepped = step(layout(248, 320), limits, "files", 64, 900, trayClosed);
+  assert.equal(fit(stepped, limits, 900, trayClosed).sidebar, stepped.sidebar);
+  // Map + collapsed tray stays consistent across widths.
+  for (const width of [1000, 1260, 1600]) {
+    const next = drag(layout(248, 320, 400), limits, "map", width - 400, width, mapOnly);
+    const drawn = fit(next, limits, width, mapOnly);
+    assert.equal(drawn.map, next.map, `map in ${width}`);
+  }
+});

@@ -65,7 +65,13 @@ import {
   threadKey,
   threadOf,
 } from "./status.js";
-import { ancestorsOf, buildWorkTree, findTreeNode, workBadgeState } from "./work-tree.js";
+import {
+  ancestorsOf,
+  buildWorkTree,
+  findTreeNode,
+  pipelineTailId,
+  workBadgeState,
+} from "./work-tree.js";
 
 const STAGE_TO_STATUS_ICON = {
   completed: "resolved",
@@ -171,6 +177,7 @@ export function runsView({
         ui.selectedKey = null;
       }
       ui.detailDigest = null;
+      pruneWorkItemUi(id);
       await Promise.all([runs.reload(), pipelineGate.sync()]);
       onListChange();
       const freed = formatFreedBytes(report?.freedBytes ?? 0);
@@ -430,7 +437,12 @@ export function runsView({
     loadRunsForSelection(tree, ui.selectedKey);
 
     cachedInboxSnapshot = { tree, selectedKey: ui.selectedKey, everything: true };
-    cachedBadgeSnapshot = workBadgeState({ pipelines, liveRuns, notes });
+    cachedBadgeSnapshot = workBadgeState({
+      pipelines,
+      liveRuns,
+      notes,
+      liveThread: (id) => runs.liveThread(id),
+    });
 
     renderFilterCounts(tree.counts);
     if (notifyInbox) onListChange();
@@ -839,6 +851,8 @@ export function runsView({
       const view = runs.byId(st.runId);
       if (view && isLive(view)) return view;
     }
+    const followUpLive = runs.liveRuns().find((r) => runs.liveThread(r.id) === pipeline.id);
+    if (followUpLive) return followUpLive;
     const rootView = runs.byId(pipeline.id);
     return rootView && isLive(rootView) ? rootView : null;
   }
@@ -852,9 +866,7 @@ export function runsView({
     const busy = Boolean(runs.busyThread(pipeline.id) || pipeline.status === "running");
     const sig = JSON.stringify([
       prReview.signatureFor(pipeline, { activeTab }),
-      liveRun?.id ?? null,
-      liveRun?.status ?? null,
-      liveRun ? foldRun(liveRun.entries).items.length : 0,
+      liveRun ? threadKey([liveRun]) : null,
       busy,
     ]);
     if (sig === ui.detailDigest) return;
@@ -940,8 +952,7 @@ export function runsView({
       (pipeline.status === "running" ? "Pipeline is running…" : null);
     const busy = Boolean(busyReason);
     // Prefer the implementer stage for follow-ups instead of a review judge stage.
-    const lastStageWithRun = [...(pipeline.stages ?? [])].reverse().find((s) => s.runId);
-    const tailId = pipeline.implementRunId ?? lastStageWithRun?.runId ?? pipeline.id;
+    const tailId = pipelineTailId(pipeline);
     const tailChain = knownViews.length ? threadOf(tailId, knownViews) : [];
     const followUpTurns = tailChain.slice(1);
     const root = runs.byId(pipeline.id) ?? {
@@ -963,9 +974,7 @@ export function runsView({
       ui.gateBusy,
       record,
       busyReason,
-      liveRun?.id ?? null,
-      liveRun?.status ?? null,
-      liveRun ? foldRun(liveRun.entries).items.length : 0,
+      liveRun ? threadKey([liveRun]) : null,
       latest?.id ?? null,
       followUpTurns.length ? threadKey(followUpTurns) : null,
       extrasSig(pipeline.id),
@@ -1014,10 +1023,7 @@ export function runsView({
       actions.append(retryBtn);
     }
     if ((pipeline.kind === "issue" || pipeline.writablePr) && pipeline.implementRunId) {
-      const lastWritable = [...(pipeline.stages ?? [])]
-        .reverse()
-        .find((s) => s.runId && !s.readOnly);
-      const toId = lastWritable?.runId ?? pipeline.implementRunId;
+      const toId = pipelineChangesToId(pipeline, followUpTurns);
       const diffBtn = el("button", "button", "Changes");
       diffBtn.type = "button";
       diffBtn.addEventListener("click", () => showChanges(pipeline.implementRunId, toId));
@@ -1204,8 +1210,7 @@ export function runsView({
       runs.busyThread(pipeline.id) ||
       (pipeline.status === "running" ? "Pipeline is running…" : null);
     const implStages = (pipeline.stages ?? []).filter((s) => s.kind === "implement");
-    const lastStageWithRun = [...(pipeline.stages ?? [])].reverse().find((s) => s.runId);
-    const tailId = lastStageWithRun?.runId ?? pipeline.id;
+    const tailId = pipelineTailId(pipeline);
     const tailChain = knownViews.length ? threadOf(tailId, knownViews) : [];
     const followUps = tailChain.slice(1);
     const root = runs.byId(pipeline.id) ?? {
@@ -1242,9 +1247,10 @@ export function runsView({
     );
     const actions = el("div", "runs-detail-actions");
     if (pipeline.implementRunId) {
+      const toId = pipelineChangesToId(pipeline, followUps);
       const diffBtn = el("button", "button", "Changes");
       diffBtn.type = "button";
-      diffBtn.addEventListener("click", () => showChanges(pipeline.implementRunId, latest.id));
+      diffBtn.addEventListener("click", () => showChanges(pipeline.implementRunId, toId));
       actions.append(diffBtn);
     }
     detailHeader.replaceChildren(titleGroup, actions);
@@ -1284,8 +1290,7 @@ export function runsView({
     hideFollowUpFooter();
     const record = runs.thread(pipeline.id);
     const busy = Boolean(runs.busyThread(pipeline.id) || pipeline.status === "running");
-    const lastStageWithRun = [...(pipeline.stages ?? [])].reverse().find((s) => s.runId);
-    const tailId = lastStageWithRun?.runId ?? pipeline.id;
+    const tailId = pipelineTailId(pipeline);
     const tailChain = knownViews.length ? threadOf(tailId, knownViews) : [];
     const latest = tailChain.at(-1) ?? runs.byId(tailId) ?? { id: pipeline.id };
     const revStages = (pipeline.stages ?? []).filter(
@@ -1319,14 +1324,10 @@ export function runsView({
     );
     const actions = el("div", "runs-detail-actions");
     if (pipeline.implementRunId) {
-      const lastWritable = [...(pipeline.stages ?? [])]
-        .reverse()
-        .find((s) => s.runId && !s.readOnly);
+      const toId = pipelineChangesToId(pipeline, tailChain.slice(1));
       const diffBtn = el("button", "button", "Changes");
       diffBtn.type = "button";
-      diffBtn.addEventListener("click", () =>
-        showChanges(pipeline.implementRunId, lastWritable?.runId ?? pipeline.implementRunId),
-      );
+      diffBtn.addEventListener("click", () => showChanges(pipeline.implementRunId, toId));
       actions.append(diffBtn);
     }
     detailHeader.replaceChildren(titleGroup, actions);
@@ -1571,7 +1572,7 @@ export function runsView({
 
     ui.activePermissionRunId = isLive(view) ? view.id : null;
     const scopeKey = `single:${runId}`;
-    const tabs = singleRunTabs(view);
+    const tabs = singleRunTabs(view, node.key);
     if (ui.detailTab.scope !== scopeKey) ui.detailTab = { scope: scopeKey, key: "conversation" };
     if (!tabs.some((t) => t.key === ui.detailTab.key)) ui.detailTab.key = "conversation";
     const sig = JSON.stringify([
@@ -1646,7 +1647,7 @@ export function runsView({
     detailBody.replaceChildren(...sections);
   }
 
-  function singleRunTabs(view) {
+  function singleRunTabs(view, parentKey = `thread:${view.id}`) {
     const tabs = [
       {
         key: "conversation",
@@ -1678,7 +1679,7 @@ export function runsView({
         label: "Context",
         count: view.notes?.length ?? 0,
         draw: () => {
-          const out = [notesList(view, view, `thread:${view.id}`), planList(view)].filter(Boolean);
+          const out = [notesList(view, view, parentKey), planList(view)].filter(Boolean);
           if (view.prompt) {
             const pSec = el("section", "runs-detail-section");
             const pCard = el("div", "hub-insp-desc hub-prose");
@@ -1723,7 +1724,7 @@ export function runsView({
       busy,
       reviewers(),
       reviewerChoices(),
-      ui.fixingFindings.has(`thread:${root.id}:review`),
+      ui.fixingFindings.has(`thread:${root.id}:review:${review?.stages?.[0]?.id ?? ""}`),
       ui.reviewPick.root === root.id ? [ui.reviewPick.open, [...ui.reviewPick.picked]] : null,
     ]);
     if (sig === ui.detailDigest) return;
@@ -1814,7 +1815,7 @@ export function runsView({
     );
     sections.push(
       buildFindingsSection(review.findings ?? [], {
-        scopeKey: `thread:${root.id}:review`,
+        scopeKey: `thread:${root.id}:review:${review.stages?.[0]?.id ?? ""}`,
         fixTarget: {
           busy,
           canFollowUp,
@@ -2047,8 +2048,35 @@ export function runsView({
 
   // ---- Draft Protection & Thread PR Extras ---------------------------------------------------
 
+  function pipelineChangesToId(pipeline, followUps) {
+    if (followUps.length > 0) return followUps.at(-1).id;
+    const lastWritable = [...(pipeline.stages ?? [])].reverse().find((s) => s.runId && !s.readOnly);
+    return lastWritable?.runId ?? pipeline.implementRunId;
+  }
+
+  function pruneWorkItemUi(id) {
+    ui.followDrafts.delete(id);
+    ui.gateState.delete(id);
+    ui.prExtras.delete(id);
+    ui.prViewTab.delete(id);
+    ui.applyConflict.delete(id);
+    ui.threadOverflowOpen.delete(id);
+    ui.forceAtByRun.delete(id);
+    for (const key of ui.findingSelection.keys()) {
+      if (
+        key === `pipeline:${id}` ||
+        key.startsWith(`pipeline:${id}:`) ||
+        key === `thread:${id}` ||
+        key.startsWith(`thread:${id}:`)
+      ) {
+        ui.findingSelection.delete(key);
+      }
+    }
+  }
+
   function draftHolder() {
     const pipelines = pipelineGate.pipelines();
+    const knownRunIds = new Set([...runs.ids(), ...runs.knownViews().map((v) => v.id)]);
     for (const [id, gate] of ui.gateState) {
       const waiting = pipelines.some((p) => p.id === id && p.status === "awaitingGate");
       if (waiting && (gate.extra?.trim() || gate.feedback?.trim())) {
@@ -2066,19 +2094,47 @@ export function runsView({
     for (const [id, draft] of ui.followDrafts) {
       if (!draft.trim()) continue;
       if (pipelines.some((p) => p.id === id)) return { key: `pipeline:${id}` };
-      if (runs.ids().includes(id) || runs.byId(id)) return { key: `thread:${id}`, runId: id };
+      if (knownRunIds.has(id)) return { key: `thread:${id}`, runId: id };
     }
     return null;
   }
 
   function forgetGoneExtras(pipelines, tree) {
+    const knownRunIds = new Set([...runs.ids(), ...runs.knownViews().map((v) => v.id)]);
     const live = new Set([
       ...pipelines.map((p) => p.id),
       ...tree.allRoots.map((n) => n.meta.pipelineId ?? n.meta.threadId),
     ]);
     for (const [id, st] of ui.prExtras) {
       const busy = st.checksLoading || st.commentsLoading || st.actionBusy;
-      if (!live.has(id) && !busy && !runs.byId(id)) ui.prExtras.delete(id);
+      if (!live.has(id) && !busy && !knownRunIds.has(id)) ui.prExtras.delete(id);
+    }
+    const pipelineIds = new Set(pipelines.map((p) => p.id));
+    for (const id of ui.gateState.keys()) {
+      if (!pipelineIds.has(id)) ui.gateState.delete(id);
+    }
+    for (const id of ui.prViewTab.keys()) {
+      if (!pipelineIds.has(id)) ui.prViewTab.delete(id);
+    }
+    for (const id of ui.followDrafts.keys()) {
+      if (!live.has(id) && !knownRunIds.has(id)) ui.followDrafts.delete(id);
+    }
+    for (const id of ui.applyConflict.keys()) {
+      if (!live.has(id) && !knownRunIds.has(id)) ui.applyConflict.delete(id);
+    }
+    for (const id of ui.threadOverflowOpen) {
+      if (!live.has(id) && !knownRunIds.has(id)) ui.threadOverflowOpen.delete(id);
+    }
+    for (const id of ui.forceAtByRun.keys()) {
+      if (!knownRunIds.has(id)) ui.forceAtByRun.delete(id);
+    }
+    for (const key of ui.findingSelection.keys()) {
+      const pipeMatch = /^pipeline:([^:]+)/.exec(key);
+      if (pipeMatch && !pipelineIds.has(pipeMatch[1])) ui.findingSelection.delete(key);
+      const threadMatch = /^thread:([^:]+)/.exec(key);
+      if (threadMatch && !live.has(threadMatch[1]) && !knownRunIds.has(threadMatch[1])) {
+        ui.findingSelection.delete(key);
+      }
     }
   }
 
@@ -2780,6 +2836,7 @@ export function runsView({
       pipelines: pipelineGate.pipelines(),
       liveRuns: runs.liveRuns(),
       notes: state.notes ?? [],
+      liveThread: (id) => runs.liveThread(id),
     });
   }
 

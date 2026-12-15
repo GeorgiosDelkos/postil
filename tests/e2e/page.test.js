@@ -39,13 +39,20 @@ const init = () => {
       window.postil?.hubChanged?.();
       return;
     }
-    Promise.resolve(window.postil?.runChanged?.()).then(() => {
-      window.e2eDraws.run += 1;
-    });
+    window.postil?.runChanged?.();
   };
   addEventListener("DOMContentLoaded", () => {
     const dialog = new MutationObserver(() => (window.e2eDraws.noteDialog += 1));
     dialog.observe(document.getElementById("note-dialog"), { childList: true });
+    // Count real DOM mutations on `#run-header` / `#run` rather than raw SSE microtasks so
+    // lost-click regression tests verify actual redraws occurred during pointer holds.
+    const runObserver = new MutationObserver(() => (window.e2eDraws.run += 1));
+    const runHeader = document.getElementById("run-header");
+    const runBody = document.getElementById("run");
+    if (runHeader)
+      runObserver.observe(runHeader, { childList: true, subtree: true, characterData: true });
+    if (runBody)
+      runObserver.observe(runBody, { childList: true, subtree: true, characterData: true });
   });
 };
 
@@ -61,13 +68,16 @@ after(() => browser?.close());
 async function newPage(t) {
   const page = await browser.newPage();
   const said = [];
+  const pageErrors = [];
   page.on("console", (message) => {
     if (message.type() === "error") said.push(`console: ${message.text()}`);
   });
   // With where it was thrown: a fetch that fails says only "Load failed".
   page.on("pageerror", (error) => {
     const where = (error.stack ?? "").split("\n").slice(0, 4).join(" | ");
-    said.push(`thrown: ${error.message}${where ? ` at ${where}` : ""}`);
+    const msg = `thrown: ${error.message}${where ? ` at ${where}` : ""}`;
+    said.push(msg);
+    pageErrors.push(msg);
   });
   page.on("response", async (response) => {
     if (response.status() < 400) return;
@@ -82,6 +92,7 @@ async function newPage(t) {
     // first, such a handler ends quietly.
     await page.unrouteAll({ behavior: "ignoreErrors" });
     await page.close();
+    assert.deepEqual(pageErrors, [], "uncaught page errors");
   });
   page.setDefaultTimeout(WAIT);
   await page.addInitScript(init);
@@ -96,6 +107,9 @@ async function openProject(t, scenario = "flood", route = "new", { files } = {})
   const body = JSON.stringify({ scenario, files });
   const created = await fetch(new URL(route, bridge), { method: "POST", body });
   const site = new URL((await created.json()).base, bridge);
+  t.after(async () => {
+    await fetch(site, { method: "DELETE" }).catch(() => {});
+  });
   const page = await newPage(t);
   await page.goto(site.href);
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
@@ -3046,6 +3060,15 @@ test("an analysis file this build cannot read offers Start over, which clears th
   // Out of the engineer's Trash again, but only the file this test wrote, found in a Trash.
   const inTrash =
     trashed.startsWith(join(homedir(), ".Trash") + sep) || trashed.split(sep).includes(".Trashes");
+  t.after(() => {
+    if (inTrash) {
+      try {
+        unlinkSync(trashed);
+      } catch {
+        // Already removed below.
+      }
+    }
+  });
   assert.ok(inTrash, `${trashed} is in no Trash`);
   assert.equal(readFileSync(trashed, "utf8"), "{ not json");
   unlinkSync(trashed);

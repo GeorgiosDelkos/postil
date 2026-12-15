@@ -162,6 +162,7 @@ export function openCreatePlanModal({
     }
   });
 
+  if (dialog.open) return;
   form.append(repoWrap, titleWrap, goalWrap, labelsWrap, autoStartRow, errorEl, footer);
   dialog.replaceChildren(header, form);
   // Close on press, not click, so selecting text inside the form and releasing on the
@@ -172,6 +173,6 @@ export function openCreatePlanModal({
   dialog.oncancel = (event) => {
     if (submitting) event.preventDefault();
   };
-  dialog.showModal();
+  if (!dialog.open) dialog.showModal();
   titleInput.focus();
 }

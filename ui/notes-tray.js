@@ -57,6 +57,9 @@ export function notesTray({
   function renderNotes() {
     // A ticked note deleted, or gone in a refresh, during the send step is no longer in it:
     // the count and the prompt shown say what Send would send.
+    const offeredCount = state.send
+      ? state.notes.filter((note) => !isResolved(note) && !isAsk(note)).length
+      : state.notes.length;
     if (state.send) {
       const known = new Set(
         state.notes.filter((note) => !isResolved(note) && !isAsk(note)).map((note) => note.id),
@@ -67,7 +70,7 @@ export function notesTray({
     }
     const count = state.notes.length;
     $("note-count").textContent = state.send
-      ? `${state.send.ticked.size} of ${count} selected`
+      ? `${state.send.ticked.size} of ${offeredCount} selected`
       : count === 1
         ? "1 note"
         : `${count} notes`;
@@ -122,11 +125,21 @@ export function notesTray({
     const parts = [];
     if (groups.inRun.length && live.length) {
       // One run says how far it is; several, side by side, name themselves.
-      const progress = live.length === 1 ? planProgress(live[0]) : null;
+      const seenIds = new Set();
+      const noteRuns = [];
+      for (const note of groups.inRun) {
+        const matched = live.find((run) => run.notes?.includes(note.id));
+        if (matched && !seenIds.has(matched.id)) {
+          seenIds.add(matched.id);
+          noteRuns.push(matched);
+        }
+      }
+      const shownRuns = noteRuns.length > 0 ? noteRuns : live;
+      const progress = shownRuns.length === 1 ? planProgress(shownRuns[0]) : null;
       const title =
-        live.length === 1
-          ? `In ${live[0].id} · ${live[0].agent}`
-          : `In ${live.map((run) => run.id).join(", ")}`;
+        shownRuns.length === 1
+          ? `In ${shownRuns[0].id} · ${shownRuns[0].agent}`
+          : `In ${shownRuns.map((run) => run.id).join(", ")}`;
       parts.push(
         groupHeader(title, progress ? `${progress.done} of ${progress.total} steps` : ""),
         ...groups.inRun.map((note) => noteItem(note, cards.get(note.id))),
@@ -257,7 +270,8 @@ export function notesTray({
     // Update the toggled checkbox, count, and send bar in place instead of rebuilding all cards.
     const box = notesEl.querySelector(`input.note-tick[data-note-id="${CSS.escape(id)}"]`);
     if (box) box.checked = nowTicked;
-    $("note-count").textContent = `${state.send.ticked.size} of ${state.notes.length} selected`;
+    const offeredCount = state.notes.filter((note) => !isResolved(note) && !isAsk(note)).length;
+    $("note-count").textContent = `${state.send.ticked.size} of ${offeredCount} selected`;
     renderSendBar();
     showPrompt();
   }
