@@ -69,17 +69,22 @@ async function newPage(t) {
   const page = await browser.newPage();
   const said = [];
   const pageErrors = [];
+  let closing = false;
   page.on("console", (message) => {
     if (message.type() === "error") said.push(`console: ${message.text()}`);
   });
   // With where it was thrown: a fetch that fails says only "Load failed".
-  // WebKit's benign ResizeObserver loop warning is still logged in `said` for diagnostics but
-  // does not fail the test's uncaught-error check.
+  // WebKit's benign ResizeObserver loop warning and its synthetic "due to access control checks."
+  // message when `page.reload()`/`page.close()` aborts a background fetch are still logged in
+  // `said` for diagnostics, without failing the uncaught-error check.
   page.on("pageerror", (error) => {
     const where = (error.stack ?? "").split("\n").slice(0, 4).join(" | ");
     const msg = `thrown: ${error.message}${where ? ` at ${where}` : ""}`;
     said.push(msg);
-    if (!/^ResizeObserver loop\b/.test(error.message ?? "")) pageErrors.push(msg);
+    const benign =
+      /^ResizeObserver loop\b/.test(error.message ?? "") ||
+      /\bdue to access control checks\./.test(error.message ?? "");
+    if (!closing && !benign) pageErrors.push(msg);
   });
   page.on("response", async (response) => {
     if (response.status() < 400) return;
@@ -87,6 +92,8 @@ async function newPage(t) {
     said.push(`${response.status()} ${new URL(response.url()).pathname}: ${body.slice(0, 300)}`);
   });
   t.after(async () => {
+    closing = true;
+    const errors = [...pageErrors];
     for (const line of said) t.diagnostic(line);
     // A route the test set may still be handling a request (a poll of the hub, the usage or
     // the settings) as the page closes: its response is then disposed, and the handler's
@@ -94,7 +101,7 @@ async function newPage(t) {
     // first, such a handler ends quietly.
     await page.unrouteAll({ behavior: "ignoreErrors" });
     await page.close();
-    assert.deepEqual(pageErrors, [], "uncaught page errors");
+    assert.deepEqual(errors, [], "uncaught page errors");
   });
   page.setDefaultTimeout(WAIT);
   await page.addInitScript(init);
