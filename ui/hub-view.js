@@ -1037,13 +1037,15 @@ export function hubView({
     const kindTotals = countItemsByKind(ui.data?.items);
     const topBarDigest = JSON.stringify([
       minuteBucket,
+      ui.autopilot !== null,
       ui.autopilot?.enabled ?? false,
       ui.autopilot?.paused ?? false,
       ui.autopilot?.activeCount ?? 0,
       ui.autopilot?.pendingCount ?? 0,
       ui.autopilot?.entries?.length ?? 0,
+      ui.autopilot?.entries?.[0]?.id ?? null,
       ui.data?.unreadEvents ?? 0,
-      (ui.data?.events ?? []).slice(0, 6).map((e) => [e.id, e.read]),
+      (ui.data?.events ?? []).slice(0, 20).map((e) => [e.id, e.read]),
       Boolean(ui.data?.syncing),
       Boolean(ui.data?.ghAvailable),
       Boolean(ui.data?.ghScanning),
@@ -1069,10 +1071,13 @@ export function hubView({
       selected?.kind === "issue"
         ? (findPlanForIssue?.(selected.repoPath, selected.number)?.id ?? null)
         : null;
+    const hasActiveFilters = Boolean(ui.query.trim()) || ui.priority !== "all" || ui.kind !== "all";
     const inspDigest = JSON.stringify([
       ui.chosenLane,
       ui.baseLane,
       ui.prMode,
+      ui.rosterExpanded,
+      selected ? null : hasActiveFilters,
       [...ui.discarding],
       ui.customStages,
       ui.humanGate,
@@ -1121,6 +1126,7 @@ export function hubView({
 
   async function mutateAutopilot({ enabled = null, paused = null } = {}) {
     if (ui.autopilotBusy) return;
+    if (enabled === null && !ui.autopilot) return;
     ui.autopilotBusy = true;
     ui.autopilotSeq += 1;
     ui.lastAutopilotText = null;
@@ -1193,21 +1199,28 @@ export function hubView({
 
     if (ui.autopilotOpen) {
       dom.autopilotPanel.hidden = false;
+      const prevApScroll = dom.autopilotPanel.querySelector(".hub-events-list")?.scrollTop ?? 0;
       const head = el("div", "hub-drawer-head");
-      const statusText = !ap?.enabled
-        ? "Autopilot is turned off."
-        : ap.paused
-          ? `Paused · ${ap.pendingCount ?? 0} queued`
-          : `Active · ${ap.activeCount ?? 0} running, ${ap.pendingCount ?? 0} queued`;
+      const statusText = !ap
+        ? "Loading Autopilot status…"
+        : !ap.enabled
+          ? "Autopilot is turned off."
+          : ap.paused
+            ? `Paused · ${ap.pendingCount ?? 0} queued`
+            : `Active · ${ap.activeCount ?? 0} running, ${ap.pendingCount ?? 0} queued`;
       head.append(el("span", "hub-drawer-title", `Autopilot — ${statusText}`));
       const apActions = el("div", "hub-drawer-actions");
-      if (ap?.enabled) {
+      if (!ap) {
+        // Still loading status; only Rules and Close are shown.
+      } else if (ap.enabled) {
         const pauseBtn = el("button", "button primary", ap.paused ? "Resume" : "Pause");
         pauseBtn.type = "button";
+        pauseBtn.dataset.focusKey = "ap-pause";
         pauseBtn.disabled = ui.autopilotBusy;
         pauseBtn.addEventListener("click", () => void mutateAutopilot({ paused: !ap.paused }));
         const offBtn = el("button", "button", "Turn Off");
         offBtn.type = "button";
+        offBtn.dataset.focusKey = "ap-off";
         offBtn.disabled = ui.autopilotBusy;
         offBtn.addEventListener(
           "click",
@@ -1217,6 +1230,7 @@ export function hubView({
       } else {
         const onBtn = el("button", "button primary", "Enable Autopilot");
         onBtn.type = "button";
+        onBtn.dataset.focusKey = "ap-on";
         onBtn.disabled = ui.autopilotBusy;
         onBtn.addEventListener(
           "click",
@@ -1226,6 +1240,7 @@ export function hubView({
       }
       const cfgBtn = el("button", "button", "Rules…");
       cfgBtn.type = "button";
+      cfgBtn.dataset.focusKey = "ap-rules";
       cfgBtn.addEventListener("click", () => {
         ui.autopilotOpen = false;
         renderTopBar(dom);
@@ -1233,6 +1248,7 @@ export function hubView({
       });
       const closeBtn = el("button", "icon-button");
       closeBtn.type = "button";
+      closeBtn.dataset.focusKey = "ap-close";
       closeBtn.setAttribute("aria-label", "Close Autopilot panel");
       closeBtn.append(uiIcon("close"));
       closeBtn.addEventListener("click", () => {
@@ -1244,26 +1260,31 @@ export function hubView({
 
       const entries = ap?.entries ?? [];
       const body = el("div", "hub-events-list");
-      if (entries.length === 0) {
+      if (!ap) {
+        body.append(el("p", "hub-insp-hint", "Loading Autopilot status…"));
+      } else if (entries.length === 0) {
         body.append(el("p", "hub-insp-hint", "No Autopilot decisions recorded yet."));
       } else {
         for (const entry of entries.slice(0, 12)) {
           const row = el("div", "hub-ap-entry");
-          const actionText = entry.action ?? entry.outcome ?? "Event";
-          const isWarn = /defer|skip|fail/i.test(actionText);
+          const actionText = sentenceCase(entry.outcome || "event");
+          const isWarn = /defer|skip|fail|block|error/i.test(actionText);
+          const itemRef = [entry.repoName, entry.number ? `#${entry.number}` : ""]
+            .filter(Boolean)
+            .join(" ");
+          const heading = [itemRef, entry.title].filter(Boolean).join(" · ");
+          const label = [heading, entry.detail].filter(Boolean).join(" — ") || entry.rule || "";
           row.append(
             el("span", `hub-event-tag${isWarn ? " is-alert" : ""}`, actionText),
-            el(
-              "span",
-              "hub-event-title",
-              [entry.itemTitle || entry.target, entry.reason].filter(Boolean).join(" — "),
-            ),
-            el("span", "hub-event-meta", formatAge(entry.timestamp ?? entry.createdAt ?? "")),
+            el("span", "hub-event-title", label),
+            el("span", "hub-event-meta", formatAge(entry.timestamp ?? "")),
           );
           body.append(row);
         }
       }
-      dom.autopilotPanel.replaceChildren(head, body);
+      keepFocus(dom.autopilotPanel, () => dom.autopilotPanel.replaceChildren(head, body));
+      const nextApList = dom.autopilotPanel.querySelector(".hub-events-list");
+      if (nextApList) nextApList.scrollTop = prevApScroll;
     } else {
       dom.autopilotPanel.hidden = true;
       dom.autopilotPanel.replaceChildren();
@@ -1302,6 +1323,7 @@ export function hubView({
 
     if (ui.eventsOpen) {
       dom.eventsPanel.hidden = false;
+      const prevEvScroll = dom.eventsPanel.querySelector(".hub-events-list")?.scrollTop ?? 0;
       const head = el("div", "hub-drawer-head");
       head.append(
         el(
@@ -1314,11 +1336,13 @@ export function hubView({
       if (unreadEvents.length > 0) {
         const markAllBtn = el("button", "button hub-icon-btn", "Mark all read");
         markAllBtn.type = "button";
+        markAllBtn.dataset.focusKey = "ev-mark-all";
         markAllBtn.addEventListener("click", () => void markEventsRead(null));
         evActs.append(markAllBtn);
       }
       const closeEv = el("button", "icon-button");
       closeEv.type = "button";
+      closeEv.dataset.focusKey = "ev-close";
       closeEv.setAttribute("aria-label", "Close Activity");
       closeEv.append(uiIcon("close"));
       closeEv.addEventListener("click", () => {
@@ -1353,7 +1377,9 @@ export function hubView({
           list.append(row);
         }
       }
-      dom.eventsPanel.replaceChildren(head, list);
+      keepFocus(dom.eventsPanel, () => dom.eventsPanel.replaceChildren(head, list));
+      const nextEvList = dom.eventsPanel.querySelector(".hub-events-list");
+      if (nextEvList) nextEvList.scrollTop = prevEvScroll;
     } else {
       dom.eventsPanel.hidden = true;
       dom.eventsPanel.replaceChildren();
@@ -2213,6 +2239,8 @@ export function hubView({
             showCards ? "Hide" : "Customize ▾",
           );
           toggleRosterBtn.type = "button";
+          toggleRosterBtn.dataset.focusKey = "roster-toggle";
+          toggleRosterBtn.setAttribute("aria-expanded", String(showCards));
           toggleRosterBtn.addEventListener("click", () => {
             ui.rosterExpanded = !ui.rosterExpanded;
             render();
@@ -2374,6 +2402,13 @@ export function hubView({
     isShown: () => ui.shown,
     toggleWorkbench() {
       setWorkbenchOpen(!ui.workbenchOpen);
+    },
+    closePopovers() {
+      if (!ui.eventsOpen && !ui.autopilotOpen) return false;
+      ui.eventsOpen = false;
+      ui.autopilotOpen = false;
+      if (ui.dom) renderTopBar(ui.dom);
+      return true;
     },
     isWorkbenchOpen: () => ui.workbenchOpen,
     preferredRepoPath() {

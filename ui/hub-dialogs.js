@@ -85,11 +85,31 @@ export function openCreateIssueModal({ dialog, repos, defaultRepo, fetchJson, on
     submitLabel.textContent = busy ? "Creating…" : "Create Issue";
   };
 
-  const close = () => {
-    if (!submitting && dialog.open) dialog.close();
+  const hasDraft = () => Boolean(titleInput.value.trim() || bodyInput.value.trim());
+  let confirmDiscard = false;
+  const tryCloseWithGuard = () => {
+    if (submitting) return false;
+    if (hasDraft() && !confirmDiscard) {
+      confirmDiscard = true;
+      errorEl.textContent = "Unsaved issue draft — press Cancel or Esc again to discard.";
+      errorEl.hidden = false;
+      return false;
+    }
+    if (dialog.open) dialog.close();
+    return true;
   };
-  closeBtn.addEventListener("click", close);
-  cancelBtn.addEventListener("click", close);
+  const resetConfirmDiscard = () => {
+    if (confirmDiscard) {
+      confirmDiscard = false;
+      errorEl.hidden = true;
+      errorEl.textContent = "";
+    }
+  };
+  titleInput.addEventListener("input", resetConfirmDiscard);
+  bodyInput.addEventListener("input", resetConfirmDiscard);
+
+  closeBtn.addEventListener("click", tryCloseWithGuard);
+  cancelBtn.addEventListener("click", tryCloseWithGuard);
 
   const submit = async () => {
     if (submitting) return;
@@ -133,26 +153,6 @@ export function openCreateIssueModal({ dialog, repos, defaultRepo, fetchJson, on
       void submit();
     }
   });
-  const hasDraft = () => Boolean(titleInput.value.trim() || bodyInput.value.trim());
-  let confirmDiscard = false;
-  const tryCloseWithGuard = () => {
-    if (submitting) return false;
-    if (hasDraft() && !confirmDiscard) {
-      confirmDiscard = true;
-      errorEl.textContent = "Unsaved issue draft — press Cancel or Esc again to discard.";
-      errorEl.hidden = false;
-      return false;
-    }
-    if (dialog.open) dialog.close();
-    return true;
-  };
-  titleInput.addEventListener("input", () => {
-    confirmDiscard = false;
-  });
-  bodyInput.addEventListener("input", () => {
-    confirmDiscard = false;
-  });
-
   const onBackdropClick = (event) => {
     if (event.target === dialog) tryCloseWithGuard();
   };

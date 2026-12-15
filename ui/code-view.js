@@ -1270,7 +1270,9 @@ export function codeView({
     const max = lineCount() - 1;
     if (max < 0) return;
     if (event.key !== "g" || event.shiftKey) lastGAt = 0;
-    const currentLine = state.selection ? state.selection.head : (activeLine()?.line ?? 0);
+    const currentLine = state.selection
+      ? state.selection.head
+      : Math.max(0, (activeLine()?.line ?? 1) - 1);
     if (event.key === "j" || event.key === "J" || event.key === "ArrowDown") {
       event.preventDefault();
       moveCursor(currentLine + 1, event.shiftKey || visualMode);

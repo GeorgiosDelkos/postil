@@ -681,7 +681,7 @@ export function planView({
   async function sendTurn(plan, promptText, { split = false } = {}) {
     const text = String(promptText ?? "").trim();
     if (!text || ui.startingTurn.has(plan.id) || plan.activeRunId) return;
-    if (ui.editorMode === "edit" && ui.editDrafts.has(plan.id)) {
+    if (ui.editorMode === "edit" && isEditDraftDirty(plan, ui.editDrafts.get(plan.id))) {
       onError?.("Save or cancel your manual plan edits before sending a planner turn.");
       return;
     }
@@ -1571,9 +1571,9 @@ export function planView({
       judgeSec.append(markdownView(pipe.planJudge.critique, "hub-prose"));
     }
     if (pipe.planJudge?.proposals?.length) {
-      const list = el("div", "plan-proposals-list");
+      const list = el("div", "proposal-list");
       for (const prop of pipe.planJudge.proposals) {
-        const row = el("label", "plan-proposal-row");
+        const row = el("label", "proposal-item");
         const cb = postilCheckbox({
           checked: draft.accepted.has(prop.id),
           disabled: ui.gateBusy,
@@ -1583,9 +1583,9 @@ export function planView({
             else draft.accepted.delete(prop.id);
           },
         });
-        const copy = el("div", "plan-proposal-copy");
+        const copy = el("div", "proposal-text");
         copy.append(
-          el("strong", "", `${prop.id} · ${prop.title} (${prop.priority ?? "medium"})`),
+          el("div", "proposal-title", `${prop.id} · ${prop.title} (${prop.priority ?? "medium"})`),
           markdownView(prop.detail || "", "hub-prose"),
         );
         row.append(cb, copy);
@@ -1597,15 +1597,19 @@ export function planView({
     const controls = el("section", "plan-card plan-gate-unified-controls");
     const extraArea = el("textarea", "field");
     extraArea.rows = 2;
+    extraArea.dataset.focusKey = `gate-extra:${pipe.id}`;
     extraArea.placeholder = "Extra instructions for the Implementer (optional)…";
     extraArea.value = draft.extra;
+    extraArea.disabled = ui.gateBusy;
     extraArea.addEventListener("input", () => {
       draft.extra = extraArea.value;
     });
     const feedbackArea = el("textarea", "field");
     feedbackArea.rows = 2;
+    feedbackArea.dataset.focusKey = `gate-feedback:${pipe.id}`;
     feedbackArea.placeholder = "Or write revision feedback for the Planner…";
     feedbackArea.value = draft.feedback;
+    feedbackArea.disabled = ui.gateBusy;
 
     const btnRow = el("div", "plan-gate-actions");
     const discardBtn = el("button", "button", "Discard Gate");
@@ -1623,6 +1627,9 @@ export function planView({
         renderMain();
         try {
           await onGateDecision?.("discard", pipe.id, {});
+          ui.gateDrafts.delete(pipe.id);
+        } catch (error) {
+          onError?.(String(error?.message ?? error));
         } finally {
           ui.gateBusy = false;
           render();
@@ -1643,6 +1650,8 @@ export function planView({
       try {
         await onGateDecision?.("revise", pipe.id, { feedback: draft.feedback.trim() });
         draft.feedback = "";
+      } catch (error) {
+        onError?.(String(error?.message ?? error));
       } finally {
         ui.gateBusy = false;
         render();
@@ -1657,8 +1666,11 @@ export function planView({
       try {
         await onGateDecision?.("approve", pipe.id, {
           acceptedProposals: [...draft.accepted],
-          extraInstructions: draft.extra.trim(),
+          extraInstructions: draft.extra.trim() || null,
         });
+        ui.gateDrafts.delete(pipe.id);
+      } catch (error) {
+        onError?.(String(error?.message ?? error));
       } finally {
         ui.gateBusy = false;
         render();
@@ -1668,7 +1680,10 @@ export function planView({
     controls.append(extraArea, feedbackArea, btnRow);
 
     wrap.append(head, docSec, judgeSec, controls);
-    stage.replaceChildren(wrap);
+    const prevScroll = stage.querySelector(".plan-gate-unified")?.scrollTop ?? 0;
+    keepFocus(stage, () => stage.replaceChildren(wrap));
+    const nextGate = stage.querySelector(".plan-gate-unified");
+    if (nextGate) nextGate.scrollTop = prevScroll;
   }
 
   function renderMain() {
@@ -1679,7 +1694,19 @@ export function planView({
     if (ui.selectedGateId) {
       const gatePipe = pendingGates.find((g) => g.id === ui.selectedGateId);
       if (gatePipe) {
-        ui.mainDigest = null;
+        const gateDigest = JSON.stringify([
+          "gate",
+          gatePipe.id,
+          gatePipe.status,
+          gatePipe.title,
+          gatePipe.plan ?? null,
+          gatePipe.planReply ?? null,
+          gatePipe.planJudge ?? null,
+          ui.gateBusy,
+        ]);
+        if (gateDigest === ui.mainDigest) return;
+        ui.mainDigest = gateDigest;
+        ui.liveRefs = null;
         renderPlanGateWorkspace(gatePipe);
         return;
       }
@@ -1813,6 +1840,7 @@ export function planView({
       fetchJson,
       onCreated(created, initialPrompt) {
         upsertPlan(created);
+        ui.selectedGateId = null;
         ui.selectedId = created.id;
         ui.editorMode = "preview";
         render();
@@ -1842,6 +1870,7 @@ export function planView({
         (p) => p.repoPath === item.repoPath && p.sourceIssue?.number === item.number,
       );
       if (existing) {
+        ui.selectedGateId = null;
         ui.selectedId = existing.id;
         ui.editorMode = "preview";
         render();
@@ -1865,6 +1894,7 @@ export function planView({
         }),
       });
       upsertPlan(created);
+      ui.selectedGateId = null;
       ui.selectedId = created.id;
       ui.editorMode = "preview";
       render();
@@ -1948,6 +1978,7 @@ export function planView({
       for (const [planId, draft] of ui.editDrafts) {
         const plan = ui.plans.find((p) => p.id === planId);
         if (isEditDraftDirty(plan, draft)) {
+          ui.selectedGateId = null;
           ui.selectedId = planId;
           ui.editorMode = "edit";
           render();
@@ -1957,6 +1988,7 @@ export function planView({
       }
       for (const [planId, text] of ui.promptDrafts) {
         if (String(text ?? "").trim() && ui.plans.some((p) => p.id === planId)) {
+          ui.selectedGateId = null;
           ui.selectedId = planId;
           setThreadOpen(true);
           render();
@@ -1968,6 +2000,7 @@ export function planView({
         const [planId, subId] = key.split(":");
         const sub = ui.plans.find((p) => p.id === planId)?.subIssues?.find((s) => s.id === subId);
         if (sub && String(text ?? "").trim() !== sub.title) {
+          ui.selectedGateId = null;
           ui.selectedId = planId;
           render();
           viewEl

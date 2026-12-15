@@ -762,6 +762,12 @@
   gap: 10px;
 }
 
+.plan-doc-meta {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+
 @media (max-width: 1020px) {
   .plan-workspace-grid {
     grid-template-columns: minmax(0, 1fr);

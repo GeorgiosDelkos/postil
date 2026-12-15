@@ -79,7 +79,9 @@ export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend, repo
       titleId: "path-note-title",
       where: target === "folder" ? `${path}/` : path,
       lead: [icon(target === "folder" ? folderIcon(name, false) : fileIcon(name))],
-      onClose: () => dialogEl.close(),
+      onClose: () => {
+        if (!holdDraft("closing")) dialogEl.close();
+      },
     });
   }
 
@@ -106,7 +108,7 @@ export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend, repo
 
     const dictation = attachDictation(input);
     foot.append(
-      el("span", "hint", "esc discard"),
+      el("span", "hint", "⌘↵ save"),
       el("span", "spacer"),
       why,
       dictation.button,

@@ -49,6 +49,7 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
         draftsLoading: false,
         draftsError: null,
         editingCommentIdx: null,
+        editingCommentText: null,
         composer: null,
         saving: Promise.resolve(),
       };
@@ -92,6 +93,10 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
       if (composer?.text?.trim() && listed.has(composer.pipeline)) {
         return { pipelineId: composer.pipeline, diffOf: number };
       }
+      if (diff.editingCommentIdx !== null) {
+        const match = prPipelines.find((p) => p.number === number);
+        if (match) return { pipelineId: match.id };
+      }
     }
     return null;
   }
@@ -127,26 +132,34 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
     onRedraw();
     try {
       const query = `number=${encodeURIComponent(number)}&pipeline=${encodeURIComponent(pr.id)}`;
-      const [diffRes, draftRes] = await Promise.all([
-        needDiff ? fetch(`api/pr/diff?${query}`) : null,
-        needDrafts ? fetch(`api/pr/draft-comments?number=${encodeURIComponent(number)}`) : null,
+      const [diffOutcome, draftOutcome] = await Promise.allSettled([
+        needDiff ? fetch(`api/pr/diff?${query}`) : Promise.resolve(null),
+        needDrafts
+          ? fetch(`api/pr/draft-comments?number=${encodeURIComponent(number)}`)
+          : Promise.resolve(null),
       ]);
-      if (diffRes) {
-        if (!diffRes.ok) st.error = (await diffRes.text()) || `HTTP ${diffRes.status}`;
-        else st.detail = await diffRes.json();
-      }
-      if (draftRes && !drafts.draftsLoaded) {
-        try {
-          const saved = await savedDraftComments(draftRes);
-          drafts.draftComments = saved;
-          drafts.draftsLoaded = true;
-        } catch (err) {
-          drafts.draftsError = String(err?.message ?? err);
+      if (needDiff) {
+        if (diffOutcome.status === "rejected") {
+          st.error = String(diffOutcome.reason?.message ?? diffOutcome.reason);
+        } else if (diffOutcome.value) {
+          const diffRes = diffOutcome.value;
+          if (!diffRes.ok) st.error = (await diffRes.text()) || `HTTP ${diffRes.status}`;
+          else st.detail = await diffRes.json();
         }
       }
-    } catch (error) {
-      if (needDiff) st.error = String(error?.message ?? error);
-      if (needDrafts && !drafts.draftsLoaded) drafts.draftsError = String(error?.message ?? error);
+      if (needDrafts && !drafts.draftsLoaded) {
+        if (draftOutcome.status === "rejected") {
+          drafts.draftsError = String(draftOutcome.reason?.message ?? draftOutcome.reason);
+        } else if (draftOutcome.value) {
+          try {
+            const saved = await savedDraftComments(draftOutcome.value);
+            drafts.draftComments = saved;
+            drafts.draftsLoaded = true;
+          } catch (err) {
+            drafts.draftsError = String(err?.message ?? err);
+          }
+        }
+      }
     } finally {
       if (needDiff) st.loading = false;
       if (needDrafts) drafts.draftsLoading = false;
@@ -156,7 +169,8 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
 
   async function togglePrDiff(pr) {
     const { number } = pr;
-    const st = diffViewOf(prDiffStateFor(number), pr.id);
+    const drafts = prDiffStateFor(number);
+    const st = diffViewOf(drafts, pr.id);
     if (st.open) {
       st.open = false;
       onRedraw();
@@ -164,7 +178,8 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
     }
     st.open = true;
     st.error = null;
-    if (!st.detail && !st.loading) {
+    if (!drafts.draftsLoaded) drafts.draftsError = null;
+    if ((!st.detail && !st.loading) || (!drafts.draftsLoaded && !drafts.draftsLoading)) {
       await loadPrDiffAndDrafts(pr);
     } else {
       onRedraw();
@@ -211,6 +226,7 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
 
   function prDraftFor(pr) {
     const findingIds = (pr.findings ?? []).map((f) => f.id);
+    const manualCount = prDiffs.get(pr.number)?.draftComments?.length ?? 0;
     let draft = prDrafts.get(pr.id);
     if (!draft) {
       draft = {
@@ -218,9 +234,14 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
         knownFindings: new Set(findingIds),
         edits: new Map(),
         editingFinding: null,
+        editingFindingText: null,
         verdictTouched: false,
         verdict:
-          pr.status === "running" ? "comment" : findingIds.length ? "requestChanges" : "approve",
+          pr.status === "running"
+            ? "comment"
+            : findingIds.length + manualCount > 0
+              ? "requestChanges"
+              : "approve",
         summary: "",
       };
       prDrafts.set(pr.id, draft);
@@ -232,7 +253,8 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
         }
       }
       if (!draft.verdictTouched && pr.status !== "running") {
-        draft.verdict = findingIds.length ? "requestChanges" : "approve";
+        const includedCount = findingIds.filter((id) => draft.included.has(id)).length;
+        draft.verdict = includedCount + manualCount > 0 ? "requestChanges" : "approve";
       }
     }
     return draft;
@@ -586,8 +608,8 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
     return sec;
   }
 
-  function renderManualCommentsSection(pr, diffState, submitting) {
-    if (diffState.draftComments.length === 0) return null;
+  function renderManualCommentsSection(pr, diffState, submitting, submitError) {
+    if (diffState.draftComments.length === 0 && !diffState.draftsError) return null;
     const sec = el("section", "runs-detail-section work-findings-section");
     const draftsHead = el("div", "work-section-head");
     const titleGroup = el("div", "work-section-title-group");
@@ -597,6 +619,29 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
     );
     draftsHead.append(titleGroup);
     sec.append(draftsHead);
+
+    if (diffState.draftsError) {
+      const errBanner = el("div", "hub-banner tone-error");
+      errBanner.append(
+        el(
+          "span",
+          "",
+          submitError === diffState.draftsError
+            ? "Could not load saved manual comments."
+            : diffState.draftsError,
+        ),
+      );
+      const retryBtn = el("button", "button", "Retry");
+      retryBtn.type = "button";
+      retryBtn.addEventListener("click", () => {
+        diffState.draftsError = null;
+        prErrors.delete(pr.id);
+        void loadPrDiffAndDrafts(pr);
+      });
+      errBanner.append(retryBtn);
+      sec.append(errBanner);
+      if (diffState.draftComments.length === 0) return sec;
+    }
 
     const list = el("div", "runs-findings-list work-findings-list");
     diffState.draftComments.forEach((c, idx) => {
@@ -615,6 +660,7 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
         editBtn.disabled = submitting;
         editBtn.addEventListener("click", () => {
           diffState.editingCommentIdx = idx;
+          diffState.editingCommentText = c.body;
           onRedraw();
         });
         actions.append(editBtn);
@@ -623,7 +669,12 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
       delBtn.type = "button";
       delBtn.disabled = submitting;
       delBtn.addEventListener("click", () => {
-        if (diffState.editingCommentIdx === idx) diffState.editingCommentIdx = null;
+        if (diffState.editingCommentIdx === idx) {
+          diffState.editingCommentIdx = null;
+          diffState.editingCommentText = null;
+        } else if (diffState.editingCommentIdx !== null && idx < diffState.editingCommentIdx) {
+          diffState.editingCommentIdx -= 1;
+        }
         const next = diffState.draftComments.filter((_, i) => i !== idx);
         void persistPrDraftComments(pr.number, next);
       });
@@ -635,22 +686,41 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
         const editor = el("div", "work-finding-editor");
         const area = el("textarea", "field");
         area.rows = 3;
-        area.value = c.body;
+        area.dataset.focusKey = `manual-comment-edit:${pr.number}:${idx}`;
+        area.value = diffState.editingCommentText ?? c.body;
         const saveEdit = () => {
           const text = area.value.trim();
           if (!text) return;
           diffState.editingCommentIdx = null;
+          diffState.editingCommentText = null;
           const next = diffState.draftComments.map((item, i) =>
             i === idx ? { ...item, body: text } : item,
           );
           void persistPrDraftComments(pr.number, next);
         };
+        const editActs = el("div", "plan-gate-actions");
+        const cancelBtn = el("button", "button", "Cancel");
+        cancelBtn.type = "button";
+        cancelBtn.addEventListener("click", () => {
+          diffState.editingCommentIdx = null;
+          diffState.editingCommentText = null;
+          onRedraw();
+        });
+        const saveBtn = el("button", "button primary", "Save");
+        saveBtn.type = "button";
+        saveBtn.disabled = !area.value.trim();
+        saveBtn.addEventListener("click", saveEdit);
+        area.addEventListener("input", () => {
+          diffState.editingCommentText = area.value;
+          saveBtn.disabled = !area.value.trim();
+        });
         area.addEventListener("keydown", (event) => {
           if (isComposing(event)) return;
           if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
             diffState.editingCommentIdx = null;
+            diffState.editingCommentText = null;
             onRedraw();
           } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
@@ -658,16 +728,6 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
           }
         });
         queueMicrotask(() => focusUnlessTyping(area));
-        const editActs = el("div", "plan-gate-actions");
-        const cancelBtn = el("button", "button", "Cancel");
-        cancelBtn.type = "button";
-        cancelBtn.addEventListener("click", () => {
-          diffState.editingCommentIdx = null;
-          onRedraw();
-        });
-        const saveBtn = el("button", "button primary", "Save");
-        saveBtn.type = "button";
-        saveBtn.addEventListener("click", saveEdit);
         editActs.append(cancelBtn, saveBtn);
         editor.append(area, editActs);
         body.append(editor);
@@ -699,6 +759,7 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
       diffView.loading,
       diffView.error,
       diffState.draftsLoaded,
+      diffState.draftsError,
       diffState.editingCommentIdx,
       diffState.draftComments.map((c) => [c.path, c.line, c.side, c.body]),
       prSubmitting.has(pr.id),
@@ -709,14 +770,24 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
 
   function jumpToFindingLocation(path, line, diffSection) {
     if (diffSection && path) {
-      const fileBoxes = diffSection.querySelectorAll(".reviews-pr-diff-file");
+      const fileBoxes = diffSection.querySelectorAll(".changes-file");
       for (const box of fileBoxes) {
-        const headerPath = box.querySelector(".reviews-pr-diff-file-path")?.textContent;
+        const headerPath = box.querySelector(".changes-path")?.textContent;
         if (headerPath !== path) continue;
         if (line) {
-          const lineBtn = [...box.querySelectorAll("button.reviews-pr-diff-num")].find(
-            (btn) => btn.textContent?.trim() === String(line),
-          );
+          const lineSel = `button.changes-number[data-comment-line="${CSS.escape(String(line))}"]`;
+          let lineBtn =
+            box.querySelector(`${lineSel}[data-comment-side="RIGHT"]`) ??
+            box.querySelector(lineSel);
+          if (!lineBtn) {
+            const moreBtn = box.querySelector("button.changes-more");
+            if (moreBtn) {
+              moreBtn.click();
+              lineBtn =
+                box.querySelector(`${lineSel}[data-comment-side="RIGHT"]`) ??
+                box.querySelector(lineSel);
+            }
+          }
           if (lineBtn) {
             lineBtn.scrollIntoView({ behavior: "smooth", block: "center" });
             lineBtn.focus();
@@ -842,11 +913,13 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
       }
       if (postBtnEl) {
         const posted = prPostedUnrecorded.has(pr.id);
-        const emptyRequestChanges =
-          draft.verdict === "requestChanges" && total === 0 && !draft.summary.trim();
-        postBtnEl.disabled = submitting || posted || emptyRequestChanges;
-        postBtnEl.title = emptyRequestChanges
-          ? "Include at least one comment or write a summary before requesting changes."
+        const emptyReview =
+          (draft.verdict === "requestChanges" || draft.verdict === "comment") &&
+          total === 0 &&
+          !draft.summary.trim();
+        postBtnEl.disabled = submitting || posted || emptyReview;
+        postBtnEl.title = emptyReview
+          ? "Include at least one comment or write a summary before submitting."
           : "";
       }
     };
@@ -935,12 +1008,15 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
         }
 
         const findingActions = el("div", "runs-finding-actions");
+        const originalText = f.fix ? `${f.text}\n\nSuggested fix: ${f.fix}` : f.text;
+        const currentText = draft.edits.get(f.id) ?? originalText;
         if (!isEditing) {
           const editBtn = el("button", "button work-finding-btn", "Edit");
           editBtn.type = "button";
           editBtn.disabled = submitting;
           editBtn.addEventListener("click", () => {
             draft.editingFinding = f.id;
+            draft.editingFindingText = currentText;
             onRedraw();
           });
           findingActions.append(editBtn);
@@ -950,34 +1026,21 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
         if (findingActions.childNodes.length > 0) head.append(findingActions);
 
         const body = el("div", "runs-finding-body");
-        const originalText = f.fix ? `${f.text}\n\nSuggested fix: ${f.fix}` : f.text;
-        const currentText = draft.edits.get(f.id) ?? originalText;
         if (isEditing) {
           const editor = el("div", "work-finding-editor");
           const area = el("textarea", "field");
           area.rows = 4;
           area.dataset.focusKey = `finding-edit:${pr.id}:${f.id}`;
-          area.value = currentText;
+          area.value = draft.editingFindingText ?? currentText;
           const commitEdit = () => {
             const val = area.value;
+            if (!val.trim()) return;
             if (val === originalText) draft.edits.delete(f.id);
             else draft.edits.set(f.id, val);
             draft.editingFinding = null;
+            draft.editingFindingText = null;
             onRedraw();
           };
-          area.addEventListener("keydown", (event) => {
-            if (isComposing(event)) return;
-            if (event.key === "Escape") {
-              event.preventDefault();
-              event.stopPropagation();
-              draft.editingFinding = null;
-              onRedraw();
-            } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-              event.preventDefault();
-              commitEdit();
-            }
-          });
-          queueMicrotask(() => focusUnlessTyping(area));
           const editActs = el("div", "plan-gate-actions");
           if (isEdited) {
             const resetBtn = el("button", "button", "Reset");
@@ -985,6 +1048,7 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
             resetBtn.addEventListener("click", () => {
               draft.edits.delete(f.id);
               draft.editingFinding = null;
+              draft.editingFindingText = null;
               onRedraw();
             });
             editActs.append(resetBtn);
@@ -993,11 +1057,31 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
           cancelBtn.type = "button";
           cancelBtn.addEventListener("click", () => {
             draft.editingFinding = null;
+            draft.editingFindingText = null;
             onRedraw();
           });
           const saveBtn = el("button", "button primary", "Save");
           saveBtn.type = "button";
+          saveBtn.disabled = !area.value.trim();
           saveBtn.addEventListener("click", commitEdit);
+          area.addEventListener("input", () => {
+            draft.editingFindingText = area.value;
+            saveBtn.disabled = !area.value.trim();
+          });
+          area.addEventListener("keydown", (event) => {
+            if (isComposing(event)) return;
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              draft.editingFinding = null;
+              draft.editingFindingText = null;
+              onRedraw();
+            } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+              event.preventDefault();
+              commitEdit();
+            }
+          });
+          queueMicrotask(() => focusUnlessTyping(area));
           editActs.append(cancelBtn, saveBtn);
           editor.append(area, editActs);
           body.append(editor);
@@ -1014,7 +1098,7 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
 
     // Always render manual PR diff comments outside the collapsible diff so saved comments are
     // never hidden before submission.
-    const manualSec = renderManualCommentsSection(pr, diffState, submitting);
+    const manualSec = renderManualCommentsSection(pr, diffState, submitting, submitError);
     if (manualSec) sections.push(manualSec);
 
     const submitSec = el("section", "runs-detail-section work-pr-submit-card");

@@ -152,6 +152,7 @@ export function inboxView({
   // Standard macOS outline keyboard navigation across visible tree rows.
   listEl.addEventListener("keydown", (event) => {
     if (!lastTree) return;
+    if (!treeBody?.contains(event.target)) return;
     if (!["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft"].includes(event.key)) return;
     const active = document.activeElement?.closest?.("[data-tree-key]");
     const currentKey = active?.dataset.treeKey ?? lastSelectedKey;

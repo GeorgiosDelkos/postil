@@ -253,7 +253,7 @@ const runs = runPanel({
     showMap();
     map.showChangeMap(from, to);
   },
-  activePermissionRunId: () => runsMain?.activePermissionRunId?.() ?? null,
+  activePermissionRunId: () => runsMain?.activePermissionRunId?.(),
 });
 
 // Shows file `path` in the code pane, at 1-based line `line` when given, else at its top.
@@ -629,33 +629,7 @@ async function focusPipelineInCurrentRepo(pipelineId, runId) {
 }
 
 const hubBadgeEl = $("hub-badge-count");
-const modeHubBadgeEl = $("mode-hub-badge");
-const modeHubDotEl = $("mode-hub-dot");
 const planBadgeDotEl = $("plan-badge-dot");
-let planActiveRun = false;
-
-function syncHubModeBadge() {
-  const { liveCount, attentionCount, openNotesCount } = runsMain.badgeState();
-  const hasWork = state.projectOpen && (liveCount > 0 || attentionCount > 0 || openNotesCount > 0);
-  if (modeHubBadgeEl) {
-    if (hubUnreadCount > 0) {
-      modeHubBadgeEl.hidden = false;
-      modeHubBadgeEl.textContent = hubUnreadCount > 99 ? "99+" : String(hubUnreadCount);
-    } else {
-      modeHubBadgeEl.hidden = true;
-      modeHubBadgeEl.textContent = "";
-    }
-  }
-  if (modeHubDotEl) {
-    const showDot = hubUnreadCount <= 0 && (hasWork || planActiveRun);
-    modeHubDotEl.hidden = !showDot;
-    modeHubDotEl.classList.toggle("attention", attentionCount > 0);
-    modeHubDotEl.classList.toggle(
-      "live",
-      attentionCount === 0 && (liveCount > 0 || openNotesCount > 0 || planActiveRun),
-    );
-  }
-}
 
 function updateHubBadge(unreadCount) {
   const n = Number(unreadCount) || 0;
@@ -669,7 +643,6 @@ function updateHubBadge(unreadCount) {
       hubBadgeEl.textContent = n > 99 ? "99+" : String(n);
     }
   }
-  syncHubModeBadge();
 }
 
 async function launchLaneForRepo(payload) {
@@ -732,13 +705,12 @@ const plan = planView({
     runsMain.selectPlanGate(pipelineId);
   },
   onActiveChange: (active, attention = false) => {
-    planActiveRun = Boolean(active);
+    const activeNow = Boolean(active);
     if (planBadgeDotEl) {
-      planBadgeDotEl.hidden = !planActiveRun;
+      planBadgeDotEl.hidden = !activeNow;
       planBadgeDotEl.classList.toggle("attention", Boolean(attention));
-      planBadgeDotEl.classList.toggle("live", planActiveRun && !attention);
+      planBadgeDotEl.classList.toggle("live", activeNow && !attention);
     }
-    syncHubModeBadge();
   },
   onOpenHubIssue: (repoPath, number) => {
     hub.selectIssue(repoPath, number);
@@ -955,7 +927,6 @@ function updateRunsBadge() {
     dot.classList.toggle("attention", attentionCount > 0);
     dot.classList.toggle("live", attentionCount === 0 && (liveCount > 0 || openNotesCount > 0));
   }
-  syncHubModeBadge();
 }
 
 // Draws again the Work view, the rail's Work Tree, and its badge after runs, pipelines or
@@ -990,12 +961,6 @@ function syncModeNav(mode) {
   const isHub = mode === "hub";
   document.body.classList.toggle("mode-hub", isHub);
   document.body.classList.toggle("mode-reader", !isHub);
-  $("mode-hub")?.setAttribute("aria-pressed", String(isHub));
-  $("mode-reader")?.setAttribute("aria-pressed", String(!isHub));
-  const subHub = $("subnav-hub");
-  const subReader = $("subnav-reader");
-  if (subHub) subHub.hidden = !isHub;
-  if (subReader) subReader.hidden = isHub;
 }
 
 function saveMode(mode, subView = null) {
@@ -1137,23 +1102,6 @@ async function openWorkspaceFromHub({ openMap = false, targetView = null } = {})
     welcome.show();
   }
 }
-
-$("mode-hub")?.addEventListener("click", () => {
-  if (hub.isShown() || plan.isShown() || runsMain.isShown()) return;
-  if (lastHubView === "work" && state.projectOpen) showRuns();
-  else if (lastHubView === "plan") showPlan();
-  else showHub();
-});
-
-$("mode-reader")?.addEventListener("click", () => {
-  if (hub.isShown() || plan.isShown()) {
-    void openWorkspaceFromHub({ openMap: false });
-  } else if (runsMain.isShown()) {
-    hideRuns();
-  } else if (!state.projectOpen) {
-    welcome.show();
-  }
-});
 
 $("toggle-hub").addEventListener("click", () => {
   if (!hub.isShown()) showHub();
@@ -1511,10 +1459,15 @@ window.addEventListener("keydown", (event) => {
     }
     return;
   }
-  if (hub.isShown()) return;
+  if (hub.isShown()) {
+    if (event.key === "Escape" && hub.closePopovers()) {
+      event.preventDefault();
+    }
+    return;
+  }
   if (plan.isShown()) return;
   if (runsMain.isShown()) {
-    const typing = event.target.matches("input, textarea");
+    const typing = event.target.matches("input, textarea, select, [contenteditable]");
     if (!typing && runs.keydown(event)) return;
     return;
   }

@@ -151,6 +151,10 @@
   background: var(--hover);
 }
 
+.hub-event-row.is-read {
+  color: var(--text-muted);
+}
+
 .hub-event-tag {
   font-size: 10px;
   font-weight: 600;

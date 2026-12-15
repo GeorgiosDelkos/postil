@@ -76,6 +76,9 @@ export function runPanel({
     const key = permissionKey(event);
     if (!key) return false;
     const scopedId = activePermissionRunId();
+    // `null` means the active view is scoped (e.g., Work view) with no live run selected;
+    // never fall back to approving a background run. `undefined` means unscoped (Code Run tab).
+    if (scopedId === null) return false;
     const candidates = scopedId
       ? store.liveRuns().filter((run) => run.id === scopedId)
       : store.liveRuns();
