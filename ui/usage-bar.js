@@ -480,7 +480,7 @@ export function usageBar({ stripEl, popoverEl, warnDotEl, openUsage }) {
           }),
         };
       } else {
-        ui.view = { ...view, summary: null };
+        ui.view = { ...view, scope: "project", range: "7d", summary: null };
       }
       updateWarnDot(highestQuotaTone(ui.view.agents));
       renderStrip();

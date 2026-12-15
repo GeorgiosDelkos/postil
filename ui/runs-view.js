@@ -1725,7 +1725,13 @@ export function runsView({
       reviewers(),
       reviewerChoices(),
       ui.fixingFindings.has(`thread:${root.id}:review:${review?.stages?.[0]?.id ?? ""}`),
-      ui.reviewPick.root === root.id ? [ui.reviewPick.open, [...ui.reviewPick.picked]] : null,
+      ui.reviewPick.root === root.id
+        ? [
+            ui.reviewPick.open,
+            Boolean(ui.reviewPick.starting && ui.reviewPick.startingRoot === root.id),
+            [...ui.reviewPick.picked],
+          ]
+        : null,
     ]);
     if (sig === ui.detailDigest) return;
     ui.detailDigest = sig;
@@ -1758,7 +1764,7 @@ export function runsView({
       ...options,
       reviewed: true,
       busy,
-      start: (slots) => void runs.startReview(root.id, slots).finally(redrawDetail),
+      start: (slots) => runs.startReview(root.id, slots).finally(redrawDetail),
     });
     actions.append(againBtn);
     detailHeader.replaceChildren(titleGroup, actions);
@@ -1915,7 +1921,13 @@ export function runsView({
       reviewers(),
       reviewerChoices(),
       ui.detailTab.scope === scopeKey ? ui.detailTab.key : null,
-      ui.reviewPick.root === root.id ? [ui.reviewPick.open, [...ui.reviewPick.picked]] : null,
+      ui.reviewPick.root === root.id
+        ? [
+            ui.reviewPick.open,
+            Boolean(ui.reviewPick.starting && ui.reviewPick.startingRoot === root.id),
+            [...ui.reviewPick.picked],
+          ]
+        : null,
     ]);
     if (sig === ui.detailDigest) {
       for (const write of ui.streamed) write();
@@ -1982,7 +1994,7 @@ export function runsView({
           ...reviewPickerOpts,
           reviewed: Boolean(review),
           busy: Boolean(busy),
-          start: (slots) => void runs.startReview(root.id, slots).finally(redrawDetail),
+          start: (slots) => runs.startReview(root.id, slots).finally(redrawDetail),
         });
       }
       const bar = record

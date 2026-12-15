@@ -483,11 +483,12 @@ export function notesTray({
     const send = state.send;
     send.sending = true;
     renderSendBar();
-    // Send is usable again whatever happened, a request that never got an answer included:
-    // its error reaches the page's toast (app.js, `unhandledrejection`).
+    // Send is usable again whatever happened, a request that never got an answer included.
     let started = false;
     try {
       started = await startRun(tickedIds(), agent);
+    } catch (error) {
+      showToast(String(error?.message ?? error));
     } finally {
       send.sending = false;
       if (state.send === send) renderSendBar();
@@ -513,6 +514,8 @@ export function notesTray({
     sendingAlone.add(note.id);
     try {
       if (await startRun([note.id], agent)) showTab("notes");
+    } catch (error) {
+      showToast(String(error?.message ?? error));
     } finally {
       sendingAlone.delete(note.id);
     }

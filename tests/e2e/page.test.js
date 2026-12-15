@@ -73,11 +73,13 @@ async function newPage(t) {
     if (message.type() === "error") said.push(`console: ${message.text()}`);
   });
   // With where it was thrown: a fetch that fails says only "Load failed".
+  // WebKit's benign ResizeObserver loop warning is still logged in `said` for diagnostics but
+  // does not fail the test's uncaught-error check.
   page.on("pageerror", (error) => {
     const where = (error.stack ?? "").split("\n").slice(0, 4).join(" | ");
     const msg = `thrown: ${error.message}${where ? ` at ${where}` : ""}`;
     said.push(msg);
-    pageErrors.push(msg);
+    if (!/^ResizeObserver loop\b/.test(error.message ?? "")) pageErrors.push(msg);
   });
   page.on("response", async (response) => {
     if (response.status() < 400) return;
@@ -107,10 +109,18 @@ async function openProject(t, scenario = "flood", route = "new", { files } = {})
   const body = JSON.stringify({ scenario, files });
   const created = await fetch(new URL(route, bridge), { method: "POST", body });
   const site = new URL((await created.json()).base, bridge);
+  // Register page teardown before site teardown so `node:test`'s FIFO `t.after` closes the
+  // page before the backend site is removed.
+  let page;
+  try {
+    page = await newPage(t);
+  } catch (error) {
+    await fetch(site, { method: "DELETE" }).catch(() => {});
+    throw error;
+  }
   t.after(async () => {
     await fetch(site, { method: "DELETE" }).catch(() => {});
   });
-  const page = await newPage(t);
   await page.goto(site.href);
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
   const api = async (path, options) => {

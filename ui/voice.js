@@ -108,10 +108,7 @@ export function command(transcript, context = {}) {
   }
 
   if (norm.startsWith("note ")) {
-    const text = extractAfterPrefix(
-      transcript,
-      /^[.,!?;:"'()[\]{}\s]*note\b[\s.,!?;:"'()[\]{}-]*/i,
-    );
+    const text = extractAfterPrefix(transcript, /^[.,!?;:"'()[\]{}\s]*note\b[\s,.:;!?-]*/i);
     if (!text) return null;
     return (
       blockedByDialog() ??
@@ -122,7 +119,7 @@ export function command(transcript, context = {}) {
   }
 
   if (norm.startsWith("ask ")) {
-    const text = extractAfterPrefix(transcript, /^[.,!?;:"'()[\]{}\s]*ask\b[\s.,!?;:"'()[\]{}-]*/i);
+    const text = extractAfterPrefix(transcript, /^[.,!?;:"'()[\]{}\s]*ask\b[\s,.:;!?-]*/i);
     if (!text) return null;
     return (
       blockedByDialog() ??
@@ -145,10 +142,7 @@ export function command(transcript, context = {}) {
 
   // "Go to" or "goto": the name as said, its case and inner punctuation kept, for the index.
   if (norm.startsWith("go to ") || norm.startsWith("goto ")) {
-    const name = extractAfterPrefix(
-      transcript,
-      /^[.,!?;:"'()[\]{}\s]*go\s*to\b[\s.,!?;:"'()[\]{}-]*/i,
-    )
+    const name = extractAfterPrefix(transcript, /^[.,!?;:"'()[\]{}\s]*go\s*to\b[\s,.:;!?-]*/i)
       .replace(TRAILING_PUNCT, "")
       .trim();
     if (!name) return null;

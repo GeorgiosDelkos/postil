@@ -106,11 +106,39 @@ export function runDialog({
   // picked for its next review: `{ root, open, picked }`, `picked` a Set of candidate keys.
   const tab = { root: null, key: "conversation" };
   const pick = { root: null, open: false, picked: new Set() };
+  // Tracks the Force-stop grace deadline for a cancelling run so the Stop button flips to
+  // "Force stop" on time without redrawing on every remaining millisecond.
+  let forceState = null;
+  function clearForceTimer() {
+    if (forceState?.timer != null) clearTimeout(forceState.timer);
+    forceState = null;
+  }
+  function syncForceState(live) {
+    if (!live || live.status !== "cancelling") {
+      clearForceTimer();
+      return false;
+    }
+    if (!forceState || forceState.id !== live.id) {
+      clearForceTimer();
+      const delayMs = Math.max(0, live.forceIn ?? 0);
+      const at = Date.now() + delayMs;
+      const entry = { id: live.id, at, timer: null };
+      if (delayMs > 0) {
+        entry.timer = setTimeout(() => {
+          entry.timer = null;
+          drawDetail();
+        }, delayMs);
+      }
+      forceState = entry;
+    }
+    return Date.now() < forceState.at;
+  }
   // The thread's Memory section: drawn again when its recall comes in. So are the memories the
   // review's findings name, once each summary is read.
   const memory = runMemory({ openMemory, onSettled: () => drawDetail() });
   const cited = findingMemories({ onSettled: () => drawDetail() });
   detailEl.addEventListener("close", () => {
+    clearForceTimer();
     memory.stop();
     cited.stop();
     detail = null;
@@ -138,12 +166,13 @@ export function runDialog({
     const index = store.index?.() ?? [];
     if (!index.length) return;
     const byId = new Map(index.map((entry) => [entry.id, entry]));
+    const parentOf = (entry) => entry?.followUpOf ?? entry?.followUp?.of ?? null;
     // Walk up follow-up chain to find thread root.
     let rootId = id;
     const seen = new Set();
-    while (byId.get(rootId)?.followUp && !seen.has(rootId)) {
+    while (parentOf(byId.get(rootId)) && !seen.has(rootId)) {
       seen.add(rootId);
-      rootId = byId.get(rootId).followUp;
+      rootId = parentOf(byId.get(rootId));
     }
     const related = new Set([id, rootId]);
     // Walk forward through follow-ups and any review stages of the root.
@@ -152,7 +181,8 @@ export function runDialog({
       grew = false;
       for (const entry of index) {
         if (related.has(entry.id)) continue;
-        if ((entry.followUp && related.has(entry.followUp)) || entry.review?.of === rootId) {
+        const parent = parentOf(entry);
+        if ((parent && related.has(parent)) || entry.review?.of === rootId) {
           related.add(entry.id);
           grew = true;
         }
@@ -235,10 +265,13 @@ export function runDialog({
         reviewerChoices(),
         record ?? null,
         tab.key,
-        pick.root === root.id ? [pick.open, [...pick.picked]] : null,
+        pick.root === root.id
+          ? [pick.open, Boolean(pick.starting && pick.startingRoot === root.id), [...pick.picked]]
+          : null,
       ];
       const live = root.review ? (isLive(root) ? root : undefined) : liveOf(root.id);
-      const liveKey = `${live?.id}:${live?.status}:${live?.forceIn ?? ""}`;
+      const waitingForce = syncForceState(live);
+      const liveKey = `${live?.id}:${live?.status}:${waitingForce}`;
       const memoryKey = memory.key((thread.at(-1) ?? root).id);
       const citedKey = cited.key(citedIds(review));
       stamp = [
@@ -413,7 +446,11 @@ export function runDialog({
     const live = view.review ? (isLive(view) ? view : undefined) : liveOf(view.id);
     if (live) {
       const stopping = live.status === "cancelling";
-      const waitingForce = stopping && (live.forceIn ?? 0) > 0;
+      const waitingForce = syncForceState(live);
+      const waitSecs =
+        waitingForce && forceState
+          ? Math.max(1, Math.ceil((forceState.at - Date.now()) / 1000))
+          : 0;
       const button = el(
         "button",
         "button stop",
@@ -422,7 +459,7 @@ export function runDialog({
       button.type = "button";
       button.disabled = waitingForce;
       button.title = waitingForce
-        ? `Waiting ${live.forceIn}s before Force stop is available`
+        ? `Waiting ${waitSecs}s before Force stop is available`
         : `Stop ${live.id}`;
       button.addEventListener("click", () => store.stop(live.id));
       actions.push(button);

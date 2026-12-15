@@ -19,6 +19,7 @@ import {
   isAsk,
   isLive,
   isResolved,
+  sentIn,
   statusLine,
   statusWord,
   toolMark,
@@ -214,6 +215,8 @@ export function notesPanel({
     const run = tray.runFor(note);
     const isEditing = editing?.noteId === note.id;
     const shown = isEditing ? null : runShown(note, run);
+    const rootId = sentIn(note);
+    const threadBusy = !isMemoryId(note.memory) && Boolean(rootId && runs.threadLive(rootId));
     return {
       sig: noteDetailDigest({
         note,
@@ -222,11 +225,13 @@ export function notesPanel({
         shown: shown && { ...shown, reply: shown.reply !== "" },
         isEditing,
         saving: isEditing ? editing.saving : false,
+        threadBusy,
       }),
       card,
       run,
       shown,
       isEditing,
+      threadBusy,
     };
   }
 
@@ -236,7 +241,7 @@ export function notesPanel({
     if (shown) streamReply?.(shown.reply);
   }
 
-  function buildNote(note, { card, run, shown, isEditing }) {
+  function buildNote(note, { card, run, shown, isEditing, threadBusy }) {
     streamReply = null;
     const titleGroup = el("div", "runs-detail-title-group");
     titleGroup.append(
@@ -342,11 +347,9 @@ export function notesPanel({
       }
 
       const hasMemory = isMemoryId(note.memory);
-      const threadBusy =
-        !hasMemory && Boolean(run && runs.liveRuns().some((live) => live.thread === run.thread));
       const memBtn = el("button", "button", hasMemory ? "View Memory" : "Remember");
       memBtn.type = "button";
-      memBtn.disabled = threadBusy;
+      memBtn.disabled = Boolean(threadBusy);
       if (threadBusy) memBtn.title = "Wait for the run";
       memBtn.addEventListener("click", () => {
         if (hasMemory) openMemory(note.memory);

@@ -419,6 +419,7 @@ const noteDetail = noteDialog($("note-dialog"), {
   editNote,
   reopen: (note) => changeNote("reopen", note),
   showRun: () => {
+    leaveFocus();
     setTrayOpen(true);
     tray.showTab("run");
   },
@@ -817,7 +818,7 @@ async function saveNoteForFinding(finding) {
     }
     return { err: null, id: newestId(), place: `${finding.path}:${finding.line}` };
   }
-  const targetPath = finding.path || state.file?.path || state.files?.[0] || null;
+  const targetPath = finding.path || state.file?.path || state.repo?.files?.[0] || null;
   if (!targetPath) {
     return {
       err: "Open a repository with files before saving a whole-change finding as a note.",
