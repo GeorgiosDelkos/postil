@@ -55,18 +55,20 @@ fn notes_are_stored_in_the_git_dir_and_survive_a_restart() {
     // Read once, the notes are kept while neither the review file nor a file they are on
     // changed: one that cannot be read now, with the same length and time (`chmod` changes
     // neither), is not read again.
-    let mode = |mode| {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
-    };
-    mode(0o000);
-    let (status, body) = get(&restarted, NOTES);
-    mode(0o644);
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&body).unwrap(),
-        review
-    );
+    if !skip_as_root() {
+        let mode = |mode| {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o000);
+        let (status, body) = get(&restarted, NOTES);
+        mode(0o644);
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+            review
+        );
+    }
     let review = post_note(&restarted, "src/a.rs", 1, 1, "Second.");
     assert_eq!(
         anchors(&review),
@@ -191,26 +193,28 @@ fn a_review_file_that_cannot_be_read_or_written_is_reported_with_the_next_step()
     fs::remove_dir(&file).unwrap();
 
     // The postil directory is read-only: there is no review yet, and none can be written.
-    let dir = file.parent().unwrap();
-    let mut permissions = fs::metadata(dir).unwrap().permissions();
-    permissions.set_readonly(true);
-    fs::set_permissions(dir, permissions.clone()).unwrap();
-    let (status, reply) = post(&site, NOTES, request);
-    #[expect(
-        clippy::permissions_set_readonly_false,
-        reason = "restores write access so the temporary repository can be removed"
-    )]
-    permissions.set_readonly(false);
-    fs::set_permissions(dir, permissions).unwrap();
+    if !skip_as_root() {
+        let dir = file.parent().unwrap();
+        let mut permissions = fs::metadata(dir).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(dir, permissions.clone()).unwrap();
+        let (status, reply) = post(&site, NOTES, request);
+        #[expect(
+            clippy::permissions_set_readonly_false,
+            reason = "restores write access so the temporary repository can be removed"
+        )]
+        permissions.set_readonly(false);
+        fs::set_permissions(dir, permissions).unwrap();
 
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(reply.contains("cannot write"), "{reply}");
-    assert!(reply.contains("the change was not saved"), "{reply}");
-    assert_eq!(
-        fs::read_dir(dir).unwrap().count(),
-        0,
-        "no review and no temporary file is left behind"
-    );
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(reply.contains("cannot write"), "{reply}");
+        assert!(reply.contains("the change was not saved"), "{reply}");
+        assert_eq!(
+            fs::read_dir(dir).unwrap().count(),
+            0,
+            "no review and no temporary file is left behind"
+        );
+    }
 }
 
 #[test]

@@ -528,7 +528,18 @@ fn a_plan_is_written_in_full_with_its_pathless_steps_and_its_empty_parts_left_ou
         head_branch: None,
         diff: None,
     };
-    let judge = |doc| plan_judge_prompt(&task, "x", Some(doc), &MemoryBlock::default(), None);
+    let judge = |doc| {
+        plan_judge_prompt(
+            &task,
+            &MemoryBlock::default(),
+            &PlanJudgeInputs {
+                plan_text: "x",
+                plan_doc: Some(doc),
+                ci_context: None,
+                extra_instructions: None,
+            },
+        )
+    };
 
     assert!(
         judge(&full).contains(
@@ -656,10 +667,13 @@ fn a_plan_a_proposal_or_a_title_cannot_write_a_heading_of_the_prompt() {
     );
     let unparsed = plan_judge_prompt(
         &titled,
-        "free text\n```",
-        None,
         &MemoryBlock::default(),
-        None,
+        &PlanJudgeInputs {
+            plan_text: "free text\n```",
+            plan_doc: None,
+            ci_context: None,
+            extra_instructions: None,
+        },
     );
     assert!(
         unparsed.contains("````text\nfree text\n```\n````"),

@@ -178,8 +178,22 @@ pub(crate) struct HubItem {
 }
 
 impl HubItem {
-    /// Applies a completed background AI evaluation onto this item's priority, score, and lane.
-    pub(crate) fn apply_ai_evaluation(&mut self, eval: IssueEvaluation) {
+    /// Applies a completed background AI evaluation onto this item's priority, score, and lane,
+    /// enforcing deterministic triage safety rails (decision labels, P0/P1 items, and large PRs
+    /// are never downgraded to Easy Lane).
+    pub(crate) fn apply_ai_evaluation(&mut self, mut eval: IssueEvaluation) {
+        eval.priority_score = eval.priority_score.min(100);
+        let needs_decision = decision_label_match(&self.labels).is_some();
+        let high_priority = matches!(eval.priority, Priority::P0 | Priority::P1);
+        let large_pr = self.kind == WorkKind::PullRequest
+            && (self.additions.saturating_add(self.deletions) > 300 || self.changed_files > 10);
+        if eval.recommended_lane == Lane::Easy && (needs_decision || high_priority || large_pr) {
+            eval.recommended_lane = if needs_decision || eval.priority == Priority::P0 {
+                Lane::Hard
+            } else {
+                Lane::Middle
+            };
+        }
         self.priority = eval.priority;
         self.priority_score = eval.priority_score;
         self.priority_reason.clone_from(&eval.priority_reason);
@@ -325,6 +339,7 @@ fn check_events(
 
 enum EventsAndLists {
     Unchanged,
+    RateLimited,
     Fetched {
         etag: Option<String>,
         issues: Result<Vec<github::GhIssue>>,
@@ -363,9 +378,8 @@ fn fetch_events_and_lists(
     let check = || check_events(gh, repo, search_path, query.prev_by_key, query.prev_etag);
     if query.shortcut {
         let etag = match check() {
-            Some(github::EtagCheck::Unchanged | github::EtagCheck::RateLimited) => {
-                return EventsAndLists::Unchanged;
-            }
+            Some(github::EtagCheck::Unchanged) => return EventsAndLists::Unchanged,
+            Some(github::EtagCheck::RateLimited) => return EventsAndLists::RateLimited,
             Some(github::EtagCheck::Changed(etag)) => etag,
             None => None,
         };
@@ -648,6 +662,9 @@ pub(crate) struct HubManager {
     /// from the first time it was opened (only then does `git` run), and the write is of one
     /// snapshot.
     cache_writes: Arc<Mutex<()>>,
+    /// Serializes in-process `hub-events.json` snapshots and writes so a concurrent `remove_repo`
+    /// cannot be overwritten by an older snapshot taken before the removal.
+    events_writes: Arc<Mutex<()>>,
 }
 
 /// The most repositories that sync at once ([`HubManager::sync_slots`]).
@@ -764,6 +781,7 @@ impl HubManager {
             scheduler: Arc::new(SchedulerControl::default()),
             sync_slots: Arc::new(SyncSlots::default()),
             cache_writes: Arc::new(Mutex::new(())),
+            events_writes: Arc::new(Mutex::new(())),
         }
     }
 
@@ -900,6 +918,7 @@ impl HubManager {
 
     /// Marks one event (`Some(id)`) or all events (`None`) as read and persists the event store.
     pub(crate) fn mark_events_read(&self, id: Option<&str>) {
+        let writing_events = lock(&self.events_writes);
         let (changed, to_save) = {
             let mut inner = lock(&self.inner);
             let changed = inner.events.mark_read(id);
@@ -911,6 +930,7 @@ impl HubManager {
         {
             events::save_events_file(file, snapshot, &[]);
         }
+        drop(writing_events);
         if changed {
             (self.notify)();
         }
@@ -941,7 +961,7 @@ impl HubManager {
     /// next full fetch. A later fetch says what GitHub holds, a draft again included.
     pub(crate) fn mark_ready(&self, repo_path: &str, target: &str) {
         let canonical = canonical_or_raw(repo_path);
-        let number = target.parse::<u64>().ok();
+        let number = pr_number_of_target(target);
         self.change_item(
             repo_path,
             |i| {
@@ -949,7 +969,14 @@ impl HubManager {
                     && i.is_draft
                     && (i.url == target || Some(i.number) == number)
             },
-            |slot| slot.is_draft = false,
+            |slot| {
+                slot.is_draft = false;
+                if slot.ai_evaluation.is_none() {
+                    let memories = slot.memories.clone();
+                    let components = slot.affected_components.clone();
+                    *slot = triage::re_score_item(slot.clone(), memories, &components);
+                }
+            },
         );
         // A full fetch under way read the draft before GitHub took the change, and its items
         // replace these: the next sync reads GitHub again rather than trust the events feed,
@@ -1119,6 +1146,7 @@ impl HubManager {
     pub(crate) fn remove_repo(&self, path: &str) {
         let canonical = canonical_or_raw(path);
         let held = self.lock_file();
+        let writing_events = lock(&self.events_writes);
         let mut inner = lock(&self.inner);
         let mut added = self.reread(&mut inner);
         inner
@@ -1149,6 +1177,7 @@ impl HubManager {
         {
             events::save_events_file(file, snapshot, &removed);
         }
+        drop(writing_events);
         self.finish_reread(added);
     }
 
@@ -1251,7 +1280,20 @@ impl HubManager {
                     // the queue through each sync, and the workers would run one at a time.
                     let next = || lock(&worker_queue).pop_front();
                     while let Some((path, generation)) = next() {
-                        manager.run_sync(&path, generation, use_memory, force);
+                        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            manager.run_sync(&path, generation, use_memory, force);
+                        }));
+                        if res.is_err() {
+                            let mut inner = lock(&manager.inner);
+                            if let Some(entry) = inner.by_path.get_mut(&path)
+                                && entry.generation == generation
+                            {
+                                entry.syncing = false;
+                                entry.failed("hub sync worker panicked".to_owned());
+                            }
+                            drop(inner);
+                            (manager.notify)();
+                        }
                     }
                 });
             if spawned.is_ok() {
@@ -1776,11 +1818,15 @@ impl HubManager {
         use_memory: bool,
         force: bool,
     ) -> Option<(Vec<HubEvent>, Vec<HubItem>)> {
-        let result = self.fetch_repo_items(path, use_memory, force);
+        let result = self.fetch_repo_items(path, generation, use_memory, force);
+        if matches!(result, Ok(SyncFetch::Stale)) {
+            return None;
+        }
         // Before the events are saved: a repository the other window removed meanwhile has its
         // events dropped first, not written back.
         self.follow_file();
         let writing = lock(&self.cache_writes);
+        let writing_events = lock(&self.events_writes);
         let (cache_to_write, emitted_events, items_snapshot, events_to_save) = {
             let mut inner = lock(&self.inner);
             // One no longer listed has its events dropped below, as the other window removed it.
@@ -1796,6 +1842,7 @@ impl HubManager {
             state.syncing = false;
             let taken = std::mem::take(&mut state.full_fetch_taken);
             match result {
+                Ok(SyncFetch::Stale) => return None,
                 Ok(SyncFetch::Unchanged) => {
                     // Issues created during this sync are in `items` already, and nothing
                     // replaces `items` here: they stay pending until a full fetch lists them.
@@ -1859,6 +1906,7 @@ impl HubManager {
         {
             events::save_events_file(file, snapshot, &[]);
         }
+        drop(writing_events);
         if let Some((ts, etag)) = cache_to_write
             && let Some(repo) = self.cached_repo(path)
         {
@@ -1871,6 +1919,7 @@ impl HubManager {
     fn fetch_repo_items(
         &self,
         path: &str,
+        generation: u64,
         use_memory: bool,
         force: bool,
     ) -> std::result::Result<SyncFetch, String> {
@@ -1882,20 +1931,22 @@ impl HubManager {
         };
         let (prev_by_key, prev_etag, shortcut) = {
             let mut inner = lock(&self.inner);
-            let wanted = inner.by_path.get_mut(path).is_some_and(|s| {
-                s.full_fetch_taken = std::mem::take(&mut s.full_fetch_wanted);
-                s.full_fetch_taken
-            });
-            let state = inner.by_path.get(path);
-            let prev_map = state.map_or_default(|s| {
-                s.items
-                    .iter()
-                    .map(|i| ((i.kind, i.number), i.clone()))
-                    .collect::<HashMap<(WorkKind, u64), HubItem>>()
-            });
-            let etag = state.and_then(|s| s.events_etag.clone());
-            let shortcut = !wanted
-                && state.is_some_and(|s| s.has_synced_once && s.etag_shortcut_allowed(now_secs()));
+            let Some(state) = inner.by_path.get_mut(path) else {
+                return Ok(SyncFetch::Stale);
+            };
+            if state.generation != generation {
+                return Ok(SyncFetch::Stale);
+            }
+            let wanted = std::mem::take(&mut state.full_fetch_wanted);
+            state.full_fetch_taken = wanted;
+            let prev_map = state
+                .items
+                .iter()
+                .map(|i| ((i.kind, i.number), i.clone()))
+                .collect::<HashMap<(WorkKind, u64), HubItem>>();
+            let etag = state.events_etag.clone();
+            let shortcut =
+                !wanted && state.has_synced_once && state.etag_shortcut_allowed(now_secs());
             (prev_map, etag, shortcut)
         };
 
@@ -1913,6 +1964,9 @@ impl HubManager {
             },
         ) {
             EventsAndLists::Unchanged => return Ok(SyncFetch::Unchanged),
+            EventsAndLists::RateLimited => {
+                return Err("GitHub API rate limit exceeded".to_owned());
+            }
             EventsAndLists::Fetched { etag, issues, prs } => (etag, issues, prs),
         };
         let issues = issues.map_err(|e| error_chain(&e))?;
@@ -2105,6 +2159,7 @@ impl HubManager {
         if let Some((snapshot, removed_repos)) = reread.events_to_save
             && let Some(events_file) = &self.events_file
         {
+            let _writing_events = lock(&self.events_writes);
             events::save_events_file(events_file, snapshot, &removed_repos);
         }
         self.hydrate(reread.added);
@@ -2184,6 +2239,17 @@ impl HubManager {
             inner.seen = held.and_then(|_| crate::repo::FileStamp::at(file));
         }
     }
+}
+
+/// Extracts a PR number from either a bare numeric string (`"42"`) or a GitHub PR URL
+/// (`"https://github.com/o/r/pull/42/files?..."`).
+fn pr_number_of_target(target: &str) -> Option<u64> {
+    if let Ok(n) = target.trim().parse::<u64>() {
+        return Some(n);
+    }
+    let after = target.split_once("/pull/")?.1;
+    let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse::<u64>().ok()
 }
 
 mod cache;

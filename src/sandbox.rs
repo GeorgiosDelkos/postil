@@ -4,10 +4,13 @@
 //! worktree), the agent binary itself runs outside ACP's permission callbacks during startup
 //! and tool execution. Wrapping the child process in `sandbox-exec` adds an OS-level boundary
 //! that blocks reading sensitive user credentials (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`,
-//! `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`), denies writing persistent agent hook
-//! or MCP configuration files under `$HOME`, and restricts filesystem writes to the worktree
-//! (including its linked git worktree metadata, excluding hooks/config), temporary folders, and
-//! agent runtime caches.
+//! `~/.config/gh`, `~/.config/git`, `~/.config/gcloud`, `~/.azure`, `~/.config/hippius-mem`,
+//! `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`, `~/.cargo/credentials*`,
+//! `~/.docker/config.json`, `~/.codex/auth.json`), denies writing persistent agent hook,
+//! skill, instruction, or MCP configuration files under `$HOME`, redirects npm/XDG caches to
+//! a Postil-owned untrusted cache directory, blocks LaunchServices/AppleEvents/launchd
+//! escapes, and restricts filesystem writes to the worktree (excluding `.git` and git
+//! redirection/hook/config/replace metadata), temporary folders, and agent runtime folders.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -19,43 +22,74 @@ const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
 /// Sensitive directories under `$HOME` that an untrusted agent checkout must never read.
 #[cfg(any(target_os = "macos", test))]
-const DENIED_HOME_READ_DIRS: &[&str] = &[".ssh", ".aws", ".gnupg", ".kube", ".config/gh"];
+const DENIED_HOME_READ_DIRS: &[&str] = &[
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".kube",
+    ".config/gh",
+    ".config/git",
+    ".config/gcloud",
+    ".azure",
+    ".config/hippius-mem",
+];
 
 /// Sensitive single files under `$HOME` that an untrusted agent checkout must never read.
 #[cfg(any(target_os = "macos", test))]
-const DENIED_HOME_READ_FILES: &[&str] = &[".netrc", ".docker/config.json"];
+const DENIED_HOME_READ_FILES: &[&str] = &[
+    ".netrc",
+    ".git-credentials",
+    ".npmrc",
+    ".pypirc",
+    ".cargo/credentials",
+    ".cargo/credentials.toml",
+    ".docker/config.json",
+    ".codex/auth.json",
+];
 
-/// Runtime cache/session folders under `$HOME` that coding agents (Claude, Codex, Grok,
-/// Antigravity, Node/npx) need to write ephemeral session state or package caches into.
+/// Runtime session folders under `$HOME` that coding agents (Claude, Codex, Grok, Antigravity)
+/// need to write ephemeral session state into, plus Postil's dedicated untrusted cache folder
+/// (for redirected `NPM_CONFIG_CACHE` and `XDG_CACHE_HOME` so untrusted runs never poison
+/// `~/.npm/_npx` or `~/.cache/pre-commit`).
 #[cfg(any(target_os = "macos", test))]
 const ALLOWED_HOME_WRITES: &[&str] = &[
     ".claude",
     ".codex",
     ".grok",
     ".gemini",
-    ".npm",
-    ".cache",
-    "Library/Caches",
+    ".postil/sandbox-cache",
 ];
 
-/// Persistent agent configuration files under `$HOME` whose writes are denied AFTER
-/// [`ALLOWED_HOME_WRITES`] so a malicious PR agent cannot plant hooks or MCP servers that would
-/// execute unsandboxed on the next trusted run.
+/// Persistent agent configuration, instruction, and MCP files under `$HOME` whose writes are
+/// denied AFTER [`ALLOWED_HOME_WRITES`] so a malicious PR agent cannot plant hooks, skills, or
+/// MCP servers that would execute unsandboxed on the next trusted run.
 #[cfg(any(target_os = "macos", test))]
 const DENIED_HOME_CONFIG_FILES: &[&str] = &[
     ".claude.json",
     ".claude/settings.json",
     ".claude/settings.local.json",
+    ".claude/CLAUDE.md",
     ".codex/config.toml",
+    ".codex/AGENTS.md",
     ".gemini/settings.json",
+    ".gemini/GEMINI.md",
+    ".gemini/antigravity/mcp_config.json",
     ".grok/settings.json",
     ".grok/user-settings.json",
 ];
 
-/// Persistent agent hook/plugin directories under `$HOME` denied for writes after
-/// [`ALLOWED_HOME_WRITES`].
+/// Persistent agent hook, command, skill, and plugin directories under `$HOME` denied for
+/// writes after [`ALLOWED_HOME_WRITES`].
 #[cfg(any(target_os = "macos", test))]
-const DENIED_HOME_CONFIG_DIRS: &[&str] = &[".claude/hooks", ".claude/commands", ".claude/agents"];
+const DENIED_HOME_CONFIG_DIRS: &[&str] = &[
+    ".claude/hooks",
+    ".claude/commands",
+    ".claude/agents",
+    ".claude/skills",
+    ".claude/plugins",
+    ".codex/skills",
+    ".gemini/skills",
+];
 
 /// Containment mode for [`agent_command`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,35 +115,82 @@ impl SandboxMode {
     }
 }
 
+/// True only when `POSTIL_NO_SANDBOX` is explicitly enabled (`1` or `true`, case-insensitive).
+/// Values like `0`, `false`, or empty keep sandboxing active.
+#[cfg(any(target_os = "macos", test))]
+fn is_sandbox_disabled(val: Option<&OsStr>) -> bool {
+    val.and_then(OsStr::to_str).is_some_and(|raw| {
+        let trimmed = raw.trim();
+        trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+    })
+}
+
 /// Builds a `Command` that executes `program` with `args`, wrapping it in macOS Seatbelt
-/// (`sandbox-exec`) when `mode != SandboxMode::None`, `/usr/bin/sandbox-exec` exists, and
-/// sandboxing is not disabled (`POSTIL_NO_SANDBOX` or `#[cfg(test)]`).
-pub(crate) fn agent_command<I, S>(program: &Path, args: I, cwd: &Path, mode: SandboxMode) -> Command
+/// (`sandbox-exec`) when `mode != SandboxMode::None` and sandboxing is not disabled
+/// (`POSTIL_NO_SANDBOX=1` or `#[cfg(test)]`).
+///
+/// Fails closed if Seatbelt cannot be constructed (missing `/usr/bin/sandbox-exec`, unset `HOME`,
+/// or a path containing control characters that cannot be represented in SBPL).
+#[cfg_attr(
+    not(all(target_os = "macos", not(test))),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "macOS non-test builds return Err when Seatbelt cannot fail closed"
+    )
+)]
+pub(crate) fn agent_command<I, S>(
+    program: &Path,
+    args: I,
+    cwd: &Path,
+    mode: SandboxMode,
+) -> std::io::Result<Command>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
     #[cfg(all(target_os = "macos", not(test)))]
     if mode != SandboxMode::None
-        && std::env::var_os("POSTIL_NO_SANDBOX").is_none()
-        && Path::new(SANDBOX_EXEC).is_file()
+        && !is_sandbox_disabled(std::env::var_os("POSTIL_NO_SANDBOX").as_deref())
     {
+        if !Path::new(SANDBOX_EXEC).is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "macOS Seatbelt (/usr/bin/sandbox-exec) is unavailable; refusing to run \
+                 untrusted agent unsandboxed",
+            ));
+        }
         let home = std::env::var_os("HOME")
             .filter(|h| !h.is_empty())
-            .map(PathBuf::from);
+            .map(PathBuf::from)
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "HOME is unset; refusing to run untrusted agent without home credential denies",
+                )
+            })?;
         let tmpdir = std::env::var_os("TMPDIR")
             .filter(|t| !t.is_empty())
             .map(PathBuf::from);
         let profile = build_profile(
             cwd,
-            home.as_deref(),
+            Some(&home),
             tmpdir.as_deref(),
             mode == SandboxMode::ReadOnly,
-        );
+        )?;
         let mut command = Command::new(SANDBOX_EXEC);
         command.arg("-p").arg(profile).arg("--").arg(program);
         command.args(args);
-        return command;
+        // Keep untrusted npm/XDG caches isolated from `~/.npm` and `~/.cache` while still
+        // reusing cached `npx` agent packages across untrusted runs.
+        let cache_root = home.join(".postil/sandbox-cache");
+        let npm_cache = cache_root.join("npm");
+        let xdg_cache = cache_root.join("xdg");
+        drop(std::fs::create_dir_all(&npm_cache));
+        drop(std::fs::create_dir_all(&xdg_cache));
+        command
+            .env("NPM_CONFIG_CACHE", &npm_cache)
+            .env("XDG_CACHE_HOME", &xdg_cache);
+        return Ok(command);
     }
 
     #[cfg(not(all(target_os = "macos", not(test))))]
@@ -117,27 +198,32 @@ where
 
     let mut command = Command::new(program);
     command.args(args);
-    command
+    Ok(command)
 }
 
 /// Generates a macOS Seatbelt (SBPL) profile for running an agent in `worktree`.
 ///
-/// Policy (Seatbelt applies last-match precedence):
+/// Policy (Seatbelt applies last-match precedence, so ALL `(allow ...)` rules are emitted before
+/// ALL `(deny ...)` rules):
 /// - Default allow for reads, Mach IPC, dyld shared cache, and network (agents call LLM APIs),
-/// - Deny all filesystem writes except temporary directories, `/dev`, agent runtime caches under
-///   `home`, and — unless `read_only_worktree` is true — `worktree` and linked worktree git
-///   metadata (excluding hooks/config). When `read_only_worktree` is true, `worktree` is
-///   explicitly denied even if it lives under `/tmp` or `tmpdir`,
-/// - Explicitly deny writing persistent agent config/hook paths under `home`,
+/// - Deny all filesystem writes except temporary directories, `/dev`, agent runtime folders and
+///   Postil's untrusted cache under `home`, and — unless `read_only_worktree` is true —
+///   `worktree` and linked worktree git metadata,
+/// - Explicitly deny writing `<worktree>/.git`, `<gitdir>/{hooks,config,config.worktree,
+///   commondir,gitdir}`, and `<common>/{hooks,config,refs/replace}` (using canonical parent paths
+///   so missing files are still covered even under `/var` or relative `commondir`),
+/// - Explicitly deny writing persistent agent config/hook/instruction/MCP paths under `home`,
 /// - Explicitly deny reading credential stores under `home` (both raw and canonicalized paths to
-///   block symlink bypasses).
+///   block symlink bypasses),
+/// - Deny `lsopen`, `appleevent-send`, and launching `/bin/launchctl`, `/usr/bin/open`, and
+///   `/usr/bin/osascript` to block out-of-sandbox execution via LaunchServices/launchd.
 #[cfg(any(target_os = "macos", test))]
 fn build_profile(
     worktree: &Path,
     home: Option<&Path>,
     tmpdir: Option<&Path>,
     read_only_worktree: bool,
-) -> String {
+) -> std::io::Result<String> {
     let mut lines = vec![
         "(version 1)".to_owned(),
         "(allow default)".to_owned(),
@@ -149,121 +235,208 @@ fn build_profile(
         "(allow file-write* (subpath \"/private/var/folders\"))".to_owned(),
     ];
 
-    if !read_only_worktree {
-        lines.push(format!(
-            "(allow file-write* (subpath \"{}\"))",
-            sbpl_escape(&canonical_or_raw(worktree))
-        ));
+    let worktree_real = canonical_or_raw(worktree);
+    let linked_git = if read_only_worktree {
+        None
+    } else {
+        linked_worktree_git_dirs(worktree)
+    };
 
-        // If `worktree` is a linked git worktree, allow git index/object/ref updates while keeping
-        // repository hooks and config immutable so a malicious agent cannot plant git hooks.
-        if let Some((gitdir, commondir)) = linked_worktree_git_dirs(worktree) {
-            lines.push(format!(
-                "(allow file-write* (subpath \"{}\"))",
-                sbpl_escape(&canonical_or_raw(&gitdir))
-            ));
-            if let Some(common) = &commondir {
-                let common_real = canonical_or_raw(common);
-                for sub in ["objects", "refs", "logs"] {
-                    let target = Path::new(&common_real).join(sub);
-                    lines.push(format!(
-                        "(allow file-write* (subpath \"{}\"))",
-                        sbpl_escape(&target.to_string_lossy())
-                    ));
-                }
-                for file in ["packed-refs", "packed-refs.lock"] {
-                    let target = Path::new(&common_real).join(file);
-                    lines.push(format!(
-                        "(allow file-write* (literal \"{}\"))",
-                        sbpl_escape(&target.to_string_lossy())
-                    ));
-                }
-                push_deny_rule(&mut lines, "file-write*", "subpath", &common.join("hooks"));
-                push_deny_rule(&mut lines, "file-write*", "literal", &common.join("config"));
-            }
-            push_deny_rule(&mut lines, "file-write*", "subpath", &gitdir.join("hooks"));
-            push_deny_rule(&mut lines, "file-write*", "literal", &gitdir.join("config"));
-        }
+    // 1. Emit ALL allow rules before any deny rules (Seatbelt uses last-match precedence, so a
+    //    `TMPDIR` or `HOME` allow emitted later would override earlier denies).
+    if !read_only_worktree {
+        push_worktree_allows(&mut lines, &worktree_real, linked_git.as_ref())?;
     }
 
     if let Some(tmp) = tmpdir {
         lines.push(format!(
             "(allow file-write* (subpath \"{}\"))",
-            sbpl_escape(&canonical_or_raw(tmp))
+            sbpl_escape(&canonical_or_raw(tmp))?
         ));
     }
 
-    if read_only_worktree {
-        // Re-deny writes to the repository after `/tmp` and `tmpdir` allow rules so even a repo
-        // checked out inside a temporary directory stays strictly read-only.
-        push_deny_rule(&mut lines, "file-write*", "subpath", worktree);
-    }
-
-    if let Some(home) = home {
-        let home_real = canonical_or_raw(home);
+    let home_real = home.map(canonical_or_raw);
+    if let Some(home_real) = &home_real {
         for rel in ALLOWED_HOME_WRITES {
-            let full = Path::new(&home_real).join(rel);
+            let full = Path::new(home_real).join(rel);
             lines.push(format!(
                 "(allow file-write* (subpath \"{}\"))",
-                sbpl_escape(&full.to_string_lossy())
+                sbpl_escape(&full.to_string_lossy())?
             ));
-        }
-        // Re-deny persistent agent config/hook files AFTER `ALLOWED_HOME_WRITES` so Seatbelt's
-        // last-match precedence prevents sandbox escape via hook or MCP injection.
-        for rel in DENIED_HOME_CONFIG_DIRS {
-            push_deny_rule(
-                &mut lines,
-                "file-write*",
-                "subpath",
-                &Path::new(&home_real).join(rel),
-            );
-        }
-        for rel in DENIED_HOME_CONFIG_FILES {
-            push_deny_rule(
-                &mut lines,
-                "file-write*",
-                "literal",
-                &Path::new(&home_real).join(rel),
-            );
-        }
-        // Deny credential reads after all allow rules (both raw and canonical paths so symlinked
-        // dotfiles like `~/.ssh -> ~/dotfiles/ssh` are also blocked).
-        for rel in DENIED_HOME_READ_DIRS {
-            push_deny_rule(
-                &mut lines,
-                "file-read*",
-                "subpath",
-                &Path::new(&home_real).join(rel),
-            );
-        }
-        for rel in DENIED_HOME_READ_FILES {
-            push_deny_rule(
-                &mut lines,
-                "file-read*",
-                "literal",
-                &Path::new(&home_real).join(rel),
-            );
         }
     }
 
-    lines.join("\n")
+    // 2. Emit ALL deny rules LAST so no earlier allow (including `/tmp`, `TMPDIR`, worktree, or
+    //    `ALLOWED_HOME_WRITES`) can override them.
+    if read_only_worktree {
+        push_deny_rule(&mut lines, "file-write*", "subpath", worktree)?;
+    } else {
+        push_worktree_denies(&mut lines, worktree, &worktree_real, linked_git.as_ref())?;
+    }
+
+    if let Some(home_real) = &home_real {
+        push_home_denies(&mut lines, home_real)?;
+    }
+
+    // Block launching unsandboxed processes via LaunchServices, AppleEvents, or launchd.
+    lines.push("(deny lsopen)".to_owned());
+    lines.push("(deny appleevent-send)".to_owned());
+    lines.push(
+        "(deny process-exec (literal \"/bin/launchctl\") (literal \"/usr/bin/open\") \
+         (literal \"/usr/bin/osascript\"))"
+            .to_owned(),
+    );
+
+    Ok(lines.join("\n"))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn push_worktree_allows(
+    lines: &mut Vec<String>,
+    worktree_real: &str,
+    linked_git: Option<&(PathBuf, Option<PathBuf>)>,
+) -> std::io::Result<()> {
+    lines.push(format!(
+        "(allow file-write* (subpath \"{}\"))",
+        sbpl_escape(worktree_real)?
+    ));
+    let Some((gitdir, commondir)) = linked_git else {
+        return Ok(());
+    };
+    let gitdir_real = canonical_or_raw(gitdir);
+    lines.push(format!(
+        "(allow file-write* (subpath \"{}\"))",
+        sbpl_escape(&gitdir_real)?
+    ));
+    let Some(common) = commondir else {
+        return Ok(());
+    };
+    let common_real = canonical_or_raw(common);
+    for sub in ["objects", "refs", "logs"] {
+        let target = Path::new(&common_real).join(sub);
+        lines.push(format!(
+            "(allow file-write* (subpath \"{}\"))",
+            sbpl_escape(&target.to_string_lossy())?
+        ));
+    }
+    for file in ["packed-refs", "packed-refs.lock"] {
+        let target = Path::new(&common_real).join(file);
+        lines.push(format!(
+            "(allow file-write* (literal \"{}\"))",
+            sbpl_escape(&target.to_string_lossy())?
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn push_worktree_denies(
+    lines: &mut Vec<String>,
+    worktree: &Path,
+    worktree_real: &str,
+    linked_git: Option<&(PathBuf, Option<PathBuf>)>,
+) -> std::io::Result<()> {
+    // Prevent rewriting `<worktree>/.git` to redirect git to an attacker config inside the
+    // writable worktree.
+    push_deny_rule(
+        lines,
+        "file-write*",
+        "literal",
+        &Path::new(worktree_real).join(".git"),
+    )?;
+    if worktree_real != worktree.to_string_lossy() {
+        push_deny_rule(lines, "file-write*", "literal", &worktree.join(".git"))?;
+    }
+    let Some((gitdir, commondir)) = linked_git else {
+        return Ok(());
+    };
+    // Canonicalize parents BEFORE joining potentially non-existent children (`hooks`, `config`,
+    // `config.worktree`, `refs/replace`) so deny rules match the canonical allow prefixes above
+    // even under `/var` or relative `commondir`.
+    let gitdir_real = canonical_or_raw(gitdir);
+    let gitdir_base = Path::new(&gitdir_real);
+    push_deny_rule(lines, "file-write*", "subpath", &gitdir_base.join("hooks"))?;
+    for file in ["config", "config.worktree", "commondir", "gitdir"] {
+        push_deny_rule(lines, "file-write*", "literal", &gitdir_base.join(file))?;
+    }
+    if let Some(common) = commondir {
+        let common_real = canonical_or_raw(common);
+        let common_base = Path::new(&common_real);
+        push_deny_rule(lines, "file-write*", "subpath", &common_base.join("hooks"))?;
+        push_deny_rule(lines, "file-write*", "literal", &common_base.join("config"))?;
+        push_deny_rule(
+            lines,
+            "file-write*",
+            "subpath",
+            &common_base.join("refs/replace"),
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn push_home_denies(lines: &mut Vec<String>, home_real: &str) -> std::io::Result<()> {
+    for rel in DENIED_HOME_CONFIG_DIRS {
+        push_deny_rule(
+            lines,
+            "file-write*",
+            "subpath",
+            &Path::new(home_real).join(rel),
+        )?;
+    }
+    for rel in DENIED_HOME_CONFIG_FILES {
+        push_deny_rule(
+            lines,
+            "file-write*",
+            "literal",
+            &Path::new(home_real).join(rel),
+        )?;
+    }
+    // Deny credential reads (both raw and canonical paths so symlinked dotfiles like
+    // `~/.ssh -> ~/dotfiles/ssh` are also blocked).
+    for rel in DENIED_HOME_READ_DIRS {
+        push_deny_rule(
+            lines,
+            "file-read*",
+            "subpath",
+            &Path::new(home_real).join(rel),
+        )?;
+    }
+    for rel in DENIED_HOME_READ_FILES {
+        push_deny_rule(
+            lines,
+            "file-read*",
+            "literal",
+            &Path::new(home_real).join(rel),
+        )?;
+    }
+    Ok(())
 }
 
 /// Emits a Seatbelt deny rule for `path` and, if `path` resolves through a symlink to a different
 /// canonical path, emits a second rule for the canonical target as well.
 #[cfg(any(target_os = "macos", test))]
-fn push_deny_rule(lines: &mut Vec<String>, op: &str, matcher: &str, path: &Path) {
+fn push_deny_rule(
+    lines: &mut Vec<String>,
+    op: &str,
+    matcher: &str,
+    path: &Path,
+) -> std::io::Result<()> {
     let raw = path.to_string_lossy();
-    lines.push(format!("(deny {op} ({matcher} \"{}\"))", sbpl_escape(&raw)));
+    lines.push(format!(
+        "(deny {op} ({matcher} \"{}\"))",
+        sbpl_escape(&raw)?
+    ));
     if let Ok(canon) = std::fs::canonicalize(path) {
         let canon_str = canon.to_string_lossy();
         if canon_str != raw {
             lines.push(format!(
                 "(deny {op} ({matcher} \"{}\"))",
-                sbpl_escape(&canon_str)
+                sbpl_escape(&canon_str)?
             ));
         }
     }
+    Ok(())
 }
 
 /// Resolves `(gitdir, Option<commondir>)` when `worktree/.git` is a linked worktree pointer file.
@@ -306,19 +479,25 @@ fn canonical_or_raw(path: &Path) -> String {
         .into_owned()
 }
 
-/// Escapes `\` and `"` for Seatbelt SBPL double-quoted string literals.
+/// Escapes `\` and `"` for Seatbelt SBPL double-quoted string literals, rejecting control
+/// characters (`\n`, `\r`, `\0`) that would otherwise silently mangle a deny rule target.
 #[cfg(any(target_os = "macos", test))]
-fn sbpl_escape(raw: &str) -> String {
+fn sbpl_escape(raw: &str) -> std::io::Result<String> {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
         match ch {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
-            '\n' | '\r' | '\0' => {}
+            '\n' | '\r' | '\0' => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "sandbox path contains an unsupported control character",
+                ));
+            }
             other => out.push(other),
         }
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -332,18 +511,40 @@ mod tests {
             Some(Path::new("/Users/dev")),
             Some(Path::new("/var/folders/ab/tmp")),
             false,
-        );
+        )
+        .unwrap();
         assert!(profile.starts_with("(version 1)\n(allow default)\n"));
         assert!(profile.contains("(deny file-write* (subpath \"/\"))"));
         assert!(
             profile
                 .contains("(allow file-write* (subpath \"/Users/dev/.postil/worktrees/pr-42\"))")
         );
+        assert!(
+            profile.contains(
+                "(deny file-write* (literal \"/Users/dev/.postil/worktrees/pr-42/.git\"))"
+            )
+        );
         assert!(profile.contains("(deny file-read* (subpath \"/Users/dev/.ssh\"))"));
         assert!(profile.contains("(deny file-read* (subpath \"/Users/dev/.aws\"))"));
         assert!(profile.contains("(deny file-read* (subpath \"/Users/dev/.config/gh\"))"));
+        assert!(profile.contains("(deny file-read* (subpath \"/Users/dev/.config/git\"))"));
+        assert!(profile.contains("(deny file-read* (subpath \"/Users/dev/.config/hippius-mem\"))"));
         assert!(profile.contains("(deny file-read* (literal \"/Users/dev/.netrc\"))"));
+        assert!(profile.contains("(deny file-read* (literal \"/Users/dev/.git-credentials\"))"));
+        assert!(profile.contains("(deny file-read* (literal \"/Users/dev/.npmrc\"))"));
+        assert!(
+            profile.contains("(deny file-read* (literal \"/Users/dev/.cargo/credentials.toml\"))")
+        );
         assert!(profile.contains("(deny file-read* (literal \"/Users/dev/.docker/config.json\"))"));
+        assert!(profile.contains("(deny file-read* (literal \"/Users/dev/.codex/auth.json\"))"));
+        assert!(!profile.contains("(allow file-write* (subpath \"/Users/dev/.npm\"))"));
+        assert!(!profile.contains("(allow file-write* (subpath \"/Users/dev/.cache\"))"));
+        assert!(
+            profile.contains("(allow file-write* (subpath \"/Users/dev/.postil/sandbox-cache\"))")
+        );
+        assert!(profile.contains("(deny lsopen)"));
+        assert!(profile.contains("(deny appleevent-send)"));
+        assert!(profile.contains("(literal \"/bin/launchctl\")"));
         // Persistent agent configs must be denied AFTER ALLOWED_HOME_WRITES.
         let allow_claude = profile
             .find("(allow file-write* (subpath \"/Users/dev/.claude\"))")
@@ -351,11 +552,19 @@ mod tests {
         let deny_claude_settings = profile
             .find("(deny file-write* (literal \"/Users/dev/.claude/settings.json\"))")
             .unwrap();
+        let deny_claude_md = profile
+            .find("(deny file-write* (literal \"/Users/dev/.claude/CLAUDE.md\"))")
+            .unwrap();
+        let deny_mcp = profile
+            .find("(deny file-write* (literal \"/Users/dev/.gemini/antigravity/mcp_config.json\"))")
+            .unwrap();
         assert!(deny_claude_settings > allow_claude);
+        assert!(deny_claude_md > allow_claude);
+        assert!(deny_mcp > allow_claude);
     }
 
     #[test]
-    fn seatbelt_profile_allows_linked_worktree_gitdir_while_denying_hooks() {
+    fn seatbelt_profile_allows_linked_worktree_gitdir_while_denying_redirection_and_hooks() {
         let dir = crate::testing::TempDir::new("sandbox-worktree");
         let common = dir.path().join("repo/.git");
         let wt_gitdir = common.join("worktrees/pr-1");
@@ -369,12 +578,35 @@ mod tests {
         .unwrap();
         std::fs::write(wt_gitdir.join("commondir"), "../..\n").unwrap();
 
-        let profile = build_profile(&worktree, None, None, false);
-        assert!(profile.contains("worktrees/pr-1"));
-        assert!(profile.contains("/objects\""));
-        assert!(profile.contains("(deny file-write* (subpath "));
-        assert!(profile.contains("/hooks\""));
-        assert!(profile.contains("/config\""));
+        // Pass `dir.path()` as TMPDIR to verify all denies land AFTER TMPDIR's allow rule.
+        let profile = build_profile(&worktree, None, Some(dir.path()), false).unwrap();
+        let wt_real = canonical_or_raw(&worktree);
+        let gitdir_real = canonical_or_raw(&wt_gitdir);
+        let common_real = canonical_or_raw(&common);
+        let tmp_real = canonical_or_raw(dir.path());
+
+        let allow_tmp = profile
+            .find(&format!("(allow file-write* (subpath \"{tmp_real}\"))"))
+            .unwrap();
+        for expected_deny in [
+            format!("(deny file-write* (literal \"{wt_real}/.git\"))"),
+            format!("(deny file-write* (subpath \"{gitdir_real}/hooks\"))"),
+            format!("(deny file-write* (literal \"{gitdir_real}/config\"))"),
+            format!("(deny file-write* (literal \"{gitdir_real}/config.worktree\"))"),
+            format!("(deny file-write* (literal \"{gitdir_real}/commondir\"))"),
+            format!("(deny file-write* (literal \"{gitdir_real}/gitdir\"))"),
+            format!("(deny file-write* (subpath \"{common_real}/hooks\"))"),
+            format!("(deny file-write* (literal \"{common_real}/config\"))"),
+            format!("(deny file-write* (subpath \"{common_real}/refs/replace\"))"),
+        ] {
+            let pos = profile
+                .find(&expected_deny)
+                .unwrap_or_else(|| panic!("missing deny rule {expected_deny} in:\n{profile}"));
+            assert!(
+                pos > allow_tmp,
+                "deny rule {expected_deny} must appear after TMPDIR allow"
+            );
+        }
     }
 
     #[test]
@@ -383,7 +615,8 @@ mod tests {
         let repo = dir.path().join("live-repo");
         std::fs::create_dir_all(&repo).unwrap();
 
-        let profile = build_profile(&repo, Some(Path::new("/Users/dev")), Some(dir.path()), true);
+        let profile =
+            build_profile(&repo, Some(Path::new("/Users/dev")), Some(dir.path()), true).unwrap();
         let repo_real = canonical_or_raw(&repo);
         assert!(
             !profile.contains(&format!("(allow file-write* (subpath \"{repo_real}\"))")),
@@ -403,7 +636,21 @@ mod tests {
     }
 
     #[test]
-    fn sbpl_escape_handles_quotes_backslashes_and_newlines() {
-        assert_eq!(sbpl_escape("a\"b\\c\nd"), "a\\\"b\\\\cd");
+    fn postil_no_sandbox_only_disables_on_explicit_true_or_one() {
+        assert!(!is_sandbox_disabled(None));
+        assert!(!is_sandbox_disabled(Some(OsStr::new(""))));
+        assert!(!is_sandbox_disabled(Some(OsStr::new("0"))));
+        assert!(!is_sandbox_disabled(Some(OsStr::new("false"))));
+        assert!(is_sandbox_disabled(Some(OsStr::new("1"))));
+        assert!(is_sandbox_disabled(Some(OsStr::new("true"))));
+        assert!(is_sandbox_disabled(Some(OsStr::new("TRUE"))));
+    }
+
+    #[test]
+    fn sbpl_escape_escapes_quotes_and_backslashes_and_rejects_control_chars() {
+        assert_eq!(sbpl_escape("a\"b\\cd").unwrap(), "a\\\"b\\\\cd");
+        assert!(sbpl_escape("a\nb").is_err());
+        assert!(sbpl_escape("a\rb").is_err());
+        assert!(sbpl_escape("a\0b").is_err());
     }
 }

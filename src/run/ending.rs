@@ -80,6 +80,9 @@ impl Runner {
             return Err(Error::TurnRunning);
         }
         let _lock = hold_thread_lock(&self.repo.runs_dir(), id)?;
+        if self.thread_busy(id) {
+            return Err(Error::TurnRunning);
+        }
         let thread = match thread::find(&self.repo, id)? {
             // An evicted thread has its changes on its branch, and no worktree to check.
             Some(thread) if matches!(thread.state, State::Open | State::Evicted) => thread,
@@ -239,10 +242,14 @@ impl Runner {
     /// ended, since an analysis takes no follow-up.
     pub(super) fn end_analysis_thread(&self, run: &Run, thread: &Thread) {
         {
-            let state = run.state();
-            if (state.header.analysis.is_none() && state.header.plan.is_none()) || state.live() {
+            let mut state = run.state();
+            if (state.header.analysis.is_none() && state.header.plan.is_none())
+                || state.live()
+                || state.thread_ending
+            {
                 return;
             }
+            state.thread_ending = true;
         }
         let Some(home) = self.home.as_deref() else {
             return;
@@ -468,7 +475,11 @@ impl Runner {
                 continue;
             }
             match hold_thread_lock(&dir, &thread.id) {
-                Ok(lock) => held.push((thread, lock)),
+                Ok(lock) => {
+                    if !self.thread_busy(&thread.id) {
+                        held.push((thread, lock));
+                    }
+                }
                 // Another window's run works there; the next delete tries again.
                 Err(Error::RunElsewhere) => {}
                 Err(error) => return Err(error),
@@ -555,18 +566,7 @@ impl Runner {
             return Err(Error::TurnRunning);
         }
         let lock_guard = hold_thread_lock(&dir, id)?;
-        let released = {
-            let mut slots = self.slots();
-            if slots.by_thread.get(id).is_some_and(Slot::busy) {
-                return Err(Error::TurnRunning);
-            }
-            slots
-                .by_thread
-                .remove(id)
-                .map_or(Held::None, |mut slot| slot.release())
-        };
-        drop(released);
-        if self.runs_pipeline_in(id) {
+        if self.thread_busy(id) {
             return Err(Error::TurnRunning);
         }
 
@@ -575,8 +575,8 @@ impl Runner {
         if self.pipeline(id).is_none() && existing_thread.is_none() && !log_exists {
             return Err(Error::BadRequest(format!("there is no work item {id}")));
         }
-        // Check worktree cleanliness BEFORE mutating pipelines.json so uncommitted edits abort
-        // without leaving partial state.
+        // Check worktree cleanliness BEFORE mutating slots or pipelines.json so uncommitted edits
+        // or active pipelines abort without evicting a kept agent session or leaving partial state.
         if let Some(stored) = &existing_thread
             && let Some(home) = self.home.as_deref()
         {
@@ -591,6 +591,17 @@ impl Runner {
             report.freed_bytes = report.freed_bytes.saturating_add(diff_bytes);
             target_runs.extend(pipe_runs);
         }
+        let released = {
+            let mut slots = self.slots();
+            if slots.by_thread.get(id).is_some_and(Slot::busy) {
+                return Err(Error::TurnRunning);
+            }
+            slots
+                .by_thread
+                .remove(id)
+                .map_or(Held::None, |mut slot| slot.release())
+        };
+        drop(released);
         if let Some(stored) = existing_thread {
             if let Some(home) = self.home.as_deref() {
                 if let Some(trashed) = thread::free_checked(&self.repo, home, &stored)? {
@@ -763,17 +774,9 @@ impl Runner {
         standalone_only: bool,
     ) -> Option<(File, Option<Thread>)> {
         let lock_guard = hold_thread_lock(dir, id).ok()?;
-        let released = {
-            let mut slots = self.slots();
-            if slots.by_thread.get(id).is_some_and(Slot::busy) {
-                return None;
-            }
-            slots
-                .by_thread
-                .remove(id)
-                .map_or(Held::None, |mut slot| slot.release())
-        };
-        drop(released);
+        if self.thread_busy(id) {
+            return None;
+        }
         let fresh = thread::find(&self.repo, id).ok()?;
         if let Some(stored) = &fresh {
             if standalone_only && !matches!(stored.state, State::Applied | State::Discarded) {
@@ -789,6 +792,19 @@ impl Runner {
                 return None;
             }
         }
+        // Release the kept agent/slot only once all eligibility and cleanliness checks pass so a
+        // skipped thread keeps its warm agent session intact.
+        let released = {
+            let mut slots = self.slots();
+            if slots.by_thread.get(id).is_some_and(Slot::busy) {
+                return None;
+            }
+            slots
+                .by_thread
+                .remove(id)
+                .map_or(Held::None, |mut slot| slot.release())
+        };
+        drop(released);
         Some((lock_guard, fresh))
     }
 

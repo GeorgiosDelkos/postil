@@ -316,7 +316,11 @@ pub(crate) fn discard_persisted_gate(file: &Path, pipeline_id: &str) -> Result<(
         )));
     }
     pipeline.status = PipelineStatus::Stopped;
-    save_pipelines_unlocked(file, &mut map);
+    if !save_pipelines_unlocked(file, &mut map) {
+        return Err(Error::PipelineConflict(format!(
+            "could not save pipelines.json while discarding {pipeline_id}"
+        )));
+    }
     Ok(())
 }
 
@@ -417,18 +421,23 @@ pub(super) fn save_pipelines_stamped(
     map: &mut HashMap<String, PipelineRun>,
     last_stamp: &mut Option<crate::repo::FileStamp>,
 ) -> bool {
-    let _guard = files::lock(&pipelines_lock_file(file)).ok();
-    save_pipelines_dropping_with_stamp(file, map, &[], Some(last_stamp))
+    let guard = files::lock(&pipelines_lock_file(file)).ok();
+    let saved =
+        save_pipelines_dropping_with_stamp(file, map, &[], Some(last_stamp), guard.is_some());
+    drop(guard);
+    saved
 }
 
-/// Like [`save_pipelines_dropping`], skipping `theirs_on_disk` when `last_stamp` matches disk.
+/// Like [`save_pipelines_dropping`], skipping `theirs_on_disk` when `locked` is true and
+/// `last_stamp` matches disk.
 pub(super) fn save_pipelines_dropping_stamped(
     file: &Path,
     map: &mut HashMap<String, PipelineRun>,
     dropped: &[&str],
     last_stamp: &mut Option<crate::repo::FileStamp>,
+    locked: bool,
 ) -> bool {
-    save_pipelines_dropping_with_stamp(file, map, dropped, Some(last_stamp))
+    save_pipelines_dropping_with_stamp(file, map, dropped, Some(last_stamp), locked)
 }
 
 /// The pipelines in `file` that a save of `map` must keep as the file has them, so that each
@@ -528,7 +537,7 @@ pub(super) fn save_pipelines_dropping(
     map: &mut HashMap<String, PipelineRun>,
     dropped: &[&str],
 ) -> bool {
-    save_pipelines_dropping_with_stamp(file, map, dropped, None)
+    save_pipelines_dropping_with_stamp(file, map, dropped, None, false)
 }
 
 fn save_pipelines_dropping_with_stamp(
@@ -536,6 +545,7 @@ fn save_pipelines_dropping_with_stamp(
     map: &mut HashMap<String, PipelineRun>,
     dropped: &[&str],
     last_stamp: Option<&mut Option<crate::repo::FileStamp>>,
+    locked: bool,
 ) -> bool {
     /// [`PipelinesFile`] as written: the pipelines by reference, so a save copies none of them.
     #[derive(Serialize)]
@@ -547,7 +557,8 @@ fn save_pipelines_dropping_with_stamp(
     let has_foreign_owner = map
         .values()
         .any(|p| p.owner_pid.is_some_and(|pid| pid != 0 && pid != my_pid));
-    let unchanged = !has_foreign_owner
+    let unchanged = locked
+        && !has_foreign_owner
         && last_stamp
             .as_deref()
             .and_then(|stamp| stamp.as_ref())
@@ -598,14 +609,8 @@ fn save_pipelines_dropping_with_stamp(
         kept
     });
     // Only the pipelines kept get a diff file: one pruned here would be written to be removed.
-    for p in &pipelines {
-        if let Some(diff) = &p.pr_diff {
-            let diff_path = pipeline_diff_file(file, &p.id);
-            if !diff_path.exists() {
-                drop(write_atomically(&diff_path, diff.as_bytes()));
-            }
-        }
-    }
+    write_missing_pr_diffs(file, &pipelines);
+    let has_external_on_disk = on_disk.iter().any(|(p, _)| !map.contains_key(&p.id));
     let stored = Written {
         version: PIPELINES_VERSION,
         pipelines,
@@ -613,7 +618,14 @@ fn save_pipelines_dropping_with_stamp(
     let saved = save_json(file, &stored).is_ok();
     if saved {
         if let Some(stamp_slot) = last_stamp {
-            *stamp_slot = crate::repo::FileStamp::at(file);
+            // Only cache a stamp when we held `pipelines.lock` and every written pipeline lives
+            // in `map`: if disk holds another window's or sibling runner's pipelines outside
+            // `map`, a later stamped fast-path save would skip `theirs_on_disk` and erase them.
+            *stamp_slot = if locked && !has_external_on_disk {
+                crate::repo::FileStamp::at(file)
+            } else {
+                None
+            };
         }
         // Gone from memory as from the file, diff and all: a long day of reviews must not keep
         // every one, nor write it again at each save.
@@ -627,6 +639,8 @@ fn save_pipelines_dropping_with_stamp(
                 pipeline.seen = Some(fingerprint(pipeline));
             }
         }
+    } else if !locked && let Some(stamp_slot) = last_stamp {
+        *stamp_slot = None;
     }
     // The file's copy, preferred to `map`'s, is the one to go by here too: a pipeline another
     // window finished must not stay running in this one's checks until it reopens. The diff
@@ -649,4 +663,16 @@ pub(super) fn newest_first(a: &PipelineRun, b: &PipelineRun) -> std::cmp::Orderi
     b.created_at
         .cmp(&a.created_at)
         .then_with(|| b.id.cmp(&a.id))
+}
+
+/// Writes any in-memory PR diff that has not yet been flushed to its sibling `.diff` file.
+fn write_missing_pr_diffs(file: &Path, pipelines: &[&PipelineRun]) {
+    for p in pipelines {
+        if let Some(diff) = &p.pr_diff {
+            let diff_path = pipeline_diff_file(file, &p.id);
+            if !diff_path.exists() {
+                drop(write_atomically(&diff_path, diff.as_bytes()));
+            }
+        }
+    }
 }

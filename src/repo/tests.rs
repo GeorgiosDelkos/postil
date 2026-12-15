@@ -3,6 +3,14 @@ use std::process::Command;
 use super::*;
 use crate::testing::TempDir;
 
+/// Initializes a temporary git repository with a local author identity so `commit_all` does not
+/// depend on the host user's global `~/.gitconfig`.
+fn init_repo(root: &Path) {
+    git(root, &["init", "--quiet"]).unwrap();
+    git(root, &["config", "user.name", "Postil Test"]).unwrap();
+    git(root, &["config", "user.email", "test@example.invalid"]).unwrap();
+}
+
 /// Runs `list` as a [`Shared`] listing's run on a thread of its own, held until a second
 /// caller waits for it, and returns what the two callers got, the one that ran it first.
 fn shared_by_two(
@@ -197,7 +205,7 @@ fn worktrees_added_at_once_are_all_made() {
     let dir = TempDir::new("repo-worktrees-at-once");
     let root = dir.path().join("repo");
     fs::create_dir_all(&root).unwrap();
-    git(&root, &["init", "--quiet"]).unwrap();
+    init_repo(&root);
     fs::write(root.join("a.txt"), "one\n").unwrap();
     let repo = Repo::open(&root).unwrap();
     let fork = repo.commit_all("first").unwrap();
@@ -234,7 +242,7 @@ fn a_linked_worktree_s_head_is_read_from_the_common_git_dir() {
     let dir = TempDir::new("repo-worktree-head");
     let root = dir.path().join("repo");
     fs::create_dir_all(&root).unwrap();
-    git(&root, &["init", "--quiet"]).unwrap();
+    init_repo(&root);
     fs::write(root.join("a.txt"), "one\n").unwrap();
     let repo = Repo::open(&root).unwrap();
     let fork = repo.commit_all("first").unwrap();
@@ -257,7 +265,7 @@ fn a_linked_worktree_s_head_is_read_from_the_common_git_dir() {
 #[test]
 fn working_diff_is_against_head_or_the_index() {
     let dir = TempDir::new("repo-working-diff");
-    git(dir.path(), &["init", "--quiet"]).unwrap();
+    init_repo(dir.path());
     let repo = Repo::open(dir.path()).unwrap();
     let working_diff = || {
         let diff = repo.working_diff().unwrap();
@@ -301,7 +309,7 @@ fn working_diff_is_against_head_or_the_index() {
 #[test]
 fn working_diff_leaves_the_index_alone_when_only_a_file_s_time_changed() {
     let dir = TempDir::new("repo-working-diff-index");
-    git(dir.path(), &["init", "--quiet"]).unwrap();
+    init_repo(dir.path());
     let repo = Repo::open(dir.path()).unwrap();
     let file = dir.path().join("a.txt");
     fs::write(&file, "one\n").unwrap();
@@ -328,7 +336,7 @@ fn working_diff_leaves_the_index_alone_when_only_a_file_s_time_changed() {
 /// `old.txt` to `new.txt`: the diffs the bounded reader's tests read.
 fn repo_with_a_large_change(name: &str) -> (TempDir, Repo) {
     let dir = TempDir::new(name);
-    git(dir.path(), &["init", "--quiet"]).unwrap();
+    init_repo(dir.path());
     let repo = Repo::open(dir.path()).unwrap();
     let write = |file: &str, text: &[u8]| fs::write(dir.path().join(file), text).unwrap();
     write("large.txt", b"first\nsecond\n");
@@ -531,7 +539,7 @@ fn a_line_longer_than_a_piece_is_one_line() {
 #[test]
 fn a_diff_past_what_is_read_is_cut_short_and_says_so() {
     let dir = TempDir::new("repo-working-diff-cut-short");
-    git(dir.path(), &["init", "--quiet"]).unwrap();
+    init_repo(dir.path());
     let repo = Repo::open(dir.path()).unwrap();
     // Three files that each grow by 2 MiB, more than a pipe holds, so git is still
     // writing when the reading stops in the second.
@@ -571,7 +579,7 @@ fn a_diff_past_what_is_read_is_cut_short_and_says_so() {
 #[test]
 fn working_diff_shows_a_latin_1_change_and_outlasts_a_warning_for_every_file() {
     let dir = TempDir::new("repo-working-diff-stderr");
-    git(dir.path(), &["init", "--quiet"]).unwrap();
+    init_repo(dir.path());
     let repo = Repo::open(dir.path()).unwrap();
     fs::write(dir.path().join("latin.txt"), b"caf\xe9\n").unwrap();
     let files = 1500;
@@ -663,7 +671,7 @@ fn a_patch_holds_a_submodule_s_move_whatever_the_config() {
 fn a_patch_applies_whatever_context_the_config_asks_for() {
     let dir = TempDir::new("repo-patch-context");
     let root = dir.path();
-    git(root, &["init", "--quiet"]).unwrap();
+    init_repo(root);
     let repo = Repo::open(root).unwrap();
     fs::write(root.join("a.txt"), "1\n2\n3\n4\n5\n6\n7\n8\n").unwrap();
     let fork = repo.commit_all("first").unwrap();
@@ -814,6 +822,9 @@ fn grep_keeps_paths_whole_caps_its_matches_and_refuses_a_bad_expression() {
 #[test]
 fn a_search_that_could_not_read_a_file_and_found_nothing_says_so() {
     use std::os::unix::fs::PermissionsExt as _;
+    if crate::testing::skip_as_root() {
+        return;
+    }
     let dir = TempDir::new("repo-grep-unreadable");
     let root = dir.path();
     git(root, &["init", "--quiet"]).unwrap();
@@ -843,6 +854,9 @@ fn a_search_that_could_not_read_a_file_and_found_nothing_says_so() {
 #[test]
 fn a_search_past_a_flood_of_warnings_still_finds_its_matches() {
     use std::os::unix::fs::PermissionsExt as _;
+    if crate::testing::skip_as_root() {
+        return;
+    }
     let dir = TempDir::new("repo-grep-flood");
     let root = dir.path();
     git(root, &["init", "--quiet"]).unwrap();
@@ -893,7 +907,7 @@ fn only_git_s_fatal_line_says_a_search_s_query_was_at_fault() {
 #[test]
 fn a_commit_gone_is_no_such_commit_and_a_repository_gone_is_git_s_error() {
     let dir = TempDir::new("repo-files-at");
-    git(dir.path(), &["init", "--quiet"]).unwrap();
+    init_repo(dir.path());
     fs::write(dir.path().join("a.txt"), "one\n").unwrap();
     let repo = Repo::open(dir.path()).unwrap();
     repo.commit_all("first").unwrap();
@@ -917,9 +931,12 @@ fn a_commit_gone_is_no_such_commit_and_a_repository_gone_is_git_s_error() {
 #[test]
 fn a_three_way_apply_that_cannot_read_the_working_tree_says_so_apart_from_a_conflict() {
     use std::os::unix::fs::PermissionsExt as _;
+    if crate::testing::skip_as_root() {
+        return;
+    }
     let dir = TempDir::new("repo-apply-three-way");
     let root = dir.path();
-    git(root, &["init", "--quiet"]).unwrap();
+    init_repo(root);
     fs::write(root.join("a.txt"), "one\n").unwrap();
     fs::write(root.join("secret.txt"), "mine\n").unwrap();
     let repo = Repo::open(root).unwrap();
@@ -1127,4 +1144,42 @@ fn files_and_statuses_matches_files_across_renames_and_untracked() {
         found,
         [("kept.txt", "M"), ("moved.txt", "R"), ("new.txt", "?")]
     );
+}
+
+#[test]
+fn worktree_record_refuses_tampered_commondir_pointing_outside_common_dir() {
+    let dir = TempDir::new("repo-tampered-commondir");
+    let root = dir.path().join("repo");
+    fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "--quiet"]).unwrap();
+    git(&root, &["config", "user.name", "Postil Test"]).unwrap();
+    git(
+        &root,
+        &["config", "user.email", "postil-test@example.invalid"],
+    )
+    .unwrap();
+    fs::write(root.join("a.txt"), "one\n").unwrap();
+    let repo = Repo::open(&root).unwrap();
+    let fork = repo.commit_all("first").unwrap();
+    let wt = dir.path().join("wt");
+    repo.add_worktree(
+        &wt,
+        Checkout::New {
+            branch: "postil/r1",
+            fork: &fork,
+        },
+    )
+    .unwrap();
+
+    let record = repo.worktree_record(&wt).unwrap().unwrap();
+    let fake_common = wt.join("evil-git");
+    fs::create_dir_all(&fake_common).unwrap();
+    fs::write(
+        record.join("commondir"),
+        format!("{}\n", fake_common.display()),
+    )
+    .unwrap();
+
+    let err = repo.worktree_record(&wt).unwrap_err();
+    assert!(matches!(err, Error::NotAWorktree { .. }), "{err:?}");
 }

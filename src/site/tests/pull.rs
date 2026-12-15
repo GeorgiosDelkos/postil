@@ -27,7 +27,8 @@ case "$1 $2" in
 "pr create") cat > "$dir/body"; echo "https://github.com/owner/repo/pull/7"; echo "https://docs.github.com/drafts" ;;
 "pr view")
   while [ -f "$dir/hold-view" ]; do sleep 0.02; done
-  cat "$dir/state" 2>/dev/null || echo OPEN ;;
+  cat "$dir/state" 2>/dev/null || echo OPEN
+  touch "$dir/viewed" ;;
 "run view") cat "$dir/log" 2>/dev/null ;;
 "repo view") echo "https://github.com/owner/repo" ;;
 "api --paginate") echo '[{"id":1,"body":"inline","path":"a.txt","line":1}]' ;;
@@ -1016,10 +1017,18 @@ fn a_state_read_beside_a_ready_keeps_what_the_ready_recorded() {
     let record = settled(&site, &nudges, "R1");
     assert_eq!(record["pullRequest"]["isDraft"], false, "{record}");
 
+    let viewed = gh.join("viewed");
+    drop(fs::remove_file(&viewed));
     while nudges.try_recv().is_ok() {}
     fs::remove_file(gh.join("hold-view")).unwrap();
+    // Wait until `gh pr view` finishes printing and the runner notifies after its thread update.
+    let deadline = Instant::now() + 3 * WAIT;
+    while !viewed.exists() {
+        assert!(Instant::now() < deadline, "pr view never finished");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     nudges.recv_timeout(3 * WAIT).expect("the read ends");
-    let record = thread(&site, "R1");
+    let record = settled(&site, &nudges, "R1");
     assert_eq!(record["pullRequest"]["isDraft"], false, "{record}");
 }
 

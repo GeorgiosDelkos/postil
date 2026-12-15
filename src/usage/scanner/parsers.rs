@@ -357,7 +357,7 @@ fn claude_long_line(line: &mut dyn Read) -> Option<Vec<u8>> {
         cwd: Option<String>,
         #[serde(rename = "requestId", default, deserialize_with = "string_or_none")]
         request_id: Option<String>,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "message_or_none")]
         message: Option<Message>,
     }
     #[derive(serde::Deserialize)]
@@ -371,10 +371,57 @@ fn claude_long_line(line: &mut dyn Read) -> Option<Vec<u8>> {
         #[serde(default, deserialize_with = "tool_uses")]
         content: u64,
     }
+    fn message_or_none<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Message>, D::Error> {
+        use serde::de::{IgnoredAny, MapAccess, Visitor};
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Option<Message>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("optional message object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                <Message as serde::Deserialize>::deserialize(
+                    serde::de::value::MapAccessDeserializer::new(map),
+                )
+                .map(Some)
+            }
+            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
     let mut stream = serde_json::Deserializer::from_reader(line);
     let read = <Line as serde::Deserialize>::deserialize(&mut stream).ok()?;
     let message = read.message.map(|message| {
-        let blocks = usize::try_from(message.content).unwrap_or(usize::MAX);
+        let blocks = usize::try_from(message.content.min(4_096)).unwrap_or(4_096);
         serde_json::json!({
             "id": message.id,
             "model": message.model,
@@ -1379,13 +1426,72 @@ fn antigravity_long_line(line: &mut dyn Read) -> Option<Vec<u8>> {
         output_tokens: Option<u64>,
         #[serde(default, deserialize_with = "seq_len_or_zero")]
         tool_calls: u64,
+        #[serde(default, deserialize_with = "workspace_from_content")]
+        content: Option<String>,
+    }
+    fn workspace_from_content<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<String>, D::Error> {
+        use serde::de::{IgnoredAny, Visitor};
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Option<String>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("optional content string")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(extract_antigravity_workspace(v))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+        }
+        deserializer.deserialize_any(V)
     }
     let mut stream = serde_json::Deserializer::from_reader(line);
     let read = <Line as serde::Deserialize>::deserialize(&mut stream).ok()?;
+    if matches!(read.entry_type.as_deref(), Some("USER_INPUT" | "SYSTEM")) {
+        let workspace = read.content?;
+        return serde_json::to_vec(&serde_json::json!({
+            "type": read.entry_type,
+            "created_at": read.created_at,
+            "content": format!("Command Working Directory: {workspace}\n"),
+        }))
+        .ok();
+    }
     if read.entry_type.as_deref() != Some("PLANNER_RESPONSE") {
         return None;
     }
-    let calls = usize::try_from(read.tool_calls).unwrap_or(usize::MAX);
+    let calls = usize::try_from(read.tool_calls.min(4_096)).unwrap_or(4_096);
     serde_json::to_vec(&serde_json::json!({
         "type": read.entry_type,
         "created_at": read.created_at,

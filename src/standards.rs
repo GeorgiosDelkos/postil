@@ -367,13 +367,19 @@ pub(crate) fn attach_to_prompt(prompt: &str, role: Role, guidance: &RepoGuidance
 /// Strips a leading `Engineering standards:\n...\n\n` block (plus an optional fenced
 /// `Project engineering rules (.postil/rules.md):` section) if present.
 pub(crate) fn strip_block(text: &str) -> &str {
-    if !text.starts_with(STANDARDS_PREFIX) {
-        return text;
-    }
-    let Some(end_bullets) = text.find("\n\n") else {
+    let Some(after_prefix) = text.strip_prefix(STANDARDS_PREFIX) else {
         return text;
     };
-    let after_bullets = &text[end_bullets + 2..];
+    let Some(end_bullets) = after_prefix.find("\n\n") else {
+        return text;
+    };
+    let bullets = &after_prefix[..end_bullets];
+    // Postil's rendered standards block always consists of non-empty `- ` bullet lines; refuse
+    // to strip an engineer-authored paragraph that merely starts with `Engineering standards:\n`.
+    if bullets.is_empty() || !bullets.lines().all(|line| line.starts_with("- ")) {
+        return text;
+    }
+    let after_bullets = &after_prefix[end_bullets + 2..];
     let Some(after_header) = after_bullets.strip_prefix(CUSTOM_RULES_HEADER) else {
         return after_bullets;
     };

@@ -341,6 +341,9 @@ fn an_ask_as_the_project_closes_is_a_conflict_and_saves_no_note() {
 #[test]
 fn an_ask_whose_run_cannot_be_logged_saves_no_note() {
     use std::os::unix::fs::PermissionsExt;
+    if skip_as_root() {
+        return;
+    }
     let repo = TempRepo::new("ask-no-log");
     repo.write("a.txt", "a\n");
     let (site, nudges) = run_site(&repo, "plain");
@@ -474,9 +477,11 @@ fn an_ask_deleted_while_it_runs_takes_its_thread_with_it_when_the_run_ends() {
         }
         // The run's end deletes its log, and the thread goes with it: no delete follows.
         let deadline = Instant::now() + WAIT;
-        while log.exists() || worktree.exists() {
+        let gone = || get(&site, "postil://localhost/api/thread?id=R1").1 == "null";
+        while log.exists() || worktree.exists() || !gone() {
             assert!(Instant::now() < deadline, "{scenario}: still there");
-            nudges.recv_timeout(WAIT).ok();
+            let left = deadline.saturating_duration_since(Instant::now());
+            nudges.recv_timeout(left).ok();
         }
         let (status, body) = get(&site, "postil://localhost/api/thread?id=R1");
         assert_eq!(
@@ -515,7 +520,8 @@ fn an_ask_deleted_while_its_worktree_is_made_takes_its_thread_with_it_when_the_r
         let gone = || get(&site, "postil://localhost/api/thread?id=R1").1 == "null";
         while log.exists() || worktree.exists() || !gone() {
             assert!(Instant::now() < deadline, "{case}: still there");
-            nudges.recv_timeout(WAIT).ok();
+            let left = deadline.saturating_duration_since(Instant::now());
+            nudges.recv_timeout(left).ok();
         }
     }
 }

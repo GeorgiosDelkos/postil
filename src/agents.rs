@@ -219,6 +219,33 @@ impl Scanner {
         let shared = Arc::clone(&self.state);
         let found = Arc::clone(&self.found);
         let finish = move || {
+            // If `find()` panics, release waiters with an empty search path rather than
+            // deadlocking `Scanner::wait()` forever on the condvar.
+            struct ScanGuard {
+                shared: Arc<Mutex<ScanState>>,
+                found: Arc<Condvar>,
+                scan: u64,
+                done: bool,
+            }
+            impl Drop for ScanGuard {
+                fn drop(&mut self) {
+                    if self.done {
+                        return;
+                    }
+                    let mut state = lock(&self.shared);
+                    if state.scan == self.scan && state.path.is_none() {
+                        state.path = Some(OsString::new());
+                        state.programs.clear();
+                        self.found.notify_all();
+                    }
+                }
+            }
+            let mut guard = ScanGuard {
+                shared: Arc::clone(&shared),
+                found: Arc::clone(&found),
+                scan,
+                done: false,
+            };
             let path = find();
             let mut state = lock(&shared);
             if state.scan == scan {
@@ -226,6 +253,7 @@ impl Scanner {
                 state.programs.clear();
                 found.notify_all();
             }
+            guard.done = true;
         };
         let spawned = std::thread::Builder::new()
             .name("agent-scan".to_owned())
@@ -306,7 +334,11 @@ fn login_shell_path(shell: &Path, timeout: Duration) -> Option<OsString> {
     let mut child = Command::new(shell)
         .process_group(0)
         .args(["-i", "-l", "-c"])
-        .arg(format!("echo {START}; /usr/bin/printenv PATH; echo {END}"))
+        // Leading `echo;` ensures `START` begins on its own line even when an interactive shell
+        // startup script writes OSC sequences or status text without a trailing newline.
+        .arg(format!(
+            "echo; echo {START}; /usr/bin/printenv PATH; echo {END}"
+        ))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

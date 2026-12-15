@@ -153,6 +153,12 @@ pub(crate) struct QuotaReport {
     /// Minimum cooldown before an automatic cached re-probe, used to back off after HTTP 429.
     #[serde(skip)]
     pub(crate) retry_after: Option<Duration>,
+    /// True when `status == QuotaStatus::Unavailable` represents an unverified/failed quota
+    /// check (expired OAuth token, HTTP 403, or outdated CLI) rather than a confirmed
+    /// quota-free account (e.g. API key mode). Keeps Autopilot's quota gate fail-closed and
+    /// preserves any prior `last_ok` reading.
+    #[serde(skip)]
+    pub(crate) unverified_unavailable: bool,
 }
 
 impl QuotaReport {
@@ -165,6 +171,7 @@ impl QuotaReport {
             message: None,
             fetched_at: None,
             retry_after: None,
+            unverified_unavailable: false,
         }
     }
 
@@ -178,6 +185,7 @@ impl QuotaReport {
             message: None,
             fetched_at: Some(now_secs()),
             retry_after: None,
+            unverified_unavailable: false,
         }
     }
 
@@ -195,6 +203,7 @@ impl QuotaReport {
             message: None,
             fetched_at: ok.fetched_at,
             retry_after: None,
+            unverified_unavailable: false,
         }
     }
 
@@ -207,6 +216,17 @@ impl QuotaReport {
             message: Some(message.into()),
             fetched_at: Some(now_secs()),
             retry_after: None,
+            unverified_unavailable: false,
+        }
+    }
+
+    /// An `Unavailable` report shown to the UI when quota could not be verified (expired OAuth
+    /// session, HTTP 403, or outdated CLI) so Autopilot's quota gate stays fail-closed instead
+    /// of wiping `last_ok` and treating the account as unlimited.
+    pub(crate) fn unavailable_unverified(message: impl Into<String>) -> Self {
+        Self {
+            unverified_unavailable: true,
+            ..Self::unavailable(message)
         }
     }
 
@@ -219,6 +239,7 @@ impl QuotaReport {
             message: Some(message.into()),
             fetched_at: Some(now_secs()),
             retry_after: None,
+            unverified_unavailable: false,
         }
     }
 
@@ -405,7 +426,11 @@ impl QuotaPoller {
             }
             let fresh_unavailable = entry.is_some_and(|entry| {
                 entry.report.status == QuotaStatus::Unavailable
-                    && entry.updated.elapsed() <= GATE_MAX_AGE
+                    && !entry.report.unverified_unavailable
+                    && entry.report.fetched_at.is_some_and(|at| {
+                        at <= now.saturating_add(CLOCK_SKEW.as_secs())
+                            && now.saturating_sub(at) <= GATE_MAX_AGE.as_secs()
+                    })
             });
             if !fresh_unavailable && has_live_quota(name) && !stale.iter().any(|seen| seen == name)
             {
@@ -582,13 +607,16 @@ fn store(state: &Mutex<PollerState>, name: &str, probe: u64, report: QuotaReport
                         message: report.message,
                         fetched_at: ok.fetched_at,
                         retry_after: report.retry_after,
+                        unverified_unavailable: false,
                     };
                 } else {
                     entry.report = report;
                 }
             }
             QuotaStatus::Unavailable => {
-                entry.last_ok = None;
+                if !report.unverified_unavailable {
+                    entry.last_ok = None;
+                }
                 entry.report = report;
             }
             QuotaStatus::Loading => {
@@ -622,8 +650,11 @@ fn probe_codex(search_path: &OsStr) -> QuotaReport {
     let Some(program) = agents::find_program("codex", search_path) else {
         return QuotaReport::unavailable("Codex CLI not found on PATH");
     };
+    let cwd = std::env::temp_dir().join("postil-quota");
+    drop(std::fs::create_dir_all(&cwd));
     let mut child = match Command::new(&program)
         .arg("app-server")
+        .current_dir(&cwd)
         .env("PATH", search_path)
         .process_group(0)
         .stdin(Stdio::piped())
@@ -931,10 +962,13 @@ fn parse_codex_credits(bucket: &Value) -> Option<CreditInfo> {
     if !has_credits && !unlimited {
         return None;
     }
-    let balance = credits.get("balance").and_then(|val| {
-        val.as_f64()
-            .or_else(|| val.as_str().and_then(|s| s.parse::<f64>().ok()))
-    });
+    let balance = credits
+        .get("balance")
+        .and_then(|val| {
+            val.as_f64()
+                .or_else(|| val.as_str().and_then(|s| s.parse::<f64>().ok()))
+        })
+        .filter(|v| v.is_finite());
     Some(CreditInfo {
         label: "Credits".to_owned(),
         used: None,
@@ -1436,7 +1470,9 @@ fn parse_grok_quota(billing: Option<&Value>, has_api_key: bool) -> QuotaReport {
     };
     if let Some(error) = billing_msg.get("error").filter(|v| !v.is_null()) {
         if error.get("code").and_then(Value::as_i64) == Some(METHOD_NOT_FOUND) {
-            return QuotaReport::unavailable("Update Grok CLI (`grok update`) to check live quota");
+            return QuotaReport::unavailable_unverified(
+                "Update Grok CLI (`grok update`) to check live quota",
+            );
         }
         // Grok's `message` can be a bare "Internal error" whose `data` says what went wrong.
         let message = ["data", "message"]

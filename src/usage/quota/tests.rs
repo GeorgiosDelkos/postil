@@ -131,6 +131,7 @@ fn poller_preserves_last_ok_quota_during_refresh_and_on_transient_error() {
                 message: None,
                 fetched_at: Some(1_795_000_000),
                 retry_after: None,
+                unverified_unavailable: false,
             },
             2 => QuotaReport::error("Claude usage endpoint returned HTTP 429"),
             3 => QuotaReport {
@@ -148,6 +149,7 @@ fn poller_preserves_last_ok_quota_during_refresh_and_on_transient_error() {
                 message: None,
                 fetched_at: Some(1_795_000_300),
                 retry_after: None,
+                unverified_unavailable: false,
             },
             _ => QuotaReport::unavailable("Session expired"),
         }
@@ -225,6 +227,7 @@ fn poller_respects_cache_ttl_and_shorter_error_ttl() {
                 message: None,
                 fetched_at: Some(1_795_000_000),
                 retry_after: None,
+                unverified_unavailable: false,
             }
         }
     })
@@ -272,6 +275,7 @@ fn poller_honors_retry_after_on_rate_limited_errors() {
                 message: None,
                 fetched_at: Some(1_795_000_000),
                 retry_after: None,
+                unverified_unavailable: false,
             },
             2 => QuotaReport::rate_limited("rate limited", Duration::from_mins(5)),
             _ => QuotaReport::rate_limited("expired cooldown", Duration::ZERO),
@@ -1077,7 +1081,7 @@ fn probe_grok_handles_init_refusal_and_fast_exit() {
 }
 
 #[test]
-fn probe_grok_parses_v2_usage_json_and_auto_updates_when_outdated() {
+fn probe_grok_parses_v2_usage_json_and_does_not_auto_update_when_outdated() {
     use std::os::unix::fs::PermissionsExt;
 
     // 1. Grok 2.x `grok usage --json` succeeds directly.
@@ -1184,6 +1188,7 @@ fn cached_max_used_percent_prefers_primary_windows_without_probing() {
             message: None,
             fetched_at: Some(1),
             retry_after: None,
+            unverified_unavailable: false,
         },
         "Codex" => QuotaReport {
             status: QuotaStatus::Ok,
@@ -1200,6 +1205,7 @@ fn cached_max_used_percent_prefers_primary_windows_without_probing() {
             message: None,
             fetched_at: Some(1),
             retry_after: None,
+            unverified_unavailable: false,
         },
         _ => QuotaReport::unavailable("none"),
     });
@@ -1246,6 +1252,7 @@ fn the_quota_gate_skips_windows_that_reset_and_reports_too_old_to_trust() {
         message: None,
         fetched_at: Some(900),
         retry_after: None,
+        unverified_unavailable: false,
     });
     let _ = poller.query(&["Claude"], OsStr::new(""), QuotaFetch::Refresh);
     poller.join_probes();
@@ -1289,6 +1296,7 @@ fn the_quota_gate_skips_windows_that_reset_and_reports_too_old_to_trust() {
         message: None,
         fetched_at: Some(now_secs()),
         retry_after: None,
+        unverified_unavailable: false,
     });
     let _ = fresh.query(&["Codex"], OsStr::new(""), QuotaFetch::Refresh);
     fresh.join_probes();
@@ -1310,4 +1318,30 @@ fn the_quota_gate_skips_windows_that_reset_and_reports_too_old_to_trust() {
         QuotaGate::OverLimit { agent, used_percent }
             if agent == "Codex" && (used_percent - 70.0).abs() < 1e-6
     ));
+
+    // Verified Unavailable allows autopilot; unverified Unavailable and Error fail closed.
+    let verified_unavail = QuotaPoller::new(|_, _| QuotaReport::unavailable("API key"));
+    let _ = verified_unavail.query(&["Claude"], OsStr::new(""), QuotaFetch::Refresh);
+    verified_unavail.join_probes();
+    assert_eq!(
+        verified_unavail.check_gate(&["Claude"], 80.0),
+        QuotaGate::Allowed
+    );
+
+    let unverified_unavail =
+        QuotaPoller::new(|_, _| QuotaReport::unavailable_unverified("lock timeout"));
+    let _ = unverified_unavail.query(&["Claude"], OsStr::new(""), QuotaFetch::Refresh);
+    unverified_unavail.join_probes();
+    assert_eq!(
+        unverified_unavail.check_gate(&["Claude"], 80.0),
+        QuotaGate::NeedsRefresh(vec!["Claude".to_owned()])
+    );
+
+    let errored = QuotaPoller::new(|_, _| QuotaReport::error("rate limited"));
+    let _ = errored.query(&["Codex"], OsStr::new(""), QuotaFetch::Refresh);
+    errored.join_probes();
+    assert_eq!(
+        errored.check_gate(&["Codex"], 80.0),
+        QuotaGate::NeedsRefresh(vec!["Codex".to_owned()])
+    );
 }

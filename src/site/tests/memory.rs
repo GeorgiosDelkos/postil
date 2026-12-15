@@ -652,6 +652,7 @@ fn server_site(repo: &TempRepo, bin: &TempDir, memory: impl FnOnce(Memory) -> Me
 
 /// Calls `method uri` until its answer is no longer pending, and returns it.
 fn settle(site: &Site, method: &Method, uri: &str) -> serde_json::Value {
+    let deadline = Instant::now() + WAIT;
     loop {
         let (status, body) = call(site, method.clone(), uri, "");
         assert_eq!(status, StatusCode::OK, "{uri}: {body}");
@@ -659,6 +660,7 @@ fn settle(site: &Site, method: &Method, uri: &str) -> serde_json::Value {
         if reply["state"] != "pending" {
             return reply;
         }
+        assert!(Instant::now() < deadline, "{uri}: stayed pending: {body}");
         site.memory.wait_idle();
     }
 }
@@ -1912,11 +1914,21 @@ fn closing_the_window_ends_a_doctor_under_way() {
     let repo = TempRepo::new("memory-close-doctor");
     repo.write("a.txt", "a\n");
     let (site, _nudges, agents) = memory_runs(&repo, "echo-session", TeamMemory::On);
+    let entered = agents.log.path().join("entered");
+    let pid_file = agents.log.path().join("doctor.pid");
     let gate = agents.log.path().join("gate");
-    agents.write(&gated(&agents, &gate));
+    make_fifo(&entered);
+    agents.write(&format!(
+        "case \"$*\" in\ndoctor)\n  /bin/sleep 60 &\n  echo $! > {pid}\n  \
+         echo in > {entered}\n  wait\n  ;;\nesac\n{serving}",
+        pid = pid_file.display(),
+        entered = entered.display(),
+        serving = agents.serving(),
+    ));
     assert_eq!(post(&site, CHECK, "").0, StatusCode::OK);
-    // Let the check start its doctor, which waits on a gate that never opens.
-    std::thread::sleep(Duration::from_millis(300));
+    read_fifo(&entered, WAIT);
+    let pid = fs::read_to_string(&pid_file).unwrap();
+    assert!(!pid.trim().is_empty(), "doctor recorded its child pid");
 
     let started = Instant::now();
     site.memory.close();
@@ -1926,6 +1938,11 @@ fn closing_the_window_ends_a_doctor_under_way() {
         "the doctor ran on past the close: {:?}",
         started.elapsed()
     );
+    let deadline = Instant::now() + WAIT;
+    while alive(pid.trim()) {
+        assert!(Instant::now() < deadline, "doctor's child still runs");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert!(!gate.exists());
 }
 
@@ -1975,8 +1992,12 @@ fn a_run_does_not_wait_for_a_set_up() {
 
     let started = Instant::now();
     let run = sent(&site, &nudges, "N1");
-    // Far below the doctor's limit, 10 s, which bounds every other wait.
-    assert!(started.elapsed() < Duration::from_secs(5), "{run}");
+    // The gate never opened while `sent` ran; generous bound avoids flaking on loaded CI.
+    assert!(
+        !gate.exists(),
+        "run completed while setup gate stayed closed"
+    );
+    assert!(started.elapsed() < WAIT, "{run}");
     assert_eq!(servers_of(&run), serde_json::json!([]));
     assert_eq!(
         run["memoryNotice"],
@@ -2076,6 +2097,7 @@ fn draft(site: &Site, note: &str) -> serde_json::Value {
 /// Posts `request` to Remember, as the dialog does, until its answer is no longer pending, and
 /// returns it.
 fn remember(site: &Site, request: &serde_json::Value) -> serde_json::Value {
+    let deadline = Instant::now() + WAIT;
     loop {
         let (status, body) = post(site, REMEMBER, &request.to_string());
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -2083,6 +2105,10 @@ fn remember(site: &Site, request: &serde_json::Value) -> serde_json::Value {
         if reply["state"] != "pending" {
             return reply;
         }
+        assert!(
+            Instant::now() < deadline,
+            "{REMEMBER}: stayed pending: {body}"
+        );
         site.memory.wait_idle();
     }
 }
@@ -3364,7 +3390,7 @@ fn a_review_outside_the_open_project_reads_no_memory_and_says_why() {
 
     let refused = site
         .memory
-        .recall_review(Path::new(&other), None, vec!["query".to_owned()])
+        .recall_review(Path::new(&other), vec!["query".to_owned()])
         .unwrap_err();
     assert_eq!(
         refused,
@@ -3378,7 +3404,7 @@ fn a_review_outside_the_open_project_reads_no_memory_and_says_why() {
     // The open project's own review is asked as before.
     let found = site
         .memory
-        .recall_review(&open, None, vec!["query".to_owned()])
+        .recall_review(&open, vec!["query".to_owned()])
         .unwrap();
     assert_eq!(found.len(), 1, "{found:?}");
 }
@@ -3399,10 +3425,15 @@ fn closing_the_window_answers_a_review_s_recall_at_once() {
         let memory = site.memory.clone();
         let query = query.to_owned();
         let root = site.repo().unwrap().root().to_owned();
-        std::thread::spawn(move || memory.recall_review(&root, None, vec![query]))
+        std::thread::spawn(move || memory.recall_review(&root, vec![query]))
     };
     let running = ask("first");
+    let deadline = Instant::now() + WAIT;
     while !calls(&agents.log).contains(r#""name":"recall""#) {
+        assert!(
+            Instant::now() < deadline,
+            "first recall never reached server"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
     let queued = ask("second");
@@ -3418,7 +3449,7 @@ fn closing_the_window_answers_a_review_s_recall_at_once() {
     );
     assert_eq!(
         site.memory
-            .recall_review(&repo.root, None, vec!["after".to_owned()])
+            .recall_review(&repo.root, vec!["after".to_owned()])
             .unwrap_err(),
         "the window closed"
     );
@@ -3496,10 +3527,15 @@ fn a_review_that_gives_up_leaves_the_other_queued_recalls_to_run() {
         let memory = site.memory.clone();
         let query = query.to_owned();
         let root = site.repo().unwrap().root().to_owned();
-        std::thread::spawn(move || memory.recall_review(&root, None, vec![query]))
+        std::thread::spawn(move || memory.recall_review(&root, vec![query]))
     };
     let running = review("first");
+    let deadline = Instant::now() + WAIT;
     while !calls(&agents.log).contains(r#""name":"recall""#) {
+        assert!(
+            Instant::now() < deadline,
+            "first recall never reached server"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(matches!(

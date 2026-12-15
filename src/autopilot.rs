@@ -138,6 +138,8 @@ pub(crate) struct AutopilotView {
 pub(crate) struct PendingAutopilot {
     pub(crate) item: HubItem,
     pub(crate) plan: AutopilotPlan,
+    #[serde(default)]
+    pub(crate) queued_at: u64,
 }
 
 /// Whether a deferred plan still applies to `now`, the Hub's current copy of its item, under
@@ -163,6 +165,7 @@ pub(crate) fn pending_still_applies(
         AutopilotRule::FixFailingCi => {
             settings.auto_fix_my_failing_ci
                 && same_commit
+                && !now.is_fork
                 && hub::decision_label_match(&now.labels).is_none()
                 && !is_conflicting_pr(now)
                 && now.settled_checks.as_ref().is_some_and(|settled| {
@@ -309,12 +312,21 @@ struct CiFixCountEntry {
     count: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingTombstone {
+    key: CiFixCountKey,
+    at: u64,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AutopilotStateFile {
     version: u32,
     #[serde(default)]
     pending: Vec<PendingAutopilot>,
+    #[serde(default)]
+    removed_pending: Vec<PendingTombstone>,
     #[serde(default)]
     launched_keys: Vec<LaunchedKey>,
     #[serde(default)]
@@ -355,14 +367,17 @@ pub(crate) struct AutopilotRecord {
 struct HistoryState {
     entries: Vec<AutopilotEntry>,
     pending: Vec<PendingAutopilot>,
-    /// Keys drained or dropped locally so cross-process merges do not resurrect them.
-    removed_pending: HashSet<CiFixCountKey>,
+    /// Keys drained or dropped locally (with removal timestamp) so cross-process merges
+    /// propagate removals instead of resurrecting drained pending plans.
+    removed_pending: HashMap<CiFixCountKey, u64>,
     /// Launch deduplication keys surviving `MAX_HISTORY_ENTRIES` eviction in the UI history.
     launched_keys: HashSet<LaunchedKey>,
     /// Order of insertion for capping `launched_keys` to [`MAX_LAUNCHED_KEYS`].
     launched_order: Vec<LaunchedKey>,
     /// Per-item launch counts surviving `MAX_HISTORY_ENTRIES` eviction.
     launch_counts: HashMap<CiFixCountKey, usize>,
+    /// Insertion order for FIFO capping of `launch_counts` to [`MAX_LAUNCHED_KEYS`].
+    launch_count_order: std::collections::VecDeque<CiFixCountKey>,
     newer_file: bool,
     state_newer_file: bool,
     /// The history file as this process last read or wrote it: one that differs holds
@@ -403,10 +418,15 @@ impl AutopilotManager {
         let mut history = HistoryState {
             entries,
             pending: persisted.pending,
-            removed_pending: HashSet::new(),
+            removed_pending: persisted
+                .removed_pending
+                .into_iter()
+                .map(|t| (t.key, t.at))
+                .collect(),
             launched_keys: HashSet::new(),
             launched_order: Vec::new(),
             launch_counts: HashMap::new(),
+            launch_count_order: std::collections::VecDeque::new(),
             newer_file,
             state_newer_file,
             seen,
@@ -417,8 +437,7 @@ impl AutopilotManager {
             record_launched_key(&mut history, key);
         }
         for entry in persisted.launch_counts {
-            let slot = history.launch_counts.entry(entry.key).or_insert(0);
-            *slot = (*slot).max(entry.count);
+            record_launch_count(&mut history, entry.key, entry.count);
         }
         seed_dedup_from_entries(&mut history);
         Self {
@@ -552,8 +571,13 @@ impl AutopilotManager {
                 number: entry.number,
                 rule: entry.rule,
             };
-            let current = state.launch_counts.entry(count_key).or_insert(0);
-            *current = current.saturating_add(1);
+            let next_count = state
+                .launch_counts
+                .get(&count_key)
+                .copied()
+                .unwrap_or(0)
+                .saturating_add(1);
+            record_launch_count(&mut state, count_key, next_count);
         }
         state.entries.insert(0, entry);
         cap_history(&mut state.entries);
@@ -648,6 +672,7 @@ impl AutopilotManager {
             state.state_newer_file = true;
             return;
         }
+        merge_tombstones(state, on_disk.removed_pending);
         for pending in on_disk.pending {
             merge_pending_entry(state, pending);
         }
@@ -676,8 +701,25 @@ impl AutopilotManager {
             state.state_newer_file = true;
             return;
         }
+        merge_tombstones(&mut state, on_disk.removed_pending);
         for pending in on_disk.pending {
             merge_pending_entry(&mut state, pending);
+        }
+        // Drop tombstones superseded by a newer queued entry for the same key so stale
+        // tombstones do not linger on disk after a re-enqueue.
+        let HistoryState {
+            pending,
+            removed_pending,
+            ..
+        } = &mut *state;
+        for entry in pending.iter() {
+            let key = pending_key(entry);
+            if removed_pending
+                .get(&key)
+                .is_some_and(|&at| entry.queued_at > at)
+            {
+                removed_pending.remove(&key);
+            }
         }
         for key in on_disk.launched_keys {
             record_launched_key(&mut state, key);
@@ -685,9 +727,18 @@ impl AutopilotManager {
         for entry in on_disk.launch_counts {
             record_launch_count(&mut state, entry.key, entry.count);
         }
+        cap_tombstones(&mut state.removed_pending);
         let snapshot = AutopilotStateFile {
             version: STATE_VERSION,
             pending: state.pending.clone(),
+            removed_pending: state
+                .removed_pending
+                .iter()
+                .map(|(key, &at)| PendingTombstone {
+                    key: key.clone(),
+                    at,
+                })
+                .collect(),
             launched_keys: state.launched_order.clone(),
             launch_counts: state
                 .launch_counts
@@ -702,7 +753,6 @@ impl AutopilotManager {
         if save_json_relaxed(file, &snapshot).is_ok() {
             let mut state = lock(&self.state);
             state.state_seen = crate::repo::FileStamp::at(file);
-            state.removed_pending.clear();
         }
     }
 
@@ -715,13 +765,14 @@ impl AutopilotManager {
     /// Returns whether a plan pushed out to make room was recorded, which changes the history.
     pub(crate) fn enqueue_pending(&self, item: HubItem, plan: AutopilotPlan) -> bool {
         let mut state = lock(&self.state);
+        self.merge_state_file(&mut state);
         let key = CiFixCountKey {
             repo_path: item.repo_path.clone(),
             kind: item.kind,
             number: item.number,
             rule: plan.rule,
         };
-        state.removed_pending.remove(&key);
+        let prev_tombstone = state.removed_pending.remove(&key).unwrap_or(0);
         let waiting = state.pending.iter_mut().find(|p| {
             p.plan.rule == plan.rule
                 && p.item.repo_path == item.repo_path
@@ -729,16 +780,30 @@ impl AutopilotManager {
                 && p.item.number == item.number
         });
         if let Some(waiting) = waiting {
-            *waiting = PendingAutopilot { item, plan };
+            let queued_at = now_secs()
+                .max(prev_tombstone.saturating_add(1))
+                .max(waiting.queued_at.saturating_add(1));
+            *waiting = PendingAutopilot {
+                item,
+                plan,
+                queued_at,
+            };
             drop(state);
             self.persist_state_file();
             return false;
         }
         let dropped = (state.pending.len() >= MAX_PENDING_ENTRIES).then(|| state.pending.remove(0));
         if let Some(ref d) = dropped {
-            state.removed_pending.insert(pending_key(d));
+            state
+                .removed_pending
+                .insert(pending_key(d), d.queued_at.max(now_secs()));
         }
-        state.pending.push(PendingAutopilot { item, plan });
+        let queued_at = now_secs().max(prev_tombstone.saturating_add(1));
+        state.pending.push(PendingAutopilot {
+            item,
+            plan,
+            queued_at,
+        });
         drop(state);
         self.persist_state_file();
         // Recorded, so the history does not end on a deferral that will never launch.
@@ -759,12 +824,16 @@ impl AutopilotManager {
 
     /// How many deferred plans wait in the queue.
     pub(crate) fn pending_len(&self) -> usize {
-        lock(&self.state).pending.len()
+        let mut state = lock(&self.state);
+        self.merge_state_file(&mut state);
+        state.pending.len()
     }
 
     /// Whether any deferred plan waits in the queue.
     pub(crate) fn has_pending(&self) -> bool {
-        !lock(&self.state).pending.is_empty()
+        let mut state = lock(&self.state);
+        self.merge_state_file(&mut state);
+        !state.pending.is_empty()
     }
 
     /// The repository and host of each queued plan that requires verifying the signed-in GitHub
@@ -804,9 +873,13 @@ impl AutopilotManager {
     pub(crate) fn take_pending(&self) -> Vec<PendingAutopilot> {
         let taken = {
             let mut state = lock(&self.state);
+            self.merge_state_file(&mut state);
             let taken = std::mem::take(&mut state.pending);
+            let now = now_secs();
             for p in &taken {
-                state.removed_pending.insert(pending_key(p));
+                state
+                    .removed_pending
+                    .insert(pending_key(p), p.queued_at.max(now));
             }
             taken
         };
@@ -942,6 +1015,16 @@ fn evaluate_ci_failed(
             rule: AutopilotRule::FixFailingCi,
             outcome: AutopilotOutcome::SkippedIgnoredLabel,
             detail: format!("Suppressed by label `{label}`"),
+        };
+    }
+    if item.is_fork {
+        return RuleMatch::Skip {
+            rule: AutopilotRule::FixFailingCi,
+            outcome: AutopilotOutcome::SkippedForkPr,
+            detail: format!(
+                "PR #{} is from a fork — cannot push CI fixes to fork branches",
+                item.number
+            ),
         };
     }
     if let Some(label) = hub::decision_label_match(&item.labels) {
@@ -1185,6 +1268,10 @@ pub(crate) fn prefetch_ci_failures(
     );
 }
 
+/// Waiter count for [`CI_FETCHES`], used by tests to synchronize without fixed sleeps.
+#[cfg(test)]
+static CI_FETCH_WAITERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// The failed-log fetches under way, by repository, pull request, head and run, and the
 /// condition their ends signal.
 static CI_FETCHES: std::sync::LazyLock<(Mutex<HashSet<String>>, std::sync::Condvar)> =
@@ -1248,11 +1335,15 @@ impl CiTarget {
         {
             let mut under_way = lock(fetching);
             if under_way.contains(&key) {
+                #[cfg(test)]
+                CI_FETCH_WAITERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let (under_way, _) = done
                     .wait_timeout_while(under_way, CI_FETCH_PATIENCE, |under_way| {
                         under_way.contains(&key)
                     })
                     .unwrap_or_else(PoisonError::into_inner);
+                #[cfg(test)]
+                CI_FETCH_WAITERS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                 drop(under_way);
                 return hub
                     .find_item(&self.repo_path, WorkKind::PullRequest, self.number)
@@ -1423,9 +1514,42 @@ fn pending_key(p: &PendingAutopilot) -> CiFixCountKey {
     }
 }
 
+fn merge_tombstones(state: &mut HistoryState, incoming: Vec<PendingTombstone>) {
+    for tomb in incoming {
+        let entry = state.removed_pending.entry(tomb.key).or_insert(0);
+        *entry = (*entry).max(tomb.at);
+    }
+    state.pending.retain(|p| {
+        let key = pending_key(p);
+        state
+            .removed_pending
+            .get(&key)
+            .is_none_or(|&removed_at| p.queued_at > removed_at)
+    });
+    cap_tombstones(&mut state.removed_pending);
+}
+
+fn cap_tombstones(tombstones: &mut HashMap<CiFixCountKey, u64>) {
+    const MAX_TOMBSTONES: usize = MAX_PENDING_ENTRIES * 2;
+    while tombstones.len() > MAX_TOMBSTONES {
+        let Some(oldest) = tombstones
+            .iter()
+            .min_by_key(|(_, at)| **at)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        tombstones.remove(&oldest);
+    }
+}
+
 fn merge_pending_entry(state: &mut HistoryState, incoming: PendingAutopilot) {
     let key = pending_key(&incoming);
-    if state.removed_pending.contains(&key) {
+    if state
+        .removed_pending
+        .get(&key)
+        .is_some_and(|&removed_at| incoming.queued_at <= removed_at)
+    {
         return;
     }
     if state
@@ -1441,11 +1565,14 @@ fn merge_pending_entry(state: &mut HistoryState, incoming: PendingAutopilot) {
 }
 
 fn record_launch_count(state: &mut HistoryState, key: CiFixCountKey, count: usize) {
-    if state.launch_counts.len() >= MAX_LAUNCHED_KEYS
-        && !state.launch_counts.contains_key(&key)
-        && let Some(evict) = state.launch_counts.keys().next().cloned()
-    {
-        state.launch_counts.remove(&evict);
+    if !state.launch_counts.contains_key(&key) {
+        while state.launch_counts.len() >= MAX_LAUNCHED_KEYS {
+            let Some(evict) = state.launch_count_order.pop_front() else {
+                break;
+            };
+            state.launch_counts.remove(&evict);
+        }
+        state.launch_count_order.push_back(key.clone());
     }
     let slot = state.launch_counts.entry(key).or_insert(0);
     *slot = (*slot).max(count);

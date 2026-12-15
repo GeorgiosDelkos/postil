@@ -177,20 +177,21 @@ impl MemoryBlock {
             if ids.len() == MAX_MEMORIES {
                 break;
             }
-            // At most twelve ids: a scan costs less than a set.
-            if ids.contains(&note.id) {
+            let id = one_line(&note.id);
+            let id = id.trim().to_owned();
+            if id.is_empty() {
                 continue;
             }
-            // The kind and author are the server's to write: one line each, like the summary.
+            // At most twelve ids: a scan costs less than a set.
+            if ids.contains(&id) {
+                continue;
+            }
+            // The kind, author and id are the server's to write: one line each, like the summary.
             let (kind, author) = (one_line(&note.kind), one_line(&note.author));
             let head = if author.is_empty() {
-                format!("{} ({kind}): {}\n", note.id, one_line(&note.summary))
+                format!("{id} ({kind}): {}\n", one_line(&note.summary))
             } else {
-                format!(
-                    "{} ({kind}, by {author}): {}\n",
-                    note.id,
-                    one_line(&note.summary)
-                )
+                format!("{id} ({kind}, by {author}): {}\n", one_line(&note.summary))
             };
             let body = note.body.trim_end();
             // A recall's pointer has its summary only: no fence to show nothing in.
@@ -200,7 +201,7 @@ impl MemoryBlock {
                 }
                 text.push_str(&head);
                 text.push('\n');
-                ids.push(note.id);
+                ids.push(id);
                 continue;
             }
             // Longer than any run in the whole body, so longer than any in a cut of it.
@@ -228,7 +229,7 @@ impl MemoryBlock {
             text.push('\n');
             text.push_str(&fence);
             text.push_str("\n\n");
-            ids.push(note.id);
+            ids.push(id);
         }
         if ids.is_empty() {
             return Self::default();

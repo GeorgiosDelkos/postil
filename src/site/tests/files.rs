@@ -196,38 +196,64 @@ fn page_assets_are_served_with_their_types() {
 
 #[test]
 fn page_only_links_to_assets_that_are_served() {
-    // The page is checked by eye, but a renamed asset would only show as a blank window.
-    // The served paths themselves are covered by `page_assets_are_served_with_their_types`
-    // and `every_page_module_is_served`.
-    for link in [
-        "app.css",
-        "styles/dialogs.css",
-        "styles/runs.css",
-        "styles/changes.css",
-        "styles/map.css",
-        "styles/hub.css",
-        "styles/work.css",
-        "styles/plan.css",
-        "styles/reduced-motion.css",
-        "app.js",
-    ] {
-        assert!(INDEX_HTML.contains(&format!("\"{link}\"")), "{link}");
+    // Every relative `href="..."` and `src="..."` in `ui/index.html` must be served in `PAGE`.
+    let mut linked = 0;
+    for attr in ["href=\"", "src=\""] {
+        for rest in INDEX_HTML.split(attr).skip(1) {
+            let target = rest.split('"').next().unwrap();
+            if target.is_empty()
+                || target.starts_with('#')
+                || target.starts_with("http://")
+                || target.starts_with("https://")
+                || target.starts_with("data:")
+            {
+                continue;
+            }
+            let served_path = format!(
+                "/{}",
+                target.trim_start_matches("./").trim_start_matches('/')
+            );
+            assert!(
+                PAGE.iter().any(|(served, ..)| *served == served_path),
+                "index.html references unserved asset {target:?} ({served_path})"
+            );
+            linked += 1;
+        }
     }
-    // Every module any page module imports is in PAGE.
+    assert!(
+        linked >= 10,
+        "expected index.html asset links, found {linked}"
+    );
+    // Every relative module any non-test page module imports is in PAGE (static `from`, side-effect
+    // `import`, and dynamic `import(...)`, with single or double quotes).
     let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
     for entry in fs::read_dir(&ui).unwrap() {
         let path = entry.unwrap().path();
-        if path.extension().is_none_or(|extension| extension != "js") {
+        if path.extension().is_none_or(|extension| extension != "js")
+            || path
+                .file_stem()
+                .is_some_and(|stem| stem.to_string_lossy().ends_with(".test"))
+        {
             continue;
         }
         let source = fs::read_to_string(&path).unwrap();
-        for import in source.split("from \"./").skip(1) {
-            let name = format!("/{}", import.split('"').next().unwrap());
-            assert!(
-                PAGE.iter().any(|(served, ..)| *served == name),
-                "{} imports {name}",
-                path.display()
-            );
+        for (prefix, quote) in [
+            ("from \"./", '"'),
+            ("from './", '\''),
+            ("import \"./", '"'),
+            ("import './", '\''),
+            ("import(\"./", '"'),
+            ("import('./", '\''),
+        ] {
+            for import in source.split(prefix).skip(1) {
+                let target = import.split(quote).next().unwrap();
+                let name = format!("/{target}");
+                assert!(
+                    PAGE.iter().any(|(served, ..)| *served == name),
+                    "{} imports {name}",
+                    path.display()
+                );
+            }
         }
     }
     for sprite in ["icons.svg", "agent-logos.svg"] {
@@ -340,6 +366,22 @@ fn every_page_module_is_served() {
         assert_eq!(reply.headers()[CONTENT_TYPE], "text/javascript", "{name}");
         let source = fs::read_to_string(ui.join(&name)).unwrap();
         assert_eq!(reply.body().as_ref(), source.as_bytes(), "{name}");
+    }
+    // Every stylesheet under `ui/styles/` is served too.
+    for entry in fs::read_dir(ui.join("styles")).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if Path::new(&name)
+            .extension()
+            .is_none_or(|extension| extension != "css")
+        {
+            continue;
+        }
+        let uri = format!("postil://localhost/styles/{name}");
+        let reply = site.respond(&Request::builder().uri(uri).body(Vec::new()).unwrap());
+        assert_eq!(reply.status(), StatusCode::OK, "styles/{name}");
+        assert_eq!(reply.headers()[CONTENT_TYPE], "text/css", "styles/{name}");
+        let source = fs::read_to_string(ui.join("styles").join(&name)).unwrap();
+        assert_eq!(reply.body().as_ref(), source.as_bytes(), "styles/{name}");
     }
 }
 

@@ -78,12 +78,16 @@ fn pull_request_url(text: &str) -> Option<String> {
     last_url_line(text, "/pull/")
 }
 
-/// The last line of `text` that is a web address (`https://`) with `part` in it.
+/// The last line of `text` that starts with a web address (`https://`) holding `part`, taking
+/// only the URL token (so combined stderr+stdout suffixes like ` (Creating draft PR...)` are
+/// never appended to the stored PR URL).
 fn last_url_line(text: &str, part: &str) -> Option<String> {
     text.lines()
         .rev()
         .map(str::trim)
-        .find(|line| line.starts_with("https://") && line.contains(part))
+        .filter_map(|line| line.split_whitespace().next())
+        .map(|token| token.trim_end_matches([')', ',', ';']))
+        .find(|token| token.starts_with("https://") && token.contains(part))
         .map(str::to_owned)
 }
 

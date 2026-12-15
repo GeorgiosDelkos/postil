@@ -140,7 +140,19 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
     // Answer permissions outside `runner.slots()` so a slow or stalled agent connection never
     // blocks other live runs; still answered before the request is logged.
     let forbid_merge = matches!(event, Event::Permission(_)) && runner.is_pipeline(id);
-    let answer = auto_answer(responder.as_ref(), &event, read_only, forbid_merge);
+    let known_kind = match (&event, &run) {
+        (Event::Permission(req), Some(run)) if req.tool_call.kind.is_none() => {
+            run.state().kind_of(&req.tool_call.tool_call_id)
+        }
+        _ => None,
+    };
+    let answer = auto_answer(
+        responder.as_ref(),
+        &event,
+        known_kind,
+        read_only,
+        forbid_merge,
+    );
     // Run `undo_read_only` outside `runner.slots()` so 4-6 synchronous git subprocesses never
     // stall concurrent API requests or other live agents. The run is still live and still holds
     // its thread lock file, so no other run can enter the worktree before `Entry::Ended` is logged.
@@ -151,6 +163,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
     // If a writable Implement stage (or decision follow-up) ended cleanly with a `needsDecision`
     // escalation, revert any speculative worktree edits before `record_end_snapshot` commits them
     // so the branch stays clean while awaiting the engineer's choice.
+    let mut skip_end_snapshot = false;
     if ends_turn
         && ended_well
         && !read_only
@@ -162,8 +175,9 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         };
         if runner.may_escalate_decision(id, &run_id)
             && crate::lane::parse_decision_request(&reply).is_some()
+            && !undo_speculative_decision_edits(&runner, run, thread)
         {
-            undo_speculative_decision_edits(&runner, run, thread);
+            skip_end_snapshot = true;
         }
     }
     // An analysis that changed files stores nothing: its tree is not the one it was given.
@@ -192,7 +206,9 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         let root = root_path.as_path();
         // Before the end is logged, so a reader that sees the end sees what the run changed,
         // and its report. The thread is held exactly when the turn ends.
-        if let Some(thread) = &thread {
+        if let Some(thread) = &thread
+            && !skip_end_snapshot
+        {
             runner.record_end_snapshot(run, thread);
         }
         // Read before the end is logged, which releases the thread's lock: the worktree is
@@ -324,6 +340,7 @@ fn decide(slot: &mut Slot, run: &Run, stage: &Stage, undone: Option<String>) -> 
 fn auto_answer(
     responder: Option<&crate::acp::PermissionResponder>,
     event: &Event,
+    known_kind: Option<ToolKind>,
     read_only: bool,
     forbid_merge: bool,
 ) -> Option<Entry> {
@@ -331,8 +348,9 @@ fn auto_answer(
         return None;
     };
     let call = &request.tool_call;
+    let effective_kind = call.kind.or(known_kind);
     let kinds = permission_kinds(
-        call.kind,
+        effective_kind,
         call.title.as_deref(),
         call.raw_input.as_ref(),
         read_only,
@@ -443,7 +461,7 @@ pub(super) fn is_merge_tool_call(
         }
     }
 
-    if kind == Some(ToolKind::Execute)
+    if matches!(kind, None | Some(ToolKind::Execute | ToolKind::Other))
         && let Some(title) = title
     {
         let trimmed = title.trim();
@@ -742,12 +760,20 @@ fn shell_dash_c_attempts_merge(args: &[String], depth: usize) -> bool {
             sub += 1;
             break;
         }
-        if arg == "-c" || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains('c')) {
-            saw_c = true;
-            sub += 1;
+        if let Some(flags) = arg.strip_prefix('-').filter(|f| !f.starts_with('-')) {
+            if flags.contains('c') {
+                saw_c = true;
+            }
+            // `-o <opt>` or combined short flags ending in `o` (e.g. `-euo pipefail`) consume
+            // the following argument as the shell option name, not the script operand.
+            sub += if flags.ends_with('o') { 2 } else { 1 };
             continue;
         }
-        if arg.starts_with('-') {
+        if let Some(flags) = arg.strip_prefix('+').filter(|f| !f.is_empty()) {
+            sub += if flags.ends_with('o') { 2 } else { 1 };
+            continue;
+        }
+        if arg.starts_with("--") {
             sub += 1;
             continue;
         }
@@ -976,8 +1002,16 @@ pub(super) fn undo_if_live(runner: &Runner, run: &Run, thread: &Thread) {
 /// cannot be asked counts as changed. Runs git in the worktree, opened by [`thread::open`]:
 /// `status`, `branch`, `rev-parse`, and the reset when needed.
 pub(super) fn undo_read_only(runner: &Runner, run: &Run, thread: &Thread) -> Option<String> {
-    // The turn's end and a forced Stop or a close may both ask: one at a time.
-    run.wait_while(|state| state.undo_busy).undo_busy = true;
+    // The turn's end and a forced Stop or a close may both ask: one at a time. Re-check
+    // `live()` once `undo_busy` is clear so a reader thread resuming after forced Stop/close
+    // never runs `git reset_to` after the run released its thread lock.
+    {
+        let mut state = run.wait_while(|state| state.undo_busy);
+        if !state.live() {
+            return None;
+        }
+        state.undo_busy = true;
+    }
     let undone = undo_read_only_now(runner, run, thread);
     run.git_ended(|state| state.undo_busy = false);
     undone
@@ -1035,25 +1069,37 @@ fn undo_read_only_now(runner: &Runner, run: &Run, thread: &Thread) -> Option<Str
 }
 
 /// Resets any speculative edits an agent made before returning `needsDecision: true` so the
-/// branch stays clean at `thread.tip` until the engineer decides how to proceed.
-fn undo_speculative_decision_edits(runner: &Runner, run: &Run, thread: &Thread) {
-    run.wait_while(|state| state.undo_busy).undo_busy = true;
-    if let Some(home) = runner.home.as_deref()
-        && let Ok(tree) = thread::open(&runner.repo, home, thread)
+/// branch stays clean at `thread.tip` until the engineer decides how to proceed. Returns `true`
+/// when the worktree is clean (or the run already ended), and `false` when checking or resetting
+/// the worktree failed so the caller skips committing speculative edits.
+fn undo_speculative_decision_edits(runner: &Runner, run: &Run, thread: &Thread) -> bool {
     {
-        let dirty = (|| {
-            Ok::<_, Error>(
-                !tree.changed()?.is_empty()
-                    || tree.branch()? != thread.branch
-                    || tree.head()?.as_deref() != Some(thread.tip.as_str()),
-            )
-        })()
-        .unwrap_or(false);
-        if dirty {
-            drop(tree.reset_to(&thread.branch, &thread.tip));
+        let mut state = run.wait_while(|state| state.undo_busy);
+        if !state.live() {
+            return true;
         }
+        state.undo_busy = true;
     }
+    let clean = match runner
+        .home
+        .as_deref()
+        .map(|home| thread::open(&runner.repo, home, thread))
+    {
+        Some(Ok(tree)) => {
+            let dirty = (|| {
+                Ok::<_, Error>(
+                    !tree.changed()?.is_empty()
+                        || tree.branch()? != thread.branch
+                        || tree.head()?.as_deref() != Some(thread.tip.as_str()),
+                )
+            })()
+            .unwrap_or(true);
+            !dirty || tree.reset_to(&thread.branch, &thread.tip).is_ok()
+        }
+        _ => false,
+    };
     run.git_ended(|state| state.undo_busy = false);
+    clean
 }
 
 /// The id of the first of `options` of the first kind in `kinds` that has one; `None` when

@@ -413,7 +413,7 @@ impl Runner {
         // to the pipeline, never the thread's. When GitHub named none, nothing here can tell
         // the head from the branch it merges into, and the push is refused.
         let pr_pipeline = self
-            .pipeline(id)
+            .pipeline_or_on_disk(id)
             .filter(|p| p.kind == crate::lane::WorkKind::PullRequest);
         let effective_base = match &pr_pipeline {
             Some(pipeline) => Some(pipeline.base_branch.as_deref().ok_or_else(|| {
@@ -604,8 +604,11 @@ impl Runner {
         latest_run_id: &str,
         settings: &Settings,
     ) -> Result<()> {
-        let pull = thread::find(&self.repo, thread_id)?
-            .and_then(|thread| thread.pull_request)
+        let thread = thread::find(&self.repo, thread_id)?
+            .ok_or_else(|| Error::BadRequest(format!("{thread_id} has no pull request")))?;
+        let untrusted = self.is_pr_thread(&thread);
+        let pull = thread
+            .pull_request
             .ok_or_else(|| Error::BadRequest(format!("{thread_id} has no pull request")))?;
         // A fix of a merged or closed one would reach no pull request.
         if !matches!(pull.state, PullState::Open) {
@@ -626,7 +629,7 @@ impl Runner {
         let latest = latest_run_id.to_owned();
         self.spawn_pull_work(thread_id, move |search_path| {
             let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
-            let prompt = runner.fix_ci_prompt(&program, search_path, &pull.url)?;
+            let prompt = runner.fix_ci_prompt(&program, search_path, &pull.url, untrusted)?;
             runner.follow_up(&latest, agent, &prompt, memory)
         });
         Ok(())
@@ -634,7 +637,13 @@ impl Runner {
 
     /// The Fix CI follow-up's text: the failing checks of the pull request at `url`, and the
     /// failed logs of their first two Actions runs.
-    fn fix_ci_prompt(&self, program: &Path, search_path: &OsStr, url: &str) -> Result<String> {
+    fn fix_ci_prompt(
+        &self,
+        program: &Path,
+        search_path: &OsStr,
+        url: &str,
+        untrusted: bool,
+    ) -> Result<String> {
         let checks = github::pr_checks(program, self.repo.root(), search_path, url)?;
         let failing: Vec<_> = checks
             .into_iter()
@@ -681,7 +690,10 @@ impl Runner {
             "\nDiagnose and fix every CI failure above, verify locally with the relevant tests/lints, \
              and summarize what you fixed.",
         );
-        let guidance = standards::RepoGuidance::discover(self.repo.root());
+        let mut guidance = standards::RepoGuidance::discover(self.repo.root());
+        if untrusted {
+            guidance = guidance.without_worktree_docs();
+        }
         Ok(standards::attach_to_prompt(
             &prompt,
             standards::Role::FixCi,
@@ -740,17 +752,23 @@ impl Runner {
             ));
         }
         let thread_id = self.root_run_id(latest_run_id)?;
+        let thread = thread::find(&self.repo, &thread_id)?;
         // As the page offers it: for an open pull request only, whose comments are still asks.
-        let open = thread::find(&self.repo, &thread_id)?
-            .and_then(|thread| thread.pull_request)
+        let open = thread
+            .as_ref()
+            .and_then(|thread| thread.pull_request.as_ref())
             .is_some_and(|pull| matches!(pull.state, PullState::Open));
         if !open {
             return Err(Error::BadRequest(format!(
                 "{thread_id} has no open pull request"
             )));
         }
+        let untrusted = thread.as_ref().is_some_and(|t| self.is_pr_thread(t));
         self.refuse_during_pull_work(&thread_id)?;
-        let guidance = standards::RepoGuidance::discover(self.repo.root());
+        let mut guidance = standards::RepoGuidance::discover(self.repo.root());
+        if untrusted {
+            guidance = guidance.without_worktree_docs();
+        }
         let prompt =
             standards::attach_to_prompt(&prompt, standards::Role::AddressComments, &guidance);
         let agent = settings.chosen_agent(&self.agent_of(latest_run_id)?)?;

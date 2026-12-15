@@ -3111,6 +3111,7 @@ fn a_kept_reviewer_that_exits_later_leaves_the_engineer_s_work_alone() {
     fs::write(worktree.join("left.txt"), "left\n").unwrap();
 
     // The idle reviewer's agent exits on its own.
+    while nudges.try_recv().is_ok() {}
     let pid = fs::read_to_string(&pid_file).unwrap();
     assert!(
         Command::new("/bin/kill")
@@ -3195,8 +3196,11 @@ fn a_follow_up_takes_its_own_thread_s_place_so_two_others_running_leave_room() {
 fn a_thread_whose_agent_exited_takes_no_agent_s_place() {
     let repo = TempRepo::new("run-evict-count");
     repo.write("a.txt", "a\n");
+    let pid_file = repo.root.join(".git/gone.pid");
     let (site, nudges) = run_site(&repo, "plain");
-    set_reviewers(&site, "plain", &[("Gone", "exit-after-turn")]);
+    let gone_cmd = format!("{} {}", fake_agent("exit-after-turn"), pid_file.display());
+    let plain_cmd = fake_agent("plain");
+    set_agents(&site, &[("Fake", &plain_cmd), ("Gone", &gone_cmd)], "Fake");
     for text in ["one", "two", "three"] {
         post_note(&site, "a.txt", 1, 1, text);
     }
@@ -3208,6 +3212,7 @@ fn a_thread_whose_agent_exited_takes_no_agent_s_place() {
     };
     // R1's agent exits after its turn: its thread keeps a slot, with no agent in it.
     send_to("Gone", "N1", "R1");
+    wait_for_exit(&fs::read_to_string(&pid_file).unwrap());
     send_to("Fake", "N2", "R2");
     // R3's agent makes two in the window: R2's stays.
     send_to("Fake", "N3", "R3");

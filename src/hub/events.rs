@@ -236,7 +236,7 @@ pub(crate) fn save_events_file(file: &Path, events: Vec<HubEvent>, removed_repos
 fn make_event(item: &HubItem, event_kind: HubEventKind, now: u64, seq: &mut u64) -> HubEvent {
     *seq = seq.saturating_add(1);
     HubEvent {
-        id: format!("ev-{now}-{}", *seq),
+        id: format!("ev-{now}-{}-{}", std::process::id(), *seq),
         timestamp: now,
         repo_path: item.repo_path.clone(),
         repo_name: item.repo_name.clone(),

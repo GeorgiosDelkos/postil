@@ -99,13 +99,45 @@ impl Default for ScanState {
 }
 
 /// Persisted cache version for `<config>/usage-scan-cache.json`.
-const SCAN_CACHE_VERSION: u32 = 1;
+/// Bumped to 2 so entries also store `secondaryModel` and `wholeProcess` flags that
+/// `LedgerRecord` omits from `usage.jsonl`.
+const SCAN_CACHE_VERSION: u32 = 2;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DiskScanCache {
     version: u32,
     entries: Vec<DiskFileStamp>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DiskCachedRecord {
+    #[serde(flatten)]
+    record: LedgerRecord,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    secondary_model: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    whole_process: bool,
+}
+
+impl From<&LedgerRecord> for DiskCachedRecord {
+    fn from(record: &LedgerRecord) -> Self {
+        Self {
+            record: record.clone(),
+            secondary_model: record.secondary_model,
+            whole_process: record.whole_process,
+        }
+    }
+}
+
+impl From<DiskCachedRecord> for LedgerRecord {
+    fn from(cached: DiskCachedRecord) -> Self {
+        let mut record = cached.record;
+        record.secondary_model = cached.secondary_model;
+        record.whole_process = cached.whole_process;
+        record
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -117,7 +149,7 @@ struct DiskFileStamp {
     len: u64,
     #[serde(default)]
     companions: Vec<Option<DiskCompanionStamp>>,
-    records: Vec<LedgerRecord>,
+    records: Vec<DiskCachedRecord>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -164,14 +196,16 @@ fn load_disk_scan_cache(path: &Path) -> (HashMap<PathBuf, FileStamp>, Vec<Ledger
                 })
             })
             .collect();
-        records.extend(entry.records.iter().cloned());
+        let entry_records: Vec<LedgerRecord> =
+            entry.records.into_iter().map(LedgerRecord::from).collect();
+        records.extend(entry_records.iter().cloned());
         cache.insert(
             entry.path,
             FileStamp {
                 modified: parts_to_system_time(entry.modified_secs, entry.modified_nanos),
                 len: entry.len,
                 companions,
-                records: Arc::from(entry.records),
+                records: Arc::from(entry_records),
                 resume: None,
             },
         );
@@ -204,7 +238,7 @@ fn save_disk_scan_cache(path: &Path, cache: &HashMap<PathBuf, FileStamp>) {
                 modified_nanos,
                 len: stamp.len,
                 companions,
-                records: stamp.records.to_vec(),
+                records: stamp.records.iter().map(DiskCachedRecord::from).collect(),
             }
         })
         .collect();

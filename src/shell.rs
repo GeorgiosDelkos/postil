@@ -104,6 +104,15 @@ pub fn bench(dir: &Path, file: &str) -> Result<BenchReport> {
     serve(Some(dir), Some(file))?.ok_or(Error::BenchInterrupted)
 }
 
+/// Which action requested the native folder picker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FolderPurpose {
+    /// Open a repository as the active workspace project.
+    Open,
+    /// Add a monitored repository in Postil Hub.
+    Hub,
+}
+
 /// What reaches the event loop: the page's messages (through `window.ipc.postMessage`),
 /// folders dropped on the window, menu commands, and a nudge when a run changed.
 #[derive(Debug)]
@@ -112,8 +121,8 @@ enum AppEvent {
     DragWindow,
     /// The page opened a project and wants the window to fill the screen.
     Maximize,
-    /// The page asked for the folder dialog (Open Folder).
-    ChooseFolder,
+    /// The page asked for the folder dialog (Open Folder or Hub Add Repo).
+    ChooseFolder(FolderPurpose),
     /// The page confirmed quitting (Quit or Close Window from the menu, or the close button): no
     /// draft note would be lost.
     Quit,
@@ -155,7 +164,8 @@ impl AppEvent {
         match body {
             "drag" => Some(Self::DragWindow),
             "maximize" => Some(Self::Maximize),
-            "choose-folder" => Some(Self::ChooseFolder),
+            "choose-folder" => Some(Self::ChooseFolder(FolderPurpose::Open)),
+            "choose-folder:hub" => Some(Self::ChooseFolder(FolderPurpose::Hub)),
             "quit" => Some(Self::Quit),
             "bench-painted" => Some(Self::BenchPainted),
             "theme:system" => Some(Self::SetTheme(settings::Theme::System)),
@@ -194,14 +204,18 @@ fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>>
     if !has_screen() {
         return Err(Error::NoScreen);
     }
-    // A failure before the event loop runs returns without waiting for the request thread to
-    // drop the site: no page has started a run yet, so there is no agent to stop.
     let closed = event_loop.create_proxy();
     let jobs = spawn_site_worker(site, move || {
         // Fails only once the event loop is gone, when nobody waits for it.
         drop(closed.send_event(AppEvent::SiteClosed));
     })?;
-    let window = build_window(&event_loop, settings.theme(), bench.is_none())?;
+    let window = match build_window(&event_loop, settings.theme(), bench.is_none()) {
+        Ok(window) => window,
+        Err(error) => {
+            drop(jobs.send(Job::Close));
+            return Err(error);
+        }
+    };
     if bench.is_some() {
         // Started from a terminal, the app is not made active, and its window can open behind
         // the terminal's. WebKit gives an occluded window no animation frames, which the
@@ -239,7 +253,16 @@ fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>>
     };
 
     let committed = Rc::new(Cell::new(false));
-    let webview = build_webview(&event_loop, &window, jobs.clone(), Rc::clone(&committed))?;
+    let webview = match build_webview(&event_loop, &window, jobs.clone(), Rc::clone(&committed)) {
+        Ok(webview) => webview,
+        Err(error) => {
+            drop(jobs.send(Job::Close));
+            return Err(error);
+        }
+    };
+    // Start background Hub/Autopilot services only after both window and webview succeed so an
+    // early creation failure never leaves orphaned background subprocesses.
+    drop(jobs.send(Job::StartBackground));
     let dict_event_proxy = event_loop.create_proxy();
     let dict_internal_proxy = event_loop.create_proxy();
     let dictation = Dictation::new(dictation::Callbacks {
@@ -376,9 +399,12 @@ fn on_event(app: &mut App<'_>, event: Event<'_, AppEvent>, control_flow: &mut Co
             drop(app.window.drag_window());
         }
         Event::UserEvent(AppEvent::Maximize) => app.window.set_maximized(true),
-        Event::UserEvent(AppEvent::ChooseFolder) => {
+        Event::UserEvent(AppEvent::ChooseFolder(purpose)) => {
             if let Some(folder) = dialog::choose_folder() {
-                offer_folder(app.page.webview, &folder);
+                match purpose {
+                    FolderPurpose::Open => offer_folder(app.page.webview, &folder),
+                    FolderPurpose::Hub => offer_hub_folder(app.page.webview, &folder),
+                }
             }
         }
         Event::UserEvent(AppEvent::Dropped(path)) => offer_folder(app.page.webview, &path),
@@ -468,6 +494,8 @@ type Answer = Box<dyn FnOnce(Reply) + Send>;
 enum Job {
     /// Answer a request from the page.
     Answer(Request<Vec<u8>>, Answer),
+    /// Start Hub scheduler, Autopilot, and background services once the window/webview exist.
+    StartBackground,
     /// Drop the site, which stops the agent of a run under way, then say so. Later requests
     /// are dropped unanswered: the page is closing.
     Close,
@@ -480,6 +508,7 @@ impl fmt::Debug for Job {
                 .debug_tuple("Answer")
                 .field(&request.uri())
                 .finish_non_exhaustive(),
+            Self::StartBackground => f.write_str("StartBackground"),
             Self::Close => f.write_str("Close"),
         }
     }
@@ -630,7 +659,6 @@ fn spawn_site_worker(site: Site, closed: impl Fn() + Send + 'static) -> Result<S
     const FAST_WORKERS: usize = 4;
     const SLOW_WORKERS: usize = 4;
     let site = Arc::new(site);
-    site.start_background_services();
     let (fast_tx, fast_done) = spawn_worker_pool(&site, "page-worker", FAST_WORKERS)?;
     let (slow_tx, slow_done) = spawn_worker_pool(&site, "page-io-worker", SLOW_WORKERS)?;
 
@@ -653,6 +681,11 @@ fn spawn_site_worker(site: Site, closed: impl Fn() + Send + 'static) -> Result<S
                         };
                         if let Some(tx) = tx {
                             drop(tx.send((request, answer)));
+                        }
+                    }
+                    Job::StartBackground => {
+                        if let Some(site) = site.as_ref() {
+                            site.start_background_services();
                         }
                     }
                     Job::Close => {
@@ -777,6 +810,14 @@ fn offer_folder(webview: &WebView, folder: &Path) {
         .expect("a string always serializes to JSON");
     // Fails only when the webview is being torn down, when there is no page to tell.
     drop(webview.evaluate_script(&format!("window.postil?.openFolder({path})")));
+}
+
+/// Hands a folder chosen for Postil Hub to the page without routing through `openFolder`.
+fn offer_hub_folder(webview: &WebView, folder: &Path) {
+    let path = serde_json::to_string(&folder.to_string_lossy())
+        .expect("a string always serializes to JSON");
+    // Fails only when the webview is being torn down, when there is no page to tell.
+    drop(webview.evaluate_script(&format!("window.postil?.addHubFolder({path})")));
 }
 
 /// The webview that shows the page in `window`, its requests sent to `jobs` (see
@@ -960,12 +1001,19 @@ fn ask_page(page: &Page<'_>, id: &'static str, unanswered: Unanswered) {
     }
     // `id` is one of the fixed ASCII command names, safe inside quotes.
     let script = format!("window.postil.menu(\"{id}\"); true");
+    let err_proxy = page.quit.clone();
+    let err_decided = Arc::clone(&decided);
     let answered = move |answer: String| carried_out(answer == "true");
-    // Fails only when the webview is being torn down, when there is no page to ask.
-    drop(
-        page.webview
-            .evaluate_script_with_callback(&script, answered),
-    );
+    // If dispatching the script fails immediately (e.g. webview teardown), do not stall for
+    // `PAGE_ANSWER_WAIT` before quitting.
+    if page
+        .webview
+        .evaluate_script_with_callback(&script, answered)
+        .is_err()
+        && decides_to_quit(&err_decided, false, unanswered)
+    {
+        drop(err_proxy.send_event(AppEvent::Quit));
+    }
 }
 
 /// The colour painted behind the page in `theme`: the page's `--canvas`.
@@ -1138,7 +1186,11 @@ mod tests {
         ));
         assert!(matches!(
             AppEvent::parse("choose-folder"),
-            Some(AppEvent::ChooseFolder)
+            Some(AppEvent::ChooseFolder(FolderPurpose::Open))
+        ));
+        assert!(matches!(
+            AppEvent::parse("choose-folder:hub"),
+            Some(AppEvent::ChooseFolder(FolderPurpose::Hub))
         ));
         assert!(matches!(AppEvent::parse("quit"), Some(AppEvent::Quit)));
         assert!(matches!(

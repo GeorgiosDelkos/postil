@@ -100,8 +100,10 @@ impl Runner {
                 slot.agent = Held::Starting(starting.stopper());
             }
             let opened = starting.open_session(pending.agent.model.as_deref());
+            // Never reconcile live workspace ACP commands into `Agent skills:` directives for an
+            // untrusted PR checkout: a fork PR could define a workspace `/pr-review` skill.
             let available_commands = match (&opened, pending.skill_task) {
-                (Ok(opened), Some(_)) => opened
+                (Ok(opened), Some(_)) if !pending.untrusted_checkout => opened
                     .agent
                     .wait_available_commands(AVAILABLE_COMMANDS_GRACE),
                 _ => None,
@@ -174,7 +176,10 @@ impl Runner {
             );
         }
         let mut prompt = pending.prompt.for_memory(given);
-        if let (Some((task, access)), Some(available)) = (pending.skill_task, available_commands) {
+        if !pending.untrusted_checkout
+            && let (Some((task, access)), Some(available)) =
+                (pending.skill_task, available_commands)
+        {
             let updated = skills::directive(&pending.agent.name, task, access, Some(available));
             prompt.text = skills::replace_directive(&prompt.text, updated.as_deref());
         }
@@ -332,10 +337,7 @@ impl Runner {
         };
         let found = self
             .review_queries(asked, files, snapshots)
-            .and_then(|queries| {
-                self.memory
-                    .recall_review(self.repo.root(), self.repo.memory_name(), queries)
-            });
+            .and_then(|queries| self.memory.recall_review(self.repo.root(), queries));
         let block = match found {
             Ok(found) => review::MemoryBlock::new(found),
             Err(why) => {
@@ -368,7 +370,10 @@ impl Runner {
             chain.work.clone()
         };
         let base = review::propose_prompt(&work);
-        let guidance = standards::RepoGuidance::discover(self.repo.root());
+        let mut guidance = standards::RepoGuidance::discover(self.repo.root());
+        if pending.untrusted_checkout {
+            guidance = guidance.without_worktree_docs();
+        }
         let with_standards =
             standards::attach_to_prompt(&base, standards::Role::ReviewPropose, &guidance);
         pending.prompt.text = skills::apply_to_prompt(
@@ -552,18 +557,19 @@ impl Runner {
         }
     }
 
-    /// Writes a new thread in `mode` for run `run`'s record, starting at commit `fork` and named
-    /// from `title`.
+    /// Writes a new thread for run `run`'s record, starting at commit `fork` and named from
+    /// `title`.
     pub(super) fn new_thread(
         &self,
         run: &Run,
         fork: &str,
         title: &str,
-        mode: Mode,
+        (mode, untrusted): (Mode, bool),
     ) -> Result<Thread> {
         let id = run.state().header.id.clone();
         let mut thread = thread::plan(&self.repo, self.home.as_deref(), &id, fork, title)?;
         thread.mode = mode;
+        thread.untrusted = untrusted;
         thread::add(&self.repo, &thread)?;
         Ok(thread)
     }

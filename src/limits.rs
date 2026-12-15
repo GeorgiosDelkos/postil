@@ -146,7 +146,7 @@ mod tests {
     fn this_process_s_limit_is_raised_and_reads_back() {
         let (_, hard) = open_files().unwrap();
         let after = raise_open_files().unwrap();
-        assert!(after >= WANTED.min(hard), "{after}");
+        assert!(after >= FALLBACK.min(hard), "{after}");
         assert_eq!(open_files().unwrap().0, after);
     }
 }

@@ -435,6 +435,18 @@ fn an_analysis_of_another_version_is_absent() {
 
 const START_OVER: &str = "postil://localhost/api/analysis/start-over";
 
+struct TrashGuard {
+    path: Option<PathBuf>,
+}
+
+impl Drop for TrashGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            drop(fs::remove_file(path));
+        }
+    }
+}
+
 #[test]
 fn start_over_moves_an_unreadable_analysis_to_the_trash() {
     let repo = TempRepo::new("analysis-start-over");
@@ -456,8 +468,12 @@ fn start_over_moves_an_unreadable_analysis_to_the_trash() {
         || trashed
             .components()
             .any(|part| part.as_os_str() == ".Trashes");
+    let mut guard = TrashGuard {
+        path: in_trash.then(|| trashed.clone()),
+    };
     assert!(in_trash, "{} is in no Trash", trashed.display());
     assert_eq!(fs::read_to_string(&trashed).unwrap(), broken);
+    guard.path.take();
     fs::remove_file(&trashed).unwrap();
     assert!(!file.exists());
     assert_eq!(get_json(&site, ANALYSIS), serde_json::Value::Null);
@@ -1454,7 +1470,7 @@ fn an_analysis_is_placed_at_a_commit() {
     );
     // The commit is checked before the analysis file is read: with none there, a bad id is an
     // error still, not `null`.
-    for bad in ["HEAD", "-n", "", "main%3Asrc"] {
+    for bad in ["HEAD", "-n", "", "main%3Asrc", "%zz", "%ff"] {
         assert_eq!(get(&site, &at(bad)).0, StatusCode::BAD_REQUEST, "at={bad}");
     }
     let (status, body) = get(&site, &at("0123456789abcdef0123456789abcdef01234567"));

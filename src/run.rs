@@ -28,30 +28,23 @@
 //! Requests from the page run on the page workers (`shell.rs`), the agent's events on its
 //! reader thread, and an agent's start on a thread of its own. A review's next stage starts
 //! on the reader thread of the stage that ended ([`Runner::advance`]). Locks are always
-//! taken in this order: the runner's [`Slots`], the repository's snapshot lock (inside
-//! [`Repo::snapshot`], which takes no other), a run's state, then the agent connection's
-//! own locks (inside [`Agent`]'s methods, which take none of the others). The record's
-//! `threads.lock` (inside `thread.rs`, which takes no other) may be taken while the slots
-//! are held, so nothing that holds it may take them. A launch takes `runs/active.lock` and a
-//! thread's lock under the slots ([`Run::create`]), and only tries each for a moment; ending
-//! or forgetting a thread takes the thread's lock first and the slots after, and does so only
-//! while the thread is not busy in this window, when no launch there can come until that
-//! request is answered: only a request starts a run in an idle thread, or a pipeline's next
-//! stage, which counts as busy while its pipeline runs (`Runner::thread_busy`). Eviction
-//! ([`room`]), on another run's start thread, takes an idle thread's lock first and the slots
-//! after too: a launch there meanwhile cannot take that lock, and is refused as during an
-//! ending, and a launch holding the slots only tries the lock for a moment, so neither waits
-//! on the other for long. No snapshot is taken under a run's state. The slots are held around
-//! the agent's calls that answer, cancel and prompt (`auto_answer`, [`Runner::cancel`],
-//! `begin`), and around the commit before a run in a thread's worktree (`add`, `diff
-//! --cached`, `commit`, `rev-parse`, tens of milliseconds on a medium repository, as a
-//! snapshot is), after the few `rev-parse` calls that open the worktree ([`thread::open`]).
-//! Every page request, and every other thread's agent events, wait for those: one lock for all
-//! threads keeps the lock order above, and costs milliseconds. A read-only run's check and
-//! undo as its turn ends (`status`, `branch`, `rev-parse`, `checkout -B`, `clean`) and the
-//! snapshot after a run run with no slots held; a forced Stop or a close that asks for either
-//! meanwhile waits for it to end ([`Run::wait_while`]), so two never run at once in one
-//! worktree, and the run does not end under them.
+//! taken in this order: `runs/active.lock`, a thread's `threads/<id>.lock`, the runner's
+//! [`Slots`], the repository's snapshot lock (inside [`Repo::snapshot`], which takes no other),
+//! a run's state, then the agent connection's own locks (inside [`Agent`]'s methods, which take
+//! none of the others). The record's `threads.lock` (inside `thread.rs`, which takes no other)
+//! may be taken while the slots are held, so nothing that holds it may take them.
+//!
+//! [`Runner::launch`] reserves its slot under [`Slots`] (`Slot::launching`,
+//! `Slots::launching_analysis`, `Slots::launching_notes`) and releases [`Slots`] before calling
+//! `create_run` (`runs/active.lock` and `threads/<id>.lock`) and `place` (worktree open/commit),
+//! preserving `threads/<id>.lock` -> [`Slots`] everywhere and keeping blocking file locks and git
+//! subprocesses off [`Slots`]. Ending, forgetting, or evicting a thread checks busyness, acquires
+//! `threads/<id>.lock`, and re-checks [`Slots`] before mutating state. No snapshot is taken under
+//! a run's state. Answering permissions in `auto_answer` runs outside [`Slots`] through
+//! `PermissionResponder`. A read-only run's check and undo as its turn ends (`status`, `branch`,
+//! `rev-parse`, `checkout -B`, `clean`) and the snapshot after a run run with no slots held; a
+//! forced Stop or a close that asks for either meanwhile waits for it to end ([`Run::wait_while`]),
+//! so two never run at once in one worktree, and the run does not end under them.
 //!
 //! `review.lock` (inside `notes.rs`) and `analysis.lock` (inside `analysis.rs`) are the
 //! innermost locks: whatever holds one reads and writes files only, and takes no slots,
@@ -59,15 +52,10 @@
 //! agent's reader thread as its turn ends ([`finish_analysis`]), with no slots held and while
 //! the run still holds its thread's lock, for the read, the merge and the save of the file:
 //! milliseconds, since the reply's citations are checked before it is taken. An ask saves its note
-//! under it inside [`Run::create`], so under the slots and `runs/active.lock`
-//! ([`Runner::ask`]), and so does an analysis run that moves `checked`: the forced update's
-//! claim ([`Runner::analyze_checked`]) and an Update of every diagram ([`Runner::analyze`]).
-//! The save holds it for milliseconds; a lock another process keeps is waited for up to
-//! `files::LOCK_WAIT`, 2 s, before the ask fails. Every page request and agent event waits
-//! that long then, and another window's send gives up on `runs/active.lock` after its 200 ms
-//! (`RunElsewhere`). Accepted over trying the lock for that same moment: only a script holding
-//! `review.lock` costs it, and a second way of taking the lock would serve this one caller. The
-//! page is told about every change through `notify`, and fetches what it has not seen.
+//! under `review.lock` inside [`Run::create`] (`runs/active.lock`, outside [`Slots`]), and an
+//! analysis run that moves `checked` updates `analysis.lock` there too, rolling back if the
+//! launch fails before the run log exists. The page is told about every change through `notify`,
+//! and fetches what it has not seen.
 
 mod ending;
 mod events;
@@ -702,18 +690,25 @@ impl Runner {
                 moves_checked,
             } => (planned, moves_checked),
             Plan::MoveChecked(head) => {
-                analysis::move_checked(&self.repo, &head)?;
+                drop(analysis::move_checked(&self.repo, &head)?);
                 return Ok(None);
             }
         };
         let mut id = None;
-        self.start_analysis(agent, memory, &fork, planned, |run| {
+        let mut moved = analysis::CheckedMove::Unchanged;
+        let started = self.start_analysis(agent, memory, &fork, planned, |run| {
             if moves_checked {
-                analysis::move_checked(&self.repo, &fork)?;
+                moved = analysis::move_checked(&self.repo, &fork)?;
             }
             id = Some(run.to_owned());
             Ok(())
-        })?;
+        });
+        if let Err(error) = started {
+            if let analysis::CheckedMove::Moved { previous } = moved {
+                analysis::revert_checked(&self.repo, &fork, previous.as_ref());
+            }
+            return Err(error);
+        }
         Ok(Some(id.expect(
             "start_analysis succeeded, so it called the opening closure",
         )))
@@ -762,6 +757,7 @@ impl Runner {
             Err(error) => return Err(error),
         }
         let mut lost = false;
+        let mut claimed = false;
         let mut id = None;
         let started = self.start_analysis(agent, memory, head, planned, |run| {
             if !analysis::claim_check(&self.repo, expected, head)? {
@@ -770,9 +766,13 @@ impl Runner {
                     "another window started this update".to_owned(),
                 ));
             }
+            claimed = true;
             id = Some(run.to_owned());
             Ok(())
         });
+        if started.is_err() && claimed {
+            analysis::revert_checked(&self.repo, head, expected);
+        }
         match started {
             Ok(()) => Ok(StartedUpdate::Started {
                 run: id.expect("start_analysis succeeded, so it called the opening closure"),
@@ -1060,7 +1060,7 @@ impl Runner {
             review_recall: None,
             stage_read_only: false,
             skill_task: None,
-            untrusted_checkout: self.is_pr_thread(&record.id),
+            untrusted_checkout: self.is_pr_thread(&record),
             reserve_notes: Vec::new(),
             place: Place::Open(Box::new(record)),
         };
@@ -1075,12 +1075,15 @@ impl Runner {
         })
     }
 
-    /// Returns whether `thread_id` belongs to a pull-request pipeline whose checkout should be
-    /// treated as untrusted (Seatbelt sandbox + safe mode).
-    fn is_pr_thread(&self, thread_id: &str) -> bool {
-        lock(&self.pipelines)
-            .get(thread_id)
-            .is_some_and(|pipeline| pipeline.kind == crate::lane::WorkKind::PullRequest)
+    /// Returns whether `thread` belongs to a pull-request checkout that must be treated as
+    /// untrusted (Seatbelt sandbox + safe mode): checks the persisted `Thread::untrusted` flag
+    /// first (surviving pipeline pruning and cross-window opens), then falls back to both
+    /// in-memory and on-disk pipelines for legacy threads created before `untrusted` existed.
+    fn is_pr_thread(&self, thread: &Thread) -> bool {
+        thread.untrusted
+            || self
+                .pipeline_or_on_disk(&thread.id)
+                .is_some_and(|pipeline| pipeline.kind == crate::lane::WorkKind::PullRequest)
     }
 
     /// The latest turn of the thread that starts with run `first`, the run a note was sent in:
@@ -1208,7 +1211,7 @@ impl Runner {
             review_recall: None,
             stage_read_only: false,
             skill_task: None,
-            untrusted_checkout: self.is_pr_thread(&record.id),
+            untrusted_checkout: self.is_pr_thread(&record),
             reserve_notes: Vec::new(),
             place: Place::Open(Box::new(record)),
         };
@@ -1446,7 +1449,11 @@ impl Runner {
                 standards::Role::ReviewPropose,
             )
         };
-        let guidance = standards::RepoGuidance::discover(self.repo.root());
+        let untrusted_checkout = self.is_pr_thread(&record);
+        let mut guidance = standards::RepoGuidance::discover(self.repo.root());
+        if untrusted_checkout {
+            guidance = guidance.without_worktree_docs();
+        }
         let with_standards = standards::attach_to_prompt(&base_text, role, &guidance);
         let text = skills::apply_to_prompt(
             &with_standards,
@@ -1462,7 +1469,6 @@ impl Runner {
                 files: chain.files.clone(),
             },
         };
-        let untrusted_checkout = self.is_pr_thread(&record.id);
         let new = NewRun {
             agent: reviewer,
             memory: chain.memory,
@@ -1687,7 +1693,7 @@ impl Runner {
         );
         let Created { run, prompt, marks } =
             self.create_run(&agent.name, origin, &place, stage_read_only, content)?;
-        let (thread, worktree) = match self.place(&run, place, snapshot) {
+        let (thread, worktree) = match self.place(&run, place, snapshot, untrusted_checkout) {
             Ok(placed) => placed,
             Err(error) => {
                 run.record(Entry::Failed {
@@ -1756,6 +1762,7 @@ impl Runner {
             // The thread's agent kept from its last run, if any, is stopped when this is
             // dropped.
             let replaced = slot.release();
+            let untrusted_checkout = untrusted_checkout || thread.untrusted;
             let pending = Pending {
                 agent,
                 memory,
@@ -1860,20 +1867,28 @@ impl Runner {
     /// For a new thread as [`thread::plan`] and [`thread::add`], the thread's lock file then
     /// removed; for an open one as [`Runner::open_thread`]; and without `snapshot` (a
     /// proposer, or a thread that only reads), as [`Runner::commit_worktree`].
-    fn place(&self, run: &Run, place: Place, snapshot: bool) -> Result<(Thread, Worktree)> {
+    fn place(
+        &self,
+        run: &Run,
+        place: Place,
+        snapshot: bool,
+        untrusted: bool,
+    ) -> Result<(Thread, Worktree)> {
         let (mut thread, worktree, opened_repo) = match place {
-            Place::New { fork, title, mode } => match self.new_thread(run, &fork, &title, mode) {
-                Ok(thread) => (thread, Worktree::Make { snapshot }, None),
-                Err(error) => {
-                    // No record names the thread, so nothing would ever forget its lock file.
-                    // Removed while the run still holds the lock (its failure is recorded
-                    // after this returns), so no window can take the thread, and lock the file
-                    // being removed, meanwhile.
-                    let id = run.state().header.id.clone();
-                    remove_thread_lock(&self.repo.runs_dir(), &id);
-                    return Err(error);
+            Place::New { fork, title, mode } => {
+                match self.new_thread(run, &fork, &title, (mode, untrusted)) {
+                    Ok(thread) => (thread, Worktree::Make { snapshot }, None),
+                    Err(error) => {
+                        // No record names the thread, so nothing would ever forget its lock file.
+                        // Removed while the run still holds the lock (its failure is recorded
+                        // after this returns), so no window can take the thread, and lock the file
+                        // being removed, meanwhile.
+                        let id = run.state().header.id.clone();
+                        remove_thread_lock(&self.repo.runs_dir(), &id);
+                        return Err(error);
+                    }
                 }
-            },
+            }
             Place::Open(record) => {
                 let record = *record;
                 let id = record.id;

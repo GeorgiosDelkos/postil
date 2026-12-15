@@ -30,8 +30,8 @@ fn parses_plan_and_sub_issues_from_conversational_reply() {
 
 #[test]
 fn manager_persists_creates_updates_and_deduplicates_source_issue() {
-    let tmp = std::env::temp_dir().join(format!("postil-plans-test-{}.json", now_secs()));
-    drop(std::fs::remove_file(&tmp));
+    let dir = crate::testing::TempDir::new("plans-persist");
+    let tmp = dir.path().join("plans.json");
     let mgr = PlanManager::new(Some(tmp.clone()));
     let created = mgr
         .create(CreatePlanInput {
@@ -73,11 +73,27 @@ fn manager_persists_creates_updates_and_deduplicates_source_issue() {
         .unwrap();
     assert_eq!(dup.id, "P1");
 
+    // Update persists across reload.
+    let updated = mgr
+        .update(UpdatePlanPatch {
+            id: "P1".to_owned(),
+            title: Some("Add planning mode v2".to_owned()),
+            goal: None,
+            labels: None,
+            status: None,
+            document: None,
+            sub_issues: None,
+            accepted_proposals: None,
+            agent: None,
+            model: None,
+        })
+        .unwrap();
+    assert_eq!(updated.title, "Add planning mode v2");
+
     // Reload from disk.
-    let reloaded = PlanManager::new(Some(tmp.clone()));
+    let reloaded = PlanManager::new(Some(tmp));
     assert_eq!(reloaded.list().len(), 1);
-    assert_eq!(reloaded.get("P1").unwrap().title, "Add planning mode");
-    drop(std::fs::remove_file(&tmp));
+    assert_eq!(reloaded.get("P1").unwrap().title, "Add planning mode v2");
 }
 
 #[test]
