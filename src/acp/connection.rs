@@ -442,29 +442,41 @@ impl Agent {
     /// [`Error::TurnRunning`] while the previous turn has not ended; [`Error::AgentExited`]
     /// when the process is gone.
     pub(crate) fn prompt(&self, prompt: &[ContentBlock]) -> Result<()> {
-        let id = {
-            let mut state = self.process.state();
-            // The id first: `new_id` refuses a gone agent, whose turn may still be set until
-            // the reader ends it. A refusal for a running turn then skips an id, which is
-            // harmless: ids need only be unique.
-            let Some(id) = state.new_id() else {
-                drop(state);
-                return Err(self.process.exited());
-            };
-            if state.turn.is_some() {
-                return Err(Error::TurnRunning);
-            }
-            state.cancelling = false;
-            state.last_written = Written::Other;
-            state.turn = Some(id);
-            id
+        let mut state = self.process.state();
+        // The id first: `new_id` refuses a gone agent, whose turn may still be set until
+        // the reader ends it. A refusal for a running turn then skips an id, which is
+        // harmless: ids need only be unique.
+        let Some(id) = state.new_id() else {
+            drop(state);
+            return Err(self.process.exited());
         };
+        if state.turn.is_some() {
+            return Err(Error::TurnRunning);
+        }
         let params = PromptParams {
             session_id: &self.session,
             prompt,
         };
-        self.process
-            .send_prompt(request(id, "session/prompt", &params))
+        let line = request(id, "session/prompt", &params);
+        state.cancelling = false;
+        state.last_written = Written::Other;
+        state.turn = Some(id);
+        // Enqueue onto the non-blocking unbounded outbox BEFORE releasing `state` so a
+        // concurrent `cancel()` can never push `session/cancel` ahead of `session/prompt`.
+        if self
+            .process
+            .outbox
+            .send(Outgoing {
+                line,
+                kind: Line::Prompt,
+            })
+            .is_err()
+        {
+            state.turn = None;
+            drop(state);
+            return Err(self.process.exited());
+        }
+        Ok(())
     }
 
     /// Asks the agent to stop the turn, and answers every open request `cancelled` (a
@@ -1048,12 +1060,6 @@ impl Process {
             // The reader dropped every waiter: the agent exited.
             Err(RecvTimeoutError::Disconnected) => Err(self.exited()),
         }
-    }
-
-    /// Queues a turn's prompt: unlike any other message, it leaves an answer that names no
-    /// request attributable to the turn ([`State::last_written`]).
-    fn send_prompt(&self, line: String) -> Result<()> {
-        self.send_line(line, Line::Prompt)
     }
 
     fn send_line(&self, line: String, kind: Line) -> Result<()> {

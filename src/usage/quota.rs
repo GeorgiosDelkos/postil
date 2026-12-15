@@ -646,15 +646,55 @@ fn probe_agent(name: &str, search_path: &OsStr) -> QuotaReport {
 /// oversized-line handling runs cheaply.
 const MAX_PROBE_LINE_BYTES: usize = if cfg!(test) { 16 << 10 } else { 1 << 20 };
 
+/// Private `0o700` per-probe directory outside any project, removed on drop so unsandboxed
+/// quota probes never share a predictable temp directory with other local users.
+struct QuotaProbeDir(std::path::PathBuf);
+
+impl QuotaProbeDir {
+    fn create() -> std::io::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt as _;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let pid = std::process::id();
+        for _ in 0..16 {
+            let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("postil-quota-{pid}-{seq}"));
+            let mut builder = fs::DirBuilder::new();
+            builder.mode(0o700);
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(std::io::Error::new(
+            ErrorKind::AlreadyExists,
+            "could not create a unique quota probe directory",
+        ))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for QuotaProbeDir {
+    fn drop(&mut self) {
+        drop(fs::remove_dir_all(&self.0));
+    }
+}
+
 fn probe_codex(search_path: &OsStr) -> QuotaReport {
     let Some(program) = agents::find_program("codex", search_path) else {
         return QuotaReport::unavailable("Codex CLI not found on PATH");
     };
-    let cwd = std::env::temp_dir().join("postil-quota");
-    drop(std::fs::create_dir_all(&cwd));
+    let cwd = match QuotaProbeDir::create() {
+        Ok(dir) => dir,
+        Err(error) => return QuotaReport::error(format!("cannot make the probe folder: {error}")),
+    };
     let mut child = match Command::new(&program)
         .arg("app-server")
-        .current_dir(&cwd)
+        .current_dir(cwd.path())
         .env("PATH", search_path)
         .process_group(0)
         .stdin(Stdio::piped())
@@ -983,10 +1023,10 @@ fn probe_antigravity(search_path: &OsStr) -> QuotaReport {
     let Some(program) = agents::find_program("agy", search_path) else {
         return QuotaReport::unavailable("Antigravity CLI (`agy`) not found on PATH");
     };
-    let cwd = std::env::temp_dir().join("postil-quota");
-    if let Err(error) = fs::create_dir_all(&cwd) {
-        return QuotaReport::error(format!("cannot make the folder {}: {error}", cwd.display()));
-    }
+    let cwd = match QuotaProbeDir::create() {
+        Ok(dir) => dir,
+        Err(error) => return QuotaReport::error(format!("cannot make the probe folder: {error}")),
+    };
     let output = match run_timed(
         Command::new(&program)
             .args([
@@ -997,7 +1037,7 @@ fn probe_antigravity(search_path: &OsStr) -> QuotaReport {
                 "--print-timeout",
                 "12s",
             ])
-            .current_dir(&cwd)
+            .current_dir(cwd.path())
             .env("PATH", search_path),
         None,
         PROBE_TIMEOUT,
@@ -1202,19 +1242,19 @@ fn probe_grok(search_path: &OsStr) -> QuotaReport {
     let Some(program) = agents::find_program("grok", search_path) else {
         return QuotaReport::unavailable("Grok CLI not found on PATH");
     };
-    let cwd = std::env::temp_dir().join("postil-quota");
-    if let Err(error) = fs::create_dir_all(&cwd) {
-        return QuotaReport::error(format!("cannot make the folder {}: {error}", cwd.display()));
-    }
+    let cwd = match QuotaProbeDir::create() {
+        Ok(dir) => dir,
+        Err(error) => return QuotaReport::error(format!("cannot make the probe folder: {error}")),
+    };
     let has_api_key = std::env::var_os("XAI_API_KEY").is_some_and(|val| !val.is_empty());
 
     // Grok 2.x exposes a direct `grok usage --json` subcommand; prefer it before legacy stdio.
-    if let Some(report) = probe_grok_usage_cli(&program, &cwd, search_path, has_api_key) {
+    if let Some(report) = probe_grok_usage_cli(&program, cwd.path(), search_path, has_api_key) {
         return report;
     }
     // Never mutate the user's installed `grok` binary from a read-only quota probe: return the
     // report as-is so the user can choose to run `grok update` manually.
-    probe_grok_stdio(&program, &cwd, search_path, has_api_key)
+    probe_grok_stdio(&program, cwd.path(), search_path, has_api_key)
 }
 
 /// Probes Grok 2.x's `grok usage --json` subcommand. Returns `None` when the CLI does not

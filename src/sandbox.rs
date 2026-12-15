@@ -6,13 +6,15 @@
 //! that blocks reading sensitive user credentials (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`,
 //! `~/.config/gh`, `~/.config/git`, `~/.config/gcloud`, `~/.azure`, `~/.config/hippius-mem`,
 //! `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`, `~/.cargo/credentials*`,
-//! `~/.docker/config.json`, `~/.codex/auth.json`), denies writing persistent agent hook,
-//! skill, instruction, or MCP configuration files under `$HOME`, redirects npm/XDG caches to
-//! a Postil-owned untrusted cache directory, blocks LaunchServices/AppleEvents/launchd
-//! escapes, and restricts filesystem writes to the worktree (excluding `.git` and git
-//! redirection/hook/config/replace metadata), temporary folders, and agent runtime folders.
+//! `~/.docker/config.json`, plus `~/.codex/auth.json` for non-Codex agents), denies writing
+//! persistent agent hook, skill, instruction, MCP, or auth configuration files under `$HOME`
+//! (including `~/.codex/auth.json` and the `~/.gemini/antigravity` directory literal), redirects
+//! npm/XDG caches to a Postil-owned untrusted cache directory, blocks
+//! LaunchServices/AppleEvents/launchd escapes, and restricts filesystem writes to the worktree
+//! (excluding `.git` and git redirection/hook/config/replace metadata), temporary folders, and
+//! agent runtime folders.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -44,7 +46,6 @@ const DENIED_HOME_READ_FILES: &[&str] = &[
     ".cargo/credentials",
     ".cargo/credentials.toml",
     ".docker/config.json",
-    ".codex/auth.json",
 ];
 
 /// Runtime session folders under `$HOME` that coding agents (Claude, Codex, Grok, Antigravity)
@@ -69,10 +70,14 @@ const DENIED_HOME_CONFIG_FILES: &[&str] = &[
     ".claude/settings.json",
     ".claude/settings.local.json",
     ".claude/CLAUDE.md",
+    ".codex/auth.json",
     ".codex/config.toml",
     ".codex/AGENTS.md",
     ".gemini/settings.json",
     ".gemini/GEMINI.md",
+    // Deny modifying/renaming the parent directory itself so an agent cannot swap it with a
+    // symlink to bypass the `mcp_config.json` literal deny.
+    ".gemini/antigravity",
     ".gemini/antigravity/mcp_config.json",
     ".grok/settings.json",
     ".grok/user-settings.json",
@@ -125,6 +130,27 @@ fn is_sandbox_disabled(val: Option<&OsStr>) -> bool {
     })
 }
 
+/// True when the command launches Codex (directly or via `@zed-industries/codex-acp`), so
+/// Seatbelt can allow reading `~/.codex/auth.json` for Codex's own API auth while denying
+/// writes for all agents and denying reads for every other agent.
+#[cfg(any(target_os = "macos", test))]
+fn is_codex_command(program: &Path, args: &[OsString]) -> bool {
+    let prog_is_codex = program
+        .file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| {
+            let lower = name.to_ascii_lowercase();
+            lower == "codex" || lower == "codex-acp" || lower.starts_with("codex-")
+        });
+    if prog_is_codex {
+        return true;
+    }
+    args.iter().filter_map(|arg| arg.to_str()).any(|arg| {
+        let lower = arg.to_ascii_lowercase();
+        lower == "codex" || lower.contains("codex-acp") || lower.ends_with("/codex")
+    })
+}
+
 /// Builds a `Command` that executes `program` with `args`, wrapping it in macOS Seatbelt
 /// (`sandbox-exec`) when `mode != SandboxMode::None` and sandboxing is not disabled
 /// (`POSTIL_NO_SANDBOX=1` or `#[cfg(test)]`).
@@ -171,15 +197,21 @@ where
         let tmpdir = std::env::var_os("TMPDIR")
             .filter(|t| !t.is_empty())
             .map(PathBuf::from);
+        let collected_args: Vec<OsString> = args
+            .into_iter()
+            .map(|arg| arg.as_ref().to_os_string())
+            .collect();
+        let allow_codex_auth_read = is_codex_command(program, &collected_args);
         let profile = build_profile(
             cwd,
             Some(&home),
             tmpdir.as_deref(),
             mode == SandboxMode::ReadOnly,
+            allow_codex_auth_read,
         )?;
         let mut command = Command::new(SANDBOX_EXEC);
         command.arg("-p").arg(profile).arg("--").arg(program);
-        command.args(args);
+        command.args(&collected_args);
         // Keep untrusted npm/XDG caches isolated from `~/.npm` and `~/.cache` while still
         // reusing cached `npx` agent packages across untrusted runs.
         let cache_root = home.join(".postil/sandbox-cache");
@@ -223,6 +255,7 @@ fn build_profile(
     home: Option<&Path>,
     tmpdir: Option<&Path>,
     read_only_worktree: bool,
+    allow_codex_auth_read: bool,
 ) -> std::io::Result<String> {
     let mut lines = vec![
         "(version 1)".to_owned(),
@@ -275,7 +308,7 @@ fn build_profile(
     }
 
     if let Some(home_real) = &home_real {
-        push_home_denies(&mut lines, home_real)?;
+        push_home_denies(&mut lines, home_real, allow_codex_auth_read)?;
     }
 
     // Block launching unsandboxed processes via LaunchServices, AppleEvents, or launchd.
@@ -348,6 +381,21 @@ fn push_worktree_denies(
         push_deny_rule(lines, "file-write*", "literal", &worktree.join(".git"))?;
     }
     let Some((gitdir, commondir)) = linked_git else {
+        let dot_git = worktree.join(".git");
+        if dot_git.is_dir() {
+            let git_real = canonical_or_raw(&dot_git);
+            let git_base = Path::new(&git_real);
+            push_deny_rule(lines, "file-write*", "subpath", &git_base.join("hooks"))?;
+            push_deny_rule(
+                lines,
+                "file-write*",
+                "subpath",
+                &git_base.join("refs/replace"),
+            )?;
+            for file in ["config", "config.worktree"] {
+                push_deny_rule(lines, "file-write*", "literal", &git_base.join(file))?;
+            }
+        }
         return Ok(());
     };
     // Canonicalize parents BEFORE joining potentially non-existent children (`hooks`, `config`,
@@ -375,7 +423,11 @@ fn push_worktree_denies(
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn push_home_denies(lines: &mut Vec<String>, home_real: &str) -> std::io::Result<()> {
+fn push_home_denies(
+    lines: &mut Vec<String>,
+    home_real: &str,
+    allow_codex_auth_read: bool,
+) -> std::io::Result<()> {
     for rel in DENIED_HOME_CONFIG_DIRS {
         push_deny_rule(
             lines,
@@ -408,6 +460,14 @@ fn push_home_denies(lines: &mut Vec<String>, home_real: &str) -> std::io::Result
             "file-read*",
             "literal",
             &Path::new(home_real).join(rel),
+        )?;
+    }
+    if !allow_codex_auth_read {
+        push_deny_rule(
+            lines,
+            "file-read*",
+            "literal",
+            &Path::new(home_real).join(".codex/auth.json"),
         )?;
     }
     Ok(())
@@ -511,6 +571,7 @@ mod tests {
             Some(Path::new("/Users/dev")),
             Some(Path::new("/var/folders/ab/tmp")),
             false,
+            false,
         )
         .unwrap();
         assert!(profile.starts_with("(version 1)\n(allow default)\n"));
@@ -537,6 +598,10 @@ mod tests {
         );
         assert!(profile.contains("(deny file-read* (literal \"/Users/dev/.docker/config.json\"))"));
         assert!(profile.contains("(deny file-read* (literal \"/Users/dev/.codex/auth.json\"))"));
+        assert!(profile.contains("(deny file-write* (literal \"/Users/dev/.codex/auth.json\"))"));
+        assert!(
+            profile.contains("(deny file-write* (literal \"/Users/dev/.gemini/antigravity\"))")
+        );
         assert!(!profile.contains("(allow file-write* (subpath \"/Users/dev/.npm\"))"));
         assert!(!profile.contains("(allow file-write* (subpath \"/Users/dev/.cache\"))"));
         assert!(
@@ -561,6 +626,67 @@ mod tests {
         assert!(deny_claude_settings > allow_claude);
         assert!(deny_claude_md > allow_claude);
         assert!(deny_mcp > allow_claude);
+
+        // Codex itself is allowed to read `~/.codex/auth.json` but still denied writing it.
+        let codex_profile = build_profile(
+            Path::new("/Users/dev/.postil/worktrees/pr-42"),
+            Some(Path::new("/Users/dev")),
+            Some(Path::new("/var/folders/ab/tmp")),
+            false,
+            true,
+        )
+        .unwrap();
+        assert!(
+            !codex_profile.contains("(deny file-read* (literal \"/Users/dev/.codex/auth.json\"))")
+        );
+        assert!(
+            codex_profile.contains("(deny file-write* (literal \"/Users/dev/.codex/auth.json\"))")
+        );
+    }
+
+    #[test]
+    fn seatbelt_profile_denies_hooks_and_config_in_non_linked_git_directory() {
+        let dir = crate::testing::TempDir::new("sandbox-regular-git");
+        let repo = dir.path().join("repo");
+        let dot_git = repo.join(".git");
+        std::fs::create_dir_all(&dot_git).unwrap();
+
+        let profile = build_profile(&repo, None, Some(dir.path()), false, false).unwrap();
+        let git_real = canonical_or_raw(&dot_git);
+        let allow_tmp = profile
+            .find(&format!(
+                "(allow file-write* (subpath \"{}\"))",
+                canonical_or_raw(dir.path())
+            ))
+            .unwrap();
+        for expected in [
+            format!("(deny file-write* (subpath \"{git_real}/hooks\"))"),
+            format!("(deny file-write* (subpath \"{git_real}/refs/replace\"))"),
+            format!("(deny file-write* (literal \"{git_real}/config\"))"),
+            format!("(deny file-write* (literal \"{git_real}/config.worktree\"))"),
+        ] {
+            let pos = profile
+                .find(&expected)
+                .unwrap_or_else(|| panic!("missing deny rule {expected} in:\n{profile}"));
+            assert!(pos > allow_tmp);
+        }
+    }
+
+    #[test]
+    fn is_codex_command_detects_direct_and_npx_codex_invocations() {
+        assert!(is_codex_command(Path::new("/opt/homebrew/bin/codex"), &[]));
+        assert!(is_codex_command(
+            Path::new("/usr/local/bin/npx"),
+            &[
+                OsString::from("-y"),
+                OsString::from("@zed-industries/codex-acp")
+            ]
+        ));
+        assert!(!is_codex_command(
+            Path::new("/opt/homebrew/bin/claude"),
+            &[]
+        ));
+        assert!(!is_codex_command(Path::new("/opt/homebrew/bin/agy"), &[]));
     }
 
     #[test]
@@ -579,7 +705,7 @@ mod tests {
         std::fs::write(wt_gitdir.join("commondir"), "../..\n").unwrap();
 
         // Pass `dir.path()` as TMPDIR to verify all denies land AFTER TMPDIR's allow rule.
-        let profile = build_profile(&worktree, None, Some(dir.path()), false).unwrap();
+        let profile = build_profile(&worktree, None, Some(dir.path()), false, false).unwrap();
         let wt_real = canonical_or_raw(&worktree);
         let gitdir_real = canonical_or_raw(&wt_gitdir);
         let common_real = canonical_or_raw(&common);
@@ -615,8 +741,14 @@ mod tests {
         let repo = dir.path().join("live-repo");
         std::fs::create_dir_all(&repo).unwrap();
 
-        let profile =
-            build_profile(&repo, Some(Path::new("/Users/dev")), Some(dir.path()), true).unwrap();
+        let profile = build_profile(
+            &repo,
+            Some(Path::new("/Users/dev")),
+            Some(dir.path()),
+            true,
+            false,
+        )
+        .unwrap();
         let repo_real = canonical_or_raw(&repo);
         assert!(
             !profile.contains(&format!("(allow file-write* (subpath \"{repo_real}\"))")),

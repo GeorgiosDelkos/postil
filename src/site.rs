@@ -540,6 +540,11 @@ impl Site {
         if !settings.lanes().auto_triage {
             return false;
         }
+        // If startup PATH discovery is still in flight, keep the short Hub scheduler cadence so
+        // open issues don't sleep for the full 5-minute sync interval before their first check.
+        if self.agents.path().is_none() {
+            return !self.hub.open_issues_for_eval().is_empty();
+        }
         let Some(agent) = self.issue_eval_agent(&settings) else {
             return false;
         };

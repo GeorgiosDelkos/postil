@@ -708,7 +708,12 @@ fn should_skip_cwd(cwd: &str, postil_dir: &Path) -> bool {
     }
     path.file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| matches!(name, "postil-models" | "postil-quota"))
+        .is_some_and(|name| {
+            name == "postil-models"
+                || name.starts_with("postil-models-")
+                || name == "postil-quota"
+                || name.starts_with("postil-quota-")
+        })
 }
 
 mod parsers;

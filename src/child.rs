@@ -240,22 +240,6 @@ impl Running<'_> {
             return exited;
         }
         if end_group {
-            // Let a child that closed stdout/stderr finish normal exit within a short grace so
-            // its real exit status is preserved, then still kill its process group so any
-            // lingering helper grandchildren exit with it.
-            const EXIT_GRACE: Duration = Duration::from_millis(250);
-            let grace_end = deadline.min(Instant::now() + EXIT_GRACE);
-            let leader = self.child.id();
-            loop {
-                if let Some(status) = self.reaped() {
-                    kill_group(leader);
-                    return Some(status);
-                }
-                let Some(left) = grace_end.checked_duration_since(Instant::now()) else {
-                    break;
-                };
-                std::thread::sleep(left.min(Duration::from_millis(5)));
-            }
             return Some(self.end());
         }
         loop {

@@ -584,13 +584,10 @@ impl Runner {
             thread::check(&self.repo, home, stored)?;
         }
 
-        let mut target_runs: HashSet<String> = HashSet::from([id.to_owned()]);
-        let mut report = WorkCleanupReport::default();
-        if let Some((pipe_runs, diff_bytes)) = self.remove_finished_pipeline(id)? {
-            report.removed_pipelines = 1;
-            report.freed_bytes = report.freed_bytes.saturating_add(diff_bytes);
-            target_runs.extend(pipe_runs);
-        }
+        // Validate pipeline deletability and check/evict the thread slot BEFORE removing the
+        // pipeline from `pipelines.json` so a racing busy slot never returns `TurnRunning` after
+        // already deleting pipeline metadata.
+        self.check_pipeline_deletable(id)?;
         let released = {
             let mut slots = self.slots();
             if slots.by_thread.get(id).is_some_and(Slot::busy) {
@@ -602,6 +599,14 @@ impl Runner {
                 .map_or(Held::None, |mut slot| slot.release())
         };
         drop(released);
+
+        let mut target_runs: HashSet<String> = HashSet::from([id.to_owned()]);
+        let mut report = WorkCleanupReport::default();
+        if let Some((pipe_runs, diff_bytes)) = self.remove_finished_pipeline(id)? {
+            report.removed_pipelines = 1;
+            report.freed_bytes = report.freed_bytes.saturating_add(diff_bytes);
+            target_runs.extend(pipe_runs);
+        }
         if let Some(stored) = existing_thread {
             if let Some(home) = self.home.as_deref() {
                 if let Some(trashed) = thread::free_checked(&self.repo, home, &stored)? {

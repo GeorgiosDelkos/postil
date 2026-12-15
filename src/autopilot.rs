@@ -1552,11 +1552,14 @@ fn merge_pending_entry(state: &mut HistoryState, incoming: PendingAutopilot) {
     {
         return;
     }
-    if state
+    if let Some(existing) = state
         .pending
-        .iter()
-        .any(|existing| pending_key(existing) == key)
+        .iter_mut()
+        .find(|existing| pending_key(existing) == key)
     {
+        if incoming.queued_at > existing.queued_at {
+            *existing = incoming;
+        }
         return;
     }
     if state.pending.len() < MAX_PENDING_ENTRIES {

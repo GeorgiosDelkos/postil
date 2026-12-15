@@ -1150,12 +1150,10 @@ impl Memory {
                 // persistent MCP server would query the wrong profile vault.
                 return Err(NOT_THE_OPEN_PROJECT.to_owned());
             }
-            let repo_override = None;
             inner.calls.reviews += 1;
             id = inner.calls.reviews;
             let task = ReviewRecall {
                 id,
-                repo_override,
                 queries: queries.into_iter().map(cut).collect(),
                 reply,
                 cancelled: Arc::clone(&cancelled),
@@ -1548,15 +1546,7 @@ impl Memory {
         // next review; only skip the uncached per-note `get` RPCs once cancelled.
         let mut recalls = Vec::with_capacity(review.queries.len());
         for query in &review.queries {
-            if review.repo_override.is_some() && review.cancelled.load(Ordering::Relaxed) {
-                return Ok(Vec::new());
-            }
-            recalls.push(self.review_recall(
-                server,
-                next,
-                review.repo_override.as_deref(),
-                query,
-            )?);
+            recalls.push(self.review_recall(server, next, query)?);
         }
         let mut notes = Vec::new();
         for id in strong_by_rank(&recalls) {
@@ -1594,43 +1584,38 @@ impl Memory {
     }
 
     /// The recall for `query`: the one kept, else a call, whose answer is kept as a page's
-    /// recall is (only when recalling for the open project, never for a background repo override).
+    /// recall is.
     fn review_recall(
         &self,
         server: &mut Option<Running>,
         next: &Next,
-        repo_override: Option<&str>,
         query: &str,
     ) -> std::result::Result<Recall, String> {
-        if repo_override.is_none() {
-            let kept = {
-                let inner = self.lock();
-                let current = inner.calls.epoch == next.epoch;
-                match inner.calls.recalls.get(query) {
-                    Some(Ok(recall)) if current => Some(recall.clone()),
-                    // A failure stays for the page to read once.
-                    Some(_) | None => None,
-                }
-            };
-            if let Some(recall) = kept {
-                return Ok(recall);
+        let kept = {
+            let inner = self.lock();
+            let current = inner.calls.epoch == next.epoch;
+            match inner.calls.recalls.get(query) {
+                Some(Ok(recall)) if current => Some(recall.clone()),
+                // A failure stays for the page to read once.
+                Some(_) | None => None,
             }
+        };
+        if let Some(recall) = kept {
+            return Ok(recall);
         }
         let arguments = RecallArguments {
             text: query,
-            repo: repo_override.or(next.project.repo.as_deref()),
+            repo: next.project.repo.as_deref(),
         };
         let done = self.perform(server, next, Resend::OnExit, |server, deadline| {
             server.call_tool("recall", &arguments, deadline)
         });
         let recall: Recall = self.found(done)?;
-        if repo_override.is_none() {
-            let mut inner = self.lock();
-            if inner.calls.epoch == next.epoch {
-                inner
-                    .calls
-                    .insert_recall(query.to_owned(), Ok(recall.clone()));
-            }
+        let mut inner = self.lock();
+        if inner.calls.epoch == next.epoch {
+            inner
+                .calls
+                .insert_recall(query.to_owned(), Ok(recall.clone()));
         }
         Ok(recall)
     }
@@ -2249,9 +2234,6 @@ enum Task {
 struct ReviewRecall {
     /// [`Calls::reviews`] when it was asked.
     id: u64,
-    /// Explicit repository name when recalling for a background / Autopilot review outside the
-    /// open project.
-    repo_override: Option<String>,
     queries: Vec<String>,
     reply: mpsc::SyncSender<std::result::Result<Vec<MemoryNote>, String>>,
     cancelled: Arc<AtomicBool>,

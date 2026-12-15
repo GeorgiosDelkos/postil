@@ -193,7 +193,6 @@ fn every_review_s_recall_is_queued_and_never_dropped() {
         let (reply, _answer) = mpsc::sync_channel(1);
         Task::Review(ReviewRecall {
             id,
-            repo_override: None,
             queries: vec!["secret prompt".to_owned(), "a.txt".to_owned()],
             reply,
             cancelled: Arc::new(AtomicBool::new(false)),

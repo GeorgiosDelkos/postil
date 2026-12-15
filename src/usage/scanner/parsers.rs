@@ -343,46 +343,33 @@ pub(super) fn read_claude_line(
     true
 }
 
-/// A Claude transcript line too long to hold (a tool call writing a large file, say): what
-/// [`read_claude_line`] reads of it, as a short line, its content's blocks read for their
-/// kind only and the rest passed over as it streams. `None` when it is not such an object.
-fn claude_long_line(line: &mut dyn Read) -> Option<Vec<u8>> {
-    #[derive(serde::Deserialize)]
-    struct Line {
-        #[serde(rename = "type", default, deserialize_with = "string_or_none")]
-        kind: Option<String>,
-        #[serde(default, deserialize_with = "string_or_none")]
-        timestamp: Option<String>,
-        #[serde(default, deserialize_with = "string_or_none")]
-        cwd: Option<String>,
-        #[serde(rename = "requestId", default, deserialize_with = "string_or_none")]
-        request_id: Option<String>,
-        #[serde(default, deserialize_with = "message_or_none")]
-        message: Option<Message>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Message {
-        #[serde(default, deserialize_with = "string_or_none")]
-        id: Option<String>,
-        #[serde(default, deserialize_with = "string_or_none")]
-        model: Option<String>,
-        #[serde(default)]
-        usage: Option<Value>,
-        #[serde(default, deserialize_with = "tool_uses")]
-        content: u64,
-    }
-    fn message_or_none<'de, D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Option<Message>, D::Error> {
+#[derive(serde::Deserialize)]
+struct OptString(#[serde(deserialize_with = "string_or_none")] Option<String>);
+
+#[derive(serde::Deserialize)]
+struct LongClaudeMessage {
+    #[serde(default, deserialize_with = "string_or_none")]
+    id: Option<String>,
+    #[serde(default, deserialize_with = "string_or_none")]
+    model: Option<String>,
+    #[serde(default)]
+    usage: Option<Value>,
+    #[serde(default, deserialize_with = "tool_uses")]
+    content: u64,
+}
+
+struct OptLongClaudeMessage(Option<LongClaudeMessage>);
+impl<'de> serde::Deserialize<'de> for OptLongClaudeMessage {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::{IgnoredAny, MapAccess, Visitor};
         struct V;
         impl<'de> Visitor<'de> for V {
-            type Value = Option<Message>;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            type Value = Option<LongClaudeMessage>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("optional message object")
             }
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-                <Message as serde::Deserialize>::deserialize(
+                <LongClaudeMessage as serde::Deserialize>::deserialize(
                     serde::de::value::MapAccessDeserializer::new(map),
                 )
                 .map(Some)
@@ -416,7 +403,60 @@ fn claude_long_line(line: &mut dyn Read) -> Option<Vec<u8>> {
                 Ok(None)
             }
         }
-        deserializer.deserialize_any(V)
+        deserializer.deserialize_any(V).map(Self)
+    }
+}
+
+/// A Claude transcript line too long to hold (a tool call writing a large file, say): what
+/// [`read_claude_line`] reads of it, as a short line, its content's blocks read for their
+/// kind only and the rest passed over as it streams. `None` when it is not such an object.
+fn claude_long_line(line: &mut dyn Read) -> Option<Vec<u8>> {
+    use serde::de::{IgnoredAny, MapAccess, Visitor};
+
+    #[derive(Default)]
+    struct Line {
+        kind: Option<String>,
+        timestamp: Option<String>,
+        cwd: Option<String>,
+        request_id: Option<String>,
+        message: Option<LongClaudeMessage>,
+    }
+    impl<'de> serde::Deserialize<'de> for Line {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct LineVisitor;
+            impl<'de> Visitor<'de> for LineVisitor {
+                type Value = Line;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("a Claude transcript line object")
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Line, A::Error> {
+                    let mut out = Line::default();
+                    while let Some(key) = map.next_key::<String>()? {
+                        match key.as_str() {
+                            "type" => out.kind = map.next_value::<OptString>()?.0,
+                            "timestamp" => out.timestamp = map.next_value::<OptString>()?.0,
+                            "cwd" => out.cwd = map.next_value::<OptString>()?.0,
+                            "requestId" => out.request_id = map.next_value::<OptString>()?.0,
+                            "message" => {
+                                // Non-assistant lines (user prompts, tool results) carry no
+                                // usage and can hold multi-MB string payloads; skip via
+                                // `IgnoredAny` in O(1) memory.
+                                if out.kind.as_deref().is_some_and(|k| k != "assistant") {
+                                    let _ = map.next_value::<IgnoredAny>()?;
+                                } else {
+                                    out.message = map.next_value::<OptLongClaudeMessage>()?.0;
+                                }
+                            }
+                            _ => {
+                                let _ = map.next_value::<IgnoredAny>()?;
+                            }
+                        }
+                    }
+                    Ok(out)
+                }
+            }
+            deserializer.deserialize_map(LineVisitor)
+        }
     }
     let mut stream = serde_json::Deserializer::from_reader(line);
     let read = <Line as serde::Deserialize>::deserialize(&mut stream).ok()?;
@@ -1408,8 +1448,26 @@ fn read_antigravity_line(
 }
 
 /// Streams an oversize Antigravity line (> 2 MiB) so giant `PLANNER_RESPONSE` entries still
-/// contribute their tokens and tool-call counts without dropping the turn.
+/// contribute their tokens and tool-call counts without buffering unbounded `"content"` strings.
 fn antigravity_long_line(line: &mut dyn Read) -> Option<Vec<u8>> {
+    const WORKSPACE_PREFIX_LIMIT: usize = 256 * 1024;
+    struct PrefixCapture<'a> {
+        inner: &'a mut dyn Read,
+        prefix: Vec<u8>,
+    }
+    impl Read for PrefixCapture<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            if self.prefix.len() < WORKSPACE_PREFIX_LIMIT {
+                let take = (WORKSPACE_PREFIX_LIMIT - self.prefix.len()).min(n);
+                self.prefix.extend_from_slice(&buf[..take]);
+            }
+            Ok(n)
+        }
+    }
+    // Omit `content` so serde skips arbitrary multi-MB string payloads in O(1) memory via
+    // `IgnoredAny`; workspace markers for `USER_INPUT`/`SYSTEM` are extracted from the bounded
+    // prefix captured above.
     #[derive(serde::Deserialize)]
     struct Line {
         #[serde(rename = "type", default, deserialize_with = "string_or_none")]
@@ -1426,61 +1484,15 @@ fn antigravity_long_line(line: &mut dyn Read) -> Option<Vec<u8>> {
         output_tokens: Option<u64>,
         #[serde(default, deserialize_with = "seq_len_or_zero")]
         tool_calls: u64,
-        #[serde(default, deserialize_with = "workspace_from_content")]
-        content: Option<String>,
     }
-    fn workspace_from_content<'de, D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Option<String>, D::Error> {
-        use serde::de::{IgnoredAny, Visitor};
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = Option<String>;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("optional content string")
-            }
-            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
-                Ok(extract_antigravity_workspace(v))
-            }
-            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_unit<E>(self) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_none<E>(self) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(None)
-            }
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> Result<Self::Value, A::Error> {
-                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-                Ok(None)
-            }
-        }
-        deserializer.deserialize_any(V)
-    }
-    let mut stream = serde_json::Deserializer::from_reader(line);
+    let mut capture = PrefixCapture {
+        inner: line,
+        prefix: Vec::new(),
+    };
+    let mut stream = serde_json::Deserializer::from_reader(&mut capture);
     let read = <Line as serde::Deserialize>::deserialize(&mut stream).ok()?;
     if matches!(read.entry_type.as_deref(), Some("USER_INPUT" | "SYSTEM")) {
-        let workspace = read.content?;
+        let workspace = extract_antigravity_workspace_from_json_prefix(&capture.prefix)?;
         return serde_json::to_vec(&serde_json::json!({
             "type": read.entry_type,
             "created_at": read.created_at,
@@ -1502,6 +1514,14 @@ fn antigravity_long_line(line: &mut dyn Read) -> Option<Vec<u8>> {
         "tool_calls": vec![serde_json::json!(null); calls],
     }))
     .ok()
+}
+
+fn extract_antigravity_workspace_from_json_prefix(raw: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(raw);
+    let normalized = text.replace("\\n", "\n").replace("\\/", "/");
+    let workspace = extract_antigravity_workspace(&normalized)?;
+    let cleaned = workspace.split('"').next().unwrap_or(&workspace).trim();
+    cleaned.starts_with('/').then(|| cleaned.to_owned())
 }
 
 fn extract_antigravity_workspace(content: &str) -> Option<String> {

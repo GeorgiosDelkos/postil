@@ -1955,6 +1955,26 @@ impl Runner {
         }
     }
 
+    /// Checks without mutating state whether pipeline `id` (if any) is safe to delete.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::PipelineConflict`] if the pipeline is active or held by another live window.
+    pub(super) fn check_pipeline_deletable(&self, id: &str) -> Result<()> {
+        let mut map = lock(&self.pipelines);
+        let file = self.repo.pipelines_file();
+        Self::refresh_pipelines_from_disk(&file, &mut map);
+        let Some(pipeline) = map.get(id) else {
+            return Ok(());
+        };
+        if pipeline.status.is_active() {
+            return Err(Error::PipelineConflict(format!(
+                "pipeline {id} is still active: stop it before deleting"
+            )));
+        }
+        self.refuse_if_held_elsewhere(pipeline)
+    }
+
     /// Removes a single finished pipeline `id` from memory, `pipelines.json`, and its `.diff`
     /// file, returning its owned run ids and bytes freed from the `.diff` file.
     ///
@@ -2093,12 +2113,15 @@ impl Runner {
     }
 
     /// The wait [`Runner::discard_pipeline`] runs on its helper thread: polls until thread
-    /// `id` is idle, forcing run `run` to end once [`super::FORCE_AFTER`] has passed, and then
+    /// `id` is idle, cancelling any live run (including one that finished launching after
+    /// `discard_pipeline` returned) and forcing it once [`super::FORCE_AFTER`] has passed, then
     /// discards the thread. Gives up after a minute, leaving the thread for the engineer.
-    fn discard_when_idle(&self, id: &str, run: Option<&str>) {
+    fn discard_when_idle(&self, id: &str, initial_run: Option<&str>) {
         const POLL: std::time::Duration = std::time::Duration::from_millis(100);
         const GIVE_UP: std::time::Duration = std::time::Duration::from_secs(60);
         let started = std::time::Instant::now();
+        let mut cancelled: Option<(String, std::time::Instant)> =
+            initial_run.map(|run_id| (run_id.to_owned(), started));
         let mut forced = false;
         while started.elapsed() < GIVE_UP {
             // Abort discard if the engineer retried the pipeline meanwhile.
@@ -2108,21 +2131,36 @@ impl Runner {
             {
                 return;
             }
-            let busy = self
-                .slots()
-                .by_thread
-                .get(id)
-                .is_some_and(super::Slot::busy);
+            let (busy, live) = {
+                let slots = self.slots();
+                let slot = slots.by_thread.get(id);
+                let busy = slot.is_some_and(super::Slot::busy);
+                let live = slot.and_then(|slot| {
+                    slot.run
+                        .as_ref()
+                        .filter(|run| run.state().live())
+                        .map(|run| run.state().header.id.clone())
+                });
+                (busy, live)
+            };
             if !busy {
                 drop(self.end_thread(id, super::Ending::Discard));
                 return;
             }
-            if !forced && started.elapsed() > super::FORCE_AFTER {
-                // A second Stop past the wait ends an agent that did not stop when asked.
-                if let Some(run_id) = run {
-                    drop(self.cancel(run_id));
+            if let Some(live_id) = live {
+                let is_new = cancelled.as_ref().is_none_or(|(prev, _)| prev != &live_id);
+                if is_new {
+                    drop(self.cancel(&live_id));
+                    cancelled = Some((live_id, std::time::Instant::now()));
+                    forced = false;
+                } else if !forced
+                    && let Some((_, at)) = &cancelled
+                    && at.elapsed() > super::FORCE_AFTER
+                {
+                    // A second Stop past the wait ends an agent that did not stop when asked.
+                    drop(self.cancel(&live_id));
+                    forced = true;
                 }
-                forced = true;
             }
             std::thread::sleep(POLL);
         }

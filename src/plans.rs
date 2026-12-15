@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -415,10 +416,17 @@ impl PlanManager {
             None
         } else if let Some(path) = self.file.as_deref() {
             let lock_path = path.with_extension("lock");
-            Some(files::lock(&lock_path).map_err(|_| Error::RecordLocked {
-                record: crate::error::Record::Plans,
-                path: path.to_path_buf(),
-                seconds: files::LOCK_WAIT.as_secs(),
+            Some(files::lock(&lock_path).map_err(|err| match err {
+                TryLockError::WouldBlock => Error::RecordLocked {
+                    record: crate::error::Record::Plans,
+                    path: path.to_path_buf(),
+                    seconds: files::LOCK_WAIT.as_secs(),
+                },
+                TryLockError::Error(source) => Error::WriteRecord {
+                    record: crate::error::Record::Plans,
+                    path: path.to_path_buf(),
+                    source,
+                },
             })?)
         } else {
             None
@@ -501,6 +509,7 @@ impl PlanManager {
                 patch.id
             )));
         }
+        let file_guard = self.lock_file_best_effort();
         let mut state = lock(&self.state);
         let plan = state
             .plans
@@ -544,7 +553,7 @@ impl PlanManager {
         }
         plan.updated_at = now_secs();
         let updated = plan.clone();
-        self.save_locked(&mut state);
+        self.save_with_file_lock(&mut state, file_guard.as_ref());
         Ok(updated)
     }
 
@@ -561,6 +570,7 @@ impl PlanManager {
                 "planning session {id} is currently publishing to GitHub"
             )));
         }
+        let file_guard = self.lock_file_best_effort();
         let mut state = lock(&self.state);
         let Some(pos) = state.plans.iter().position(|p| p.id == id) else {
             return Err(Error::BadRequest(format!("no planning session {id}")));
@@ -572,8 +582,9 @@ impl PlanManager {
         }
         state.plans.remove(pos);
         lock(&self.deleted_ids).insert(id.to_owned());
-        self.save_locked(&mut state);
+        self.save_with_file_lock(&mut state, file_guard.as_ref());
         drop(state);
+        drop(file_guard);
         drop(publishing);
         Ok(())
     }
@@ -593,6 +604,7 @@ impl PlanManager {
                 req.id
             )));
         }
+        let file_guard = self.lock_file_best_effort();
         let mut state = lock(&self.state);
         let plan = state
             .plans
@@ -632,7 +644,7 @@ impl PlanManager {
         plan.last_error = None;
         plan.updated_at = now;
         let snapshot = plan.clone();
-        self.save_locked(&mut state);
+        self.save_with_file_lock(&mut state, file_guard.as_ref());
         Ok(snapshot)
     }
 
@@ -645,6 +657,7 @@ impl PlanManager {
         launch_token: &str,
         run_id: &str,
     ) -> (Option<PlanSession>, bool) {
+        let file_guard = self.lock_file_best_effort();
         let mut state = lock(&self.state);
         let Some(plan) = state.plans.iter_mut().find(|p| p.id == id) else {
             return (None, false);
@@ -652,7 +665,7 @@ impl PlanManager {
         if plan.active_run_id.as_deref() == Some(launch_token) {
             plan.active_run_id = Some(run_id.to_owned());
             let out = plan.clone();
-            self.save_locked(&mut state);
+            self.save_with_file_lock(&mut state, file_guard.as_ref());
             return (Some(out), true);
         }
         (Some(plan.clone()), false)
@@ -663,6 +676,7 @@ impl PlanManager {
     /// Ignores stale completions whose run was already stopped or superseded by a newer run
     /// (preventing a winding-down cancelled run from clobbering a new active run).
     pub(crate) fn finish_run(&self, done: FinishPlanRun<'_>) -> Option<PlanSession> {
+        let file_guard = self.lock_file_best_effort();
         let mut state = lock(&self.state);
         let plan = state.plans.iter_mut().find(|p| p.id == done.id)?;
         let matches_active = matches!(
@@ -737,7 +751,7 @@ impl PlanManager {
         plan.status = settled_status(plan);
         plan.updated_at = now;
         let out = plan.clone();
-        self.save_locked(&mut state);
+        self.save_with_file_lock(&mut state, file_guard.as_ref());
         Some(out)
     }
 
@@ -748,6 +762,7 @@ impl PlanManager {
     ///
     /// [`Error::BadRequest`] when `id` does not exist.
     pub(crate) fn take_active_run(&self, id: &str) -> Result<(PlanSession, Option<String>)> {
+        let file_guard = self.lock_file_best_effort();
         let mut state = lock(&self.state);
         let plan = state
             .plans
@@ -760,7 +775,7 @@ impl PlanManager {
         plan.status = settled_status(plan);
         plan.updated_at = now_secs();
         let out = plan.clone();
-        self.save_locked(&mut state);
+        self.save_with_file_lock(&mut state, file_guard.as_ref());
         Ok((out, prev))
     }
 
@@ -772,6 +787,7 @@ impl PlanManager {
         expected: &str,
         error: Option<String>,
     ) -> Option<PlanSession> {
+        let file_guard = self.lock_file_best_effort();
         let mut state = lock(&self.state);
         let plan = state.plans.iter_mut().find(|p| p.id == id)?;
         if plan.active_run_id.as_deref() != Some(expected) {
@@ -783,13 +799,21 @@ impl PlanManager {
         plan.status = settled_status(plan);
         plan.updated_at = now_secs();
         let out = plan.clone();
-        self.save_locked(&mut state);
+        self.save_with_file_lock(&mut state, file_guard.as_ref());
         Some(out)
     }
 
     /// Clears every active run marker when Postil shuts down so no session stays stuck in
     /// `running` state across restarts.
     pub(crate) fn clear_all_active_runs(&self) {
+        if !lock(&self.state)
+            .plans
+            .iter()
+            .any(|p| p.active_run_id.is_some() || p.status == PlanStatus::Running)
+        {
+            return;
+        }
+        let file_guard = self.lock_file_best_effort();
         let mut state = lock(&self.state);
         let mut changed = false;
         let now = now_secs();
@@ -803,7 +827,7 @@ impl PlanManager {
             }
         }
         if changed {
-            self.save_locked(&mut state);
+            self.save_with_file_lock(&mut state, file_guard.as_ref());
         }
     }
 
@@ -818,6 +842,7 @@ impl PlanManager {
         published: Vec<LinkedIssue>,
         sub_issue_links: &[(String, u64, String)],
     ) -> Result<PlanSession> {
+        let file_guard = self.lock_file_best_effort();
         let mut state = lock(&self.state);
         let plan = state
             .plans
@@ -845,7 +870,7 @@ impl PlanManager {
         plan.last_error = None;
         plan.updated_at = now_secs();
         let out = plan.clone();
-        self.save_locked(&mut state);
+        self.save_with_file_lock(&mut state, file_guard.as_ref());
         Ok(out)
     }
 
@@ -902,14 +927,22 @@ impl PlanManager {
         true
     }
 
-    fn save_locked(&self, state: &mut PlansFile) {
+    /// Acquires `plans.lock` BEFORE locking `self.state` so all callers observe the strict lock
+    /// order `self.publishing -> plans.lock -> self.state -> self.deleted_ids` and fast readers
+    /// never stall behind file-lock retries.
+    fn lock_file_best_effort(&self) -> Option<File> {
         if self.newer {
+            return None;
+        }
+        let path = self.file.as_deref()?;
+        files::lock(&path.with_extension("lock")).ok()
+    }
+
+    fn save_with_file_lock(&self, state: &mut PlansFile, file_guard: Option<&File>) {
+        if self.newer || file_guard.is_none() {
             return;
         }
         let Some(path) = self.file.as_deref() else {
-            return;
-        };
-        let Ok(_guard) = files::lock(&path.with_extension("lock")) else {
             return;
         };
         if !self.merge_disk_into(state, path) {

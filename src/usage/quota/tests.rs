@@ -1016,7 +1016,7 @@ fn probe_grok_talks_json_rpc_over_stdio_and_skips_noise_and_requests() {
         concat!(
             "#!/bin/sh\n",
             "if [ \"$1\" != \"agent\" ] || [ \"$2\" != \"stdio\" ]; then exit 2; fi\n",
-            "case \"$PWD\" in *postil-quota) ;; *) exit 3 ;; esac\n",
+            "case \"$PWD\" in *postil-quota*) ;; *) exit 3 ;; esac\n",
             // As the real Grok does: a billing request that arrives before the
             // `initialize` reply was written fails for want of a sign-in.
             "while IFS= read -r line; do\n",
