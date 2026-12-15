@@ -77,11 +77,12 @@ const STAGE_TO_STATUS_ICON = {
 
 const FILTERS = [
   { id: "all", label: "All" },
-  { id: "live", label: "Live" },
   { id: "attention", label: "Needs you" },
+  { id: "live", label: "Live" },
   { id: "pipelines", label: "Pipelines" },
   { id: "reviews", label: "Reviews" },
-  { id: "completed", label: "Completed" },
+  { id: "failed", label: "Failed" },
+  { id: "completed", label: "Done" },
 ];
 
 export function runsView({
@@ -120,7 +121,8 @@ export function runsView({
     shown: false,
     filter: "all",
     query: "",
-    // Canonical tree key (`pipeline:R10`, `pipeline:R10:pr-review`, `thread:R12:review`,
+    // Canonical tree key (`pipeline:R10`, `thread:R12:review`, `note:N1`, etc.) of the selected
+    // node.
     // `open-notes`, `note:N1`, etc.) or null.
     selectedKey: null,
     // Parent breadcrumb key when viewing a single margin note (`note:<id>`).
@@ -140,6 +142,10 @@ export function runsView({
     gateState: new Map(),
     gateBusy: false,
     prExtras: new Map(),
+    prViewTab: new Map(),
+    applyConflict: new Map(),
+    threadOverflowOpen: new Set(),
+    activePermissionRunId: null,
     findingSelection: new Map(),
     fixingFindings: new Set(),
     cleaning: false,
@@ -259,9 +265,29 @@ export function runsView({
     if (ui.dom) return;
 
     const shell = el("div", "runs-shell");
-    const filterBar = el("div", "runs-filter-bar");
-    filterBar.setAttribute("data-drag", "");
-    const filterTabs = el("div", "runs-filter-tabs");
+    // Mount Work Tree filters and search directly inside the left rail above `#inbox` so
+    // they visually own the tree they filter and never eat vertical space in the detail pane.
+    const filterControls = el("div", "inbox-controls");
+    const searchRow = el("div", "inbox-search-row");
+    const searchInput = searchBox({
+      placeholder: "Filter work, runs, PRs…",
+      label: "Filter work tree",
+      onQuery: (query) => {
+        ui.query = query;
+        render();
+      },
+    });
+    const refreshBtn = el("button", "icon-button inbox-refresh-btn");
+    refreshBtn.type = "button";
+    refreshBtn.title = "Refresh work, runs, and pipelines";
+    refreshBtn.setAttribute("aria-label", "Refresh work, runs, and pipelines");
+    refreshBtn.append(uiIcon("refresh"));
+    refreshBtn.addEventListener("click", () => {
+      void Promise.all([runs.sync(), pipelineGate.sync()]);
+    });
+    searchRow.append(searchInput, refreshBtn);
+
+    const filterTabs = el("div", "inbox-filter-tabs");
     filterTabs.setAttribute("role", "group");
     filterTabs.setAttribute("aria-label", "Filter work tree");
     const filterButtons = new Map();
@@ -276,43 +302,7 @@ export function runsView({
       filterButtons.set(item.id, btn);
       filterTabs.append(btn);
     }
-
-    const searchInput = searchBox({
-      placeholder: "Filter work, runs, reviews, pipelines…",
-      label: "Filter work tree",
-      onQuery: (query) => {
-        ui.query = query;
-        render();
-      },
-    });
-    const clearDoneBtn = el("button", "button runs-clear-done-btn", "Clear Done");
-    clearDoneBtn.type = "button";
-    clearDoneBtn.hidden = true;
-    clearDoneBtn.title = "Clear safe done work items and reclaim disk space";
-    const resetClearDone = () => {
-      clearDoneBtn.classList.remove("danger");
-      clearDoneBtn.textContent = "Clear Done";
-    };
-    actOnSecondClick(clearDoneBtn, {
-      arm: () => {
-        clearDoneBtn.classList.add("danger");
-        clearDoneBtn.textContent = "Confirm Clear";
-      },
-      disarm: resetClearDone,
-      act: () => {
-        resetClearDone();
-        void clearDoneWork();
-      },
-    });
-    const refreshBtn = el("button", "icon-button");
-    refreshBtn.type = "button";
-    refreshBtn.title = "Refresh work, runs, and pipelines";
-    refreshBtn.setAttribute("aria-label", "Refresh work, runs, and pipelines");
-    refreshBtn.append(uiIcon("refresh"));
-    refreshBtn.addEventListener("click", () => {
-      void Promise.all([runs.sync(), pipelineGate.sync()]);
-    });
-    filterBar.append(filterTabs, searchInput, clearDoneBtn, refreshBtn);
+    filterControls.append(searchRow, filterTabs);
 
     const detailPane = el("section", "pane runs-detail-pane");
     const breadcrumbs = el("nav", "work-breadcrumbs");
@@ -323,16 +313,17 @@ export function runsView({
     const detailBody = el("div", "runs-detail-body");
     const detailFooter = el("footer", "runs-detail-footer");
     detailFooter.hidden = true;
-    detailPane.append(filterBar, breadcrumbs, detailHeader, detailFooter, detailBody);
+    // Follow-up composer lives at the bottom of the detail pane so status and output lead.
+    detailPane.append(breadcrumbs, detailHeader, detailBody, detailFooter);
 
     shell.append(detailPane);
     viewEl.replaceChildren(shell);
 
     ui.dom = {
       shell,
+      filterControls,
       filterButtons,
       searchInput,
-      clearDoneBtn,
       breadcrumbs,
       detailHeader,
       detailBody,
@@ -486,18 +477,17 @@ export function runsView({
     const count = (n) => (n > 0 ? String(n) : "");
     const labels = {
       all: "",
-      live: `${counts.live}/${MAX_LIVE}`,
+      live: counts.live > 0 ? `${counts.live}/${MAX_LIVE}` : "",
       attention: count(counts.attention),
       pipelines: count(counts.pipelines),
       reviews: count(counts.reviews),
+      failed: count(counts.failed),
       completed: count(counts.completed),
     };
     for (const [id, btn] of ui.dom.filterButtons) {
       btn.querySelector(".runs-filter-count").textContent = labels[id] ?? "";
       btn.classList.toggle("tone-attention", id === "attention" && counts.attention > 0);
-    }
-    if (ui.dom.clearDoneBtn) {
-      ui.dom.clearDoneBtn.hidden = !(counts.completed > 0);
+      btn.hidden = id === "failed" && counts.failed === 0 && ui.filter !== "failed";
     }
   }
 
@@ -505,14 +495,19 @@ export function runsView({
     if (cachedInboxSnapshot) {
       const snap = cachedInboxSnapshot;
       cachedInboxSnapshot = null;
-      return snap;
+      return { ...snap, controls: ui.shown ? (ui.dom?.filterControls ?? null) : null };
     }
     const { tree } = gatherData({
       everything: ui.shown,
       filter: ui.shown ? ui.filter : "all",
       query: ui.shown ? ui.query : "",
     });
-    return { tree, selectedKey: ui.shown ? ui.selectedKey : null, everything: ui.shown };
+    return {
+      tree,
+      selectedKey: ui.shown ? ui.selectedKey : null,
+      everything: ui.shown,
+      controls: ui.shown ? (ui.dom?.filterControls ?? null) : null,
+    };
   }
 
   function renderBreadcrumbs(tree, key) {
@@ -574,6 +569,7 @@ export function runsView({
 
   function renderDetailPane(tree, pipelines, liveRuns, knownViews, notes) {
     const { detailHeader, detailBody } = ui.dom;
+    ui.activePermissionRunId = null;
     const key = ui.selectedKey;
     renderBreadcrumbs(tree, key);
 
@@ -656,11 +652,6 @@ export function runsView({
       if (pipeline) renderPipelinePlanDetail(pipeline);
       return;
     }
-    if (node.kind === "pipeline-audit") {
-      const pipeline = pipelineOf(node.meta.pipelineId);
-      if (pipeline) renderPipelineAuditDetail(pipeline, knownViews);
-      return;
-    }
     if (node.kind === "pipeline-run") {
       const pipeline = pipelineOf(node.meta.pipelineId);
       if (pipeline) renderPipelineRunDetail(pipeline, knownViews);
@@ -669,19 +660,6 @@ export function runsView({
     if (node.kind === "pipeline-review") {
       const pipeline = pipelineOf(node.meta.pipelineId);
       if (pipeline) renderPipelineReviewDetail(pipeline, knownViews);
-      return;
-    }
-    if (node.kind === "pr-review") {
-      const pipeline = pipelineOf(node.meta.pipelineId);
-      if (!pipeline) return;
-      hideFollowUpFooter();
-      const sig = prReview.signatureFor(pipeline);
-      if (sig === ui.detailDigest) return;
-      ui.detailDigest = sig;
-      ui.streamed = [];
-      const built = prReview.build(pipeline);
-      detailHeader.replaceChildren(built.titleGroup, built.actions);
-      detailBody.replaceChildren(...built.sections);
       return;
     }
     if (
@@ -834,15 +812,136 @@ export function runsView({
     });
   }
 
+  function buildStageStepper(pipeline, stages) {
+    const strip = el("div", "runs-stage-stepper");
+    for (const stage of stages) {
+      const pill = el("button", `runs-stage-pill stage-${stage.status}`);
+      pill.type = "button";
+      pill.disabled = !stage.runId;
+      pill.title = `${stage.index + 1}. ${stage.label} (${stage.agent}${stage.model ? ` · ${stage.model}` : ""}) — ${stage.status}`;
+      pill.append(
+        statusIcon(STAGE_TO_STATUS_ICON[stage.status] ?? "pending"),
+        el("span", "runs-stage-pill-label", `${stage.index + 1}. ${stage.label}`),
+      );
+      if (stage.runId) {
+        pill.addEventListener("click", () =>
+          selectKey(`pipeline:${pipeline.id}:stage:${stage.index}`),
+        );
+      }
+      strip.append(pill);
+    }
+    return strip;
+  }
+
+  function activeLiveRunForPipeline(pipeline) {
+    for (const st of [...(pipeline.stages ?? [])].reverse()) {
+      if (!st.runId) continue;
+      const view = runs.byId(st.runId);
+      if (view && isLive(view)) return view;
+    }
+    const rootView = runs.byId(pipeline.id);
+    return rootView && isLive(rootView) ? rootView : null;
+  }
+
+  function renderReadOnlyPrDetail(pipeline) {
+    const { detailHeader, detailBody } = ui.dom;
+    hideFollowUpFooter();
+    const activeTab = ui.prViewTab.get(pipeline.id) ?? "review";
+    const liveRun = activeLiveRunForPipeline(pipeline);
+    ui.activePermissionRunId = liveRun?.id ?? null;
+    const busy = Boolean(runs.busyThread(pipeline.id) || pipeline.status === "running");
+    const sig = JSON.stringify([
+      prReview.signatureFor(pipeline, { activeTab }),
+      liveRun?.id ?? null,
+      liveRun?.status ?? null,
+      liveRun ? foldRun(liveRun.entries).items.length : 0,
+      busy,
+    ]);
+    if (sig === ui.detailDigest) return;
+    ui.detailDigest = sig;
+    ui.streamed = [];
+
+    const extraActions = [];
+    if (liveRun) {
+      const stopWrap = document.createDocumentFragment();
+      appendStopButton(stopWrap, liveRun);
+      if (stopWrap.firstChild) extraActions.push(stopWrap.firstChild);
+    }
+    if (pipeline.status === "failed" || pipeline.status === "stopped") {
+      const retryBtn = el("button", "button primary", "Retry Stage");
+      retryBtn.type = "button";
+      retryBtn.addEventListener("click", async () => {
+        retryBtn.disabled = true;
+        retryBtn.textContent = "Retrying…";
+        try {
+          await runs.post("api/lane/retry", { pipeline: pipeline.id });
+          await pipelineGate.sync();
+        } catch (error) {
+          onError(String(error?.message ?? error));
+        } finally {
+          retryBtn.disabled = false;
+          retryBtn.textContent = "Retry Stage";
+        }
+      });
+      extraActions.push(retryBtn);
+    }
+    if (!busy && pipeline.status !== "running") {
+      extraActions.push(
+        makeDeleteActionButton(pipeline.id, `PR #${pipeline.number}: ${pipeline.title}`),
+      );
+    }
+
+    const failed = pipeline.stages?.find((stage) => stage.status === "failed");
+    const auditSections = [];
+    if (liveRun) appendAttentionCards(auditSections, liveRun);
+    const summary = summaryBox(pipelineSummary(pipeline));
+    if (failed?.error) summary.append(el("div", "hub-roster-error", failed.error));
+    auditSections.push(summary);
+    const stagesSec = el("section", "runs-detail-section");
+    stagesSec.append(
+      el("div", "hub-subhead", `Audit Stages (${pipeline.stages?.length ?? 0})`),
+      buildStageCards(pipeline, pipeline.stages ?? [], failed),
+    );
+    auditSections.push(stagesSec);
+
+    const built = prReview.build(pipeline, {
+      activeTab,
+      onTabChange: (tab) => {
+        ui.prViewTab.set(pipeline.id, tab);
+        ui.detailDigest = null;
+        render();
+      },
+      auditSections,
+      extraActions,
+    });
+    const sections = [...built.sections];
+    if (activeTab === "review" && liveRun) {
+      const attn = [];
+      appendAttentionCards(attn, liveRun);
+      if (attn.length) sections.unshift(...attn);
+    }
+    detailHeader.replaceChildren(built.titleGroup, built.actions);
+    detailBody.replaceChildren(...sections);
+  }
+
   function renderPipelineDetail(pipeline, knownViews = []) {
+    const isReadOnlyPr = pipeline.kind === "pullRequest" && !pipeline.writablePr;
+    if (isReadOnlyPr) {
+      renderReadOnlyPrDetail(pipeline);
+      return;
+    }
+
     const { detailHeader, detailBody, detailFooter } = ui.dom;
     const record = runs.thread(pipeline.id);
+    const liveRun = activeLiveRunForPipeline(pipeline);
+    ui.activePermissionRunId = liveRun?.id ?? null;
     const busyReason =
       runs.busyThread(pipeline.id) ||
       (pipeline.status === "running" ? "Pipeline is running…" : null);
     const busy = Boolean(busyReason);
+    // Prefer the implementer stage for follow-ups instead of a review judge stage.
     const lastStageWithRun = [...(pipeline.stages ?? [])].reverse().find((s) => s.runId);
-    const tailId = lastStageWithRun?.runId ?? pipeline.id;
+    const tailId = pipeline.implementRunId ?? lastStageWithRun?.runId ?? pipeline.id;
     const tailChain = knownViews.length ? threadOf(tailId, knownViews) : [];
     const followUpTurns = tailChain.slice(1);
     const root = runs.byId(pipeline.id) ?? {
@@ -864,9 +963,14 @@ export function runsView({
       ui.gateBusy,
       record,
       busyReason,
+      liveRun?.id ?? null,
+      liveRun?.status ?? null,
+      liveRun ? foldRun(liveRun.entries).items.length : 0,
       latest?.id ?? null,
       followUpTurns.length ? threadKey(followUpTurns) : null,
       extrasSig(pipeline.id),
+      ui.applyConflict.get(pipeline.id) ?? null,
+      ui.threadOverflowOpen.has(pipeline.id),
       ui.followSending.has(pipeline.id),
       ui.fixingFindings.has(`pipeline:${pipeline.id}`),
     ]);
@@ -888,6 +992,9 @@ export function runsView({
     );
 
     const actions = el("div", "runs-detail-actions");
+    if (liveRun) {
+      appendStopButton(actions, liveRun);
+    }
     if (pipeline.status === "failed" || pipeline.status === "stopped") {
       const retryBtn = el("button", "button primary", "Retry Stage");
       retryBtn.type = "button";
@@ -911,16 +1018,10 @@ export function runsView({
         .reverse()
         .find((s) => s.runId && !s.readOnly);
       const toId = lastWritable?.runId ?? pipeline.implementRunId;
-      const diffBtn = el("button", "button", "Walkthrough");
+      const diffBtn = el("button", "button", "Changes");
       diffBtn.type = "button";
       diffBtn.addEventListener("click", () => showChanges(pipeline.implementRunId, toId));
       actions.append(diffBtn);
-    }
-    if (pipeline.kind === "pullRequest" && !pipeline.writablePr) {
-      const prBtn = el("button", "button primary", "PR Review & Submit");
-      prBtn.type = "button";
-      prBtn.addEventListener("click", () => selectKey(`pipeline:${pipeline.id}:pr-review`));
-      actions.append(prBtn);
     }
     if (!busy && pipeline.status !== "running" && pipeline.status !== "awaitingGate") {
       actions.append(makeDeleteActionButton(pipeline.id, `${kindWord}: ${pipeline.title}`));
@@ -940,43 +1041,51 @@ export function runsView({
       if (record) ui.followDrafts.delete(root.id);
     }
 
-    const summary = summaryBox(pipelineSummary(pipeline));
+    const sections = [];
+    if (liveRun) appendAttentionCards(sections, liveRun);
+
     const failed = pipeline.stages?.find((stage) => stage.status === "failed");
-    if (failed?.error) summary.append(el("div", "hub-roster-error", failed.error));
-    const sections = [summary];
-
-    if (record && record.mode !== "read") {
-      sections.push(renderThreadBar(root, latest, record, busy));
-    }
-
-    const stagesSec = el("section", "runs-detail-section");
-    stagesSec.append(
-      el("div", "hub-subhead", `Pipeline Stages (${pipeline.stages?.length ?? 0})`),
-      buildStageCards(pipeline, pipeline.stages ?? [], failed),
-    );
-    sections.push(stagesSec);
 
     if (pipeline.status === "awaitingGate") {
+      // Surface the Plan Approval Gate immediately above the fold, with a compact 1-line
+      // stage stepper and ZERO git/apply buttons on the pre-code worktree.
+      if (pipeline.stages?.length) {
+        sections.push(buildStageStepper(pipeline, pipeline.stages));
+      }
       sections.push(renderInlinePlanGate(pipeline));
+      detailBody.replaceChildren(...sections);
+      return;
     }
 
     if (pipeline.status === "needsDecision" && pipeline.decision) {
       sections.push(buildDecisionSection(pipeline.decision));
     }
 
+    const summary = summaryBox(pipelineSummary(pipeline));
+    if (failed?.error) summary.append(el("div", "hub-roster-error", failed.error));
+    sections.push(summary);
+
+    if (record && record.mode !== "read" && pipeline.implementRunId) {
+      sections.push(renderThreadBar(root, latest, record, busy));
+    }
+
+    if (pipeline.stages?.length) {
+      const stagesSec = el("section", "runs-detail-section");
+      stagesSec.append(buildStageStepper(pipeline, pipeline.stages));
+      sections.push(stagesSec);
+    }
+
     if (pipeline.findings?.length) {
-      const isReadOnlyPr = pipeline.kind === "pullRequest" && !pipeline.writablePr;
       sections.push(
         buildFindingsSection(pipeline.findings, {
           scopeKey: `pipeline:${pipeline.id}`,
-          fixTarget: isReadOnlyPr
-            ? null
-            : {
-                busy,
-                canFollowUp: Boolean(canFollowUp),
-                latestId: latest?.id ?? null,
-                agentName: root.agent,
-              },
+          allowCreateNote: true,
+          fixTarget: {
+            busy,
+            canFollowUp: Boolean(canFollowUp),
+            latestId: latest?.id ?? null,
+            agentName: root.agent,
+          },
         }),
       );
     }
@@ -1063,76 +1172,6 @@ export function runsView({
     detailBody.replaceChildren(...sections);
   }
 
-  function renderPipelineAuditDetail(pipeline, knownViews = []) {
-    const { detailHeader, detailBody } = ui.dom;
-    hideFollowUpFooter();
-    const record = runs.thread(pipeline.id);
-    const busy = Boolean(runs.busyThread(pipeline.id) || pipeline.status === "running");
-    const lastStageWithRun = [...(pipeline.stages ?? [])].reverse().find((s) => s.runId);
-    const tailId = lastStageWithRun?.runId ?? pipeline.id;
-    const tailChain = knownViews.length ? threadOf(tailId, knownViews) : [];
-    const latest = tailChain.at(-1) ?? runs.byId(tailId) ?? { id: pipeline.id };
-    const sig = JSON.stringify([
-      "pipeline-audit",
-      pipeline.id,
-      pipeline.status,
-      pipeline.stages,
-      pipeline.findings,
-      record?.state ?? null,
-      record?.mode ?? null,
-      latest?.id ?? null,
-      busy,
-      ui.fixingFindings.has(`pipeline:${pipeline.id}`),
-    ]);
-    if (sig === ui.detailDigest) return;
-    ui.detailDigest = sig;
-    ui.streamed = [];
-
-    const titleGroup = el("div", "runs-detail-title-group");
-    titleGroup.append(
-      uiIcon("pr", "hub-meta-icon"),
-      el("span", "hub-pane-title", `PR #${pipeline.number} · Audit Runs`),
-      el("span", `pipeline-status status-${pipeline.status}`, pipelineStatusLabel(pipeline.status)),
-    );
-    const actions = el("div", "runs-detail-actions");
-    const submitBtn = el("button", "button primary", "PR Review & Submit");
-    submitBtn.type = "button";
-    submitBtn.addEventListener("click", () => selectKey(`pipeline:${pipeline.id}:pr-review`));
-    actions.append(submitBtn);
-    detailHeader.replaceChildren(titleGroup, actions);
-
-    const sections = [];
-    const stagesSec = el("section", "runs-detail-section");
-    stagesSec.append(
-      el("div", "hub-subhead", `Audit Stages (${pipeline.stages?.length ?? 0})`),
-      buildStageCards(pipeline, pipeline.stages ?? [], null),
-    );
-    sections.push(stagesSec);
-    if (pipeline.findings?.length) {
-      const canFollowUp = Boolean(
-        pipeline.writablePr &&
-        record &&
-        record.mode !== "read" &&
-        (record.state === "open" || record.state === "evicted") &&
-        pipeline.status === "completed",
-      );
-      sections.push(
-        buildFindingsSection(pipeline.findings, {
-          scopeKey: `pipeline:${pipeline.id}`,
-          fixTarget: pipeline.writablePr
-            ? {
-                busy,
-                canFollowUp,
-                latestId: latest?.id ?? null,
-                agentName: pipeline.stages?.[0]?.agent ?? null,
-              }
-            : null,
-        }),
-      );
-    }
-    detailBody.replaceChildren(...sections);
-  }
-
   function buildDecisionSection(decision) {
     const decSec = el("section", "runs-detail-section");
     decSec.append(el("div", "hub-subhead", "Decision Needed"));
@@ -1203,7 +1242,7 @@ export function runsView({
     );
     const actions = el("div", "runs-detail-actions");
     if (pipeline.implementRunId) {
-      const diffBtn = el("button", "button", "Walkthrough");
+      const diffBtn = el("button", "button", "Changes");
       diffBtn.type = "button";
       diffBtn.addEventListener("click", () => showChanges(pipeline.implementRunId, latest.id));
       actions.append(diffBtn);
@@ -1283,7 +1322,7 @@ export function runsView({
       const lastWritable = [...(pipeline.stages ?? [])]
         .reverse()
         .find((s) => s.runId && !s.readOnly);
-      const diffBtn = el("button", "button", "Walkthrough");
+      const diffBtn = el("button", "button", "Changes");
       diffBtn.type = "button";
       diffBtn.addEventListener("click", () =>
         showChanges(pipeline.implementRunId, lastWritable?.runId ?? pipeline.implementRunId),
@@ -1305,11 +1344,12 @@ export function runsView({
       record &&
       record.mode !== "read" &&
       (record.state === "open" || record.state === "evicted") &&
-      pipeline.status === "completed",
+      (pipeline.status === "completed" || pipeline.status === "needsDecision"),
     );
     sections.push(
       buildFindingsSection(pipeline.findings ?? [], {
         scopeKey: `pipeline:${pipeline.id}`,
+        allowCreateNote: !isReadOnlyPr,
         fixTarget: isReadOnlyPr
           ? null
           : {
@@ -1529,6 +1569,7 @@ export function runsView({
       return;
     }
 
+    ui.activePermissionRunId = isLive(view) ? view.id : null;
     const scopeKey = `single:${runId}`;
     const tabs = singleRunTabs(view);
     if (ui.detailTab.scope !== scopeKey) ui.detailTab = { scope: scopeKey, key: "conversation" };
@@ -1569,7 +1610,7 @@ export function runsView({
     const actions = el("div", "runs-detail-actions");
     appendStopButton(actions, view);
     if (hasBeforeSnapshot(view)) {
-      const diffBtn = el("button", "button", "Walkthrough");
+      const diffBtn = el("button", "button", "Changes");
       diffBtn.type = "button";
       diffBtn.addEventListener("click", () => showChanges(view.id, view.id));
       actions.append(diffBtn);
@@ -1706,7 +1747,7 @@ export function runsView({
 
     const actions = el("div", "runs-detail-actions");
     if (hasBeforeSnapshot(root)) {
-      const diffBtn = el("button", "button", "Walkthrough");
+      const diffBtn = el("button", "button", "Changes");
       diffBtn.type = "button";
       diffBtn.addEventListener("click", () => showChanges(root.id, latest.id));
       actions.append(diffBtn);
@@ -1853,6 +1894,7 @@ export function runsView({
       const note = noteOf(id);
       return note ? [id, note.state, note.anchor, note.body] : [id, null];
     });
+    ui.activePermissionRunId = live?.id ?? null;
     const scopeKey = `${turnsOnly ? "turns" : "thread"}:${root.id}`;
     const sig = JSON.stringify([
       scopeKey,
@@ -1867,6 +1909,8 @@ export function runsView({
       changeMapState(),
       ui.followSending.has(root.id),
       extrasSig(root.id),
+      ui.applyConflict.get(root.id) ?? null,
+      ui.threadOverflowOpen.has(root.id),
       reviewers(),
       reviewerChoices(),
       ui.detailTab.scope === scopeKey ? ui.detailTab.key : null,
@@ -1900,7 +1944,7 @@ export function runsView({
     const actions = el("div", "runs-detail-actions");
     appendStopButton(actions, activeRun);
     if (hasBeforeSnapshot(root)) {
-      const diffBtn = el("button", "button", "Walkthrough");
+      const diffBtn = el("button", "button", "Changes");
       diffBtn.type = "button";
       diffBtn.dataset.focusKey = `diff:${root.id}`;
       diffBtn.addEventListener("click", () => showChanges(root.id, latest.id));
@@ -1926,32 +1970,33 @@ export function runsView({
     sections.push(summary);
 
     if (!turnsOnly) {
-      const bar = record ? renderThreadBar(root, latest, record, Boolean(busy)) : null;
+      let reviewControl = null;
+      let reviewPickerOpts = null;
       if (!root.review && !root.readOnly && !root.analysis && record?.mode !== "read") {
         const choices = reviewerChoices();
         const candidates = reviewCandidates(choices.reviewers, choices.enabled);
         keepPick(ui.reviewPick, root.id, candidates, choices);
-        const options = { candidates, pick: ui.reviewPick, redraw: redrawDetail };
-        const button = reviewButton({
-          ...options,
+        reviewPickerOpts = { candidates, pick: ui.reviewPick, redraw: redrawDetail };
+        reviewControl = reviewButton({
+          ...reviewPickerOpts,
           reviewed: Boolean(review),
           busy: Boolean(busy),
           start: (slots) => void runs.startReview(root.id, slots).finally(redrawDetail),
         });
-        const actionsEl = bar?.querySelector(".runs-thread-actions");
-        if (actionsEl) actionsEl.prepend(button);
-        else {
-          const row = el("div", "run-actions");
-          const end = el("span", "run-actions-group run-actions-end");
-          end.append(button);
-          row.append(end);
-          sections.push(row);
-        }
-        if (bar) sections.push(bar);
-        if (ui.reviewPick.open) sections.push(reviewPicker(options));
-      } else if (bar) {
-        sections.push(bar);
       }
+      const bar = record
+        ? renderThreadBar(root, latest, record, Boolean(busy), { reviewControl })
+        : null;
+      if (bar) {
+        sections.push(bar);
+      } else if (reviewControl) {
+        const row = el("div", "run-actions");
+        const end = el("span", "run-actions-group run-actions-end");
+        end.append(reviewControl);
+        row.append(end);
+        sections.push(row);
+      }
+      if (reviewPickerOpts && ui.reviewPick.open) sections.push(reviewPicker(reviewPickerOpts));
 
       // Quick link to the Review sub-work node when reviewed.
       if (review && !root.review) {
@@ -2012,7 +2057,7 @@ export function runsView({
     }
     const prDraft = prReview.draftHolder(collectPrPipelines(pipelines));
     if (prDraft) {
-      return { key: `pipeline:${prDraft.pipelineId}:pr-review`, ...prDraft };
+      return { key: `pipeline:${prDraft.pipelineId}`, prReviewTab: true, ...prDraft };
     }
     const noteDraft = notesView.draftHolder();
     if (noteDraft) {
@@ -2157,7 +2202,31 @@ export function runsView({
     });
   }
 
-  function renderThreadBar(root, latest, record, busy) {
+  function applyThreadWithConflictRecovery(threadId, { threeWay = false } = {}) {
+    return busyWhile(threadId, async () => {
+      try {
+        await runs.post(
+          "api/thread/apply",
+          threeWay ? { thread: threadId, threeWay: true } : { thread: threadId },
+        );
+        ui.applyConflict.delete(threadId);
+        runs.refreshThread(threadId);
+        await runs.sync();
+      } catch (error) {
+        const msg = String(error?.message ?? error);
+        if (!threeWay) {
+          ui.applyConflict.set(threadId, msg);
+          redrawDetail();
+        } else {
+          ui.applyConflict.delete(threadId);
+          onError(msg);
+          redrawDetail();
+        }
+      }
+    });
+  }
+
+  function renderThreadBar(root, latest, record, busy, { reviewControl = null } = {}) {
     const wrap = el("section", "runs-detail-section");
     const bar = el("div", "runs-thread-bar");
     const info = el("div", "runs-thread-info");
@@ -2186,33 +2255,41 @@ export function runsView({
 
     const btns = el("div", "runs-thread-actions");
     const isReadOnly = Boolean(root.readOnly || record.mode === "read");
-    if (record.state === "open" && !isReadOnly) {
-      const applyBtn = el("button", "button primary", "Apply");
-      applyBtn.type = "button";
-      applyBtn.dataset.focusKey = `apply:${root.id}`;
-      applyBtn.disabled = actionsDisabled;
-      applyBtn.addEventListener(
-        "click",
-        () => void busyWhile(root.id, () => runs.endThread(root.id, "apply")),
-      );
-      btns.append(applyBtn);
+    const actionableState = record.state === "open" || record.state === "evicted";
+    const overflowItems = [];
 
-      const threeWayBtn = el("button", "button", "3-Way Apply");
-      threeWayBtn.type = "button";
-      threeWayBtn.dataset.focusKey = `threeWay:${root.id}`;
-      threeWayBtn.title = "Apply with git apply --3way to merge overlapping local edits";
-      threeWayBtn.disabled = actionsDisabled;
-      threeWayBtn.addEventListener(
-        "click",
-        () =>
-          void runThreadPrAction(root.id, "api/thread/apply", {
-            thread: root.id,
-            threeWay: true,
-          }),
-      );
-      btns.append(threeWayBtn);
+    const makeCleanupBtn = (isCleanup) => {
+      const label = isCleanup ? "Clean Up Worktree" : "Discard";
+      const confirmLabel = isCleanup ? "Confirm Cleanup" : "Confirm Discard";
+      const btn = el("button", "button", label);
+      btn.type = "button";
+      btn.dataset.focusKey = `discard:${root.id}`;
+      btn.disabled = actionsDisabled;
+      actOnSecondClick(btn, {
+        arm: () => {
+          btn.textContent = confirmLabel;
+        },
+        disarm: () => {
+          btn.textContent = label;
+        },
+        act: () => void busyWhile(root.id, () => runs.endThread(root.id, "discard")),
+      });
+      return btn;
+    };
 
+    if (actionableState && isReadOnly) {
+      btns.append(makeCleanupBtn(true));
+    } else if (actionableState && !isReadOnly) {
       if (!pr) {
+        // Local thread or Issue pipeline with no PR yet: clear 3-4 control outcome bar.
+        if (reviewControl) btns.append(reviewControl);
+        const applyBtn = el("button", "button primary", "Apply");
+        applyBtn.type = "button";
+        applyBtn.dataset.focusKey = `apply:${root.id}`;
+        applyBtn.disabled = actionsDisabled;
+        applyBtn.addEventListener("click", () => void applyThreadWithConflictRecovery(root.id));
+        btns.append(applyBtn);
+
         const prBtn = el("button", "button", "Open PR");
         prBtn.type = "button";
         prBtn.dataset.focusKey = `pr:${root.id}`;
@@ -2222,11 +2299,17 @@ export function runsView({
           () => void busyWhile(root.id, () => runs.openPullRequest(root.id)),
         );
         btns.append(prBtn);
+        btns.append(makeCleanupBtn(false));
       } else if (pr.state === "open") {
+        // GitHub PR workflow: exactly ONE primary CTA for shipping to GitHub; local-tree Apply
+        // and secondary housekeeping stay tucked inside the overflow drawer.
         const ahead = Boolean(pr.lastPushed && record.tip && pr.lastPushed !== record.tip);
+        const isDraft = pr.isDraft !== false;
+        const primaryAction = ahead ? "push" : isDraft ? "ready" : "merge";
+
         const pushBtn = el(
           "button",
-          ahead ? "button primary" : "button",
+          primaryAction === "push" ? "button primary" : "button",
           ahead ? "Push Updates" : "Push PR",
         );
         pushBtn.type = "button";
@@ -2238,8 +2321,12 @@ export function runsView({
         );
         btns.append(pushBtn);
 
-        if (pr.isDraft !== false) {
-          const readyBtn = el("button", "button", "Mark Ready");
+        if (isDraft) {
+          const readyBtn = el(
+            "button",
+            primaryAction === "ready" ? "button primary" : "button",
+            "Mark Ready",
+          );
           readyBtn.type = "button";
           readyBtn.dataset.focusKey = `ready:${root.id}`;
           readyBtn.disabled = actionsDisabled;
@@ -2250,7 +2337,11 @@ export function runsView({
           btns.append(readyBtn);
         }
 
-        const mergeBtn = el("button", "button", "Merge");
+        const mergeBtn = el(
+          "button",
+          primaryAction === "merge" ? "button primary" : "button",
+          "Merge",
+        );
         mergeBtn.type = "button";
         mergeBtn.dataset.focusKey = `merge:${root.id}`;
         mergeBtn.disabled = actionsDisabled;
@@ -2291,38 +2382,85 @@ export function runsView({
           btns.append(commentsBtn);
         }
 
-        const refreshPrBtn = el("button", "button", "Refresh PR");
-        refreshPrBtn.type = "button";
-        refreshPrBtn.dataset.focusKey = `refreshPr:${root.id}`;
-        refreshPrBtn.title = "Refresh PR state and draft status from GitHub";
-        refreshPrBtn.disabled = actionsDisabled;
-        refreshPrBtn.addEventListener(
-          "click",
-          () => void runThreadPrAction(root.id, "api/thread/pr/state", { thread: root.id }),
-        );
-        btns.append(refreshPrBtn);
-      }
+        const overflowOpen = ui.threadOverflowOpen.has(root.id);
+        const moreBtn = el("button", "button runs-more-btn", overflowOpen ? "Less" : "More ▾");
+        moreBtn.type = "button";
+        moreBtn.dataset.focusKey = `more:${root.id}`;
+        moreBtn.setAttribute("aria-expanded", String(overflowOpen));
+        moreBtn.title = "Secondary worktree and PR actions";
+        moreBtn.addEventListener("click", () => {
+          if (ui.threadOverflowOpen.has(root.id)) ui.threadOverflowOpen.delete(root.id);
+          else ui.threadOverflowOpen.add(root.id);
+          redrawDetail();
+        });
+        btns.append(moreBtn);
 
-      const discardLabel =
-        pr && (pr.state === "merged" || pr.state === "closed") ? "Clean Up Worktree" : "Discard";
-      const discardBtn = el("button", "button", discardLabel);
-      discardBtn.type = "button";
-      discardBtn.dataset.focusKey = `discard:${root.id}`;
-      discardBtn.disabled = actionsDisabled;
-      actOnSecondClick(discardBtn, {
-        arm: () => {
-          discardBtn.textContent = "Confirm Discard";
-        },
-        disarm: () => {
-          discardBtn.textContent = discardLabel;
-        },
-        act: () => void busyWhile(root.id, () => runs.endThread(root.id, "discard")),
-      });
-      btns.append(discardBtn);
+        if (overflowOpen) {
+          if (reviewControl) overflowItems.push(reviewControl);
+          const applyLocalBtn = el("button", "button", "Apply Locally");
+          applyLocalBtn.type = "button";
+          applyLocalBtn.dataset.focusKey = `apply-local:${root.id}`;
+          applyLocalBtn.disabled = actionsDisabled;
+          applyLocalBtn.title = "Write this PR branch's changes into your local working tree";
+          applyLocalBtn.addEventListener(
+            "click",
+            () => void applyThreadWithConflictRecovery(root.id),
+          );
+          overflowItems.push(applyLocalBtn);
+
+          const refreshPrBtn = el("button", "button", "Refresh PR");
+          refreshPrBtn.type = "button";
+          refreshPrBtn.dataset.focusKey = `refresh-pr:${root.id}`;
+          refreshPrBtn.disabled = actionsDisabled;
+          refreshPrBtn.addEventListener(
+            "click",
+            () => void runThreadPrAction(root.id, "api/thread/pr/state", { thread: root.id }),
+          );
+          overflowItems.push(refreshPrBtn);
+          overflowItems.push(makeCleanupBtn(false));
+        }
+      } else {
+        // Merged or closed PR: never show Apply / 3-Way Apply — only clean up the worktree.
+        btns.append(makeCleanupBtn(true));
+      }
     }
 
     bar.append(info, btns);
     wrap.append(bar);
+
+    if (overflowItems.length > 0) {
+      const tray = el("div", "runs-thread-overflow");
+      tray.append(el("span", "meta", "More actions:"), ...overflowItems);
+      wrap.append(tray);
+    }
+
+    // Reactive conflict recovery: only surface 3-Way Apply when a standard Apply actually fails.
+    const conflictError = ui.applyConflict.get(root.id);
+    if (conflictError && actionableState && !isReadOnly) {
+      const recovery = el("div", "runs-conflict-banner");
+      const copy = el("div", "runs-conflict-copy");
+      copy.append(
+        el("strong", "", "Could not apply cleanly to your working tree"),
+        el("span", "meta", conflictError),
+      );
+      const recoveryBtns = el("div", "runs-conflict-actions");
+      const threeWayBtn = el("button", "button primary", "Merge with 3-Way Apply");
+      threeWayBtn.type = "button";
+      threeWayBtn.disabled = actionsDisabled;
+      threeWayBtn.addEventListener(
+        "click",
+        () => void applyThreadWithConflictRecovery(root.id, { threeWay: true }),
+      );
+      const dismissBtn = el("button", "button", "Dismiss");
+      dismissBtn.type = "button";
+      dismissBtn.addEventListener("click", () => {
+        ui.applyConflict.delete(root.id);
+        redrawDetail();
+      });
+      recoveryBtns.append(threeWayBtn, dismissBtn);
+      recovery.append(copy, recoveryBtns);
+      wrap.append(recovery);
+    }
 
     if (record.pullRequestWork?.kind === "failed") {
       wrap.append(el("div", "hub-banner", `PR error: ${record.pullRequestWork.error}`));
@@ -2599,9 +2737,9 @@ export function runsView({
     syncFilterButtons();
   }
 
-  function selectKey(key) {
+  function selectKey(key, { clearFilters = false } = {}) {
     notesView.clearUnchangedEdit(key?.startsWith("note:") ? key.slice(5) : null);
-    clearFiltersForSelection();
+    if (clearFilters) clearFiltersForSelection();
     ui.selectedKey = key;
     ui.detailDigest = null;
     render();
@@ -2629,7 +2767,7 @@ export function runsView({
       return null;
     };
     const matched = search(tree.allRoots) ?? `thread:${runId}`;
-    selectKey(matched);
+    selectKey(matched, { clearFilters: true });
   }
 
   function badgeState() {
@@ -2667,11 +2805,16 @@ export function runsView({
       if (node?.key) selectKey(node.key);
     },
     selectPipeline(id) {
-      selectKey(`pipeline:${id}`);
+      selectKey(`pipeline:${id}`, { clearFilters: true });
     },
     selectPrReview(id) {
-      selectKey(`pipeline:${id}:pr-review`);
+      ui.prViewTab.set(id, "review");
+      selectKey(`pipeline:${id}`, { clearFilters: true });
     },
+    selectPlanGate(id) {
+      selectKey(`pipeline:${id}`, { clearFilters: true });
+    },
+    activePermissionRunId: () => (ui.shown ? ui.activePermissionRunId : undefined),
     selectRun,
     selectNote,
     deleteWorkItem,
@@ -2681,9 +2824,13 @@ export function runsView({
       const holder = draftHolder();
       if (!holder) return;
       if (holder.runId) runs.want(holder.runId);
+      if (holder.prReviewTab && holder.pipelineId) {
+        ui.prViewTab.set(holder.pipelineId, "review");
+      }
       if (holder.diffOf !== undefined && holder.pipelineId) {
         prReview.openDiffFor(holder.pipelineId, holder.diffOf);
       }
+      clearFiltersForSelection();
       ui.selectedKey = holder.key;
       ui.detailDigest = null;
       if (ui.shown) render();

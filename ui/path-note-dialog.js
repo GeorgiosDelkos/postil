@@ -25,6 +25,9 @@ export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend, repo
   dialogEl.addEventListener("close", () => {
     writing = null;
   });
+  dialogEl.addEventListener("cancel", (event) => {
+    if (holdDraft("closing")) event.preventDefault();
+  });
   dialogEl.addEventListener("keydown", (event) => {
     // An input method's ⌘↵ picks its candidate: the text is not yet what was typed.
     if (isComposing(event)) return;
@@ -76,7 +79,9 @@ export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend, repo
       titleId: "path-note-title",
       where: target === "folder" ? `${path}/` : path,
       lead: [icon(target === "folder" ? folderIcon(name, false) : fileIcon(name))],
-      onClose: () => dialogEl.close(),
+      onClose: () => {
+        if (!holdDraft("closing")) dialogEl.close();
+      },
     });
   }
 
@@ -103,7 +108,7 @@ export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend, repo
 
     const dictation = attachDictation(input);
     foot.append(
-      el("span", "hint", "esc discard"),
+      el("span", "hint", "⌘↵ save"),
       el("span", "spacer"),
       why,
       dictation.button,

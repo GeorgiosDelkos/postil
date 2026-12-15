@@ -14,9 +14,9 @@ const MAX_MATCHES = 100;
 const INDENT = 12;
 const INDENT_BASE = 4;
 
-// Fixed row height in pixels (matches `.file, .dir { height: 26px; }` in app.css) and overscan
-// rows kept above/below the viewport for smooth scrolling in large expanded trees.
-const ROW_HEIGHT = 26;
+// Fixed row height in pixels (matches `.file, .dir { height: var(--control); }` = 28px in
+// app.css) and overscan rows kept above/below the viewport for smooth scrolling.
+const ROW_HEIGHT = 28;
 const TREE_OVERSCAN = 20;
 const TREE_PADDING_BOTTOM = 8;
 

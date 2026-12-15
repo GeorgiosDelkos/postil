@@ -1228,17 +1228,26 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       if (!ui.view || ui.view.problem) return false;
       return save(updateAutopilot(ui.view.settings, { enabled: Boolean(enabled) }));
     },
-    async open() {
-      if (dialogEl.open) return;
+    async open(section = null) {
+      if (dialogEl.open) {
+        if (section) goToSection(section);
+        return;
+      }
       ui.error = null;
       ui.saved = false;
+      if (section) {
+        ui.section = section;
+        ui.chosen = true;
+      }
       render();
       dialogEl.showModal();
       // `showModal` focuses the first control, the close button, which then shows a focus
       // ring no one asked for. The dialog itself takes the focus instead; Tab still reaches
       // every control, and Escape still closes it.
       dialogEl.focus();
+      if (section) goToSection(section);
       await refresh().catch(fail);
+      if (section && dialogEl.open) goToSection(section);
     },
     close() {
       if (dialogEl.open) dialogEl.close();

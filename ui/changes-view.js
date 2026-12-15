@@ -376,30 +376,33 @@ export function changesView({
       draw();
       viewEl.focus();
     };
-    const orderControl = segmented(
-      "changes-order",
-      [
-        ["walkthrough", "Walkthrough"],
-        ["files", "Files"],
-      ],
-      order,
-      choose((value) => (order = value)),
-      { disabled: !hasSteps() },
-    );
-    if (shown.run === null) orderControl.title = "A walkthrough shows one run: this is a thread";
-    else if (!shown.run.report) orderControl.title = "The run has no report";
-    else if (!hasSteps()) orderControl.title = "The run's report names no steps";
-    const riskControl = segmented(
-      "changes-risk",
-      [
-        ["all", "All"],
-        ["eyes", "Eyes first"],
-      ],
-      eyesFirst ? "eyes" : "all",
-      choose((value) => (eyesFirst = value === "eyes")),
-      { disabled: order !== "walkthrough" },
-    );
-    if (order !== "walkthrough") riskControl.title = "Ratings order the walkthrough's steps";
+    const items = [];
+    // Only show Walkthrough / Eyes-first controls when the diff actually has walkthrough steps,
+    // instead of crowding the header with disabled ghost tabs.
+    if (hasSteps()) {
+      const orderControl = segmented(
+        "changes-order",
+        [
+          ["walkthrough", "Walkthrough"],
+          ["files", "Files"],
+        ],
+        order,
+        choose((value) => (order = value)),
+      );
+      items.push(orderControl);
+      if (order === "walkthrough") {
+        const riskControl = segmented(
+          "changes-risk",
+          [
+            ["all", "All"],
+            ["eyes", "Eyes first"],
+          ],
+          eyesFirst ? "eyes" : "all",
+          choose((value) => (eyesFirst = value === "eyes")),
+        );
+        items.push(riskControl);
+      }
+    }
     const modeControl = segmented(
       "changes-mode",
       [
@@ -409,9 +412,9 @@ export function changesView({
       diffMode,
       choose((value) => (diffMode = value)),
     );
-    const items = [orderControl, riskControl, modeControl];
-    if (backToRuns) {
-      const runsBtn = el("button", "button", "Back to Runs");
+    items.push(modeControl);
+    if (backToRuns && !shown.rawTitle) {
+      const runsBtn = el("button", "button", "Back to Work");
       runsBtn.type = "button";
       runsBtn.addEventListener("click", () => {
         if (close()) backToRuns();

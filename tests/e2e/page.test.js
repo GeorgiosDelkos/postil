@@ -153,16 +153,10 @@ async function draws(page, count, what = "run") {
 }
 
 async function openHubView(page) {
-  if (!(await page.locator("#toggle-hub").isVisible())) {
-    await page.locator("#mode-hub").click();
-  }
   await page.locator("#toggle-hub").click();
 }
 
 async function openWorkView(page) {
-  if (!(await page.locator("#toggle-runs").isVisible())) {
-    await page.locator("#mode-hub").click();
-  }
   await page.locator("#toggle-runs").click();
 }
 
@@ -226,8 +220,8 @@ test("the Runs view's detail has the follow-up box on top, then the summary, act
   );
   assert.deepEqual(order.slice(-3), [
     "runs-detail-header",
-    "runs-detail-footer",
     "runs-detail-body",
+    "runs-detail-footer",
   ]);
   const body = view.locator(".runs-detail-body");
   await body.locator(":scope > .run-summary").waitFor();
@@ -310,7 +304,7 @@ test("a stage's run that cannot be read opens as why, not as the run shown befor
   await openWorkView(page);
   const view = page.locator("#runs-view");
   await page.locator('#inbox .inbox-row[data-kind="pipeline"][data-id="R78"]').click();
-  await view.locator(".runs-stage-card", { hasText: "R77" }).click();
+  await view.locator(".runs-stage-pill", { hasText: "Implementer" }).click();
   // Stage opens inline in Work (no modal popup) with a breadcrumb back to the pipeline.
   await view.getByText("no run R77").waitFor();
   assert.equal(await view.locator(".runs-detail-header .hub-pane-title").textContent(), "R77");
@@ -411,7 +405,7 @@ test("a read of the notes answered while a delete is on its way does not keep th
   assert.deepEqual((await api("api/notes")).notes, []);
 });
 
-test("Escape in the Hub's filter clears it, then lets go of it, then leaves the Hub", async (t) => {
+test("Escape in the Hub's filter clears it, then lets go of it, and stays in Triage", async (t) => {
   const { page } = await openProject(t, "plain");
   await openHubView(page);
   const hub = page.locator("#hub");
@@ -424,7 +418,7 @@ test("Escape in the Hub's filter clears it, then lets go of it, then leaves the 
   assert.equal(await filter.evaluate((box) => document.activeElement === box), false, "let go of");
   assert.equal(await hub.isVisible(), true);
   await page.keyboard.press("Escape");
-  await hub.waitFor({ state: "hidden" });
+  assert.equal(await hub.isVisible(), true, "Escape does not dump Triage back into Code");
 });
 
 test("a repository change that fails while a sync is shown keeps polling", async (t) => {
@@ -535,12 +529,13 @@ test("a pull request marked ready stays ready when a reply from before its sync 
   await ready.click();
   await ready.waitFor({ state: "detached" });
 
+  await hub.locator(".hub-activity-btn").click();
   await hub.getByRole("button", { name: "Mark all read" }).click();
   await hub.getByRole("button", { name: "Mark all read" }).waitFor({ state: "hidden" });
   assert.equal(await ready.count(), 0, "drawn ready, not as a draft to mark again");
 
   // A mode chosen with the keyboard draws the inspector anew; the focus stays on the mode.
-  await hub.getByRole("button", { name: "Fix & Ready PR (Writable)" }).focus();
+  await hub.getByRole("button", { name: "Fix PR" }).focus();
   await page.keyboard.press("Enter");
   await hub.locator('[data-focus-key="pr-mode:fix"][aria-pressed="true"]').waitFor();
   const focused = await page.evaluate(() => document.activeElement?.dataset?.focusKey ?? null);
@@ -4300,7 +4295,15 @@ test("Code in Code swaps the rail's file list for the inbox and Go to File bring
   assert.equal(await toggleFiles.getAttribute("aria-pressed"), "true", "still in Code");
   assert.deepEqual(await page.locator(".left-rail").boundingBox(), before);
   assert.ok(await divider.isVisible(), "the rail can still be resized");
-  for (const id of ["#mode-hub", "#mode-reader", "#toggle-map", "#open-usage", "#open-settings"]) {
+  for (const id of [
+    "#toggle-hub",
+    "#toggle-plan",
+    "#toggle-runs",
+    "#toggle-files",
+    "#toggle-map",
+    "#open-usage",
+    "#open-settings",
+  ]) {
     assert.ok(await page.locator(id).isVisible(), id);
   }
 
@@ -4338,10 +4341,9 @@ test("every view keeps the 10 px gutter and starts one gap after the rail", asyn
   assert.equal((await inset(page, "#code-pane")).left, afterRail);
   assert.equal((await inset(page, "#tray")).right, 10);
 
-  // Hub mode sits beside the rail showing its Repositories & Issues sidebar (Issues) or Work
-  // Tree (Work). The global hippius-mem button stays visible in every view.
+  // Triage and Work sit beside the rail showing their sidebars. The global hippius-mem button
+  // stays visible in every view.
   assert.ok(await page.locator("#rail-mem-pill").isVisible(), "Code: rail-mem-pill");
-  await page.locator("#mode-hub").click();
   for (const [toggle, view, railContent] of [
     ["#toggle-hub", "#hub", "#hub-sidebar"],
     ["#toggle-runs", "#runs-view", "#inbox"],
@@ -4464,25 +4466,15 @@ test("a long branch is cut before the project name in the rail's pill", async (t
 test("each view's pill in the rail is named by the text it shows", async (t) => {
   // WCAG 2.5.3: a voice user says what they see ("click Code"), so the name must hold it.
   const { page } = await openProject(t, "plain");
-  for (const label of ["Hub", "Reader"]) {
-    const pill = page.locator(".mode-switcher").getByRole("button", { name: label, exact: true });
+  for (const label of ["Triage", "Plan", "Work", "Code"]) {
+    const pill = page.locator("#primary-nav").getByRole("button", { name: label, exact: true });
     assert.equal(await pill.count(), 1, label);
     assert.equal((await pill.locator(".activity-label").textContent()).trim(), label);
   }
-  for (const label of ["Code", "Map"]) {
-    const pill = page.locator("#subnav-reader").getByRole("button", { name: label, exact: true });
-    assert.equal(await pill.count(), 1, label);
-    assert.equal((await pill.locator(".activity-label").textContent()).trim(), label);
-  }
+  const mapBtn = page.locator("#code-pane").getByRole("button", { name: "Map", exact: true });
+  assert.equal(await mapBtn.count(), 1, "Map");
   await page.getByRole("button", { name: "Code", exact: true }).click();
   await page.locator("#sidebar").waitFor({ state: "hidden" });
-
-  await page.getByRole("button", { name: "Hub", exact: true }).click();
-  for (const label of ["Issues", "Plan", "Work"]) {
-    const pill = page.locator("#subnav-hub").getByRole("button", { name: label, exact: true });
-    assert.equal(await pill.count(), 1, label);
-    assert.equal((await pill.locator(".activity-label").textContent()).trim(), label);
-  }
 });
 
 test("a folder toggled while another project opens is saved only once the open is refused", async (t) => {
@@ -4673,7 +4665,7 @@ test("a review the server posted but could not record is not offered to be poste
   await page.reload();
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
   await openWorkView(page);
-  await page.locator('#inbox .inbox-sub-row[data-kind="pr-review"]').first().click();
+  await page.locator('#inbox .inbox-row[data-kind="pipeline"]').first().click();
   const post = page.locator("#runs-view button", { hasText: "Post Review to PR #7" });
   await post.click();
 
@@ -4712,7 +4704,7 @@ test("saved diff comments that cannot be read stop the review from being posted 
   await page.reload();
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
   await openWorkView(page);
-  await page.locator('#inbox .inbox-sub-row[data-kind="pr-review"]').first().click();
+  await page.locator('#inbox .inbox-row[data-kind="pipeline"]').first().click();
   await page.locator("#runs-view button", { hasText: "Post Review to PR #7" }).click();
   await page
     .locator("#runs-view")
@@ -4743,8 +4735,7 @@ test("a diff comment being written outlives Escape, another line and a hidden di
   });
   await openWorkView(page);
   const view = page.locator("#runs-view");
-  await page.locator('#inbox .inbox-sub-row[data-kind="pr-review"]').first().click();
-  await view.getByRole("button", { name: "View PR Diff" }).click();
+  await page.locator('#inbox .inbox-row[data-kind="pipeline"]').first().click();
   await view.locator('[title="Add PR comment on src/a.rs:1 (RIGHT)"]').click();
   const box = view.locator(".reviews-pr-diff-composer textarea");
   await box.fill("Keep this.");
@@ -4755,10 +4746,10 @@ test("a diff comment being written outlives Escape, another line and a hidden di
   await view.locator('[title="Add PR comment on src/a.rs:2 (RIGHT)"]').click();
   assert.equal(await box.count(), 1);
   assert.equal(await box.inputValue(), "Keep this.");
-  assert.equal(await box.getAttribute("placeholder"), "Comment on src/a.rs:1 (RIGHT)…");
+  assert.equal(await box.getAttribute("placeholder"), "Comment on src/a.rs:1 (New line)…");
 
   // Hidden with its diff, it still holds a quit, and the quit shows it again.
-  await view.getByRole("button", { name: "Hide PR Diff" }).click();
+  await view.getByRole("button", { name: "Hide Diff" }).click();
   await box.waitFor({ state: "detached" });
   await page.evaluate(() => window.postil.menu("quit"));
   await page.getByText("Save or clear your draft in Work before quitting.").waitFor();
@@ -4779,12 +4770,12 @@ test("a review's summary does not hold the send step", async (t) => {
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
   await openWorkView(page);
   const view = page.locator("#runs-view");
-  await page.locator('#inbox .inbox-sub-row[data-kind="pr-review"]').first().click();
+  await page.locator('#inbox .inbox-row[data-kind="pipeline"]').first().click();
   await view.locator('[data-focus-key="pr-summary:7"]').fill("Looks close.");
 
   await addNote(api, "Rename.");
   await page.evaluate(() => dispatchEvent(new Event("focus")));
-  await page.locator("#mode-reader").click();
+  await page.locator("#toggle-files").click();
   await page.locator("#notes").getByText("Rename.").waitFor();
   await page.locator("#send-button").click();
   await page.locator("#prompt-preview").waitFor();
@@ -4808,7 +4799,7 @@ test("posted diff comments are let go of in turn, and a clear that fails is said
   await page.reload();
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
   await openWorkView(page);
-  await page.locator('#inbox .inbox-sub-row[data-kind="pr-review"]').first().click();
+  await page.locator('#inbox .inbox-row[data-kind="pipeline"]').first().click();
   await page.locator("#runs-view button", { hasText: "Post Review to PR #7" }).click();
   await page.getByText("The draft comments on PR #7 were not saved: disk on fire").waitFor();
   assert.deepEqual(deletes, ["DELETE"]);
@@ -5096,8 +5087,8 @@ test("a Plan Gate approved with instructions sends them, and its box no longer h
 
 test("Hub and Reader modes remember their last view and support collapsible right sidebars", async (t) => {
   const { page } = await openProject(t, "plain");
-  // Starts in Reader mode with Code + Review tray visible.
-  assert.equal(await page.locator("#mode-reader").getAttribute("aria-pressed"), "true");
+  // Starts in Code workspace with Notes tray visible.
+  assert.equal(await page.locator("#toggle-files").getAttribute("aria-pressed"), "true");
   assert.ok(await page.locator("#tray").isVisible());
 
   // Collapse and restore Reader's right sidebar via its header toggle.
@@ -5107,10 +5098,10 @@ test("Hub and Reader modes remember their last view and support collapsible righ
   await page.locator("#toggle-tray").click();
   await page.locator("#tray").waitFor({ state: "visible" });
 
-  // Switch to Hub mode -> Work, switch to Reader, and return to Hub: remembers Work.
-  await page.locator("#mode-hub").click();
+  // Switch to Triage, toggle workbench, switch to Work, switch to Code, reload preserves Work.
+  await page.locator("#toggle-hub").click();
   await page.locator("#hub").waitFor({ state: "visible" });
-  assert.equal(await page.locator("#mode-hub").getAttribute("aria-pressed"), "true");
+  assert.equal(await page.locator("#toggle-hub").getAttribute("aria-pressed"), "true");
   await page.locator("#hub-toggle-workbench").click();
   assert.equal(await page.locator("#hub-toggle-workbench").getAttribute("aria-pressed"), "false");
   await page.locator("#hub-toggle-workbench").click();
@@ -5118,15 +5109,14 @@ test("Hub and Reader modes remember their last view and support collapsible righ
 
   await page.locator("#toggle-runs").click();
   await page.locator("#runs-view").waitFor({ state: "visible" });
-  await page.locator("#mode-reader").click();
+  await page.locator("#toggle-files").click();
   await page.locator("#code-pane").waitFor({ state: "visible" });
-  await page.locator("#mode-hub").click();
+  await page.locator("#toggle-runs").click();
   await page.locator("#runs-view").waitFor({ state: "visible" });
 
-  // Reloading remembers Hub mode -> Work.
+  // Reloading remembers Work view.
   await page.reload();
   await page.locator("#runs-view").waitFor({ state: "visible" });
-  assert.equal(await page.locator("#mode-hub").getAttribute("aria-pressed"), "true");
   assert.equal(await page.locator("#toggle-runs").getAttribute("aria-pressed"), "true");
 });
 
@@ -5152,24 +5142,23 @@ test("the personal Welcome screen greets the user with a quote and routes to Rea
     .waitFor();
   await welcome.locator("#welcome-quote-badge", { hasText: "Live daily quote" }).waitFor();
 
-  // Choosing Hub takes the user straight into Hub Mode.
+  // Choosing Hub takes the user straight into Triage.
   await welcome.locator("#welcome-go-hub").click();
   await welcome.waitFor({ state: "hidden" });
   await page.locator("#hub").waitFor({ state: "visible" });
-  assert.equal(await page.locator("#mode-hub").getAttribute("aria-pressed"), "true");
+  assert.equal(await page.locator("#toggle-hub").getAttribute("aria-pressed"), "true");
 
-  // Re-opening Welcome and choosing Reader returns to Reader Mode (Code).
+  // Re-opening Welcome and choosing Reader returns to Code.
   await page.locator("#repo-name").click();
   await welcome.waitFor({ state: "visible" });
   await welcome.locator("#welcome-go-reader").click();
   await welcome.waitFor({ state: "hidden" });
   await page.locator("#code-pane").waitFor({ state: "visible" });
-  assert.equal(await page.locator("#mode-reader").getAttribute("aria-pressed"), "true");
+  assert.equal(await page.locator("#toggle-files").getAttribute("aria-pressed"), "true");
 });
 
 test("Hub Planning Mode creates, edits, splits sub-issues, and collapses the planner thread", async (t) => {
   const { page } = await openProject(t, "plain");
-  await page.locator("#mode-hub").click();
   await page.locator("#toggle-plan").click();
   await page.locator("#plan-view").waitFor({ state: "visible" });
   await page.locator("#plan-sidebar").waitFor({ state: "visible" });
@@ -5272,11 +5261,11 @@ test("Work view deletes a Done item and clears safe Done items from UI and disk"
   await deleteBtn.click();
   await page.locator('#inbox .inbox-row[data-id="R1"]').waitFor({ state: "detached" });
 
-  // Bulk two-click Clear Done removes the discarded R2 item from UI and disk.
-  const clearBtn = page.locator("#runs-view .runs-clear-done-btn");
+  // Bulk two-click Clear removes the discarded R2 item from UI and disk.
+  const clearBtn = page.locator("#inbox .inbox-group-clear");
   await clearBtn.waitFor({ state: "visible" });
   await clearBtn.click();
-  assert.equal((await clearBtn.textContent()).trim(), "Confirm Clear");
+  assert.equal((await clearBtn.textContent()).trim(), "Confirm?");
   await clearBtn.click();
   await page.locator('#inbox .inbox-row[data-id="R2"]').waitFor({ state: "detached" });
 

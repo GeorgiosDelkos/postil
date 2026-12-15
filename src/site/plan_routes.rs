@@ -625,7 +625,7 @@ impl Site {
         if plan
             .published_issues
             .iter()
-            .any(|i| i.role.as_deref() == Some("issue"))
+            .any(|i| matches!(i.role.as_deref(), Some("issue" | "parent")))
         {
             return Err(Error::BadRequest(
                 "this planning session has already been published as a GitHub issue".to_owned(),

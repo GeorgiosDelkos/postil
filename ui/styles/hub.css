@@ -3561,3 +3561,133 @@ button.hub-chip:hover {
 .pr-verdict-select {
   min-width: 210px;
 }
+
+.ci-check-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  font-size: var(--fs-sm);
+}
+
+.ci-check-status {
+  flex: none;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border);
+  background: var(--canvas);
+}
+
+.ci-check-status.tone-done {
+  color: var(--added);
+  background: var(--added-wash);
+  border-color: var(--border);
+}
+
+.ci-check-status.tone-failed {
+  color: var(--removed);
+  background: var(--removed-wash);
+  border-color: var(--border);
+}
+
+.ci-check-status.tone-live {
+  color: var(--accent);
+  background: var(--selection);
+  border-color: var(--border);
+}
+
+.ci-check-name {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.ci-check-link {
+  flex: none;
+  margin-left: auto;
+  font-size: var(--fs-xs);
+}
+
+.hub-drawer-panel {
+  flex: none;
+  margin: 0 var(--pane-pad) 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.hub-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.hub-drawer-title {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.hub-drawer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.hub-activity-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-control);
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+
+.hub-ap-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  font-size: var(--fs-xs);
+}
+
+.hub-tree-right-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex: none;
+}
+
+.hub-repo-remove.armed {
+  width: auto;
+  padding: 0 6px;
+  color: var(--removed);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}

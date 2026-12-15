@@ -127,7 +127,7 @@ describe("buildWorkTree", () => {
     assert.equal(tree.allRoots.length, 1);
   });
 
-  it("places an unsubmitted completed PR review in Needs you with Audit Runs and PR Review & Submit", () => {
+  it("places an unsubmitted completed PR review in Needs you with direct stage leaves", () => {
     const pending = prPipeline();
     const submitted = prPipeline({
       id: "R30",
@@ -140,12 +140,9 @@ describe("buildWorkTree", () => {
     const prRoot = tree.needsYou[0];
     assert.deepEqual(
       prRoot.children.map((c) => c.kind),
-      ["pipeline-audit", "pr-review"],
+      ["stage", "stage"],
     );
-    assert.equal(prRoot.children[0].badge, "2/2");
-    assert.equal(prRoot.children[1].badge, "1 finding");
-    assert.equal(prRoot.children[1].tone, "attention");
-    assert.equal(tree.done[0].children[1].badge, "Submitted");
+    assert.equal(prRoot.children[0].depth, 1);
     assert.equal(tree.done[0].defaultExpanded, false);
   });
 
@@ -258,26 +255,20 @@ describe("tree flattening, breadcrumbs, and keyboard navigation", () => {
     const visible = flattenVisibleTree(tree, new Map(), stageKey);
     assert.deepEqual(
       visible.map((v) => v.node.key),
-      [
-        "pipeline:R20",
-        "pipeline:R20:audit",
-        "pipeline:R20:stage:0",
-        "pipeline:R20:stage:1",
-        "pipeline:R20:pr-review",
-      ],
+      ["pipeline:R20", "pipeline:R20:stage:0", "pipeline:R20:stage:1"],
     );
     assert.deepEqual(
       ancestorsOf(tree, stageKey).map((n) => n.key),
-      ["pipeline:R20", "pipeline:R20:audit", "pipeline:R20:stage:1"],
+      ["pipeline:R20", "pipeline:R20:stage:1"],
     );
     assert.equal(findTreeNode(tree, stageKey)?.meta.runId, "R21");
 
     // ArrowLeft from leaf jumps to parent; ArrowLeft on expanded parent collapses it.
     assert.deepEqual(stepTreeKey(visible, stageKey, "ArrowLeft"), {
-      selectKey: "pipeline:R20:audit",
+      selectKey: "pipeline:R20",
     });
-    assert.deepEqual(stepTreeKey(visible, "pipeline:R20:audit", "ArrowLeft"), {
-      toggleKey: "pipeline:R20:audit",
+    assert.deepEqual(stepTreeKey(visible, "pipeline:R20", "ArrowLeft"), {
+      toggleKey: "pipeline:R20",
       expand: false,
     });
     assert.deepEqual(stepTreeKey(collapsed, "pipeline:R20", "ArrowRight"), {

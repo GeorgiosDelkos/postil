@@ -219,24 +219,22 @@ export function buildFindingsSectionView(
       memBtn.addEventListener("click", () => openMemory(f.memory));
       actions.append(memBtn);
     }
-    if (f.path) {
-      const openBtn = el("button", "button work-finding-btn", "Open in Code");
-      openBtn.type = "button";
-      openBtn.addEventListener("click", () => openFile(f.path, f.line ?? null));
-      actions.append(openBtn);
-      if (allowCreateNote) {
-        const noteBtn = el("button", "button work-finding-btn", "Create Note");
-        noteBtn.type = "button";
-        noteBtn.addEventListener("click", async () => {
-          noteBtn.disabled = true;
-          const err = await createNoteFromFinding(f);
-          if (err) {
-            onError(err);
-            noteBtn.disabled = false;
-          }
-        });
-        actions.append(noteBtn);
-      }
+    if (f.path && allowCreateNote) {
+      const noteBtn = el("button", "button work-finding-btn", "Create Note");
+      noteBtn.type = "button";
+      noteBtn.addEventListener("click", async () => {
+        noteBtn.disabled = true;
+        noteBtn.textContent = "Creating…";
+        const err = await createNoteFromFinding(f);
+        if (err) {
+          onError(err);
+          noteBtn.disabled = false;
+          noteBtn.textContent = "Create Note";
+        } else {
+          noteBtn.textContent = "Note Created";
+        }
+      });
+      actions.append(noteBtn);
     }
 
     head.append(meta);
