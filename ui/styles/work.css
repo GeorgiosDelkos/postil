@@ -1252,11 +1252,11 @@ body.runs-mode > .divider {
   color: var(--text-soft);
 }
 
-/* The box for a follow-up, under the detail's header and above what it follows. */
+/* Sticky follow-up composer anchored at the bottom of the detail pane. */
 .runs-detail-footer {
   flex: none;
   padding: 12px 28px;
-  border-bottom: 1px solid var(--border);
+  border-top: 1px solid var(--border);
   background: var(--surface);
 }
 
@@ -1524,4 +1524,173 @@ body.runs-mode > .divider {
   background: var(--selection);
   color: inherit;
   border-radius: var(--radius-xs);
+}
+
+/* Left-rail Work Tree filter controls (mounted above the tree inside #inbox). */
+.inbox-controls {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 2px 8px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 6px;
+}
+
+.inbox-search-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.inbox-search-row .field {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--control);
+  font-size: var(--fs-xs);
+}
+
+.inbox-refresh-btn {
+  flex: none;
+}
+
+.inbox-filter-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+}
+
+.inbox-filter-tabs .runs-filter-btn {
+  padding: 3px 2px;
+  font-size: var(--fs-xs);
+}
+
+.inbox-tree-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* Compact 1-line horizontal stage stepper for pipeline headers. */
+.runs-stage-stepper {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.runs-stage-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text-soft);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+
+.runs-stage-pill:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.runs-stage-pill:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+
+.runs-stage-pill.stage-completed {
+  color: var(--text);
+}
+
+.runs-stage-pill.stage-running {
+  border-color: var(--accent);
+  background: var(--selection);
+  color: var(--text);
+}
+
+.runs-stage-pill.stage-failed {
+  border-color: var(--removed);
+  background: var(--removed-wash);
+  color: var(--removed);
+}
+
+/* Overflow drawer and reactive 3-way conflict banner under the thread action bar. */
+.runs-thread-overflow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--canvas);
+}
+
+.runs-conflict-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  margin-top: 8px;
+  border: 1px solid var(--note);
+  border-radius: var(--radius-md);
+  background: var(--note-wash);
+}
+
+.runs-conflict-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 260px;
+  font-size: var(--fs-xs);
+}
+
+.runs-conflict-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.pr-mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border);
+  background: var(--canvas);
+}
+
+.pr-mode-tab {
+  padding: 4px 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.pr-mode-tab:hover {
+  color: var(--text);
+}
+
+.pr-mode-tab.active {
+  background: var(--card);
+  color: var(--text);
+  box-shadow: var(--pane-shadow);
 }

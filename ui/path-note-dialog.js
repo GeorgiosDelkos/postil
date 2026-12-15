@@ -25,6 +25,9 @@ export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend, repo
   dialogEl.addEventListener("close", () => {
     writing = null;
   });
+  dialogEl.addEventListener("cancel", (event) => {
+    if (holdDraft("closing")) event.preventDefault();
+  });
   dialogEl.addEventListener("keydown", (event) => {
     // An input method's ⌘↵ picks its candidate: the text is not yet what was typed.
     if (isComposing(event)) return;

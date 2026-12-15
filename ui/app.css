@@ -565,10 +565,45 @@ textarea.field {
   right: -3px;
 }
 
+/* Flat single-row primary nav bar: Triage (⌘1) · Plan (⌘2) · Work (⌘3) · Code (⌘4). */
+.primary-nav {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 1px;
+}
+
+.primary-nav > .activity-btn {
+  height: 30px;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+}
+
+.primary-nav > .activity-btn[aria-pressed="true"] {
+  background: transparent;
+  color: var(--text-strong);
+  font-weight: 600;
+  border-bottom-color: var(--accent);
+}
+
+.code-map-toggle {
+  height: var(--control-sm);
+  padding: 0 9px;
+  font-size: var(--fs-xs);
+}
+
+.code-map-toggle[aria-pressed="true"] {
+  background: var(--selection);
+  border-color: var(--accent-border);
+  color: var(--text-strong);
+}
+
 .rail-tools {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
+  gap: 5px;
   container-type: inline-size;
 }
 
@@ -2603,20 +2638,19 @@ button.repo-name:hover {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding-top: 8px;
+  gap: 4px;
+  padding-top: 6px;
   border-top: 1px solid var(--border);
 }
 
-/* Global hippius-mem status button: always visible in the left rail across Hub, Code, Map,
-   and Work. */
+/* Global hippius-mem status button: compact row in the left rail. */
 .rail-mem-pill {
   width: 100%;
-  height: 28px;
+  height: 24px;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 9px;
+  padding: 0 8px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);

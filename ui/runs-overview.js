@@ -169,7 +169,7 @@ export function collectRunThreads({
       }
       continue;
     }
-    if (view.review || view.followUp || view.analysis || view.remember) continue;
+    if (view.review || view.followUp || view.analysis || view.remember || view.plan) continue;
     const latest = latests.get(id) ?? view;
     const liveFromMap = liveByThread.get(id) ?? null;
     const live = isLive(latest) || liveFromMap !== null;

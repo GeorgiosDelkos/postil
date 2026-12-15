@@ -133,11 +133,31 @@ export function openCreateIssueModal({ dialog, repos, defaultRepo, fetchJson, on
       void submit();
     }
   });
+  const hasDraft = () => Boolean(titleInput.value.trim() || bodyInput.value.trim());
+  let confirmDiscard = false;
+  const tryCloseWithGuard = () => {
+    if (submitting) return false;
+    if (hasDraft() && !confirmDiscard) {
+      confirmDiscard = true;
+      errorEl.textContent = "Unsaved issue draft — press Cancel or Esc again to discard.";
+      errorEl.hidden = false;
+      return false;
+    }
+    if (dialog.open) dialog.close();
+    return true;
+  };
+  titleInput.addEventListener("input", () => {
+    confirmDiscard = false;
+  });
+  bodyInput.addEventListener("input", () => {
+    confirmDiscard = false;
+  });
+
   const onBackdropClick = (event) => {
-    if (event.target === dialog) close();
+    if (event.target === dialog) tryCloseWithGuard();
   };
   const onCancel = (event) => {
-    if (submitting) event.preventDefault();
+    if (submitting || !tryCloseWithGuard()) event.preventDefault();
   };
   // On the press, not the click: a drag that selects text in the form and ends outside the
   // panel clicks the dialog element too, and must not close it with the draft.

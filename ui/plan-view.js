@@ -79,6 +79,9 @@ export function planView({
   getMonitoredRepos,
   ensureMonitoredRepos,
   getCurrentRepoRoot,
+  getPendingGates = () => [],
+  onGateDecision = null,
+  onOpenGateInWork = null,
   onActiveChange,
   onOpenHubIssue,
   onLaunchLane,
@@ -92,6 +95,10 @@ export function planView({
     plans: [],
     ghAvailable: true,
     selectedId: null,
+    selectedGateId: null,
+    gateDrafts: new Map(),
+    gateBusy: false,
+    lastRunKind: new Map(),
     statusFilter: "all",
     query: "",
     editorMode: "preview",
@@ -144,7 +151,8 @@ export function planView({
   }
 
   function syncActiveBadge() {
-    onActiveChange?.(hasActivePlanRun(ui.plans));
+    const hasGates = (getPendingGates?.() ?? []).length > 0;
+    onActiveChange?.(hasActivePlanRun(ui.plans) || hasGates, hasGates);
   }
 
   function syncPoll() {
@@ -353,11 +361,6 @@ export function planView({
       if (plan) void triggerJudge(plan);
     });
 
-    const topNewBtn = el("button", "button primary hub-icon-btn");
-    topNewBtn.type = "button";
-    topNewBtn.append(uiIcon("plus"), el("span", "", "New Plan"));
-    topNewBtn.addEventListener("click", () => openCreateDialog());
-
     const threadToggleBtn = el("button", "icon-button pane-toggle-btn");
     threadToggleBtn.id = "plan-toggle-thread";
     threadToggleBtn.type = "button";
@@ -365,7 +368,7 @@ export function planView({
     threadToggleBtn.append(uiIcon("panelRight"));
     threadToggleBtn.addEventListener("click", () => setThreadOpen(!ui.threadOpen));
 
-    topControls.append(modeTabs, judgeBtn, topNewBtn, threadToggleBtn);
+    topControls.append(modeTabs, judgeBtn, threadToggleBtn);
     topRow.append(topLeft, topControls);
     topBar.append(topRow);
 
@@ -403,11 +406,17 @@ export function planView({
       status: ui.statusFilter,
       query: ui.query,
     });
+    const pendingGates = getPendingGates?.() ?? [];
+    if (ui.selectedGateId && !pendingGates.some((g) => g.id === ui.selectedGateId)) {
+      ui.selectedGateId = null;
+    }
     const sidebarDigest = JSON.stringify({
       selectedId: ui.selectedId,
+      selectedGateId: ui.selectedGateId,
       statusFilter: ui.statusFilter,
       query: ui.query,
       total: ui.plans.length,
+      gates: pendingGates.map((g) => [g.id, g.number, g.title, g.lane, g.status]),
       items: filtered.map((p) => [
         p.id,
         p.repoName,
@@ -422,7 +431,8 @@ export function planView({
     if (sidebarDigest === ui.sidebarDigest) return;
     ui.sidebarDigest = sidebarDigest;
     const savedScroll = sideList.scrollTop;
-    if (!filtered.length) {
+
+    if (!filtered.length && pendingGates.length === 0) {
       const empty = el(
         "div",
         "hub-side-empty",
@@ -436,6 +446,43 @@ export function planView({
 
     const groups = groupPlansByRepo(filtered);
     const frag = document.createDocumentFragment();
+    if (pendingGates.length > 0) {
+      const gateSection = el("div", "plan-repo-group");
+      const gateHead = el("div", "plan-repo-head");
+      gateHead.append(
+        el("span", "plan-repo-name tone-attention", "Waiting for Approval"),
+        el("span", "plan-repo-count", String(pendingGates.length)),
+      );
+      gateSection.append(gateHead);
+      const gateList = el("div", "plan-repo-items");
+      for (const pipe of pendingGates) {
+        const selected = ui.selectedGateId === pipe.id;
+        const row = el(
+          "button",
+          `hub-tree-item hub-card plan-list-item is-gate${selected ? " selected" : ""}`,
+        );
+        row.type = "button";
+        row.dataset.focusKey = `gate:${pipe.id}`;
+        row.addEventListener("click", () => {
+          ui.selectedGateId = pipe.id;
+          render();
+        });
+        const top = el("div", "plan-item-top");
+        top.append(
+          el("span", "plan-item-id", pipe.id),
+          el("span", "plan-item-issue", `#${pipe.number}`),
+          el("span", "plan-status-pill tone-attention", "Plan Gate"),
+        );
+        row.append(
+          top,
+          el("div", "hub-card-title", pipe.title),
+          el("div", "plan-item-meta", `${laneLabel(pipe.lane)} Lane · Awaiting your approval`),
+        );
+        gateList.append(row);
+      }
+      gateSection.append(gateList);
+      frag.append(gateSection);
+    }
     for (const group of groups) {
       const section = el("div", "plan-repo-group");
       const head = el("div", "plan-repo-head");
@@ -447,7 +494,7 @@ export function planView({
 
       const list = el("div", "plan-repo-items");
       for (const plan of group.plans) {
-        const selected = plan.id === ui.selectedId;
+        const selected = !ui.selectedGateId && plan.id === ui.selectedId;
         const row = el(
           "button",
           `hub-tree-item hub-card plan-list-item${selected ? " selected" : ""}`,
@@ -456,6 +503,7 @@ export function planView({
         row.dataset.planId = plan.id;
         row.dataset.focusKey = plan.id;
         row.addEventListener("click", () => {
+          ui.selectedGateId = null;
           ui.selectedId = plan.id;
           ui.editorMode = "preview";
           render();
@@ -633,6 +681,11 @@ export function planView({
   async function sendTurn(plan, promptText, { split = false } = {}) {
     const text = String(promptText ?? "").trim();
     if (!text || ui.startingTurn.has(plan.id) || plan.activeRunId) return;
+    if (ui.editorMode === "edit" && ui.editDrafts.has(plan.id)) {
+      onError?.("Save or cancel your manual plan edits before sending a planner turn.");
+      return;
+    }
+    ui.lastRunKind.set(plan.id, split ? "split" : "turn");
     ui.startingTurn.add(plan.id);
     renderMain();
     try {
@@ -665,6 +718,7 @@ export function planView({
       return;
     }
     if (plan.activeRunId || ui.startingTurn.has(plan.id)) return;
+    ui.lastRunKind.set(plan.id, "judge");
     ui.startingTurn.add(plan.id);
     renderMain();
     try {
@@ -1078,12 +1132,16 @@ export function planView({
     if (plan.lastError) {
       const errBanner = el("div", "hub-banner tone-error plan-error-banner");
       errBanner.append(el("span", "", plan.lastError));
+      const lastKind = ui.lastRunKind.get(plan.id) ?? "turn";
       const lastUserTurn = [...(plan.turns ?? [])].reverse().find((t) => t.role === "user");
-      if (lastUserTurn?.prompt && !plan.activeRunId) {
+      if (!plan.activeRunId && (lastKind === "judge" || lastUserTurn?.prompt)) {
         const retryBtn = el("button", "button", "Retry");
         retryBtn.type = "button";
         retryBtn.disabled = ui.startingTurn.has(plan.id);
-        retryBtn.addEventListener("click", () => void sendTurn(plan, lastUserTurn.prompt));
+        retryBtn.addEventListener("click", () => {
+          if (lastKind === "judge") void triggerJudge(plan);
+          else void sendTurn(plan, lastUserTurn.prompt, { split: lastKind === "split" });
+        });
         errBanner.append(retryBtn);
       }
       inner.append(errBanner);
@@ -1337,7 +1395,7 @@ export function planView({
       }
     });
     const dictation = attachDictation(input, { onError });
-    const sendBtn = el("button", "button primary plan-send-btn", starting ? "…" : "Send");
+    const sendBtn = el("button", "button plan-send-btn", starting ? "…" : "Send");
     sendBtn.type = "button";
     sendBtn.disabled = Boolean(plan.activeRunId) || starting;
     sendBtn.addEventListener("click", () => void sendTurn(plan, input.value));
@@ -1348,18 +1406,29 @@ export function planView({
     composerWrap.append(chips, inputRow);
     rail.append(composerWrap);
 
-    // Pinned Handoff Footer (Publish Issue / Sub-Issues / Comment + Launch Lane → PR)
-    const foot = el("footer", "plan-handoff-foot");
+    return rail;
+  }
+
+  function renderHandoffBar(plan) {
+    // Persistent Handoff Bar docked below the split workspace so collapsing the Planner Thread
+    // (`⌥⌘B`) never hides Publish or Launch controls.
+    const foot = el("footer", "plan-handoff-foot plan-handoff-dock");
     const laneRow = el("div", "plan-lane-row");
-    laneRow.append(el("span", "plan-lane-caption", "Launch Lane"));
+    laneRow.append(el("span", "plan-lane-caption", "Execution"));
     const laneTabs = el("div", "plan-lane-tabs");
     laneTabs.setAttribute("role", "radiogroup");
     laneTabs.setAttribute("aria-label", "Implementation lane");
+    const laneNames = {
+      easy: "Implement",
+      middle: "+ Review",
+      hard: "+ Dual Review",
+    };
     for (const lane of LAUNCH_LANES) {
-      const btn = el("button", "plan-lane-tab", laneLabel(lane));
+      const btn = el("button", "plan-lane-tab", laneNames[lane] ?? laneLabel(lane));
       btn.type = "button";
       btn.setAttribute("role", "radio");
       btn.setAttribute("aria-checked", String(ui.launchLane === lane));
+      btn.title = `${laneLabel(lane)} Lane (uses this approved plan and skips re-planning)`;
       btn.addEventListener("click", () => {
         ui.launchLane = lane;
         renderMain();
@@ -1372,6 +1441,8 @@ export function planView({
     const selectedSubs = selectedUnpublishedSubIssues(plan);
     const hasIncluded = (plan.subIssues ?? []).some((s) => s.included !== false);
     const hasParent = (plan.publishedIssues ?? []).some((i) => i.role === "parent");
+    const hasSingleIssue = (plan.publishedIssues ?? []).some((i) => i.role === "issue");
+    const alreadyPublished = (hasParent && selectedSubs.length === 0) || hasSingleIssue;
     const needsParent = hasIncluded && !hasParent;
     const hasSplit = selectedSubs.length > 0 || needsParent;
     const splitCount = selectedSubs.length + (needsParent ? 1 : 0);
@@ -1390,25 +1461,30 @@ export function planView({
           ? selectedSubs.length === 0 && needsParent
             ? "Publish Tracking Issue"
             : `Publish ${splitCount} Issue${splitCount === 1 ? "" : "s"}`
-          : "Publish Issue";
+          : alreadyPublished
+            ? "Published"
+            : "Publish Issue";
     const publishBtn = el(
       "button",
       "button plan-handoff-btn",
       isPublishing ? "Publishing…" : publishLabel,
     );
     publishBtn.type = "button";
-    publishBtn.disabled = busy || !ready || !ui.ghAvailable;
+    publishBtn.disabled =
+      busy || !ready || !ui.ghAvailable || (alreadyPublished && !plan.sourceIssue && !hasSplit);
     publishBtn.title = !ready
       ? notReadyHint
       : !ui.ghAvailable
         ? "Install and authenticate GitHub CLI (gh) to publish issues"
-        : publishLabel;
+        : alreadyPublished && !plan.sourceIssue && !hasSplit
+          ? "This plan has already been published to GitHub"
+          : publishLabel;
     publishBtn.addEventListener("click", () => {
       void publishPlan(plan, { publishSubIssues: hasSplit, launch: false });
     });
 
     const primaryLabel = existingTarget
-      ? `Launch ${laneLabel(ui.launchLane)} Lane →`
+      ? `Launch ${laneNames[ui.launchLane] ?? laneLabel(ui.launchLane)} →`
       : "Publish & Launch →";
     const launchBtn = el(
       "button",
@@ -1431,24 +1507,185 @@ export function planView({
     });
 
     actions.append(publishBtn, launchBtn);
-    if (!ready && !plan.activeRunId) {
-      foot.append(
-        el(
-          "div",
-          "plan-handoff-hint",
-          "Draft or write a complete plan before publishing or launching into a PR lane.",
-        ),
-      );
-    }
     foot.append(laneRow, actions);
-    rail.append(foot);
+    return foot;
+  }
 
-    return rail;
+  function renderPlanGateWorkspace(pipe) {
+    const { topCrumb, topStatus, modeTabs, judgeBtn, threadToggleBtn, stage } = ui.dom;
+    topCrumb.hidden = false;
+    topCrumb.replaceChildren(
+      el("span", "hub-crumb-sep", "/"),
+      el("span", "hub-crumb-repo", `${laneLabel(pipe.lane)} Lane`),
+      el("span", "hub-crumb-num", `#${pipe.number}`),
+    );
+    topStatus.hidden = false;
+    topStatus.className = "plan-status-pill tone-attention";
+    topStatus.textContent = "Plan Gate";
+    modeTabs.hidden = true;
+    judgeBtn.hidden = true;
+    threadToggleBtn.hidden = true;
+
+    const draft = ui.gateDrafts.get(pipe.id) ?? {
+      accepted: new Set((pipe.planJudge?.proposals ?? []).map((p) => p.id)),
+      extra: "",
+      feedback: "",
+    };
+    ui.gateDrafts.set(pipe.id, draft);
+
+    const wrap = el("div", "plan-gate-unified");
+    const head = el("div", "plan-doc-head");
+    const titleWrap = el("div", "plan-doc-title-wrap");
+    titleWrap.append(
+      el("h2", "plan-doc-title", `Issue #${pipe.number}: ${pipe.title}`),
+      el(
+        "div",
+        "plan-doc-meta",
+        `${laneLabel(pipe.lane)} Lane Plan Gate · Review the Architect Plan & Judge Critique before implementation starts.`,
+      ),
+    );
+    const headActs = el("div", "plan-doc-head-actions");
+    if (onOpenGateInWork) {
+      const openWorkBtn = el("button", "button", "Open in Work");
+      openWorkBtn.type = "button";
+      openWorkBtn.addEventListener("click", () => onOpenGateInWork(pipe.id));
+      headActs.append(openWorkBtn);
+    }
+    head.append(titleWrap, headActs);
+
+    const docSec = el("section", "plan-card");
+    const docMd = pipe.plan
+      ? planDocumentToMarkdown({ document: pipe.plan })
+      : pipe.planReply || "No structured plan captured.";
+    docSec.append(markdownView(docMd, "hub-prose"));
+
+    const judgeSec = el("section", "plan-card");
+    judgeSec.append(
+      el(
+        "div",
+        "hub-subhead",
+        `Plan Judge${pipe.planJudge?.verdict ? ` · ${pipe.planJudge.verdict}` : ""}`,
+      ),
+    );
+    if (pipe.planJudge?.critique) {
+      judgeSec.append(markdownView(pipe.planJudge.critique, "hub-prose"));
+    }
+    if (pipe.planJudge?.proposals?.length) {
+      const list = el("div", "plan-proposals-list");
+      for (const prop of pipe.planJudge.proposals) {
+        const row = el("label", "plan-proposal-row");
+        const cb = postilCheckbox({
+          checked: draft.accepted.has(prop.id),
+          disabled: ui.gateBusy,
+          ariaLabel: `Accept proposal ${prop.id}`,
+          onChange: (checked) => {
+            if (checked) draft.accepted.add(prop.id);
+            else draft.accepted.delete(prop.id);
+          },
+        });
+        const copy = el("div", "plan-proposal-copy");
+        copy.append(
+          el("strong", "", `${prop.id} · ${prop.title} (${prop.priority ?? "medium"})`),
+          markdownView(prop.detail || "", "hub-prose"),
+        );
+        row.append(cb, copy);
+        list.append(row);
+      }
+      judgeSec.append(list);
+    }
+
+    const controls = el("section", "plan-card plan-gate-unified-controls");
+    const extraArea = el("textarea", "field");
+    extraArea.rows = 2;
+    extraArea.placeholder = "Extra instructions for the Implementer (optional)…";
+    extraArea.value = draft.extra;
+    extraArea.addEventListener("input", () => {
+      draft.extra = extraArea.value;
+    });
+    const feedbackArea = el("textarea", "field");
+    feedbackArea.rows = 2;
+    feedbackArea.placeholder = "Or write revision feedback for the Planner…";
+    feedbackArea.value = draft.feedback;
+
+    const btnRow = el("div", "plan-gate-actions");
+    const discardBtn = el("button", "button", "Discard Gate");
+    discardBtn.type = "button";
+    discardBtn.disabled = ui.gateBusy;
+    actOnSecondClick(discardBtn, {
+      arm: () => {
+        discardBtn.textContent = "Confirm Discard";
+      },
+      disarm: () => {
+        discardBtn.textContent = "Discard Gate";
+      },
+      act: async () => {
+        ui.gateBusy = true;
+        renderMain();
+        try {
+          await onGateDecision?.("discard", pipe.id, {});
+        } finally {
+          ui.gateBusy = false;
+          render();
+        }
+      },
+    });
+    const reviseBtn = el("button", "button", "Ask Planner to Revise");
+    reviseBtn.type = "button";
+    reviseBtn.disabled = ui.gateBusy || !draft.feedback.trim();
+    feedbackArea.addEventListener("input", () => {
+      draft.feedback = feedbackArea.value;
+      reviseBtn.disabled = ui.gateBusy || !draft.feedback.trim();
+    });
+    reviseBtn.addEventListener("click", async () => {
+      if (!draft.feedback.trim()) return;
+      ui.gateBusy = true;
+      renderMain();
+      try {
+        await onGateDecision?.("revise", pipe.id, { feedback: draft.feedback.trim() });
+        draft.feedback = "";
+      } finally {
+        ui.gateBusy = false;
+        render();
+      }
+    });
+    const approveBtn = el("button", "button primary", "Approve Plan & Start Implementation");
+    approveBtn.type = "button";
+    approveBtn.disabled = ui.gateBusy;
+    approveBtn.addEventListener("click", async () => {
+      ui.gateBusy = true;
+      renderMain();
+      try {
+        await onGateDecision?.("approve", pipe.id, {
+          acceptedProposals: [...draft.accepted],
+          extraInstructions: draft.extra.trim(),
+        });
+      } finally {
+        ui.gateBusy = false;
+        render();
+      }
+    });
+    btnRow.append(discardBtn, reviseBtn, approveBtn);
+    controls.append(extraArea, feedbackArea, btnRow);
+
+    wrap.append(head, docSec, judgeSec, controls);
+    stage.replaceChildren(wrap);
   }
 
   function renderMain() {
     ensureShell();
-    const { topCrumb, topStatus, modeTabs, previewTab, editTab, judgeBtn, stage } = ui.dom;
+    const { topCrumb, topStatus, modeTabs, previewTab, editTab, judgeBtn, threadToggleBtn, stage } =
+      ui.dom;
+    const pendingGates = getPendingGates?.() ?? [];
+    if (ui.selectedGateId) {
+      const gatePipe = pendingGates.find((g) => g.id === ui.selectedGateId);
+      if (gatePipe) {
+        ui.mainDigest = null;
+        renderPlanGateWorkspace(gatePipe);
+        return;
+      }
+      ui.selectedGateId = null;
+    }
+    threadToggleBtn.hidden = false;
     const plan = currentPlan();
 
     if (!plan) {
@@ -1538,7 +1775,7 @@ export function planView({
     keepFocus(stage, () => {
       const grid = el("div", "plan-workspace-grid");
       grid.append(renderDocumentPane(plan), renderThreadRail(plan));
-      stage.replaceChildren(grid);
+      stage.replaceChildren(grid, renderHandoffBar(plan));
     });
     const nextDocCol = stage.querySelector(".plan-doc-col");
     const nextThreadBody = stage.querySelector(".plan-thread-body");
@@ -1561,7 +1798,11 @@ export function planView({
       onError?.("Add at least one monitored repository in Hub Issues before starting a plan.");
       return;
     }
-    const initialRepo = (repoPath && repos.find((r) => r.path === repoPath)?.path) || repos[0].path;
+    const currentRoot = getCurrentRepoRoot?.();
+    const initialRepo =
+      (repoPath && repos.find((r) => r.path === repoPath)?.path) ||
+      (currentRoot && repos.find((r) => r.path === currentRoot)?.path) ||
+      repos[0].path;
     openCreatePlanModal({
       dialog: createDialogEl,
       repos,
@@ -1735,6 +1976,14 @@ export function planView({
           return;
         }
       }
+    },
+    syncGates() {
+      syncActiveBadge();
+      if (ui.shown) render();
+    },
+    selectGate(pipelineId) {
+      ui.selectedGateId = pipelineId;
+      if (ui.shown) render();
     },
   };
 }

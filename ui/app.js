@@ -253,6 +253,7 @@ const runs = runPanel({
     showMap();
     map.showChangeMap(from, to);
   },
+  activePermissionRunId: () => runsMain?.activePermissionRunId?.() ?? null,
 });
 
 // Shows file `path` in the code pane, at 1-based line `line` when given, else at its top.
@@ -315,7 +316,7 @@ const tray = notesTray({
   openNote: (id) => noteDetail.open(id),
   drawNoteDetail: () => noteDetail.draw(),
   deleteNote,
-  openSettings: () => settings.open(),
+  openSettings: (section) => settings.open(section),
   beforeSend,
   restoreHeader: () => code.restoreHeader(),
   onTab: (tab) => (tab === "memory" ? memory.show() : memory.hide()),
@@ -336,7 +337,7 @@ const memory = memoryTab({
   headerEl: $("memory-header"),
   currentFile: () => (state.file ? { path: state.file.path, node: map.selectedNodeLabel() } : null),
   openMemory: (id) => memoryDetail.open(id),
-  openSettings: () => settings.open(),
+  openSettings: () => settings.open("memory"),
 });
 
 // The Remember dialog: a team memory drafted from a note, edited and saved by the engineer.
@@ -704,11 +705,38 @@ const plan = planView({
   },
   ensureMonitoredRepos: () => hub.ensureLoaded(),
   getCurrentRepoRoot: () => (state.projectOpen ? (state.repo?.root ?? null) : null),
-  onActiveChange: (active) => {
+  getPendingGates: () =>
+    state.projectOpen ? pipelineGate.pipelines().filter((p) => p.status === "awaitingGate") : [],
+  onGateDecision: async (action, pipelineId, body) => {
+    const route =
+      action === "approve"
+        ? "api/lane/gate/approve"
+        : action === "revise"
+          ? "api/lane/gate/revise"
+          : "api/lane/gate/discard";
+    await runs.post(route, { pipeline: pipelineId, ...body });
+    await Promise.all([runs.sync(), pipelineGate.sync()]);
+    drawViews();
+    if (action === "approve") {
+      showRuns();
+      runsMain.selectPipeline(pipelineId);
+      showToast("Plan approved — implementation started.");
+    } else if (action === "revise") {
+      showToast("Sent revision feedback to the Planner.");
+    } else {
+      showToast("Plan Gate discarded.");
+    }
+  },
+  onOpenGateInWork: (pipelineId) => {
+    showRuns();
+    runsMain.selectPlanGate(pipelineId);
+  },
+  onActiveChange: (active, attention = false) => {
     planActiveRun = Boolean(active);
     if (planBadgeDotEl) {
       planBadgeDotEl.hidden = !planActiveRun;
-      planBadgeDotEl.classList.toggle("live", planActiveRun);
+      planBadgeDotEl.classList.toggle("attention", Boolean(attention));
+      planBadgeDotEl.classList.toggle("live", planActiveRun && !attention);
     }
     syncHubModeBadge();
   },
@@ -728,7 +756,7 @@ const hub = hubView({
   onUnreadChange: updateHubBadge,
   getSettingsView: () => settings.view(),
   setAutopilotEnabled: (enabled) => settings.setAutopilotEnabled(enabled),
-  openSettings: () => settings.open(),
+  openSettings: (section) => settings.open(section),
   onPlanIssue: (item) => {
     showPlan();
     void plan.openForIssue(item);
@@ -936,6 +964,7 @@ function drawViews() {
   runsMain.render({ notifyInbox: false });
   inbox?.render();
   updateRunsBadge();
+  plan.syncGates();
 }
 
 inbox = inboxView({
@@ -951,7 +980,7 @@ inbox = inboxView({
   },
   onDeleteItem: (id, label) => runsMain.deleteWorkItem(id, label),
   onClearDone: () => runsMain.clearDoneWork(),
-  showInbox: () => setFilesOpen(false),
+  showInbox: () => showRuns(),
 });
 
 runs.onRender(drawViews);
@@ -1433,10 +1462,9 @@ window.addEventListener("keydown", (event) => {
     showHub();
     return;
   }
-  if (event.metaKey && event.key === "2" && state.projectOpen) {
+  if (event.metaKey && event.key === "2") {
     event.preventDefault();
-    hideViews();
-    welcome.hide();
+    showPlan();
     return;
   }
   if (event.metaKey && event.key === "3" && !welcome.isShown()) {
@@ -1446,7 +1474,12 @@ window.addEventListener("keydown", (event) => {
   }
   if (event.metaKey && event.key === "4") {
     event.preventDefault();
-    showPlan();
+    if (state.projectOpen) {
+      hideViews();
+      welcome.hide();
+    } else {
+      void openWorkspaceFromHub({ openMap: false });
+    }
     return;
   }
   if (event.metaKey && event.shiftKey && event.key.toLowerCase() === "f" && state.projectOpen) {
@@ -1478,22 +1511,11 @@ window.addEventListener("keydown", (event) => {
     }
     return;
   }
-  if (hub.isShown()) {
-    // Escape in the filter box clears what is typed there, or lets go of the box
-    // (hub-view.js), as in Work.
-    const typing = event.target.matches("input, textarea");
-    if (event.key === "Escape" && !typing && state.projectOpen) hideHub();
-    return;
-  }
-  if (plan.isShown()) {
-    const typing = event.target.matches("input, textarea");
-    if (event.key === "Escape" && !typing && state.projectOpen) hidePlan();
-    return;
-  }
+  if (hub.isShown()) return;
+  if (plan.isShown()) return;
   if (runsMain.isShown()) {
     const typing = event.target.matches("input, textarea");
     if (!typing && runs.keydown(event)) return;
-    if (event.key === "Escape" && !typing && state.projectOpen) hideRuns();
     return;
   }
 
@@ -2541,7 +2563,7 @@ renderRailMemory();
 railMemEl?.addEventListener("click", () => {
   liveQuotas.closePopover();
   wizard.close();
-  settings.open();
+  settings.open("memory");
 });
 $("open-settings").addEventListener("click", () => {
   liveQuotas.closePopover();
@@ -2650,6 +2672,7 @@ async function start() {
     }
   } else if (
     !settingsView?.firstRun &&
+    !settingsView?.settings?.reopenLastProject &&
     !navigator.webdriver &&
     !sessionStorage.getItem("postil.greeted")
   ) {

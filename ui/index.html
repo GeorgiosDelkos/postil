@@ -25,36 +25,21 @@
     <div class="repo-branch" id="repo-branch"></div>
   </div>
   <nav class="activity-bar" aria-label="Navigation">
-    <div class="activity-group mode-switcher" role="group" aria-label="Workspace mode">
-      <button type="button" class="activity-btn mode-btn" id="mode-hub" aria-pressed="false" aria-label="Hub" title="Hub mode: Issues, Plan &amp; Work (⌘1 / ⌘4 / ⌘3)">
-        <span class="activity-label">Hub</span>
-        <span class="activity-badge-count" id="mode-hub-badge" hidden></span>
-        <span class="activity-badge-dot" id="mode-hub-dot" hidden></span>
-      </button>
-      <button type="button" class="activity-btn mode-btn" id="mode-reader" aria-pressed="true" aria-label="Reader" title="Reader mode: Code, Map &amp; Notes (⌘2)">
-        <span class="activity-label">Reader</span>
-      </button>
-    </div>
-    <div class="activity-group nav-pills mode-subnav mode-subnav-hub" id="subnav-hub" aria-label="Hub views" hidden>
-      <button type="button" class="activity-btn activity-btn-hub" id="toggle-hub" aria-pressed="false" aria-controls="hub" aria-label="Issues" title="Issues &amp; PRs (⌘1)">
-        <span class="activity-label">Issues</span>
+    <div class="activity-group nav-pills primary-nav" id="primary-nav" role="group" aria-label="Primary views">
+      <button type="button" class="activity-btn activity-btn-hub" id="toggle-hub" aria-pressed="false" aria-controls="hub" aria-label="Triage" title="Triage: Issues &amp; PRs (⌘1)">
+        <span class="activity-label">Triage</span>
         <span class="activity-badge-count" id="hub-badge-count" hidden></span>
       </button>
-      <button type="button" class="activity-btn activity-btn-plan" id="toggle-plan" aria-pressed="false" aria-controls="plan-view" aria-label="Plan" title="Planning Mode (⌘4)">
+      <button type="button" class="activity-btn activity-btn-plan" id="toggle-plan" aria-pressed="false" aria-controls="plan-view" aria-label="Plan" title="Plan: Specs &amp; Plan Gates (⌘2)">
         <span class="activity-label">Plan</span>
         <span class="activity-badge-dot" id="plan-badge-dot" hidden></span>
       </button>
-      <button type="button" class="activity-btn activity-btn-runs" id="toggle-runs" aria-pressed="false" aria-controls="runs-view" aria-label="Work" title="Work: Pipelines, Runs &amp; Reviews (⌘3)">
+      <button type="button" class="activity-btn activity-btn-runs" id="toggle-runs" aria-pressed="false" aria-controls="runs-view" aria-label="Work" title="Work: Pipelines, PR Reviews &amp; Runs (⌘3)">
         <span class="activity-label">Work</span>
         <span class="activity-badge-dot" id="runs-badge-dot" hidden></span>
       </button>
-    </div>
-    <div class="activity-group nav-pills mode-subnav" id="subnav-reader" aria-label="Reader views">
-      <button type="button" class="activity-btn activity-btn-files" id="toggle-files" aria-pressed="true" aria-controls="sidebar" aria-label="Code" title="Code (⌘2). In Code: toggle file list or work tree (⌘B)">
+      <button type="button" class="activity-btn activity-btn-files" id="toggle-files" aria-pressed="true" aria-controls="sidebar" aria-label="Code" title="Code Workspace (⌘4)">
         <span class="activity-label">Code</span>
-      </button>
-      <button type="button" class="activity-btn activity-btn-map" id="toggle-map" aria-pressed="false" aria-controls="map" aria-label="Map" title="Map (⇧⌘M)">
-        <span class="activity-label">Map</span>
       </button>
     </div>
   </nav>
@@ -110,7 +95,8 @@
       <div class="crumbs" id="crumbs"></div>
       <div class="code-header-right">
         <div class="meta" id="file-meta"></div>
-        <button type="button" class="icon-button pane-toggle-btn" id="toggle-tray" aria-pressed="true" aria-controls="tray" aria-label="Hide review sidebar" title="Toggle right sidebar (⌥⌘B)">
+        <button type="button" class="button code-map-toggle" id="toggle-map" aria-pressed="false" aria-controls="map" aria-label="Map" title="Toggle Architecture Map split (⇧⌘M)">Map</button>
+        <button type="button" class="icon-button pane-toggle-btn" id="toggle-tray" aria-pressed="true" aria-controls="tray" aria-label="Hide notes sidebar" title="Toggle right sidebar (⌥⌘B)">
           <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.25" y="2.75" width="11.5" height="10.5" rx="1.75"/><path d="M10 2.75v10.5"/></svg>
         </button>
       </div>
@@ -139,7 +125,7 @@
 <aside class="pane tray" id="tray" aria-label="Review">
   <header class="pane-header" data-drag>
     <div class="tray-tabs" role="tablist" aria-label="Tray">
-      <button type="button" role="tab" class="tray-tab" id="tab-notes" tabindex="0" aria-selected="true" aria-controls="notes">Review</button>
+      <button type="button" role="tab" class="tray-tab" id="tab-notes" tabindex="0" aria-selected="true" aria-controls="notes">Notes</button>
       <button type="button" role="tab" class="tray-tab" id="tab-run" tabindex="-1" aria-selected="false" aria-controls="run" hidden>Run</button>
       <button type="button" role="tab" class="tray-tab" id="tab-memory" tabindex="-1" aria-selected="false" aria-controls="memory">Memory</button>
     </div>

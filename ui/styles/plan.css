@@ -720,6 +720,48 @@
   cursor: pointer;
 }
 
+.plan-handoff-dock {
+  flex: none;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 20px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.plan-handoff-dock .plan-handoff-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.plan-handoff-dock .plan-handoff-btn {
+  width: auto;
+}
+
+.plan-gate-unified {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 20px 28px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 960px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.plan-gate-unified-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 @media (max-width: 1020px) {
   .plan-workspace-grid {
     grid-template-columns: minmax(0, 1fr);

@@ -497,9 +497,30 @@ export function diagramView({
     return view.analysis.status === "none" || view.analysis.status === "ready";
   }
 
-  // The switcher, whose every kind can be chosen, with nothing of it yet too: a flow needs no
-  // Architecture, and an empty kind offers to make one. Then, with a diagram drawn, the node
-  // search and Update.
+  const reanalyzeButton = el("button", "button map-tool-btn", "Re-analyze");
+  reanalyzeButton.type = "button";
+  reanalyzeButton.title = "Regenerate the repository map from scratch";
+  reanalyzeButton.addEventListener("click", () => startRun("api/analysis", { kind: "analyze" }));
+
+  // Update changes the repository's map, which a change map is not. While the strip offers
+  // the Update of a checkout on another history, it is the one Update.
+  function syncMapRefreshTools(diagram, counts) {
+    const stale = counts.outdated > 0 || unmappedOf(diagram);
+    const showUpdate = !view.change && stale && !divergedShown();
+    const showReanalyze = !view.change && !showUpdate && !divergedShown();
+    if (showUpdate) {
+      updateButton.disabled = Boolean(liveRun());
+      if (!updateButton.isConnected) tools.append(updateButton);
+    } else {
+      updateButton.remove();
+    }
+    if (showReanalyze) {
+      reanalyzeButton.disabled = Boolean(liveRun());
+      if (!reanalyzeButton.isConnected) tools.append(reanalyzeButton);
+    } else {
+      reanalyzeButton.remove();
+    }
+  }
   function renderTools(diagram, counts) {
     tools.hidden = !view.change && !usable();
     if (tools.hidden) return;
@@ -515,6 +536,7 @@ export function diagramView({
       }
       searchInput.hidden = true;
       updateButton.remove();
+      reanalyzeButton.remove();
       return;
     }
     // Analyze deeper of a path no node covers adds an Architecture at the top: there may be
@@ -539,16 +561,7 @@ export function diagramView({
     searchInput.hidden = false;
     if (searchInput.value !== view.search) searchInput.value = view.search;
 
-    // Update changes the repository's map, which a change map is not. While the strip offers
-    // the Update of a checkout on another history, it is the one Update.
-    const stale = counts.outdated > 0 || unmappedOf(diagram);
-    const showUpdate = !view.change && stale && !divergedShown();
-    if (showUpdate) {
-      updateButton.disabled = Boolean(liveRun());
-      if (!updateButton.isConnected) tools.append(updateButton);
-    } else {
-      updateButton.remove();
-    }
+    syncMapRefreshTools(diagram, counts);
   }
 
   // A choice among the diagrams `tops` at the top of the shown kind, `top` selected.

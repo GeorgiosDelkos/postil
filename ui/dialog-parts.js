@@ -73,16 +73,18 @@ export function searchBox({ placeholder, label, onQuery }) {
 // One CI check of a pull request as a row, in the Hub's inspector and a thread's CI drawer:
 // its state in its tone, its workflow and name, and a link to its log when it has one.
 export function checkRow(check) {
-  const row = el("div", "hub-mem-hit");
-  row.append(
-    el("span", `run-entry-status tone-${checkTone(check)}`, checkState(check).toLowerCase()),
-    el("span", "", check.workflowName ? `${check.workflowName} / ${check.name}` : check.name),
+  const row = el("div", "ci-check-row");
+  const status = el("span", `ci-check-status tone-${checkTone(check)}`, checkState(check));
+  const name = el(
+    "span",
+    "ci-check-name",
+    check.workflowName ? `${check.workflowName} / ${check.name}` : check.name,
   );
+  row.append(status, name);
   if (webUrl(check.detailsUrl)) {
-    const link = el("a", "md-link", "Log ↗");
+    const link = el("a", "md-link ci-check-link", "Log ↗");
     link.href = webUrl(check.detailsUrl);
     link.rel = "noopener noreferrer";
-    link.style.marginLeft = "auto";
     row.append(link);
   }
   return row;

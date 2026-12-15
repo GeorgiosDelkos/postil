@@ -39,6 +39,7 @@ export function runPanel({
   openMemory,
   changeMapState,
   showChangeMap,
+  activePermissionRunId = () => null,
 }) {
   // `tab` is built below: the store draws only after a fetch, never while it is built.
   const renderListeners = new Set();
@@ -69,12 +70,16 @@ export function runPanel({
 
   // `a`, Shift-`a` and `r` answer the open permission request (`permissionKey`). Returns
   // whether the key was used.
-  // The request answered is the oldest live run's first open one, the one the Run tab shows
-  // first.
+  // When the active view focuses a specific run (`activePermissionRunId`), only that run may be
+  // answered so hotkeys never silently approve a permission on a different background run.
   function keydown(event) {
     const key = permissionKey(event);
     if (!key) return false;
-    for (const run of store.liveRuns()) {
+    const scopedId = activePermissionRunId();
+    const candidates = scopedId
+      ? store.liveRuns().filter((run) => run.id === scopedId)
+      : store.liveRuns();
+    for (const run of candidates) {
       const request = openPermission(foldRun(run.entries).items);
       if (!request) continue;
       const option = permissionKeys(request.options).get(key);
