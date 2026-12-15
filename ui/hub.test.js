@@ -10,18 +10,25 @@ import {
   applyStageOverride,
   countItemsByKind,
   dragHubPane,
+  editCustomStage,
   filterHubItems,
   fitHubPanes,
   formatAge,
   groupByPriority,
+  initialLaneState,
   itemKey,
   keepMarkedReady,
   laneLabel,
   laneSummary,
   memoryBackendSummary,
   parseIssueLabels,
+  reEvaluatedLaneState,
+  resetCustomLane,
   resetHubPane,
+  selectLaneOption,
   stepHubPane,
+  switchPrMode,
+  syncRecommendedLane,
 } from "./hub.js";
 
 const ITEMS = [
@@ -229,4 +236,111 @@ test("a mark goes once its repository synced after it, though GitHub has it a dr
   const shown = keepMarkedReady(synced, marked);
   assert.equal(shown.items[0].isDraft, true, "a draft again, so Mark ready comes back");
   assert.equal(marked.size, 0);
+});
+
+test("manually selecting a lane sticks across renders and never snaps back to recommendedLane", () => {
+  let state = initialLaneState("middle");
+  // User picks Hard on a Middle-recommended PR or issue.
+  state = selectLaneOption(state, "hard", "middle");
+  assert.equal(state.chosenLane, "hard");
+  assert.equal(state.baseLane, "hard");
+  assert.equal(state.laneCustomized, true);
+
+  // Subsequent renders with the same or different backend recommendation must NOT overwrite Hard.
+  state = syncRecommendedLane(state, "middle");
+  assert.equal(state.chosenLane, "hard");
+  state = syncRecommendedLane(state, "easy");
+  assert.equal(state.chosenLane, "hard");
+
+  // Switching to Easy works too.
+  state = selectLaneOption(state, "easy", "middle");
+  assert.equal(state.chosenLane, "easy");
+  state = syncRecommendedLane(state, "middle");
+  assert.equal(state.chosenLane, "easy");
+});
+
+test("an uncustomized lane follows updated AI recommendations, and custom reset keeps manual base", () => {
+  let state = initialLaneState("middle");
+  // Background AI evaluation updates recommendation to Easy before user touches the selector.
+  state = syncRecommendedLane(state, "easy");
+  assert.equal(state.chosenLane, "easy");
+  assert.equal(state.baseLane, "easy");
+  assert.equal(state.laneCustomized, false);
+
+  // User picks Hard, enters Custom, then resets -> returns to Hard (not back to Easy).
+  const preview = [{ agent: "Claude", model: "opus" }];
+  state = selectLaneOption(state, "hard", "easy");
+  state = selectLaneOption(state, "custom", "easy", preview);
+  assert.equal(state.chosenLane, "custom");
+  assert.equal(state.baseLane, "hard");
+  assert.equal(state.customStages.length, 1);
+
+  state = resetCustomLane(state, "easy");
+  assert.equal(state.chosenLane, "hard");
+  assert.equal(state.customStages, null);
+  assert.equal(state.laneCustomized, true);
+  state = syncRecommendedLane(state, "easy");
+  assert.equal(state.chosenLane, "hard");
+});
+
+test("switching PR mode exits custom lane cleanly while preserving a manually chosen standard lane", () => {
+  let state = initialLaneState("middle");
+  state = selectLaneOption(state, "hard", "middle");
+  state = switchPrMode(state, "fix", "middle");
+  assert.equal(state.prMode, "fix");
+  assert.equal(state.chosenLane, "hard");
+  assert.equal(state.laneCustomized, true);
+
+  // Entering Custom then switching back to Review exits Custom cleanly to baseLane (Hard).
+  state = selectLaneOption(state, "custom", "middle", [{ agent: "Claude", model: null }]);
+  state = switchPrMode(state, "review", "middle");
+  assert.equal(state.prMode, "review");
+  assert.equal(state.chosenLane, "hard");
+  assert.equal(state.baseLane, "hard");
+  assert.equal(state.customStages, null);
+  assert.equal(state.laneCustomized, true);
+
+  // No-op when switching to the already active PR mode.
+  assert.equal(switchPrMode(state, "review", "middle"), state);
+});
+
+test("explicitly clicking recommendedLane stays locked across Custom reset and PR mode switches", () => {
+  let state = initialLaneState("middle");
+  // User explicitly clicks Middle (the recommended lane), locking it in.
+  state = selectLaneOption(state, "middle", "middle");
+  assert.equal(state.laneCustomized, true);
+  assert.equal(state.baseLaneCustomized, true);
+
+  // Entering Custom while preview is still loading (null) keeps baseLane and customStages null.
+  state = selectLaneOption(state, "custom", "middle", null);
+  assert.equal(state.chosenLane, "custom");
+  assert.equal(state.baseLane, "middle");
+  assert.equal(state.customStages, null);
+
+  // Editing a stage enters Custom with overridden stages; re-clicking Custom preserves edits.
+  state = editCustomStage(
+    state,
+    [{ agent: "Claude", model: "sonnet" }],
+    0,
+    { agent: "Codex" },
+    "middle",
+  );
+  assert.equal(state.customStages[0].agent, "Codex");
+  state = selectLaneOption(state, "custom", "middle", [{ agent: "Claude", model: "sonnet" }]);
+  assert.equal(state.customStages[0].agent, "Codex");
+
+  // Resetting Custom keeps Middle locked so a later AI update to Hard does not overwrite it.
+  state = resetCustomLane(state, "middle");
+  assert.equal(state.chosenLane, "middle");
+  assert.equal(state.laneCustomized, true);
+  state = syncRecommendedLane(state, "hard");
+  assert.equal(state.chosenLane, "middle");
+
+  // Explicit Re-evaluate clears customization while keeping prMode intact.
+  state = switchPrMode(state, "fix", "middle");
+  state = reEvaluatedLaneState(state, "easy");
+  assert.equal(state.chosenLane, "easy");
+  assert.equal(state.prMode, "fix");
+  assert.equal(state.laneCustomized, false);
+  assert.equal(state.baseLaneCustomized, false);
 });

@@ -545,6 +545,17 @@ test("a pull request marked ready stays ready when a reply from before its sync 
   await hub.locator('[data-focus-key="pr-mode:fix"][aria-pressed="true"]').waitFor();
   const focused = await page.evaluate(() => document.activeElement?.dataset?.focusKey ?? null);
   assert.equal(focused, "pr-mode:fix");
+
+  // Switching lanes on a PR sticks and does not snap back to the recommended lane.
+  await hub.locator('[data-focus-key="lane:hard"]').click();
+  await hub.locator('[data-focus-key="lane:hard"][aria-pressed="true"]').waitFor();
+  await hub.locator('[data-focus-key="lane:easy"]').click();
+  await hub.locator('[data-focus-key="lane:easy"][aria-pressed="true"]').waitFor();
+
+  // Clicking the already-selected PR in the sidebar keeps the chosen lane and PR mode.
+  await sidebar.locator('.hub-tree-item[data-key="/r::pullRequest::7"]').click();
+  await hub.locator('[data-focus-key="lane:easy"][aria-pressed="true"]').waitFor();
+  await hub.locator('[data-focus-key="pr-mode:fix"][aria-pressed="true"]').waitFor();
 });
 
 test("a run's dialog leads with its summary, the box for a follow-up and its actions, then tabs", async (t) => {
