@@ -582,22 +582,21 @@ test("a run's dialog leads with its summary, the box for a follow-up and its act
   await startRun(page, api, [await addNote(api, "Rename two.")]);
   await page.locator("#run .run-entry").click();
   const detail = page.locator("#run-detail");
-  // The kind of each part of the dialog's body, in order.
-  const parts = () =>
-    page.evaluate(() =>
-      [...document.querySelectorAll("#run-detail .note-dialog-body > *")].map(
-        (part) => part.classList[0],
-      ),
-    );
 
   // Under way, with no plan to measure by: the summary says so first, and its bar runs on.
   const summary = detail.locator(".note-dialog-body > .run-summary");
   await summary.locator(".run-summary-text", { hasText: "Working" }).waitFor();
   await summary.locator(".run-progress.indeterminate").waitFor();
   const order = ["run-summary", "follow-up", "run-actions", "run-thread-line", "detail-tabs"];
-  // The thread's line is drawn once its record is read, after the run's own parts.
-  await detail.locator(".note-dialog-body > .run-thread-line").waitFor();
-  assert.deepEqual((await parts()).slice(0, order.length), order);
+  // The thread's line is drawn once its record is read, after the run's own parts. Check the
+  // full prefix in one evaluation so a `starting -> running` thread re-fetch cannot split the
+  // wait and the assertion across two frames.
+  await page.waitForFunction((expected) => {
+    const actual = [...document.querySelectorAll("#run-detail .note-dialog-body > *")].map(
+      (part) => part.classList[0],
+    );
+    return expected.every((cls, idx) => actual[idx] === cls);
+  }, order);
   // The decisions are at the bar's end, Apply last; the branch is said in words under it.
   const ends = await detail
     .locator(".run-actions-end > *")
