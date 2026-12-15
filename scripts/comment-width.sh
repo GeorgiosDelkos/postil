@@ -8,18 +8,41 @@
 # ui/vendor unless given.
 set -euo pipefail
 
+check_files() {
+  perl -COE -e '
+    my $bad = 0;
+    my $from_stdin = !@ARGV;
+    my @files;
+    if ($from_stdin) {
+      local $/ = "\0";
+      @files = <STDIN>;
+      chomp @files;
+    } else {
+      @files = @ARGV;
+    }
+    for my $file (@files) {
+      next if $from_stdin && !-f $file;
+      open(my $fh, "<:encoding(UTF-8)", $file) or die "$file: $!\n";
+      while (my $line = <$fh>) {
+        if (length($line) - ($line =~ /\n\z/ ? 1 : 0) > 100
+          && $line =~ m{^[ \t]*//}
+          && $line !~ m{://})
+        {
+          print "$file:$.: a comment past 100 columns\n";
+          $bad = 1;
+        }
+      }
+      close $fh;
+    }
+    exit($bad ? 1 : 0);
+  ' -- "$@"
+}
+
 if [ "$#" -eq 0 ]; then
+  root="$(cd "$(dirname "$0")/.." && pwd)"
+  cd "$root"
   git ls-files -z --cached --others --exclude-standard '*.rs' '*.js' '*.mjs' ':!ui/vendor/**' \
-    | while IFS= read -r -d '' f; do
-        if [ -f "$f" ]; then printf '%s\0' "$f"; fi
-      done \
-    | xargs -0 "$0"
-  exit
+    | check_files
+else
+  check_files "$@"
 fi
-perl -CSD -ne '
-  if (length($_) - (/\n\z/ ? 1 : 0) > 100 && m{^[ \t]*//} && !m{://}) {
-    print "$ARGV:$.: a comment past 100 columns\n"; $bad = 1;
-  }
-  close ARGV if eof;
-  END { exit($bad ? 1 : 0) }
-' "$@"

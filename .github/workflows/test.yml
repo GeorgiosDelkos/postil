@@ -42,6 +42,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo test --locked
         run: cargo test --locked --all-features
+      - name: cargo test --locked --no-default-features
+        run: cargo test --locked --no-default-features --test cli_errors
   # The page's end-to-end tests (tests/e2e/, src/site/tests/page_e2e.rs): the page in
   # Playwright's WebKit against real sites and the fake agent; then the app's real window
   # (tests/window.rs). A job of its own, because it downloads a browser that the other tests do

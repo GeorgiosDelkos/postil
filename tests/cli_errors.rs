@@ -2,33 +2,73 @@
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// The `postil` binary, with its configuration (the recent list) in a temporary directory:
-/// a test must not write the engineer's own `~/.config/postil`.
-fn command() -> Command {
+/// A temporary directory removed on drop (restoring owner permissions first if locked).
+struct TempDir {
+    path: PathBuf,
+    restore_mode: bool,
+}
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("postil-cli-{}-{n}-{name}", std::process::id()));
+        drop(std::fs::remove_dir_all(&path));
+        std::fs::create_dir_all(&path).expect("the temporary directory is writable");
+        Self {
+            path,
+            restore_mode: false,
+        }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        if self.restore_mode {
+            use std::os::unix::fs::PermissionsExt;
+            drop(std::fs::set_permissions(
+                &self.path,
+                std::fs::Permissions::from_mode(0o755),
+            ));
+        }
+        drop(std::fs::remove_dir_all(&self.path));
+    }
+}
+
+/// The `postil` binary, with its configuration (the recent list) in a per-call temporary
+/// directory: a test must not write the engineer's own `~/.config/postil` or leak temp dirs.
+fn command() -> (Command, TempDir) {
+    let config = TempDir::new("config");
     let mut command = Command::new(env!("CARGO_BIN_EXE_postil"));
     command
-        .env("XDG_CONFIG_HOME", temp_dir("config"))
+        .env("XDG_CONFIG_HOME", config.path())
         // The assertions quote git's messages, which are translated under other locales.
         .env("LC_ALL", "C");
-    command
+    (command, config)
 }
 
 fn postil(args: &[&str]) -> Output {
-    command()
-        .args(args)
+    let (mut cmd, _config) = command();
+    cmd.args(args)
         .output()
         .expect("the test binary was built by cargo")
 }
 
 /// A new git repository in the temporary directory. `name` must differ between tests.
-fn temp_repo(name: &str) -> PathBuf {
-    let dir = temp_dir(name);
+fn temp_repo(name: &str) -> TempDir {
+    let dir = TempDir::new(name);
     let init = Command::new("git")
         .arg("-C")
-        .arg(&dir)
+        .arg(dir.path())
         .args(["init", "--quiet"])
         .status()
         .expect("git runs");
@@ -37,15 +77,14 @@ fn temp_repo(name: &str) -> PathBuf {
 }
 
 /// An empty directory in the temporary directory. `name` must differ between tests.
-fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("postil-cli-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("the temporary directory is writable");
-    dir
+fn temp_dir(name: &str) -> TempDir {
+    TempDir::new(name)
 }
 
 #[test]
 fn missing_git_is_named_with_the_fix_and_exits_1() {
-    let output = command()
+    let (mut cmd, _config) = command();
+    let output = cmd
         .arg(std::env::temp_dir())
         .env("PATH", "")
         .output()
@@ -79,7 +118,8 @@ fn not_utf8(prefix: &str) -> OsString {
 
 #[test]
 fn a_folder_that_is_not_utf8_is_looked_for_like_any_other() {
-    let output = command()
+    let (mut cmd, _config) = command();
+    let output = cmd
         .arg(not_utf8("/no/such/"))
         .output()
         .expect("the test binary was built by cargo");
@@ -91,7 +131,8 @@ fn a_folder_that_is_not_utf8_is_looked_for_like_any_other() {
 
 #[test]
 fn a_bench_file_that_is_not_utf8_prints_usage_and_exits_2() {
-    let output = command()
+    let (mut cmd, _config) = command();
+    let output = cmd
         .args([OsString::from("--bench"), not_utf8("a")])
         .output()
         .expect("the test binary was built by cargo");
@@ -108,12 +149,14 @@ fn a_bench_file_that_is_not_utf8_prints_usage_and_exits_2() {
 fn directory_outside_a_repository_is_named_and_exits_1() {
     let dir = temp_dir("not-a-repo");
 
-    let output = postil(&[dir.to_str().unwrap()]);
-    std::fs::remove_dir_all(&dir).unwrap();
+    let output = postil(&[dir.path().to_str().unwrap()]);
 
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8(output.stderr).unwrap();
-    let expected = format!("postil: {} is not in a git repository\n", dir.display());
+    let expected = format!(
+        "postil: {} is not in a git repository\n",
+        dir.path().display()
+    );
     assert_eq!(stderr, expected);
 }
 
@@ -130,8 +173,7 @@ fn a_path_that_is_not_a_folder_is_named_and_exits_1() {
 fn bench_of_a_missing_file_fails_instead_of_timing_an_empty_pane() {
     let dir = temp_repo("bench-missing");
 
-    let output = postil(&[dir.to_str().unwrap(), "--bench", "typo.rs"]);
-    std::fs::remove_dir_all(&dir).unwrap();
+    let output = postil(&[dir.path().to_str().unwrap(), "--bench", "typo.rs"]);
 
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8(output.stderr).unwrap();
@@ -155,13 +197,12 @@ fn a_plain_folder_is_recognised_whatever_the_language_of_git() {
     // a skip there would leave the property unchecked everywhere.
     let probe = Command::new("git")
         .arg("-C")
-        .arg(&dir)
+        .arg(dir.path())
         .arg("rev-parse")
         .env("LC_ALL", "de_DE.UTF-8")
         .output()
         .expect("git runs");
     if String::from_utf8_lossy(&probe.stderr).contains("not a git repository") {
-        std::fs::remove_dir_all(&dir).unwrap();
         assert!(
             std::env::var_os("CI").is_none(),
             "CI's git must translate to German for this test; install one that does"
@@ -169,15 +210,18 @@ fn a_plain_folder_is_recognised_whatever_the_language_of_git() {
         eprintln!("skipped: git here does not translate its messages to German");
         return;
     }
-    let output = command()
+    let (mut cmd, _config) = command();
+    let output = cmd
         .env("LC_ALL", "de_DE.UTF-8")
-        .arg(&dir)
+        .arg(dir.path())
         .output()
         .expect("the test binary was built by cargo");
-    std::fs::remove_dir_all(&dir).unwrap();
 
     let stderr = String::from_utf8(output.stderr).unwrap();
-    let expected = format!("postil: {} is not in a git repository\n", dir.display());
+    let expected = format!(
+        "postil: {} is not in a git repository\n",
+        dir.path().display()
+    );
     assert_eq!(stderr, expected);
 }
 
@@ -185,13 +229,13 @@ fn a_plain_folder_is_recognised_whatever_the_language_of_git() {
 fn without_a_home_directory_a_project_still_opens() {
     let dir = temp_repo("no-home");
 
-    let output = command()
+    let (mut cmd, _config) = command();
+    let output = cmd
         .env_remove("HOME")
         .env_remove("XDG_CONFIG_HOME")
-        .args([dir.to_str().unwrap(), "--bench", "typo.rs"])
+        .args([dir.path().to_str().unwrap(), "--bench", "typo.rs"])
         .output()
         .expect("the test binary was built by cargo");
-    std::fs::remove_dir_all(&dir).unwrap();
 
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.contains("typo.rs"), "{stderr}");
@@ -201,17 +245,17 @@ fn without_a_home_directory_a_project_still_opens() {
 fn the_home_folder_is_never_offered_to_become_a_repository() {
     let home = temp_dir("home");
 
-    let output = command()
-        .env("HOME", &home)
-        .arg(&home)
+    let (mut cmd, _config) = command();
+    let output = cmd
+        .env("HOME", home.path())
+        .arg(home.path())
         .output()
         .expect("the test binary was built by cargo");
-    std::fs::remove_dir_all(&home).unwrap();
 
     let stderr = String::from_utf8(output.stderr).unwrap();
     let expected = format!(
         "postil: {} is not in a git repository (open a project folder inside it)\n",
-        home.display()
+        home.path().display()
     );
     assert_eq!(stderr, expected);
 }
@@ -220,12 +264,12 @@ fn the_home_folder_is_never_offered_to_become_a_repository() {
 fn a_git_dir_left_in_the_environment_does_not_redirect_git() {
     let dir = temp_repo("git-dir");
 
-    let output = command()
+    let (mut cmd, _config) = command();
+    let output = cmd
         .env("GIT_DIR", "/no/such/git/dir")
-        .args([dir.to_str().unwrap(), "--bench", "typo.rs"])
+        .args([dir.path().to_str().unwrap(), "--bench", "typo.rs"])
         .output()
         .expect("the test binary was built by cargo");
-    std::fs::remove_dir_all(&dir).unwrap();
 
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.contains("typo.rs"), "{stderr}");
@@ -234,11 +278,10 @@ fn a_git_dir_left_in_the_environment_does_not_redirect_git() {
 #[test]
 fn a_file_given_as_the_folder_is_named_and_exits_1() {
     let dir = temp_dir("file-not-folder");
-    let file = dir.join("a.txt");
+    let file = dir.path().join("a.txt");
     std::fs::write(&file, "").expect("the temporary directory is writable");
 
     let output = postil(&[file.to_str().unwrap()]);
-    std::fs::remove_dir_all(&dir).unwrap();
 
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8(output.stderr).unwrap();
@@ -260,16 +303,15 @@ fn a_folder_that_cannot_be_looked_at_keeps_git_s_explanation() {
     }
 
     // A folder inside a parent nobody may enter: it exists, so it is not "not a folder".
-    let parent = temp_dir("locked");
-    let inside = parent.join("project");
+    let mut parent = temp_dir("locked");
+    let inside = parent.path().join("project");
     std::fs::create_dir_all(&inside).expect("the temporary directory is writable");
-    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o000))
+    parent.restore_mode = true;
+    std::fs::set_permissions(parent.path(), std::fs::Permissions::from_mode(0o000))
         .expect("the test owns the folder");
 
     let output = postil(&[inside.to_str().unwrap()]);
-    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755))
-        .expect("the test owns the folder");
-    std::fs::remove_dir_all(&parent).unwrap();
+    drop(parent);
 
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8(output.stderr).unwrap();
@@ -283,8 +325,11 @@ fn a_bare_binary_refuses_dictation_and_does_not_exit() {
     // Calling macOS Speech/AVAudio APIs directly would cause TCC to abort the process;
     // preflight_bundle must refuse cleanly with a message instead.
     let error = postil::preflight_bundle().expect_err("a bare binary has no Info.plist");
+    #[cfg(feature = "dictation")]
     assert!(
         error.contains("Postil.app") || error.contains("Info.plist") || error.contains("macOS"),
         "{error}"
     );
+    #[cfg(not(feature = "dictation"))]
+    assert!(error.contains("unavailable"), "{error}");
 }

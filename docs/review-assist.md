@@ -658,9 +658,10 @@ Postil is an MCP client itself: `src/memory.rs` starts one `hippius-mem` process
 on first use and calls `recall`, `get`, `history`, `refresh` and `remember` over its pipes,
 with hand-written serde types as for ACP. The calls run on a thread of their own, never on
 the page workers that answer the page: a slow recall would otherwise hold a worker, and with
-a few such calls freeze every view. The one exception is the Hub's recall for a repository
-that is not open (an evaluation or an issue created from the Hub): it asks a running
-`hippius-mem serve` through the CLI, on the worker that asked, for at most 30 s. A
+a few such calls freeze every view. For the Hub's recall (an evaluation, card enrichment, or an
+issue created from the Hub), Postil first queries its persistent `hippius-mem` MCP server
+(`try_mcp_hub_recall`) and falls back to the `hippius-mem recall` CLI only when the MCP server
+is unavailable, bounded to 30 s. A
 route answers "pending" and the page asks again until the result is in, as the agent scan's
 page does (the plan's open item 7, settled by the owner on 2026-11-26): after 250 ms, then
 twice as long each time up to every 2 s, and not while the window is hidden. A result still
@@ -673,9 +674,9 @@ server's own limits (`ui/memory.js`, `pollMemory`).
   and is kept per path for the session; Refresh pulls the team's latest and asks again.
 - **A run's dialog** has a Memory section: the recall for the run's prompt and changed paths.
 - **The Hub's cards** show the memories recalled for an issue or pull request's title and
-  labels, in its repository, open or not. These go through the CLI's `hippius-mem recall`, a
-  client of a `hippius-mem serve` daemon, which Postil does not start; without one, the recall
-  fails. A card is marked checked only by a recall that was made, so a failed one is asked
+  labels, in its repository, open or not. Postil queries its persistent `hippius-mem` MCP server
+  first and falls back to the `hippius-mem recall` CLI only when the MCP server is unavailable.
+  A card is marked checked only by a recall that was made, so a failed one is asked
   again on a later sync, and one failure in a sync skips the rest of that sync's recalls.
 - **Weak pointers** list dimmed under "Possibly related". When every pointer is weak, the tab
   says nothing is recorded for this file.
