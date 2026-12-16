@@ -453,6 +453,31 @@ const FULL_REFRESH_SECS: u64 = 15 * 60;
 /// creation. Past it, an issue a fetch leaves out is taken as gone (closed since, say).
 const CREATED_GRACE_SECS: u64 = 5 * 60;
 
+/// GitHub's hard maximum length for an issue comment body (in Unicode scalar values).
+const MAX_GITHUB_COMMENT_CHARS: usize = 65_536;
+
+/// Strips from `items`, a full fetch, issues closed here less than [`CREATED_GRACE_SECS`] ago so
+/// an in-flight sync that ran before the close cannot resurrect them or raise a spurious
+/// `IssueOpened` event. Entries are dropped once a full fetch omits them or the grace expires.
+fn prune_closed(pending: &mut Vec<(u64, u64)>, items: &mut Vec<HubItem>, now: u64) {
+    pending.retain(|&(number, at)| {
+        let still_present = items
+            .iter()
+            .any(|i| i.kind == WorkKind::Issue && i.number == number);
+        if !still_present {
+            return false;
+        }
+        if now
+            .checked_sub(at)
+            .is_none_or(|passed| passed >= CREATED_GRACE_SECS)
+        {
+            return false;
+        }
+        items.retain(|i| !(i.kind == WorkKind::Issue && i.number == number));
+        true
+    });
+}
+
 /// Merges into `items`, a full fetch, the issues created here that it leaves out, and keeps in
 /// `pending` those still owed a fetch of their own: not listed yet, and created less than
 /// [`CREATED_GRACE_SECS`] before `now`.
@@ -487,6 +512,9 @@ struct RepoSyncState {
     /// Issues created here, with when: merged into what a full fetch returns until it lists
     /// them itself, or [`CREATED_GRACE_SECS`] passes ([`merge_created`]).
     pending_created: Vec<(HubItem, u64)>,
+    /// Issue numbers closed here, with when: stripped from an in-flight full fetch until GitHub
+    /// omits them or [`CREATED_GRACE_SECS`] passes ([`prune_closed`]).
+    pending_closed: Vec<(u64, u64)>,
     syncing: bool,
     generation: u64,
     last_synced: Option<u64>,
@@ -940,7 +968,8 @@ impl HubManager {
     }
 
     /// Returns the total open issues and pull requests across currently selected monitored repos
-    /// (matching `view().items.len()` without cloning items or inspecting repos).
+    /// from the in-memory snapshot (no repo opens or filesystem I/O, keeping `/api/hub/badge`
+    /// fast).
     pub(crate) fn open_item_count(&self) -> usize {
         let inner = lock(&self.inner);
         inner
@@ -1689,6 +1718,12 @@ impl HubManager {
                 "issue number must be positive".to_owned(),
             ));
         }
+        let trimmed_comment = comment.trim_end();
+        if trimmed_comment.chars().count() > MAX_GITHUB_COMMENT_CHARS {
+            return Err(Error::BadRequest(format!(
+                "closing comment exceeds GitHub's {MAX_GITHUB_COMMENT_CHARS}-character limit"
+            )));
+        }
         let canonical = canonical_or_raw(repo_path);
         let key_used = {
             let inner = lock(&self.inner);
@@ -1711,7 +1746,6 @@ impl HubManager {
 
         github::close_issue(&gh, repo.root(), &search_path, number, reason)?;
 
-        let trimmed_comment = comment.trim_end();
         let (comment_url, comment_error) = if trimmed_comment.trim().is_empty() {
             (None, None)
         } else {
@@ -1732,8 +1766,12 @@ impl HubManager {
                 state
                     .pending_created
                     .retain(|(existing, _)| existing.number != number);
-                // Force the next background sync to pick up the updated state cleanly.
+                state.pending_closed.retain(|&(n, _)| n != number);
+                state.pending_closed.push((number, now_secs()));
+                // Force the next background sync to perform a full refresh rather than trusting
+                // an ETag captured while this close was in flight.
                 state.events_etag = None;
+                state.full_fetch_wanted = true;
                 (state.items.len() != prev_len)
                     .then(|| state.cache_snapshot())
                     .flatten()
@@ -1790,6 +1828,7 @@ impl HubManager {
         state
             .pending_created
             .retain(|(existing, _)| existing.number != item.number);
+        state.pending_closed.retain(|&(n, _)| n != item.number);
         state.pending_created.push((created, now_secs()));
         // A repository never synced is not made to look synced: its next sync stays due,
         // and no cache is written, which a restart would read as a whole snapshot of the
@@ -2058,7 +2097,9 @@ impl HubManager {
                     (None, Vec::new(), Vec::new(), None)
                 }
                 Ok(SyncFetch::Updated { mut items, etag }) => {
-                    merge_created(&mut state.pending_created, &mut items, now_secs());
+                    let now = now_secs();
+                    merge_created(&mut state.pending_created, &mut items, now);
+                    prune_closed(&mut state.pending_closed, &mut items, now);
                     // What the items held as this sync lands, an excerpt stored while it
                     // fetched included: kept for a pull request at the same head.
                     carry_sync_state(&state.items, &mut items, use_memory);

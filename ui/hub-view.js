@@ -260,6 +260,7 @@ export function hubView({
         (autopilotText === null || autopilotText === ui.lastAutopilotText);
       if (hubUnchanged && autopilotUnchanged) {
         ui.recent = recent;
+        onBadgeChange?.(ui.data?.items?.length ?? 0);
         syncPoll();
         return;
       }
@@ -2360,12 +2361,15 @@ export function hubView({
         closeBar.append(el("span", "hub-ai-close-label", closePrompt));
         const closeIssueBtn = el("button", "button hub-ai-close-btn", "Close Issue & Comment…");
         closeIssueBtn.type = "button";
-        closeIssueBtn.disabled = activePipe || !ui.data?.ghAvailable;
+        closeIssueBtn.dataset.focusKey = "close-issue";
+        closeIssueBtn.disabled = activePipe || ui.launching || !ui.data?.ghAvailable;
         closeIssueBtn.title = activePipe
           ? `Locked while ${pipe.id} is in progress`
-          : !ui.data?.ghAvailable
-            ? "Install and sign in to GitHub CLI (`gh`) to close issues"
-            : `Close #${item.number} on GitHub with an explanatory comment`;
+          : ui.launching
+            ? "Locked while a lane launch is in progress"
+            : !ui.data?.ghAvailable
+              ? "Install and sign in to GitHub CLI (`gh`) to close issues"
+              : `Close #${item.number} on GitHub with an explanatory comment`;
         closeIssueBtn.addEventListener("click", () => openCloseIssueDialog(item));
         closeBar.append(closeIssueBtn);
         evalCard.append(closeBar);

@@ -2422,3 +2422,22 @@ fn hub_close_issue_closes_on_github_posts_comment_and_prunes_cache() {
     );
     assert_eq!(reply2["hub"]["items"], serde_json::json!([]));
 }
+
+#[test]
+fn hub_close_issue_rejects_oversized_comment_before_calling_gh() {
+    let repo = TempRepo::new("hub-close-oversized");
+    repo.write("a.txt", "hello\n");
+    let (site, _nudges) = super::pipeline::site_with(&repo, "echo", &[]);
+    let repo_path = repo.root.to_string_lossy().into_owned();
+    site.hub
+        .seed_snapshot(&repo_path, vec![sample_auto_issue(&repo_path, 42, "Bug")]);
+
+    let huge = "x".repeat(65_537);
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/hub/issues/close",
+        &serde_json::json!({ "repo": repo_path, "number": 42, "comment": huge }).to_string(),
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("65536"), "{body}");
+}

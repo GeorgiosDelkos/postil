@@ -404,19 +404,34 @@ impl Site {
 
     fn hub_close_issue(&self, body: &[u8]) -> Result<Vec<u8>> {
         let request: HubCloseIssueRequest = parse_body(body, Error::BadRequest)?;
-        let active_pipe = self
-            .live_runner_at(Path::new(&request.repo))
-            .and_then(|runner| {
-                runner.with_pipelines(|list| {
-                    list.iter()
+        let repo = self
+            .hub
+            .cached_repo(&request.repo)
+            .or_else(|| Repo::open(Path::new(&request.repo)).ok().map(Arc::new));
+        let active_pipe = repo.as_deref().and_then(|repo| {
+            self.live_runner_at(repo.root())
+                .and_then(|runner| {
+                    runner.with_pipelines(|list| {
+                        list.iter()
+                            .find(|p| {
+                                p.kind == WorkKind::Issue
+                                    && p.number == request.number
+                                    && p.status.is_active()
+                            })
+                            .map(|p| p.id.clone())
+                    })
+                })
+                .or_else(|| {
+                    crate::run::pipeline::read_pipelines_summary(&repo.pipelines_file())
+                        .into_iter()
                         .find(|p| {
                             p.kind == WorkKind::Issue
                                 && p.number == request.number
                                 && p.status.is_active()
                         })
-                        .map(|p| p.id.clone())
+                        .map(|p| p.id)
                 })
-            });
+        });
         if let Some(pipe_id) = active_pipe {
             return Err(Error::BadRequest(format!(
                 "issue #{} has active pipeline {pipe_id} running; stop or discard it before closing",

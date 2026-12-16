@@ -2,7 +2,7 @@
 // (`ui/hub-view.js`).
 
 import { el, isComposing, uiIcon } from "./dom.js";
-import { draftCloseIssueComment, parseIssueLabels } from "./hub.js";
+import { draftCloseIssueComment, openPrInfo, parseIssueLabels } from "./hub.js";
 
 export function openCreateIssueModal({ dialog, repos, defaultRepo, fetchJson, onCreated }) {
   if (!dialog || repos.length === 0) return;
@@ -148,7 +148,10 @@ export function openCreateIssueModal({ dialog, repos, defaultRepo, fetchJson, on
     void submit();
   });
   form.addEventListener("keydown", (event) => {
-    if (isComposing(event)) return;
+    if (isComposing(event)) {
+      if (event.key === "Escape") event.preventDefault();
+      return;
+    }
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
       void submit();
@@ -178,9 +181,10 @@ export function openCreateIssueModal({ dialog, repos, defaultRepo, fetchJson, on
 }
 
 export function openCloseIssueModal({ dialog, item, fetchJson, onClosed }) {
-  if (!dialog || !item) return;
+  if (!dialog || !item || dialog.open) return;
 
   const draft = draftCloseIssueComment(item);
+  const openPr = openPrInfo(item);
   const header = el("header", "note-dialog-header");
   const titleHead = el("h2", "note-dialog-title", `Close Issue #${item.number}`);
   titleHead.id = "hub-issue-dialog-title";
@@ -198,6 +202,16 @@ export function openCloseIssueModal({ dialog, item, fetchJson, onClosed }) {
     el("span", "hub-close-issue-ref", `${item.repoName} · #${item.number}`),
     el("span", "hub-close-issue-title", item.title),
   );
+  if (openPr?.state === "open") {
+    const prLabel = openPr.number ? `PR #${openPr.number}` : "A pull request";
+    context.append(
+      el(
+        "span",
+        "hub-close-issue-warn",
+        `Heads up: ${prLabel} is still open for this issue — make sure you intend to close it without merging that PR.`,
+      ),
+    );
+  }
 
   const reasonField = el("label", "hub-issue-field");
   const reasonSelect = el("select", "select hub-issue-select");
@@ -293,6 +307,7 @@ export function openCloseIssueModal({ dialog, item, fetchJson, onClosed }) {
 
   const submit = async () => {
     if (submitting) return;
+    confirmDiscard = false;
     errorEl.hidden = true;
     setBusy(true);
     const postedComment = commentInput.value.trim().length > 0;
@@ -321,7 +336,10 @@ export function openCloseIssueModal({ dialog, item, fetchJson, onClosed }) {
     void submit();
   });
   form.addEventListener("keydown", (event) => {
-    if (isComposing(event)) return;
+    if (isComposing(event)) {
+      if (event.key === "Escape") event.preventDefault();
+      return;
+    }
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
       void submit();

@@ -369,6 +369,9 @@ export function welcomeScreen({
     show: showWelcome,
     hide: hideWelcome,
     isShown: () => !welcomeEl.hidden,
+    refreshHubSummary: () => {
+      if (!welcomeEl.hidden) renderGreetingAndQuote();
+    },
     loadRecent,
     chooseFolder,
     requestProject,

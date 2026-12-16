@@ -677,6 +677,7 @@ function updateHubBadge(openCount) {
       hubBadgeEl.textContent = n > 99 ? "99+" : String(n);
     }
   }
+  welcome.refreshHubSummary();
 }
 
 async function launchLaneForRepo(payload) {

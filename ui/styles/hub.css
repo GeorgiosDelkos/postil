@@ -4181,6 +4181,7 @@ button.hub-chip:hover {
 
 .hub-ai-close-btn:hover:not(:disabled) {
   background: var(--note-wash);
+  color: var(--attention);
 }
 
 /* Close-issue modal target preview */
@@ -4190,8 +4191,14 @@ button.hub-chip:hover {
   gap: 2px;
   padding: 8px 10px;
   border-radius: var(--radius-sm);
-  background: var(--surface);
+  background: var(--card);
   border: 1px solid var(--border);
+}
+
+.hub-close-issue-warn {
+  margin-top: 4px;
+  font-size: var(--fs-xs);
+  color: var(--attention);
 }
 
 .hub-close-issue-ref {
